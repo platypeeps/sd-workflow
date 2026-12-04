@@ -18,7 +18,12 @@ things the repository itself carries (sd:1326, decision D5 on sd:1334):
   * the Claude Code settings baseline, `SECRET_READ_DENY` (sd:1661), per
     repository class: an owned or co-owned repository carries it in a
     tracked `.claude/settings.json`, and a guest one, which takes no tracked
-    file of ours, in the untracked `.claude/settings.local.json`.
+    file of ours, in the untracked `.claude/settings.local.json`;
+  * one instruction-file convention (sd:11325): the content in `AGENTS.md`,
+    which Codex and opencode read, and `CLAUDE.md` exactly `@AGENTS.md`,
+    which Claude Code follows. A `CLAUDE.md` with content and no
+    `AGENTS.md` moves whole into `AGENTS.md`; one beside an `AGENTS.md`
+    is refused, as only a person can merge the two.
 
 The verb is idempotent: it renders what each file should hold and diffs that
 against what the file holds, so a second run over a stamped repository finds
@@ -72,10 +77,13 @@ import argparse
 import dataclasses
 import difflib
 import json
+import os
 import pathlib
 import re
 import shlex
+import subprocess
 import sys
+import tempfile
 from typing import Any, Callable, Iterable
 from urllib.parse import quote
 
@@ -106,9 +114,13 @@ DASHBOARD_DIR = "docs/dashboard"
 FLEET_PATH = ".github/sd-fleet.json"
 SETTINGS_PATH = ".claude/settings.json"
 LOCAL_SETTINGS_PATH = ".claude/settings.local.json"
+CLAUDE_PATH = "CLAUDE.md"
+AGENTS_PATH = "AGENTS.md"
+#: The whole of a managed repository's CLAUDE.md (sd:11325): Claude Code follows the import.
+CLAUDE_TEXT = "@AGENTS.md\n"
 #: Every path the stamp writes, so every path `.github/sd-fleet.json` may exempt.
 EXEMPTABLE = (ROUTE_PATH, DEPENDABOT_PATH, CHECK_PATH, GITIGNORE_PATH, SETTINGS_PATH,
-              LOCAL_SETTINGS_PATH, LOCAL_BLOCK_PATH, DASHBOARD_DIR)
+              LOCAL_SETTINGS_PATH, LOCAL_BLOCK_PATH, DASHBOARD_DIR, CLAUDE_PATH, AGENTS_PATH)
 
 #: The Claude Code settings baseline (sd:1661, ruling #6991): reads an agent
 #: must not make, in every repository class. Deny rules only, so the file
@@ -345,6 +357,18 @@ class Unread(Exception):
         self.path = path
 
 
+class Ignored(Exception):
+    """A tracked path the stamp read or would write that git ignores in the worktree, naming it (sd:11731).
+
+    Read, an ignored file's text is the operator's and leaks into AGENTS.md, the diff and the JSON;
+    written, its text never reaches the commit. `plan_repo` refuses the repository and prints no text.
+    """
+
+    def __init__(self, path: str) -> None:
+        super().__init__(path)
+        self.path = path
+
+
 @dataclasses.dataclass
 class Plan:
     root: str
@@ -370,8 +394,8 @@ class Tree:
     def __init__(self, root: pathlib.Path, commit: str | None) -> None:
         self.root, self.commit = root, commit
 
-    def text_at(self, rel: str) -> str | None:
-        """`rel`'s text, or None when no file is there.
+    def text_at(self, rel: str, *, exact: bool = False) -> str | None:
+        """`rel`'s text, or None when no file is there; `exact` keeps a worktree file's line endings.
 
         Undecodable when it is not UTF-8, and Unread when git could not read
         it or could not say whether it is there: neither is a missing file.
@@ -381,7 +405,11 @@ class Tree:
         try:
             if self.commit is None:
                 path = self.root / rel
-                return path.read_text(encoding="utf-8") if path.is_file() else None
+                if self.ignored(rel):  # present or not: one answer for the read and the write (sd:11731)
+                    raise Ignored(rel)
+                if not path.is_file():
+                    return None
+                return path.read_bytes().decode("utf-8") if exact else path.read_text(encoding="utf-8")
             kind = sd_lib.git_output(["cat-file", "-t", f"{self.commit}:{rel}"], self.root)
             if kind is None:
                 # Missing, a gitlink (its commit is not in this repository),
@@ -403,6 +431,75 @@ class Tree:
             return text
         except UnicodeDecodeError as error:
             raise Undecodable(rel, error) from error
+
+    def ignored(self, rel: str) -> bool:
+        """Whether git ignores `rel` in the worktree, whether a file is there or not (sd:11731).
+
+        An ignored file's text is the operator's: copied into a tracked file or printed, it leaks.
+        A tracked file it would write never reaches the commit. Git never names a tracked path
+        ignored. A commit holds tracked files only. Unread when git could not say.
+        """
+        return self.commit is None and self._yes(["check-ignore", "-q", "--", rel], rel, yes=0)
+
+    def uncommitted(self, rel: str) -> bool:
+        """Whether `rel` in the worktree differs from HEAD, staged or not; never at a commit (sd:11731).
+
+        A move's source is the committed text: an uncommitted edit may be private, and moved, it is
+        printed in the diff and the JSON. Unread when git could not say.
+        """
+        if self.commit is not None:
+            return False
+        if self._yes(["diff", "--quiet", "HEAD", "--", rel], rel, yes=1):
+            return True
+        # `git diff` trusts the index: a skip-worktree or assume-unchanged entry hides a disk edit
+        # (sd:11964 review). The disk bytes, hashed as `git add` would, must be HEAD's blob.
+        listed = sd_lib.git_output(["ls-tree", "-z", "HEAD", "--", rel], self.root)
+        if listed is None:
+            raise Unread(rel)
+        if not listed:
+            return False  # not in HEAD: an untracked file, which the callers judge on their own
+        path = self.root / rel
+        if not path.is_file() or path.is_symlink():
+            return True
+        disk = sd_lib.git_output(["hash-object", "--", rel], self.root)
+        if disk is None:
+            raise Unread(rel)
+        return disk != listed.split("\t", 1)[0].split(" ")[-1]
+
+    def _yes(self, args: list[str], rel: str, *, yes: int) -> bool:
+        """A git question whose exit 0 or 1 is the answer, `yes` the code that means yes; Unread otherwise."""
+        try:
+            done = subprocess.run(  # fixed argv, no shell; exit 1 is an answer, so not sd_lib.git_output
+                ["git", *args], cwd=str(self.root), capture_output=True, text=True,
+                timeout=sd_lib.GIT_TIMEOUT_SECONDS, check=False,
+                env={**sd_lib.without_fsmonitor(os.environ), "GIT_TERMINAL_PROMPT": "0"})
+        except (OSError, subprocess.SubprocessError, ValueError):
+            raise Unread(rel) from None
+        if done.returncode not in (0, 1):
+            raise Unread(rel)
+        return done.returncode == yes
+
+    def in_index(self, rel: str) -> bool:
+        """Whether git tracks `rel`: always at a commit; in the worktree, by the index. Unread when git could not say.
+
+        A move into AGENTS.md takes a tracked CLAUDE.md only: an untracked one, ignored or not, is the
+        operator's private text, and its move would print and commit it (lead review of sd:11731).
+        """
+        if self.commit is not None:
+            return True
+        listed = sd_lib.git_output(["ls-files", "-z", "--deduplicate", "--", rel], self.root)
+        if listed is None:
+            raise Unread(rel)
+        return listed != ""
+
+    def is_link(self, rel: str) -> bool:
+        """Whether `rel` is a symbolic link, dangling or not; Unread when git could not say."""
+        if self.commit is None:
+            return (self.root / rel).is_symlink()
+        listed = sd_lib.git_output(["ls-tree", "-z", self.commit, "--", rel], self.root)
+        if listed is None:
+            raise Unread(rel)
+        return listed.startswith("120000 ")
 
     def workflows(self) -> list[str]:
         """Every workflow path; Unread when git could not list them (pack sd:7850).
@@ -498,6 +595,15 @@ def owner_slug(remote: str | None) -> str:
     return ""
 
 
+def agents_placeholder(slug: str, root: pathlib.Path | str) -> str:
+    """The `AGENTS.md` the stamp lays where a repository has none; `slug` is the plan's, `owner/name` or the remote.
+
+    `sd-research-kit init-claude-md` replaces exactly these bytes with its template, and nothing else (sd:11731).
+    """
+    name = slug.rsplit("/", 1)[-1] or pathlib.Path(root).name
+    return f"# {name}\n\nInstructions for AI assistants working in this repository.\n"
+
+
 def default_ref(root: pathlib.Path) -> str | None:
     """The commit `origin/HEAD` names, falling back to `origin/main` then `origin/master`."""
     for ref in ("refs/remotes/origin/HEAD", "refs/remotes/origin/main", "refs/remotes/origin/master"):
@@ -585,8 +691,11 @@ def forbids_ci(tree: Tree, gaps: list[dict[str, Any]]) -> str | None:
     for gap in gaps:
         if NO_CI_DECLARED.search(str(gap.get("because", ""))):
             return f"{STATUS_DECLARATION} entry {gap.get('id')!r} says CI is forbidden"
-    if NO_CI_RULE.search(tree.text_at("CLAUDE.md") or ""):
-        return "CLAUDE.md forbids adding CI"
+    # The stamp moves CLAUDE.md's text into AGENTS.md (sd:11325), so the rule
+    # is read in both, or a second stamp lays the workflows it forbids.
+    for path in (CLAUDE_PATH, AGENTS_PATH):
+        if NO_CI_RULE.search(tree.text_at(path) or ""):
+            return f"{path} forbids adding CI"
     return None
 
 
@@ -639,6 +748,67 @@ def pull_request_workflows(tree: Tree, *, besides: Iterable[str]) -> list[str]:
     return found
 
 
+def unmovable(plan: Plan, tree: Tree) -> bool:
+    """Whether a refusal, added here, keeps the instruction files as they are: a link, an untracked
+    CLAUDE.md, or an uncommitted edit to either file."""
+    links = [path for path in (CLAUDE_PATH, AGENTS_PATH) if tree.is_link(path)]
+    for path in links:  # it may point at a shared rules file: never read as ours nor written through
+        plan.refused.append(f"{path}: a symbolic link; the stamp neither writes through it nor moves its "
+                            f"target's text; replace it with a file, then re-run")
+    if links:
+        return True
+    if os.path.lexists(tree.root / CLAUDE_PATH) and tree.commit is None and not tree.in_index(CLAUDE_PATH):
+        plan.refused.append(f"{CLAUDE_PATH}: not tracked by git; the stamp moves only tracked text and prints none "
+                            "of this file; commit it, or move it aside, then re-run")
+        return True
+    # The move's source and the import's target are the committed text: an edit is printed or left behind.
+    dirty = [path for path in (CLAUDE_PATH, AGENTS_PATH) if tree.uncommitted(path)]
+    for path in dirty:
+        plan.refused.append(f"{path}: has uncommitted changes; commit or discard them, then stamp")
+    return bool(dirty)
+
+
+def instruction_changes(plan: Plan, tree: Tree, propose: Callable[[str, str], None]) -> None:
+    """`AGENTS.md` holds the content and `CLAUDE.md` is exactly `@AGENTS.md` (sd:11325).
+
+    Only a lossless change is proposed: a `CLAUDE.md` with content and no
+    `AGENTS.md` moves whole, and a repository with neither gets both. A
+    `CLAUDE.md` with content beside an `AGENTS.md` is refused, so the fleet
+    audit fails it until a person merges the two. Exempting either file in
+    `.github/sd-fleet.json` leaves both alone, so a move is never half made.
+    """
+    if {CLAUDE_PATH, AGENTS_PATH} & exemptions(tree)[0] or unmovable(plan, tree):
+        return
+    # Exact: the text moves byte for byte, CRLF lines too (lead review of sd:11731).
+    claude, agents = tree.text_at(CLAUDE_PATH, exact=True), tree.text_at(AGENTS_PATH, exact=True)
+    # An import needs a target a clean checkout has: in the index, or written here, among the stamp's own
+    # paths. On disk and not ignored is not enough (lane review of sd:11731).
+    loose = agents is not None and tree.commit is None and not tree.in_index(AGENTS_PATH)
+    if claude is not None and claude == agents and not sd_lib.imports_agents(claude):
+        # A move cut after AGENTS.md landed: AGENTS.md holds the tracked CLAUDE.md's text, so it joins the
+        # stamp's paths when the cut left it untracked, and only the import is left to write.
+        if loose:
+            plan.changes.append(Change(AGENTS_PATH, "tracked", None, agents))
+        propose(CLAUDE_PATH, CLAUDE_TEXT)
+        return
+    if loose:
+        plan.refused.append(f"{AGENTS_PATH}: not tracked by git, so a clean checkout would import nothing; the "
+                            "stamp neither imports it nor prints it; commit it, or move it aside, then re-run")
+        return
+    if claude is not None and sd_lib.imports_agents(claude):
+        if agents is None:
+            plan.refused.append(f"{CLAUDE_PATH}: imports {AGENTS_PATH}, which this repository does not have; "
+                                f"write {AGENTS_PATH}, then re-run")
+        return
+    if claude is not None and agents is not None:
+        plan.refused.append(f"{CLAUDE_PATH}: holds its own text beside {AGENTS_PATH}; merge it into {AGENTS_PATH} "
+                            f"and leave {CLAUDE_PATH} as exactly {CLAUDE_TEXT.strip()}, then re-run")
+        return
+    if agents is None:
+        propose(AGENTS_PATH, claude if claude is not None else agents_placeholder(plan.slug, plan.root))
+    propose(CLAUDE_PATH, CLAUDE_TEXT)
+
+
 def tracked_changes(plan: Plan, tree: Tree, propose: Callable[[str, str], None], *, pin: str,
                     owned: bool, self_install: bool, protection: Protection | None = None,
                     ci: str = "github") -> None:
@@ -685,6 +855,7 @@ def tracked_changes(plan: Plan, tree: Tree, propose: Callable[[str, str], None],
                             f"unprotected gap; run: {status_command(tree.root, gaps)}")
 
     propose(GITIGNORE_PATH, gitignore_text(tree.text_at(GITIGNORE_PATH)))
+    instruction_changes(plan, tree, propose)
     settings_change(plan, SETTINGS_PATH, lambda: tree.text_at(SETTINGS_PATH), lambda after: propose(SETTINGS_PATH, after))
 
 
@@ -761,11 +932,17 @@ def plan_repo(root: pathlib.Path, remote: str | None, **kwargs: Any) -> Plan:
     """
     try:
         return _plan_repo(root, remote, **kwargs)
-    except (Undecodable, Unread) as error:
+    except (Undecodable, Unread, Ignored) as error:
         slug = owner_slug(remote)
         tree = kwargs["tree"]
         plan = Plan(root=str(root), slug=slug or (remote or ""), base=tree.commit or f"worktree {tree.root}")
-        why = f"not UTF-8 ({error.reason})" if isinstance(error, Undecodable) else f"could not read it at {tree.commit}"
+        if isinstance(error, Ignored):
+            why = ("ignored and not tracked by git; the stamp moves no text into or out of it and prints "
+                   "none of it; track it, or drop its ignore rule, then re-run")
+        elif isinstance(error, Undecodable):
+            why = f"not UTF-8 ({error.reason})"
+        else:
+            why = f"could not read it at {tree.commit or 'the worktree'}"
         plan.refused.append(f"{error.path}: {why}; the stamp leaves this repository as it is")
         return plan
 
@@ -786,7 +963,7 @@ def _plan_repo(root: pathlib.Path, remote: str | None, *, pin: str, tree: Tree,
     self_install = slug in PACK_SLUGS
 
     def propose(path: str, after: str, where: str = "tracked", before: str | None = None) -> None:
-        current = tree.text_at(path) if where == "tracked" else before
+        current = tree.text_at(path) if where == "tracked" else before  # Ignored on an ignored tracked path
         if current != after:
             plan.changes.append(Change(path, where, current, after))
 
@@ -844,13 +1021,16 @@ def _plan_repo(root: pathlib.Path, remote: str | None, *, pin: str, tree: Tree,
     return plan
 
 
-def _local_text(root: pathlib.Path) -> str | None:
-    """The untracked local block's text, or None; Undecodable when not UTF-8 (pack sd:7812)."""
-    target = root / LOCAL_BLOCK_PATH
+def _local_text(root: pathlib.Path, rel: str = LOCAL_BLOCK_PATH) -> str | None:
+    """An untracked local file's text, or None; Undecodable when not UTF-8 (pack sd:7812).
+
+    Read whether git ignores it or not: the stamp edits it in place, so its text stays in it (sd:11731).
+    """
+    target = root / rel
     try:
         return target.read_text(encoding="utf-8") if target.is_file() else None
     except UnicodeDecodeError as error:
-        raise Undecodable(LOCAL_BLOCK_PATH, error) from error
+        raise Undecodable(rel, error) from error
 
 
 def guest_settings(plan: Plan, root: pathlib.Path, tracked: Callable[[pathlib.Path, str], bool],
@@ -860,10 +1040,9 @@ def guest_settings(plan: Plan, root: pathlib.Path, tracked: Callable[[pathlib.Pa
         plan.refused.append(f"{LOCAL_SETTINGS_PATH}: tracked in this repository; the guest baseline goes "
                             "only into an untracked file")
         return
-    read = Tree(root, None).text_at
-    settings_change(plan, LOCAL_SETTINGS_PATH, lambda: read(LOCAL_SETTINGS_PATH),
+    settings_change(plan, LOCAL_SETTINGS_PATH, lambda: _local_text(root, LOCAL_SETTINGS_PATH),
                     lambda after: propose(LOCAL_SETTINGS_PATH, after, where="local",
-                                          before=read(LOCAL_SETTINGS_PATH)))
+                                          before=_local_text(root, LOCAL_SETTINGS_PATH)))
 
 
 def apply_exemptions(plan: Plan, tree: Tree) -> None:
@@ -969,14 +1148,50 @@ def render_plans(plans: list[Plan], stream: Any, *, dry_run: bool) -> None:
 
 
 def apply(plan: Plan, root: pathlib.Path) -> None:
-    """Write one plan into `root`, the checkout the caller stands in."""
+    """Write one plan into `root`, the checkout the caller stands in, in the order it was proposed.
+
+    Each file is replaced whole (lead review of sd:11731): AGENTS.md is proposed before CLAUDE.md, so the
+    moved text is on disk before CLAUDE.md becomes the import, and a cut leaves each file old or new.
+    """
     for change in plan.changes:
         target = root / change.path
         if change.directory:
             target.mkdir(parents=True, exist_ok=True)
             continue
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(change.after, encoding="utf-8")
+        # AGENTS.md made from CLAUDE.md's text takes CLAUDE.md's mode: a private file stays private.
+        moved = root / CLAUDE_PATH if change.path == AGENTS_PATH and not target.exists() else None
+        replace_whole(target, change.after, like=moved if moved and moved.is_file() else None)
+
+
+def replace_whole(target: pathlib.Path, text: str, *, like: pathlib.Path | None = None) -> None:
+    """Write `text` to a synced scratch file beside `target`, then rename it over `target`.
+
+    The mode is `target`'s own when it exists, else `like`'s, else the default under the process umask. A
+    link is written through, as `write_text` did: renaming over it would leave a regular file holding its
+    target's text, `env` values included, at a tracked path (lead review of sd:11731).
+    """
+    target = pathlib.Path(os.path.realpath(target))
+    source = target if target.is_file() else like
+    mode = source.stat().st_mode & 0o777 if source is not None else new_file_mode()
+    handle, scratch = tempfile.mkstemp(prefix=".sd-stamp-", dir=target.parent)
+    try:
+        with os.fdopen(handle, "wb") as out:
+            out.write(text.encode("utf-8"))
+            out.flush()
+            os.fsync(out.fileno())
+        os.chmod(scratch, mode)
+        os.replace(scratch, target)
+    except BaseException:
+        os.unlink(scratch)
+        raise
+
+
+def new_file_mode() -> int:
+    """The mode `open()` gives a new file: 0o666 under the process umask."""
+    mask = os.umask(0)
+    os.umask(mask)
+    return 0o666 & ~mask
 
 
 Rows = Callable[[], list[tuple[pathlib.Path, str | None]]]
