@@ -1436,8 +1436,8 @@ class LifecycleTests(PluginFixture):
         names no way back, and the update ends it."""
         self.registered()
         old = self.head()
-        for body in ("not json", "[]", json.dumps({"old": "0" * 40, "target": "1" * 40, "branch": 7, "prefixes": []}),
-                     json.dumps({"old": "0" * 40, "target": "1" * 40, "branch": None, "prefixes": {}})):
+        for body in ("not json", "[]", json.dumps({"old": "0" * 40, "targets": "1" * 40, "branch": 7, "prefixes": []}),
+                     json.dumps({"old": "0" * 40, "targets": ["1" * 40], "branch": None, "prefixes": {}})):
             with self.subTest(body=body):
                 self.journal().write_text(body, encoding="utf-8")
                 updated = self.run_sd("plugin", "update")
@@ -1678,6 +1678,44 @@ class LifecycleTests(PluginFixture):
         self.assertIn(f"keeps the settings for aa: {self.beta} does not read, so it may own that prefix", removed.stderr)
         self.assertEqual(self.settings_row("aa.google_account"), "alias")
         self.assertEqual(self.config()["plugins"], [str(self.beta)])
+
+    def test_a_refused_checkout_during_a_re_run_keeps_the_way_back(self) -> None:
+        """Review of sd:12087: a re-run of an update cut off at B wrote a journal for the newer C before git
+        refused that checkout; HEAD stayed at B, the next run ended the journal and took B's changed prefix.
+        The journal names every commit the update moved to, so B still reads as cut off."""
+        self.registered()
+        old = self.head()
+        self.manifest(self.work / "beta", {"prefix": "cc", "interface": 1, "config": ConfigTests.DECLARED})
+        self.push("beta renames its prefix")
+        self.cut_off()
+        (self.checkout / ".git" / "info" / "exclude").write_text("alpha/local.json\n", encoding="utf-8")
+        (self.alpha / "local.json").write_text("mine\n", encoding="utf-8")
+        (self.work / "alpha" / "local.json").write_text("theirs\n", encoding="utf-8")
+        self.push("alpha tracks local.json")
+        refused = self.run_sd("plugin", "update")
+        self.assertEqual(refused.returncode, 1, refused.stdout)
+        self.assertIn("nothing moved", refused.stderr)
+        (self.alpha / "local.json").unlink()
+        again = self.run_sd("plugin", "update")
+        self.assertEqual(again.returncode, 1, again.stdout)
+        self.assertIn("its prefix changed from 'bb' to 'cc'", again.stderr)
+        self.assertEqual(self.head(), old)
+
+    def test_remove_names_no_settings_for_a_prefix_add_would_refuse(self) -> None:
+        """Review of sd:12087: a manifest edited after `add` to a reserved or malformed prefix reached the
+        settings selectors: `sd` named the core's rows and `%` every row. Such a prefix names no settings."""
+        self.with_rows()
+        self.assertEqual(self.run_sd("config", "set", "sd.hub_name", "hub").returncode, 0)
+        for prefix in ("sd", "%"):
+            with self.subTest(prefix=prefix):
+                self.write_config({**self.config(), "plugins": [str(self.alpha), str(self.beta)]})
+                self.manifest(self.beta, {"prefix": prefix, "interface": 1})
+                removed = self.run_in("plugin", "remove", str(self.beta), stdin="y\n")
+                self.assertEqual(removed.returncode, 0, removed.stderr)
+                self.assertNotIn("[y/N]", removed.stderr)
+                self.assertIn("is not a plugin prefix, so it names no settings", removed.stderr)
+                self.assertEqual(self.settings_row("sd.hub_name"), "hub")
+                self.assertEqual(self.settings_row("aa.google_account"), "alias")
 
     def test_a_moved_checkout_is_removed_by_path_and_its_rows_carry_over(self) -> None:
         self.with_rows()

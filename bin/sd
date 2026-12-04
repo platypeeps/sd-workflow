@@ -1367,9 +1367,10 @@ def journal_path(checkout: pathlib.Path) -> pathlib.Path:
 def cut_off_update(journal: pathlib.Path, head: str) -> dict[str, object] | None:
     """The journal of an update cut off after its checkout to `head`, or None; any other journal is ended.
 
-    A file on disk: one that does not read, is not its shape, or names a
-    target HEAD is not at (nothing moved, or HEAD moved since) names no way
-    back.
+    A file on disk: one that does not read, is not its shape, or names no
+    target HEAD is at (nothing moved, or HEAD moved since) names no way back.
+    `targets` is every commit the update moved to: a re-run that names a newer
+    one and is refused its checkout leaves HEAD at the earlier one, still cut off.
     """
 
     try:
@@ -1379,8 +1380,8 @@ def cut_off_update(journal: pathlib.Path, head: str) -> dict[str, object] | None
     except (OSError, ValueError):
         found = None
     prefixes = found.get("prefixes") if isinstance(found, dict) else None
-    if (isinstance(found, dict) and isinstance(found.get("old"), str) and found.get("target") == head
-            and found["old"] != head and isinstance(found.get("branch"), (str, type(None)))
+    if (isinstance(found, dict) and isinstance(found.get("old"), str) and isinstance(found.get("targets"), list)
+            and head in found["targets"] and found["old"] != head and isinstance(found.get("branch"), (str, type(None)))
             and isinstance(prefixes, dict) and all(isinstance(v, str) for v in prefixes.values())):
         return found
     journal.unlink(missing_ok=True)
@@ -1451,7 +1452,9 @@ def update_checkout(checkout: pathlib.Path, members: list[dict[str, object]], co
     members = [{**e, "prefix": was.get(str(e["root"]), e.get("prefix"))} for e in members]
     if target != old:
         if target != back:
-            write_journal(journal, {"old": back, "branch": branch, "target": target, "prefixes": was})
+            # Added to, not replaced: HEAD stays at an earlier target when git refuses this checkout.
+            earlier = pending["targets"] if pending and isinstance(pending["targets"], list) else []
+            write_journal(journal, {"old": back, "branch": branch, "targets": [*earlier, target], "prefixes": was})
         # Git overwrites an ignored file the target tracks unless told not to.
         code, out = plugin_git(checkout, *CHECKOUT, "--quiet", "--detach", target)
         if code:
@@ -1595,6 +1598,10 @@ def removable_settings(entry: dict[str, object], entries: list[dict[str, object]
     root, prefix = str(entry["root"]), entry.get("prefix")
     if not isinstance(prefix, str):
         print(f"sd: {root}'s manifest does not read, so no settings can be named for it", file=sys.stderr)
+        return [], {}
+    if not PREFIX_PATTERN.fullmatch(prefix) or prefix in RESERVED_PREFIXES:
+        # As `add` refuses it: `sd` would name the core's rows, and `%` every row.
+        print(f"sd: {root}'s prefix {prefix!r} is not a plugin prefix, so it names no settings", file=sys.stderr)
         return [], {}
     silent = next((str(e["root"]) for e in entries if e is not entry and not isinstance(e.get("prefix"), str)), None)
     if silent:
