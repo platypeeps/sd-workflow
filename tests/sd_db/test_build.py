@@ -3255,6 +3255,19 @@ class Park(Case):
         self.assertEqual(self.db.execute(rows, (self.items[0],)).fetchone()[0], "cancelled")
         self.assertEqual(self.db.execute(rows, (self.items[1],)).fetchone()[0], "blocked")
 
+    def test_a_run_that_ends_done_cancels_a_done_members_blocked_build(self):
+        """sd:12272. Delivery blocked one member and the run went on to merge; the member was closed by hand while
+        the run held the lease, and the run's own done release left its build blocked, in the queue for days."""
+        rows = "SELECT status FROM build WHERE item = ? AND scope = 'build'"
+        member = self.items[1]
+        self.db.execute("UPDATE build SET status = 'blocked' WHERE item = ? AND scope = 'build'", (member,))
+        transition(self.db, member, "blocked", who="build")
+        transition(self.db, member, "done", who="operator")
+        self.assertEqual(self.db.execute(rows, (member,)).fetchone()[0], "blocked")
+        build.end(self.db, self.bundle["id"], "done", "worktree kept: not clean")
+        self.assertEqual(self.db.execute(rows, (member,)).fetchone()[0], "cancelled")
+        self.assertEqual(self.db.execute(rows, (self.items[0],)).fetchone()[0], "running")
+
     def test_a_block_that_quotes_the_asked_reason_keeps_its_followups_and_park(self):
         """sd:9219 review round 2: a review failure whose text quotes `ASKED` is no question block. Each item
         still gets the followup, and the release parks it."""
