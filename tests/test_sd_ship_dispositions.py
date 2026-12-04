@@ -1149,6 +1149,152 @@ class DispositionTests(unittest.TestCase):
             self.assertEqual(self.prepare()["phase"], "ready_to_send")
         self.assertEqual(self.operation().state["review_clearance"]["kind"], "adjudicated")
 
+    def rebutted_and_cleared(self):
+        """A blocker on src.py rebutted and cleared at its head."""
+        self.blocked()
+        self.accepted()
+        self.assertEqual(self.prepare()["phase"], "ready_to_send")
+
+    def moved_past_a_rebuttal(self, files):
+        """The rebutted head, then a branch commit writing `files`: the branch's own diff changes."""
+        self.rebutted_and_cleared()
+        for name, text in files.items():
+            (self.root / name).write_text(text)
+        fixture._git(self.root, "add", *files)
+        fixture._git(self.root, "commit", "-q", "-m", "fix elsewhere\n\nAuthored-with: human")
+
+    def carried_proposal(self):
+        _, value = self.operation().store.read(self.connection, sd_ship_review.sd_ship_dispositions.key(self.operation()))
+        return value["proposal"]
+
+    def test_a_rejection_carries_across_a_main_merge_far_from_the_branch(self):
+        """sd:11974: the lead rejected a finding and enqueued; the lane's prepare merged main before any
+        clearance at the old head, reviewed the new head, and blocked on the same finding with a new
+        digest, one lane round per main move. Main's commits stay out of the branch's and the cited
+        file's directories, and the branch's own diff is unchanged, so the rebuttal carries."""
+        self.blocked()
+        self.accepted()
+        self.remote.commit_on("main", "far\n\nAuthored-with: human", files={"far/away.txt": "main\n"})
+        result = self.prepare("--catch-up")
+        self.assertEqual(result["phase"], "ready_to_send")
+        state = self.operation().state
+        self.assertEqual(len(state["passes"]), 2, "the merged head is reviewed")
+        self.assertEqual(state["review_clearance"]["kind"], "adjudicated")
+        [row] = self.carried_proposal()["findings"]
+        self.assertEqual(row["response_disposition"], "rebutted")
+        self.assertTrue(row["reason"].startswith(f"Carried from the review of {self.head[:12]}"), row["reason"])
+        self.assertIn("src.py:1 reads the value", row["reason"])
+
+    def test_a_rejection_does_not_carry_to_a_finding_with_another_failing_input(self):
+        """sd:11974 review round 4: the fresh review blocks at the same place with the same summary, but its
+        evidence names another failing input. The rebuttal answered the old input, so nothing carries."""
+        self.blocked()
+        self.accepted()
+        provider = self.programs / "review-fixture"
+        provider.write_text(provider.read_text().replace("python3 src.py: Traceback", "python3 src.py --empty: Traceback"))
+        self.remote.commit_on("main", "far\n\nAuthored-with: human", files={"far/away.txt": "main\n"})
+        with self.assertRaises(ship.Refusal) as caught:
+            self.prepare("--catch-up")
+        self.assertIn("findings", caught.exception.details)
+        self.assertEqual(self.carried_proposal()["bindings"]["head"], self.head, "nothing new is recorded")
+
+    def test_a_rejection_does_not_carry_once_main_changes_a_file_beside_the_cited_one(self):
+        """sd:11974 review, round 3: main can bring a caller of the cited code while the cited file and the
+        branch's diff stay the same. Main's commits beside the cited file, or beside a file the branch
+        changes, carry nothing: the finding is judged again."""
+        self.blocked()
+        self.accepted()
+        self.remote.commit_on("main", "caller\n\nAuthored-with: human", files={"caller.py": "import src\n"})
+        with self.assertRaises(ship.Refusal) as caught:
+            self.prepare("--catch-up")
+        self.assertIn("findings", caught.exception.details)
+        self.assertEqual(self.carried_proposal()["bindings"]["head"], self.head, "nothing new is recorded")
+
+    def main_brings_after_a_rebuttal(self, files):
+        """A rebutted blocker on src.py, then main commits `files` and the lane's prepare catches up."""
+        self.blocked()
+        self.accepted()
+        self.remote.commit_on("main", "main work\n\nAuthored-with: human", files=files)
+        with self.assertRaises(ship.Refusal) as caught:
+            self.prepare("--catch-up")
+        self.assertIn("findings", caught.exception.details)
+        self.assertEqual(self.carried_proposal()["bindings"]["head"], self.head, "nothing new is recorded")
+
+    def test_a_rejection_does_not_carry_once_main_adds_a_caller_in_another_directory(self):
+        """sd:11974 review: a directory is no fence. Main brings a caller of the cited file far from it; the
+        caller can make the rebutted finding true, so nothing carries."""
+        self.main_brings_after_a_rebuttal({"far/caller.py": "import src\n"})
+
+    def test_a_rejection_does_not_carry_once_main_names_the_cited_file_elsewhere(self):
+        """A caller need not be code in the same language: a script naming `src.py` runs it."""
+        self.main_brings_after_a_rebuttal({"far/run.sh": "python3 src.py --all\n"})
+
+    def test_a_rejection_does_not_carry_once_main_drops_a_far_caller(self):
+        """The old side counts too: main editing away a far caller's reference changes what reaches src."""
+        self.remote.commit_on("main", "caller\n\nAuthored-with: human", files={"far/caller.py": "import src\n"})
+        fixture._git(self.root, "fetch", "-q", "origin")
+        fixture._git(self.root, "merge", "-q", "--no-edit", "origin/main")
+        self.main_brings_after_a_rebuttal({"far/caller.py": "pass\n"})
+
+    def test_a_rejection_does_not_carry_once_the_branch_changes_another_file(self):
+        """sd:11974 review: a caller of the cited code can change while the cited file stays the same; the
+        rebuttal answered the old branch, so a branch whose own diff moved is reviewed on its findings."""
+        self.moved_past_a_rebuttal({"caller.py": "import src\n"})
+        with self.assertRaises(ship.Refusal) as caught:
+            self.prepare()
+        self.assertIn("findings", caught.exception.details)
+
+    def test_a_rejection_does_not_carry_once_the_cited_file_changes(self):
+        """sd:11974: the rebuttal answered lines that are no longer there, so the finding blocks again."""
+        self.moved_past_a_rebuttal({"src.py": "changed = 1\n"})
+        with self.assertRaises(ship.Refusal) as caught:
+            self.prepare()
+        self.assertIn("findings", caught.exception.details)
+
+    def test_a_rejection_does_not_carry_past_a_review_restart(self):
+        """sd:11974 review: `--restart-review` sets the old passes aside, and with them the rebuttals that
+        answered them; the restarted review is judged on its own findings."""
+        self.rebutted_and_cleared()
+        fixture._git(self.root, "commit", "-q", "--amend", "-m", "reworded\n\nAuthored-with: human")
+        with self.assertRaises(ship.Refusal) as caught:
+            self.prepare("--restart-review", "the head was reworded")
+        self.assertIn("findings", caught.exception.details)
+        self.assertEqual(self.carried_proposal()["bindings"]["head"], self.head, "nothing new is recorded")
+
+    def test_a_finding_matches_only_on_its_exact_path_line_and_summary(self):
+        same = sd_ship_review.sd_ship_dispositions.same_finding
+        old = {"path": "a.py", "line": 3, "summary": "x y z"}
+        self.assertTrue(same(old, dict(old)))
+        for new in ({"path": "a.py", "line": 4, "summary": "x y z"}, {"path": "b/a.py", "line": 3, "summary": "x y z"},
+                    {"path": "a.py", "line": 3, "summary": "x y"}, {"path": "", "line": 3, "summary": "x y z"},
+                    {"path": "a.py", "line": 3, "summary": ""}, {"path": None, "line": 3, "summary": "x y z"},
+                    {"path": "a.py", "line": 3, "summary": ["x"]}):
+            with self.subTest(new=new):
+                self.assertFalse(same(old, new))
+        self.assertFalse(same(None, {"path": "a.py", "line": 3, "summary": "x"}))
+        cited = {"path": "a.py", "line": 3, "summary": "x", "instances": ["a.py:3", "b.py:9"]}
+        self.assertTrue(same(cited, dict(cited)))
+        self.assertFalse(same(cited, {**cited, "instances": ["a.py:3", "c.py:1"]}), "another place is cited")
+
+    def test_a_finding_with_another_failing_input_is_another_finding(self):
+        """sd:11974 review rounds 4 and 5: a rebuttal answers the finding it was shown, whole. Any field
+        that differs, by one space or by type, or that only one side has, makes another finding; only
+        the reader's name may differ."""
+        same = sd_ship_review.sd_ship_dispositions.same_finding
+        old = {"severity": "high", "path": "a.py", "line": 3, "family": "correctness", "disposition": "blocking",
+               "summary": "x fails", "evidence": "run f('') -> crash", "backend": "one"}
+        self.assertTrue(same(old, {**old, "backend": "two", "backends": ["two", "one"]}), "another reader, same finding")
+        for change in ({"evidence": "run f(' ') -> crash"}, {"evidence": "run f('')\n-> crash"},
+                       {"evidence": "run f('\u00e9') -> crash"}, {"evidence": None}, {"evidence": ["run f('')"]},
+                       {"summary": "x  fails"}, {"severity": "critical"}, {"family": "security"},
+                       {"line": 3.0}, {"repro": "f(None)"}):
+            with self.subTest(change=change):
+                self.assertFalse(same(old, {**old, **change}))
+                self.assertFalse(same({**old, **change}, old))
+        odd = {**old, "evidence": ["run f('')"]}
+        self.assertFalse(same(odd, {**old, "evidence": {"run": "f(None)"}}), "two shapes that are not text")
+        self.assertFalse(same({**old, "line": 1}, {**old, "line": True}), "1 is not True")
+
 
 sd_ship_review = importlib.import_module("sd_ship_review")
 

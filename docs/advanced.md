@@ -20,6 +20,12 @@ A protection read that fails is reported `unknown` and prints nothing.
 A repository whose `status` declaration or `CLAUDE.md` rule forbids CI gets no workflow.
 A repository whose `repo.ci` row says `local` gets no workflow either, from
 the stamp or from `setup-github`; see [WORKFLOW.md § No-CI mode](workflow-reference.md#no-ci-mode).
+It keeps one instruction-file convention (sd:11325): the content in
+`AGENTS.md`, and `CLAUDE.md` exactly `@AGENTS.md`. A `CLAUDE.md` with
+content and no `AGENTS.md` moves whole into `AGENTS.md`; a repository with
+neither gets both. A `CLAUDE.md` with content beside an `AGENTS.md`, or an
+import with no `AGENTS.md`, is refused, so the dry-run audit fails it until
+someone merges the two by hand.
 A repository declines any of these files once, in a tracked
 `.github/sd-fleet.json` holding `{"exempt": ["<path>", ...]}`; the stamp
 names each exempt path and never proposes it, and a file that does not read

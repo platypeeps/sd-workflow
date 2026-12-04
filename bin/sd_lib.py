@@ -554,6 +554,13 @@ def sibling(module_name: str, filename: str):
     return module
 
 
+def imports_agents(text: str) -> bool:
+    """`text` is a `CLAUDE.md` whose first line imports `AGENTS.md`; lines after it, such as a research
+    repo's `Mirror:` URL, are the shim's own and leave `AGENTS.md` the instructions (sd:11964)."""
+    lines = text.strip().splitlines()
+    return bool(lines) and lines[0].strip() == "@AGENTS.md"
+
+
 def git_output(args: list[str], root: pathlib.Path) -> str | None:
     """`git <args>` in `root`: stripped stdout, or None when git cannot answer.
 

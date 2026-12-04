@@ -63,8 +63,9 @@ a document.
 
 ## Workflow
 
-Before the first step, once per repo: if the checkout has no `CLAUDE.md`, lay one.
-This is repo setup, and it is the only time the template is written.
+Before the first step, once per repo, lay the template
+unless `sd-research-kit review` finds the template (a stamped `CLAUDE.md`
+alone is no sign). This is repo setup, the only time the template is written.
 
 ```bash
 sd-research-kit init-claude-md
@@ -72,7 +73,8 @@ sd-research-kit init-claude-md
 
 It writes this repository's own `CLAUDE.md`, copied from the pack's
 `templates/CLAUDE.md`, and refuses if a copy is already there. A `CLAUDE.md`
-that is only `@AGENTS.md` gets the copy in `AGENTS.md`. There is
+that is only `@AGENTS.md` gets the copy in `AGENTS.md`, replacing the fleet
+stamp's placeholder; an `AGENTS.md` with its own text is refused. There is
 deliberately no re-sync verb: a repo legitimately states parts of the template
 differently, and a writer that merged the template back over an existing copy
 would undo that silently. After the first copy the file is managed by
