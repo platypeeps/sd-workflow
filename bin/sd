@@ -1250,7 +1250,8 @@ def check_lock(manifest_path: pathlib.Path, computed: dict[str, object] | None =
         drifted.append(MANIFEST_NAME)
     now = computed["vendor"]
     assert isinstance(now, dict)  # compute_lock builds it; narrows for the type checker
-    was = recorded.get("vendor") if isinstance(recorded.get("vendor"), dict) else {}
+    vendor = recorded.get("vendor")
+    was = vendor if isinstance(vendor, dict) else {}
     for name in sorted(set(was) | set(now)):
         if was.get(name) != now.get(name):
             drifted.append(f"vendor.{name}")
