@@ -193,7 +193,7 @@ class KissAudit(unittest.TestCase):
         self.assertTrue(text.startswith("# "))
         self.assertIn("sd-db repo list", text)
         self.assertIn("Change nothing else", text)
-        self.assertIn("at most 10", text)
+        self.assertIn("10 question notes", text)
         self.assertNotRegex(text, r"~/|/(Users|Volumes)/|sd-workflow|repos/system")
 
     def test_each_audit_command_is_one_the_cli_takes(self):
@@ -288,7 +288,7 @@ class KissAuditRuns(unittest.TestCase):
     def test_the_weekly_ref_holds_all_week_and_questions_are_not_refiled(self):
         text = reference("sd-next", "kiss-audit.md")
         self.assertIn("the Monday that starts this week", text)
-        self.assertIn("at most 10 in all", text)
+        self.assertIn("10 question notes, earlier ones included", text)
 
     # Class pass, round 3 (sd:11440): a rerun decided what to resume from what it derived again (a window
     # relative to now, question wording, live lane state), not from what the first run recorded. Each
@@ -317,13 +317,26 @@ class KissAuditRuns(unittest.TestCase):
         self.assertNotIn("same first line", text)
         self.assertIn("starts `[<n>] `", text)
 
-    def test_a_grill_an_older_procedure_seeded_is_left_alone(self):
-        """Round 4 (sd:11440): the job this file replaces filed untagged questions and no end mark, so its open
-        grill read as unfinished and step 5, matching `[n] ` alone, asked each of its questions again."""
-        opening = reference("sd-next", "kiss-audit.md").split("## Open with", 1)[1].split("## 1. ", 1)[0]
-        rule = "A question note that does not start `[<n>] ` means an older procedure seeded the item: leave it"
-        self.assertIn(rule, opening)
-        self.assertLess(opening.index(rule), opening.index("seed it as step 5 says"))
+    # Class pass, round 5 (sd:11440): a run stopped halfway left a state no rerun recovers. Instances, read
+    # from the file's writes: the grill add (one call, a ref refusal), the skill-retire add (one call), each
+    # question note, the end mark, and a grill the older job seeded and never marked. Two lacked a recovery.
+
+    def test_a_grill_an_older_procedure_seeded_is_resumed_not_left(self):
+        """Round 5 (sd:11440): round 4 left any grill with an untagged question, so one the older job seeded
+        and stopped halfway never received its remaining questions, and never got its end mark."""
+        text = reference("sd-next", "kiss-audit.md")
+        opening = text.split("## Open with", 1)[1].split("## 1. ", 1)[0]
+        seed = text.split("## 5. Seed the questions", 1)[1]
+        self.assertNotIn("leave it, whatever else it holds", opening)
+        self.assertIn("an older procedure seeded the item and filed no end mark: it is unfinished too", opening)
+        self.assertIn("skip a line one of its untagged questions already asks about", seed)
+
+    def test_a_rerun_counts_the_questions_already_filed_toward_ten(self):
+        """Round 5 (sd:11440): a run stopped after its 10th question and before the mark; the rerun, counting
+        only what it filed itself, asked 10 more from lines 11 to 20."""
+        seed = reference("sd-next", "kiss-audit.md").split("## 5. Seed the questions", 1)[1]
+        self.assertNotIn("at most 10 in all", seed)
+        self.assertIn("stop when the item holds 10 question notes, earlier ones included", seed)
 
     def test_an_interrupted_grill_is_told_from_a_finished_one_and_resumed(self):
         """Run the prescribed commands: add, one tagged question, stop; the rerun's reads show what is left."""

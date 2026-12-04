@@ -21,8 +21,8 @@ The audit's window is those 7 days, so every run this week reads the same commit
 
 1. Run `sd store items --grep 'KISS audit and grill' --open --json` and take each row whose `ref` field starts `grill:`, of any week.
    For each, run `sd note list <id>` with its numeric id. A comment note whose text is exactly `grill seeded` means its questions are all filed: leave it.
-   A question note that does not start `[<n>] ` means an older procedure seeded the item: leave it, whatever else it holds; its questions carry no line number to match.
-   With neither, the item is unfinished: seed it as step 5 says, before anything else.
+   Without that note the item is unfinished: seed it as step 5 says, before anything else.
+   A question note that does not start `[<n>] ` means an older procedure seeded the item and filed no end mark: it is unfinished too.
 2. Run `sd store items --ref grill:<YYYY-MM-DD> --json`. When it lists an item, this week's audit is filed: skip steps 1, 3 and 4.
 3. Run `sd store items --ref skill-retire:<YYYY-MM-DD> --json`. When it lists an item, this week's is filed: skip step 2.
 
@@ -64,7 +64,9 @@ The body is the record every later step reads: put each finding in it, and nothi
 This step is the same for a new item and for one an earlier run left unfinished.
 Run `sd task show <id> --json` for the item's body (the `text` in `item.body`; the plain form prints none) and `sd note list <id>` for its notes; ask from that body, never from a second read of the repositories.
 Line `<n>` of the body is finding `<n>`, and its question starts `[<n>] `.
-Go down the body from line 1, at most 10 in all: skip a line when a question note, open or answered, starts with its `[<n>] `; else file its question.
+Go down the body from line 1, and stop when the item holds 10 question notes, earlier ones included.
+Skip a line when a question note, open or answered, starts with its `[<n>] `; on an item an older procedure seeded, also skip a line one of its untagged questions already asks about, and a line that is no finding.
+Else file its question.
 File each with one `sd task note N --kind question --body='[<n>] <question>'` call; its body is that line, then a line `Option: <recommended> (Recommended)` and a line `Option: <other>`.
 After the last one, run `sd task note N --body='grill seeded'`: the mark that tells a finished grill from an interrupted one.
 A run that stops before the mark leaves the item unfinished, and the next run's opening step finishes it.
