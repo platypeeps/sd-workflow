@@ -52,7 +52,7 @@ def fill(connection) -> dict[str, int]:
     add_note(connection, asked, "question", "Which store holds the rows?\nOption: Pack (Recommended)\nOption: Database")
     for number in range(1, 8):
         owed = item(f"owed{number}", f"Owed work number {number}", repo=LIB, priority=number % 3)
-        add_note(connection, owed, "followup", f"Chase the vendor about {number}")
+        add_note(connection, owed, "action", f"Chase the vendor about {number}")
     shipped = item("shipped", "Ship the parser", repo=APP, status="in_progress")
     transition(connection, shipped, "done", who="sd-ship", reason=f"delivered at {SHA} on origin/main")
     add_note(connection, shipped, "comment", f"Code delivery https://github.com/example-owner/app/pull/42 at {SHA}")
@@ -84,7 +84,7 @@ GATE = {"holders": [{"slot": 1, "pid": 7, "label": "app tests", "since": "2026-0
         "waiters": [{"place": 1, "pid": 8, "label": "lib tests", "since": "2026-09-06T17:58:00Z", "cwd": "/tmp"}]}
 
 TODAY = """\
-1 attention · 0 on this machine · 1 decisions · 2 landing · 2 queues · 1 delivered · 1 planned this week · 1 blocked · 8 unscheduled · 7 followups · 1 work
+1 attention · 0 on this machine · 1 decisions · 2 landing · 2 queues · 1 delivered · 1 planned this week · 1 blocked · 8 unscheduled · 7 actions · 1 work
 
 Attention (1)
 ID  Repo  State     Why             Title                           When
@@ -137,7 +137,7 @@ ID  Repo  State     Priority  Title               When
 #9  lib   planning  P1        Owed work number 7  5 d ago
 … 3 more
 
-Followups (7)
+Actions (7)
 ID  Repo  State     Note  Title                     When
 --  ----  --------  ----  ------------------------  -------
 #3  lib   planning  #5    Chase the vendor about 1  3 h ago

@@ -318,12 +318,12 @@ def capture_followup(connection, *, followup_of=None, who, **values):
 
 def _shown_followups(values):
     """The followup note ids Done, resolve all names (sd:10429): the ones its confirm showed; None when not asked."""
-    if "resolve_followups" not in values:
+    if "resolve_actions" not in values:
         return None
-    named = values["resolve_followups"]
+    named = values["resolve_actions"]
     if (values["status"] != "done" or not isinstance(named, list) or not named
             or any(type(note) is not int or not 1 <= note <= 9223372036854775807 for note in named)):
-        raise ValueError("resolve_followups is the list of followup note ids the confirm showed, with done only.")
+        raise ValueError("resolve_actions is the list of followup note ids the confirm showed, with done only.")
     return named
 
 
@@ -334,18 +334,18 @@ def _refuse_unseen(connection, item, revision, named):
     done, as `workflow.change_status` decides. The caller's transaction holds this read and the close.
     """
     state = workflow._checked_state(connection, item, revision)
-    unseen = [note["id"] for note in state["notes"] if note["kind"] == "followup" and not note["resolved_at"]
+    unseen = [note["id"] for note in state["notes"] if note["kind"] == "action" and not note["resolved_at"]
               and not workflow.machine_followup(note) and note["id"] not in named]
     if unseen:
         raise workflow.WorkflowError(
-            "the confirm did not show " + ", ".join(f"followup {note}" for note in unseen)
+            "the confirm did not show " + ", ".join(f"action {note}" for note in unseen)
             + "; nothing was resolved: read the item again and confirm Done, resolve all once more")
 
 
 def _acknowledge_report(connection, item, *, expected_revision):
     """The Reports page's Acknowledge: the ingest's own followup goes with the report, a person's refuses (sd:3533, sd:4755).
 
-    The pack's `resolve_followups=True` resolves every open followup since sd:4722, and its `reopen` opens none
+    The pack's `resolve_actions=True` resolves every open followup since sd:4722, and its `reopen` opens none
     again, so a one-click call would close a person's work for good. The ingest's followup is the one whose
     `session` is `INGEST_SESSION` and whose text `_ingest_followup_for` derives from the report's own fields,
     the rule the pack's `resolve_ingest_followups` used before sd:4722. One transaction holds the check and the
@@ -356,18 +356,20 @@ def _acknowledge_report(connection, item, *, expected_revision):
     with workflow.transaction(connection):
         state = workflow._checked_state(connection, item, expected_revision)
         ingests = reporting._ingest_followup_for(state["item"]["fields"])
-        blocking = [note["id"] for note in state["notes"] if note["kind"] == "followup" and not note["resolved_at"]
+        blocking = [note["id"] for note in state["notes"] if note["kind"] == "action" and not note["resolved_at"]
                     and (note["session"] != reporting.INGEST_SESSION or note["body"] != ingests)]
         if blocking:
-            raise workflow.WorkflowError("resolve the report's followups before acknowledging it: "
-                                         + "; ".join(f"resolve followup {note}" for note in blocking))
+            raise workflow.WorkflowError("resolve the report's actions before acknowledging it: "
+                                         + "; ".join(f"resolve action {note}" for note in blocking))
         return reporting.acknowledge(connection, item, expected_revision=expected_revision, who="dashboard",
-                                     resolve_followups=True)
+                                     resolve_actions=True)
 
 
-#: The reason `reporting.acknowledge` writes on its `<status> -> done by <who>` note: `resolved followup(s) <ids>`
-#: since sd:4722, `resolved the ingest's followup(s) <ids>` before it, so a report an older pack acknowledged undoes too.
-_ACKNOWLEDGED_FOLLOWUPS = re.compile(r"\w+ -> done by .*?: resolved (?:the ingest's )?followups? ([0-9]+(?:, [0-9]+)*)")
+#: The reason `reporting.acknowledge` writes on its `<status> -> done by <who>` note: `resolved action(s) <ids>`
+#: since sd:11276, `resolved followup(s) <ids>` since sd:4722, `resolved the ingest's followup(s) <ids>` before
+#: it, so a report an older pack acknowledged undoes too: stored notes keep the words they were written with.
+_ACKNOWLEDGED_FOLLOWUPS = re.compile(
+    r"\w+ -> done by .*?: resolved (?:the ingest's )?(?:followups?|actions?) ([0-9]+(?:, [0-9]+)*)")
 
 
 def _reopen_report(connection, item, *, expected_revision):
@@ -388,7 +390,7 @@ def _reopen_report(connection, item, *, expected_revision):
         named = _ACKNOWLEDGED_FOLLOWUPS.fullmatch(acknowledged)
         resolved = {int(note) for note in named[1].split(", ")} if named else set()
         for note in state["notes"]:
-            if note["id"] in resolved and note["kind"] == "followup" and note["resolved_at"]:
+            if note["id"] in resolved and note["kind"] == "action" and note["resolved_at"]:
                 writes.reopen_note(connection, note["id"])
         return workflow.item_state(connection, item)
 
@@ -702,7 +704,7 @@ def action_route(path, payload, *, principal, operations_backend=None, services_
                                    if _base_kind(connection, number) else
                                    workflow.edit_item(connection, number, values, **options))
     if entity == "items" and suffix == "/status":
-        if set(values) - {"status", "reason", "resolve_followups"} or "status" not in values:
+        if set(values) - {"status", "reason", "resolve_actions"} or "status" not in values:
             raise ValueError("A status and optional reason are required.")
         named = _shown_followups(values)
 

@@ -116,11 +116,11 @@ def _line(note: sqlite3.Row, *, with_item: bool, repo: str) -> str:
 def _header(items: list[sqlite3.Row], scope: str, branch: str | None, repo: str) -> str:
     if scope == "branch" and len(items) == 1:
         item = items[0]
-        return f"Open followups and questions on {item['title']} ({item_ref(item['id'], repo)}, branch {branch}):"
+        return f"Open actions and questions on {item['title']} ({item_ref(item['id'], repo)}, branch {branch}):"
     if scope == "branch":
-        return f"Open followups and questions on the {len(items)} items on branch {branch}:"
+        return f"Open actions and questions on the {len(items)} items on branch {branch}:"
     return (
-        f"Open followups and questions across {len(items)} live items in {repo} "
+        f"Open actions and questions across {len(items)} live items in {repo} "
         f"(no item is on the checked-out branch):"
     )
 

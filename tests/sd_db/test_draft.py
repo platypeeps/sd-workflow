@@ -170,6 +170,25 @@ class Claim(Case):
         self.assertIsNone(self.claim(available={**ROOM, "machine": 0, "why": "the load was not read"}))
         self.assertEqual(self.count("SELECT COUNT(*) FROM runner_run"), 0)
 
+    def test_a_paused_repositorys_draft_stays_queued_while_another_repositorys_claims(self):
+        """sd:11820 review: the draft claim took the oldest queued draft whatever its repository's pause."""
+        upsert_repo(self.db, "/fixture/b", remote="/fixture/remote-b", managed=1)
+        _, held = self.queued()
+        other, _ = self.queued(repo="/fixture/b")
+        build.set_paused(self.db, A, True, by="operator")
+        run = self.claim()
+        self.assertEqual(self.db.execute("SELECT item FROM build WHERE id = ?", (run["build"],)).fetchone()[0], other)
+        self.assertEqual(self.db.execute("SELECT status FROM build WHERE id = ?", (held,)).fetchone()[0], "queued")
+
+    def test_a_paused_repositorys_draft_waits_and_resume_claims_it(self):
+        """sd:11820 review: a paused draft is neither claimed nor cancelled; Resume claims it."""
+        _, held = self.queued()
+        build.set_paused(self.db, A, True, by="operator")
+        self.assertIsNone(self.claim())
+        self.assertEqual(self.db.execute("SELECT status FROM build WHERE id = ?", (held,)).fetchone()[0], "queued")
+        build.set_paused(self.db, A, False, by="operator")
+        self.assertEqual(self.claim()["build"], held)
+
     def test_a_moved_item_ends_its_draft_cancelled(self):
         moved, build = self.queued()
         transition(self.db, moved, "ready", who="operator")
@@ -304,7 +323,7 @@ class Reap(Case):
         self.assertEqual(second[0]["retry"], None)
         self.assertEqual(self.db.execute("SELECT status FROM build WHERE id = ?", (build_id,)).fetchone()[0],
                          "blocked")
-        followups = [note["body"] for note in self.notes(item) if note["kind"] == "followup"]
+        followups = [note["body"] for note in self.notes(item) if note["kind"] == "action"]
         self.assertEqual(len(followups), 1)
         self.assertTrue(followups[0].startswith("Draft blocked: draft run"))
         self.assertEqual(self.status(item), "planning", "a blocked draft leaves the item planning")
