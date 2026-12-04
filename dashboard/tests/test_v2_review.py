@@ -1188,27 +1188,30 @@ class TheSuggestion(ScreenCase):
         root = self.checkout("apps", only_second)
         task = self.item("A private title", repo=str(root))
         row = {"text": "Priority?", "evidence": ["Kind: task"], "options": ["yes", "no"]}
+        # A mention adds a line to pass; the batch's own repository, with no line, says where the row is from. The
+        # priority sweep files with no repository: there the subject's item is the source.
+        plain = str(Path(self.tmp.name) / "system")
         cases = {
-            "the subject is an item of that repository": batch("S1", source="sweep", questions=[
+            "the subject is an item of that repository": batch("S1", queue="priority", source="sweep", questions=[
                 {**row, "subject": f"sd:{task}"}]),
-            "the text names an item of that repository": batch("S2", source="sweep", questions=[
+            "the text names an item of that repository": batch("S2", source="sweep", repo=plain, questions=[
                 {**row, "subject": "none", "text": f"Priority for sd:{task}: a title"}]),
-            "the evidence names an item of that repository": batch("S3", source="sweep", questions=[
+            "the evidence names an item of that repository": batch("S3", source="sweep", repo=plain, questions=[
                 {**row, "subject": "none", "evidence": [f"See sd:{task}"]}]),
             "the header's Source names that checkout": batch("S4", source="apps@1a2b3c4", questions=[
                 {**row, "subject": "none"}]),
-            "the subject names that checkout": batch("S5", source="sweep", questions=[
+            "the subject names that checkout": batch("S5", source="sweep", repo=plain, questions=[
                 {**row, "subject": "example.test/apps@1a2b3c4:file.py"}]),
-            "the evidence names that checkout's path": batch("S6", source="sweep", questions=[
+            "the evidence names that checkout's path": batch("S6", source="sweep", repo=plain, questions=[
                 {**row, "subject": "none", "evidence": [f"Repo: {root}"]}]),
         }
         # Round 4: no cap on the references read; the private one comes 51st, and in each form an item is named in.
         many = " ".join(f"sd:{number}" for number in range(900001, 900051))
-        cases["the item is the 51st reference"] = batch("S7", source="sweep", questions=[
+        cases["the item is the 51st reference"] = batch("S7", source="sweep", repo=plain, questions=[
             {**row, "subject": "none", "evidence": [f"{many} sd:{task}"]}])
-        cases["the item is named item:N"] = batch("S8", source="sweep", questions=[
+        cases["the item is named item:N"] = batch("S8", queue="priority", source="sweep", questions=[
             {**row, "subject": f"item:{task}"}])
-        cases["the item is named SD:N"] = batch("S9", source="sweep", questions=[
+        cases["the item is named SD:N"] = batch("S9", source="sweep", repo=plain, questions=[
             {**row, "subject": "none", "text": f"Priority for SD:{task}"}])
         for label, filed in cases.items():
             with self.subTest(label):
@@ -1253,6 +1256,37 @@ class TheSuggestion(ScreenCase):
         cases = {"a Kev label file": kev,
                  "no repository and none named": batch("U1", source="sweep", questions=[row]),
                  "a Source no row registers": batch("U2", source="gone@1a2b3c4", repo=str(ours), questions=[row])}
+        for label, filed in cases.items():
+            with self.subTest(label):
+                self.assertEqual(self.asked(filed), [])
+        self.assertEqual(self.judgments(), [])
+
+    def test_a_repository_a_row_only_mentions_is_never_its_source(self):
+        """Last round of build/sd-3023. Class: a repository the row's own words mention was taken as where the row
+        came from, so a private Kev document that names a work item, a path or `name@` of a checkout that allows the
+        entry was sent under that checkout's consent. A mention adds a line to pass; only what the filer declared
+        (the batch's repository, its Source, a priority row's item) says where the material is from."""
+        ours = self.checkout("ours", "first@first.example.test")
+        task = self.item("An open task", repo=str(ours))
+
+        def kev(name, **line):
+            found = {"id": "span:a", "document": "A private document.", "proposed_label": "",
+                     "question": {"instructions": "Label it.", "options": {"keep": "Keep."}}, **line}
+            return review.from_kev(json.dumps(found), batch=name, mode="open", source="kev:labels.jsonl")
+
+        row = {"text": "Right?", "evidence": [], "options": ["yes", "no"]}
+        cases = {
+            "a Kev document names a work item": kev("M1", document=f"See sd:{task} for the private detail."),
+            "a Kev document names a registered path": kev("M2", document=f"Read in {ours} last week."),
+            "a Kev id reads as an item": kev("M3", id=f"sd:{task}"),
+            "a Kev id reads as a checkout": kev("M4", id="ours@1a2b3c4:span"),
+            "a Kev judge names a work item": kev("M5", judges=[{"model": "m", "label": "keep",
+                                                                "rationale": f"as sd:{task} says"}]),
+            "a labels row's subject reads as an item": batch("M6", source="sweep", questions=[
+                {**row, "subject": f"sd:{task}"}]),
+            "a labels row's evidence names a path": batch("M7", source="sweep", questions=[
+                {**row, "subject": "none", "evidence": [f"Repo: {ours}"]}]),
+        }
         for label, filed in cases.items():
             with self.subTest(label):
                 self.assertEqual(self.asked(filed), [])

@@ -126,45 +126,55 @@ def _names_path(text: str, path: str) -> bool:
 
 
 def sources(connection, found: dict, question: dict) -> list[str] | None:
-    """Every repository the row's material comes from, as paths: the consent is read for each (review, round 3).
-    None when a source is not known, so no repository's `reviewers` line can be read and the row is not sent on the
-    machine's policy alone (review at 091e67f2b, class pass of build/sd-3023): a Source that names a checkout as
-    `name@` no row registers, an adversarial batch whose Source names none, and a row of no known repository at all
-    (a Kev label file, a batch with no repository whose rows name none).
+    """Every repository whose `reviewers` line the row must pass, as paths; None when its source is not known, so the
+    row is not sent on the machine's policy alone (review at 091e67f2b; class passes of build/sd-3023).
 
-    The batch's own, and each a row names: the registered checkout its header's Source or its subject names
-    (`name@commit`), each work item named `sd:N` in its subject, text or evidence (the priority sweep files a batch with
-    no repository whose rows carry each task's title and path), and each registered path written in them. A name two
-    checkouts share is both.
+    Where the material is from is what its filer declared, never what the row's words mention: the batch's
+    repository, the registered checkout its header's Source names (`name@commit`), and in the priority sweep's queue,
+    which files with no repository, the work item its subject is (`sd:N`). With none of those the source is not
+    known: a Kev label file, whose documents come from no repository the batch records, stays unsent whatever a
+    document says. So does a Source that names a checkout no row registers, and an adversarial batch whose Source
+    names none: its evidence was read in that checkout, not the repository it is filed under.
+
+    A mention only adds a line to pass: the checkout a subject names (`name@commit`), each work item named `sd:N` in
+    the subject, text or evidence, and each registered path written whole in them. A name two checkouts share is both.
     """
     from pathlib import Path
 
     from sd_db import repos
+    from sd_db.priority_sweep import QUEUE as PRIORITY_QUEUE
 
     from .adversarial import QUEUE as ADVERSARIAL_QUEUE
 
-    shown = [str(question.get("subject") or ""), str(question.get("text") or ""),
-             *(str(line) for line in question.get("evidence") or [])]
+    subject = str(question.get("subject") or "")
+    shown = [subject, str(question.get("text") or ""), *(str(line) for line in question.get("evidence") or [])]
     registered = [row["path"] for row in repos.registered(connection)]
-    origin = str(found["header"].get("source") or "")
-    named = {Path(str(word).partition("@")[0].strip()).name
-             for word in (origin, question.get("subject")) if word and "@" in str(word)}
-    # An adversarial batch's evidence was read in the checkout its Source names, not the repository it is filed under.
+    origin, queue = str(found["header"].get("source") or ""), found["header"].get("queue")
     home = Path(origin.partition("@")[0].strip()).name if "@" in origin else ""
-    if (home or found["header"].get("queue") == ADVERSARIAL_QUEUE) \
-            and not any(Path(path).name == home for path in registered):
+    if (home or queue == ADVERSARIAL_QUEUE) and not any(Path(path).name == home for path in registered):
         return None
-    paths = {found["header"].get("repo"), found["item"]["repo"]}
-    paths.update(path for path in registered if Path(path).name in named
+
+    def of_items(texts: list[str]) -> set:
+        # A number past SQLite's integers names no item; a longer run of digits is cut to one that is past them.
+        items = sorted({number for number in (int(digits[:20]) for text in texts for digits in _ITEM.findall(text))
+                        if number <= MAX_ID})
+        out: set = set()
+        for start in range(0, len(items), ITEMS_A_READ):
+            some = items[start:start + ITEMS_A_READ]
+            out.update(row[0] for row in connection.execute(
+                f"SELECT repo FROM item WHERE id IN ({', '.join('?' for _ in some)})", some))
+        return out
+
+    declared = {found["item"]["repo"], *(path for path in registered if home and Path(path).name == home)}
+    if queue == PRIORITY_QUEUE and _ITEM.fullmatch(subject.strip()):
+        declared |= of_items([subject])
+    if not any(declared):
+        return None
+    mentioned = Path(subject.partition("@")[0].strip()).name if "@" in subject else None
+    paths = declared | of_items(shown)
+    paths.update(path for path in registered if Path(path).name == mentioned
                  or any(_names_path(text, form) for text in shown for form in {path, str(Path(path).expanduser())}))
-    # A number past SQLite's integers names no item; a longer run of digits is cut to one that is past them.
-    items = sorted({number for number in (int(digits[:20]) for text in shown for digits in _ITEM.findall(text))
-                    if number <= MAX_ID})
-    for start in range(0, len(items), ITEMS_A_READ):
-        some = items[start:start + ITEMS_A_READ]
-        paths.update(row[0] for row in connection.execute(
-            f"SELECT repo FROM item WHERE id IN ({', '.join('?' for _ in some)})", some))
-    return sorted(str(Path(path).expanduser()) for path in paths if path) or None
+    return sorted(str(Path(path).expanduser()) for path in paths if path)
 
 
 def _environ(names) -> dict:
