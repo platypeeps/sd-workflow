@@ -1289,7 +1289,7 @@ def _html_block(line: str, paragraph: bool) -> re.Pattern | None | bool:
 
 def _html_ends(closer: re.Pattern | bool, line: str) -> bool:
     """Whether `line` is the last of an open HTML block: a blank line, or the one that holds its closer."""
-    return _blank(line) if closer is True else bool(closer.search(line))
+    return bool(closer.search(line)) if isinstance(closer, re.Pattern) else _blank(line)
 
 
 def _html_opens(line: str, interrupts: bool) -> tuple[bool, re.Pattern | bool | None]:
@@ -1297,7 +1297,9 @@ def _html_opens(line: str, interrupts: bool) -> tuple[bool, re.Pattern | bool | 
     start = _html_block(line, interrupts)
     if start is None:
         return False, None
-    return True, start if start is True or not start.search(line.lstrip(" "), 2) else None
+    if isinstance(start, re.Pattern) and start.search(line.lstrip(" "), 2):
+        return True, None
+    return True, start
 
 
 def _quote_runs(line: str, quoted: bool) -> bool:

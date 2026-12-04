@@ -18,7 +18,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from typing import Any
+from typing import Any, TypeGuard
 
 MODES = ("managed", "org", "external")
 ACTS = ("commit", "push", "pr")
@@ -80,7 +80,7 @@ def _choice(value: dict, key: str, choices: tuple, where: str) -> list[str]:
     return []
 
 
-def _words(value: Any) -> bool:
+def _words(value: Any) -> TypeGuard[list[str]]:
     return isinstance(value, list) and all(isinstance(word, str) and word.strip() for word in value)
 
 
