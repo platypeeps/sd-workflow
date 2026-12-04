@@ -1952,10 +1952,6 @@ class TheMergeAndCiPolicy(RepoCase):
                 self.assertEqual(tuple(sql), (merge, "local" if ci == "local" else "github"))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class TheOwnerPreset(RepoCase):
     """sd:12018: the library's own policy readers take the owner preset
     (`policy.owner.<owner>`, sd:11308) under the row's policy, so a preset
@@ -2043,3 +2039,7 @@ class TheOwnerPreset(RepoCase):
         for owner in ("Example-Org", "example", "1password", "", "a_b", "Ex.ample"):
             with self.subTest(owner=owner):
                 self.assertEqual(repos.owner_key(owner), sd_repo_policy.owner_key(owner))
+
+
+if __name__ == "__main__":
+    unittest.main()

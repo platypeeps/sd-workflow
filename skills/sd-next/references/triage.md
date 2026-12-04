@@ -11,7 +11,7 @@ Budget: about 45 minutes. Follow `references/decide-ask-record.md` to decide, as
    - every planning, ready or blocked item, each with its open question notes;
    - every suggested item, the dashboard Queue's Suggested rows: in `sd today --here --all`, the `Queues` rows whose Queue is `ready`, the items due today or before, `Planned` and `Unscheduled`;
    - every parked item, with its open question notes: `sd store items --parked --belongs-to <repo>` for each repo, plus blocked items whose reason says Parked.
-     Read every row, never cut by `head`: one cut list hid parked items from a triage (sd:12012);
+     Read every row, never cut by `head`: one cut list hid parked items from a triage;
    - every build in `sd builds list` for these repos that is blocked, cancelled, or running with no recent beat;
    - every failed lane entry: in `sd today --here --all`, each `Queues` row with Queue `lane` and State `failed` or `skipped`, with its reason, code and step from `sd-ship -C <checkout> lane list` in that repo's checkout.
      Read the Queues table and the lane, not each item's last note: the lane notes a stopped entry as a comment on a hub-hosted lane and as an open followup on any other, and either can sit behind a later note;
@@ -60,7 +60,7 @@ Budget: about 45 minutes. Follow `references/decide-ask-record.md` to decide, as
      One that waits on nothing is decided as a suggested planning item above: set ready and built in step 3, or left planning with a note naming what it lacks.
    - An advisory finding no item holds yet: file it as an item for the repo's next PR, with that file's filing command and `--ref advisory:<date>:<slug>`, or close it with a reason a reader can check. Never treat one as a blocker.
    - It waits on a reply to a nudge (a Slack DM or channel, a mail thread): read every message since the nudge, top-level and in threads, before you call it unanswered.
-     In Slack, read the conversation with `slack_read_channel`, `oldest` set to the nudge's timestamp, then each thread it shows: a top-level DM reply sat unread 14 days while two triages read only the nudge's thread (sd:12012).
+     In Slack, read the conversation with `slack_read_channel`, `oldest` set to the nudge's timestamp, then each thread it shows: a top-level DM reply sat unread 14 days while two triages read only the nudge's thread.
      A reply found: note it on the item with its link, then decide the item again.
    - It waits on the operator: add it to the questions for step 4.
      A step only the operator can do (an interactive login, a password, a TTY, credentials only they hold) is no build:

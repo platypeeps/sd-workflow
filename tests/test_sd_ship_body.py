@@ -1407,10 +1407,6 @@ class BodyVerbTests(unittest.TestCase):
         self.assertFalse(result["ok"])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class TemplateHeadingTests(unittest.TestCase):
     """sd:12016 review: a body keeps each heading of the policy's PR template that a reader sees.
 
@@ -1474,3 +1470,7 @@ class TemplateHeadingTests(unittest.TestCase):
         self.assertEqual(sd_ship_body.headings("<div x>\n## Shown\n"), ["## Shown"])
         self.assertEqual(sd_ship_body.headings("<div>\r\r## Shown\r"), ["## Shown"])
         self.assertEqual(sd_ship_body.headings("<div>\r \t\r## Shown\r"), ["## Shown"])
+
+
+if __name__ == "__main__":
+    unittest.main()
