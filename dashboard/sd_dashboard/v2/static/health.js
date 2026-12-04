@@ -222,7 +222,20 @@ function human(schedule) {
     return html`<h3>Log</h3><p class="why">${g.cut ? `The last ${plural(g.text.split('\n').filter(Boolean).length, 'line')} of ` : ''}<span class="mono">${file}</span>.</p>
       ${g.text ? html`<pre class="code" tabindex="0" aria-label="${c.name} log">${g.text}</pre>` : html`<p class="empty">The log is empty.</p>`}`;
   }
-  const SCHED_HELP = '<b>Scheduled jobs,</b> failed first, then by next run. Last 7 days has one mark per local day, read from the job\'s log: a day its calendar leaves out is not scheduled. Last run is when each run started and ended, and how it exited. Times use this browser\'s clock; the jobs use the Mac\'s.';
+  // The routine panel (sd:11887): a job whose prompt names a sys.routine row shows that row's body as stored, the text
+  // the run reads, and each body an edit replaced, newest first. Edit routine is a command on the job (below). A
+  // routine the read could not find says why; a job that names none shows no section.
+  const routineHelp = r => `The prompt this job runs, from sd:${r.item}. It runs as stored; Edit routine changes it, and keeps the old text below.`;
+  function routineDetail(c) {
+    const r = c.routine; if (!r) return '';
+    if (r.error) return html`<h3>Routine</h3><p class="unread"><b>Routine not read:</b> ${r.error}</p>`;
+    return html`<h3>Routine</h3><p class="tally"><span class="mono">${r.name}</span><span>stage ${r.stage}</span><a href="${shell.itemHref(r.item)}">sd:${String(r.item)}</a></p>
+      <p class="why">${routineHelp(r)}</p>
+      ${r.body ? html`<pre class="code prompt" tabindex="0" aria-label="${r.name} routine">${r.body}</pre>` : html`<p class="empty">The routine's body is empty.</p>`}
+      <h3>Routine history</h3>${r.history.length ? html`<ul class="list">${r.history.map(h => html`<li><details><summary><time class="rel" datetime="${h.at}" data-long></time> · replaced by ${h.who}</summary><pre class="code prompt">${h.body}</pre></details></li>`)}</ul>`
+        : html`<p class="why">No edit yet: an edit here keeps the text it replaced.</p>`}`;
+  }
+  const SCHED_HELP ='<b>Scheduled jobs,</b> failed first, then by next run. Last 7 days has one mark per local day, read from the job\'s log: a day its calendar leaves out is not scheduled. Last run is when each run started and ended, and how it exited. Times use this browser\'s clock; the jobs use the Mac\'s.';
   // Each job's last seven local days (moved from Reports' run cadence table, sd:11304): report-details.js's marks, so a day
   // reads as it does on Reports and in a report's Details.
   const RD = window.reportDetails;
@@ -259,7 +272,7 @@ function human(schedule) {
       <h3>Last 7 days</h3><p class="tally">${days(c).map(x => html`<span title="${x.d}: ${x.t}"><span class="${RD.glyphClass(x.st)}" aria-hidden="true">${x.g}</span> ${RD.dayName(x.d)}<span class="sr"> ${x.t}</span></span>`)}</p>
       <p><a href="/reports?job=${encodeURIComponent(c.name)}">Reports from ${c.name}</a></p>
       ${c.last_exit === 127 ? html`<p class="why">Exit 127: the shell could not find the command. A retry fails the same way until the path is fixed.</p>` : ''}
-      <h3>Fix</h3>${shell.commands.bar(id)}${logDetail(c)}`);
+      <h3>Fix</h3>${shell.commands.bar(id)}${routineDetail(c)}${logDetail(c)}`);
     shell.commands.select(id);
     shell.suggest([`Why did ${c.name} exit ${c.last_exit ?? 0}?`, `What does ${c.name} do and who reads its output?`, 'Which schedules overlap tonight?']);
   }
@@ -417,7 +430,7 @@ function human(schedule) {
       if (view === VIEW) use(view);
       const { ROWS: rows } = S[view], snoozed = hidden, failed = areas.filter(a => a.error || a.stale), source = view === 'machine' ? machineSource() : `/api/health/${view}`;
       const jobs = cron.map(c => ({ id: `cron:${c.name}`, type: 'job', label: c.name, job: c.name, name: c.name, service: c.service, failed: c.rank === 'warning',
-        running: c.state === 'running', pid: c.pid, exit: c.last_exit, revision: c.revision, caps: c.capabilities || {} }));
+        running: c.state === 'running', pid: c.pid, exit: c.last_exit, revision: c.revision, caps: c.capabilities || {}, routine: c.routine || null }));
       return { objects: [...rows.map(r => ({ ...r, label: r.what })), ...jobs, ...snoozed.map(window.snooze.object)],
         state: failed.length ? { kind: 'partial', text: `${failed.map(a => `${a.name}: ${a.error || a.stale}`).join(' · ')}. The other areas are current.`, source }
           : doc.snooze_error ? window.snooze.unread(doc.snooze_error, source) : null };
@@ -506,7 +519,23 @@ function human(schedule) {
     if (e.status >= 400 && e.status < 500) throw e;
     return `Not known whether ${o.job} was ${verb}: ${e.message}. Health was read again; check ${o.job} before you act again.`;
   });
-  const statusHref = o => (o.list || []).find(x => x.href)?.href || o.url || '';
+  // A routine write (sd:11887): on only for a routine the read found. A 4xx wrote nothing and says why; any other
+  // failure may follow a write that landed, so the page reads again and says it is not known.
+  const routineReady = o => !o.routine ? 'this job\'s prompt names no routine' : o.routine.error || (o.routine.revision ? true : 'the routine carries no revision: read Health again');
+  const editRoutine = (o, values) => {
+    const r = o.routine, typed = values?.body ?? '';
+    const body = r.body.endsWith('\n') && !typed.endsWith('\n') ? `${typed}\n` : typed;
+    if (body === r.body) return Promise.reject(Object.assign(new Error('the body is the same'), { status: 400 }));
+    return shell.post(`/api/items/${encodeURIComponent(r.item)}`, { revision: r.revision, body }).then(() => {
+      load();
+      return `Routine saved · ${r.name}`;
+    }, e => {
+      load();
+      if (e.status >= 400 && e.status < 500) throw e;
+      return `Not known whether ${r.name} was saved: ${e.message}. Health was read again; check its body before you edit again.`;
+    });
+  };
+  const statusHref = o =>(o.list || []).find(x => x.href)?.href || o.url || '';
   // A satellite's row is a stored reading: an action here would run on this hub, so its line is for that host.
   const local = o => !o.host || `read on ${o.host}: this hub would run it on itself; run the line on ${o.host}`;
   const can = action => o => local(o) !== true ? local(o)
@@ -591,6 +620,17 @@ function human(schedule) {
         run: jobWrite('cancel', 'cancelled', 'Cancel sent') },
       window.commands.showLog({ job: o => ({ name: o.job }), run: o => { select(o.id, true); return `${o.job}'s log is in Details`; } }),
       window.commands.printJob({ job: o => ({ name: o.job, service: o.service, exit: o.exit }) }),
+      // sd:11887: Edit routine writes the routine row's body through the item route, records.edit_row at the revision
+      // Details showed, as Tasks edits a base row; the edit keeps the old body as a note, Routine history. No sd verb
+      // replaces a whole body, so the line is the route. The dialog trims what was typed: a body that ended in a newline
+      // keeps one, and a body that did not change posts nothing.
+      { id: 'routine.edit', on: 'job', label: 'Edit routine', does: 'Opens the routine\'s prompt to edit; the old text stays in its history.', key: 'e', icon: 'pen-line', risk: 'confirm',
+        executes: true, primary: () => false, when: routineReady,
+        cli: o => `no sd verb: the dashboard writes sd:${o.routine?.item}'s body (records.edit_row); sd store get sys.routine ${o.routine?.name} --field body reads it`,
+        sends: o => `POST /api/items/${o.routine?.item} {body, revision}`,
+        fields: o => [{ name: 'body', label: `${o.routine?.name || o.job} prompt`, required: true, multiline: true, rows: 16, value: o.routine?.body || '' }],
+        consequence: o => `Replaces the prompt ${o.job} runs from its next run on. The text it replaces stays in Routine history.`,
+        run: (o, values) => editRoutine(o, values) },
     );
     // Ports are read-only: each line is copy only.
     C.register(

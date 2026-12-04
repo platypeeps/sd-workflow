@@ -44,7 +44,7 @@ from sd_dashboard import (
     v2,
 )
 from sd_dashboard.v2.pages import health as health_page
-from sd_db import credentials, upsert_repo, writes
+from sd_db import create_item, credentials, records, upsert_repo, writes
 from sd_db.writes import record_state, snooze
 from support import NOW, ScreenCase
 from test_now_screen import JobsBackend
@@ -2956,6 +2956,123 @@ R.words = [[{ Day: 15, Hour: 3, Minute: 0 }], [{ Month: 1, Day: 1, Hour: 0, Minu
         self.assertEqual(out["R"]["words"], ["day 15 03:00", "Jan 1 00:05", "day 1 *:30", "daily 03:00", "hourly at :30", "Mon 09:00",
                                              "every 30 min", "hourly at :05, :30", "hourly at :00, :15, :45", "every 20 min",
                                              "hourly at :10", "manual"])
+
+
+#: The sys.routine kind's rules (system sd:11477) as `records.rules_for` reads them from the plugin list.
+ROUTINE_RULES = records.Rules(kind="routine", prefix="sys", driver="db", stages={"active": "done", "paused": "done"},
+                              fields=("status", "description", "model", "notes"), initial="active",
+                              transitions={"active": ["paused"], "paused": ["active"]}, human_only={}, protected=(),
+                              unique=(), floor={})
+
+
+class TheRoutinePanel(Collectors, ScreenCase):
+    """sd:11887: a job whose prompt names a routine (`the '<name>' routine`) carries that sys.routine row on Health >
+    Jobs; its Details show the body as stored, its row and stage, and each Old body note an edit left, newest first.
+    Edit routine writes the body through the item route at the row's revision (records.edit_row)."""
+
+    run_doc, run_page = TheScript.run_doc, TheScript.run_page
+
+    PROMPT = ("JOB_SCHEDULE=\"0 7 * * *\"\nJOB_PROMPT=\"You are an unattended scheduled run of the 'daily-digest' routine. "
+              "Run \\`sd store get sys.routine daily-digest --field body\\` and carry it out.\"\n")
+
+    def backend(self, files):
+        jobs = JobsBackend(self.tmp.name, jobs=[(name, "idle", 0, None) for name in files])
+        folder = Path(self.tmp.name) / "jobs"
+        folder.mkdir(exist_ok=True)
+        for name, text in files.items():
+            if text is not None:
+                (folder / f"{name}.job").write_text(text)
+        jobs.jobs_dirs = [Path(self.tmp.name) / "host-jobs", folder]
+        return jobs
+
+    def routine(self, title="daily-digest", body="# Digest\n\nRead the inbox.\n"):
+        return create_item(self.connection, kind="idea", title=title, status="done", source="vault",
+                           external_id=f"routine:routine/{title}.md", path=f"routine/{title}.md", stage="active",
+                           fields={"kind": "routine"}, body={"markdown": body})
+
+    def edited(self, item):
+        revision = records.get_row(self.connection, item)["revision"]
+        records.edit_row(self.connection, item, ROUTINE_RULES, revision=revision, who="dashboard", body="# Digest v2\n")
+        return records.get_row(self.connection, item)
+
+    def jobs(self, files):
+        return {job["name"]: job for job in health_page.schedules(self.connection, self.backend(files), NOW)["jobs"]}
+
+    def test_a_routine_job_carries_its_row_its_body_and_the_bodies_edits_replaced(self):
+        item = self.routine()
+        row = self.edited(item)
+        jobs = self.jobs({"digest": self.PROMPT, "plain": 'JOB_COMMAND="echo hi"\n'})
+        routine = jobs["digest"]["routine"]
+        self.assertEqual({key: routine[key] for key in ("name", "item", "stage", "revision", "body", "error")},
+                         {"name": "daily-digest", "item": item, "stage": "active", "revision": row["revision"],
+                          "body": "# Digest v2\n", "error": ""})
+        self.assertEqual([(h["who"], h["body"]) for h in routine["history"]], [("dashboard", "# Digest\n\nRead the inbox.\n")])
+        self.assertTrue(routine["history"][0]["at"])
+        # A prompt that names no routine is no routine job.
+        self.assertIsNone(jobs["plain"]["routine"])
+
+    def test_a_named_routine_with_no_row_or_an_unread_job_file_says_why(self):
+        jobs = self.jobs({"digest": self.PROMPT, "gone": None})
+        self.assertEqual(jobs["digest"]["routine"]["name"], "daily-digest")
+        self.assertIn("no routine row has the title 'daily-digest'", jobs["digest"]["routine"]["error"])
+        self.assertIn("sd store import sys.routine", jobs["digest"]["routine"]["error"])
+        # A job file not found is no answer: unknown with the reason, never "no routine".
+        self.assertIn("no job file", jobs["gone"]["routine"]["error"])
+
+    def doc(self):
+        item = self.routine()
+        self.edited(item)
+        jobs = self.backend({"digest": self.PROMPT, "plain": 'JOB_COMMAND="echo hi"\n'})
+        return item, {**self.run_doc(), "schedules": health_page.schedules(self.connection, jobs, NOW)}
+
+    PICK = ("const pick = id => PANEL().listeners.click[0]({ target: { closest: s => s === 'tbody tr[data-id]' ? { dataset: { id } } : null } });\n")
+
+    def test_the_details_show_the_routine_body_its_row_and_its_history(self):
+        item, doc = self.doc()
+        out = self.run_page(self.PICK + "pick('cron:digest'); await flush(); R.digest = ELS.details.html; pick('cron:plain'); await flush();"
+                            " R.plain = ELS.details.html;", doc, view="jobs")
+        digest = out["R"]["digest"]
+        self.assertIn("<h3>Routine</h3>", digest)
+        self.assertIn(f'href="/items/{item}">sd:{item}</a>', digest)
+        self.assertIn('<pre class="code prompt" tabindex="0" aria-label="daily-digest routine"># Digest v2\n</pre>', digest)
+        self.assertIn("<h3>Routine history</h3>", digest)
+        self.assertIn("<pre class=\"code prompt\"># Digest\n\nRead the inbox.\n</pre>", digest)
+        self.assertIn("replaced by dashboard", digest)
+        self.assertNotIn("<h3>Routine</h3>", out["R"]["plain"])
+
+    def test_edit_routine_posts_the_typed_body_at_the_rows_revision_and_reads_health_again(self):
+        item, doc = self.doc()
+        revision = next(j for j in doc["schedules"]["jobs"] if j["name"] == "digest")["routine"]["revision"]
+        answer = ("ANSWER = (path, body) => HEALTH_READ(path) ? HEALTH(path) : path === '/api/items/" + str(item)
+                  + "' ? [200, { item: {}, revision: 'r2' }] : [404, { error: 'no answer' }];\n")
+        out = self.run_page(answer + """const c = cmd('routine.edit'), o = C.get('cron:digest');
+R.field = c.fields(o)[0]; R.cli = c.cli(o); R.off = c.when(C.get('cron:plain'));
+FIELD_VALUES = { body: '# Digest v3' }; OUT.gets = []; shellRun(c, o); await flush();""", doc, view="jobs")
+        self.assertEqual((out["R"]["field"]["name"], out["R"]["field"]["value"], out["R"]["field"]["multiline"]),
+                         ("body", "# Digest v2\n", True))
+        self.assertTrue(out["R"]["cli"].startswith("no sd verb:"), out["R"]["cli"])
+        self.assertEqual(out["R"]["off"], "this job's prompt names no routine")
+        self.assertEqual(out["confirms"], ["routine.edit"])
+        # The dialog trims what was typed; a body that ended in a newline keeps it.
+        self.assertEqual([post[:2] for post in out["posts"]], [[f"/api/items/{item}", {"revision": revision, "body": "# Digest v3\n"}]])
+        self.assertEqual([t[0] for t in out["toasts"]], ["Routine saved · daily-digest"])
+        self.assertIn("/api/health/jobs", out["gets"])
+
+    def test_edit_routine_with_the_body_unchanged_writes_nothing_and_a_refusal_says_not_changed(self):
+        item, doc = self.doc()
+        refused = ("ANSWER = (path, body) => HEALTH_READ(path) ? HEALTH(path) : [409, { error: 'state changed; refresh before trying again' }];\n")
+        out = self.run_page(refused + """const c = cmd('routine.edit'), o = C.get('cron:digest');
+shellRun(c, o); await flush(); FIELD_VALUES = { body: 'other' }; shellRun(c, o); await flush();""", doc, view="jobs")
+        self.assertEqual([post[0] for post in out["posts"]], [f"/api/items/{item}"])
+        self.assertEqual(out["toasts"][0][0], "digest not changed: the body is the same")
+        self.assertTrue(out["toasts"][1][0].startswith("digest not changed: state changed"), out["toasts"])
+
+    def test_a_routine_not_read_says_why_in_details(self):
+        doc = {**self.run_doc(), "schedules": health_page.schedules(self.connection, self.backend({"digest": self.PROMPT}), NOW)}
+        out = self.run_page(self.PICK + "pick('cron:digest'); await flush(); R.d = ELS.details.html;"
+                            " R.off = cmd('routine.edit').when(C.get('cron:digest'));", doc, view="jobs")
+        self.assertIn("<b>Routine not read:</b> no routine row has the title", out["R"]["d"])
+        self.assertIn("no routine row has the title", out["R"]["off"])
 
 
 class TheRegistration(Registers, unittest.TestCase):

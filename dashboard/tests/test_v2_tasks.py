@@ -798,6 +798,13 @@ OUT.form = confirmDlg.html; close('yes'); OUT.result = await p;""")
         self.assertNotIn('<input class="cap-in" id="cf-motion"', out["form"])
         self.assertEqual(out["result"]["values"], {"motion": "Line one\nLine two"})
 
+    def test_a_multiline_field_may_ask_for_more_rows(self):
+        """sd:11887: a routine's prompt runs to pages, so Edit routine's textarea asks for 16 rows; 3 stays the default."""
+        out = self.confirm("""inputs.body = { value: 'x', tagName: 'TEXTAREA' };
+const p = confirmAction({ title: 'Edit routine: digest?', fields: [{ name: 'body', label: 'Prompt', multiline: true, rows: 16, value: 'x' }] });
+OUT.form = confirmDlg.html; close('yes'); OUT.result = await p;""")
+        self.assertIn('<textarea class="cap-in" id="cf-body" name="body" rows="16" spellcheck="false">x</textarea>', out["form"])
+
     def test_a_confirm_without_fields_is_unchanged(self):
         out = self.confirm("""const p = confirmAction({ title: 'Delete: x?', cli: 'sd x' }); OUT.off = yes.disabled; close('yes'); OUT.result = await p;""")
         self.assertEqual(out["focused"], "keep")
