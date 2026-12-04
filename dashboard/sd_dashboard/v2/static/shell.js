@@ -874,8 +874,9 @@
   // multiline: true is a textarea (pack sd:8058 review): an <input> drops a value's newlines, so stored text with lines
   // came back changed and a write sent it stripped. Enter in it is a new line; OK stays the button. `rows` asks for more
   // than 3 lines: a routine's prompt (sd:11887).
+  // The LF after <textarea> is the one the parser drops, so a value that opens with a LF keeps it (sd:11887 review).
   const fieldOf = f => html`<label class="label" for="cf-${f.name}">${f.label}</label>${f.multiline
-    ? html`<textarea class="cap-in" id="cf-${f.name}" name="${f.name}" rows="${String(f.rows || 3)}" spellcheck="false"${f.required ? html` required aria-required="true"` : ''}${f.placeholder ? html` placeholder="${f.placeholder}"` : ''}${f.help ? html` aria-describedby="${`cf-${f.name}-help`}"` : ''}>${f.value || ''}</textarea>`
+    ? html`<textarea class="cap-in" id="cf-${f.name}" name="${f.name}" rows="${String(f.rows || 3)}" spellcheck="false"${f.required ? html` required aria-required="true"` : ''}${f.placeholder ? html` placeholder="${f.placeholder}"` : ''}${f.help ? html` aria-describedby="${`cf-${f.name}-help`}"` : ''}>\n${f.value || ''}</textarea>`
     : f.options
     ? html`<select class="cap-in" id="cf-${f.name}" name="${f.name}"${f.help ? html` aria-describedby="${`cf-${f.name}-help`}"` : ''}>${f.options.map(x => html`<option value="${x.value}"${x.value === f.value ? html` selected` : ''}>${x.label}</option>`)}</select>`
     : html`<input class="cap-in" id="cf-${f.name}" name="${f.name}" autocomplete="off" spellcheck="false"${f.required ? html` required aria-required="true"` : ''} value="${f.value || ''}" placeholder="${f.placeholder || ''}"${f.help ? html` aria-describedby="${`cf-${f.name}-help`}"` : ''}>`}${f.help ? html`<p id="cf-${f.name}-help">${f.help}</p>` : ''}`;

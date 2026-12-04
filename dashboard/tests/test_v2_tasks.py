@@ -23,6 +23,7 @@ import os
 import re
 import subprocess
 import unittest
+from html.parser import HTMLParser
 from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import quote, urlencode, urlsplit
@@ -698,6 +699,50 @@ OUT.toasts[0].undo(); await flush();""")
         self.assertNotIn("keep: `Don't", SHELL_JS)
         self.assertIn("keep: /^cancel\\b/i.test(act) ? 'Keep it' : 'Cancel'", SHELL_JS)
 
+class _Text(HTMLParser):
+    """The text of each <textarea> or <pre>, as a browser's parser makes it. html.parser reads <textarea> as RCDATA and
+    decodes its character references; the spec steps it leaves out are added here: the input stream turns CR LF and CR
+    into LF (HTML 13.2.3.5), a LF right after a <textarea> or <pre> start tag is dropped (13.2.6.4.7), and U+0000 in
+    RCDATA becomes U+FFFD (13.2.5.3)."""
+
+    def __init__(self, tag):
+        super().__init__(convert_charrefs=True)
+        self.tag, self.open, self.found = tag, False, []
+
+    def handle_starttag(self, tag, attrs):
+        if tag == self.tag:
+            self.open = True
+            self.found.append("")
+
+    def handle_endtag(self, tag):
+        if tag == self.tag:
+            self.open = False
+
+    def handle_data(self, data):
+        if self.open:
+            self.found[-1] += data
+
+
+def parsed_text(markup: str, tag: str) -> list[str]:
+    reader = _Text(tag)
+    reader.feed(markup.replace("\r\n", "\n").replace("\r", "\n"))
+    reader.close()
+    texts = [text[1:] if text.startswith("\n") else text for text in reader.found]
+    return [text.replace("\0", "\ufffd") for text in texts] if tag == "textarea" else texts
+
+
+def textarea_value(field: dict) -> str:
+    """What a browser's textarea holds once shell.js's confirm draws `field`: the rendered markup, parsed."""
+    case = TheConfirmFields("confirm")
+    out = case.confirm(f"inputs[{json.dumps(field['name'])}] = {{ value: '', tagName: 'TEXTAREA' }};\n"
+                       "const p = confirmAction({ title: 't', fields: [" + json.dumps(field) + "] });\n"
+                       "OUT.form = confirmDlg.html; close('no'); await p;")
+    found = parsed_text(out["form"], "textarea")
+    if len(found) != 1:
+        raise AssertionError(f"the dialog drew {len(found)} textareas: {out['form']}")
+    return found[0]
+
+
 class TheConfirmFields(unittest.TestCase):
     """shell.js's confirmAction with fields (sd:2200), run against a stand-in dialog: OK is off until a required field is typed."""
 
@@ -795,7 +840,7 @@ OUT.form = confirmDlg.html; OUT.off = yes.disabled; close('yes'); OUT.result = a
         out = self.confirm("""inputs.motion = { value: 'Line one\\nLine two', tagName: 'TEXTAREA' };
 const p = confirmAction({ title: 'Edit: CI-1?', fields: [{ name: 'motion', label: 'Motion', multiline: true, value: 'Line one\\nLine <two>' }] });
 OUT.form = confirmDlg.html; close('yes'); OUT.result = await p;""")
-        self.assertIn('<textarea class="cap-in" id="cf-motion" name="motion" rows="3" spellcheck="false">Line one\nLine &lt;two&gt;</textarea>', out["form"])
+        self.assertIn('<textarea class="cap-in" id="cf-motion" name="motion" rows="3" spellcheck="false">\nLine one\nLine &lt;two&gt;</textarea>', out["form"])
         self.assertNotIn('<input class="cap-in" id="cf-motion"', out["form"])
         self.assertEqual(out["result"]["values"], {"motion": "Line one\nLine two"})
 
@@ -804,7 +849,7 @@ OUT.form = confirmDlg.html; close('yes'); OUT.result = await p;""")
         out = self.confirm("""inputs.body = { value: 'x', tagName: 'TEXTAREA' };
 const p = confirmAction({ title: 'Edit routine: digest?', fields: [{ name: 'body', label: 'Prompt', multiline: true, rows: 16, value: 'x' }] });
 OUT.form = confirmDlg.html; close('yes'); OUT.result = await p;""")
-        self.assertIn('<textarea class="cap-in" id="cf-body" name="body" rows="16" spellcheck="false">x</textarea>', out["form"])
+        self.assertIn('<textarea class="cap-in" id="cf-body" name="body" rows="16" spellcheck="false">\nx</textarea>', out["form"])
 
     def test_a_raw_field_keeps_what_was_typed_and_a_blank_one_keeps_ok_off(self):
         """sd:11887: a routine's prompt is Markdown, where leading spaces make a code block; its field is raw, untrimmed.
@@ -818,6 +863,22 @@ OUT.off = yes.disabled; close('yes'); OUT.blank = await q;""")
         self.assertEqual(out["result"], {"yes": True, "from": None, "values": {"body": "    Print this example.\n"}})
         self.assertTrue(out["off"])
         self.assertFalse(out["blank"]["yes"])
+
+    def test_a_multiline_field_draws_its_value_so_a_browser_reads_it_back_unchanged(self):
+        """Lead review of 6915f1ce7, sd:11887: an untouched confirm must post the stored text. Each way the drawn
+        textarea could change it: the parser eats a LF right after <textarea>; & < > " ' and text that looks like a
+        reference or an end tag must come back as typed. Read through the rendered markup, parsed."""
+        for value in ("\n# Digest\n", "\n\nTwo blank lines first\n", "a & b <c> &amp; &lt; \"q\" 'q'",
+                      "</textarea><b>x</b>", "    indented\n\ttabbed\n", "trailing   \n\n", "", "x"):
+            with self.subTest(value=value):
+                self.assertEqual(textarea_value({"name": "body", "label": "Prompt", "multiline": True, "raw": True,
+                                                 "value": value}), value)
+
+    def test_a_drawn_textarea_turns_cr_into_lf_and_nul_into_a_replacement(self):
+        """The two changes the parser makes that drawing cannot undo; health.js's Edit routine handles each."""
+        field = {"name": "body", "label": "Prompt", "multiline": True, "raw": True}
+        self.assertEqual(textarea_value({**field, "value": "a\r\nb\rc\n"}), "a\nb\nc\n")
+        self.assertEqual(textarea_value({**field, "value": "a\u0000b"}), "a\ufffdb")
 
     def test_a_confirm_without_fields_is_unchanged(self):
         out = self.confirm("""const p = confirmAction({ title: 'Delete: x?', cli: 'sd x' }); OUT.off = yes.disabled; close('yes'); OUT.result = await p;""")

@@ -51,7 +51,7 @@ from test_now_screen import JobsBackend
 from test_v2_read import READ_SHELL
 from test_v2_registry import Registers
 from test_v2_shell_shared import cell_grammar
-from test_v2_tasks import SHELL, STAND_IN
+from test_v2_tasks import SHELL, STAND_IN, parsed_text, textarea_value
 from test_v2_today import OSASCRIPT, Refused
 from test_workflow_actions import BrowserSession
 
@@ -3035,9 +3035,9 @@ class TheRoutinePanel(Collectors, ScreenCase):
         digest = out["R"]["digest"]
         self.assertIn("<h3>Routine</h3>", digest)
         self.assertIn(f'href="/items/{item}">sd:{item}</a>', digest)
-        self.assertIn('<pre class="code prompt" tabindex="0" aria-label="daily-digest routine"># Digest v2\n</pre>', digest)
+        self.assertIn('<pre class="code prompt" tabindex="0" aria-label="daily-digest routine">\n# Digest v2\n</pre>', digest)
         self.assertIn("<h3>Routine history</h3>", digest)
-        self.assertIn("<pre class=\"code prompt\"># Digest\n\nRead the inbox.\n</pre>", digest)
+        self.assertIn("<pre class=\"code prompt\">\n# Digest\n\nRead the inbox.\n</pre>", digest)
         self.assertIn("replaced by dashboard", digest)
         self.assertNotIn("<h3>Routine</h3>", out["R"]["plain"])
 
@@ -3106,6 +3106,42 @@ shellRun(c, o); await flush(); FIELD_VALUES = { body: '    Print this example tw
         self.assertEqual(routine["name"], "daily-digest")
         self.assertIn("the routine could not be read: database is locked", routine["error"])
         self.assertNotIn("sd store add", routine["error"])
+
+    def test_an_untouched_confirm_posts_nothing_whatever_the_stored_body_holds(self):
+        """Lead review of 6915f1ce7, the class pass: the dialog must hand back the stored body unchanged. Each body goes
+        through the drawn textarea, parsed as a browser parses it, and is confirmed as it comes back."""
+        for body in ("\n# Digest\n", "    Print this example.\n", "a & b <c> &amp; </textarea>\n", "# Digest\r\nRead.\r\n"):
+            with self.subTest(body=body):
+                self.connection.execute("DELETE FROM item")
+                item = self.routine(body=body)
+                jobs = self.backend({"digest": self.PROMPT})
+                doc = {**self.run_doc(), "schedules": health_page.schedules(self.connection, jobs, NOW)}
+                field = self.run_page("R.field = cmd('routine.edit').fields(C.get('cron:digest'))[0];", doc, view="jobs")["R"]["field"]
+                typed = textarea_value(field)
+                answer = ("ANSWER = (path, body) => HEALTH_READ(path) ? HEALTH(path) : path === '/api/items/" + str(item)
+                          + "' ? [200, { item: {}, revision: 'r2' }] : [404, { error: 'no answer' }];\n")
+                out = self.run_page(answer + "FIELD_VALUES = { body: " + json.dumps(typed) + " };"
+                                    " shellRun(cmd('routine.edit'), C.get('cron:digest')); await flush();", doc, view="jobs")
+                self.assertEqual(out["posts"], [])
+                self.assertEqual(out["toasts"][0][0], "digest not changed: the body is the same")
+
+    def test_the_details_draw_the_prompt_and_its_history_as_stored(self):
+        """The parser eats a LF right after <pre> too: a prompt that opens with a blank line showed without it."""
+        item = self.routine(body="\n# Digest\n")
+        revision = records.get_row(self.connection, item)["revision"]
+        records.edit_row(self.connection, item, ROUTINE_RULES, revision=revision, who="dashboard", body="\n\n# Digest v2 & <b>\n")
+        jobs = self.backend({"digest": self.PROMPT})
+        doc = {**self.run_doc(), "schedules": health_page.schedules(self.connection, jobs, NOW)}
+        out = self.run_page(self.PICK + "pick('cron:digest'); await flush(); R.d = ELS.details.html;", doc, view="jobs")
+        self.assertEqual(parsed_text(out["R"]["d"], "pre")[-2:], ["\n\n# Digest v2 & <b>\n", "\n# Digest\n"])
+
+    def test_a_prompt_holding_a_nul_is_not_edited_here(self):
+        """A textarea turns U+0000 into U+FFFD, so an untouched confirm would post a changed body: Edit routine is off."""
+        self.routine(body="a\u0000b\n")
+        jobs = self.backend({"digest": self.PROMPT})
+        doc = {**self.run_doc(), "schedules": health_page.schedules(self.connection, jobs, NOW)}
+        out = self.run_page("R.off = cmd('routine.edit').when(C.get('cron:digest'));", doc, view="jobs")
+        self.assertIn("NUL", out["R"]["off"])
 
     def test_a_routine_not_read_says_why_in_details(self):
         doc = {**self.run_doc(), "schedules": health_page.schedules(self.connection, self.backend({"digest": self.PROMPT}), NOW)}

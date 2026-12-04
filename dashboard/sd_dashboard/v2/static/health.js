@@ -231,8 +231,8 @@ function human(schedule) {
     if (r.error) return html`<h3>Routine</h3><p class="unread"><b>Routine not read:</b> ${r.error}</p>`;
     return html`<h3>Routine</h3><p class="tally"><span class="mono">${r.name}</span><span>stage ${r.stage}</span><a href="${shell.itemHref(r.item)}">sd:${String(r.item)}</a></p>
       <p class="why">${routineHelp(r)}</p>
-      ${r.body ? html`<pre class="code prompt" tabindex="0" aria-label="${r.name} routine">${r.body}</pre>` : html`<p class="empty">The routine's body is empty.</p>`}
-      <h3>Routine history</h3>${r.history.length ? html`<ul class="list">${r.history.map(h => html`<li><details><summary><time class="rel" datetime="${h.at}" data-long></time> · replaced by ${h.who}</summary><pre class="code prompt">${h.body}</pre></details></li>`)}</ul>`
+      ${r.body ? html`<pre class="code prompt" tabindex="0" aria-label="${r.name} routine">\n${r.body}</pre>` : html`<p class="empty">The routine's body is empty.</p>`}
+      <h3>Routine history</h3>${r.history.length ? html`<ul class="list">${r.history.map(h => html`<li><details><summary><time class="rel" datetime="${h.at}" data-long></time> · replaced by ${h.who}</summary><pre class="code prompt">\n${h.body}</pre></details></li>`)}</ul>`
         : html`<p class="why">No edit yet: an edit here keeps the text it replaced.</p>`}`;
   }
   const SCHED_HELP ='<b>Scheduled jobs,</b> failed first, then by next run. Last 7 days has one mark per local day, read from the job\'s log: a day its calendar leaves out is not scheduled. Last run is when each run started and ended, and how it exited. Times use this browser\'s clock; the jobs use the Mac\'s.';
@@ -521,11 +521,15 @@ function human(schedule) {
   });
   // A routine write (sd:11887): on only for a routine the read found. A 4xx wrote nothing and says why; any other
   // failure may follow a write that landed, so the page reads again and says it is not known.
-  const routineReady = o => !o.routine ? 'this job\'s prompt names no routine' : o.routine.error || (o.routine.revision ? true : 'the routine carries no revision: read Health again');
+  // A textarea turns U+0000 into U+FFFD, so an untouched confirm would post a changed body (sd:11887 review).
+  const routineReady = o => !o.routine ? 'this job\'s prompt names no routine' : o.routine.error
+    || (!o.routine.revision ? 'the routine carries no revision: read Health again'
+      : o.routine.body.includes('\u0000') ? 'the prompt holds a NUL character, which a browser cannot edit: edit it with sd store' : true);
   const editRoutine = (o, values) => {
-    // The field is raw: what was typed is the body, compared with the stored one as it is.
+    // The field is raw: what was typed is the body. A textarea turns CR LF and CR into LF, so the stored body is
+    // compared after the same step: an untouched confirm posts nothing (sd:11887 review).
     const r = o.routine, body = values?.body ?? '';
-    if (body === r.body) return Promise.reject(Object.assign(new Error('the body is the same'), { status: 400 }));
+    if (body === r.body.replace(/\r\n?/g, '\n')) return Promise.reject(Object.assign(new Error('the body is the same'), { status: 400 }));
     return shell.post(`/api/items/${encodeURIComponent(r.item)}`, { revision: r.revision, body }).then(() => {
       load();
       return `Routine saved · ${r.name}`;
