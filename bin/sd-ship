@@ -3521,8 +3521,10 @@ class Ship(SharedReview):
         is the managed default, squash with no human review; a policy that could not be read refuses, since an
         org repository's rules are then unknown. `merge_method` is `merge_rules`' (sd:6790). The base's
         `required_approving_review_count` raises the need too: GitHub refused such a merge 405 after the gate
-        (sd:12011). The refusal reads `waits on review`, and names the reviewers GitHub requested on the pull
-        request, the CODEOWNERS of the change, or that it requested none.
+        (sd:12011). GitHub's own rule is its `reviewDecision`, not an exact-head count: it keeps an approval past
+        a push that leaves the diff unchanged, even under stale-review dismissal (lane review of build/sd-2988).
+        The refusal reads `waits on review`, and names the reviewers GitHub requested on the pull request, the
+        CODEOWNERS of the change, or that it requested none.
         """
         policy = sd_lib.sibling("sd_repo_policy", "sd_repo_policy.py")
         held = policy.effective(self.declared_policy())
@@ -3531,21 +3533,26 @@ class Ship(SharedReview):
             return
         reviews = self.api.pages(f"{self.api.prefix}/pulls/{number}/reviews")
         approved = policy.approvals(reviews, head)
+        decided = ""
         if declared > len(approved):
             rule, need, who = "this repository's policy", declared, ", ".join(held["review"].get("reviewers") or [])
         else:
-            # GitHub counts an approval of an earlier commit unless the protection dismisses stale reviews: the
-            # lane's catch-up merge of the base moves the head after an approval (sd:12011).
-            stale = ((protection or {}).get("required_pull_request_reviews") or {}).get("dismiss_stale_reviews")
-            approved = approved if stale is not False else policy.approvals(
-                [{**review, "commit_id": head} for review in reviews if isinstance(review, dict)], head)
-            if required <= len(approved):
+            if not required:
                 return
+            # GitHub decides its own rule: it keeps an approval of an earlier commit while the diff is unchanged,
+            # and marks one it dismissed DISMISSED, so the live approvals of any commit are what it counts.
+            decision = readiness_read(self.api, number).get("reviewDecision")
+            if decision == "APPROVED":
+                return
+            approved = policy.approvals(
+                [{**review, "commit_id": head} for review in reviews if isinstance(review, dict)], head)
             rule, need, who = "GitHub's branch protection", required, ""
+            decided = f" (GitHub's review decision is {decision})"
         who = who or requested_reviewers(self.api.pull(number)) or \
             "a reviewer on the pull request (GitHub requested none: CODEOWNERS names no owner of this change)"
         raise Refusal(f"waits on review: {rule} requires {need} human approval{'s' if need > 1 else ''} of "
-                      f"{head[:12]}; {len(approved)} approve it{': ' + ', '.join(approved) if approved else ''}",
+                      f"{head[:12]}; {len(approved)} approve it{': ' + ', '.join(approved) if approved else ''}"
+                      f"{decided}",
                       code="approval_required", state="operator_decision",
                       next_action=f"Ask {who} to approve the pull request at this head, then retry merge.")
 
@@ -4595,8 +4602,9 @@ def branch_pull(api: GitHub, branch: str, head: str, command: str) -> tuple[dict
                   next_action="Open a pull request for the branch, then retry.")
 
 
-def readiness(api: GitHub, number: int, head: str, method: str) -> dict:
-    """What GitHub reports for pull request `number`; checks count only when they are of its head commit."""
+def readiness_read(api: GitHub, number: int) -> dict:
+    """GitHub's `READINESS` answer for pull request `number`; a failed call, or an unread or foreign answer,
+    refuses, never passes."""
     owner, name = api.repository.split("/", 1)
     value = api.api("graphql", method="POST", body={"query": READINESS,
                                                     "variables": {"owner": owner, "name": name, "number": number}})
@@ -4604,6 +4612,12 @@ def readiness(api: GitHub, number: int, head: str, method: str) -> dict:
     if not isinstance(pull, dict) or pull.get("number") != number:
         raise Refusal(f"GitHub did not report pull request #{number}'s readiness", code="readiness_unread",
                       boundary="runtime", state="retryable_failure", next_action="Restore GitHub access, then retry.")
+    return pull
+
+
+def readiness(api: GitHub, number: int, head: str, method: str) -> dict:
+    """What GitHub reports for pull request `number`; checks count only when they are of its head commit."""
+    pull = readiness_read(api, number)
     nodes = (pull.get("commits") or {}).get("nodes") or [{}]
     commit = (nodes[-1] or {}).get("commit") or {}
     rollup = (commit.get("statusCheckRollup") or {}).get("state")
