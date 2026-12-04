@@ -599,20 +599,29 @@ RELATIVE_LINK = re.compile(
     r"(?P<path>(?:[^()\s#]|\([^()\s#]*\))+)(?P<anchor>#(?:[^()\s]|\([^()\s]*\))*)?\)")
 
 
-def repo_links(text: str, repo: Path, src: str) -> str:
+def repo_links(text: str, repo: Path, src: str, pages: dict[str, str] | None = None) -> str:
     """`text` with each repo-relative link pointing at its file on GitHub.
 
     A mirror has no repository beside it: Notion read `[x](DESIGN.md)` as
     `https://DESIGN.md` (sd:6156). Without a GitHub origin the link keeps
     its text only. Fenced code and code spans are left as written; a fence
     closes only on a run of its own character at least as long (sd:6279).
+
+    `pages` is given for a team mirror: teammates cannot open a private
+    repo's GitHub file (sd:12093), so a link to a document with a Notion
+    `page=` links that page, and any other keeps its text only.
     """
     folder = Path(src).parent
 
     def linked(match: re.Match[str]) -> str:
         if match["code"]:
             return match["code"]
-        url = source_url(repo, (folder / unquote(match["path"])).as_posix())
+        path = (folder / unquote(match["path"])).as_posix()
+        if pages is not None:
+            page = pages.get(os.path.normpath(path))
+            return "%s[%s](https://app.notion.com/p/%s)" % (match["bang"], match["label"], page) \
+                if page else match["label"]
+        url = source_url(repo, path)
         if not url:
             return match["label"]
         return "%s[%s](%s%s)" % (match["bang"], match["label"], url, match["anchor"] or "")
@@ -1890,11 +1899,12 @@ def enqueue(repo: Path, docs: list[dict[str, Any]],
     rev = revision(repo)
     key = repo_key(home)
     force = bool(ENVIRON.get("SD_MIRROR_REQUEUE"))
+    pages = notion_pages(docs)
     with queue_locked():
         for cfg, target in wanted:
             out = str(cfg.get("out", "")).strip()
             try:
-                request = mirror_request(repo, home, cfg, target, rev)
+                request = mirror_request(repo, home, cfg, target, rev, pages)
                 name = "%s.%s.%s.json" % (key, out or "doc", target["destination"])
                 path = QUEUE / name
                 what = BY_NAME[target["destination"]].what
@@ -2034,10 +2044,19 @@ def stale_requests(home: Path, channels: dict[str, dict[str, str]] | None) -> li
     return reports
 
 
+def notion_pages(docs: list[dict[str, Any]]) -> dict[str, str]:
+    """Each configured document's normalised `src` mapped to its Notion `page=` id."""
+    return {os.path.normpath(str(cfg["src"]).strip()): page for cfg in docs
+            if isinstance(cfg.get("notion"), dict) and isinstance(cfg.get("src"), str)
+            and (page := notion_id(str(cfg["notion"].get("page", ""))))}
+
+
 def mirror_request(repo: Path, home: Path, cfg: dict[str, Any],
-                   target: dict[str, str], rev: str) -> dict[str, Any]:
+                   target: dict[str, str], rev: str,
+                   pages: dict[str, str] | None = None) -> dict[str, Any]:
     """The request `enqueue` writes for one document and one destination,
-    before its fingerprint and any carried id."""
+    before its fingerprint and any carried id. `pages` is `notion_pages`
+    of every configured document, read for a team mirror's links."""
     out = str(cfg.get("out", "")).strip()
     src = str(cfg.get("src", "")).strip()
     # A routine brief (sd:5102, `brief_docs`) is a row, not a file: it carries
@@ -2064,7 +2083,9 @@ def mirror_request(repo: Path, home: Path, cfg: dict[str, Any],
         # above say where it came from and where the copies sit;
         # none of them is what gets published. Joined here, once, for
         # every destination and so for the fingerprint too (sd:5872).
-        "content": cfg["content"] if brief else repo_links(source_text(repo / src), repo, src) if src else "",
+        "content": cfg["content"] if brief else repo_links(
+            source_text(repo / src), repo, src,
+            (pages or {}) if target.get("scope") == "team" else None) if src else "",
     }
     # A Notion page shows the Archify diagram as an image, and only it
     # (sd:6066): Drive and the served page keep the text as written.
