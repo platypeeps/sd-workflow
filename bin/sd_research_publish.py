@@ -231,7 +231,11 @@ def notion_id(value: str) -> str:
     Returned verbatim rather than normalised: the id goes to a connector, and
     rewriting the operator's spelling of it is a second thing that can be wrong.
     """
-    found = NOTION_ID.search(urlsplit(value.strip()).path.rstrip("/"))
+    try:
+        path = urlsplit(value.strip()).path
+    except ValueError:  # `https://[bad` names no page; one bad pin must not stop the batch (sd:12038 review)
+        return ""
+    found = NOTION_ID.search(path.rstrip("/"))
     return found.group(1) if found else ""
 
 #: The dashboard builds a URL from the key, so the key is what a URL may carry.

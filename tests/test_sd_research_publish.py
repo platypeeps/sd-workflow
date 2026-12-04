@@ -2107,6 +2107,16 @@ class SourceUrlTests(Fixture):
         content = self.queued(docs)["content"]
         self.assertIn("[B](https://github.com/example-org/research-repo/blob/HEAD/20-y/b.md)", content)
 
+    def test_a_malformed_page_pin_names_no_page_and_the_batch_still_queues(self) -> None:
+        """Lane review of sd:12038: `urlsplit` raised on a page pin such as
+        `https://[bad`, and the error aborted every document's mirror."""
+        (self.repo / "10-x" / "a.md").write_text("See [D](DESIGN-x.md).\n", encoding="utf-8")
+        self.origin("git@github.com:example-org/research-repo.git")
+        docs = [dict(src="10-x/a.md", out="a", title="A", notion=dict(team=True)),
+                dict(src="10-x/DESIGN-x.md", out="d", title="D", notion=dict(page="https://[bad", team=True))]
+        self.assertEqual(PUBLISH.notion_id("https://[bad"), "")
+        self.assertIn("See D.\n", self.queued(docs)["content"])
+
     def test_without_a_github_origin_a_relative_link_keeps_its_text(self) -> None:
         (self.repo / "10-x" / "a.md").write_text(self.LINKS, encoding="utf-8")
         content = self.queued()["content"]
