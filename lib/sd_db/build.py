@@ -4663,9 +4663,12 @@ def _park(connection, ident: str, lead: int, stamp: str) -> None:
 
 def parks(connection, item: int, statuses: tuple[str, ...], ending: tuple[int, ...] = ()) -> bool:
     """Whether `park` parks `item` once the builds `ending` have ended: the one rule `park` reads, and what a
-    cancel's confirm reads to name the items it parks (pack sd:9290)."""
+    cancel's confirm reads to name the items it parks (pack sd:9290). An item whose own pull request waits
+    (`_pull_waits`) stays unparked: it is in review, and a park hid it (sd:12225)."""
     row = connection.execute("SELECT status, parked_at FROM item WHERE id = ?", (item,)).fetchone()
     if row is None or row["status"] not in statuses or row["parked_at"] is not None:
+        return False
+    if _pull_waits(connection, item):
         return False
     marks = ", ".join("?" for _ in ending)
     return connection.execute(f"SELECT 1 FROM build WHERE item = ? AND status IN {OWNING}"

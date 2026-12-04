@@ -3230,6 +3230,23 @@ class Park(Case):
                                (self.items[0],)).fetchone()
         self.assertEqual(note["body"], build.PARKED.format(run=retry))
 
+    def test_a_blocked_run_parks_no_item_whose_pull_request_waits_on_review(self):
+        """sd:12225: a park hides an item whose own pull request is open in review; its `pull_url` lists it in
+        review. A merged pull request holds nothing, so that item parks."""
+        urls = ["https://github.com/example/repo/pull/7", "https://github.com/example/repo/pull/8"]
+        for item, url, state in zip(self.items, urls, ("open", "merged"), strict=True):
+            fields = json.loads(item_state(self.db, item)["item"]["fields"] or "{}")
+            with self.db:
+                self.db.execute("UPDATE item SET fields = ? WHERE id = ?",
+                                (json.dumps({**fields, "contribution": {"pull_url": url}}), item))
+                self.db.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
+                                (f"contribution:github:{url}", build.clock(),
+                                 json.dumps({"observation": {"state": state}})))
+        build.write(self.db, self.bundle["id"], step="building")
+        retry = self.lose(self.bundle)["retry"]
+        self.lose(build.run(self.db, retry))
+        self.assertEqual((self.statuses(self.items), self.parked()), (["blocked", "blocked"], [False, True]))
+
     def test_a_held_blocked_run_parks_its_items_only_when_its_lease_is_released(self):
         """A supervisor that ends blocked holds the lease until its groups read gone; the park waits for that, and an
         item the operator moved on in the meantime stays unparked."""
