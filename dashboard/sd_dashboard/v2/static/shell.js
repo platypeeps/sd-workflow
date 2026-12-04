@@ -891,8 +891,9 @@
         ${line({}) ? html`<div class="cli"><code id="confirm-cli">${line({})}</code></div>` : ''}
         <div class="actions"><button class="btn quiet" value="no" formnovalidate data-cancel>${keep}</button><button class="btn${danger ? ' danger' : ''}" value="yes">${ok}</button></div></form>`);
       const f = confirmDlg.querySelector('form'), yes = f.querySelector('[value="yes"]');
-      const values = () => Object.fromEntries(fields.map(x => [x.name, f.elements[x.name].value.trim()]));
-      const filled = () => fields.every(x => !x.required || values()[x.name]);
+      // A raw field keeps what was typed (sd:11887): a routine's prompt is Markdown, where an indent is a code block.
+      const values = () => Object.fromEntries(fields.map(x => { const v = f.elements[x.name].value; return [x.name, x.raw ? v : v.trim()]; }));
+      const filled = () => fields.every(x => !x.required || values()[x.name].trim());
       const show = () => { const c = f.querySelector('#confirm-cli'), b = f.querySelector('#confirm-said');
         if (c) c.textContent = line(values()); if (b) b.textContent = say(values()); yes.disabled = !filled(); };
       if (fields.length) {

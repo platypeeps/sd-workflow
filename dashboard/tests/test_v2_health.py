@@ -3054,8 +3054,8 @@ FIELD_VALUES = { body: '# Digest v3' }; OUT.gets = []; shellRun(c, o); await flu
         self.assertTrue(out["R"]["cli"].startswith("no sd verb:"), out["R"]["cli"])
         self.assertEqual(out["R"]["off"], "this job's prompt names no routine")
         self.assertEqual(out["confirms"], ["routine.edit"])
-        # The dialog trims what was typed; a body that ended in a newline keeps it.
-        self.assertEqual([post[:2] for post in out["posts"]], [[f"/api/items/{item}", {"revision": revision, "body": "# Digest v3\n"}]])
+        # The field is raw: the body posted is what was typed (lead review of dac344067).
+        self.assertEqual([post[:2] for post in out["posts"]], [[f"/api/items/{item}", {"revision": revision, "body": "# Digest v3"}]])
         self.assertEqual([t[0] for t in out["toasts"]], ["Routine saved · daily-digest"])
         self.assertIn("/api/health/jobs", out["gets"])
 
@@ -3067,6 +3067,45 @@ shellRun(c, o); await flush(); FIELD_VALUES = { body: 'other' }; shellRun(c, o);
         self.assertEqual([post[0] for post in out["posts"]], [f"/api/items/{item}"])
         self.assertEqual(out["toasts"][0][0], "digest not changed: the body is the same")
         self.assertTrue(out["toasts"][1][0].startswith("digest not changed: state changed"), out["toasts"])
+
+    def test_edit_routine_keeps_an_indented_body_as_typed(self):
+        """Lead review of dac344067: the dialog trimmed the prompt, so confirming an unchanged body that opens with a
+        Markdown code block posted it without its indent. The field is raw: unchanged posts nothing, an edit keeps it."""
+        item = self.routine(body="    Print this example.\n")
+        revision = records.get_row(self.connection, item)["revision"]
+        jobs = self.backend({"digest": self.PROMPT})
+        doc = {**self.run_doc(), "schedules": health_page.schedules(self.connection, jobs, NOW)}
+        answer = ("ANSWER = (path, body) => HEALTH_READ(path) ? HEALTH(path) : path === '/api/items/" + str(item)
+                  + "' ? [200, { item: {}, revision: 'r2' }] : [404, { error: 'no answer' }];\n")
+        out = self.run_page(answer + """const c = cmd('routine.edit'), o = C.get('cron:digest'); R.raw = c.fields(o)[0].raw;
+shellRun(c, o); await flush(); FIELD_VALUES = { body: '    Print this example twice.\\n' }; shellRun(c, o); await flush();""",
+                            doc, view="jobs")
+        self.assertIs(out["R"]["raw"], True)
+        self.assertEqual(out["toasts"][0][0], "digest not changed: the body is the same")
+        self.assertEqual([post[:2] for post in out["posts"]],
+                         [[f"/api/items/{item}", {"revision": revision, "body": "    Print this example twice.\n"}]])
+
+    def test_a_routine_whose_history_is_not_read_says_the_read_failed(self):
+        """Lead review of dac344067: a failed history read said to add the routine, which exists."""
+        self.routine()
+
+        class Failing:
+            def __init__(self, inner):
+                self.inner = inner
+
+            def execute(self, sql, *args):
+                if "FROM note" in sql:
+                    raise sqlite3.OperationalError("database is locked")
+                return self.inner.execute(sql, *args)
+
+            def __getattr__(self, name):
+                return getattr(self.inner, name)
+
+        routine = health_page.routine_of(Failing(self.connection), self.backend({"digest": self.PROMPT}).jobs_dirs, "digest")
+        assert routine is not None
+        self.assertEqual(routine["name"], "daily-digest")
+        self.assertIn("the routine could not be read: database is locked", routine["error"])
+        self.assertNotIn("sd store add", routine["error"])
 
     def test_a_routine_not_read_says_why_in_details(self):
         doc = {**self.run_doc(), "schedules": health_page.schedules(self.connection, self.backend({"digest": self.PROMPT}), NOW)}

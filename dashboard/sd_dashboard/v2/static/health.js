@@ -523,8 +523,8 @@ function human(schedule) {
   // failure may follow a write that landed, so the page reads again and says it is not known.
   const routineReady = o => !o.routine ? 'this job\'s prompt names no routine' : o.routine.error || (o.routine.revision ? true : 'the routine carries no revision: read Health again');
   const editRoutine = (o, values) => {
-    const r = o.routine, typed = values?.body ?? '';
-    const body = r.body.endsWith('\n') && !typed.endsWith('\n') ? `${typed}\n` : typed;
+    // The field is raw: what was typed is the body, compared with the stored one as it is.
+    const r = o.routine, body = values?.body ?? '';
     if (body === r.body) return Promise.reject(Object.assign(new Error('the body is the same'), { status: 400 }));
     return shell.post(`/api/items/${encodeURIComponent(r.item)}`, { revision: r.revision, body }).then(() => {
       load();
@@ -628,7 +628,7 @@ function human(schedule) {
         executes: true, primary: () => false, when: routineReady,
         cli: o => `no sd verb: the dashboard writes sd:${o.routine?.item}'s body (records.edit_row); sd store get sys.routine ${o.routine?.name} --field body reads it`,
         sends: o => `POST /api/items/${o.routine?.item} {body, revision}`,
-        fields: o => [{ name: 'body', label: `${o.routine?.name || o.job} prompt`, required: true, multiline: true, rows: 16, value: o.routine?.body || '' }],
+        fields: o => [{ name: 'body', label: `${o.routine?.name || o.job} prompt`, required: true, multiline: true, raw: true, rows: 16, value: o.routine?.body || '' }],
         consequence: o => `Replaces the prompt ${o.job} runs from its next run on. The text it replaces stays in Routine history.`,
         run: (o, values) => editRoutine(o, values) },
     );

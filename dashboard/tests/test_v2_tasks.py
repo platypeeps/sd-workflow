@@ -475,8 +475,9 @@ function shellRun(c, o) {
   if (off !== true) { OUT.toasts.push({ msg: 'off: ' + off }); return; }
   // ON_CONFIRM(c, o) is what happens while the dialog is open: the shell's confirm resolves later, so the row can be gone.
   if (c.risk === 'confirm' || c.fields || asksFirst(c, o)) { OUT.confirms.push(c.id); if (typeof ON_CONFIRM === 'function') ON_CONFIRM(c, o); }
-  var v = c.fields ? Object.fromEntries(c.fields(o).map(f => [f.name, String((f.name in FIELD_VALUES ? FIELD_VALUES[f.name] : f.value) || '').trim()])) : undefined;
-  if (c.fields && c.fields(o).some(f => f.required && !v[f.name])) { OUT.toasts.push({ msg: 'not run: OK is off until ' + c.fields(o).filter(f => f.required && !v[f.name]).map(f => f.label).join(', ') + ' is typed' }); return; }
+  // A raw field (Edit routine's prompt, sd:11887) keeps what was typed, as shell.js's confirm does; required still trims.
+  var v = c.fields ? Object.fromEntries(c.fields(o).map(f => { var t = String((f.name in FIELD_VALUES ? FIELD_VALUES[f.name] : f.value) || ''); return [f.name, f.raw ? t : t.trim()]; })) : undefined;
+  if (c.fields && c.fields(o).some(f => f.required && !v[f.name].trim())) { OUT.toasts.push({ msg: 'not run: OK is off until ' + c.fields(o).filter(f => f.required && !v[f.name].trim()).map(f => f.label).join(', ') + ' is typed' }); return; }
   var msg = runOne(c, o, v);
   if (thenable(msg)) { settleOne(c, o, msg, { toast: shellToast }); return document.dispatchEvent(new CustomEvent('shell:ran', { detail: { cmd: c.id, obj: o.id } })); }
   if (msg === null) return document.dispatchEvent(new CustomEvent('shell:ran', { detail: { cmd: c.id, obj: o.id, form: true } }));
@@ -491,7 +492,7 @@ function shellBulk(c, objs) {
   if (handOver(c, objs, () => { OUT.cleared = (OUT.cleared || 0) + 1; })) return;
   var fs = c.fields ? c.fields({ id: 'bulk' }) : [], v = fs.length ? Object.fromEntries(fs.map(f => [f.name, String((f.name in FIELD_VALUES ? FIELD_VALUES[f.name] : f.value) || '').trim()])) : undefined;
   if (c.risk === 'confirm' || fs.length || objs.length > 25 || objs.some(o => asksFirst(c, o))) OUT.confirms.push(c.id);
-  if (fs.some(f => f.required && !v[f.name])) { OUT.toasts.push({ msg: 'not run: OK is off until ' + fs.filter(f => f.required && !v[f.name]).map(f => f.label).join(', ') + ' is typed' }); return; }
+  if (fs.some(f => f.required && !v[f.name])) { OUT.toasts.push({ msg: 'not run: OK is off until ' + fs.filter(f => f.required && !v[f.name].trim()).map(f => f.label).join(', ') + ' is typed' }); return; }
   OUT.bulkCli = objs.map(o => c.cli ? c.cli(o, v || {}) : '').join(' && ');
   var rs = runEach(c, objs, v);
   settleBulk(c, objs, rs, { toast: shellToast, plural: window.markup.plural });
@@ -804,6 +805,19 @@ OUT.form = confirmDlg.html; close('yes'); OUT.result = await p;""")
 const p = confirmAction({ title: 'Edit routine: digest?', fields: [{ name: 'body', label: 'Prompt', multiline: true, rows: 16, value: 'x' }] });
 OUT.form = confirmDlg.html; close('yes'); OUT.result = await p;""")
         self.assertIn('<textarea class="cap-in" id="cf-body" name="body" rows="16" spellcheck="false">x</textarea>', out["form"])
+
+    def test_a_raw_field_keeps_what_was_typed_and_a_blank_one_keeps_ok_off(self):
+        """sd:11887: a routine's prompt is Markdown, where leading spaces make a code block; its field is raw, untrimmed.
+        Required still means more than white space."""
+        out = self.confirm("""inputs.body = { value: '    Print this example.\\n', tagName: 'TEXTAREA' };
+const p = confirmAction({ title: 'Edit routine: digest?', fields: [{ name: 'body', label: 'Prompt', multiline: true, raw: true, required: true, value: 'x' }] });
+close('yes'); OUT.result = await p;
+inputs.body = { value: '   ', tagName: 'TEXTAREA' };
+const q = confirmAction({ title: 'Edit routine: digest?', fields: [{ name: 'body', label: 'Prompt', multiline: true, raw: true, required: true, value: 'x' }] });
+OUT.off = yes.disabled; close('yes'); OUT.blank = await q;""")
+        self.assertEqual(out["result"], {"yes": True, "from": None, "values": {"body": "    Print this example.\n"}})
+        self.assertTrue(out["off"])
+        self.assertFalse(out["blank"]["yes"])
 
     def test_a_confirm_without_fields_is_unchanged(self):
         out = self.confirm("""const p = confirmAction({ title: 'Delete: x?', cli: 'sd x' }); OUT.off = yes.disabled; close('yes'); OUT.result = await p;""")

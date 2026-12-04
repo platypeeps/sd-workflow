@@ -103,7 +103,7 @@ def routine_of(connection, dirs, name: str) -> dict | None:
     from pathlib import Path
 
     from sd_db import records
-    from sd_db.workflow import WorkflowError
+    from sd_db.workflow import MissingItem, WorkflowError
 
     path = next((Path(folder) / f"{name}.job" for folder in dirs if (Path(folder) / f"{name}.job").is_file()), None)
     if path is None:
@@ -122,9 +122,12 @@ def routine_of(connection, dirs, name: str) -> dict | None:
         row = records.get_row(connection, kind="routine", title=routine)
         notes = connection.execute("SELECT timestamp, body FROM note WHERE item = ? AND kind = 'comment' ORDER BY id DESC",
                                    (row["id"],)).fetchall()
-    except (WorkflowError, sqlite3.Error) as failure:
+    except MissingItem as failure:
         return {"name": routine, "error": f"{failure}: the job reads no row; add it with `sd store import sys.routine "
                                           f"<folder>` or `sd store add sys.routine {routine} --body-file <file>`"}
+    except (WorkflowError, sqlite3.Error) as failure:
+        # A read that failed says so: the row may well be there (lead review of sd:11887).
+        return {"name": routine, "error": f"the routine could not be read: {failure}"}
     history = []
     for note in notes:
         head = OLD_BODY.match(note["body"])
