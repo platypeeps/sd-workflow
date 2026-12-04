@@ -668,7 +668,7 @@ class PlanTests(Projection):
         self.project()
         live = dict(Status="Todo", Experiment=linked(url(ROW)))
         for held in (day("2026-11-02", "2026-11-05"), day("2026-11-02T09:00:00.000-06:00"),
-                     day("2026-11-02", time_zone="America/New_York")):
+                     day("2026-11-02", time_zone="Asia/Tokyo")):
             with self.subTest(held=held):
                 planned = self.planned(self.task, self.live("tasks", row=TASK_ROW, Due=held, **live))
                 self.assertEqual((planned["properties"], planned["yielded"]), ({}, ["Due"]))

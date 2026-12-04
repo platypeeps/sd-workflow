@@ -63,7 +63,7 @@ class HighlightFixtureTests(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = Path(tempfile.mkdtemp())
         self.out = self.tmp / "out.html"
-        self.done = run_kit("--previous", str(FIXTURES / "baseline.md"), "--since", "2026-11-02 12:04 MST", "--skip-header",
+        self.done = run_kit("--previous", str(FIXTURES / "baseline.md"), "--since", "2026-11-02 12:04 CET", "--skip-header",
                             str(FIXTURES / "new.html"), str(self.out))
         self.assertEqual(self.done.returncode, 0, self.done.stderr)
         self.page = self.out.read_text(encoding="utf-8")
@@ -85,14 +85,14 @@ class HighlightFixtureTests(unittest.TestCase):
         self.assertTrue(any(text.startswith("Would AI review have caught") for text in marked_units(self.page)))
 
     def test_the_count_is_printed_and_the_header_block_is_never_compared(self) -> None:
-        self.assertIn("changed: 3 since 2026-11-02 12:04 MST", self.done.stdout)
+        self.assertIn("changed: 3 since 2026-11-02 12:04 CET", self.done.stdout)
         self.assertEqual(len(marked_units(self.page)), 3)
         header = self.page.split("<hr")[0]
         self.assertNotIn(MARK, header.split(f'<p style="{MARK}"><strong>Changed since')[0])
 
     def test_the_header_note_appears_exactly_once_before_the_rule(self) -> None:
         self.assertEqual(self.page.count("Changed since"), 1)
-        note = re.search(r'<p style="' + re.escape(MARK) + r'"><strong>Changed since 2026-11-02 12:04 MST</strong>: '
+        note = re.search(r'<p style="' + re.escape(MARK) + r'"><strong>Changed since 2026-11-02 12:04 CET</strong>: '
                          r"3 paragraphs, highlighted below; 2 earlier paragraphs no longer appear, reworded or removed\. "
                          r"Sections: Opening; Where the pressure comes from; "
                          r"Risks and open questions\.</p>\n<hr />", self.page)
@@ -127,11 +127,11 @@ class HighlightEdgeTests(unittest.TestCase):
         page = "<html><body>\n<h2>One</h2>\n<p>Same <a href=\"https://example.test\">text</a>.</p>\n</body></html>\n"
         out = self.tmp / "out.html"
         done = run_kit("--previous", str(self.write("b.md", "## One\n\nSame [text](https://example.test).\n")),
-                       "--since", "09:00 MST", str(self.write("in.html", page)), str(out))
-        self.assertEqual((done.returncode, done.stdout), (0, "changed: 0 since 09:00 MST\n"))
+                       "--since", "09:00 CET", str(self.write("in.html", page)), str(out))
+        self.assertEqual((done.returncode, done.stdout), (0, "changed: 0 since 09:00 CET\n"))
         written = out.read_text(encoding="utf-8")
         self.assertEqual(written.count(MARK), 1)
-        self.assertIn(f'<body><p style="{MARK}"><strong>No changes since 09:00 MST</strong>.</p>\n\n<h2>', written)
+        self.assertIn(f'<body><p style="{MARK}"><strong>No changes since 09:00 CET</strong>.</p>\n\n<h2>', written)
 
     def test_an_existing_style_keeps_its_rules_and_gains_the_mark(self) -> None:
         seen = self.highlight.Baseline("- Old.\n", header=False)

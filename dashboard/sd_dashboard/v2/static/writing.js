@@ -205,7 +205,7 @@ addEventListener('DOMContentLoaded', () => {
         <dt>Stage</dt><dd>${SL[p.stage] || p.stage}${p.parked ? ' · parked' : ''}</dd>
         <dt>Draft</dt><dd>${p.words ? p.words.toLocaleString() + ' words' : 'none'}</dd>
         <dt>Updated</dt><dd>${utc(p.updated)}</dd>
-        <dt>Readiness</dt><dd>${p.ready_recorded ? 'recorded for this draft' : 'not recorded'}</dd>
+        <dt>Readiness</dt><dd>${readiness(p)}</dd>
         ${p.publication ? html`<dt>Published</dt><dd>${p.publication.href ? html`<a class="ext" href="${p.publication.href}" target="_blank" rel="noopener noreferrer">${p.publication.url}</a>` : html`<code>${p.publication.url}</code>`}</dd>` : ''}
       </dl>
       <h3 class="label">Gates</h3>
@@ -217,6 +217,19 @@ addEventListener('DOMContentLoaded', () => {
       ${grillPane(p)}
       <h3>Act</h3>${C.bar(String(p.id))}
       <p class="foot">Observed ${utc(D.read)} from the workflow database and the piece files in <code>${p.repo}/${p.folder}/${p.piece}/</code>.</p>`);
+  }
+
+  // sd:11633: the readiness decision under its one-line state, closed by default: when and by whom (the latest status
+  // change, linked, when it moved the piece to Ready), the draft digest it covers against the draft's, and the gates then, which Ready requires passing.
+  const RS = { recorded: 'recorded for this draft', stale: 'stale', none: 'not recorded' };
+  function readiness(p) {
+    const r = p.readiness || { state: p.ready_recorded ? 'recorded' : 'none', why: '' };
+    const when = r.at ? html`<p>Recorded <time class="rel" datetime="${r.at}" data-long="">${utc(r.at)}</time> by ${r.by || 'unknown'}, ${r.from ? `${SL[r.from] || r.from} → Ready` : 'moved to Ready'}, from <a href="${window.shell.itemHref(p.id)}">note #${r.note}</a>.</p>`
+      : r.digest ? html`<p>When and by whom not known: the latest status change is not the move to Ready.</p>` : '';
+    const covers = !r.digest ? '' : r.state === 'recorded' ? html`<p>Covers draft <code>${r.digest}</code>, the current draft.</p>`
+      : html`<p>Covers draft <code>${r.digest}</code>; the draft is now ${r.draft ? html`<code>${r.draft}</code>` : 'not read'}.</p>`;
+    const then = r.digest ? html`<p>D R F A all passed then: Ready refuses a move otherwise.</p>` : '';
+    return html`<details class="readiness"><summary>${RS[r.state] || r.state}</summary>${when}${covers}${then}${r.why ? html`<p class="why">${r.why}.</p>` : ''}</details>`;
   }
 
   // pack sd:7242: each gate's refresh and view icons. Draft reads the pieces again and shows the draft; Adversarial runs
@@ -381,8 +394,9 @@ addEventListener('DOMContentLoaded', () => {
       when: o => { const P = publishState(P_(o)); return P.ok || P.why.join(' '); },
       consequence: () => 'Gives you two commands that publish the piece, main site first, and record its URL. The dashboard sends nothing outside: copy the two lines.',
       run: o => `Copy the two lines to publish #${P_(o).id}; publishing posts outside, so the dashboard does not run them` },
-    // pack sd:7242: the row menu's and the palette's way to the draft; Details show it in their bar. The editor is the answer.
-    { id: 'piece.draft', on: 'piece', label: 'Show draft', does: 'Selects the piece and opens its whole draft in the read-only editor.', key: 'd', icon: 'file-text', risk: 'safe',
+    // pack sd:7242: the row menu's and the palette's way to the draft. The editor is the answer.
+    // sd:11634: off the Act bar; the D row's eye icon is Details' way to it.
+    { id: 'piece.draft', on: 'piece', label: 'Show draft', does: 'Selects the piece and opens its whole draft in the read-only editor.', key: 'd', icon: 'file-text', risk: 'safe', bar: false,
       cli: o => `no CLI: the draft is the ## Draft section of ${P_(o).repo}/${P_(o).folder}/${P_(o).piece}/index.md`,
       when: o => { const p = P_(o); return !p ? 'not listed' : p.draft.length ? true : 'no draft yet'; },
       run: o => { select(o.id); setView('editor'); return null; } },
@@ -393,10 +407,11 @@ addEventListener('DOMContentLoaded', () => {
     window.commands.grill('piece', 'apply', { item: o => P_(o).id, post: fixPost, again: fixAgain,
       ready: o => { const p = P_(o); return !p ? 'not listed' : asked(p) || (p.grill?.answered ? true : 'no grill question answered yet; press Grill first'); } }),
     // pack sd:6699: Refresh review is the shared adversarial review with kind piece; it rewrites the piece's adversarial.md.
-    window.commands.adversarialReview('piece', { id: 'piece.review', label: 'Refresh review',
+    // sd:11634: off the Act bar; the A row's rotate icon is Details' way to it.
+    { ...window.commands.adversarialReview('piece', { id: 'piece.review', label: 'Refresh review',
       does: 'Starts a background review of the draft; it replaces the last review.',
       payload: o => ({ kind: 'piece', target: String(o.id) }),
-      when: o => { const p = P_(o); return !p ? 'not listed' : p.words ? true : 'no draft to review yet'; } }),
+      when: o => { const p = P_(o); return !p ? 'not listed' : p.words ? true : 'no draft to review yet'; } }), bar: false },
     // sd:11632: Research and Fact-check are Fix with refresh: research or factcheck; a run blocks a second until its report lands.
     ...['research', 'factcheck'].map(gate => window.commands.refreshGate('piece', gate, { item: o => P_(o).id, post: fixPost, again: fixAgain,
       running: o => P_(o)?.refreshing?.[gate] || null,

@@ -28,6 +28,8 @@ one commit per item, a `land/sd-<n>` branch and worktree when the checkout is on
 Manage only or Apply standard; a managed repo's Standard setup row checks it. Alerts the operator turned off stay off.
 The classic Jobs and Repos areas were retired in
 sd:3402; Services, Sessions and Protection stay as palette screens.
-Repos, Services and Schedules filter through Activity's bar (sd:5504): their
-segments, the text as a token, then Clear all; each list's title line counts
-its rows while a filter hides some.
+Repos filters through Activity's bar (sd:5504): its segments, the text as a
+token, then Clear all; the title line counts its rows while a filter hides some.
+Schedules and the Deploys services table moved to Health > Jobs and Health >
+Machine (sd:11304); Deploys links there, and an old `#view=schedules` link opens
+Health > Jobs.

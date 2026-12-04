@@ -265,7 +265,7 @@ RULES: tuple[Rule, ...] = (
               "exists; `test_the_local_block_reaches_the_prompt` in "
               "`tests/test_sd_review.py` goes red",
         scope="code",
-        teaches="skills/sd-review/SKILL.md#Local conventions reach the prompt",
+        teaches="skills/sd-review/references/flags-and-providers.md#Local conventions reach the prompt",
     ),
     #: No shipped shell. `R11-D6` deleted the `Shell coverage` CI job because
     #: what it measured had ceased to exist, and the fact that made the
@@ -454,7 +454,7 @@ RULES: tuple[Rule, ...] = (
               "honoured and `test_a_declared_bypass_list_must_equal_the_live_one` "
               "goes red",
         scope="code",
-        teaches="skills/sd-ship/SKILL.md#Executable interface",
+        teaches="skills/sd-ship/references/interface.md#Executable interface",
     ),
     #: sd-ship's merge gate for every reviewer (sd:998), registered so the
     #: skill line that teaches it cites a row. The operator ruled on sd:3098
@@ -471,7 +471,7 @@ RULES: tuple[Rule, ...] = (
               "`test_an_unresolved_review_thread_refuses_the_merge_by_name` "
               "goes red",
         scope="code",
-        teaches="skills/sd-ship/SKILL.md#Executable interface",
+        teaches="skills/sd-ship/references/interface.md#Executable interface",
     ),
     #: Gate receipt reuse (sd:1912): what prepare does with an earlier pass.
     #: The operator ruled on 2026-10-04 that this route supersedes the
@@ -488,7 +488,7 @@ RULES: tuple[Rule, ...] = (
               "check again after a builder's pass at the same head and "
               "`test_prepare_reuses_the_builders_pass_at_the_same_head` goes red",
         scope="code",
-        teaches="skills/sd-ship/SKILL.md#Executable interface",
+        teaches="skills/sd-ship/references/interface.md#Executable interface",
     ),
     #: The twelve repeals of sd:431 step 4, slice H, under one family decision
     #: team-lead took on 2026-09-17 (Dec-9, recommended on note 2665 and
