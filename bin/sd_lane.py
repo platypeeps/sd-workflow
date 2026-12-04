@@ -6875,9 +6875,15 @@ def run_parallel(order: list[tuple[str, pathlib.Path]], start: Start, deadline: 
     `cap` running (`lane_parallel`). A lane's refusal is its own row. When this
     run ends early, a TERM among them, every lane still running is stopped.
 
+    A lane `pending` names no runnable entry for starts without `room`
+    (sd:11984): it gates nothing, and it held every lane behind it, and
+    every rescan, until the slow lane's gate ended.
+
     Then, inside the budget, every `RESCAN_SECONDS` and once no lane runs,
     `pending` names each idle lane with an entry its last worker did not
     see at its start; such a lane starts again on the same terms (sd:5809).
+    The scan runs while a later lane still waits to start, too, and goes
+    first: its entry was enqueued after that lane's turn came (sd:11984).
     An entry a worker left pending starts none, so the run ends once a scan
     read after the last lane ended finds no new work.
     """
@@ -6885,36 +6891,58 @@ def run_parallel(order: list[tuple[str, pathlib.Path]], start: Start, deadline: 
     running: dict[int, StartedLane] = {}
     seen: dict[int, frozenset[str]] = {}
 
-    def lane_fits() -> bool:
-        return len(running) < cap and (not running or clock() >= deadline or room() is None)
+    def lane_fits(ids: frozenset[str]) -> bool:
+        return len(running) < cap and (not ids or not running or clock() >= deadline or room() is None)
 
     def begin_lane(index: int, ids: frozenset[str]) -> None:
         seen[index] = ids
         running[index] = start(order[index][1], max(0.0, deadline - clock()))
 
     def start_late_lanes() -> bool:
-        found = pending({checkout: seen[index] for index, (_, checkout) in enumerate(order) if index not in running})
+        found = pending({checkout: seen[index] for index, (_, checkout) in enumerate(order)
+                         if index in seen and index not in running})
         started = False
         for index, (_, checkout) in enumerate(order):
-            if checkout in found and lane_fits():
+            if index in seen and checkout in found and lane_fits(found[checkout]):
                 begin_lane(index, found[checkout])
                 started = True
         return started
+
+    scanned = -math.inf
+
+    def rescan_due() -> bool:
+        nonlocal scanned
+        if clock() >= deadline or time.monotonic() - scanned < RESCAN_SECONDS:
+            return False
+        scanned = time.monotonic()
+        return True
+
+    def begin_in_turn(index: int) -> None:
+        """Start lane `index` once it fits; the lanes that ended are scanned first while it waits."""
+        checkout = order[index][1]
+        ids, waited = pending({checkout: frozenset()}).get(checkout, frozenset()), False
+        while True:
+            collect_ended(running, rows)
+            if rescan_due():
+                start_late_lanes()
+            if lane_fits(ids) and not waited:
+                break
+            if lane_fits(ids):  # read again after a wait, and fit again: an empty lane may have got an entry
+                ids, waited = pending({checkout: frozenset()}).get(checkout, frozenset()), False
+                continue
+            waited = True
+            time.sleep(START_POLL_SECONDS)
+        begin_lane(index, ids)
     with sd_lib.term_ends_group():
         try:
-            for index, (_, checkout) in enumerate(order):
-                while True:
-                    collect_ended(running, rows)
-                    if lane_fits():
-                        break
-                    time.sleep(START_POLL_SECONDS)
-                begin_lane(index, pending({checkout: frozenset()}).get(checkout, frozenset()))
-            scanned = -math.inf
+            for index in range(len(order)):
+                begin_in_turn(index)
             while True:
                 collect_ended(running, rows)
                 idle, started = not running, False
-                if clock() < deadline and (idle or time.monotonic() - scanned >= RESCAN_SECONDS):
-                    scanned = time.monotonic()
+                if idle and clock() < deadline:
+                    scanned = -math.inf  # once no lane runs, scan at once
+                if rescan_due():
                     started = start_late_lanes()
                 if idle and not started:  # a scan read every lane after the last one ended
                     break
