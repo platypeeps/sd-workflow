@@ -233,6 +233,17 @@ class TheTaskReview(AdversarialCase):
         # Nothing lands in the reviewed checkout: no result file and no .gitignore line.
         self.assertEqual(git(self.work, "status", "--porcelain", "--ignored"), "")
 
+    def test_a_design_path_outside_the_items_checkout_is_not_read(self):
+        """Round-cap ruling on build/sd-3023: a design from another repository would be quoted under this one's review
+        consent, so a path outside the item's checkout is named, not read."""
+        other = Path(self.tmp.name) / "other-repo" / "design.md"
+        other.parent.mkdir(parents=True)
+        other.write_text("# private plan\n")
+        item = self.task(body={"text": "Make it."}, path=str(other))
+        found = adversarial._resolve_task(self.connection, item)
+        self.assertEqual(found["sets"]["DESIGN_PATH"], "none")
+        self.assertIn("outside the checkout, not read", found["input"])
+
     def test_the_setting_rows_name_the_model_and_effort(self):
         """sd:5109: the adversarial.model and adversarial.effort rows, not <config>/adversarial-gate/.env."""
         (self.config / "adversarial-gate").mkdir(parents=True)

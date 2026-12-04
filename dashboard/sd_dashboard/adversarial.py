@@ -300,7 +300,10 @@ def _resolve_task(connection, target) -> dict:
     design, extra = "none", ["- design document: none"]
     if row.get("path"):
         linked = Path(row["path"]) if Path(row["path"]).is_absolute() else checkout / row["path"]
-        if linked.is_file():
+        if not linked.resolve().is_relative_to(checkout.resolve()):
+            # Another repository's design would be quoted under this one's review consent (round cap, build/sd-3023).
+            extra = [f"- design document: {row['path']}, outside the checkout, not read"]
+        elif linked.is_file():
             design, extra = str(linked), [f"- design document: {linked}"]
         else:
             extra = [f"- design document: {row['path']}, not found in the checkout"]
