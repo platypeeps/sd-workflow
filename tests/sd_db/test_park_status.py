@@ -122,6 +122,17 @@ class ParkStatus(Case):
             unpark(item)
             self.assertEqual(released(), [item])
 
+    def test_a_move_under_a_park_to_planning_cancels_the_blocked_build(self):
+        """Lead review round 3 of build/sd-3003: a parked item is open by the status its park left, so a move under
+        the park to planning wants no build, and its blocked build is cancelled as on an item not parked."""
+        item = self.item(status="blocked")
+        stuck = writes.create_build(self.db, item=item, role="author", status="blocked")
+        edit_item(self.db, item, {"parked": True}, who="operator")
+        writes.transition(self.db, item, "planning", who="operator")
+        self.assertEqual((self.raw([item]), park_of(self.db, item)["from"]), (["parked"], "planning"))
+        self.assertEqual(self.db.execute("SELECT status FROM build WHERE id = ?", (stuck,)).fetchone()[0],
+                         "cancelled")
+
     def test_a_build_park_lifts_on_retry_and_on_the_press(self):
         item = self.item(status="blocked")
         build.park(self.db, item, ("blocked",), "2026-12-04T00:00:00+00:00")

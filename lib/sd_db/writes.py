@@ -36,6 +36,12 @@ PARKED = "parked"
 #: The `item.fields` key a park writes: `{"from": <status>, "at": <stamp>}`, with `"hand": "Parked by <who>[: why]"`
 #: on a park by hand, which only Unpark ends (sd:11390). A move out of `parked` drops it.
 PARK = "park"
+#: SQL for `status_under_park` on an `item` row: a parked row's `fields.park.from`, else its status; a park whose
+#: record does not read stays `parked`. The status an open-status rule reads (lead review round 3 of build/sd-3003).
+#: A nested `CASE`, so no JSON function reads fields that are not JSON, whatever order the plan picks.
+UNDER_PARK = ("CASE WHEN item.status != 'parked' THEN item.status ELSE COALESCE(CASE WHEN json_valid(item.fields) "
+              "THEN CASE WHEN json_type(item.fields, '$.park.from') = 'text' "
+              "THEN json_extract(item.fields, '$.park.from') END END, 'parked') END")
 STATUS_CHANGE = "status_change"
 
 #: The `state` kinds, and the one list: the schema has no CHECK on
@@ -493,6 +499,8 @@ def _move_under_park(connection: sqlite3.Connection, item: int, row: Any, target
         connection.execute("UPDATE item SET fields = ?, updated_at = ? WHERE id = ?",
                            (json.dumps(fields, sort_keys=True), stamp, item))
         note = f"{held['from']} -> {target} by {who}, under its park"
+        if target in UNBUILT:
+            cancel_unwanted_blocked(connection, item, stamp, f"item {item} moved to {target} by {who}")
     if reason:
         note += f": {reason}"
     connection.execute("INSERT INTO note (item, timestamp, kind, body, session) VALUES (?, ?, ?, ?, ?)",
@@ -508,10 +516,12 @@ def _parked_fields(item: int, row: Any, target: str, stamp: str, hand: str | Non
     object, which it would lose; a move out of a park leaves such fields as they are, since they hold no key to
     drop."""
     held = row["fields"]
-    if target != PARKED and row["status"] != PARKED:
-        return held
     if target == PARKED and row["status"] == "done":
         raise TransitionRefused(f"item {item} is done; only an open item parks")
+    # A close from a park keeps its record (`closed_park`), so an Undo of the close returns the park; any move out
+    # of done drops it (lead review round 3 of build/sd-3003).
+    if target != PARKED and (row["status"] not in (PARKED, "done") or target == "done"):
+        return held
     try:
         fields = json.loads(held or "{}")
     except (TypeError, ValueError, RecursionError):
@@ -522,9 +532,20 @@ def _parked_fields(item: int, row: Any, target: str, stamp: str, hand: str | Non
         return held
     if target == PARKED:
         fields[PARK] = {"from": row["status"], "at": stamp, **({"hand": hand} if hand else {})}
+    elif PARK not in fields:
+        return held
     else:
         fields.pop(PARK, None)
     return json.dumps(fields, sort_keys=True) if fields else None
+
+
+def closed_park(row: Any) -> dict | None:
+    """The park a done `row` closed from, kept in `fields.park` (`_parked_fields`), or None: not done, closed from
+    no park, or a record that does not read. Its `from` is an open status; `hand`, when present, is text."""
+    if row["status"] != "done":
+        return None
+    held = park_record({"status": PARKED, "fields": row["fields"]})
+    return held if held is not None and held["from"] != "done" else None
 
 
 def park_record(row: Any) -> dict | None:
@@ -607,7 +628,8 @@ def cancel_unwanted_blocked(connection: sqlite3.Connection, item: int, stamp: st
     """
     connection.execute(
         "UPDATE build SET status = 'cancelled', ended = COALESCE(ended, ?), result = ? "
-        "WHERE item = ? AND status = 'blocked' AND EXISTS (SELECT 1 FROM item WHERE id = ? AND status IN (?, ?)) "
+        "WHERE item = ? AND status = 'blocked' "
+        f"AND EXISTS (SELECT 1 FROM item WHERE id = ? AND {UNDER_PARK} IN (?, ?)) "
         "AND NOT EXISTS (SELECT 1 FROM runner_run WHERE runner_run.released_at IS NULL "
         "AND runner_run.build IN (build.id, build.parent))",
         (stamp, why, item, item, *UNBUILT),

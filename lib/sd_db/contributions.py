@@ -39,6 +39,7 @@ from .writes import (
     resolve_note,
     set_item_fields,
     stamp,
+    status_under_park,
 )
 
 FIELDS = frozenset({"local_clone", "local_branch", "tested_commit", "pull_url", "evidence",
@@ -658,7 +659,8 @@ def observe_pull(connection, url, observation, *, expected_revision) -> dict:
         return result
 
 
-#: The statuses a merge may close from; `blocked` and `ready_to_send` wait on something a merge does not give.
+#: The statuses a merge may close from; `blocked` and `ready_to_send` wait on something a merge does not give. A
+#: parked item is read by the status its park left (`status_under_park`), as the park flag left it closable.
 MERGE_CLOSES_FROM = ("planning", "ready", "in_progress")
 
 
@@ -694,8 +696,8 @@ def _merge_close_refusal(connection, row: dict, metadata: dict, url: str, opened
     and the sd:8455 review).
     """
     item = row["id"]
-    if row["status"] not in MERGE_CLOSES_FROM:
-        return f"its status is {row['status']}"
+    if (status := status_under_park(row)) not in MERGE_CLOSES_FROM:
+        return f"its status is {status}"
     if (metadata.get("blocked_on") or "").strip():
         return f"it is blocked on: {metadata['blocked_on'].strip()}"
     followup = connection.execute("SELECT id FROM note WHERE item = ? AND kind = 'followup' AND resolved_at IS NULL "

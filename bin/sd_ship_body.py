@@ -696,6 +696,16 @@ _REFS = re.compile(r"^Refs[ \t]*:(.*)$", re.IGNORECASE)
 #: The kinds a merge closes (`close_items`) and the statuses it would close from.
 _CLOSABLE_KINDS = ("work", "task", "followup")
 _OPEN_STATUSES = ("planning", "ready", "in_progress", "ready_to_send")
+
+
+def _state(row) -> str:
+    """The status a closing-set rule reads for item `row`: a parked one's, the one its park left; a park whose
+    record does not read holds as `blocked`, which the lane closes on no one's word (lead review round 3 of
+    build/sd-3003)."""
+    sd_lib.import_sd_db()  # every caller holds an sd_db connection, so this finds it
+    from sd_db import writes  # noqa: PLC0415
+    status = writes.status_under_park(row)
+    return "blocked" if status == writes.PARKED else status
 #: How `cited_sources` names a `Closes:` trailer citation; `trailer_cited` reads it back.
 TRAILER_SOURCE = "Closes trailer of commit "
 
@@ -971,14 +981,15 @@ def _left(connection, item: int, body: str, named, numbers, branch: str) -> set[
 
 
 def _cited_rows(connection, item: int, repo: str, cited, named, body: str, branch: str, statuses) -> tuple[int, ...]:
-    """Of `cited`, this repository's closable items in one of `statuses`, less those `_left` keeps open."""
+    """Of `cited`, this repository's closable items in one of `statuses` (`_state`), less those `_left` keeps
+    open."""
     left = _left(connection, item, body, named, cited, branch)
     kept = []
     for number in cited:
         if number in left:
             continue
-        row = connection.execute("SELECT repo, kind, status FROM item WHERE id = ?", (number,)).fetchone()
-        if row is not None and row["repo"] == repo and row["kind"] in _CLOSABLE_KINDS and row["status"] in statuses:
+        row = connection.execute("SELECT repo, kind, status, fields FROM item WHERE id = ?", (number,)).fetchone()
+        if row is not None and row["repo"] == repo and row["kind"] in _CLOSABLE_KINDS and _state(row) in statuses:
             kept.append(number)
     return tuple(kept)
 
@@ -1023,9 +1034,9 @@ def refuse_left_open(connection, item: int, repo: str, names, title: str, body: 
     for number in named_ids:
         if number in left:
             continue
-        row = connection.execute("SELECT repo, kind, status FROM item WHERE id = ?", (number,)).fetchone()
+        row = connection.execute("SELECT repo, kind, status, fields FROM item WHERE id = ?", (number,)).fetchone()
         if row is not None and row["repo"] == repo and row["kind"] in _CLOSABLE_KINDS \
-                and row["status"] in _OPEN_STATUSES:
+                and _state(row) in _OPEN_STATUSES:
             missing.append(number)
     if missing:
         raise Refusal("the title or a Summary heading names "
