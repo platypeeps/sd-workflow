@@ -1256,6 +1256,113 @@ class PackGatesItself(ReceiptFixture):
         self.assertEqual(argvs[0][1], str(foreign / "sd-check"))
 
 
+
+class BuildFaultHandover(ReceiptFixture):
+    """sd:11885: a satellite ship whose hub write met a build fault after its gate passed hands the pass over
+    in its lane folder; the reclaimed prepare reads it once, after the follow moved the pack code."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.pack = self.root.parent / "pack"
+        self.pack.mkdir()
+        (self.pack / "sd-check").write_text("#!/bin/sh\n", encoding="utf-8")
+        patch = mock.patch.object(sd_gate_run, "BIN", self.pack)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.counted()
+        git(self.root, "update-ref", "refs/remotes/origin/main", "HEAD")
+        git(self.root, "checkout", "-q", "-b", "topic")
+        (self.root / "src.txt").write_text("one\n", encoding="utf-8")
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "-q", "-m", "topic")
+        self.head = git(self.root, "rev-parse", "HEAD")
+        self.folder = self.root.parent / "lane" / "gate-handover"
+        self.addCleanup(setattr, sd_gate_receipts, "_held", None)
+
+    def prepare(self, **kwargs) -> dict:  # type: ignore[no-untyped-def]
+        kwargs.setdefault("run", self.passing(self.count))
+        return self.gate(self.head, base=sd_gate_run.base_ref("main"), handover=self.folder, **kwargs)
+
+    def count(self) -> None:
+        with self.counter.open("a", encoding="utf-8") as runs:
+            runs.write("run\n")
+
+    def follow(self) -> None:
+        """`repo-sync.sh follow`: the pack code the receipt's binding names moves."""
+        (self.pack / "sd-x").write_text(f"{time.time()}\n", encoding="utf-8")
+
+    def test_a_handed_over_pass_answers_the_prepare_after_a_follow(self) -> None:
+        self.assertEqual(self.prepare()["status"], "success")
+        written = sd_gate_receipts.hand_over()
+        self.assertEqual(written, self.folder / f"{self.head}.json")
+        self.follow()
+        again = self.prepare()
+        self.assertEqual((again["status"], again["reused"]["handover"], self.runs()), ("success", True, 1))
+        self.assertEqual(list(self.folder.iterdir()), [])
+
+    def test_without_a_hand_over_the_follow_runs_the_gate_again(self) -> None:
+        self.prepare()
+        self.follow()
+        self.assertNotIn("reused", self.prepare())
+        self.assertEqual(self.runs(), 2)
+
+    def test_a_hand_over_is_read_once(self) -> None:
+        self.prepare()
+        sd_gate_receipts.hand_over()
+        self.follow()
+        self.prepare()
+        self.follow()
+        self.assertNotIn("reused", self.prepare())
+        self.assertEqual(self.runs(), 2)
+
+    def test_a_moved_main_runs_the_gate_and_drops_the_hand_over(self) -> None:
+        self.prepare()
+        sd_gate_receipts.hand_over()
+        self.follow()
+        git(self.root, "update-ref", "refs/remotes/origin/main", "HEAD")
+        again = self.prepare()
+        self.assertNotIn("reused", again)
+        self.assertIn("main moved", again["handover_refused"])
+        self.assertEqual((self.runs(), list(self.folder.iterdir())), (2, []))
+
+    def test_an_unreadable_or_linked_hand_over_runs_the_gate(self) -> None:
+        self.folder.mkdir(parents=True)
+        target = self.root.parent / "elsewhere.json"
+        for name, write in (("not JSON", lambda path: path.write_text("{", encoding="utf-8")),
+                            ("a list", lambda path: path.write_text("[]", encoding="utf-8")),
+                            ("a link", lambda path: path.symlink_to(target))):
+            with self.subTest(name):
+                target.write_text("{}", encoding="utf-8")
+                write(self.folder / f"{self.head}.json")
+                self.follow()
+                result = self.prepare()
+                self.assertNotIn("reused", result)
+                self.assertIn("handover_refused", result)
+                self.assertEqual(list(self.folder.iterdir()), [])
+                self.assertEqual(target.read_text(encoding="utf-8"), "{}")
+
+    def test_only_a_full_commit_id_names_a_hand_over_file(self) -> None:
+        self.assertTrue(sd_gate_receipts.commit_name(self.head))
+        for name in ("../" + self.head, self.head[:12], "HEAD", self.head + "/x", self.head.upper()):
+            self.assertFalse(sd_gate_receipts.commit_name(name), name)
+
+    def test_an_expired_hand_over_runs_the_gate(self) -> None:
+        self.prepare()
+        sd_gate_receipts.hand_over(now=time.time() - sd_gate_receipts.REUSE_WINDOW_SECONDS - 60)
+        self.follow()
+        self.assertIn("expired", self.prepare()["handover_refused"])
+        self.assertEqual(self.runs(), 2)
+
+    def test_only_a_pass_is_held_and_each_gate_starts_with_none(self) -> None:
+        self.assertIsNone(sd_gate_receipts.hand_over())
+        self.prepare()
+        failing = lambda argv, env, tree, timeout: (1, json.dumps({"status": "fail", "checks": []}), "")  # noqa: E731
+        self.follow()
+        self.assertEqual(self.prepare(run=failing)["status"], "failure")
+        self.assertIsNone(sd_gate_receipts.hand_over())
+        self.assertFalse(self.folder.exists())
+
+
 #: The pack row's `gate_reuse` declaration (sd:5109), as the move after merge writes it from the retired file.
 PACK_GATE_REUSE = {'schema_version': 1, 'key': 'tree', 'reason': "make check reads no commit message, trailer, range or tag of this checkout: docs-lint runs --no-history (sd:2606), the suites read history only in fixture repositories (sd:2593), and a GIT_TRACE of lint, audit and docs-lint at f7a3a90f shows only rev-parse paths, ls-files and remote get-url (sd:2610); tool tree: the pack's gate runs its own bin/sd-check from the gated tree (sd:2613)", 'tool': 'tree'}
 

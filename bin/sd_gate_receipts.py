@@ -93,6 +93,7 @@ import json
 import os
 import pathlib
 import plistlib
+import re
 import shutil
 import socket
 import subprocess
@@ -558,3 +559,125 @@ def record_pass(database: pathlib.Path, key: str, identity: Mapping[str, Any], r
         return int(ship.save(connection, key, revision, {
             "writer": WRITER, "binding": dict(identity), "reading": dict(reading), "head": head,
             "recorded_at": time.time() if now is None else now}))
+
+
+# ------------------------------------------------- build-fault hand-over (sd:11885)
+#: The folder in a repository's lane folder a gate pass is handed over in, one file per head.
+HANDOVER_FOLDER = "gate-handover"
+#: The pass this process's last gate left, held until a build fault hands it over: `hand_over`.
+_held: dict[str, Any] | None = None
+
+
+def handover_binding(gated: Worktree, identity: Mapping[str, Any]) -> dict[str, Any]:
+    """`identity` without the pack code: a satellite's follow moves only that (ruling on note #107172)."""
+    import sd_gate_run  # noqa: PLC0415 -- it imports this module
+
+    return {**identity, "inputs": sd_gate_run.gate_inputs(gated.root, gated.head, gated.content, True)}
+
+
+def commit_name(head: str) -> bool:
+    """Whether `head` is a full commit id, the only name a hand-over file takes: no path part reaches it."""
+    return bool(re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", head))
+
+
+def base_commit(gated: Worktree) -> str | None:
+    """The commit `gated.base` names now, or None for no base or one git cannot read."""
+    return sd_lib.git_output(["rev-parse", "--verify", "--quiet", f"{gated.base}^{{commit}}"], gated.root) if gated.base else None
+
+
+def hold(folder: pathlib.Path | None, gated: Worktree, identity: Mapping[str, Any] | None,
+         reading: Mapping[str, Any]) -> None:
+    """Keep a pass for `hand_over`; a gate with no folder, no binding or no base keeps none."""
+    global _held
+    base = base_commit(gated) if folder is not None and identity is not None else None
+    if base and identity is not None and folder is not None and reading.get("status") == "success" and commit_name(gated.head):
+        _held = {"folder": str(folder), "head": gated.head, "base_commit": base,
+                 "binding": handover_binding(gated, identity),
+                 "reading": {key: value for key, value in reading.items() if key not in ("reused", "reuse_miss")}}
+
+
+def hand_over(now: float | None = None) -> pathlib.Path | None:
+    """Write the held pass to its lane folder as `<head>.json`; the path, or None when none is held.
+
+    `sd-ship` calls it when a build fault ends the verb (sd:11885): the pass
+    would be lost with the process, and the follow that clears the fault moves
+    the pack code its receipt binds. Raises `OSError` when the write fails.
+    """
+    global _held
+    held, _held = _held, None
+    if held is None:
+        return None
+    folder = pathlib.Path(held.pop("folder"))
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / f"{held['head']}.json"
+    temporary = folder / f".{path.name}.{os.getpid()}.tmp"
+    temporary.write_text(json.dumps({**held, "recorded_at": time.time() if now is None else now}), encoding="utf-8")
+    os.replace(temporary, path)  # a reader sees the whole file or none
+    return path
+
+
+def standing_pass(database: pathlib.Path | None, folder: pathlib.Path | None, gated: Worktree,
+                  identity: dict[str, Any] | None, *,
+                  reuse: bool) -> tuple[dict[str, Any] | None, dict[str, Any] | None, str | None]:
+    """`(answer, miss, refused)`: a receipt's pass, else a handed-over one in `folder`, held again for `hand_over`.
+
+    `miss` is `from_receipts`' reason no receipt stood; `refused` is `take_over`'s for a file that did not answer.
+    """
+    answer, miss = from_receipts(database, gated, identity, reuse=reuse)
+    refused = None
+    if answer is None and folder is not None and reuse:
+        answer, refused = take_over(folder, gated, identity)
+    if answer is not None:
+        hold(folder, gated, identity, answer)
+    return answer, miss, refused
+
+
+def take_over(folder: pathlib.Path, gated: Worktree, identity: Mapping[str, Any] | None,
+              now: float | None = None) -> tuple[dict[str, Any] | None, str | None]:
+    """`(reading, None)` when a handed-over pass answers this gate, else `(None, why)`; `why` is None for no file.
+
+    The file is claimed by a rename before it is read, so it answers one gate
+    at most, and it is removed whatever it held. It answers only at the same
+    head, with main at the same commit and the binding equal but for the pack
+    code, within `REUSE_WINDOW_SECONDS`.
+    """
+    if not commit_name(gated.head):
+        return None, None
+    path = folder / f"{gated.head}.json"
+    claimed = folder / f".{path.name}.{os.getpid()}.claimed"
+    try:
+        os.rename(path, claimed)  # renames a link itself; nothing outside the folder moves
+    except FileNotFoundError:
+        return None, None
+    except OSError as error:
+        return None, f"the hand-over could not be claimed: {error}"
+    try:
+        if claimed.is_symlink() or not claimed.is_file():
+            return None, "the hand-over is not a plain file"
+        record = json.loads(claimed.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        return None, f"the hand-over does not read: {error}"[:200]
+    finally:
+        claimed.unlink(missing_ok=True)
+    return _answer(record, gated, identity, time.time() if now is None else now)
+
+
+def _answer(record: Any, gated: Worktree, identity: Mapping[str, Any] | None,
+            now: float) -> tuple[dict[str, Any] | None, str | None]:
+    """`take_over`'s checks over a record that read."""
+    if not isinstance(record, dict) or not isinstance(record.get("reading"), dict):
+        return None, "the hand-over is not a gate pass"
+    reading, recorded = record["reading"], record.get("recorded_at")
+    if reading.get("status") != "success" or record.get("head") != gated.head:
+        return None, "the hand-over is not a pass at this head"
+    if record.get("base_commit") != base_commit(gated):
+        return None, "main moved since the hand-over"
+    if identity is None or record.get("binding") != json.loads(json.dumps(handover_binding(gated, identity))):
+        return None, "the binding moved since the hand-over"
+    if not isinstance(recorded, (int, float)) or isinstance(recorded, bool) or not 0 <= now - recorded <= REUSE_WINDOW_SECONDS:
+        return None, "the hand-over expired"
+    import sd_gate_run  # noqa: PLC0415 -- it imports this module
+
+    summary = f"{reading.get('summary')} (handed over)"[:sd_gate_run.DESCRIPTION_LIMIT]
+    return {**reading, "summary": summary, "reused": {"handover": True, "recorded_at": recorded,
+                                                       "age_seconds": round(now - recorded), "head": gated.head}}, None
