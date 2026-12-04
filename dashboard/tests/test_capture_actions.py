@@ -19,7 +19,7 @@ class CaptureActions(BrowserSession):
         context = json.loads(body)
         self.assertEqual(set(context), {"item", "revision"})
         self.assertEqual(context["item"], {key: first["item"][key]
-                         for key in ("id", "title", "kind", "status", "repo", "parked_at")})
+                         for key in ("id", "title", "kind", "status", "repo")})
         self.assertEqual(context["revision"], first["revision"])
         self.assertNotEqual(context["item"]["id"], second["item"]["id"])
         self.assertNotIn("Private", body)
@@ -156,16 +156,16 @@ class CaptureActions(BrowserSession):
                 self.assertTrue(result["reload"])
                 self.assertEqual(self.snapshot(), before)
 
-    def test_note_does_not_reactivate_a_completed_parked_parent(self):
+    def test_note_does_not_reactivate_a_completed_parent(self):
+        # A done item holds no park since sd:11275: done ends it.
         state = workflow.capture_task(self.connection, title="Archived context", who="operator")
         item = state["item"]["id"]
-        self.connection.execute("UPDATE item SET status='done', parked_at=? WHERE id=?",
-                                (self.now, item))
+        self.connection.execute("UPDATE item SET status='done' WHERE id=?", (item,))
         state = workflow.item_state(self.connection, item)
         status, _, body = self.request(f"/api/items/{item}/capture-context")
         self.assertEqual(status, 200)
         context = json.loads(body)
-        self.assertEqual(context["item"]["parked_at"], self.now)
+        self.assertEqual(context["item"]["status"], "done")
         status, _, result = self.post(f"/api/items/{item}/notes", {
             "revision": context["revision"], "kind": "followup", "body": "Retained for later"})
         self.assertEqual(status, 200)

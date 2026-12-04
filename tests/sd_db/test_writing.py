@@ -195,7 +195,7 @@ class SharedTransitions(WritingCase):
             change_stage(self.db, self.item, "drafting", correct=True, reason="Correction", require_row=True, who="operator")
         with self.assertRaisesRegex(WorkflowError, "ownership"):
             park_piece(self.db, self.item, require_row=True, who="operator")
-        self.assertIsNone(piece_state(self.db, self.item)["item"]["parked_at"])
+        self.assertFalse(piece_state(self.db, self.item)["writing"]["parked"])
         self.assertEqual(self.index.read_bytes(), before)
 
     def test_import_is_idempotent_and_piece_identity_unique(self):

@@ -17,7 +17,7 @@ from pathlib import Path
 
 from sd_db import brief, connect, create_item, reads, upsert_repo
 from sd_db.migrate import initialise
-from sd_db.writes import add_note, resolve_note, set_item_fields
+from sd_db.writes import add_note, park, resolve_note
 
 from . import support
 
@@ -251,7 +251,7 @@ class WhichItems(BriefCase):
         blocked = self.item("blocked", branch=None, status="blocked")
         finished = self.item("finished", branch="feat/finished", status="done")
         parked = self.item("parked", branch="feat/parked")
-        set_item_fields(self.connection, parked, parked_at="2026-09-01T00:00:00+00:00")
+        park(self.connection, parked, who="operator")
         elsewhere = self.item("elsewhere", branch="main", repo=OTHER)
         for item, body in ((planning, "on planning"), (blocked, "on blocked"),
                            (finished, "on finished"), (parked, "on parked"),

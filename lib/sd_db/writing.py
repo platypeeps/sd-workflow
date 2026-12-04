@@ -28,14 +28,20 @@ from .progress import _fields, _git, completion_record, small_int
 from .sources.frontmatter import split as split_frontmatter
 from .workflow import StaleItem, WorkflowError, _checked_state, _text, item_state
 from .writes import (
+    PARK,
+    PARKED,
     PROMOTED_COLUMNS,
+    TransitionRefused,
     _transition,
     add_note,
     create_item,
     now,
+    park,
+    park_record,
     record_state,
     resolve_state,
     set_item_fields,
+    unpark,
     upsert_repo,
 )
 from .yaml_lite import _Flow
@@ -429,17 +435,22 @@ def piece_for_key(connection: sqlite3.Connection, repo: str, piece: str) -> sqli
         (*probe, _key(piece))).fetchone()
 
 
+def piece_parked(row) -> bool:
+    """Whether a piece is parked: its status `parked` (sd:11275), or done by a cancel, which closes it for good
+    and drops it from the piece lists as a park does (sd:11392)."""
+    return row["status"] == PARKED or (
+        row["status"] == "done" and (completion_record(row) or {}).get("outcome") == "cancelled")
+
+
 def list_pieces(connection: sqlite3.Connection, repo: str | None = None, *, include_parked: bool = False) -> list[dict]:
     where, values = ["kind = 'idea'", "piece IS NOT NULL"], []
     if repo is not None:
         probe = sdpaths.keys(repo)
         where.append(f"repo IN ({sdpaths.placeholders(probe)})")
         values.extend(probe)
-    if not include_parked:
-        where.append("parked_at IS NULL")
     return [dict(row) for row in connection.execute(
         f"SELECT * FROM item WHERE {' AND '.join(where)} ORDER BY priority IS NULL, priority, updated_at DESC, id", values,
-    )]
+    ) if include_parked or not piece_parked(row)]
 
 
 def _piece(connection: sqlite3.Connection, item: int, expected: str | None = None) -> dict:
@@ -523,10 +534,11 @@ def piece_state(connection: sqlite3.Connection, item: int) -> dict:
     stages = _normal(row["stage"])
     corrections = [target for target in ("researching", "drafting", "review")
                    if row["stage"] in STAGES and STAGES.index(target) < STAGES.index(row["stage"])]
-    if owner in ("retiring", "") or row["parked_at"]:
+    parked = piece_parked(row)
+    if owner in ("retiring", "") or parked:
         stages, corrections = [], []
     state["writing"] = {"stage": row["stage"], "available_stages": stages, "correction_stages": corrections,
-                        "owner": owner, "parked": row["parked_at"] is not None,
+                        "owner": owner, "parked": parked,
                         "metadata": _fields(row["fields"], readable=True).get("writing") or {},
                         "document": document,
                         "gates": {"ok": not problems, "digest": digest,
@@ -614,15 +626,24 @@ def _import_piece(connection: sqlite3.Connection, repo: str, piece: str, *, path
             item = create_item(connection, kind="idea", title=title, status=STAGE_STATUS[stage], stage=stage,
                                repo=repo, path=relative, source=SOURCE, external_id=f"{repo}::{piece}",
                                fields=fields, body={"source": text}, session=who, source_commit=source_commit)
-            set_item_fields(connection, item, piece=piece, parked_at=now() if relative.startswith("content-parked/") else None)
+            set_item_fields(connection, item, piece=piece)
+            if relative.startswith("content-parked/"):
+                park(connection, item, who=who, reason="historical writing source")
         else:
             item = existing["id"]
+            target = STAGE_STATUS[stage]
+            # A parked piece stays parked: the stage moves the status it returns to (sd:11275), done too. One
+            # with no record it could return to stays as it is, as Unpark refuses it.
+            held = park_record(existing) if existing["status"] == PARKED else None
+            if held is not None:
+                fields[PARK] = {**held, "from": target}
             values = {"title": title, "stage": stage, "path": relative, "fields": fields, "body": {"source": text}, "source_commit": source_commit}
             changed = {key: value for key, value in values.items()
                        if existing[key] != (json.dumps(value, sort_keys=True) if key in ("fields", "body") else value)}
             if changed:
                 set_item_fields(connection, item, **changed)
-            _transition(connection, item, STAGE_STATUS[stage], who=who, reason="historical writing source")
+            if existing["status"] != PARKED:
+                _transition(connection, item, target, who=who, reason="historical writing source")
         return piece_state(connection, item)
 
 
@@ -1166,7 +1187,7 @@ def change_stage(connection: sqlite3.Connection, item: int, target: str, *, acto
             owner = pieces_owner(connection, row["repo"])
             if require_row and owner != "row":
                 raise WorkflowError("dashboard stage controls require database ownership after writing cutover")
-            if owner == "retiring" or row["parked_at"]:
+            if owner == "retiring" or piece_parked(row):
                 raise WorkflowError("piece is parked or its source is retiring")
             current = row["stage"]
             if current == target:
@@ -1242,11 +1263,17 @@ def park_piece(connection: sqlite3.Connection, item: int, *, parked: bool = True
             raise WorkflowError("writing controls require row ownership; complete the writing cutover first")
         if owner == "retiring":
             raise WorkflowError("writing cutover is in progress")
-        if bool(state["item"]["parked_at"]) == parked:
+        if piece_parked(state["item"]) == parked:
             return piece_state(connection, item)
         if not parked and (completion_record(state["item"]) or {}).get("outcome") == "cancelled":  # sd:11392 review
             raise WorkflowError("the piece was cancelled and stays closed; start a new piece to write it again")
-        set_item_fields(connection, item, parked_at=now() if parked else None)
+        try:
+            if parked:
+                park(connection, item, who=who)
+            else:
+                unpark(connection, item, who=who)
+        except TransitionRefused as error:
+            raise WorkflowError(str(error)) from None
         add_note(connection, item, "comment", "Piece parked" if parked else "Piece revived", session=who)
         return piece_state(connection, item)
 
@@ -1378,7 +1405,7 @@ def verify_pieces(connection: sqlite3.Connection, repo: str) -> dict:
                 differences.append(f"{entry['piece']}: imported metadata differs from source")
             if _fields(row["body"]).get("source") != text:
                 differences.append(f"{entry['piece']}: imported source body differs")
-            if bool(row["parked_at"]) != entry["path"].startswith("content-parked/"):
+            if piece_parked(row) != entry["path"].startswith("content-parked/"):
                 differences.append(f"{entry['piece']}: parked identity differs from source")
     differences.extend(f"{piece}: database row has no artifact" for piece in rows)
     if owner == "row":

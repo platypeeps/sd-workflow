@@ -84,13 +84,13 @@ its snapshot restored and compared, and never before. What the table says:
                      touch it.
     untouched P4     thirty days, then parked (sd:3007).  An open priority-4
                      item whose newest `updated_at` or note is older than the
-                     age gets `parked_at` and a `comment` note by
+                     age moves to status `parked` and gets a `comment` note by
                      `retention`. Parked items leave Today and the backlog and
                      stay readable by id and in the capture list. Writing
                      pieces keep their own park; an item with a due date
                      waits on it; P1-P3 are never touched.
-                     `workflow.edit_item` clears `parked_at` to unpark one,
-                     and sets it to park an item by hand (sd:5905).
+                     `workflow.edit_item` unparks one to the status it left,
+                     and parks an item by hand (sd:5905, sd:11275).
     idle planning    ninety days, then parked (sd:6008).  An open item in
                      `planning` that never ran -- no `build` row --
                      parks by the same touch rule, any priority, with its
@@ -130,7 +130,7 @@ from .database import refuse_hub_only, transaction
 from .errors import SdDbError
 from .reads import NOT_A_DOCUMENT, lane_entries
 from .repos import item_refs
-from .writes import add_note, set_item_fields, transition
+from .writes import add_note, park, transition
 
 #: How long an `exec` note keeps its output file.
 EXEC_OUTPUT_AGE = timedelta(days=90)
@@ -719,7 +719,7 @@ def settle_clean_reports(connection, *, now: datetime) -> int:
 #: Documents view is not work that went stale (pack sd:6262), so it is never parked.
 _UNTOUCHED = """
 SELECT id FROM item
- WHERE status != 'done' AND parked_at IS NULL AND piece IS NULL AND due IS NULL AND recurrence IS NULL
+ WHERE status NOT IN ('done', 'parked') AND piece IS NULL AND due IS NULL AND recurrence IS NULL
    AND max(updated_at, coalesce((SELECT max(timestamp) FROM note WHERE note.item = item.id), '')) < ?
    AND """ + NOT_A_DOCUMENT + """ AND {rule}
  ORDER BY id
@@ -746,13 +746,12 @@ def park_untouched(connection, *, now: datetime) -> list[int]:
     IMMEDIATE` transaction, as in `settle_clean_reports`, so a note landing
     mid-sweep is seen or waits.
     """
-    stamp = now.astimezone(UTC).isoformat(timespec="seconds")
     ids: list[int] = []
     with transaction(connection):
         for age, rule, note in _PARK_RULES:
             found = [row[0] for row in connection.execute(_UNTOUCHED.format(rule=rule), (_cutoff(now, age),))]
             for item in found:
-                set_item_fields(connection, item, parked_at=stamp)
+                park(connection, item, who=RETENTION)
                 add_note(connection, item, "comment", note.format(days=age.days), session=RETENTION)
             ids.extend(found)
     return ids

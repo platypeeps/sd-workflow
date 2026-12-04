@@ -191,7 +191,7 @@
     dlg.className = 'palette date-dlg start-dlg'; dlg.setAttribute('aria-labelledby', 'build-h');
     document.body.append(dlg);
     // What each item waited on before the press (pack sd:8964): its park and the reason of its last wait.
-    const wait = r => r.parked_at || r.waited ? html` <small class="why">${r.parked_at ? html`parked <time class="rel" datetime="${r.parked_at}"></time>` : ''}${r.parked_at && r.waited ? ' · ' : ''}${r.waited ? `Last waited: ${r.waited.why} (note #${r.waited.note})` : ''}</small>` : '';
+    const wait = r => r.parked || r.waited ? html` <small class="why">${r.parked ? html`parked <time class="rel" datetime="${r.parked}"></time>` : ''}${r.parked && r.waited ? ' · ' : ''}${r.waited ? `Last waited: ${r.waited.why} (note #${r.waited.note})` : ''}</small>` : '';
     async function ask(objs, done) {
       const rows = objs.map(row).filter(Boolean);
       if (!rows.length) { toast('Build: no listed task is selected'); return; }

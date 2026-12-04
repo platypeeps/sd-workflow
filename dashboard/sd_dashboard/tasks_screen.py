@@ -33,8 +33,8 @@ query of the store:
 Every write the page makes goes through a route `server.action_route`
 already answered for v1: status, edit (priority, due, recurrence), note
 resolve, work relink and cancel, task cancel (`/cancel-task`, the bulk
-Close of sd:3012), Unpark (the edit route with `parked_at: null`, sd:3012), and Park (the
-same route with `parked_at` as now, sd:5906, which needs pack sd:5905).
+Close of sd:3012), Unpark (the edit route with `parked: false`, sd:3012), and Park (the
+same route with `parked: true`, sd:5906, sd:11275).
 Fix (`/fix`, sd:3456) is new, and Reports and Today post it too: `fix_session`
 starts a herdr session for the item and adds a note. Draft email (`/draft-email`, sd:3463) is Tasks' alone:
 `email_draft` has claude write an email about a task or followup and saves it as a Gmail draft, never sent, with a note
@@ -54,6 +54,7 @@ from sd_db.protection import github_slug
 from sd_db.records import DOCUMENT_VIEWS
 from sd_db.sources.vault import SOURCE as VAULT
 from sd_db.workflow import WorkflowError
+from sd_db.writes import parked_since
 
 from . import issue_filing, sweep
 from .markup import href
@@ -167,7 +168,7 @@ def _rows(connection, rows, found, *, now: str) -> list[dict]:
             # The row's own `item_state`, so each row reads its history once (sd:2380).
             "allowed": workflow.allowed_statuses(connection, row["id"], state=state),
             "edit": _edit_capability(row),
-            "parked": row["parked_at"],
+            "parked": parked_since(row),
             # Build takes a blocked item whose bundle a split holds (pack sd:9581); its Retry refuses. And one
             # its own build blocked whose bundle Retry no longer takes (pack sd:10294): `build._item`'s two
             # blocked cases, so the row's Build is on exactly where the press takes the item.
@@ -268,7 +269,7 @@ def _left_out(row, *, now: str) -> str | None:
     cutoff = (datetime.fromisoformat(now.replace("Z", "+00:00")) - timedelta(days=7)).strftime("%Y-%m-%d")
     if row["status"] == "done" and not (row["status_since"] and row["status_since"] >= cutoff):
         return "done before the week"
-    if row["parked_at"] and row["piece"] is not None:
+    if row["status"] == "parked" and row["piece"] is not None:
         return "a parked writing piece, which revives through its own workflow"
     return None
 

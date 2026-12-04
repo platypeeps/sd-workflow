@@ -244,8 +244,9 @@ def cancel_work(
     The caller names the guard (sd:1005): the cancel guard, the default, for
     `sd work cancel` and the dashboard's work panel; `task_guard` for a task
     or followup. The receipt and the `done` transition are the same for both.
-    A writing piece (sd:11392) is also parked, so piece lists drop it; its
-    stage, files and review Docs stay as they were. Only a row-owned piece
+    A writing piece (sd:11392) reads as parked once cancelled
+    (`writing.piece_parked`), so piece lists drop it; its stage, files and
+    review Docs stay as they were. Only a row-owned piece
     cancels: a file-owned or retiring source refuses before any write.
     """
     who = _text(who, "who")
@@ -283,8 +284,7 @@ def cancel_work(
         kept = [note["id"] for note in followups if not done_resolves(note)]
         if kept:
             fields[KEPT_FOLLOWUPS] = kept
-        parked = {"parked_at": row["parked_at"] or current_time()} if _is_piece(row) else {}
-        set_item_fields(connection, item, fields=fields, **parked)
+        set_item_fields(connection, item, fields=fields)
         for note in asked + owed:
             resolve_note(connection, note)
         closed = (f"; resolved open question{'s' if len(asked) > 1 else ''} " + ", ".join(map(str, asked))

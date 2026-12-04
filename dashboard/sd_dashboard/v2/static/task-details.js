@@ -437,26 +437,27 @@
         consequence: () => 'Each task closes as done, marked cancelled, with your reason. This cannot be undone.',
         run: (o, v) => { const t = must(o);
           return landing(write(t.key, x => `/api/items/${x.id}/cancel-task`, { reason: v.reason }), () => `${label(t)} closed · sd task cancel ${t.id} --reason ${window.shell.shq(v.reason)}`); } },
-      // Park (sd:5906) sets parked_at to now through the item edit route, by hand, as the nightly prune does; its Undo
-      // unparks. The route takes a parked_at only from a pack with sd task edit --park (pack sd:5905).
+      // Park (sd:5906) moves the status to parked through the item edit route, by hand, as the nightly prune does; its
+      // Undo unparks to the status it left (sd:11275).
       { id: 'item.park', on: 'item', label: 'Park', risk: 'undo', executes: true, bulk: true, icon: 'archive',
         does: 'Sets the task aside; it leaves the open lists until you unpark it.',
         when: o => { const t = T(o); return !t ? 'the task is no longer listed' : t.parked ? 'it is already parked' : t.status === 'done' ? 'it is done' : EDITABLE(t) || noEdit(t); },
         cli: o => rowOr(o, t => `sd task edit ${t.id} --park`),
-        sends: o => `POST /api/items/${T(o).id} {parked_at: <now>}`,
+        sends: o => `POST /api/items/${T(o).id} {parked: true}`,
         run: o => { const t = must(o);
-          return landing(write(t.key, x => `/api/items/${x.id}`, { parked_at: new Date().toISOString() }), () => `${label(t)} parked · sd task edit ${t.id} --park`,
-            v => write(t.key, x => `/api/items/${x.id}`, { parked_at: null }, { rev: v.revision })); },
+          return landing(write(t.key, x => `/api/items/${x.id}`, { parked: true }), () => `${label(t)} parked · sd task edit ${t.id} --park`,
+            v => write(t.key, x => `/api/items/${x.id}`, { parked: false }, { rev: v.revision })); },
         undo: undoOf },
-      // Unpark (sd:3012) clears parked_at through the item edit route, as the item page's Unpark does (sd:3007). No Undo:
+      // Unpark (sd:3012) returns the status the park left through the item edit route, as the item page's Unpark does
+      // (sd:3007, sd:11275). No Undo:
       // Park is a separate command, so an unpark is taken back by Park.
       { id: 'item.unpark', on: 'item', label: 'Unpark', risk: 'safe', executes: true, bulk: true, icon: 'archive-restore',
         does: 'Brings a parked task back into the open lists.',
         when: o => { const t = T(o); return !t ? 'the task is no longer listed' : !t.parked ? 'it is not parked' : true; },
         cli: o => rowOr(o, t => `sd task edit ${t.id} --unpark`),
-        sends: o => `POST /api/items/${T(o).id} {parked_at: null}`,
+        sends: o => `POST /api/items/${T(o).id} {parked: false}`,
         run: o => { const t = must(o);
-          return landing(write(t.key, x => `/api/items/${x.id}`, { parked_at: null }), () => `${label(t)} unparked · sd task edit ${t.id} --unpark`); } },
+          return landing(write(t.key, x => `/api/items/${x.id}`, { parked: false }), () => `${label(t)} unparked · sd task edit ${t.id} --unpark`); } },
       { id: 'item.note', on: 'item', label: 'Note', key: 'n', risk: 'safe', icon: 'notebook-pen',
         does: 'Opens a form to add a note to this task.',
         when: o => !!T(o) || 'the task is no longer listed',

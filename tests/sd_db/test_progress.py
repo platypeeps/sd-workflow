@@ -360,7 +360,7 @@ class TaskCancellation(ProgressCase):
     def test_a_writing_piece_cancels_by_the_default_guard_and_leaves_lists(self):
         """`sd work cancel` closes a writing piece: receipt, done, parked; files untouched (sd:11392)."""
         from sd_db.writes import set_item_fields
-        from sd_db.writing import list_pieces
+        from sd_db.writing import list_pieces, piece_parked
 
         upsert_repo(self.db, str(self.repo), pieces_source="row")
         piece = create_item(self.db, kind="idea", title="Folded in", repo=str(self.repo), stage="drafting",
@@ -370,7 +370,7 @@ class TaskCancellation(ProgressCase):
         result = cancel_work(self.db, piece, reason="superseded by sd:2", who="operator")
         self.assertEqual((result["item"]["status"], result["item"]["stage"]), ("done", "drafting"))
         self.assertEqual((completion_record(result["item"]) or {}).get("outcome"), "cancelled")
-        self.assertIsNotNone(result["item"]["parked_at"])
+        self.assertTrue(piece_parked(result["item"]))
         self.assertNotIn(piece, [row["id"] for row in list_pieces(self.db)])
         self.assertEqual([row["status"] for row in list_pieces(self.db, include_parked=True)
                           if row["id"] == piece], ["done"])
@@ -390,7 +390,7 @@ class TaskCancellation(ProgressCase):
         with self.assertRaisesRegex(WorkflowError, "cancelled") as refused:
             park_piece(self.db, piece, parked=False, require_row=True, who="operator")
         self.assertNotIn("sd task status", str(refused.exception))  # status refuses writing pieces (review round 2)
-        self.assertIsNotNone(piece_state(self.db, piece)["item"]["parked_at"])
+        self.assertTrue(piece_state(self.db, piece)["writing"]["parked"])
 
     def test_a_published_piece_still_parks_and_revives(self):
         """sd:11392 review round 2: a published piece is done too, and it still revives."""
@@ -403,7 +403,8 @@ class TaskCancellation(ProgressCase):
         self.db.commit()
         park_piece(self.db, piece, require_row=True, who="operator")
         park_piece(self.db, piece, parked=False, require_row=True, who="operator")
-        self.assertIsNone(piece_state(self.db, piece)["item"]["parked_at"])
+        self.assertEqual(piece_state(self.db, piece)["item"]["status"], "done")
+        self.assertFalse(piece_state(self.db, piece)["writing"]["parked"])
 
     def test_a_piece_whose_files_own_its_state_is_refused_and_left_unchanged(self):
         """A file-owned or retiring source holds stage and parked identity in its files, and a cutover's

@@ -406,8 +406,8 @@ class TheFoldedHandIdeas(SchemaCase):
         raw.close()
         result = self.migrate_through(self.VERSION)
         self.assertEqual((result.before, result.applied), (self.VERSION - 1, [self.VERSION]))
-        # A writable open needs the latest version; the later files add no
-        # `item` column and move no row.
+        # A writable open needs the latest version; the later files move no
+        # row here, so the store reads as the latest reference.
         migrate(self.path)
         connection = connect(self.path, write=True)
         self.addCleanup(connection.close)
@@ -424,7 +424,7 @@ class TheFoldedHandIdeas(SchemaCase):
                          notes)
         self.assertEqual(connection.execute("PRAGMA integrity_check").fetchone()[0], "ok")
         self.assertEqual(connection.execute("PRAGMA foreign_key_check").fetchall(), [])
-        self.assertEqual(self._sql(connection), self._sql(self._reference(self.VERSION)))
+        self.assertEqual(self._sql(connection), self._sql(self._reference(schema_module.SCHEMA_VERSION)))
         self.assertEqual([row[0] for row in connection.execute(
             "SELECT name FROM sqlite_master WHERE name LIKE 'migration_051%'")], [])
 
@@ -595,7 +595,7 @@ class TheHandParkField(SchemaCase):
         notes = [tuple(row) for row in raw.execute("SELECT * FROM note ORDER BY id")]
         raw.close()
         self.assertEqual(self.migrate_through(self.VERSION).applied, [self.VERSION])
-        connection = connect(self.path, write=True)
+        connection = sqlite3.connect(self.path)  # 55: `connect` wants 56
         self.addCleanup(connection.close)
         held = self.HELD
         self.assertEqual(self._hand_parks(connection), [
@@ -629,27 +629,23 @@ class TheHandParkField(SchemaCase):
             (self.P, None, None, [(None, self.BLOCKED), ("retention", "Parked: planning, never run, untouched for 60 days")]))
         comments += ["retention", "retention"]
         self.migrate_through(self.VERSION)
-        connection = connect(self.path, write=True)
+        connection = sqlite3.connect(self.path)  # 55: `connect` wants 56
         self.addCleanup(connection.close)
         self.assertEqual(self._hand_parks(connection), [None] * len(comments))
-        from sd_db import build  # noqa: PLC0415
-
-        build.unpark(connection, 1)
-        self.assertIsNone(connection.execute("SELECT parked_at FROM item WHERE id = 1").fetchone()[0])
 
     def test_a_carried_build_park_is_cleared_by_retry_and_a_carried_hand_park_is_not(self):
         from sd_db import build  # noqa: PLC0415
 
         self._at_fifty_four((self.P, None, None, [(None, self.BLOCKED)]),
                             (self.P, None, None, [("operator", "Parked by operator")]))
-        self.migrate_through(self.VERSION)
+        self.migrate_through(self.VERSION + 1)  # 56 carries both into the status (sd:11275)
         connection = connect(self.path, write=True)
         self.addCleanup(connection.close)
         self.assertEqual((build.hand_park(connection, 1), build.hand_park(connection, 2)), ("", self.HELD))
         build.unpark(connection, 1)
         build.unpark(connection, 2)
-        self.assertEqual([row[0] for row in connection.execute("SELECT parked_at FROM item ORDER BY id")],
-                         [None, self.P])
+        self.assertEqual([row[0] for row in connection.execute("SELECT status FROM item ORDER BY id")],
+                         ["ready", "parked"])
 
     def test_the_reverse_drops_the_key_and_returns_to_fifty_four(self):
         self._at_fifty_four((self.P, '{"area": "work"}', None, [("operator", "Parked by operator")]),

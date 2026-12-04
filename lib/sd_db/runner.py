@@ -620,6 +620,9 @@ def requeue(connection, build: int, *, expected_revision: str, who) -> dict:
             raise RunnerRefused("build changed; refresh before requeuing")
         if why := requeue_refusal(current):
             raise RunnerRefused(why)
+        from . import build as builds  # build imports this module
+        # A requeue is a press: it lifts the park the cancel set, so its claim takes the item (sd:11275).
+        builds.unpark(connection, current["item"])
         connection.execute("UPDATE build SET status = 'queued', queued_at = ?, started = NULL, ended = NULL, result = ? WHERE id = ?",
                            (now(), f"requeued by {who}", build))
         return queue_state(connection, build)

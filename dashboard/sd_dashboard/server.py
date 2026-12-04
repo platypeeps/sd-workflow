@@ -1123,7 +1123,7 @@ class Dashboard(BaseHTTPRequestHandler):
                 # picker response. Full note history stays on the item page.
                 return self._json(200, {
                     "item": {key: state["item"][key]
-                             for key in ("id", "title", "kind", "status", "repo", "parked_at")},
+                             for key in ("id", "title", "kind", "status", "repo")},
                     "revision": state["revision"],
                 })
             body = route(connection, path, parameters, now=self.clock())

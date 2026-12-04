@@ -1,0 +1,215 @@
+"""Parked is a status, not a flag beside ready (sd:11275): the park, Unpark, the build's park and the migration."""
+
+import json
+import sqlite3
+from unittest import mock
+
+from sd_db import build, writes
+from sd_db import schema as schema_module
+from sd_db.database import connect, schema_version
+from sd_db.migrate import migrate
+from sd_db.workflow import WorkflowError, change_status, edit_item
+from sd_db.writes import TransitionRefused, create_item
+
+from .test_build import IDLE, Case
+from .test_schema import SchemaCase
+
+
+def park_of(connection, item):
+    fields = json.loads(connection.execute("SELECT fields FROM item WHERE id = ?", (item,)).fetchone()[0] or "{}")
+    return fields.get("park")
+
+
+class ParkStatus(Case):
+    def raw(self, items):
+        return [self.db.execute("SELECT status FROM item WHERE id = ?", (item,)).fetchone()[0] for item in items]
+
+    def test_a_parked_item_is_no_ready_item(self):
+        """The fail-first check: the pickup's `status = 'ready'` read returned a parked ready item."""
+        item = self.item()
+        edit_item(self.db, item, {"parked": True}, who="operator")
+        self.assertEqual(self.count("SELECT COUNT(*) FROM item WHERE id = ? AND status = 'ready'", item), 0)
+        self.assertEqual(self.raw([item]), ["parked"])
+
+    def test_the_press_and_pickup_refuse_a_parked_item(self):
+        hand = self.item()
+        edit_item(self.db, hand, {"parked": True}, who="operator", park_reason="hold")
+        with self.assertRaisesRegex(build.BuildRefused, f"item {hand} is parked: Parked by operator: hold"):
+            build.queue(self.db, [hand], who="operator")
+        ran = self.item()
+        self.assertTrue(build.park(self.db, ran, ("ready",), "2026-12-04T00:00:00+00:00", "Parked: build run 9"))
+        self.assertFalse(build.park(self.db, hand, ("ready", "parked"), "2026-12-04T00:00:00+00:00"))
+        with mock.patch.object(build, "pickup_state", return_value={"on": True}):
+            self.assertEqual(build.pickup(self.db, build.room(self.db, **IDLE)), [])
+        self.assertEqual(self.count("SELECT COUNT(*) FROM build"), 0)
+        with self.assertRaisesRegex(build.BuildRefused, f"item {ran} is parked"):
+            build.queue(self.db, [ran], who=build.PICKUP)
+
+    def test_unpark_restores_the_status_the_park_left(self):
+        items = {status: self.item(status=status) for status in ("blocked", "planning", "ready")}
+        for item in items.values():
+            edit_item(self.db, item, {"parked": True}, who="operator")
+        self.assertEqual(self.raw(items.values()), ["parked"] * 3)
+        self.assertEqual(park_of(self.db, items["blocked"])["from"], "blocked")
+        for item in items.values():
+            edit_item(self.db, item, {"parked": False}, who="operator")
+        self.assertEqual(self.raw(items.values()), list(items))
+        self.assertEqual([park_of(self.db, item) for item in items.values()], [None] * 3)
+        notes = [row[0] for row in self.db.execute(
+            "SELECT body FROM note WHERE item = ? AND kind = 'status_change' ORDER BY id", (items["blocked"],))]
+        self.assertEqual(notes[1:], ["blocked -> parked by operator", "parked -> blocked by operator"])
+
+    def test_a_hand_park_holds_through_a_retry_and_ends_on_unpark(self):
+        item = self.item()
+        edit_item(self.db, item, {"parked": True}, who="operator", park_reason="hold")
+        build.unpark(self.db, item)
+        self.assertEqual(self.raw([item]), ["parked"])
+        self.assertEqual(build.hand_park(self.db, item), "Parked by operator: hold")
+        edit_item(self.db, item, {"parked": False}, who="operator")
+        self.assertEqual(self.raw([item]), ["ready"])
+
+    def test_a_build_park_lifts_on_retry_and_on_the_press(self):
+        item = self.item(status="blocked")
+        build.park(self.db, item, ("blocked",), "2026-12-04T00:00:00+00:00")
+        self.assertEqual((self.raw([item]), build.hand_park(self.db, item)), (["parked"], ""))
+        build.unpark(self.db, item)
+        self.assertEqual(self.raw([item]), ["blocked"])
+        ready = self.item()
+        build.park(self.db, ready, ("ready",), "2026-12-04T00:00:00+00:00")
+        self.assertEqual([entry["item"] for entry in build.queue(self.db, [ready], who="operator")], [ready])
+        self.assertEqual(self.raw([ready]), ["ready"])
+
+    def test_a_plain_status_move_leaves_a_park(self):
+        item = self.item(kind="task")
+        edit_item(self.db, item, {"parked": True}, who="operator", park_reason="hold")
+        change_status(self.db, item, "ready", who="operator")
+        self.assertEqual((self.raw([item]), park_of(self.db, item)), (["ready"], None))
+        change_status(self.db, item, "parked", who="operator")
+        self.assertEqual((self.raw([item]), park_of(self.db, item)["from"]), (["parked"], "ready"))
+
+    def test_unpark_without_a_record_refuses_and_a_status_move_still_works(self):
+        item = self.item(kind="task")
+        edit_item(self.db, item, {"parked": True}, who="operator")
+        self.db.execute("UPDATE item SET fields = NULL WHERE id = ?", (item,))
+        with self.assertRaisesRegex(WorkflowError, "move it to a status by hand"):
+            edit_item(self.db, item, {"parked": False}, who="operator")
+        change_status(self.db, item, "ready", who="operator")
+        self.assertEqual(self.raw([item]), ["ready"])
+
+    def test_a_park_whose_fields_write_fails_writes_nothing(self):
+        item = self.item()
+        notes = self.count("SELECT COUNT(*) FROM note WHERE item = ?", item)
+        with mock.patch.object(writes, "_parked_fields", side_effect=TransitionRefused("no fields")):
+            with self.assertRaises(TransitionRefused):
+                writes.park(self.db, item, who="operator")
+        self.assertEqual((self.raw([item]), self.count("SELECT COUNT(*) FROM note WHERE item = ?", item)),
+                         (["ready"], notes))
+
+    def test_a_done_item_does_not_park(self):
+        item = self.item(status="done")
+        with self.assertRaisesRegex(WorkflowError, "only an open item parks"):
+            edit_item(self.db, item, {"parked": True}, who="operator")
+        with self.assertRaisesRegex(TransitionRefused, "only an open item parks"):
+            writes.park(self.db, item, who="operator")
+        with self.assertRaisesRegex(TransitionRefused, "parks after"):
+            create_item(self.db, kind="task", title="t", status="parked")
+
+    def test_parked_is_not_in_the_status_menu(self):
+        from sd_db.workflow import allowed_statuses
+
+        work = self.item(kind="work")
+        task = self.item(kind="task")
+        self.assertNotIn("parked", allowed_statuses(self.db, work))
+        self.assertNotIn("parked", allowed_statuses(self.db, task))
+
+
+class TheParkedStatusMigration(SchemaCase):
+    """Migration 56 (sd:11275): each open row with `parked_at` becomes `parked`, its old status, stamp and hand
+    line in `fields.park`; a done row stays done; the column goes."""
+
+    VERSION = 56
+    P = "2026-11-20T10:00:00+00:00"
+
+    def _at_fifty_five(self, *rows):
+        """`rows`: (status, parked_at, fields) per item."""
+        self.migrate_through(self.VERSION - 1)
+        raw = sqlite3.connect(self.path)
+        for status, parked, fields in rows:
+            raw.execute("INSERT INTO item (kind, title, status, fields, parked_at, created_at, updated_at) "
+                        "VALUES ('task', 't', ?, ?, ?, 't1', 't2')", (status, fields, parked))
+        raw.commit()
+        raw.close()
+
+    def test_parked_rows_move_to_the_status_and_keep_what_they_left(self):
+        self._at_fifty_five(
+            ("ready", self.P, '{"hand_park": "Parked by operator: hold", "area": "work"}'),
+            ("blocked", self.P, None),
+            ("planning", self.P, "{}"),
+            ("done", self.P, '{"hand_park": "Parked before schema 55"}'),
+            ("ready", None, None),
+            ("in_progress", self.P, '{"area": "work"}'))
+        raw = sqlite3.connect(self.path)
+        notes = raw.execute("SELECT COUNT(*) FROM note").fetchone()[0]
+        raw.close()
+        self.assertEqual(self.migrate_through(self.VERSION).applied, [self.VERSION])
+        connection = connect(self.path, write=True)
+        self.addCleanup(connection.close)
+        rows = [(row["status"], json.loads(row["fields"]) if row["fields"] else None, row["updated_at"])
+                for row in connection.execute("SELECT * FROM item ORDER BY id")]
+        self.assertEqual(rows, [
+            ("parked", {"area": "work", "park": {"from": "ready", "at": self.P, "hand": "Parked by operator: hold"}},
+             "t2"),
+            ("parked", {"park": {"from": "blocked", "at": self.P}}, "t2"),
+            ("parked", {"park": {"from": "planning", "at": self.P}}, "t2"),
+            ("done", None, "t2"),
+            ("ready", None, "t2"),
+            ("parked", {"area": "work", "park": {"from": "in_progress", "at": self.P}}, "t2")])
+        self.assertNotIn("parked_at", {row[1] for row in connection.execute("PRAGMA table_info(item)")})
+        self.assertEqual(connection.execute("SELECT COUNT(*) FROM note").fetchone()[0], notes)
+        self.assertEqual(build.hand_park(connection, 1), "Parked by operator: hold")
+        build.unpark(connection, 2)
+        self.assertEqual(connection.execute("SELECT status FROM item WHERE id = 2").fetchone()[0], "blocked")
+        with self.assertRaises(sqlite3.IntegrityError):
+            connection.execute("UPDATE item SET status = 'paused' WHERE id = 5")
+
+    def test_a_parked_row_whose_fields_are_no_object_refuses_and_stays_at_fifty_five(self):
+        self._at_fifty_five(("ready", self.P, "[1]"))
+        with self.assertRaisesRegex(sqlite3.IntegrityError, "migration_056_refuses"):
+            migrate(self.path)
+        raw = sqlite3.connect(self.path)
+        self.addCleanup(raw.close)
+        self.assertEqual(schema_version(raw), self.VERSION - 1)
+        self.assertEqual(raw.execute("SELECT status, fields, parked_at FROM item").fetchall(),
+                         [("ready", "[1]", self.P)])
+
+    def test_an_altered_table_refuses(self):
+        self.migrate_through(self.VERSION - 1)
+        raw = sqlite3.connect(self.path, isolation_level=None)
+        raw.executescript("PRAGMA writable_schema = ON; UPDATE sqlite_master SET sql = replace(sql, "
+                          "'''blocked'', ''done''))', '''blocked'',''done''))') WHERE name = 'item'; "
+                          "PRAGMA writable_schema = RESET;")
+        raw.close()
+        with self.assertRaisesRegex(sqlite3.IntegrityError, "migration_056_refuses"):
+            migrate(self.path)
+
+    def test_a_failure_after_the_update_leaves_every_row(self):
+        self._at_fifty_five(("ready", self.P, None))
+        body = dict(schema_module.migrations())[self.VERSION].read_text(encoding="utf-8")
+        broken = body.replace("ALTER TABLE item DROP COLUMN parked_at;", "SELECT no_such_function();")
+        raw = sqlite3.connect(self.path, isolation_level=None)
+        self.addCleanup(raw.close)
+        with self.assertRaises(sqlite3.OperationalError):
+            raw.executescript("BEGIN;\n" + broken + "\nCOMMIT;")
+        raw.execute("ROLLBACK")
+        self.assertEqual(raw.execute("SELECT status, parked_at FROM item").fetchall(), [("ready", self.P)])
+
+    def test_the_reverse_returns_to_fifty_five(self):
+        self._at_fifty_five(("ready", self.P, '{"hand_park": "Parked by operator"}'), ("blocked", self.P, None))
+        self.migrate_through(self.VERSION)
+        text = dict(schema_module.migrations())[self.VERSION].read_text(encoding="utf-8")
+        raw = sqlite3.connect(self.path, isolation_level=None)
+        self.addCleanup(raw.close)
+        raw.executescript("\n".join(line[4:] for line in text.splitlines() if line.startswith("--   ")))
+        self.assertEqual(schema_version(raw), self.VERSION - 1)
+        self.assertEqual(raw.execute("SELECT status, fields, parked_at FROM item ORDER BY id").fetchall(),
+                         [("ready", '{"hand_park":"Parked by operator"}', self.P), ("blocked", None, self.P)])

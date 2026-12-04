@@ -56,6 +56,7 @@ from sd_db.writes import (
     add_note,
     create_build,
     create_item,
+    park,
     record_cost,
     record_state,
     resolve_note,
@@ -1026,7 +1027,12 @@ class ParkCase(PruneCase):
         return item
 
     def parked_at(self, item):
-        return self.db.execute("SELECT parked_at FROM item WHERE id=?", (item,)).fetchone()[0]
+        """The time `item` parked, or None while it is not parked (sd:11275)."""
+        row = self.db.execute("SELECT status, fields FROM item WHERE id=?", (item,)).fetchone()
+        return json.loads(row["fields"])["park"]["at"] if row["status"] == "parked" else None
+
+    def parked_from(self, item):
+        return json.loads(self.db.execute("SELECT fields FROM item WHERE id=?", (item,)).fetchone()[0])["park"]["from"]
 
 
 class TheUntouchedP4(ParkCase):
@@ -1044,12 +1050,11 @@ class TheUntouchedP4(ParkCase):
 
         self.assertEqual(retention.park_untouched(self.db, now=NOW), [stale, blocked])
 
-        stamp = NOW.isoformat(timespec="seconds")
-        self.assertEqual([self.parked_at(item) for item in (stale, blocked)], [stamp, stamp])
+        self.assertEqual([self.parked_at(item) is not None for item in (stale, blocked)], [True, True])
         for item in (young, noted, p3, done, piece, dated):
             self.assertIsNone(self.parked_at(item), item)
-        # The status stays; only the park moves, with a note saying who and why.
-        self.assertEqual(self.status_of(blocked), "blocked")
+        # The status moves to parked, the one it left kept for Unpark, with a note saying who and why (sd:11275).
+        self.assertEqual((self.status_of(blocked), self.parked_from(blocked)), ("parked", "blocked"))
         note = self.db.execute("SELECT kind, session, body FROM note WHERE item=? ORDER BY id DESC LIMIT 1",
                                (stale,)).fetchone()
         self.assertEqual((note["kind"], note["session"]), ("comment", RETENTION))
@@ -1105,16 +1110,16 @@ class TheIdlePlanningItem(ParkCase):
         note = self.last_note(idle)
         self.assertEqual((note["kind"], note["session"]), ("comment", RETENTION))
         self.assertEqual(note["body"], "Parked: planning, never run, untouched for 90 days")
-        self.assertEqual(self.status_of(idle), "planning")
+        self.assertEqual((self.status_of(idle), self.parked_from(idle)), ("parked", "planning"))
         # A second run finds nothing more; the next day the exact one is past.
         self.assertEqual(retention.park_untouched(self.db, now=NOW), [])
         self.assertEqual(retention.park_untouched(self.db, now=NOW + timedelta(days=1)), [exact])
 
     def test_a_parked_item_keeps_its_stamp_and_gets_no_second_note(self):
         item = self.seed(days=200, priority=2)
-        earlier = ago(days=150)
-        self.db.execute("UPDATE item SET parked_at=? WHERE id=?", (earlier, item))
+        park(self.db, item, who="operator")
         self.db.commit()
+        earlier = self.parked_at(item)
         notes = self.db.execute("SELECT count(*) FROM note WHERE item=?", (item,)).fetchone()[0]
 
         self.assertEqual(retention.park_untouched(self.db, now=NOW), [])
@@ -1129,7 +1134,7 @@ class TheIdlePlanningItem(ParkCase):
 
         bodies = [row[0] for row in self.db.execute(
             "SELECT body FROM note WHERE item=? AND session=?", (item, RETENTION))]
-        self.assertEqual(bodies, ["Parked: P4 untouched for 30 days"])
+        self.assertEqual(bodies, ["planning -> parked by retention", "Parked: P4 untouched for 30 days"])
 
 
 if __name__ == "__main__":

@@ -130,7 +130,8 @@ def plan(connection, items: list[int], *, now: str, sessions=None, gate=None) ->
     taken, refused = [], []
     for item in items:
         try:
-            taken.append(build._item(connection, item))  # the Build's own check, so the dialog never disagrees with it
+            # The Build's own check, so the dialog never disagrees with it; a build's park reads as the press lifts it.
+            taken.append(build._item(connection, item, lift=True))
         except build.BuildRefused as refusal:
             refused.append({"id": item, "why": str(refusal)})
     revisions = reads.revisions(connection, [row["id"] for row in taken]) if taken else {}

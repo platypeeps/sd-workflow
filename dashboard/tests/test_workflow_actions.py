@@ -12,7 +12,15 @@ from pathlib import Path
 from unittest.mock import patch
 
 from sd_dashboard import server
-from sd_db import database, reads, set_item_fields, upsert_repo, upsert_shadow, workflow
+from sd_db import (
+    database,
+    reads,
+    set_item_fields,
+    upsert_repo,
+    upsert_shadow,
+    workflow,
+    writes,
+)
 from sd_db.testing import patience
 from support import ScreenCase
 
@@ -338,7 +346,7 @@ class Unparking(BrowserSession):
 
     def parked(self, **columns):
         item = self.item("Old idea", priority=4, **columns)
-        set_item_fields(self.connection, item, parked_at="2026-10-09T08:10:00+00:00")
+        writes.park(self.connection, item, who="retention")
         self.connection.commit()
         return workflow.item_state(self.connection, item)
 
@@ -353,7 +361,7 @@ class Unparking(BrowserSession):
                 state = self.parked(kind=kind)
                 form = self.unpark_form(state["item"]["id"])
                 self.assertIsNotNone(form, "no Unpark form on the parked item's page")
-                self.assertIn('<input type="hidden" name="parked_at" value="">', form.group(1))
+                self.assertIn('<input type="hidden" name="parked" value="false">', form.group(1))
                 self.assertIn(f'name="revision" value="{state["revision"]}"', form.group(1))
         self.assertIsNone(self.unpark_form(self.item("Open", kind="task")))
 
@@ -368,9 +376,9 @@ class Unparking(BrowserSession):
         self.assertIsNone(self.unpark_form(item))
         self.assertIn("Writing progress", self.request(f"/item/{item}")[2])
         status, _, _ = self.post(f"/api/items/{item}", {
-            "revision": workflow.item_state(self.connection, item)["revision"], "parked_at": None})
+            "revision": workflow.item_state(self.connection, item)["revision"], "parked": False})
         self.assertNotEqual(status, 200)
-        self.assertIsNotNone(workflow.item_state(self.connection, item)["item"]["parked_at"])
+        self.assertEqual(workflow.item_state(self.connection, item)["item"]["status"], "parked")
 
     def test_a_repo_less_empty_piece_still_opens_its_page(self):
         """Bundle review round 2: since sd:9324 an idea whose piece is '' reaches `writing.piece_state`, whose repo
@@ -391,20 +399,19 @@ class Unparking(BrowserSession):
         item = state["item"]["id"]
         workflow.add_item_note(self.connection, item, body="Touched elsewhere", who="operator")
         before = self.snapshot()
-        status, _, result = self.post(f"/api/items/{item}", {"revision": state["revision"], "parked_at": None})
+        status, _, result = self.post(f"/api/items/{item}", {"revision": state["revision"], "parked": False})
         self.assertEqual((status, result["reload"]), (409, True))
         self.assertEqual(self.snapshot(), before)
         fresh = workflow.item_state(self.connection, item)
-        status, _, result = self.post(f"/api/items/{item}", {"revision": fresh["revision"], "parked_at": None})
+        status, _, result = self.post(f"/api/items/{item}", {"revision": fresh["revision"], "parked": False})
         self.assertEqual(status, 200)
-        self.assertIsNone(workflow.item_state(self.connection, item)["item"]["parked_at"])
+        self.assertNotEqual(workflow.item_state(self.connection, item)["item"]["status"], "parked")
         self.assertIn(item, [row["id"] for row in reads.backlog_items(self.connection, now="2026-10-09T12:00:00Z")])
 
-    def test_the_form_script_sends_a_blank_parked_at_as_null(self):
+    def test_the_form_script_sends_parked_as_a_boolean(self):
+        """sd:11275: the Unpark form's hidden `parked` is the text "false"; the edit route takes a boolean."""
         script = (Path(server.__file__).parent / "static" / "dashboard.js").read_text(encoding="utf-8")
-        blank = re.search(r'\[([^\]]*)\]\.forEach\(function \(key\) \{\s*if \(Object\.prototype\.hasOwnProperty\.call\(values, key\) && values\[key\] === ""\)', script)
-        self.assertIsNotNone(blank)
-        self.assertIn('"parked_at"', blank.group(1))
+        self.assertIn('if (values.parked !== undefined) { values.parked = values.parked === "true"; }', script)
 
 
 class TheWaitBudget(BrowserSession):

@@ -12,7 +12,7 @@ from sd_dashboard import builds
 from sd_db import build, runner, ship, upsert_repo
 from sd_db.workflow import item_state
 from sd_db.writes import now as clock
-from sd_db.writes import record_state, transition
+from sd_db.writes import park_record, record_state, transition
 from support import NOW
 from test_workflow_actions import BrowserSession
 
@@ -216,7 +216,7 @@ class BuildRoutes(Fixture):
         showed it aboard."""
         from sd_db import workflow
         ride, parked = self.designed(), self.designed()
-        workflow.edit_item(self.connection, parked, {"parked_at": "2026-11-28T00:00:00+00:00"}, who="operator")
+        workflow.edit_item(self.connection, parked, {"parked": True}, who="operator")
         code = self.ready()
         out = builds.plan(self.connection, [code], now=NOW,
                           sessions=lambda connection, *, now: {"sessions": [], "builders": {"running": 0, "why": ""}},
@@ -240,9 +240,9 @@ class BuildRoutes(Fixture):
 
     def test_the_plan_shows_each_items_wait_before_the_press(self):
         """Pack sd:8964: a readied item that waited on outside work showed nothing of it in the Build dialog.
-        Each item carries its parked_at and the reason of its latest move to planning or blocked that gave one."""
+        Each item carries when it parked and the reason of its latest move to planning or blocked that gave one."""
         waited, parked, plain = self.ready(), self.ready(), self.ready()
-        self.connection.execute("UPDATE item SET parked_at = '2026-11-01T00:00:00+00:00' WHERE id = ?", (parked,))
+        self.connection.execute("UPDATE item SET status = 'parked', fields = json_set(COALESCE(fields, '{}'), '$.park', json_object('from', status, 'at', '2026-11-01T00:00:00+00:00')) WHERE id = ?", (parked,))
         for target, reason in (("blocked", "waits on the governance API"), ("planning", "waits on the next trial"),
                                ("ready", "readied"), ("planning", None), ("ready", None)):
             transition(self.connection, waited, target, who="operator", reason=reason)
@@ -252,10 +252,10 @@ class BuildRoutes(Fixture):
         rows = {row["id"]: row for bundle in out["bundles"] for row in bundle["items"]}
         moved = self.connection.execute("SELECT id FROM note WHERE item = ? AND body LIKE '%next trial'",
                                         (waited,)).fetchone()["id"]
-        self.assertEqual((rows[waited]["parked_at"], rows[waited]["waited"]),
+        self.assertEqual((rows[waited]["parked"], rows[waited]["waited"]),
                          (None, {"note": moved, "why": "waits on the next trial"}))
-        self.assertEqual((rows[parked]["parked_at"], rows[parked]["waited"]), ("2026-11-01T00:00:00+00:00", None))
-        self.assertEqual((rows[plain]["parked_at"], rows[plain]["waited"]), (None, None))
+        self.assertEqual((rows[parked]["parked"], rows[parked]["waited"]), ("2026-11-01T00:00:00+00:00", None))
+        self.assertEqual((rows[plain]["parked"], rows[plain]["waited"]), (None, None))
 
     def test_the_plan_names_the_satellite_that_runs_a_bundle(self):
         """Pack sd:7933: a satellite lane's bundle names its host and none of the hub's room."""
@@ -605,10 +605,11 @@ class BuildsPanel(Fixture):
     def test_retry_on_a_blocked_run_queues_its_items_again(self):
         items = [self.ready(), self.ready()]
         run = self.blocked(items)
-        self.assertEqual([item_state(self.connection, i)["item"]["status"] for i in items], ["blocked", "blocked"])
+        self.assertEqual([park_record(item_state(self.connection, i)["item"])["from"] for i in items],
+                         ["blocked", "blocked"])
 
         def parked():
-            return [item_state(self.connection, i)["item"]["parked_at"] is not None for i in items]
+            return [item_state(self.connection, i)["item"]["status"] == "parked" for i in items]
         self.assertEqual(parked(), [True, True], "pack sd:6132: a blocked run parks its items")
         recent = self.panel(clock())["recent"]
         self.assertEqual((recent[0]["outcome"], recent[0]["retry"]["allowed"]), ("interrupted", True))
@@ -685,7 +686,7 @@ class BuildsPanel(Fixture):
         run = self.blocked(items)
         status, _, body = self.post("/api/queue/builds/retry", {"build": run["build"], "revision": "0" * 64})
         self.assertEqual(status, 409, body)
-        self.assertEqual(item_state(self.connection, items[0])["item"]["status"], "blocked")
+        self.assertEqual(item_state(self.connection, items[0])["item"]["status"], "parked")
         self.assertEqual(self.connection.execute(
             "SELECT COUNT(*) FROM build WHERE scope = 'build' AND status = 'queued'").fetchone()[0], 0)
 
