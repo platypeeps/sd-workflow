@@ -773,6 +773,10 @@ def sections(connection: sqlite3.Connection, *, repos: Iterable[str | None] | No
         "actions": followups(connection, repos=keep),
         "work": work(connection, repos=keep, now=now),
     }
+    # A prepared entry (gated, merged by hand) whose item Blocked lists waits on a person: Blocked's alone (sd:12275).
+    waiting = {row["id"] for row in found["blocked"]}
+    found["landing"]["entries"] = [entry for entry in found["landing"]["entries"]
+                                   if not (entry["status"] == "prepared" and entry["id"] in waiting)]
     found["queues"] = queues(connection, repos=keep, now=now, lane=found["landing"])
     by_hand = closed_by_hand(connection, repos=keep, now=now)
     week = ((_parse(_now(now)) or datetime.now(timezone.utc)) + timedelta(days=7)).strftime("%Y-%m-%d")

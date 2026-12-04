@@ -310,6 +310,20 @@ class TheSections(TodayCase):
         self.assertEqual([(row["id"], row["why"]) for row in today.blocked(self.connection)],
                          [(vendor, "Waits on the vendor"), (bare, ""), (waiting, "Waiting on Alex for the keys")])
 
+    def test_a_prepared_entry_waiting_on_a_person_shows_only_under_blocked(self):
+        """sd:12275: a manual-merge repo's prepared entry, its PR waiting on a review, was one item in three
+        sections. Blocked owns it; a prepared entry nobody waits on still lands."""
+        waiting = self.item("Waits on a review", repo=APP, status="in_progress")
+        add_note(self.connection, waiting, "comment", "Waiting on operator review of the PR")
+        self.lane("example-owner/app", "e-wait", item=waiting, status="prepared", step="prepare")
+        ready = self.item("Prepared, merge by hand", repo=APP, status="in_progress")
+        self.lane("example-owner/app", "e-ready", item=ready, status="prepared", step="prepare")
+        found = today.sections(self.connection, now=NOW)
+        self.assertEqual([row["id"] for row in found["blocked"]], [waiting])
+        self.assertEqual([row["id"] for row in found["landing"]["entries"]], [ready])
+        self.assertEqual([row["id"] for row in found["queues"] if row["queue"] == "lane"], [ready])
+        self.assertEqual((found["summary"]["landing"], found["summary"]["blocked"]), (1, 1))
+
     def test_planned_and_blocked_leave_out_the_idea_kinds(self):
         """pack sd:6743: ideas show in the Writing and Vault views only, never in a work count."""
         work = self.item("Work", due="2026-09-30")
