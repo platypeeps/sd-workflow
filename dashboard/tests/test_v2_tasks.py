@@ -2521,8 +2521,8 @@ if (D) { D.returnValue = 'build'; D.onclose(); await flush(); }"""
         self.doc = self.read()
         out = self.run_page(f"R.off = cmd('item.build').when(C.get('{followup}'));"
                             f" R.on = cmd('item.build').when(C.get('{self.ids['plan']}'));", "() => [404, {}]")
-        self.assertEqual(out["R"]["off"], "a build takes a work, task or report item; this one's kind is followup."
-                                          f" Make it a task first: sd task edit {followup} --kind task")
+        # Sd:12010: a followup is the operator's step, so the hint no longer offers to make it a task.
+        self.assertEqual(out["R"]["off"], "a followup is the operator's step: no build takes it")
         self.assertIs(out["R"]["on"], True)
 
     def test_the_build_kinds_are_the_runners(self):
