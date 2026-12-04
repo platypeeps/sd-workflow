@@ -406,11 +406,12 @@ class PublicationContractDrainTests(unittest.TestCase):
     def test_the_skill_states_the_same_order(self) -> None:
         """The skill is shorter than the contract, never differently ordered."""
 
-        skill = (REPO_ROOT / "skills" / "sd-research-repo" / "SKILL.md").read_text(
+        # The drain steps moved from the SKILL.md to this reference (sd:11302).
+        skill = (REPO_ROOT / "skills" / "sd-research-repo" / "references" / "mirror-drain.md").read_text(
             encoding="utf-8")
         records = skill.find("`page=`")
         acknowledges = skill.lower().find(
-            "run `sd-research-kit delivered`\n   only after both")
+            "run `sd-research-kit delivered`\nonly after both")
         self.assertNotEqual(records, -1, "the skill states no write-back")
         self.assertNotEqual(
             acknowledges, -1, "the skill does not order the delivered verb last")

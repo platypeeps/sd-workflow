@@ -1951,7 +1951,7 @@
   };
   function usageRow(r) {
     const f = r.service;
-    const flag = f && f.state !== 'ok' ? html`<a class="flag" href="${f.url && f.state !== 'unknown' ? f.url : '/fleet-health#view=status'}"${f.url && f.state !== 'unknown' ? html` target="_blank" rel="noopener noreferrer"` : ''}><span class="g-${f.state}" aria-hidden="true">${UGLYPH[f.state]}</span> ${f.name} ${f.status}${f.title ? `: ${f.title}` : ''}</a>` : '';
+    const flag = f && f.state !== 'ok' ? html`<a class="flag" href="${f.url && f.state !== 'unknown' ? f.url : '/health#view=status'}"${f.url && f.state !== 'unknown' ? html` target="_blank" rel="noopener noreferrer"` : ''}><span class="g-${f.state}" aria-hidden="true">${UGLYPH[f.state]}</span> ${f.name} ${f.status}${f.title ? `: ${f.title}` : ''}</a>` : '';
     const body = r.state === 'unknown' ? html`<span class="why">Unknown: ${r.why}</span>`
       : html`${r.windows.map(w => html`<span class="w"><span class="wl">${w.label}</span><svg class="track" viewBox="0 0 100 1" preserveAspectRatio="none" role="img" aria-label="${`${w.label} window ${w.used}% used`}"><rect class="fill${w.used >= 100 ? ' warning' : w.used >= 80 ? ' caution' : ''}" width="${ubar(w.used)}" height="1"/></svg><b>${Math.round(w.used)}%</b>${w.resets_at ? html` · <time datetime="${w.resets_at}" title="${zoned(w.resets_at)}">${until(w.resets_at)}</time>` : ''}${pace(w.pace)}</span>`)}${money(r.balance, 'balance')}${money(r.spend, 'spent')}`;
     return html`<li data-state="${r.state}"><span class="nm"><span class="g-${r.state}" aria-hidden="true">${UGLYPH[r.state]}</span><span class="sr">${r.state} · </span>${r.label}${r.active ? html`<span class="act" title="active account" aria-hidden="true">◆</span><span class="sr"> · active account</span>` : ''}</span>
@@ -1975,7 +1975,7 @@
   const statusSum = state => html`${ICON('activity')}<span>Service status</span>${state ? html`<span class="g-${state}" aria-hidden="true">${UGLYPH[state]}</span><span class="sr"> ${state}</span>` : ''}`;
   const statusBody = down => html`<ul class="urows">${down.map(f => html`<li data-state="${f.state}"><span class="nm"><span class="g-${f.state}" aria-hidden="true">${UGLYPH[f.state]}</span><span class="sr">${f.state} · </span>${f.name}</span>
       <span class="ws">${f.url ? html`<a class="flag" href="${f.url}" target="_blank" rel="noopener noreferrer">${f.name} ${f.status}${f.title ? `: ${f.title}` : ''}</a>` : `${f.name} ${f.status}${f.title ? `: ${f.title}` : ''}`}</span><span class="age">${f.lasted ? `for ${f.lasted}` : ''}</span></li>`)}</ul>
-      <p class="foot"><a href="/fleet-health#view=status">Service status in Health</a></p>`;
+      <p class="foot"><a href="/health#view=status">Service status in Health</a></p>`;
   const statusDrop = html`<details class="usage-drop" id="status-drop" hidden><summary class="btn quiet sm" id="status-sum">${statusSum('')}</summary><div class="fpick-menu ustrip" id="status-menu" role="group" aria-label="Service status"></div></details>`;
   // Wires the drawn dropdowns and returns their read, which Read again calls too: of overlapping reads only the newest
   // draws. A failed read, an answer without rows and a row that does not render all draw "Not read: why", unknown.

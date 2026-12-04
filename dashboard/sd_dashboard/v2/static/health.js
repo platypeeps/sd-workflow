@@ -18,10 +18,53 @@
 // Most fixes are a CLI line for Copy; Re-check reads the document again. The writes are Snooze (sd:1896): an area's `snoozed` rows leave it, and snooze.js draws them, Ignore
 // (sd:5470), the same write with no end, whose rows Show ignored lists, and
 // the cleanups (sd:3393, sd:5105) and Clean all safe, which lists every ready one first, each behind a confirm that names what goes, posting the row's revision, and a service's
-// Restart and Start (sd:3707), each a confirm that posts /api/services/<label>/<action>, `sd services`' own code.
+// Restart, Start and Stop (sd:3707), each a confirm that posts /api/services/<label>/<action>, `sd services`' own code.
 // Markup is html`…` from markup.js: every value put in it is escaped, and put() is the only way into the page.
 // sd:11202: an old Health > GitHub link opens the GitHub page's Protection view.
-if (/^#view=github$/.test(location.hash) && location.pathname === '/fleet-health') location.replace('/github#view=protection');
+if (/^#view=github$/.test(location.hash) && location.pathname === '/health') location.replace('/github#view=protection');
+// The Jobs view's calendar words (sd:11304, Management > Schedules' until then): pure, so a test calls them.
+// launchd calendars (StartCalendarInterval dicts) in the viewer's clock, which is the Mac's when the dashboard runs there.
+// A calendar entry names any of Month, Day, Weekday, Hour and Minute; the next run is the earliest entry's next match.
+function nextRun(schedule, now = Date.now()) {
+  if (!Array.isArray(schedule) || !schedule.length) return '';
+  const from = new Date(now); from.setSeconds(0, 0); from.setMinutes(from.getMinutes() + 1);
+  const next = schedule.map(e => nextOf(e, from)).filter(Boolean).sort((a, b) => a - b)[0];
+  return next ? next.toISOString().replace('.000', '') : '';
+}
+// Day by day with no one-week horizon, so a monthly or yearly entry has a next run; eight years reach a 29 February.
+function nextOf(e, from) {
+  const hours = e.Hour != null ? [e.Hour] : [...Array(24).keys()], minutes = e.Minute != null ? [e.Minute] : [...Array(60).keys()];
+  for (let d = 0; d <= 8 * 366; d++) {
+    const day = new Date(from.getFullYear(), from.getMonth(), from.getDate() + d);
+    if ((e.Month != null && e.Month !== day.getMonth() + 1) || (e.Day != null && e.Day !== day.getDate())
+      || (e.Weekday != null && e.Weekday % 7 !== day.getDay())) continue;
+    for (const h of hours) for (const m of minutes) {
+      const t = new Date(day.getFullYear(), day.getMonth(), day.getDate(), h, m);
+      if (t >= from) return t;
+    }
+  }
+  return null;
+}
+function human(schedule) {
+  // No calendar is a manual job (sd:4965), JOB_SCHEDULE="manual"; launchd starts it only on Run now.
+  if (!Array.isArray(schedule) || !schedule.length) return 'manual';
+  const W = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+  const two = n => String(n).padStart(2, '0');
+  const M = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  // An entry pinned to a Month, Day or Weekday names it; daily and hourly mean no such field is set.
+  const pinned = e => e.Month != null || e.Day != null || e.Weekday != null;
+  // 'every N min' only when the marks are evenly spaced around the hour (sd:2385); '5,30' names its marks.
+  if (schedule.every(e => e.Hour == null && e.Minute != null && !pinned(e))) {
+    const mins = [...new Set(schedule.map(e => e.Minute))].sort((a, b) => a - b);
+    const gaps = mins.map((m, i) => (i + 1 < mins.length ? mins[i + 1] : mins[0] + 60) - m);
+    if (mins.length > 1 && gaps.every(g => g === gaps[0])) return `every ${gaps[0]} min`;
+    return `hourly at ${mins.map(m => `:${two(m)}`).join(', ')}`;
+  }
+  const date = e => e.Month != null ? `${M[e.Month - 1]}${e.Day != null ? ` ${e.Day}` : ''}` : e.Day != null ? `day ${e.Day}` : '';
+  const one = e => [date(e), e.Weekday != null ? W[e.Weekday] : '', `${e.Hour != null ? two(e.Hour) : '*'}:${e.Minute != null ? two(e.Minute) : '*'}`].filter(Boolean).join(' ');
+  const daily = schedule.some(pinned) ? '' : 'daily ';
+  return schedule.length > 2 ? `${daily}${schedule.length}× (${one(schedule[0])}…${one(schedule.at(-1))})` : `${daily}${schedule.map(one).join(', ')}`;
+}
 (() => {
   const { html, put, plural, cells, tile } = window.markup;
   const GLYPH = { warning: '■', caution: '▲', queued: '◌', ok: '●', unknown: '▨' };
@@ -36,7 +79,7 @@ if (/^#view=github$/.test(location.hash) && location.pathname === '/fleet-health
     ports: ['link-2', '<b>Who holds which port.</b> Configured service ports, then every other TCP listener the Mac shows. <b>Unknown is not free</b>: an uninspected listener says nothing about the port.'],
     doc: ['shield-check', '<b>The machine\'s own self-check.</b> Each warning and failure, one row each, and the checks that pass. A result stays good for ten minutes; a check still running, stopped at its deadline or failed is unknown, never clean.'],
     ctr: ['box', '<b>Running containers.</b> Each running Docker container, read with Ports: its image, status, project and folder, and the repo folders it mounts. A Docker that was not read is unknown, never empty. Start and stop them from the terminal.'],
-    svc: ['activity', '<b>Background services that stay running.</b> Restart and Start act on the row as shown. The dashboard checks that it serves the newest code; it cannot restart itself, so a stale dashboard gives you the command to run. A one-off or scheduled job shows only when its last run failed, as a warning with no controls.'],
+    svc: ['activity', '<b>Background services that stay running.</b> Restart, Start and Stop act on the row as shown. The dashboard checks that it serves the newest code; it cannot restart itself, so a stale dashboard gives you the command to run. A one-off or scheduled job shows only when its last run failed, as a warning with no controls.'],
     stat: ['siren', '<b>The services you depend on.</b> One row per line of Settings\' status services list, read every 5 minutes: degraded is caution, an outage a warning. A status read over 15 minutes ago, or not read, is unknown. Each service\'s providers flag their row in the Usage dropdown beside Read again.'],
   };
   // The annunciator holds 2 to 8 lamps (the design's rule). Services (sd:3707) and Containers (sd:5840) are further areas past a full strip: no lamp, their chip and section only
@@ -131,7 +174,7 @@ if (/^#view=github$/.test(location.hash) && location.pathname === '/fleet-health
   const hashView = () => (/(?:^#|&)view=([a-z0-9-]+)/.exec(location.hash || '') || [])[1];
   // A view's reading becomes the page's rows; an unread view has none.
   function use(id) {
-    ({ DOC, AREAS, ROWS, SNOOZED, IGNORED } = S[id] || { DOC: null, AREAS: [], ROWS: [], SNOOZED: [], IGNORED: [] });
+    ({ DOC, AREAS, ROWS, SNOOZED, IGNORED, CRON } = S[id] || { DOC: null, AREAS: [], ROWS: [], SNOOZED: [], IGNORED: [], CRON: [] });
     if (DOC) document.body.dataset.observed = DOC.read; else delete document.body.dataset.observed;
   }
   // A view opens with its own rows, keeping only the Area values it holds; the first time, its reader starts.
@@ -144,6 +187,82 @@ if (/^#view=github$/.test(location.hash) && location.pathname === '/fleet-health
     <div class="sec-head"><h2 id="h-toolbox">${I('monitor')}Jobs and agents</h2><p class="tally">This Mac's launchd jobs, other agents and setup drift</p></div>
     ${!TOOLBOX ? html`<p class="why">Reading the jobs and agents…</p>` : TOOLBOX.sections ? tile(TOOLBOX)
       : html`<p class="unread"><b>Not read:</b> ${TOOLBOX.error || 'the answer had no sections'}</p>`}</section>`;
+
+  // ---------- Schedules (sd:11304; Management > Schedules until then) ----------
+  // The Jobs view's document carries `schedules`: the launchd calendar jobs (management_screen.scheduled_jobs), or the
+  // reason they were not read, which shows in place of the table, never as an empty one. Failed first, then by next run.
+  // A job's state is operations.inventory's: failed is warning, unknown and unloaded unknown, interrupted caution, the rest ok.
+  const jobState = j => j.state === 'failed' ? 'warning' : ['unknown', 'unloaded'].includes(j.state) ? 'unknown' : j.state === 'interrupted' ? 'caution' : 'ok';
+  const cronOf = doc => (doc?.schedules?.jobs || []).map(j => ({ ...j, next: nextRun(j.schedule), rank: jobState(j) }))
+    .sort((a, b) => (RANK[a.rank] - RANK[b.rank]) || a.next.localeCompare(b.next) || a.name.localeCompare(b.name));
+  let CRON = [];
+  const cronBy = id => typeof id === 'string' && id.startsWith('cron:') ? CRON.find(c => `cron:${c.name}` === id) : null;
+  // A job's last run is the cron-jobs wrapper's stamp, logs/.<job>.stamp (sd:2210); launchd keeps no run time. A stamp
+  // with no end is a run in progress when launchd says running, and a run no trap saw end when it does not.
+  const runOf = c => c.last_run || { state: 'unread', reason: 'not read' };
+  function lastCell(c) {
+    const r = runOf(c);
+    if (r.state === 'finished') return html`<time class="rel" datetime="${r.ended}"></time>${r.exit ? ` · exit ${r.exit}` : ''}`;
+    if (r.state === 'open') return c.state === 'running' ? html`<span class="g-queued" aria-hidden="true">◌</span> since <time class="rel" datetime="${r.started}"></time>`
+      : html`<span class="g-caution" aria-hidden="true">▲</span> no end · <time class="rel" datetime="${r.started}"></time>`;
+    return html`<span class="g-unknown" aria-hidden="true">▨</span> ${r.state === 'none' ? 'not stamped' : 'unread'}`;
+  }
+  function lastDetail(c) {
+    const r = runOf(c);
+    if (r.state === 'finished') return html`started <time class="rel" datetime="${r.started}" data-long></time> · ended <time class="rel" datetime="${r.ended}" data-long></time> · exit ${r.exit}`;
+    if (r.state === 'open') return html`${c.state === 'running' ? 'running since' : 'no end recorded; started'} <time class="rel" datetime="${r.started}" data-long></time>`;
+    return html`<span class="g-unknown" aria-hidden="true">▨</span> ${r.reason}`;
+  }
+  const requestDetail = r => r ? `${r.action} · ${r.status}${r.who ? ` · ${r.who}` : ''}${r.at ? ` · ${r.at}` : ''}${r.message ? ` · ${r.message}` : ''}` : 'none recorded';
+  // The job's log (sd:3388): one that was not read is unknown with its reason, never an empty log.
+  function logDetail(c) {
+    const g = c.log, file = `local-cron-jobs/logs/${c.name}.log`;
+    if (!g || g.state === 'unread') return html`<h3>Log</h3><p class="unread"><b>Not read:</b> ${g ? g.reason : 'this reading carries no log'} · <span class="mono">${file}</span></p>`;
+    if (g.state === 'none') return html`<h3>Log</h3><p class="why">${g.reason}.</p>`;
+    return html`<h3>Log</h3><p class="why">${g.cut ? `The last ${plural(g.text.split('\n').filter(Boolean).length, 'line')} of ` : ''}<span class="mono">${file}</span>.</p>
+      ${g.text ? html`<pre class="code" tabindex="0" aria-label="${c.name} log">${g.text}</pre>` : html`<p class="empty">The log is empty.</p>`}`;
+  }
+  const SCHED_HELP = '<b>Scheduled jobs,</b> failed first, then by next run. Last 7 days has one mark per local day, read from the job\'s log: a day its calendar leaves out is not scheduled. Last run is when each run started and ended, and how it exited. Times use this browser\'s clock; the jobs use the Mac\'s.';
+  // Each job's last seven local days (moved from Reports' run cadence table, sd:11304): report-details.js's marks, so a day
+  // reads as it does on Reports and in a report's Details.
+  const RD = window.reportDetails;
+  const days = c => { const s = DOC.schedules || {}, M = { cad: s.cadence || {}, days: s.days || [] };
+    return M.days.map(d => { const [st, g, t] = RD.mark(M, c.name, d); return { d, st, g, t }; }); };
+  const daysCell = c => html`${days(c).map(x => html`<span title="${x.d}: ${x.t}"><span class="${RD.glyphClass(x.st)}" aria-hidden="true">${x.g}</span><span class="sr">${x.d}: ${x.t}</span></span>`)}`;
+  function schedules() {
+    if (VIEW !== 'jobs' || !DOC) return '';
+    const s = DOC.schedules || { jobs: null, error: 'this reading carries no jobs' };
+    const rows = CRON.filter(c => !query || c.name.toLowerCase().includes(query));
+    const failed = CRON.filter(c => c.rank === 'warning').length;
+    return html`<section class="area" id="schedules" aria-labelledby="sch-h">
+    <div class="sec-head"><h2 id="sch-h">${I('calendar-clock')}Schedules<button class="help" type="button" aria-label="Help: Schedules" data-help="${SCHED_HELP}">${I('circle-help')}</button></h2>
+      ${s.jobs ? html`<p class="tally">${rows.length < CRON.length ? html`<span>${shell.list.count(rows.length, CRON.length, 'job')}</span>` : ''}<span class="g-warning">${GLYPH.warning} ${failed} failed</span><span class="g-ok">${GLYPH.ok} ${CRON.length - failed} not failed</span><span>launchd · read <time class="rel" datetime="${DOC.read}"></time></span></p>` : ''}</div>
+    ${s.jobs && !s.cadence ? html`<p class="unread"><b>Runs not read:</b> ${s.cadence_error || 'this reading carries no job runs'}</p>` : ''}
+    ${!s.jobs ? html`<p class="unread"><b>Not read:</b> ${s.error || 'the jobs could not be read'}</p>`
+      : rows.length ? html`<table class="ledger" aria-labelledby="sch-h" data-tfilter="page" data-toolbar="toolbar">
+        <thead><tr><th scope="col"><span class="sr">State</span></th><th scope="col">Job</th><th scope="col">Schedule</th><th scope="col">State</th><th scope="col">Last 7 days</th><th scope="col">Last run</th><th scope="col">Next run</th><th scope="col" class="num">Exit</th><th scope="col">Fix</th></tr></thead>
+        <tbody>${rows.map((c, i) => html`<tr data-id="cron:${c.name}" aria-selected="${`cron:${c.name}` === selected ? 'true' : 'false'}"${i && rows[i - 1].rank !== c.rank ? html` class="band-start"` : ''}>
+          <td class="g g-${c.rank}"><span aria-hidden="true">${GLYPH[c.rank]}</span><span class="sr">${c.rank}</span></td>
+          <td class="what"><button type="button">${c.name}</button></td><td class="d mono">${human(c.schedule)}</td><td class="d mono">${c.state}</td>
+          <td class="d mono">${daysCell(c)}</td><td class="d mono">${lastCell(c)}</td><td class="d mono"><time class="rel" datetime="${c.next}" data-future data-empty="never"></time></td>
+          <td class="d num">${c.last_signal != null ? `sig ${c.last_signal}` : c.last_exit ?? '—'}</td>
+          <td class="fix">${shell.commands.rowActions(`cron:${c.name}`)}</td></tr>`)}</tbody></table>`
+      : html`<p class="quiet">${CRON.length ? 'No job matches the filter.' : 'No launchd calendar job is installed.'}</p>`}
+    </section>`;
+  }
+  function showJob(c) {
+    const id = `cron:${c.name}`;
+    put($('details'), html`<p class="kind"><span class="g-${c.rank}" aria-hidden="true">${GLYPH[c.rank]}</span> Schedule · ${c.state}</p><h2>${c.name}</h2>
+      <dl><dt>Service</dt><dd>${c.service || '—'}</dd><dt>Schedule</dt><dd>${human(c.schedule)}</dd><dt>Next run</dt><dd><time class="rel" datetime="${c.next}" data-future data-long data-empty="never"></time></dd>
+      <dt>Last exit</dt><dd>${c.last_signal != null ? `signal ${c.last_signal}` : c.last_exit ?? 'not run since load'}${c.last_exit === 127 ? ' · command not found' : ''}</dd>
+      <dt>Last run</dt><dd>${lastDetail(c)}</dd><dt>Run stamp</dt><dd class="mono">local-cron-jobs/logs/.${c.name}.stamp</dd><dt>Last request</dt><dd>${requestDetail(c.last_request)}</dd></dl>
+      <h3>Last 7 days</h3><p class="tally">${days(c).map(x => html`<span title="${x.d}: ${x.t}"><span class="${RD.glyphClass(x.st)}" aria-hidden="true">${x.g}</span> ${RD.dayName(x.d)}<span class="sr"> ${x.t}</span></span>`)}</p>
+      <p><a href="/reports?job=${encodeURIComponent(c.name)}">Reports from ${c.name}</a></p>
+      ${c.last_exit === 127 ? html`<p class="why">Exit 127: the shell could not find the command. A retry fails the same way until the path is fixed.</p>` : ''}
+      <h3>Fix</h3>${shell.commands.bar(id)}${logDetail(c)}`);
+    shell.commands.select(id);
+    shell.suggest([`Why did ${c.name} exit ${c.last_exit ?? 0}?`, `What does ${c.name} do and who reads its output?`, 'Which schedules overlap tonight?']);
+  }
 
   function onView({ id, first }) {
     VIEW = id; use(id);
@@ -216,6 +335,7 @@ if (/^#view=github$/.test(location.hash) && location.pathname === '/fleet-health
   }
 
   function show(id) {
+    const job = cronBy(id); if (job) return showJob(job);
     const r = byId(id); if (!r) return;
     const a = AREAS.find(x => x.id === r.area);
     put($('details'), html`<p class="kind"><span class="g-${r.state}" aria-hidden="true">${GLYPH[r.state]}</span> ${r.kind} · ${r.state}</p>
@@ -247,7 +367,7 @@ if (/^#view=github$/.test(location.hash) && location.pathname === '/fleet-health
   // The open view's panel: its filters, the filter note and its areas. Another view's panel keeps what it last drew.
   function apply() {
     if (!VIEW) return;
-    put($(`body-${VIEW}`), html`${chooser()}${DOC ? filters() : ''}${DOC && showing === 'ignored' ? ignored() : html`${areas()}${toolbox()}`}`);
+    put($(`body-${VIEW}`), html`${chooser()}${DOC ? filters() : ''}${DOC && showing === 'ignored' ? ignored() : html`${areas()}${toolbox()}${schedules()}`}`);
     // The selection is always a row the viewer can see: the first visible one, or none with the reason.
     // sd:9312: S[VIEW] is undefined until the view's first read settles, null after a failed one.
     shell.reconcile({ rows: document.querySelectorAll('.ledger tbody tr[data-id]'), current: selected, select: id => select(id, false),
@@ -292,10 +412,13 @@ if (/^#view=github$/.test(location.hash) && location.pathname === '/fleet-health
       areas.forEach(a => { [...a.rows, ...a.snoozed].forEach(r => { r.area = a.id; }); a.rows.sort((x, y) => RANK[x.state] - RANK[y.state]); });
       // An ignored row (sd:5470) is a snooze with no end: Show ignored lists it, not the Snoozed list under the page.
       const hidden = areas.flatMap(a => a.snoozed), forever = r => r.until === window.snooze.FOREVER;
-      S[view] = { DOC: doc, AREAS: areas, ROWS: areas.flatMap(a => a.rows), SNOOZED: hidden.filter(r => !forever(r)), IGNORED: hidden.filter(forever) };
+      const cron = cronOf(doc);
+      S[view] = { DOC: doc, AREAS: areas, ROWS: areas.flatMap(a => a.rows), SNOOZED: hidden.filter(r => !forever(r)), IGNORED: hidden.filter(forever), CRON: cron };
       if (view === VIEW) use(view);
       const { ROWS: rows } = S[view], snoozed = hidden, failed = areas.filter(a => a.error || a.stale), source = view === 'machine' ? machineSource() : `/api/health/${view}`;
-      return { objects: [...rows.map(r => ({ ...r, label: r.what })), ...snoozed.map(window.snooze.object)],
+      const jobs = cron.map(c => ({ id: `cron:${c.name}`, type: 'job', label: c.name, job: c.name, name: c.name, service: c.service, failed: c.rank === 'warning',
+        running: c.state === 'running', pid: c.pid, exit: c.last_exit, revision: c.revision, caps: c.capabilities || {} }));
+      return { objects: [...rows.map(r => ({ ...r, label: r.what })), ...jobs, ...snoozed.map(window.snooze.object)],
         state: failed.length ? { kind: 'partial', text: `${failed.map(a => `${a.name}: ${a.error || a.stale}`).join(' · ')}. The other areas are current.`, source }
           : doc.snooze_error ? window.snooze.unread(doc.snooze_error, source) : null };
     },
@@ -305,7 +428,7 @@ if (/^#view=github$/.test(location.hash) && location.pathname === '/fleet-health
     current: () => view === VIEW ? selected : null,
     first: () => S[view]?.ROWS[0]?.id,
     // apply() reconciles against the rows the filters show; the new reading's Details are drawn here.
-    select: id => { if (view !== VIEW) return; selected = id; apply(); if (byId(selected)) show(selected); },
+    select: id => { if (view !== VIEW) return; selected = id; apply(); if (byId(selected) || cronBy(selected)) show(selected); },
     unselect: () => { if (view !== VIEW) return; selected = null; apply(); },
   });
 
@@ -372,6 +495,17 @@ if (/^#view=github$/.test(location.hash) && location.pathname === '/fleet-health
     if (e.status >= 400 && e.status < 500) throw e;
     return `Not known what changed · ${o.facts.Label}: ${e.message}. Health was read again; check the row before you act again.`;
   });
+  // A job write (sd:3388, sd:11304): its 200 carries launchctl's answer (commands.answered); a 4xx wrote nothing and says
+  // why; any other failure, or no answer, may follow a request that was sent, so the page reads again and says it is not known.
+  const capWhy = (o, action, fallback) => { const c = o.caps?.[action]; return !c ? fallback : c.allowed || c.reason || fallback; };
+  const jobWrite = (action, verb, done) => o => shell.post(`/api/jobs/${encodeURIComponent(o.job)}/${action}`, { revision: o.revision }).then(out => {
+    load();
+    return window.commands.answered(out, o.job, verb, `${done} · ${o.job}`);
+  }, e => {
+    load();
+    if (e.status >= 400 && e.status < 500) throw e;
+    return `Not known whether ${o.job} was ${verb}: ${e.message}. Health was read again; check ${o.job} before you act again.`;
+  });
   const statusHref = o => (o.list || []).find(x => x.href)?.href || o.url || '';
   // A satellite's row is a stored reading: an action here would run on this hub, so its line is for that host.
   const local = o => !o.host || `read on ${o.host}: this hub would run it on itself; run the line on ${o.host}`;
@@ -424,7 +558,7 @@ if (/^#view=github$/.test(location.hash) && location.pathname === '/fleet-health
         consequence: o => { o.listed = safe(); return `Runs ${plural(o.listed.length, 'cleanup')} in turn, each checked again first: ${o.listed.map(r => `${r.what} (${CLEAN[r.type].what(r)})`).join('; ')}. This cannot be undone.`; },
         run: o => cleanAll(o.listed || safe()) },
     );
-    // Services (sd:3707): Restart and Start run sd services' code through Operations' route. sd_db.services protects the
+    // Services (sd:3707): Restart, Start and Stop run sd services' code through Operations' route. sd_db.services protects the
     // dashboard's own service, and a restart from its page would end the request that asks, so that row is copy only.
     C.register(
       { id: 'service.restart', on: 'service', label: 'Restart', does: 'Restarts the service; open connections drop.', key: 'r', icon: 'rotate-ccw', risk: 'confirm', executes: true,
@@ -437,8 +571,26 @@ if (/^#view=github$/.test(location.hash) && location.pathname === '/fleet-health
         cli: o => `sd services start ${shell.shq(o.facts.Label)}`,
         consequence: o => `Starts ${o.facts.Label}.`,
         run: service('start') },
+      // sd:11304: Stop came with the services from Management; it stays off the primary slot, as it was there.
+      { id: 'service.stop', on: 'service', label: 'Stop', does: 'Stops the service; Start brings it back.', key: 'x', icon: 'square', risk: 'confirm', executes: true,
+        primary: () => false, when: can('stop'),
+        cli: o => `sd services stop ${shell.shq(o.facts.Label)}`,
+        consequence: o => `Stops ${o.facts.Label} through launchd. Start brings it back.`,
+        run: service('stop') },
       { id: 'dashboard service.kickstart', on: 'dashboard service', label: 'Kickstart', does: 'The dashboard cannot restart itself; gives you the command to run.', key: 'l', icon: 'rocket', risk: 'safe', executes: false,
         primary: () => true, cli: o => o.kickstart, run: copyOnly },
+    );
+    // Scheduled jobs (sd:11304, Management > Schedules until then). Run now, Show log and Print are commands.js's; Cancel is
+    // `sd jobs cancel`, SIGTERM through launchd, behind a confirm that names the job, since the run stops part way.
+    C.register(
+      window.commands.retry({ job: o => ({ name: o.job, service: o.service, failed: o.failed, exit: o.exit, running: o.running, capability: o.caps.retry }),
+        run: jobWrite('retry', 'retried', 'Run started') }),
+      { id: 'jobs.cancel', on: 'job', label: 'Cancel', does: 'Stops the running job now; the stopped run cannot resume.', key: 'x', icon: 'ban', risk: 'confirm', primary: o => o.running,
+        when: o => capWhy(o, 'cancel', o.running || 'not running'), cli: o => `sd jobs cancel ${o.job}`, sends: o => `launchctl kill SIGTERM ${o.service}`,
+        consequence: o => `Stops ${o.job}${o.pid ? ` (PID ${o.pid})` : ''} now. The run stops part way through; its next scheduled run still starts.`,
+        run: jobWrite('cancel', 'cancelled', 'Cancel sent') },
+      window.commands.showLog({ job: o => ({ name: o.job }), run: o => { select(o.id, true); return `${o.job}'s log is in Details`; } }),
+      window.commands.printJob({ job: o => ({ name: o.job, service: o.service, exit: o.exit }) }),
     );
     // Ports are read-only: each line is copy only.
     C.register(
@@ -499,7 +651,7 @@ if (/^#view=github$/.test(location.hash) && location.pathname === '/fleet-health
     });
     // The text filter is the shell's Shapeshift bar (sd:5539).
     document.addEventListener('shell:filter', e => { const q = e.detail.q.toLowerCase(); if (q !== query) { query = q; apply(); } });
-    document.addEventListener('shell:open', e => { if (byId(e.detail)) select(e.detail, true); });
+    document.addEventListener('shell:open', e => { if (byId(e.detail) || cronBy(e.detail)) select(e.detail, true); });
     document.addEventListener('shell:picked', e => { document.querySelectorAll('.ledger tbody tr[data-id]').forEach(tr => tr.toggleAttribute('data-picked', e.detail.includes(tr.dataset.id))); });
 
     document.addEventListener('shell:view', e => onView(e.detail));
