@@ -218,7 +218,8 @@ class TheRoutes(BrowserSession):
     def test_every_page_route_serves_its_page(self):
         for page in registry().PAGES:
             for route in page.routes:
-                status, _, body = self.request(route)
+                # A browser's navigation asks for HTML first: /health answers any other client with its JSON check (sd:11304).
+                status, _, body = self.request(route, headers={"Accept": "text/html,*/*;q=0.8"})
                 self.assertEqual(status, 200, route)
                 self.assertIn(" · system</title>", body, route)
 

@@ -1,12 +1,13 @@
-"""Health (sd:2115): worktrees, ports and branch protection. The page is at /fleet-health because
-/health is the service's own check, which the runtime reads. The page reads `/api/health/summary`, every area's lamp
+"""Health (sd:2115): worktrees, ports and branch protection. The page is at /health for a browser's navigation, whose
+Accept names text/html first; every other client gets the service's own JSON check there (sd:11304). The page reads `/api/health/summary`, every area's lamp
 and the rail badge without waiting on a walker, and `/api/health/<view>`, one view's areas; `/api/health` is still
 every area in one document. Its cleanups post /api/health/cleanup (sd:3393), which
 `health_cleanup` checks against the row's revision before it prunes, deletes or removes anything. Its service rows'
 Restart and Start post `/api/services/<label>/<action>`, the route `sd services` shares (sd:3707). The page writes no
 vault note (sd:5134), and its vault mirror rows are gone (sd:11255). The Machine view draws `/api/health/toolbox`
 too, the launchd jobs, other agents and drift (`sd_tile.py toolbox`, Management > Machine until sd:11202), less its
-Containers table: the Containers area has those, richer. Protection and Security are the GitHub page's
+Containers table: the Containers area has those, richer. The Jobs view's document carries `schedules` too, the launchd
+calendar jobs Management > Schedules listed until sd:11304, or the reason they were not read. Protection and Security are the GitHub page's
 (`health_screen.GITHUB`)."""
 
 from __future__ import annotations
@@ -42,9 +43,38 @@ def _part(read):
         return 400, {"error": "Health's Machine view takes one host, a short host name; no other read takes a query."}
     if name == "summary":
         return health_screen.summary(read.connection, now=read.now, **_seams(read))
+    # The schedules are read before the view gives its read slot back: they read the database (sd:11304).
+    schedules = _schedules(read) if name == "jobs" else None
     # A view gives its read slot back before it waits on a walker (sd:7898); the summary waits on none.
-    return health_screen.part(read.connection, name, now=read.now, release=read.release, host=host[0] or None,
-                              **_seams(read))
+    out = health_screen.part(read.connection, name, now=read.now, release=read.release, host=host[0] or None,
+                             **_seams(read))
+    return out if schedules is None or not isinstance(out, dict) else {**out, "schedules": schedules}
+
+
+def _schedules(read) -> dict:
+    from sd_db import operations
+
+    return schedules(read.connection, read.jobs or operations.LaunchdBackend(), read.now)
+
+
+def schedules(connection, backend, now: str) -> dict:
+    """The launchd calendar jobs, as Management > Schedules read them until sd:11304, and each job's runs over the last
+    seven local days, as Reports' run cadence table drew them; each read that failed says why."""
+    from pathlib import Path
+
+    from ... import management_screen, reports_screen
+
+    try:
+        jobs = management_screen.scheduled_jobs(connection, backend)
+    except management_screen.FAILURES as failure:
+        return {"jobs": None, "error": str(failure) or "the jobs could not be read", "days": [], "cadence": None,
+                "cadence_error": "the jobs were not read"}
+    days, root = reports_screen.local_days(now), getattr(backend, "cron_root", None)
+    try:
+        cadence, why = reports_screen.cadence(jobs, None if root is None else Path(root) / "logs", days), ""
+    except reports_screen.FAILURES as failure:
+        cadence, why = None, str(failure) or "the job logs could not be read"
+    return {"jobs": jobs, "error": "", "days": days, "cadence": cadence, "cadence_error": why}
 
 
 def _toolbox(read):
@@ -73,7 +103,7 @@ def _cleanup(payload, principal):
 
 PAGE = Page(
     section="Health",
-    routes=("/fleet-health",),
+    routes=("/health",),
     html="health.html",
     item="sd:2115",
     api=(Api("/api/health", _read), Api("/api/health/toolbox", _toolbox), Api(pattern=r"/api/health/[a-z]+", example="/api/health/summary", read=_part, query=True),

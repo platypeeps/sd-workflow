@@ -61,7 +61,7 @@ class FixReviewTests(ReviewFixture):
         self.assertTrue(result["verification_report_digest"])
 
     def test_a_grouped_blocker_hands_the_reviewer_every_instance_file(self):
-        """Lead ruling on sd:9769 (15:20 MST): a fix to the primary file alone must not clear a blocker whose
+        """Lead ruling on sd:9769 (15:20 local time): a fix to the primary file alone must not clear a blocker whose
         second instance sits in another file; the verifier gets each listed file's current source and is told
         the blocker clears only when every instance is fixed."""
         root, _ = self.branch()

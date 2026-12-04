@@ -409,7 +409,6 @@ R.text = String(list.help('Drag a card.')); R.none = String(list.help(''));""")
 
     def test_each_moved_text_is_in_its_tables_help_line(self):
         for name, text in (("tasks.js", PAGE_JS["tasks.js"]), ("writing.js", PAGE_JS["writing.js"]),
-                           ("reports.html", (V2 / "reports.html").read_text(encoding="utf-8")),
                            ("hoa.html", (V2 / "hoa.html").read_text(encoding="utf-8"))):
             with self.subTest(name):
                 self.assertTrue("list.help(" in text or 'class="list-help"' in text)
@@ -648,7 +647,8 @@ class EveryFoldControlIsALink(unittest.TestCase):
         # The sweep reaches each page that draws one, so a renamed control cannot leave it empty. today-github.js pages its
         # table with the shell's pager since sd:5899, so it draws none. Today's group folds are today.js's
         # since sd:5921 deleted today-status.js.
-        self.assertLessEqual({"shell.js", "notes.js", "reports.html", "research.js", "today.js"}, set(found))
+        # reports.html's run table, with its Show all jobs, moved to Health > Jobs (sd:11304).
+        self.assertLessEqual({"shell.js", "notes.js", "research.js", "today.js"}, set(found))
 
 
 class EveryDialogHasAClose(unittest.TestCase):
@@ -2336,7 +2336,7 @@ s.open = true; ANSWER = 'not read'; click(); await flush(); R.failed = [s.hidden
         self.assertIn("openai outage: API errors", menu)
         self.assertIn("for 1h", menu)
         self.assertIn("github degraded", menu)
-        self.assertIn('href="/fleet-health#view=status"', menu)
+        self.assertIn('href="/health#view=status"', menu)
         self.assertEqual(out["R"]["failed"], [True, False])
 
     def test_a_run_that_fails_says_so_and_ends_busy(self):

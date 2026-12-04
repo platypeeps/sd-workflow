@@ -502,6 +502,20 @@ class TheScript(ScreenCase):
         # Acknowledge is the one command with an Undo: reporting.reopen (sd:2395).
         self.assertEqual(out["R"]["undo"], ["report.ack"])
 
+    def test_reports_links_to_health_jobs_not_its_own_cadence_table(self):
+        """sd:11304: Health is the one jobs view. Reports keeps the cadence for its family lamps and drops its Cadence
+        table, linking to Health > Jobs; an old #view=cadence link lands there."""
+        out = self.run_page("R.views = window.PAGE_VIEWS.map(v => v.id); R.lamps = ELS.annunciator.html;")
+        self.assertEqual(out["R"]["views"], ["reports"])
+        self.assertIn('data-fam=', out["R"]["lamps"], "the family lamps still read the cadence")
+        page = (V2 / "reports.html").read_text(encoding="utf-8")
+        self.assertNotIn('id="view-cadence"', page)
+        self.assertNotIn('id="cad-body"', page)
+        # Review of sd:11304: the link names what Health now holds, each job's last seven days.
+        self.assertIn('<a href="/health#view=jobs">Each job\'s last 7 days and schedule: Health &gt; Jobs</a>', page)
+        moved = self.run_page("", prelude="location.pathname = '/reports'; location.hash = '#view=cadence';")
+        self.assertEqual(moved.get("replaced"), "/health#view=jobs")
+
     def test_open_item_goes_to_the_reports_row_on_tasks(self):
         """sd:3526 (review 2026-10-12, A2 F12): Reports opened the classic /item/<n> page; Management opens Tasks."""
         out = self.run_page("R.toast = cmd('report.show').run({ n: 42 }); R.href = location.href;")
@@ -660,7 +674,7 @@ R.does = fix.does(o); shellRun(fix, o); await flush(); R.href = location.href;""
     def test_a_failed_read_after_a_good_one_clears_the_rows_and_runs_no_command(self):
         n = self.ids["clean"]
         out = self.run_page(f"""ANSWER = () => [500, {{ error: 'boom' }}]; await load(); await flush();
-R.type = C.get('r{n}').type; R.rows = ELS.rows.html; R.cad = ELS['cad-body'].html;""")
+R.type = C.get('r{n}').type; R.rows = ELS.rows.html;""")
         self.assertEqual(out["R"]["type"], "not listed")
         self.assertNotIn(f'data-id="r{n}"', out["R"]["rows"])
         self.assertIn("were not read", out["R"]["rows"])
@@ -683,7 +697,7 @@ R.type = C.get('r{n}').type; R.rows = ELS.rows.html; R.cad = ELS['cad-body'].htm
         doc = json.loads(json.dumps(self.doc))
         doc["families"]["list"] = [{"key": "sync", "label": "Sync", "icon": "bot", "jobs": ["nightly-sync"]},
                                    {"key": "scan", "label": "Scan", "icon": "bot", "jobs": ["weekly-scan"]}]
-        out = self.run_page("R.cad = ELS['cad-body'].html; R.lamps = ELS.annunciator.html; R.tally = ELS['cad-tally'].html;"
+        out = self.run_page("R.lamps = ELS.annunciator.html;"
                             " R.marks = DAYS.map(d => mark('nightly-sync', d)[2]); R.weekly = DAYS.map(d => mark('weekly-scan', d)[0]);",
                             doc=doc)
         self.assertEqual(out["R"]["marks"], ["no log yet", "no log yet", "ran", "ran", "ran", "ran", "2 failed"])
@@ -691,7 +705,6 @@ R.type = C.get('r{n}').type; R.rows = ELS.rows.html; R.cad = ELS['cad-body'].htm
         self.assertRegex(out["R"]["lamps"], r'data-fam="sync"[^>]*data-state="warning"')
         self.assertRegex(out["R"]["lamps"], r'data-fam="scan"[^>]*data-state="ok"')
         self.assertEqual(cell_grammar(self, out["R"]["lamps"]), [("button", "warning"), ("button", "ok"), ("div", "unknown")])
-        self.assertIn("■ 1 failed last run", out["R"]["tally"])
         self.assertEqual(out["attention"], {"state": "warning", "n": 1, "what": "reports want you"})
 
     def test_a_manual_job_marks_its_runs_and_no_gap(self):
@@ -817,13 +830,12 @@ TB.querySelector = () => TB.querySelectorAll()[0] || null;"""
         doc = json.loads(json.dumps(self.doc))
         doc["families"] = {"state": "missing", "source": "<config>/project-dashboard/report-families.conf", "problems": [], "list": []}
         doc["cadence"], doc["sources"]["cadence"] = None, "no log root"
-        out = self.run_page("R.lamps = ELS.annunciator.html; R.cad = ELS['cad-body'].html;", doc=doc)
+        out = self.run_page("R.lamps = ELS.annunciator.html;", doc=doc)
         last = out["states"][-1]
         self.assertEqual(last["kind"], "partial")
         self.assertIn("cadence (no log root)", last["text"])
         self.assertIn("No family list: set dashboard.report_families on Settings", last["text"])
         self.assertIn("no family list", out["R"]["lamps"])
-        self.assertIn("The run cadence was not read: no log root.", out["R"]["cad"])
         out = self.run_page("", answer="() => [500, { error: 'boom' }]")
         self.assertEqual(out["states"][-1]["kind"], "error")
         self.assertIn("boom", out["states"][-1]["text"])
@@ -846,37 +858,22 @@ TB.querySelector = () => TB.querySelectorAll()[0] || null;"""
         self.assertGreater(out["R"]["shown"], out["R"]["open"], "the fixture needs an acknowledged report")
         self.assertEqual(out["R"]["counts"]["reports"], out["R"]["open"], "sd:8018: the tab counted an acknowledged report")
 
-    def test_a_job_with_a_report_that_needs_action_stays_in_the_short_cadence_table(self):
-        """A job whose log shows no gap is still listed while its newest report needs action (the rows key byJob by job)."""
-        doc = json.loads(json.dumps(self.doc))
-        sync = doc["cadence"]["nightly-sync"]
-        sync["from"], sync["runs"] = doc["days"][0], {d: [1, 0] for d in doc["days"]}
-        sync["last"] = {"day": doc["days"][-2], "read": True, "runs": [1, 0]}
-        out = self.run_page("R.marks = DAYS.map(d => mark('nightly-sync', d)[0]); R.listed = !!interesting(['', 'nightly-sync']);"
-                            " R.quiet = !!interesting(['', 'weekly-scan']);", doc=doc)
-        self.assertNotIn("caution", out["R"]["marks"])
-        self.assertNotIn("warning", out["R"]["marks"])
-        self.assertEqual((out["R"]["listed"], out["R"]["quiet"]), (True, False))
-
-    def test_the_page_declares_its_views_and_a_family_lamp_or_a_cadence_row_shows_the_reports(self):
-        """The shell's view switch: Reports (the list) first, Cadence (the run table) second. A lamp and a cadence row
-        filter the list, so each shows the Reports view; the segments count the rows shown and the jobs listed."""
+    def test_the_page_declares_its_view_and_a_family_lamp_shows_the_reports(self):
+        """The shell's view switch: Reports, the list, alone (the Cadence table moved to Health > Jobs, sd:11304). A lamp
+        filters the list; the segment counts the rows shown."""
         lamp = "ELS.annunciator.listeners.click[0]({ target: { closest: s => s === 'button.cell' ? { id: '', dataset: { fam: 'sync' } } : null } });"
-        row = "ELS['cad-body'].listeners.click[0]({ target: { closest: s => s === 'tr[data-job]' ? { dataset: { job: 'weekly-scan' } } : null } });"
         doc = json.loads(json.dumps(self.doc))
         doc["families"]["list"] = [{"key": "sync", "label": "Sync", "icon": "bot", "jobs": ["nightly-sync"]}]
         out = self.run_page(f"R.decl = window.PAGE_VIEWS || null; R.before = OUT.views.slice(); {lamp} R.lamp = [OUT.views.slice(), F.fam, shown.length];"
-                            f" {row} R.row = [OUT.views.slice(), F.job, shown.length]; R.counts = OUT.counts; R.jobs = (cadAll ? CAD_JOBS : CAD_JOBS.filter(interesting)).length;", doc=doc)
-        self.assertEqual(out["R"]["decl"], [{"id": "reports", "label": "Reports"}, {"id": "cadence", "label": "Cadence"}])
+                            " R.counts = OUT.counts;", doc=doc)
+        self.assertEqual(out["R"]["decl"], [{"id": "reports", "label": "Reports"}])
         self.assertEqual(out["R"]["before"], [])
         self.assertEqual(out["R"]["lamp"], [["reports"], "sync", 1])
-        self.assertEqual(out["R"]["row"], [["reports", "reports"], "weekly-scan", 0])
-        self.assertEqual({k: v for k, v in out["R"]["counts"].items() if k != "attention"}, {"reports": 0, "cadence": out["R"]["jobs"]})  # sd:5524: the jobs the Cadence view shows
+        self.assertEqual({k: v for k, v in out["R"]["counts"].items() if k != "attention"}, {"reports": 1})
         self.assertNotIn("attention", out["R"]["counts"])
         page = (V2 / "reports.html").read_text(encoding="utf-8")
-        # The lamps sit above the switch, which goes before the first panel; the list is the first view.
+        # The lamps sit above the switch, which goes before the list.
         self.assertLess(page.index('id="annunciator"'), page.index('id="view-reports"'))
-        self.assertLess(page.index('id="view-reports"'), page.index('id="view-cadence"'))
 
     def test_a_reading_retires_the_reports_and_jobs_it_no_longer_lists(self):
         clean, failed = self.ids["clean"], self.ids["failed"]
@@ -1028,7 +1025,7 @@ R.p = ['job:weekly-scan', 'job:nightly-sync'].map(id => [C.get(id).failed, !!c.p
         out = self.run_page("R.views = window.PAGE_VIEWS.map(v => v.id); R.filter = Object.keys(window.PAGE_FILTER);"
                             + self.CLICK % ("filters", "'[data-f]'", "{ f: 'status', v: 'act' }")
                             + " R.a = [F.status, shown.every(r => r.act), shown.length];")
-        self.assertEqual(out["R"]["views"], ["reports", "cadence"])
+        self.assertEqual(out["R"]["views"], ["reports"])
         self.assertEqual(out["R"]["filter"], ["reports"])
         self.assertEqual(out["R"]["a"][:2], ["act", True])
         self.assertGreater(out["R"]["a"][2], 0)
@@ -1056,19 +1053,18 @@ R.p = ['job:weekly-scan', 'job:nightly-sync'].map(id => [C.get(id).failed, !!c.p
         self.assertIn(f'datetime="{row["at"]}"', out["R"]["rows"])
 
     def test_a_job_with_no_report_needing_action_says_so_and_offers_the_way_back(self):
-        """sd:10438: a cadence row's "show its reports" under Needs action showed only "Nothing matches"."""
-        row = "ELS['cad-body'].listeners.click[0]({ target: { closest: s => s === 'tr[data-job]' ? { dataset: { job: '%s' } } : null } });"
+        """sd:10438: a job's filter under Needs action showed only "Nothing matches"; sd:11304: its runs are on Health > Jobs."""
+        job = "F.job = '%s'; renderRows();"
         empty = "ELS.rows.listeners.click[0]({ target: { closest: s => s === '[data-empty]' ? { dataset: { empty: '%s' } } : null } });"
-        out = self.run_page("F.status = 'act'; " + row % "weekly-scan" + " R.scan = ELS.rows.html; "
-                            + empty % "cadence" + " R.views = OUT.views.slice(); "
+        out = self.run_page("F.status = 'act'; " + job % "weekly-scan" + " R.scan = ELS.rows.html; "
                             + empty % "all" + " R.F = [F.job, F.status, shown.length === ROWS.length]; "
-                            + "F.status = 'act'; " + row % "quiet-one" + " R.quiet = ELS.rows.html;")
+                            + "F.status = 'act'; " + job % "quiet-one" + " R.quiet = ELS.rows.html;")
         R = out["R"]
         self.assertIn("No weekly-scan report needs action: the filters hide its 2 reports. Its last run succeeded.", R["scan"])
         self.assertIn('<button class="linkbtn" type="button" data-empty="all">Show all reports</button>', R["scan"])
-        self.assertIn('<button class="linkbtn" type="button" data-empty="cadence">Back to run history</button>', R["scan"])
+        # Review of sd:11304: the link lands on the job's own row, with its last seven days.
+        self.assertIn('<a href="/health?q=weekly-scan#view=jobs">Its last 7 days on Health &gt; Jobs</a>', R["scan"])
         self.assertNotIn("Nothing matches", R["scan"])
-        self.assertEqual(R["views"][-1], "cadence")
         self.assertEqual(R["F"], ["", "", True])
         self.assertIn("quiet-one has filed no report.", R["quiet"])
 
