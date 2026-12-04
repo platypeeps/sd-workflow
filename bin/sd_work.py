@@ -1893,8 +1893,9 @@ def register(groups: Any, store: Any) -> None:
     urgent.add_argument("--not-urgent", dest="urgent", action="store_false",
                         help="drop the urgent flag; the item waits for the repository's one bundle")
     # sd:10758: `fields.work_kind`, which `build._slots` reads.
-    edit.add_argument("--work-kind", choices=("mechanical", "normal"),
-                      help="mechanical: a small, low-risk item that takes half a bundle slot; normal: a whole one")
+    edit.add_argument("--work-kind", choices=("mechanical", "normal", "design"),
+                      help="mechanical: a small, low-risk item that takes half a bundle slot; normal: a whole one; "
+                           "design: a design run writes its design first (sd:12044)")
     # `--belongs-to` and not `--repo`: see `_belongs_to`. `--no-repo` is the
     # word `add` already uses for the same idea, so the pair reads the same on
     # both verbs.
