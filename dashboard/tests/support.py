@@ -100,7 +100,7 @@ class ScreenCase(unittest.TestCase):
         columns.setdefault("kind", "work")
         return create_item(self.connection, title=title, **columns)
 
-    def note(self, item: int, body: str, kind: str = "followup", **columns) -> int:
+    def note(self, item: int, body: str, kind: str = "action", **columns) -> int:
         """A note; a question is seeded as written, so a page may read one older than pack sd:6708's shape."""
         if kind != "question":
             return add_note(self.connection, item, kind=kind, body=body, **columns)

@@ -201,7 +201,7 @@ class TheDocuments(ScreenCase):
         self.assertEqual((got["item"], got["revision"]), (state["item"], state["revision"]))
         self.assertEqual([n["kind"] for n in got["history"]], ["status_change", "status_change"])
         self.assertEqual([(n["kind"], n["body"], n["resolved"]) for n in got["notes"]],
-                         [("followup", "Check the budget first", None), ("comment", "A plain comment", None)])
+                         [("action", "Check the budget first", None), ("comment", "A plain comment", None)])
         self.assertEqual(got["builds"], [])
         external = got["external"]
         self.assertEqual((external["tracker"], external["url"], external["state"]),
@@ -1161,7 +1161,7 @@ open({port}); await flush(); R.port = ELS.details.html;""")
         plan_html, port_html = out["R"]["plan"], out["R"]["port"]
         for heading in ("Status history", "Notes", "Builds", "Artifact", "Recurrence", "External context"):
             self.assertIn(f"<h3>{heading}", plan_html)
-        self.assertIn("2 notes · 1 open followup", plan_html)
+        self.assertIn("2 notes · 1 open action", plan_html)
         self.assertIn("Check the budget first", plan_html)
         self.assertIn("https://example.invalid/i/1", plan_html)
         self.assertIn("No build has run on this item.", plan_html)
@@ -1775,8 +1775,8 @@ shellRun(cmd('note.resolve'), C.get('note:{note}')); await flush();""", answer)
         """sd:10429: the refusal names each followup; Details list each with Resolve, and Done, resolve all closes both."""
         plan = self.ids["plan"]
         note = self.details[str(plan)]["notes"][0]["id"]
-        refusal = f"item {plan} has open followups; resolve each first: resolve followup {note}"
-        answer = f"""(path, body) => !body.resolve_followups ? [400, {{ error: {json.dumps(refusal)} }}]
+        refusal = f"item {plan} has open actions; resolve each first: resolve action {note}"
+        answer = f"""(path, body) => !body.resolve_actions ? [400, {{ error: {json.dumps(refusal)} }}]
   : [200, {{ item: {{ id: {plan}, status: 'done', priority: 2, due: '2026-09-09', recurrence: null }}, notes: [], revision: 'b'.repeat(64) }}]"""
         out = self.run_page(f"""open({plan}); await flush(); R.before = ELS.details.html;
 shellRun(cmd('item.status.done'), C.get('{plan}')); await flush(); R.after = ELS.details.html;
@@ -1786,15 +1786,15 @@ shellRun(cmd('item.done.resolve'), C.get('{plan}')); await flush();""", answer)
         self.assertIn("not shown", out["R"]["unshown"])
         self.assertNotIn("Done waits on", out["R"]["before"])
         after = out["R"]["after"]
-        self.assertIn("Done waits on 1 open followup", after)
+        self.assertIn("Done waits on 1 open action", after)
         self.assertIn(refusal, after)
-        self.assertIn(f'<li data-note="{note}"><span><b>followup {note}</b> Check the budget first', after)
+        self.assertIn(f'<li data-note="{note}"><span><b>action {note}</b> Check the budget first', after)
         self.assertIn(f'data-cmd="item.done.resolve" data-obj="{plan}">Done, resolve all</button>', after)
-        self.assertIn(f"Resolves followup {note} and moves", out["R"]["consequence"])
+        self.assertIn(f"Resolves action {note} and moves", out["R"]["consequence"])
         self.assertEqual(out["confirms"], ["item.done.resolve"])
         sent = [{k: v for k, v in p[1].items() if k != "revision"} for p in out["posts"]]
-        self.assertEqual(sent, [{"status": "done"}, {"status": "done", "resolve_followups": [note]}])
-        self.assertIn(f"sd task status {plan} done --resolve-followups", out["toasts"][-1][0])
+        self.assertEqual(sent, [{"status": "done"}, {"status": "done", "resolve_actions": [note]}])
+        self.assertIn(f"sd task status {plan} done --resolve-actions", out["toasts"][-1][0])
 
     def owned_work(self):
         """A work item in a repository the database owns, with no build: sd work relink and cancel take it."""

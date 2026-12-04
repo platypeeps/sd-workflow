@@ -441,7 +441,7 @@ def _clear(connection: sqlite3.Connection, item: int) -> bool:
     with transaction(connection):
         state = workflow.item_state(connection, item)
         ingests = reporting._ingest_followup_for(state["item"]["fields"])
-        followups = [note for note in state["notes"] if note["kind"] == "followup" and not note["resolved_at"]]
+        followups = [note for note in state["notes"] if note["kind"] == "action" and not note["resolved_at"]]
         own = [note for note in followups if note["session"] == reporting.INGEST_SESSION and note["body"] == ingests]
         for note in own:
             resolve_note(connection, note["id"])
@@ -449,7 +449,7 @@ def _clear(connection: sqlite3.Connection, item: int) -> bool:
             return False
         revision = workflow.item_state(connection, item)["revision"]
         reporting.acknowledge(connection, item, expected_revision=revision, who="shadow sync",
-                              resolve_followups=False)
+                              resolve_actions=False)
     return True
 
 

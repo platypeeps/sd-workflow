@@ -103,9 +103,9 @@
       const out = await write(`/api/reports/${o.n}/acknowledge`, { revision });
       return { text: `Acknowledged · #${o.n}`, revision: out.revision };
     }
-    // sd:5064: Resolve followup resolves the oldest open followup that holds a report, through the item routes' /resolve.
+    // sd:5064: Resolve action resolves the oldest open followup that holds a report, through the item routes' /resolve.
     const resolveFollowup = o => write(`/api/notes/${o.source.followups[0]}/resolve`, { revision: o.source.revision })
-      .then(() => `Followup resolved · note ${o.source.followups[0]}`);
+      .then(() => `Action resolved · note ${o.source.followups[0]}`);
     const reopen = (o, acked) => write(`/api/reports/${o.n}/reopen`, { revision: acked.revision }).then(() => true);
     const task = on => ({ id: `${on}.task`, on, label: 'Make task', does: 'Opens Capture to file a task about this report.', key: 'k', risk: 'safe', journal: () => 'new', cli: o => `sd task add --priority 3 ${shq(o.label)}`, run: o => { shell.capture(o, '', `${on}.task`); return null; } }); // the filed task is the write
     // sd:5886: the server prints the job's log, as commands.js's Show log does, and Details shows it under the report.
@@ -118,13 +118,13 @@
       // was 'confirm' while sd-db had no verb that reopens a report (operator ruling, sd:2121).
       { id: 'report.ack', on: 'report', label: 'Acknowledge', does: 'Marks the report done; Undo puts it back.', key: 'a', icon: 'check', risk: 'undo', journal: o => o.n, bulk: true, primary: o => o.open && !o.source.login, executes: true,
         when: o => !o.open ? 'already acknowledged' : !o.source.fields_read ? `its fields cannot be read: sd reports acknowledge ${o.n} finishes it`
-          : o.source.followups.length ? `an open followup holds it: sd note resolve ${o.source.followups[0]}` : true,
+          : o.source.followups.length ? `an open action holds it: sd note resolve ${o.source.followups[0]}` : true,
         fields: () => [{ name: 'reason', label: 'Reason (optional)', placeholder: 'why it can close', help: 'Written on the report as a comment just before it is acknowledged. Leave it empty for none.' }],
         cli: (o, v = {}) => `${v.reason ? `sd task note ${o.n} ${shq(v.reason)} && ` : ''}sd reports acknowledge ${o.n}`, run: acknowledge, undo: reopen },
       // sd:5064: an open followup holds the report; this resolves it, as sd note resolve does, so Acknowledge can follow. No
       // route reopens a note, so it asks first.
-      { id: 'report.resolve', on: 'report', label: 'Resolve followup', does: 'Resolves the followup that holds this report.', key: 'e', icon: 'check-check', risk: 'confirm', journal: o => o.n, executes: true,
-        primary: o => o.open, when: o => !o.open ? 'already acknowledged' : !o.source.followups.length ? 'no open followup holds it' : true,
+      { id: 'report.resolve', on: 'report', label: 'Resolve action', does: 'Resolves the action that holds this report.', key: 'e', icon: 'check-check', risk: 'confirm', journal: o => o.n, executes: true,
+        primary: o => o.open, when: o => !o.open ? 'already acknowledged' : !o.source.followups.length ? 'no open action holds it' : true,
         consequence: o => `Note ${o.source.followups[0]} is resolved. No dashboard control reopens it.`,
         cli: o => `sd note resolve ${o.source.followups[0] ?? '<note>'}`, sends: o => `POST /api/notes/${o.source.followups[0]}/resolve {revision}`, run: resolveFollowup },
       // build: the report opens as its row on Tasks, the item address every page uses (sd:3526).
@@ -160,7 +160,7 @@
       const rep = x.repeats ? `${x.repeats.count} runs, last ended ${x.repeats.last ? new Date(x.repeats.last).toISOString().slice(0, 16).replace('T', ' ') + ' UTC' : 'not recorded'}` : 'one run';
       // build: a report's open followups, and fields the store cannot parse, are named where the design had only the attention line.
       const waits = !x.fields_read ? html`<p class="why">This report's stored fields are missing or not valid JSON, so its source cannot be read. This page withholds Acknowledge: one click would close a report nobody has read. Read its log, then acknowledge report ${x.id} in a terminal: <code>sd reports acknowledge ${x.id}</code>.</p>`
-        : r.open && x.followups.length ? html`<p class="why">An open followup (${x.followups.map(n => `note ${n}`).join(', ')}) holds this report. Resolve it with Resolve followup, or <code>sd note resolve ${x.followups[0]}</code>, then acknowledge.</p>` : '';
+        : r.open && x.followups.length ? html`<p class="why">An open action (${x.followups.map(n => `note ${n}`).join(', ')}) holds this report. Resolve it with Resolve action, or <code>sd note resolve ${x.followups[0]}</code>, then acknowledge.</p>` : '';
       put(details, html`<div class="report-det"><p class="kind"><span class="g-${r.s}" aria-hidden="true">${G[r.s]}</span> Database report #${x.id} · ${r.open ? (r.attn ? 'needs attention' : 'open') : 'acknowledged'}</p>
         <h2>${r.what}</h2>
         <h3>Act</h3>${C.bar(r.id)}${jobAct}
