@@ -202,10 +202,11 @@
       ? html`<span class="why">${why}</span>` : SUGGEST_FAILED ? html`<span class="why" role="alert">${SUGGEST_FAILED}</span>` : ''}`;
   }
 
-  // The picked rows a fallback provider may see: open, in a batch that is neither blind nor sealed.
-  const askable = () => picked().filter(q => !blindOf(q));
+  // The picked rows a fallback provider may see: open, in a batch that is neither blind nor sealed, and not yet answered this
+  // page load, so a second press asks the next rows (a failed post holds no answer and is asked again).
+  const askable = () => picked().filter(q => !blindOf(q) && !SUGGESTED.has(q.note));
 
-  // Suggest labels: the first SUGGEST_MAX askable rows, one post each, one at a time. A suggestion is shown, never sent as
+  // Suggest labels: the next SUGGEST_MAX askable rows, one post each, one at a time. A suggestion is shown, never sent as
   // a label. A failed post goes on the bar and the next row is asked; a note no longer open (409 reload) or a post with no
   // answer reads the page again once the press ends.
   async function suggest() {

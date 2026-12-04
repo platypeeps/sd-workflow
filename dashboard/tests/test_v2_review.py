@@ -1254,6 +1254,16 @@ class TheSuggestButton(unittest.TestCase):
         self.assertIn('<span class="why">no fallback provider enabled</span>', out["R"]["bar"])
         self.assertEqual(out["posts"], [])
 
+    def test_a_second_press_asks_the_next_rows_not_the_same_ones(self):
+        # sd:12212 review: 26 open rows, two presses. Row 26 (note 35) is asked; a row that holds an answer is not
+        # asked again; note 12, whose post failed, holds none and is asked again.
+        out = self.run_page(self.PICK + "bar('#select-all'); bar('#suggest'); await settle(); R.bar = ELS.bulk.html;"
+                            " bar('#suggest'); await settle(); await settle();", self.SUGGEST,
+                            doc={**doc_with(26), "suggest": {"provider": "fallbackone"}})
+        notes = [p[1]["note"] for p in out["posts"] if p[0] == "/api/review/suggest"]
+        self.assertEqual(notes, list(range(10, 35)) + [12, 35])
+        self.assertIn('id="suggest">Suggest labels <span class="n">2</span></button>', out["R"]["bar"])
+
     def test_a_blind_batch_is_never_asked(self):
         out = self.run_page(self.PICK + "bar('#select-all'); R.bar = ELS.bulk.html; bar('#suggest'); await settle();",
                             self.SUGGEST, doc={**doc_with(2, mode="blind"), "suggest": {"provider": "fallbackone"}})
