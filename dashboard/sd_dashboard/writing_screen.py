@@ -159,6 +159,7 @@ def document(connection, *, now):
             files = {}
         draft, cut, words = _draft(state["document"])
         gates = state["gates"]
+        readiness = _readiness(row, gates["digest"], full["notes"])
         claims = state.get("publications") or []
         live = next((claim for claim in reversed(claims) if _text(claim["url"])), None)
         pieces.append({
@@ -166,7 +167,7 @@ def document(connection, *, now):
             "repo": Path(row["repo"]).name if row["repo"] else "no repository", "realm": realm_of(row["repo"], row["kind"], rules, hoa), "folder": "content-parked" if (row["path"] or "").startswith("content-parked/") else "content",
             "updated": row["updated_at"], "revision": full["revision"],
             "gates_ok": gates["ok"], "problems": gates["problems"], "owner": state["owner"],
-            "ready_recorded": bool(row["ready_digest"]) and row["ready_digest"] == gates["digest"],
+            "ready_recorded": readiness["state"] == "recorded", "readiness": readiness,
             "publication": {"claim": live["id"], "url": live["url"], "phase": live["phase"], "href": href(live["url"])} if live else None,
             "next": state["available_stages"], "corrections": state["correction_stages"],
             "files": files, "draft": draft, "draft_cut": cut, "words": words, "grill": _grill(full["notes"]),
@@ -193,6 +194,41 @@ def _mirror(row, parked: bool, kept: tuple, unread: str) -> dict:
     found = publishing.piece_mirror(paths.expand(row["repo"]), row["piece"], folder,
                                     fields if isinstance(fields, dict) else {}, queue=queue, receipts=receipts)
     return {**found, "unread": "" if isinstance(fields, dict) else "its fields are not a JSON object"}
+
+
+#: The status change a move to Ready leaves (`writing.change_stage` through `writes._transition`, whose `session` is
+#: the mover): `<status> -> ready_to_send by <who>`, then `: <reason>`. The reason is the default
+#: `writing <stage> -> ready` unless the mover gave one, so it names the stage left only then.
+INTO_READY = re.compile(r"\S+ -> ready_to_send by ")
+DEFAULT_REASON = re.compile(r": writing (\w+) -> ready\Z")
+
+
+def _readiness(row, digest: str, notes) -> dict:
+    """The piece's readiness decision (sd:11633): `state` recorded, stale or none, with why when not recorded; when
+    and by whom, the stage it left, and the digest it covers beside the draft's.
+
+    Only the item's latest status change can be the decision: a recorded digest means the piece sits at Ready, so
+    that change moved it there. When it did not (a restore put the digest back with no note), the time and mover
+    are unknown rather than an earlier move's: an earlier Ready move covered an earlier draft.
+    """
+    recorded, draft = row["ready_digest"] or "", digest or ""
+    changes = [note for note in notes if note["kind"] == "status_change"]
+    last = max(changes, key=lambda note: note["id"]) if recorded and changes else None
+    found = last if last and INTO_READY.match(last["body"] or "") else None
+    left = DEFAULT_REASON.search(found["body"]) if found else None
+    if not recorded:
+        state = "none"
+        why = (f"readiness is recorded on the move to Ready; the piece is at {row['stage'].capitalize()}" if row["stage"] != "ready"
+               else "the piece is at Ready with no recorded digest; stage it to Review and back to Ready")
+    elif not draft:
+        state, why = "stale", "the current draft was not read, so it cannot be matched"
+    elif recorded != draft:
+        state, why = "stale", "the draft changed after it was recorded; stage it to Review and back to Ready"
+    else:
+        state, why = "recorded", ""
+    return {"state": state, "why": why, "at": found["timestamp"] if found else None,
+            "by": found["session"] if found else None, "from": left.group(1) if left else None,
+            "note": found["id"] if found else None, "digest": recorded[:12] or None, "draft": draft[:12] or None}
 
 
 def _grill(notes) -> dict:

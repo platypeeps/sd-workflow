@@ -225,7 +225,7 @@ A lane that gets work while the run lasts starts then, on the same terms, not at
 It is a JSON object; NULL, shown as `none`, means no setting, and every row starts there.
 The design is `docs/work/2026-10-13-channels/design.md`.
 
-    bin/sd-db repo channels PATH                          # print: canonical JSON or none
+    bin/sd-db repo channels PATH                          # print: canonical JSON or none; no row exits 1
     bin/sd-db repo channels PATH notion=Example drive=    # set; prints before -> after
     bin/sd-db repo channels PATH off                      # no channel: nothing leaves the machine
     bin/sd-db repo channels PATH none                     # clear: the defaults

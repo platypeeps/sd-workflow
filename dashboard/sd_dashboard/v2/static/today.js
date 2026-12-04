@@ -29,8 +29,8 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
   // now_screen bands → design.md state grammar.
   const STATE = { broken: 'warning', look: 'caution', queued: 'queued' };
   const GLYPH = { warning: '■', caution: '▲', queued: '◌', ok: '●', unknown: '▨' };
-  // Each source's label, icon, and the page that shows it in full, with that page's name (sd:3402).
-  const SRC = { jobs: ['Jobs', 'activity', '/management', 'Management'], prs: ['Pull requests', 'git-pull-request', '/github', 'GitHub'], sessions: ['Sessions', 'bot', '/management#view=sessions', 'Management'], repos: ['Repos', 'hard-drive-download', '/management', 'Management'],
+  // Each source's label, icon, and the page that shows it in full, with that page's name (sd:3402); jobs are Health's (sd:11304).
+  const SRC = { jobs: ['Jobs', 'activity', '/health#view=jobs', 'Health'], prs: ['Pull requests', 'git-pull-request', '/github', 'GitHub'], sessions: ['Sessions', 'bot', '/management#view=sessions', 'Management'], repos: ['Repos', 'hard-drive-download', '/management', 'Management'],
     lane: ['Lane', 'git-merge', '/today#view=queue', 'Queue'], reports: ['Reports', 'file-text', '/reports', 'Reports'], mail: ['Mail', 'mail', '', ''], tasks: ['Tasks', 'list-checks', '/tasks', 'Tasks'], briefs: ['Briefs', 'book-open', '/briefs', 'Briefs'],
     queues: ['Decision queues', 'inbox', '', ''] };
   const TYPE = { job: 'job', pr: 'pull request', ahead: 'repo', dirty: 'repo', pinned: 'repo', worktree: 'sessions', dark: 'collector', item: 'work item',
@@ -180,7 +180,7 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     });
     runs.forEach(b => found.set(`run:${b.run}`, { obj: { type: 'build run', label: `Build run ${b.run}` }, draw: () => runDetails(b) }));
     (T.landed || []).forEach(m => found.set(`landed:${m.item}`, { obj: { type: 'delivered item', label: m.what, item: m.item }, draw: () => landedDetails(m) }));
-    [['jobs', 'Job', '/management', 'Jobs in Management'], ['briefs', 'Brief', '/briefs', 'Briefs']].forEach(([k, kind, href, where]) => (T[k] || [])
+    [['jobs', 'Job', '/health#view=jobs', 'Jobs in Health'], ['briefs', 'Brief', '/briefs', 'Briefs']].forEach(([k, kind, href, where]) => (T[k] || [])
       .filter(m => !ALL.has(m.id)).forEach(m => found.set(m.id, { obj: { type: 'day mark', label: m.what }, draw: () => html`<p class="kind"><span class="g-unknown" aria-hidden="true">${GLYPH.unknown}</span> ${kind} · not listed</p>
         <h2>${m.what}</h2><dl><dt>At</dt><dd>${whenAt(m.at)}</dd></dl>
         <p class="why">This mark's row is no longer on Needs you: it was snoozed, marked seen, or a later read cleared it.</p><p><a href="${href}">Open ${where}</a></p>` })));
@@ -488,11 +488,12 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
   }
   // A blocked or cancelled bundle keeps its worktree: Retry queues it again at once; Send to builder asks for a finding,
   // notes it on each item and queues it again, so the next builder resumes that worktree with it.
+  // sd:12065: one row per set of items, the newest run; `earlier` counts the older runs it stands for.
   function endedRun(r) {
     const s = r.outcome === 'done' ? 'ok' : r.retry.bundle === 'blocked' ? 'warning' : 'queued', off = r.retry.allowed ? '' : r.retry.reason;
     return ['ended', s, html`<tr class="child" data-type="ended" data-run="${r.run}">${marker(s, 'ended')}
       <td class="what">${names(r)}</td>
-      <td class="detail"><b>${r.retry.bundle === 'blocked' ? 'stopped' : r.outcome || 'ended'}</b> · build ${r.run} at ${r.step} · ended ${at(r.ended)} · ${usd(r.usd || 0)}${hostFacts(r)}${r.detail ? ` · ${r.detail}` : ''}</td>
+      <td class="detail"><b>${r.retry.bundle === 'blocked' ? 'stopped' : r.outcome || 'ended'}</b> · build ${r.run} at ${r.step} · ended ${at(r.ended)} · ${usd(r.usd || 0)}${hostFacts(r)}${r.detail ? ` · ${r.detail}` : ''}${r.earlier ? ` · +${r.earlier} earlier run${r.earlier > 1 ? 's' : ''}` : ''}</td>
       <td class="num"></td>
       <td class="act"><div class="ctl" role="group" aria-label="Run ${r.run}">${['blocked', 'cancelled'].includes(r.retry.bundle) ? html`${bb('retry', r, 'Retry', `Retry build run ${r.run}: queue its items again`, off)}${bb('send', r, 'Send to builder…', `Send a finding to the builder of run ${r.run}`, off)}` : ''}${asgBtn(r.build)}${prLink(r)}${logBtn(r)}</div></td></tr>`];
   }

@@ -15,7 +15,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
-from sd_db import build, build_run, operations, paths, runner, writes
+from sd_db import build, build_run, operations, paths, runner, workflow, writes
 from sd_db.writes import create_build, record_state, upsert_repo
 
 from tests.clean_env import GIT_ISOLATION
@@ -199,6 +199,23 @@ class Drop(Repo):
             self.assertEqual((git(work, "rev-parse", "HEAD"), git(work, "branch", "--show-current")),
                              (old, run["branch"]))
             self.unmade(run)
+
+    def test_a_drop_refuses_to_keep_a_member_marked_design(self):
+        """Review round 2 of build/sd-2922 (sd:12044): a drop queued a kept member marked design since as code,
+        past its design run. It refuses before the split and writes nothing."""
+        items, ids, run = self.bundle()
+        workflow.edit_item(self.db, items[1], {"work_kind": "design"}, who="operator")
+        old = git(Path(run["work_path"]), "rev-parse", "HEAD")
+        with self.assertRaisesRegex(DROP.DropRefused, f"Drop refused: sd:{items[1]} is a design item"):
+            DROP.drop_item(self.db, build, items[2], who="operator")
+        self.assertEqual(git(Path(run["work_path"]), "rev-parse", "HEAD"), old)
+        self.unmade(run)
+        self.assertEqual({runner.queue_state(self.db, ident)["status"] for ident in ids}, {"blocked"})
+        # The shared writer refuses too, whoever calls it (Retry leaves such a member out before it).
+        members = [{"id": ids[1], "item": items[1]}]
+        with self.assertRaisesRegex(build.BuildRefused, f"Drop refused: sd:{items[1]} is a design item"):
+            build._queue_members(self.db, members, {}, lead=ids[0], who="operator", finding="", parked="",
+                                 how="a drop", verb="Drop")
 
     def test_a_drop_refuses_a_running_bundle(self):
         items = [self.item(repo=str(self.repo)) for _ in range(2)]

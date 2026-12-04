@@ -1,10 +1,10 @@
 <!doctype html>
 <!--
-  Health (sd:2115), at /fleet-health: /health is the service's own check (runtime.py reads it). Built from the design source's
+  Health (sd:2115), at /health for a browser's navigation; any other client gets the service's own check (runtime.py reads it, sd:11304). Built from the design source's
   products/system/designs/v2/health.{html,css,js} at d82daa1, with design.md and commands.md.
   Data: /api/health/summary (every lamp and the badge, waiting on no walker) and /api/health/<view> (one view's areas,
   health_screen.part: Checkouts, Machine, Jobs, Service status; Machine adds /api/health/toolbox, the
-  launchd jobs, other agents and drift, sd:11202), each read the first time its view opens and on Refresh. Every fix is a CLI line for Copy. The write is
+  launchd jobs, other agents and drift, sd:11202; Jobs adds the scheduled jobs' table, sd:11304), each read the first time its view opens and on Refresh. Every fix is a CLI line for Copy. The write is
   Snooze (sd:1896): /ui/snooze.js; a row's Snooze or Unsnooze posts /api/snooze, and Health reads again; Ignore and
   Unignore (sd:5470) post the same route with no end.
   Nothing here is sample data.
@@ -51,6 +51,7 @@
 <script src="/ui/read.js"></script>
 <script src="/ui/snooze.js"></script>
 <script src="/ui/commands.js"></script>
+<script src="/ui/report-details.js"></script>
 <script src="/ui/health.js"></script>
 <script src="/ui/shell.js"></script>
 </body>

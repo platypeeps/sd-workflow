@@ -3178,6 +3178,42 @@ roles:
         self.assertEqual(code, 0, output.getvalue())
         self.assertEqual(json.loads(output.getvalue())["phase"], "merged")
 
+    def test_a_build_fault_hands_the_gate_pass_over(self):
+        """sd:11885: a hub build change that ends the verb after its gate passed leaves the pass in the lane
+        folder; the verb still ends `hub_unavailable`. Any other fault hands nothing over."""
+        from sd_db import remote
+
+        self.prepare()
+        calls = []
+        for error, handed in ((remote.BuildMismatch("build", "0000aaaa", "1111bbbb"), ["hand_over"]),
+                              (ship.Refusal("an ordinary refusal"), [])):
+            with self.subTest(type(error).__name__):
+                calls.clear()
+                output, previous = io.StringIO(), pathlib.Path.cwd()
+                try:
+                    with (patch.object(ship, "run_verb", side_effect=error),
+                          patch.object(ship.sd_gate_receipts, "hand_over", lambda: calls.append("hand_over")),
+                          contextlib.redirect_stdout(output)):
+                        code = ship.main(["-C", str(self.root), "prepare", "--item", str(self.item),
+                                          "--database", str(self.database), "--json"])
+                finally:
+                    os.chdir(previous)
+                self.assertEqual((code, calls), (3, handed))
+                blocker = json.loads(output.getvalue())["workflow"]["blocker"]["code"]
+                self.assertEqual(blocker, "hub_unavailable" if handed else "prerequisite_failed")
+
+    def test_prepare_s_gate_reads_and_holds_in_the_lane_folder(self):
+        """sd:11885: the gate prepare runs names the lane's hand-over folder."""
+        seen = []
+        def gate(root, head, **kwargs):
+            seen.append(kwargs.get("handover"))
+            return {"status": "success", "exit_code": 0, "head": head, "report": {}, "stderr": ""}
+        with (patch("sd_gate_run.check_in_worktree", gate),
+              patch.dict(os.environ, {"SD_LANE_ROOT": str(self.root.parent / "lanes")})):
+            ship.adjudicated_check(self.root, "a" * 40, "main", self.database, 60)
+            ship.adjudicated_check(self.root, "a" * 40, None, None, 60)
+        self.assertEqual(seen, [self.root.parent / "lanes" / self.root.name / "lane" / "gate-handover", None])
+
     def test_merge_takes_no_runner_lease(self):
         """sd:3085. The sd runner is gone, so `--run` and its lease went with it."""
         self.prepare()
@@ -5174,7 +5210,7 @@ roles:
     def test_without_wait_a_held_lock_refuses_at_once(self):
         self.hold_ship_lock(self.operation().repository)
         # sd:6489: at once means no poll, not a wall-clock bound that flakes under load. Only the lock helper's
-        # sleep counts: a process-wide patch also caught an unrelated sleep under gate load (2026-10-30 03:08 MDT).
+        # sleep counts: a process-wide patch also caught an unrelated sleep under gate load (2026-10-30 03:08 local time).
         from unittest import mock
 
         from sd_db import runner_journal
@@ -10447,7 +10483,7 @@ class DeclaredGapCase(unittest.TestCase):
                 "until": "autocommit lands through pull requests"}
 
     def keyed_lax(self, declared: list | None) -> None:
-        """platypeeps/system's shape (sd:1451): a ruleset whose named checks
+        """example-org/system's shape (sd:1451): a ruleset whose named checks
         are not strict and which a deploy key can push past, with `declared`
         committed as the reviewed head's `accepted_gaps`, every check green."""
         rules = self.gating_rules()

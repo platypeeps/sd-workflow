@@ -1,5 +1,5 @@
 /* Hallmark · pre-emit critique: P5 H4 E4 S5 R5 V4
- * Reports v2: family annunciator → 7-day run cadence per job → database report ledger.
+ * Reports v2: family annunciator → database report ledger (the run cadence table moved to Health > Jobs, sd:11304).
  * Route: custom, locked to foundation/. Real data only: sd-db and job logs. */
 
 /* Annunciator (today.html grammar) */
@@ -8,24 +8,6 @@
 section + section { margin-top: var(--space-2xl); }
 .note { margin: var(--space-xs) 0 0; font-size: var(--text-xs); line-height: 1.45; color: var(--color-muted); max-width: 72ch; }
 
-/* Cadence: one row per job, a mark per local day. The row is the control; it filters the ledger to the job. */
-.cad { width: 100%; border-collapse: collapse; font: 400 var(--text-xs)/1 var(--font-data); }
-.cad caption { text-align: left; padding: 0 0 var(--space-xs); color: var(--color-muted); font-size: var(--text-xs); }
-.cad th { font: 600 var(--text-2xs)/1 var(--font-label); letter-spacing: 0.09em; text-transform: uppercase; color: var(--color-muted); padding: var(--space-2xs); text-align: center; border-bottom: var(--rule-hair) solid var(--color-rule); }
-.cad th:first-child { text-align: left; }
-.cad tbody th { padding: 0; font: 400 var(--text-xs)/1.2 var(--font-data); letter-spacing: 0; text-transform: none; text-align: left; border-bottom: var(--rule-hair) solid var(--color-rule-2); }
-.cad td { padding: 0; border-bottom: var(--rule-hair) solid var(--color-rule-2); text-align: center; height: var(--row); }
-.cad tbody tr.fam td { border-top: var(--rule-hair) solid var(--color-rule); }
-.cad .job button { all: unset; box-sizing: border-box; cursor: pointer; display: flex; align-items: center; min-height: var(--row); width: 100%; padding: 0 var(--space-xs); color: var(--color-ink); overflow-wrap: anywhere; }
-.cad .job button:focus-visible { outline: 2px solid var(--color-focus); outline-offset: -2px; }
-.cad tbody tr:hover td { background: var(--color-well); }
-.cad tbody tr[aria-current="true"] td { background: var(--color-accent-bg); }
-.cad tbody tr[aria-current="true"] td:first-child { box-shadow: inset var(--rule-lamp) 0 0 var(--color-accent); }
-.cad .m { font-size: var(--text-sm); }
-.cad .m small { display: block; font-size: var(--text-2xs); color: var(--color-muted); margin-top: 1px; }
-.cad .m.none { color: var(--color-muted); }
-.cad .m.unk { background: repeating-linear-gradient(135deg, transparent 0 6px, var(--color-well) 6px 7px); color: var(--color-muted); }
-#cad-more { margin-top: var(--space-xs); }
 
 /* Filters */
 
@@ -50,8 +32,6 @@ section + section { margin-top: var(--space-2xl); }
 
 @media (max-width: 599px) {
   #refresh { grid-column: 1 / -1; }
-  .cad thead th:not(:first-child) { font-size: 0.5625rem; letter-spacing: 0; padding: var(--space-2xs) 0; }
-  .cad .m small { display: none; }
 }
 @media (max-width: 899px) {
   .ledger thead { display: none; }
@@ -65,8 +45,6 @@ section + section { margin-top: var(--space-2xl); }
   .ledger tbody tr[aria-selected="true"] td { background: transparent; box-shadow: none; }
 }
 @media (pointer: coarse) {
-  .cad td, .cad .job button { height: var(--row-touch); min-height: var(--row-touch); }
-  .cad th.job { padding: 0; }
   .ledger .what button { display: flex; align-items: center; min-height: var(--row-touch); }
   time.rel { display: inline-flex; align-items: center; min-height: var(--row-touch); min-width: var(--row-touch); }
 }

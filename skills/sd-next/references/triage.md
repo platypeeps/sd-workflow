@@ -59,12 +59,15 @@ Budget: about 45 minutes. Follow `references/decide-ask-record.md` to decide, as
      One that waits on nothing is decided as a suggested planning item above: set ready and built in step 3, or left planning with a note naming what it lacks.
    - An advisory finding no item holds yet: file it as an item for the repo's next PR, with that file's filing command and `--ref advisory:<date>:<slug>`, or close it with a reason a reader can check. Never treat one as a blocker.
    - It waits on the operator: add it to the questions for step 4.
+     A step only the operator can do (an interactive login, a password, a TTY, credentials only they hold) is no build:
+     make it a followup (`sd task edit N --kind followup`), which neither a press nor auto-pickup builds.
    - Otherwise: leave it as it is, with a note naming what it still waits on: an item, a date, a measurement, or the operator.
 
 3. Build
    Run `sd builds build N` for every ready item, including items that were ready before this run.
    Press nothing in a repository that step 0 holds: step 4 asks first, then builds there.
    Filter on no list of builds first: the press refuses an item it cannot build, such as one already building, and writes nothing.
+   Press each item alone, one `sd builds build N` per item: a press that names several refuses them all when one waits, and builds none.
    Report a refusal as that item's state.
 
 4. Ask

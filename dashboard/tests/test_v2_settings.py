@@ -267,11 +267,11 @@ class TheSweepSettings(BrowserSession):
     def test_the_display_zone_row_takes_an_iana_zone_and_nothing_else(self):
         # sd:11406: Today's timeline shows times in this zone.
         key = "display.timezone"
-        for value in ("Mountain", "../etc/passwd", "America/Denver\nx", "<b>UTC</b>"):
+        for value in ("Mountain", "../etc/passwd", "Pacific/Honolulu\nx", "<b>UTC</b>"):
             status, _, answer = self.post("/api/settings/row", {"key": key, "value": value, "before": None})
             self.assertEqual(status, 400, (value, answer))
-        status, _, answer = self.post("/api/settings/row", {"key": key, "value": "America/Denver", "before": None})
-        self.assertEqual((status, answer), (200, {"key": key, "value": "America/Denver", "was": None}))
+        status, _, answer = self.post("/api/settings/row", {"key": key, "value": "Pacific/Honolulu", "before": None})
+        self.assertEqual((status, answer), (200, {"key": key, "value": "Pacific/Honolulu", "was": None}))
 
 
 class TheDashboardSettings(BrowserSession):
