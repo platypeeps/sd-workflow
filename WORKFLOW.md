@@ -90,6 +90,7 @@ Full section: [Never in a shared repository](docs/workflow-reference.md#never-in
 
 From branch to merge, for a small change and for a planned one.
 Take a newer default branch with a merge, never a rebase.
+A branch stacked on a squash-merged base moves with `git rebase --onto` instead.
 Full section: [The path for a change](docs/workflow-reference.md#the-path-for-a-change).
 
 ## Mutation checks
