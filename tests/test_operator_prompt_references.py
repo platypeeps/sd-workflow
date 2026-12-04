@@ -338,6 +338,25 @@ class KissAuditRuns(unittest.TestCase):
         self.assertNotIn("at most 10 in all", seed)
         self.assertIn("stop when the item holds 10 question notes, earlier ones included", seed)
 
+    # Class pass, round 6 (sd:11440): a partial grill is visible, so the walk could close it before a rerun
+    # finished it, and every rerun lookup then passed it by. Instances, read from the files: the walk's close
+    # (sd-next SKILL.md), the open-grill lookup, the weekly ref lookup and the end mark.
+
+    def test_the_walk_closes_no_grill_before_its_end_mark(self):
+        """The walk closed a grill once its questions had rulings, a partial one too; the rerun's `--open`
+        lookup then missed it and its weekly ref lookup skipped it, so its other findings were never asked."""
+        walk = skill_text("sd-next").split("## Grill", 1)[1].split("## Operator runs", 1)[0]
+        self.assertIn("and the item holds the `grill seeded` note, close it", walk)
+        self.assertIn("Without that note a run is still seeding it: leave it open", walk)
+
+    def test_each_rerun_lookup_finishes_a_partial_grill(self):
+        text = reference("sd-next", "kiss-audit.md")
+        opening = text.split("## Open with", 1)[1].split("## 1. ", 1)[0]
+        self.assertIn("the walk closes no grill without it, so an unfinished one stays open", opening)
+        self.assertIn("When that item is not done and holds no `grill seeded` note, seed it as step 5 says", opening)
+        seed = text.split("## 5. Seed the questions", 1)[1]
+        self.assertIn("the walk closes the item only once it holds the mark", seed)
+
     def test_an_interrupted_grill_is_told_from_a_finished_one_and_resumed(self):
         """Run the prescribed commands: add, one tagged question, stop; the rerun's reads show what is left."""
         body = "a adds flag --x (abc1234)\nb misses README.md\nlane entry 7 pending 2 days"

@@ -20,10 +20,11 @@ What a rerun resumes comes from the items earlier runs filed, never from what th
 The audit's window is those 7 days, so every run this week reads the same commits.
 
 1. Run `sd store items --grep 'KISS audit and grill' --open --json` and take each row whose `ref` field starts `grill:`, of any week.
-   For each, run `sd note list <id>` with its numeric id. A comment note whose text is exactly `grill seeded` means its questions are all filed: leave it.
+   For each, run `sd note list <id>` with its numeric id. A comment note whose text is exactly `grill seeded` means its questions are all filed: leave it; the walk closes no grill without it, so an unfinished one stays open for this lookup.
    Without that note the item is unfinished: seed it as step 5 says, before anything else.
    A question note that does not start `[<n>] ` means an older procedure seeded the item and filed no end mark: it is unfinished too.
 2. Run `sd store items --ref grill:<YYYY-MM-DD> --json`. When it lists an item, this week's audit is filed: skip steps 1, 3 and 4.
+   When that item is not done and holds no `grill seeded` note, seed it as step 5 says, as the lookup above may hide it; a done one the operator closed: leave it.
 3. Run `sd store items --ref skill-retire:<YYYY-MM-DD> --json`. When it lists an item, this week's is filed: skip step 2.
 
 ## 1. New mechanisms
@@ -68,7 +69,7 @@ Go down the body from line 1, and stop when the item holds 10 question notes, ea
 Skip a line when a question note, open or answered, starts with its `[<n>] `; on an item an older procedure seeded, also skip a line one of its untagged questions already asks about, and a line that is no finding.
 Else file its question.
 File each with one `sd task note N --kind question --body='[<n>] <question>'` call; its body is that line, then a line `Option: <recommended> (Recommended)` and a line `Option: <other>`.
-After the last one, run `sd task note N --body='grill seeded'`: the mark that tells a finished grill from an interrupted one.
+After the last one, run `sd task note N --body='grill seeded'`: the mark that tells a finished grill from an interrupted one, and the walk closes the item only once it holds the mark.
 A run that stops before the mark leaves the item unfinished, and the next run's opening step finishes it.
 
 Change nothing else: no status, no edit, no other note.

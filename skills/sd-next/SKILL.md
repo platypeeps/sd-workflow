@@ -59,7 +59,8 @@ When the operator says "grill":
 2. Run `sd task show N` for each item the line names, and read its open questions, oldest first.
 3. Walk them as the waiting questions above: one per `AskUserQuestion` call, or a numbered text question without it, the recommended option first, and each answer recorded at once with `--answers`.
 4. Stop when the operator says stop, or when no question waits. A question left open stays on the item for the next grill.
-5. Once every question on an item has a ruling, close it: `sd task status N done --reason 'grill answered'`.
+5. Once every question on an item has a ruling and the item holds the `grill seeded` note, close it: `sd task status N done --reason 'grill answered'`.
+   Without that note a run is still seeding it: leave it open, and the next audit run files the rest.
 
 ## Operator runs
 
