@@ -28,7 +28,8 @@ sys.path.insert(0, str(ROOT / "bin"))
 
 import sd_lib  # noqa: E402
 import sd_work  # noqa: E402
-from clean_env import clean_environment  # noqa: E402
+
+from tests.clean_env import clean_environment  # noqa: E402
 
 #: The message that cost sd:5 its delivery, reduced to the line that did it.
 DEMOTED = (
