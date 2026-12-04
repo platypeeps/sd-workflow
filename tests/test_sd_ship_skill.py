@@ -127,7 +127,9 @@ def sequence_section() -> str:
 
 
 def executable_section() -> str:
-    return section(SKILL_TEXT, "## Executable interface")
+    """The interface moved to its reference (sd:11302); the SKILL.md keeps a pointer."""
+    reference = (REPO_ROOT / "skills/sd-ship/references/interface.md").read_text(encoding="utf-8")
+    return section(reference, "## Executable interface")
 
 
 def reconcile_section() -> str:

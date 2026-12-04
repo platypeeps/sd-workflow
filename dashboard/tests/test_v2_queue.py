@@ -2082,7 +2082,7 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
     def test_each_repo_row_counts_working_merging_next_blocked_review_and_suggested_in_six_boxes(self):
         # pack sd:7470: merging is the leftmost box (operator 2026-11-04).
         # pack sd:7272: the lane ledger's three boxes (#1768 removed them) stand in the parent row's detail cell, in place
-        # of the text tally. Pack sd:7314 adds working first and suggested last (operator 07:10 MST: a repo with five
+        # of the text tally. Pack sd:7314 adds working first and suggested last (operator 07:10 local time: a repo with five
         # working rows read 0 0 0). Each counts every row of the repo, so a filter hides no count. A box is lit only when
         # its count is not zero; blocked is the warning lamp; the label says all five in words. Suggested is off in the
         # first read and on in the second: its count is 4 in both, all of system's ready items (sd:7869).
@@ -3586,6 +3586,17 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         out = self.run_view("open('gamma'); R.html = ELS.queue.html;", search="?show=ended")
         row = re.search(r'<tr class="child" data-type="ended" data-run="r0">.*?</tr>', out["R"]["html"], re.S)
         self.assertIn("<b>stopped</b> · build r0", row.group(0))
+
+    def test_an_ended_run_names_the_earlier_runs_of_its_items_it_stands_for(self):
+        """sd:12065: one ended row per set of items says how many older runs it hides; a lone run says nothing."""
+        builds = {**self.BUILDS, "recent": [{**self.BUILDS["recent"][0], "earlier": 2}]}
+        out = self.run_view("open('gamma'); R.html = ELS.queue.html;", search="?show=ended",
+                            answers={"/api/queue/builds?show=all": [200, builds]})
+        row = re.search(r'<tr class="child" data-type="ended" data-run="r0">.*?</tr>', out["R"]["html"], re.S)
+        assert row is not None
+        self.assertIn(" · +2 earlier runs</td>", row.group(0))
+        lone = self.run_view("open('gamma'); R.html = ELS.queue.html;", search="?show=ended")
+        self.assertNotIn("earlier run", lone["R"]["html"])
 
     def test_build_on_an_unread_suggested_row_reads_the_queue_rows_repository(self):
         """Pack sd:7275. Before Details load, Build reads the queue row: its repo path allows. A null one is no

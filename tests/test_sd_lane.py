@@ -5061,6 +5061,177 @@ class WatchMine(SharedQueue):
         self.assertIn(self.items[0], found)
         self.assertNotIn(self.items[1], found)
 
+    def test_a_design_build_this_session_queued_is_followed(self) -> None:
+        """sd:11813: `starters` read `Build N queued` notes of scope `build` alone, so `--mine` reported no work
+        while this session's design build (`Design build N queued`, scope `draft`) ran; its done end is the
+        design written, no failure: the item rides the next code build."""
+        import sd_db
+        from sd_db import draft, paths
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            with mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "session-one"}):
+                draft.queue_design(connection, self.items[2], who="operator")
+            with mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "session-two"}):
+                draft.queue_design(connection, self.items[3], who="operator")
+            found = sd_lane.mine(connection, self.queue.repository, paths.keys(str(self.repo)), "session-one")
+            self.assertEqual(found[self.items[2]][1]["status"], "queued")
+            self.assertEqual(sd_lane.mine(connection, self.queue.repository, paths.keys(str(self.repo)),
+                                          "session-two")[self.items[3]][1]["status"], "queued")
+            connection.execute("UPDATE build SET status = 'cancelled', result = 'operator stop', "
+                               "ended = '2026-11-30T12:00:00+00:00' WHERE scope = 'build'")
+            connection.execute("UPDATE build SET status = 'done', ended = '2026-11-30T12:00:00+00:00' "
+                               "WHERE scope = 'draft'")
+        finally:
+            connection.close()
+        # Lead review round 3: done with no code build queued is no handoff, whatever the reason.
+        lines: list[str] = []
+        self.assertEqual(sd_lane.watch_mine(self.queue, self.repo, "session-one", lines.append), 1, lines)
+        self.assertIn(f"pack sd:{self.items[2]} design written, and no code build is queued: Build it", lines)
+
+    def design_done(self, connection: Any, item: int) -> None:
+        """A design build of `item` that session one queued and that ended done; every code build cancelled."""
+        from sd_db import draft
+        connection.execute("UPDATE item SET fields = ? WHERE id = ?", ('{"work_kind": "design"}', item))
+        with mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "session-one"}):
+            draft.queue_design(connection, item, who="operator")
+        connection.execute("UPDATE build SET status = 'cancelled', result = 'operator stop', "
+                           "ended = '2026-11-30T12:00:00+00:00' WHERE scope = 'build'")
+        connection.execute("UPDATE build SET status = 'done', ended = '2026-11-30T12:00:00+00:00' "
+                           "WHERE scope = 'draft'")
+
+    def test_a_design_ride_with_no_code_build_to_join_ends_the_watch(self) -> None:
+        """Ruling round of sd:11813: a done design's own queued row never leads a build, so with no code build
+        queued in the repository the watch polled for good. It says what the row waits on and ends, exit 0;
+        with a code build queued to lead, the ride still runs."""
+        import sd_db
+        from sd_db import build, paths
+        connection = sd_db.connect(home=self.tmp)
+        item = self.items[2]
+        try:
+            self.design_done(connection, item)
+            build.queue_row(connection, item, who="design run x")
+        finally:
+            connection.close()
+        lines: list[str] = []
+        with mock.patch.object(sd_lane, "watch_pause", side_effect=AssertionError("polled a ride nothing leads")):
+            code = sd_lane.watch_mine(self.queue, self.repo, "session-one", lines.append)
+        self.assertEqual(code, 0, lines)
+        self.assertIn(f"pack sd:{item} design written; its build waits for the repository's next code build, "
+                      "finished, not a failure", lines)
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            connection.execute("UPDATE build SET status = 'queued', result = NULL, ended = NULL WHERE item = ?",
+                               (self.items[3],))
+            found = sd_lane.mine(connection, self.queue.repository, paths.keys(str(self.repo)), "session-one")
+        finally:
+            connection.close()
+        self.assertTrue(sd_lane.still_runs(found[item][0], found[item][1]), found[item])
+
+    def test_a_paused_design_ride_holds_the_watch_for_the_operator(self) -> None:
+        """Lead review of sd:11810: the scheduler takes no parked design and none whose question reopened
+        (`build.riders`, `build.design_waits`), so a queued ride of one waits on the operator, not on the next
+        code build: the watch names the hold and fails, exit 1."""
+        import sd_db
+        from sd_db import build
+        connection = sd_db.connect(home=self.tmp)
+        item = self.items[2]
+        try:
+            self.design_done(connection, item)
+            build.queue_row(connection, item, who="design run x")
+            connection.execute("UPDATE item SET parked_at = '2026-11-30T12:30:00+00:00', fields = ? WHERE id = ?",
+                               ('{"work_kind": "design", "hand_park": "Parked by operator"}', item))
+        finally:
+            connection.close()
+        lines: list[str] = []
+        with mock.patch.object(sd_lane, "watch_pause", side_effect=AssertionError("polled a parked ride")):
+            code = sd_lane.watch_mine(self.queue, self.repo, "session-one", lines.append)
+        self.assertEqual(code, 1, lines)
+        self.assertTrue(any(line.startswith(f"pack sd:{item} design is parked: Parked by operator")
+                            for line in lines), lines)
+
+    def test_a_queued_retry_or_member_leads_no_design_ride(self) -> None:
+        """Review of sd:11813, the class: only a fresh code row leads a bundle a ride joins (`build._bundle`).
+        A queued retry (`run_count`) or a member under a lead (`parent`) bundles alone, so the ride does not
+        run beside one, and the watch must not poll it as running."""
+        import sd_db
+        from sd_db import build, paths
+        connection = sd_db.connect(home=self.tmp)
+        item = self.items[2]
+        try:
+            self.design_done(connection, item)
+            build.queue_row(connection, item, who="design run x")
+            lead = connection.execute("SELECT id FROM build WHERE item = ?", (self.items[0],)).fetchone()[0]
+            connection.execute("UPDATE build SET status = 'blocked' WHERE item IN (?, ?)",
+                               (self.items[0], self.items[1]))
+            for change in ("run_count = 1", f"parent = {lead}"):
+                connection.execute(f"UPDATE build SET status = 'queued', result = NULL, ended = NULL, {change} "
+                                   "WHERE item = ?", (self.items[3],))
+                found = sd_lane.mine(connection, self.queue.repository, paths.keys(str(self.repo)), "session-one")
+                self.assertEqual(found[item][1]["status"], sd_lane.RIDES, change)
+                connection.execute("UPDATE build SET run_count = 0, parent = NULL WHERE item = ?", (self.items[3],))
+        finally:
+            connection.close()
+
+    def test_a_done_design_hands_off_only_to_a_queued_code_build(self) -> None:
+        """Lead review round 3 of sd:11813, the class: a done design build is a handoff only when a code build
+        took it. A refused ride names its refusal, an answered question still needs Build, and a queued ride,
+        whoever's note queued it, is the build the watch follows."""
+        import sd_db
+        from sd_db import build, paths
+        from sd_db.writes import add_note
+        connection = sd_db.connect(home=self.tmp)
+        item = self.items[2]
+        try:
+            self.design_done(connection, item)
+            add_note(connection, item, "comment", "Design written; no build queued: sd:9 is not ready")
+        finally:
+            connection.close()
+        lines: list[str] = []
+        self.assertEqual(sd_lane.watch_mine(self.queue, self.repo, "session-one", lines.append), 1, lines)
+        self.assertIn(f"pack sd:{item} design written; no build queued: sd:9 is not ready", lines)
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            with mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "session-two"}):
+                ride = build.queue_row(connection, item, who="design run x")
+            found = sd_lane.mine(connection, self.queue.repository, paths.keys(str(self.repo)), "session-one")
+            # No code build is queued to lead it, so the ride waits (`RIDES`); it is still the row followed.
+            self.assertEqual((found[item][1]["scope"], found[item][1]["status"]), ("build", sd_lane.RIDES))
+            connection.execute("UPDATE build SET status = 'blocked', result = 'ride blocked', "
+                               "ended = '2026-11-30T13:00:00+00:00' WHERE id = ?", (ride,))
+        finally:
+            connection.close()
+        lines = []
+        self.assertEqual(sd_lane.watch_mine(self.queue, self.repo, "session-one", lines.append), 1, lines)
+        self.assertIn(f"pack sd:{item} build blocked: ride blocked", lines)
+        # A lane entry enqueued after the design ended speaks for the item; an older one does not.
+        held = {"status": "done", "ended": "2026-11-30T12:00:00+00:00", "holds": "design holds"}
+        self.assertIsNone(sd_lane.design_holds({"enqueued_at": "2026-11-30T12:00:01+00:00"}, held))
+        self.assertEqual(sd_lane.design_holds({"enqueued_at": "2026-11-30T11:00:00+00:00"}, held), "design holds")
+        self.assertEqual(sd_lane.design_holds({"enqueued_at": "unread"}, held), "design holds")
+
+    def test_a_design_that_waits_on_a_question_fails_the_watch(self) -> None:
+        """Lead review of sd:11813: a done design build whose item still waits on a design question rides
+        nothing; the watch read it as written and exited 0. It names the question and exits 1."""
+        import sd_db
+        from sd_db import draft
+        from sd_db.writes import add_note
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            item = self.items[2]
+            connection.execute("UPDATE item SET fields = ? WHERE id = ?", ('{"work_kind": "design"}', item))
+            with mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "session-one"}):
+                draft.queue_design(connection, item, who="operator")
+            asked = add_note(connection, item, "question", "Which shape?\nOption: a (Recommended)\nOption: b")
+            connection.execute("UPDATE build SET status = 'cancelled', result = 'operator stop', "
+                               "ended = '2026-11-30T12:00:00+00:00' WHERE scope = 'build'")
+            connection.execute("UPDATE build SET status = 'done', ended = '2026-11-30T12:00:00+00:00' "
+                               "WHERE scope = 'draft'")
+        finally:
+            connection.close()
+        lines: list[str] = []
+        self.assertEqual(sd_lane.watch_mine(self.queue, self.repo, "session-one", lines.append), 1, lines)
+        self.assertIn(f"pack sd:{item} design waits on design question note #{asked}", lines)
+
     def test_an_entry_enqueued_after_the_start_is_followed(self) -> None:
         """Its failure ends the watch while both builds still run (sd:11184); another session's build is not read."""
         entry = {"id": sd_lane.entry_id(), "repository": self.queue.repository, "item": self.items[2],
@@ -8678,7 +8849,7 @@ class HubSkew(RefusingHub):
         self.assertEqual(([c[2] for c in self.calls], self.records()), (["prepare", "merge"], []))
 
     def test_a_merge_that_meets_the_upgrade_goes_back_to_pending_and_is_not_failed(self) -> None:
-        """Failure table, put-back after merge: sd:4019 met schema 32 against 33 at 08:10 MDT; reclaim failed it."""
+        """Failure table, put-back after merge: sd:4019 met schema 32 against 33 at 08:10 local time; reclaim failed it."""
         sd_lane.run_lane(self.repo, self.environ, self.upgrade_after("merge", self.refused("merge")))
         self.follow()
         answer = sd_lane.run_lane(self.repo, self.environ, self.ship)
