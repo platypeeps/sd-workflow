@@ -37,7 +37,8 @@ class FixCase(BrowserSession):
         self.work.mkdir()
         environment = patch.dict(os.environ, {"PATH": f"{DOUBLES}{os.pathsep}{os.environ.get('PATH', '')}",
                                               "HERDR_DOUBLE_FIXTURE": str(self.fixture), "HERDR_DOUBLE_JOURNAL": str(self.journal),
-                                              "HERDR_STATE_DIR": str(root / "state"), "PYTHON": sys.executable})
+                                              "HERDR_STATE_DIR": str(root / "state"), "PYTHON": sys.executable,
+                                              "XDG_STATE_HOME": str(root / "xdg-state")})
         environment.start()
         self.addCleanup(environment.stop)
         os.environ.pop("HERDR_SESSION", None)
@@ -644,21 +645,23 @@ class TheGateRefresh(FixCase):
                                                    "sd writing reconcile --piece 2026/fixture --artifact research",
                                                    "leave its stage as it is",
                                                    # Lane review of sd:11506: a refused stamp keeps the last report.
-                                                   "copy the saved research.md back"]),
+                                                   "put the last report back"]),
                  "factcheck": ("refresh-factcheck", ["sd-fact-check", "`input=content/2026/fixture/index.md`",
                                                      "content/2026/fixture/fact-check.md",
                                                      "sd writing gate --piece 2026/fixture --artifact fact-check",
                                                      "--reviewed-digest",
                                                      # Lane review of sd:11506: a refused gate keeps the last ledger.
-                                                     "copy the saved fact-check.md back"])}
+                                                     "put the last report back"])}
         for gate, (session, said) in wants.items():
             with self.subTest(gate=gate):
                 (self.work / "content" / "2026" / "fixture" / "research.md").write_text("Research fixture report\n")
+                (self.work / "content" / "2026" / "fixture" / "fact-check.md").write_text("Fact-check fixture\n")
                 status, _, state = self.fix(item, refresh=gate)
                 self.assertEqual(status, 200, state)
                 sent = self.calls()[-1][3]
                 digest = __import__("sd_db").writing.piece_state(self.connection, item)["writing"]["gates"]["digest"]
-                self.assertEqual(sent, fix_session.prompt("idea", item, refresh=gate, piece="2026/fixture", digest=digest))
+                self.assertEqual(sent, fix_session.prompt("idea", item, refresh=gate, piece="2026/fixture", digest=digest,
+                                                          backup=state["fix"].get("backup", "")))
                 for line in said + ["Commit nothing", "publish nothing"]:
                     self.assertIn(line, sent)
                 self.assertEqual(state["fix"]["session"], session)
@@ -677,7 +680,7 @@ class TheGateRefresh(FixCase):
         parser = argparse.ArgumentParser(exit_on_error=False)
         sd_writing.register(parser.add_subparsers(dest="group"))
         found = []
-        for line in re.findall(r"`(sd writing [^`]+)`", fix_session.prompt("idea", item, refresh=gate, piece="2026/fixture",
+        for line in re.findall(r"(?:`|&& )(sd writing (?:reconcile|gate) [^`]+)`", fix_session.prompt("idea", item, refresh=gate, piece="2026/fixture",
                                                                       digest=digest)):
             for name, value in values.items():
                 line = line.replace(name, value)
@@ -813,6 +816,117 @@ class TheGateRefresh(FixCase):
         self.assertEqual(self.fix(item, refresh="research")[0], 200)
         with patch.object(fix_session, "RUNNING", 0):
             self.assertEqual(self.fix(item, refresh="factcheck")[0], 200)
+
+    # Lane review of sd:11506, round 11, class: every refresh path that writes the report saves it first and
+    # replaces it only by a rename after acceptance. One test per row of the PR body's failure table.
+
+    def launched_with(self, item, gate):
+        """Fix's answer, with the report's backup as it stood when herdr was asked to launch: before any write."""
+        seen = {}
+        real = fix_session._launch
+
+        def launch(directory, label, text):
+            found = __import__("re").search(r"saved at (\S+);", text)
+            seen["backup"] = Path(found[1]).read_text() if found else None
+            seen["text"] = text
+            return real(directory, label, text)
+
+        with patch.object(fix_session, "_launch", launch):
+            answer = self.fix(item, refresh=gate)
+        return answer, seen
+
+    def test_every_refresh_path_saves_the_report_before_the_launch(self):
+        self.running()
+        item = self.piece()
+        folder = self.work / "content" / "2026" / "fixture"
+        for gate, name in (("research", "research.md"), ("factcheck", "fact-check.md")):
+            with self.subTest(gate=gate):
+                (folder / "research.md").write_text("Operator corrections to research\n")
+                (folder / name).write_text(f"Operator corrections to {name}\n")
+                (status, _, state), seen = self.launched_with(item, gate)
+                self.assertEqual(status, 200, state)
+                self.assertEqual(seen["backup"], f"Operator corrections to {name}\n")
+                self.assertEqual(Path(state["fix"]["backup"]).read_text(), f"Operator corrections to {name}\n")
+                self.assertNotIn(str(self.work), state["fix"]["backup"])
+
+    def test_a_piece_without_a_draft_saves_its_report_too(self):
+        self.running()
+        item = self.piece()
+        folder = self.work / "content" / "2026" / "fixture"
+        (folder / "index.md").write_text("---\ntitle: Fixture piece\nstatus: review\n---\n\nNotes only.\n")
+        (folder / "research.md").write_text("Operator corrections to research\n")
+        (status, _, state), seen = self.launched_with(item, "research")
+        self.assertEqual(status, 200, state)
+        self.assertEqual(seen["backup"], "Operator corrections to research\n")
+        self.assertIn("write its report to content/2026/fixture/.research.md.refresh", seen["text"])
+        self.assertIn("`mv content/2026/fixture/.research.md.refresh content/2026/fixture/research.md`", seen["text"])
+
+    def test_the_report_is_replaced_only_by_a_rename_after_the_draft_check(self):
+        """A run refused or stopped before acceptance leaves the report as it was: the session writes a candidate,
+        checks the draft, and only then renames it in; a record refused after that puts the saved copy back."""
+        from sd_db import writing
+
+        self.running()
+        item = self.piece()
+        folder = self.work / "content" / "2026" / "fixture"
+        (folder / "research.md").write_text("Operator corrections to research\n")
+        digest = writing.piece_state(self.connection, item)["writing"]["gates"]["digest"]
+        for gate, name in (("research", "research.md"), ("factcheck", "fact-check.md")):
+            with self.subTest(gate=gate):
+                (status, _, state), seen = self.launched_with(item, gate)
+                self.assertEqual(status, 200, state)
+                text, report = seen["text"], f"content/2026/fixture/{name}"
+                candidate = f"content/2026/fixture/.{name}.refresh"
+                self.assertIn(f"to {candidate}, not to {report}", text)
+                check = text.index("sd writing readiness --piece 2026/fixture --json")
+                install = text.index(f"`mv {candidate} {report} && sd writing")
+                self.assertLess(check, install)
+                self.assertIn(f"delete {candidate}, leave {report} as it is", text)
+                backup = state["fix"].get("backup")
+                if backup:
+                    self.assertIn(f"`cp {backup} {candidate} && mv {candidate} {report}`", text)
+                else:
+                    self.assertIn(f"delete {report}: there was none before this run", text)
+                self.assertIn(digest, text)
+
+    def test_a_refused_or_interrupted_run_leaves_the_report_and_its_copy(self):
+        """herdr gives no answer (the run's outcome is not known) and herdr refuses: the report is as it was, and the
+        copy taken before the launch is still there to restore from."""
+        self.running()
+        item = self.piece()
+        report = self.work / "content" / "2026" / "fixture" / "research.md"
+        report.write_text("Operator corrections to research\n")
+        for case in ("timeout", "refused"):
+            with self.subTest(case=case):
+                def launch(directory, label, text, case=case):
+                    return (504, {"error": "no answer"}) if case == "timeout" else (503, {"error": f"{fix_session.FAILED}no"})
+                with patch.object(fix_session, "_launch", launch):
+                    status, _, said = self.fix(item, refresh="research")
+                self.assertIn(status, (503, 504), said)
+                self.assertEqual(report.read_text(), "Operator corrections to research\n")
+        saved = list((Path(self.tmp.name) / "xdg-state" / "sd" / "refresh-backups" / "2026" / "fixture").iterdir())
+        self.assertEqual({path.read_text() for path in saved}, {"Operator corrections to research\n"})
+        self.assertFalse([path for path in saved if path.name.endswith(".partial")])
+
+    def test_a_report_that_cannot_be_saved_starts_nothing(self):
+        self.running()
+        item = self.piece()
+        (self.work / "content" / "2026" / "fixture" / "research.md").write_text("Operator corrections\n")
+        blocked = Path(self.tmp.name) / "xdg-state"
+        blocked.write_text("a file where the state folder goes\n")
+        status, _, said = self.fix(item, refresh="research")
+        self.assertEqual(status, 400, said)
+        self.assertIn("was not saved", said["error"])
+        self.assertEqual(self.calls(), [])
+        outside = Path(self.tmp.name) / "elsewhere.md"
+        outside.write_text("Not this repository's\n")
+        blocked.unlink()
+        (self.work / "content" / "2026" / "fixture" / "research.md").unlink()
+        (self.work / "content" / "2026" / "fixture" / "research.md").symlink_to(outside)
+        status, _, said = self.fix(item, refresh="research")
+        self.assertEqual(status, 400, said)
+        self.assertIn("points outside its repository", said["error"])
+        self.assertEqual(self.calls(), [])
 
     def test_a_task_and_a_bad_gate_launch_nothing(self):
         self.running()
