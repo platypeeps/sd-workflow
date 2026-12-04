@@ -251,6 +251,12 @@ Use the ship workflow without inventing a planning artifact.
 After review, take a newer default branch with `git merge origin/<base>`, never a rebase:
 a rebase rewrites the reviewed commits, and the next push no longer fast-forwards
 the branch `sd-ship` pushed. `sd-ship prepare --catch-up` makes that merge.
+One exception: a branch stacked on another branch whose pull request
+squash-merged. Move it with `git rebase --onto origin/<base> <old base head>`,
+the base branch's head before the squash: a merge there takes the squash
+commit's lines over the stacked branch's deletions, since the merge base holds
+neither side, and restores them without a conflict. The lane's
+stacked-branch refusal names that command with the head filled in.
 
 Change that earns a work item: `sd task add` adds the row; write `design.md`
 from the pack's `templates/design.md` only for a change that moves state in steps. Then the small-change
@@ -668,7 +674,7 @@ The reserved `sd` namespace declares these settings:
   for one run. It grants nothing;
   see [Parallel work](#parallel-work).
 - `sd.gate_workers`: how many test workers one local run of the pack's tests starts, 1 to 99.
-  Absence reads the cores over the gate cap, so the gates together hold the cores. `TEST_WORKERS` overrides it for one run.
+  Absence reads five eighths of the cores over the gate cap, rounded up: a worker's children load more than one core. `TEST_WORKERS` overrides it for one run.
   It grants nothing.
 - `sd.tmp_disk`: the absolute path of a RAM disk the gate and the tests put their temp folders on, used only
   while it is mounted and holds its ready marker. Absence is off: the pack assumes no operator's volume. It grants nothing.

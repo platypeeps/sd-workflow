@@ -180,6 +180,222 @@ class OpenPrSweep(unittest.TestCase):
         self.assertIn("written as `'\\''`", self.text())
 
 
+class KissAudit(unittest.TestCase):
+    """The grill's seed audit ships in the pack (sd:11440): a scheduled run follows the file."""
+
+    def test_the_grill_section_names_the_audit_and_its_ref(self):
+        grill = skill_text("sd-next").split("## Grill", 1)[1].split("\n## ", 1)[0]
+        self.assertIn("`references/kiss-audit.md`", grill)
+        self.assertIn("--ref grill:<YYYY-MM-DD>", reference("sd-next", "kiss-audit.md"))
+
+    def test_the_audit_reads_managed_repos_and_changes_nothing_else(self):
+        text = reference("sd-next", "kiss-audit.md")
+        self.assertTrue(text.startswith("# "))
+        self.assertIn("sd-db repo list", text)
+        self.assertIn("Change nothing else", text)
+        self.assertIn("10 question notes", text)
+        self.assertNotRegex(text, r"~/|/(Users|Volumes)/|sd-workflow|repos/system")
+
+    def test_each_audit_command_is_one_the_cli_takes(self):
+        commands = prescribed_commands(reference("sd-next", "kiss-audit.md"))
+        self.assertGreater(len(commands), 3)
+        with tempfile.TemporaryDirectory() as home:
+            for command in commands:
+                tool, verbs, flags = parse(command)
+                with self.subTest(command=command):
+                    answer = subprocess.run([sys.executable, str(ROOT / "bin" / tool), *verbs, "--help"],
+                                            capture_output=True, text=True, check=False,
+                                            env=clean_environment(HOME=home))
+                    self.assertEqual(answer.returncode, 0, answer.stderr[-300:])
+                    for flag in flags:
+                        self.assertRegex(answer.stdout, rf"(?<![\w-]){re.escape(flag)}(?![\w-])")
+
+
+class KissAuditRuns(unittest.TestCase):
+    """Review of sd:11440, two class passes over every command kiss-audit.md prescribes.
+
+    Quoting: each value the audit fills in (a path, a title, a body built from commit subjects
+    or skill names, a question) reaches a shell. Rerun: an interrupted audit runs again under
+    the same weekly ref, finds what it filed and files the rest, never a second item.
+    """
+
+    HOSTILE = "it's $(touch pwned) `touch pwned2` -x\nsecond line"
+    FILL = {"<date>": "2026-11-30", "<YYYY-MM-DD>": "2026-11-30"}
+
+    def setUp(self) -> None:
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.home = Path(scratch.name)
+        self.assertEqual(self.tool("sd-db", "init").returncode, 0)
+
+    def tool(self, *words: str) -> subprocess.CompletedProcess:
+        return subprocess.run([sys.executable, str(ROOT / "bin" / words[0]), *words[1:]], capture_output=True,
+                              text=True, check=False, cwd=self.home,
+                              env=clean_environment(HOME=str(self.home), XDG_CONFIG_HOME=str(self.home)))
+
+    def shell(self, command: str, item: int | None = None, value: str = HOSTILE) -> subprocess.CompletedProcess:
+        """Run a prescribed command as the audit would: every other placeholder holds `value`, quoted by its rule."""
+        quoted = value.replace("'", "'\\''")
+        for placeholder, value in self.FILL.items():
+            command = command.replace(placeholder, value)
+        command = re.sub(r"<[^>]*>", lambda _: quoted, command)
+        if item is not None:
+            command = command.replace(" N ", f" {item} ", 1)
+        command = re.sub(r"^sd ", f"{shlex.quote(sys.executable)} {shlex.quote(str(ROOT / 'bin' / 'sd'))} ", command)
+        return subprocess.run(["/bin/sh", "-c", command], capture_output=True, text=True, check=False, cwd=self.home,
+                              env=clean_environment(HOME=str(self.home), XDG_CONFIG_HOME=str(self.home)))
+
+    def commands(self, start: str) -> list[str]:
+        return [c for c in prescribed_commands(reference("sd-next", "kiss-audit.md"))
+                if c.startswith(start) and c != start]
+
+    def test_each_write_keeps_hostile_text_as_text(self):
+        adds = self.commands("sd task add")
+        self.assertEqual(len(adds), 2, adds)
+        for command in adds:
+            with self.subTest(command=command):
+                done = self.shell(command + " --json")
+                self.assertEqual(done.returncode, 0, done.stderr)
+                item = json.loads(done.stdout)["item"]
+                self.assertEqual(json.loads(item["body"])["text"], self.HOSTILE)
+        notes = [c for c in self.commands("sd task note") if "--kind question" in c]
+        self.assertEqual(len(notes), 1, notes)
+        question = self.HOSTILE + "\nOption: keep (Recommended)\nOption: drop"
+        done = self.shell(notes[0].replace("<n>", "1") + " --json", item=item["id"], value=question)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("[1] " + question, [n["body"] for n in json.loads(done.stdout)["notes"]])
+        self.assertEqual(sorted(p.name for p in self.home.iterdir() if p.name.startswith("pwned")), [])
+
+    def test_each_path_is_quoted(self):
+        text = reference("sd-next", "kiss-audit.md")
+        self.assertGreater(text.count("git -C '<path>'"), 2)
+        self.assertNotIn("git -C <path>", text)
+
+    def test_a_rerun_finds_the_weeks_items_and_adds_none(self):
+        for prefix in ("grill:", "skill-retire:"):
+            add = next(c for c in self.commands("sd task add") if f"--ref {prefix}" in c)
+            looks = [c for c in self.commands("sd store items") if f"--ref {prefix}" in c]
+            with self.subTest(ref=prefix):
+                self.assertEqual(len(looks), 1, looks)
+                before = self.shell(looks[0])
+                self.assertEqual((before.returncode, json.loads(before.stdout)), (0, []), before.stderr)
+                first = self.shell(add + " --json")
+                self.assertEqual(first.returncode, 0, first.stderr)
+                after = json.loads(self.shell(looks[0]).stdout)
+                self.assertEqual([row["id"] for row in after], [json.loads(first.stdout)["item"]["id"]])
+                self.assertEqual(self.shell(add).returncode, 1)
+
+    def test_the_weekly_ref_holds_all_week_and_questions_are_not_refiled(self):
+        text = reference("sd-next", "kiss-audit.md")
+        self.assertIn("the Monday that starts this week", text)
+        self.assertIn("10 question notes, earlier ones included", text)
+
+    # Class pass, round 3 (sd:11440): a rerun decided what to resume from what it derived again (a window
+    # relative to now, question wording, live lane state), not from what the first run recorded. Each
+    # instance is read from the file: the window, both lookups, the question source, the dedupe, the end
+    # mark and the week boundary.
+
+    def test_the_window_is_fixed_by_the_weeks_monday_not_by_now(self):
+        """A finding at the window's edge aged out of a rerun a day later."""
+        text = reference("sd-next", "kiss-audit.md")
+        self.assertNotRegex(text, r"--since=7\.days|days ago|last 7 days")
+        self.assertEqual(text.count("--since='<from> 00:00' --until='<YYYY-MM-DD> 00:00'"), 2)
+        self.assertIn("60 days before that Monday", text)
+
+    def test_no_lookup_waits_on_what_this_run_found(self):
+        """The grill lookup ran only "if steps 1 and 3 found anything": an aged-out finding skipped a resume."""
+        text = reference("sd-next", "kiss-audit.md")
+        self.assertNotRegex(text, r"(?i)if steps 1 and 3 found anything, run `sd store|if any remain, run `sd store")
+        first = text.split("## 1. ", 1)[0]
+        self.assertIn("sd store items --grep 'KISS audit and grill' --open --json", first)
+        for prefix in ("grill:", "skill-retire:"):
+            self.assertIn(f"sd store items --ref {prefix}<YYYY-MM-DD> --json", first)
+
+    def test_a_resume_reads_the_item_not_a_second_audit(self):
+        text = reference("sd-next", "kiss-audit.md")
+        self.assertIn("ask from that body, never from a second read of the repositories", text)
+        self.assertNotIn("same first line", text)
+        self.assertIn("starts `[<n>] `", text)
+
+    # Class pass, round 5 (sd:11440): a run stopped halfway left a state no rerun recovers. Instances, read
+    # from the file's writes: the grill add (one call, a ref refusal), the skill-retire add (one call), each
+    # question note, the end mark, and a grill the older job seeded and never marked. Two lacked a recovery.
+
+    def test_a_grill_an_older_procedure_seeded_is_resumed_not_left(self):
+        """Round 5 (sd:11440): round 4 left any grill with an untagged question, so one the older job seeded
+        and stopped halfway never received its remaining questions, and never got its end mark."""
+        text = reference("sd-next", "kiss-audit.md")
+        opening = text.split("## Open with", 1)[1].split("## 1. ", 1)[0]
+        seed = text.split("## 5. Seed the questions", 1)[1]
+        self.assertNotIn("leave it, whatever else it holds", opening)
+        self.assertIn("an older procedure seeded the item and filed no end mark: it is unfinished too", opening)
+        self.assertIn("skip a line one of its untagged questions already asks about", seed)
+
+    def test_a_rerun_counts_the_questions_already_filed_toward_ten(self):
+        """Round 5 (sd:11440): a run stopped after its 10th question and before the mark; the rerun, counting
+        only what it filed itself, asked 10 more from lines 11 to 20."""
+        seed = reference("sd-next", "kiss-audit.md").split("## 5. Seed the questions", 1)[1]
+        self.assertNotIn("at most 10 in all", seed)
+        self.assertIn("stop when the item holds 10 question notes, earlier ones included", seed)
+
+    # Class pass, round 6 (sd:11440): a partial grill is visible, so the walk could close it before a rerun
+    # finished it, and every rerun lookup then passed it by. Instances, read from the files: the walk's close
+    # (sd-next SKILL.md), the open-grill lookup, the weekly ref lookup and the end mark.
+
+    def test_the_walk_closes_no_grill_before_its_end_mark(self):
+        """The walk closed a grill once its questions had rulings, a partial one too; the rerun's `--open`
+        lookup then missed it and its weekly ref lookup skipped it, so its other findings were never asked."""
+        walk = skill_text("sd-next").split("## Grill", 1)[1].split("## Operator runs", 1)[0]
+        self.assertIn("and the item holds the `grill seeded` note, close it", walk)
+        self.assertIn("Without that note a run is still seeding it: leave it open", walk)
+
+    def test_a_grill_answered_before_its_mark_is_closed_by_the_rerun(self):
+        """A run stopped after its last question, before the mark; the operator answered them all. The walk
+        then refused to close it, and once the rerun added the mark no open question was left, so `sd today`
+        named no grill and no walk ever closed the item."""
+        seed = reference("sd-next", "kiss-audit.md").split("## 5. Seed the questions", 1)[1]
+        self.assertIn("when no question note on the item is open, close it: `sd task status N done --reason 'grill answered'`", seed)
+        self.assertIn("no other status", seed)
+        # Lead review of sd:11199: a refused question write must not be followed by the mark.
+        self.assertIn("If any of these writes is refused, stop the run there: write no mark", seed)
+
+    def test_each_rerun_lookup_finishes_a_partial_grill(self):
+        text = reference("sd-next", "kiss-audit.md")
+        opening = text.split("## Open with", 1)[1].split("## 1. ", 1)[0]
+        self.assertIn("The walk closes no grill without the mark, so an unfinished one stays open", opening)
+        # Lane review of sd:11199: a run that stopped after the mark left an answered grill open.
+        self.assertIn("when no question note on it is open, close it as step 5's last line says", opening)
+        # Lane review of sd:11199: `sd-db repo list` prints `~/`-relative paths, and a quoted `~` is literal.
+        self.assertIn("with a leading tilde written out as the home folder's absolute path", text)
+        self.assertIn("When that item is not done and holds no `grill seeded` note, seed it as step 5 says", opening)
+        seed = text.split("## 5. Seed the questions", 1)[1]
+        self.assertIn("the walk closes the item only once it holds the mark", seed)
+
+    def test_an_interrupted_grill_is_told_from_a_finished_one_and_resumed(self):
+        """Run the prescribed commands: add, one tagged question, stop; the rerun's reads show what is left."""
+        body = "a adds flag --x (abc1234)\nb misses README.md\nlane entry 7 pending 2 days"
+        add = next(c for c in self.commands("sd task add") if "--ref grill:" in c)
+        done = self.shell(add + " --json", value=body)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        item = json.loads(done.stdout)["item"]["id"]
+        ask = next(c for c in self.commands("sd task note") if "--kind question" in c)
+        self.assertIn("[<n>] ", ask)
+        asked = self.shell(ask.replace("<n>", "1"), item=item, value="Keep --x?\nOption: drop (Recommended)\nOption: keep")
+        self.assertEqual(asked.returncode, 0, asked.stderr)
+        # The rerun: the open-grill lookup names the item, its body and notes say lines 2 and 3 wait.
+        look = next(c for c in self.commands("sd store items") if "--open" in c)
+        found = [row for row in json.loads(self.shell(look).stdout) if str(row["ref"]).startswith("grill:")]
+        self.assertEqual([row["id"] for row in found], [item])
+        notes = self.shell(next(c for c in self.commands("sd note list")).replace("<id>", str(item))).stdout
+        shown = self.shell(next(c for c in self.commands("sd task show")).replace("<id>", str(item))).stdout
+        self.assertIn("[1] Keep --x?", notes)
+        self.assertNotIn("grill seeded", notes)
+        self.assertEqual(json.loads(json.loads(shown)["item"]["body"])["text"], body)
+        mark = next(c for c in self.commands("sd task note") if "grill seeded" in c)
+        self.assertEqual(self.shell(mark, item=item).returncode, 0)
+        self.assertIn("grill seeded", self.shell(f"sd note list {item}").stdout)
+
+
 class ReviewRoundFixes(unittest.TestCase):
     def test_a_plain_trigger_reaches_a_skill_the_model_may_load(self):
         """A plain trigger must reach a skill the model may load."""

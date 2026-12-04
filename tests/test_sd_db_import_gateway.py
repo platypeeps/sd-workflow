@@ -81,7 +81,7 @@ REACHED_WITH_THE_LIBRARY = {
     "sd-ship::Ship.record_delivery": "a Ship exists only after main() called the helper",
     "sd-ship::Ship.row_merges": "a Ship exists only after main() called the helper",
     # Handed that same `Ship` by `Ship.adjudicate`.
-    "sd_ship_dispositions.py::adjudicate": "called with a Ship, built after the helper",
+    "sd_ship_dispositions.py::record_accepted": "called with a Ship, built after the helper",
 }
 
 SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)

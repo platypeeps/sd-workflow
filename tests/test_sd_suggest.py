@@ -384,7 +384,7 @@ class WhatItRefuses(SuggestCase):
 
     def test_publish_refuses_a_note_id_that_is_not_a_proposal(self):
         """A followup id is not a suggestion, and filing one would be a surprise."""
-        followup = sd_db.add_note(self.connection, self.item, "followup", "not a proposal")
+        followup = sd_db.add_note(self.connection, self.item, "action", "not a proposal")
         with self.assertRaises(sd_handoff_rows.RowsRefusal) as raised:
             self.run_verb(sd_suggest.suggest_publish, note=followup,
                           belongs_to=str(self.root), to="")

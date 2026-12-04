@@ -107,7 +107,7 @@ def _options(fields: list[str]) -> dict | str:
         else:
             groups = value.split(",")
             if not all(NAME.fullmatch(group) for group in groups):
-                return "groups is not lower-case group names"
+                return "groups is not lower-case group or component names"
             options[key] = groups
     return options
 

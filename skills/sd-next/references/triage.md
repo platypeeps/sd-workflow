@@ -15,7 +15,7 @@ Budget: about 45 minutes. Follow `references/decide-ask-record.md` to decide, as
    - every build in `sd builds list` for these repos that is blocked, cancelled, or running with no recent beat;
      a build whose reason says `enqueued no commit with a` or `no commit carries` the item's `Closes: sd:N` trailer means the item left its bundle; a blocked one may ride an uncited commit, so rule it once that lane entry lands, and a cancelled one sets the item ready again: read its builder's report note and its last decision note, which often say it is already fixed, waits on another item, or holds an operator ruling;
    - every failed lane entry: in `sd today --here --all`, each `Queues` row with Queue `lane` and State `failed` or `skipped`, with its reason, code and step from `sd-ship -C <checkout> lane list` in that repo's checkout.
-     Read the Queues table and the lane, not each item's last note: the lane notes a stopped entry as a comment on a hub-hosted lane and as an open followup on any other, and either can sit behind a later note;
+     Read the Queues table and the lane, not each item's last note: the lane notes a stopped entry as a comment on a hub-hosted lane and as an open action note on any other, and either can sit behind a later note;
    - every open review advisory: the weekly "Open review advisories" items and any advisory finding a review report names but no item holds yet;
    - every filed advisory item, kind advisory: each open item whose ref starts with `advisory:`, in this repo and its companion repos.
      List them with `sd store items --open --belongs-to <repo> --json` for each repo and keep a row only when its `external_id` field starts with `advisory:`: that field holds the ref, and `--grep` reads titles, bodies and notes, not it.
@@ -26,7 +26,7 @@ Budget: about 45 minutes. Follow `references/decide-ask-record.md` to decide, as
 2. Decide, for each one. Read why it stopped and what it waits on.
    A repository with an open question waits for step 4: queue no build in it until the operator answers,
    then decide its items here as below: an answered item that failed review or a build is still retried, never set ready.
-   - Nothing it needs is missing (the item it waits on is done, the date has passed, the measurement now passes), and no operator keep-parked ruling in its notes and no operator pause of its repository holds it: unpark it if parked (`sd task edit N --unpark`), and set it ready (`sd task status N ready`).
+   - Nothing it needs is missing (the item it waits on is done, the date has passed, the measurement now passes), and no operator keep-parked ruling in its notes and no operator pause of its repository (`sd builds pickup` lists them) holds it: unpark it if parked (`sd task edit N --unpark`), and set it ready (`sd task status N ready`).
      Add `--if-revision <revision>` to the item's first write, the `revision:` line of the `sd task show N` you decided from:
      a refusal means the item changed since, so read it again and decide again.
    - A suggested planning item that waits on nothing (no unfinished waits-on item, no future date, no failed review or build) and that a build can finish unattended: set it ready (`sd task status N ready`), with `--if-revision` as above, so step 3 builds it.
@@ -106,7 +106,7 @@ List them with `sd store items --parked --belongs-to <repo>` for each repo, plus
 Before any press, read the open question notes of every planning, ready, blocked or parked item of each repository, as step 1 does: step 0's hold needs them, parked or not.
 For each, read why it was parked and what it waits on.
 
-- If that item is done, that date has passed, or that measurement now passes, and no operator keep-parked ruling in its notes and no operator pause of its repository holds it: unpark it (`sd task edit N --unpark`), set it ready (`sd task status N ready`), and run `sd builds build N`; the press refuses an item already building, as in step 3.
+- If that item is done, that date has passed, or that measurement now passes, and no operator keep-parked ruling in its notes and no operator pause of its repository (`sd builds pickup` lists them) holds it: unpark it (`sd task edit N --unpark`), set it ready (`sd task status N ready`), and run `sd builds build N`; the press refuses an item already building, as in step 3.
   Bind the first write with `--if-revision <revision>`, as in step 2.
 - If it was parked by a failed review or build: fix or split it, then retry its build with `sd builds build N`, the dashboard's Retry.
   Parked by the round cap: record each build or review blocker and name the blockers' class as step 2 says, then retry it so its builder runs that class pass.

@@ -70,7 +70,7 @@ __all__ = [
 #: The note kinds a brief carries. Requirement 7: "decisions, proposals,
 #: comments and executions never inject; they are read on the item screen or
 #: by `sd note list <item>`". The schema knows seven kinds; two of them inject.
-BRIEF_KINDS = ("followup", "question")
+BRIEF_KINDS = ("action", "question")
 
 class _NoRepo:
     """The selector for "belongs to no repository", as a value and not a word.
@@ -302,7 +302,7 @@ def days_since_status(row: sqlite3.Row, *, now: str | None = None) -> int | None
 
 def open_followups(connection: sqlite3.Connection, *, limit: int = 200) -> list[sqlite3.Row]:
     """Unresolved followups on items that are neither done nor parked, oldest first (sd:3505)."""
-    return open_notes(connection, "followup", limit=limit)
+    return open_notes(connection, "action", limit=limit)
 
 
 #: An item that is a review batch, filed under `review.REF_SOURCE` and the ref `review:<queue>:<batch>`, whose first

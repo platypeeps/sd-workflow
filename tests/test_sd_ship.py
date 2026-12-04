@@ -864,8 +864,7 @@ roles:
 
     def test_a_merge_with_content_of_its_own_is_not_carried(self):
         # An edit folded into the merge commit is not git's merge result, so
-        # nothing reviewed it, whatever the patch-id says: `--stable` ignores
-        # whitespace, and this one breaks the file.
+        # nothing reviewed it, whatever the patch-id says.
         self.assertEqual(self.prepare()["phase"], "ready_to_send")
         before = _git(self.root, "rev-parse", "HEAD")
         self.remote.commit_on("main", "unrelated main work\n\nAuthored-with: human", files={"lib/other.txt": "main\n"})
@@ -874,16 +873,24 @@ roles:
         (self.root / "src.py").write_text("    value = 1\n")
         _git(self.root, "commit", "-qam", "Merge origin/main into topic\n\nAuthored-with: human")
         operation = self.operation()
-        base = "refs/remotes/origin/main"
-        self.assertEqual(sd_ship_review.own_patch_id(self.root, before, base),
-                         sd_ship_review.own_patch_id(self.root, "HEAD", base),
-                         "the premise: patch-id cannot see a whitespace edit")
         self.assertEqual(operation.prepare()["phase"], "ready_to_send")
         state = self.operation().state
         self.assertNotIn("review_carry_forward", state)
         # sd:11510: main stays clear of the branch, so the pass verifies the edit the merge folded in, alone.
         self.assertEqual(state["passes"][-1]["base"], before)
         self.assertEqual(state["passes"][-1]["report"]["subject"]["paths"], ["src.py"])
+
+    def test_the_own_patch_id_sees_a_whitespace_edit(self):
+        # sd:11974 review: `--stable` dropped whitespace, so `'allow all'` to
+        # `'allowall'` kept the patch-id and a stale rebuttal cleared a blocker.
+        self.assertEqual(self.prepare()["phase"], "ready_to_send")
+        base = "refs/remotes/origin/main"
+        before = sd_ship_review.own_patch_id(self.root, "HEAD", base)
+        text = (self.root / "src.py").read_text()
+        (self.root / "src.py").write_text(text.replace(" ", "  ", 1) if " " in text else " " + text)
+        _git(self.root, "commit", "-qam", "whitespace\n\nAuthored-with: human")
+        self.assertIsNotNone(before)
+        self.assertNotEqual(before, sd_ship_review.own_patch_id(self.root, "HEAD", base))
 
     def test_a_commit_after_the_merge_is_not_carried(self):
         self.assertEqual(self.prepare()["phase"], "ready_to_send")
@@ -1997,6 +2004,54 @@ roles:
         tip = _git(self.root, "show", "-s", "--format=%an|%B", "HEAD")
         self.assertTrue(tip.startswith("Second|fix: third"), tip)
         self.assertIn("Signed-off-by: Second <second@example.test>", tip)
+
+    def test_a_rebase_prepare_retried_from_its_queued_head_writes_the_head_it_reviewed(self):
+        """sd:11972. A retry starts again at the queued head its push never left; the fold and the trailer
+        amend wrote new commits dated now, so the reviewed head was no ancestor and every retry refused."""
+        self.rebase_branch()
+        queued = _git(self.root, "rev-parse", "HEAD")
+        self.prepare()
+        first = _git(self.root, "rev-parse", "HEAD")
+        _git(self.root, "reset", "-q", "--hard", queued)
+        _git(self.root, "push", "-q", "--force", "origin", f"{queued}:topic")
+        with patch.dict(os.environ, {"GIT_COMMITTER_DATE": "2099-01-01T00:00:00+0000"}):
+            self.prepare()
+        self.assertEqual(_git(self.root, "rev-parse", "HEAD"), first)
+
+    def test_every_rebase_rewrite_runs_git_without_fsmonitor_or_a_prompt(self):
+        """sd:11972 review: the fold, the relink and the amend ran git through `env` with the caller's
+        environment, so a checkout's fsmonitor daemon could stall the rebase past its timeout."""
+        head = _git(self.root, "rev-parse", "HEAD")
+        _git(self.root, "config", "core.fsmonitor", "true")
+        # Read by what git sees, under whatever GIT_CONFIG_* entries the caller holds: a gate exports its
+        # own, and none at all is the other case (the gate failed this test on a list comparison).
+        for held in ({"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "maintenance.auto", "GIT_CONFIG_VALUE_0": "false"},
+                     {"GIT_CONFIG_COUNT": "0"}):
+            with self.subTest(held=held), patch.dict(os.environ, {**held, "GIT_TERMINAL_PROMPT": "1"}):
+                argv = ship.dated(self.root, head, head)
+                self.assertEqual(argv[0], "env")
+                self.assertTrue(argv[-1].startswith("GIT_COMMITTER_DATE="), argv)
+                seen = subprocess.run([*argv, "git", "config", "--get", "core.fsmonitor"], cwd=self.root,
+                                      capture_output=True, text=True, check=True).stdout.strip()
+                self.assertEqual(seen, "false")
+                prompt = subprocess.run([*argv, "sh", "-c", "printf %s \"$GIT_TERMINAL_PROMPT\""], cwd=self.root,
+                                        capture_output=True, text=True, check=True).stdout
+                self.assertEqual(prompt, "0")
+
+    def test_a_rebase_git_cannot_finish_is_no_merge_conflict(self):
+        """sd:11972 review: a rebase that timed out read as `merge_conflict`, an operator decision; it is a
+        retryable runtime failure, and the branch is put back."""
+        self.rebase_branch()
+        head = _git(self.root, "rev-parse", "HEAD")
+        onto = _git(self.root, "merge-base", head, "origin/main")
+        operation = self.operation()
+        unfinished = ship.Refusal("git could not finish: timed out", code="command_unavailable")
+        with patch.object(ship, "completed_process", side_effect=unfinished):
+            with self.assertRaises(ship.Refusal) as caught:
+                operation.rebase_onto(head, onto, "-i", "--autosquash")
+        self.assertEqual(caught.exception.workflow["blocker"]["code"], "command_unavailable")
+        self.assertNotIn("conflicts", str(caught.exception))
+        self.assertEqual(_git(self.root, "rev-parse", "HEAD"), head)
 
     def test_a_rebase_tip_the_convention_refuses_names_the_commit_not_the_squash(self):
         """sd:11436 review round 2: a rebase lands the tip's own message, so a refusal of it names the commit and
@@ -3955,16 +4010,16 @@ roles:
         own blockers; no line of its message, a `Settles:` trailer included,
         resolves another (class pass after round 7)."""
         self.task_item("task")
-        waiting = sd_db.add_note(self.connection, self.item, "followup", "Waits on the reviewer's reply")
-        sd_db.add_note(self.connection, self.item, "followup", "Lane failed in prepare at aaaaaaaaaaaa: gate red",
+        waiting = sd_db.add_note(self.connection, self.item, "action", "Waits on the reviewer's reply")
+        sd_db.add_note(self.connection, self.item, "action", "Lane failed in prepare at aaaaaaaaaaaa: gate red",
                        session=ship.sd_lane.LANE_SESSION)
-        named = sd_db.add_note(self.connection, self.item, "followup", "Rename the flag")
+        named = sd_db.add_note(self.connection, self.item, "action", "Rename the flag")
         self.connection.commit()
         body = self.directory / "body.md"
         # An ordinary PR reference or URL fragment with the same number settles nothing.
-        unrelated = sd_db.add_note(self.connection, self.item, "followup", "Waits on PR 42's author")
+        unrelated = sd_db.add_note(self.connection, self.item, "action", "Waits on PR 42's author")
         self.connection.commit()
-        left = sd_db.add_note(self.connection, self.item, "followup", "Left open on purpose")
+        left = sd_db.add_note(self.connection, self.item, "action", "Left open on purpose")
         self.connection.commit()
         body.write_text(f"Renames the flag.\nDepends on PR #{unrelated}; "
                         f"see https://example.test/pull/1#{unrelated}.\n"
@@ -3976,7 +4031,7 @@ roles:
             self.merge()
         self.assertEqual(self.status_of(self.item), "done")
         still = {row[0] for row in self.connection.execute(
-            "SELECT id FROM note WHERE item = ? AND kind = 'followup' AND resolved_at IS NULL", (self.item,))}
+            "SELECT id FROM note WHERE item = ? AND kind = 'action' AND resolved_at IS NULL", (self.item,))}
         self.assertEqual(still, {waiting, unrelated, left, named})
 
     def test_a_design_only_branch_cannot_deliver_its_build_item(self):
@@ -9462,10 +9517,10 @@ class SettledFollowupTests(unittest.TestCase):
         self.addCleanup(connection.close)
         connection.execute("CREATE TABLE note (id INTEGER, item INTEGER, kind TEXT, body TEXT, resolved_at TEXT,"
                            " session TEXT)")
-        connection.execute("INSERT INTO note VALUES (42, 1, 'followup', ?, NULL, ?)", (body, session))
-        connection.execute("INSERT INTO note VALUES (43, 1, 'followup', ?, NULL, ?)",
+        connection.execute("INSERT INTO note VALUES (42, 1, 'action', ?, NULL, ?)", (body, session))
+        connection.execute("INSERT INTO note VALUES (43, 1, 'action', ?, NULL, ?)",
                            ("Lane failed in prepare at aaaaaaaaaaaa: gate red", ship.sd_lane.LANE_SESSION))
-        connection.execute("INSERT INTO note VALUES (44, 1, 'followup', 'Lane failed in gate at bbbbbbbbbbbb: red',"
+        connection.execute("INSERT INTO note VALUES (44, 1, 'action', 'Lane failed in gate at bbbbbbbbbbbb: red',"
                            " '2026-01-01', ?)", (ship.sd_lane.LANE_SESSION,))
         return ship.settled_followups(connection, 1)
 

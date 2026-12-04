@@ -131,6 +131,11 @@ FAKE = textwrap.dedent('''
                      "usage": {"input_tokens": 5, "output_tokens": 7}}
             if mode == "draft-deny":
                 final["permission_denials"] = [{"tool_name": "Write", "tool_input": {"file_path": "x"}}]
+            if mode == "draft-read-deny":  # sd:12173: a Grep outside the repository, which dontAsk refused
+                final["permission_denials"] = [{"tool_name": "Grep", "tool_input": {"pattern": "x", "path": "/"}}]
+            if mode == "draft-read-deny-error":  # and a run that failed besides: still no draft
+                final["permission_denials"] = [{"tool_name": "Grep", "tool_input": {"pattern": "x", "path": "/"}}]
+                final.update(subtype="error_during_execution", is_error=True)
             line(final)
             sys.exit(0)
         if mode == "slow":
@@ -964,7 +969,7 @@ class Supervise(Case):
         self.assertEqual(self.statuses(), ["blocked", "ready"])
         self.assertEqual([m["status"] for m in build.run(self.db, self.bundle["id"])["members"]], ["blocked"])
         followups = [row["body"] for row in self.db.execute(
-            "SELECT body FROM note WHERE item = ? AND kind = 'followup'", (self.items[1],))]
+            "SELECT body FROM note WHERE item = ? AND kind = 'action'", (self.items[1],))]
         self.assertEqual(followups, [])
         moved = self.db.execute("SELECT body FROM note WHERE item = ? AND kind = 'status_change' ORDER BY id DESC",
                                 (self.items[1],)).fetchone()["body"]
@@ -1104,7 +1109,7 @@ class Supervise(Case):
         self.assertNotIn("left no commit", ended["blocked"])
         self.assertIn(f"every item has an open question: sd:{self.items[0]}, sd:{self.items[1]}", ended["blocked"])
         marks = ", ".join("?" for _ in self.items)
-        followups = f"SELECT COUNT(*) FROM note WHERE item IN ({marks}) AND kind = 'followup'"
+        followups = f"SELECT COUNT(*) FROM note WHERE item IN ({marks}) AND kind = 'action'"
         self.assertEqual(self.db.execute(followups, self.items).fetchone()[0], 0)
         build.reap(self.db, probe=GoneProbe(alive=False, group=False))
         self.assertIsNotNone(build.run(self.db, self.bundle["id"])["released_at"])
@@ -1118,7 +1123,7 @@ class Supervise(Case):
         for item in self.items:
             resolve_note(self.db, add_note(self.db, item, "question", "Which?\nOption: Yes (Recommended)\nOption: No"))
         self.assertIn("left no commit", self.supervisor().run()["blocked"])
-        counts = [self.db.execute("SELECT COUNT(*) FROM note WHERE item = ? AND kind = 'followup'",
+        counts = [self.db.execute("SELECT COUNT(*) FROM note WHERE item = ? AND kind = 'action'",
                                   (item,)).fetchone()[0] for item in self.items]
         self.assertEqual(counts, [1, 1])
 
@@ -1130,7 +1135,7 @@ class Supervise(Case):
         for item in self.items:
             add_note(self.db, item, "question", "Which option?\nOption: Yes (Recommended)\nOption: No")
         self.assertIn("dirty", self.supervisor().run()["blocked"])
-        counts = [self.db.execute("SELECT COUNT(*) FROM note WHERE item = ? AND kind = 'followup'",
+        counts = [self.db.execute("SELECT COUNT(*) FROM note WHERE item = ? AND kind = 'action'",
                                   (item,)).fetchone()[0] for item in self.items]
         self.assertEqual(counts, [1, 1])
         build.reap(self.db, probe=GoneProbe(alive=False, group=False))
@@ -1144,7 +1149,7 @@ class Supervise(Case):
         self.plan(claude=["asked"], sd_review=["clean"])
         add_note(self.db, self.items[0], "question", "Which option?\nOption: Yes (Recommended)\nOption: No")
         self.assertIn("left no commit", self.supervisor().run()["blocked"])
-        counts = [self.db.execute("SELECT COUNT(*) FROM note WHERE item = ? AND kind = 'followup'",
+        counts = [self.db.execute("SELECT COUNT(*) FROM note WHERE item = ? AND kind = 'action'",
                                   (item,)).fetchone()[0] for item in self.items]
         self.assertEqual(counts, [1, 1])
         build.reap(self.db, probe=GoneProbe(alive=False, group=False))
@@ -1407,7 +1412,7 @@ class Supervise(Case):
         self.assertEqual([item_state(self.db, item)["item"]["parked_at"] for item in self.items], [None, None])
         kinds = {row["kind"] for row in self.db.execute(
             f"SELECT kind FROM note WHERE item IN ({', '.join('?' for _ in self.items)})", self.items)}
-        self.assertNotIn("followup", kinds)
+        self.assertNotIn("action", kinds)
         self.assertIsNotNone(build.run(self.db, self.bundle["id"])["released_at"])
         reset = datetime.fromtimestamp(int((self.plans / "reset.txt").read_text()), UTC)
         until = reset.isoformat(timespec="seconds")
@@ -8255,7 +8260,7 @@ class Archive(Case):
         """sd:8275: the move rewrote only `log_path`; a note or end message still named the local file it removed."""
         path, target = self.ended("{run}.jsonl")
         item = self.items[0]
-        add_note(self.db, item, "followup", f"Build blocked: refused; log {path}. Look at the log.")
+        add_note(self.db, item, "action", f"Build blocked: refused; log {path}. Look at the log.")
         self.db.execute("UPDATE build SET result = ? WHERE id = ?", (f"refused; log {path}",
                                                                            self.bundle["build"]))
         self.db.commit()
@@ -8577,6 +8582,21 @@ class Drafts(Case):
         self.assertIn("permission denied: Write", build.run(self.db, run["id"])["detail"])
         self.assertEqual((self.notes(), self.build_status(), self.statuses()), (before, "blocked", ["planning"]))
 
+    def test_a_denied_read_keeps_the_drafts_reply(self):
+        """sd:12173: the child holds read tools only, so a refused read voids nothing; the spec is written."""
+        run = self.claimed()
+        self.plan(claude=["draft-read-deny"])
+        self.assertEqual(self.drafter(run["id"]).run(), {"run": run["id"], "outcome": "done", "questions": 1})
+        self.assertEqual(self.build_status(), "done")
+
+    def test_a_denied_read_in_a_failed_run_writes_nothing(self):
+        """Lead review of sd:12173: the denial is forgiven only in a run that ended in success."""
+        run = self.claimed()
+        self.plan(claude=["draft-read-deny-error"])
+        before = self.notes()
+        self.assertEqual(self.drafter(run["id"]).run()["outcome"], "blocked")
+        self.assertEqual((self.notes(), self.build_status()), (before, "blocked"))
+
     def test_an_unparsed_reply_writes_no_note(self):
         """Failure table, Write: a reply with no `## Spec` is no draft; the run ends blocked with its log."""
         run = self.claimed()
@@ -8599,7 +8619,7 @@ class Drafts(Case):
         ended = self.drafter(run["id"]).run()
         self.assertEqual((ended["outcome"], ended["retry"]), ("rate_limited", None))
         self.assertEqual((self.build_status(), self.statuses()), ("queued", ["planning"]))
-        self.assertNotIn("followup", [note["kind"] for note in self.notes()])
+        self.assertNotIn("action", [note["kind"] for note in self.notes()])
         self.assertIsNotNone(build.run(self.db, run["id"])["released_at"])
         reset = datetime.fromtimestamp(int((self.plans / "reset.txt").read_text()), UTC)
         until = reset.isoformat(timespec="seconds")
@@ -8625,7 +8645,7 @@ class Drafts(Case):
         again = self.drafter(retry["id"], timeout=1.5).run()
         self.assertEqual((again["outcome"], again["retry"]), ("timed_out", None))
         self.assertEqual((self.build_status(), self.statuses()), ("blocked", ["planning"]))
-        followups = [note["body"] for note in self.notes() if note["kind"] == "followup"]
+        followups = [note["body"] for note in self.notes() if note["kind"] == "action"]
         self.assertEqual(len(followups), 1)
         self.assertIn("Draft blocked:", followups[0])
         self.assertEqual(draft.open_runs(self.db), [])

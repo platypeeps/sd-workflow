@@ -34,7 +34,7 @@ TITLE_MIN = 16
 CELL_MAX = 32
 #: Each section's heading.
 HEADINGS = {"attention": "Attention", "operations": "Operations, this machine", "decisions": "Decisions", "landing": "Landing now", "queues": "Queues", "delivered": "Delivered",
-            "planned": "Planned", "blocked": "Blocked", "unscheduled": "Unscheduled", "followups": "Followups",
+            "planned": "Planned", "blocked": "Blocked", "unscheduled": "Unscheduled", "actions": "Actions",
             "work": "Work"}
 #: The sections only `sd today --here` adds, after the rest (sd:8844).
 HERE = {"issues": "Issues"}
@@ -126,14 +126,14 @@ def columns(section: str, now: datetime.datetime) -> list[tuple[str, Cell]]:
         "planned": [("Due", lambda row: day(row["due"], now))],
         "blocked": [("Waiting on", lambda row: row.get("why") or "-")],
         "unscheduled": [("Priority", lambda row: f"P{row['priority']}" if row.get("priority") is not None else "-")],
-        "followups": [("Note", lambda row: f"#{row['note']}")],
+        "actions": [("Note", lambda row: f"#{row['note']}")],
         "issues": [("Why", lambda row: row.get("why") or "-")],
         "work": [("Due", lambda row: day(row["due"], now, zone=False) if row.get("due") else "-"),
                  ("Priority", lambda row: f"P{row['priority']}" if row.get("priority") is not None else "-")],
     }
     moment = {"attention": when("at"), "decisions": when("at"), "landing": when("since", local), "queues": when("since"),
               "delivered": when("at", local), "planned": when("due", days), "blocked": when("since"),
-              "unscheduled": when("created_at"), "followups": when("at"), "work": when("status_since"),
+              "unscheduled": when("created_at"), "actions": when("at"), "work": when("status_since"),
               "issues": when("at")}[section]
     return [("ID", _id), ("Repo", _repo), ("State", STATES.get(section, _state)), *own[section],
             ("Title", _title), ("When", moment)]

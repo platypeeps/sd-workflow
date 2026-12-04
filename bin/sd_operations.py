@@ -361,11 +361,20 @@ def pickup_control(args: argparse.Namespace) -> int:
         from sd_db.writes import SettingStale
     except ImportError:
         raise WorkRefusal("update this pack checkout, whose lib/ is the sd_db bin/ runs for builds") from None
+    if args.repo is not None and args.state is None:
+        raise WorkRefusal("--belongs-to takes on or off: `sd builds pickup off --belongs-to PATH` pauses that repository")
     connection = sd_handoff_rows.connect(sd_db, write=args.state is not None)
     try:
+        if args.repo is not None:  # sd:11820: off pauses one repository's builds, on resumes them
+            held = build.paused_repos(connection)
+            build.set_paused(connection, os.path.abspath(os.path.expanduser(args.repo)), args.state == "off",
+                             by=getpass.getuser(), before=held["value"])
         state = build.pickup_state(connection)
-        if args.state is not None:
+        if args.state is not None and args.repo is None:
             state = build.set_pickup(connection, args.state == "on", before=state["value"])
+        paused = build.paused_repos(connection)["paused"]
+    except build.BuildRefused as refused:
+        raise WorkRefusal(str(refused)) from None
     except SettingStale as stale:
         print(f"sd builds pickup: {stale}; nothing was written", file=sys.stderr)
         return 1
@@ -373,12 +382,14 @@ def pickup_control(args: argparse.Namespace) -> int:
         raise WorkRefusal(str(error)) from error
     finally:
         connection.close()
-    result = {"on": state["on"], "value": state["value"], "since": state["since"],
+    result = {"on": state["on"], "value": state["value"], "since": state["since"], "paused": paused,
               "kickstart": kickstart_dispatch() if args.state == "on" and state["on"] else None}
     if args.json:
         print(json.dumps(result, ensure_ascii=False))
         return 0
     print(f"auto-pickup {'on' if state['on'] else 'off'}" + (f" since {state['since']}" if state["since"] else ""))
+    for repo, held in sorted(paused.items()):
+        print(f"paused {repo} since {held.get('since')} by {held.get('by')}")
     if result["kickstart"] and not result["kickstart"]["ok"]:
         print(f"the dispatcher starts at its next slot: {result['kickstart']['why']}", file=sys.stderr)
     return 0
@@ -957,6 +968,10 @@ def builds_controls(verbs: Any) -> None:
                                              "Queue panel does")
     parser.set_defaults(handler=pickup_control)
     parser.add_argument("state", nargs="?", choices=("on", "off"))
+    # `--belongs-to`, as `sd task add` names a registered checkout: no command takes `--repo` (R10-D6).
+    parser.add_argument("--belongs-to", dest="repo", metavar="PATH",
+                        help="off pauses this registered checkout's builds, on resumes them; auto-pickup's own "
+                             "state is left as it is")
     parser.add_argument("--json", action="store_true")
 
 
