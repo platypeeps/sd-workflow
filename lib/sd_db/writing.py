@@ -330,8 +330,27 @@ def _snapshot(row) -> dict:
             "hashes": {key: _hash(value) for key, value in files.items()}}
 
 
-def _refreshed(snapshot: dict, artifact: str, *, bound: bool = True) -> Path | None:
-    """The report a refresh session left to be accepted, `.<report>.refresh` beside the report, or None.
+def _read(reviewed: str | None, snapshot: dict) -> tuple[str | None, bool]:
+    """What a recorder says its caller read, `<draft digest>` or `<draft digest>:<index.md sha256>`: the digest, and
+    whether the caller is a refresh run.
+
+    A refresh run names the bytes too (build/sd-2906 review, round 4): the digest ignores whitespace, and every
+    piece with no draft has the empty one. Those bytes must be the ones on disk now, whatever any report attests.
+    Only such a caller is given its `.<report>.refresh`; an ordinary command reads the installed report, so a
+    candidate a stopped run left behind is never recorded under another caller's verdict.
+    """
+    if reviewed is None or ":" not in reviewed:
+        return reviewed, False
+    digest, _, index = reviewed.partition(":")
+    if re.fullmatch(r"(?:[0-9a-f]{12})?:[0-9a-f]{64}", reviewed) is None:
+        raise WorkflowError("the reviewed digest is not a draft digest, or one and an index.md SHA-256 joined by ':'")
+    if index != snapshot["hashes"]["index"]:
+        raise WorkflowError("index.md bytes changed after the caller read them; nothing was recorded or stamped")
+    return digest, True
+
+
+def _refreshed(snapshot: dict, artifact: str, *, bound: bool = True) -> Path:
+    """The report a refresh session left to be accepted, `.<report>.refresh` beside the report; refused when absent.
 
     Its bytes take the report's place in `snapshot`, so the caller's own checks judge them, and the caller installs
     those same bytes with `_install` once every check has passed, inside its transaction: the check and the write
@@ -341,7 +360,7 @@ def _refreshed(snapshot: dict, artifact: str, *, bound: bool = True) -> Path | N
     """
     path = snapshot["path"].with_name(f".{REPORTS[artifact]}.refresh")
     if not path.is_symlink() and not path.exists():
-        return None
+        raise WorkflowError(f"no {path.name} to record: the refresh run left no report; nothing was recorded or stamped")
     if path.is_symlink() or not path.is_file():
         raise WorkflowError(f"{path.name} is not a plain file; remove it, then record again")
     data = path.read_bytes()
@@ -908,8 +927,9 @@ def record_gate(connection: sqlite3.Connection, item: int, artifact: str, *, ver
         if pieces_owner(connection, row["repo"]) == "retiring":
             raise WorkflowError("writing cutover is in progress")
         snapshot = _snapshot(row)
+        reviewed_digest, refresh = _read(reviewed_digest, snapshot)
         # A refresh session's new report, judged below in place of the last one and installed only after.
-        candidate = _refreshed(snapshot, artifact) if snapshot["digest"] else None
+        candidate = _refreshed(snapshot, artifact) if refresh and snapshot["digest"] else None
         if not snapshot["digest"] or artifact not in snapshot["files"] or "research" not in snapshot["files"]:
             raise WorkflowError("gate recording requires a draft, research and the full report file")
         evidence_stamps = list(STAMP.finditer(snapshot["files"][artifact].decode("utf-8")))
@@ -1170,12 +1190,13 @@ def reconcile_companion(connection: sqlite3.Connection, item: int, artifact: str
         snapshot = _snapshot(row)
         piece, name = row["piece"], COMPANIONS[artifact]
         digest = snapshot["digest"]
+        reviewed_digest, refresh = _read(reviewed_digest, snapshot)
         if reviewed_digest is not None and reviewed_digest != digest:
             raise WorkflowError(f"{piece} {name}: the caller read draft {reviewed_digest or 'unnamed'}, and the draft is "
                                 f"now {digest or 'gone'}; nothing was stamped. Read the current draft, then reconcile again.")
         # A refresh session's new research, judged here in place of the last report and written only below.
-        candidate = _refreshed(snapshot, artifact, bound=bool(digest)) if artifact == "research" else None
-        if not digest and candidate is not None and reviewed_digest == "":
+        candidate = _refreshed(snapshot, artifact, bound=bool(digest)) if refresh and artifact == "research" else None
+        if not digest and candidate is not None:
             # Research ahead of a draft: there is nothing to stamp, so the run's report goes in as it is.
             _install(candidate, snapshot["path"].with_name(name), snapshot["files"][artifact])
             return {"piece": piece, "artifact": artifact, "digest": "", "was": {"state": "unstamped", "detail": "no draft yet"}}

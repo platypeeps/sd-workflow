@@ -1277,6 +1277,7 @@ class RefreshedReports(WritingCase):
         line = f"<!-- reconciled-with-draft: {digest or self.digest} on 2026-12-04 gen=0 index={index} -->\n\n"
         path = self.folder / f".{name}.refresh"
         path.write_text((line if stamp else "") + body)
+        self.read = index  # the index.md bytes the run read at launch
         return path
 
     def claim(self):
@@ -1285,8 +1286,12 @@ class RefreshedReports(WritingCase):
                         (self.item, self.item, now(), now()))
         self.db.commit()
 
-    def record(self, name, digest=None):
+    def record(self, name, digest=None, exact=True):
+        """The refresh brief's command: the digest and the index.md bytes read at launch; `exact` False, an
+        ordinary command, which names the digest alone."""
         digest = self.digest if digest is None else digest
+        if exact:
+            digest = f"{digest}:{self.read}"
         if name == "fact-check.md":
             return record_gate(self.db, self.item, "fact-check", verdict="pass", findings=[], reason="Reviewed",
                                reviewed_digest=digest, who="operator")
@@ -1326,7 +1331,7 @@ class RefreshedReports(WritingCase):
                     self.candidate(name)
                     self.index.write_text(edit(original))
                     self.assertEqual(readiness(self.db, self.item)["digest"], self.digest)
-                    self.refused(name, "index.md bytes changed after the review")
+                    self.refused(name, "index.md bytes changed")
                     self.index.write_text(original)
 
     def test_a_draft_that_moved_is_refused(self):
@@ -1335,7 +1340,7 @@ class RefreshedReports(WritingCase):
                 original = self.index.read_text()
                 self.candidate(name)
                 self.index.write_text(original.replace("A claim.", "Another claim."))
-                self.refused(name, "nothing was stamped|must match the current draft|stamp is stale")
+                self.refused(name, "index.md bytes changed")
                 self.index.write_text(original)
 
     def test_a_publication_claim_taken_during_the_run_is_refused(self):
@@ -1384,6 +1389,50 @@ class RefreshedReports(WritingCase):
         self.index.write_text(drafted.split("## Draft", 1)[0] + "Notes only.\n")
         with self.assertRaisesRegex(WorkflowError, "no '## Draft' section to reconcile against"):
             reconcile_companion(self.db, self.item, "research", note="Sourced.")
+
+    def test_research_with_no_draft_is_refused_once_the_outline_was_replaced(self):
+        """Review of build/sd-2906, round 4: every outline has the empty digest, so the command names the bytes."""
+        outline = self.index.read_text().split("## Draft", 1)[0]
+        self.index.write_text(outline + "An outline on one topic.\n")
+        self.candidate("research.md", stamp=False)
+        self.index.write_text(outline + "An outline on another topic.\n")
+        self.refused("research.md", "index.md bytes changed", digest="")
+
+    def test_an_ordinary_command_reads_the_installed_report_never_an_abandoned_candidate(self):
+        """Review of build/sd-2906, round 4: a refresh that stopped leaves its candidate behind. A command that
+        names no index.md bytes is no refresh run's: it records the installed report, as before this change."""
+        for name in ("research.md", "fact-check.md"):
+            with self.subTest(name=name):
+                candidate = self.candidate(name, "An abandoned failing ledger.\n")
+                installed = (self.folder / name).read_bytes()
+                self.record(name, exact=False)
+                self.assertEqual(candidate.read_text().splitlines()[-1], "An abandoned failing ledger.")
+                self.assertNotIn("abandoned", (self.folder / name).read_text())
+                if name == "fact-check.md":
+                    self.assertEqual((self.folder / name).read_bytes(), installed)
+                    gate = json.loads(self.db.execute("SELECT fields FROM item WHERE id=?", (self.item,)).fetchone()["fields"])
+                    self.assertEqual(gate["writing_gates"]["fact-check"]["evidence_sha256"],
+                                     hashlib.sha256(installed).hexdigest())
+
+    def test_a_refresh_command_with_no_candidate_or_other_bytes_records_nothing(self):
+        """Round 4: a run that reaches its command without its candidate must not fall back to the installed
+        report, and the bytes it names are checked whether or not a report attests any."""
+        for name in ("research.md", "fact-check.md"):
+            with self.subTest(name=name, case="no candidate"):
+                self.read = hashlib.sha256(self.index.read_bytes()).hexdigest()
+                self.refused(name, "no .* to record")
+            with self.subTest(name=name, case="code span"):
+                original = self.index.read_text()
+                self.index.write_text(original.replace("A claim.", "A claim with `a  b`."))
+                digest = readiness(self.db, self.item)["digest"]
+                self.read = hashlib.sha256(self.index.read_bytes()).hexdigest()
+                self.index.write_text(original.replace("A claim.", "A claim with `a b`."))
+                self.assertEqual(readiness(self.db, self.item)["digest"], digest)
+                self.refused(name, "index.md bytes changed", digest=digest)
+                self.index.write_text(original)
+            with self.subTest(name=name, case="malformed"):
+                self.read = "zz"
+                self.refused(name, "not a draft digest")
 
 
 class WorktreeCheckout(WritingCase):

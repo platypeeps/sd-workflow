@@ -662,7 +662,7 @@ class TheGateRefresh(FixCase):
                 digest = __import__("sd_db").writing.piece_state(self.connection, item)["writing"]["gates"]["digest"]
                 self.assertEqual(sent, fix_session.prompt("idea", item, refresh=gate, piece="2026/fixture", digest=digest,
                                                           backup=state["fix"].get("backup", ""),
-                                                          stamp=self.stamp(digest)))
+                                                          stamp=self.stamp(digest), index=self.index_sha()))
                 for line in said + ["Commit nothing", "publish nothing"]:
                     self.assertIn(line, sent)
                 self.assertEqual(state["fix"]["session"], session)
@@ -681,8 +681,8 @@ class TheGateRefresh(FixCase):
         parser = argparse.ArgumentParser(exit_on_error=False)
         sd_writing.register(parser.add_subparsers(dest="group"))
         found = []
-        for line in re.findall(r"(?:`|&& )(sd writing (?:reconcile|gate) [^`]+)`", fix_session.prompt("idea", item, refresh=gate, piece="2026/fixture",
-                                                                      digest=digest)):
+        for line in re.findall(r"(?:`|&& )(sd writing (?:reconcile|gate) [^`]+)`", fix_session.prompt(
+                "idea", item, refresh=gate, piece="2026/fixture", digest=digest, index=self.index_sha())):
             for name, value in values.items():
                 line = line.replace(name, value)
             self.assertNotRegex(line, r"<[a-z ]+>", "a placeholder the test does not fill")
@@ -702,18 +702,19 @@ class TheGateRefresh(FixCase):
         note.write_text("Added one claim, sourced at https://example.test/source.\n")
         digest = writing.piece_state(self.connection, item)["writing"]["gates"]["digest"]
         [reconcile] = self.commands("research", item, {"<file>": str(note)}, digest)
-        self.assertEqual((reconcile.verb, reconcile.artifact, reconcile.reviewed_digest), ("reconcile", "research", digest))
+        self.assertEqual((reconcile.verb, reconcile.artifact, reconcile.reviewed_digest), ("reconcile", "research", f"{digest}:{self.index_sha()}"))
+        (folder / ".research.md.refresh").write_text(f"{self.stamp(digest)}\n\nResearch fixture report\n")
         writing.reconcile_companion(self.connection, item, reconcile.artifact, note=Path(reconcile.note_file).read_text(),
                                     reviewed_digest=reconcile.reviewed_digest)
         self.assertNotIn("research.md is missing, unstamped or stale against this draft",
                          writing.piece_state(self.connection, item)["writing"]["gates"]["problems"])
-        (folder / "fact-check.md").write_text("| C1 | An argument. | supported |\n")
+        (folder / ".fact-check.md.refresh").write_text(f"{self.stamp(digest)}\n\n| C1 | An argument. | supported |\n")
         findings = self.work / "findings.json"
         findings.write_text(json.dumps([{"id": "C1", "disposition": "open"}]))
         [gate] = self.commands("factcheck", item, {
             '"$(cat <file>)"': __import__("shlex").quote(findings.read_text()), "pass|fail": "fail",
             "'<one line>'": "'one claim open'"}, digest)
-        self.assertEqual((gate.verb, gate.reviewed_digest), ("gate", digest))
+        self.assertEqual((gate.verb, gate.reviewed_digest), ("gate", f"{digest}:{self.index_sha()}"))
         # As `sd_writing.run` calls it: the flag's value is JSON, and the digest is the one the brief names.
         writing.record_gate(self.connection, item, gate.artifact, verdict=gate.verdict, findings=json.loads(gate.findings_json),
                             reason=gate.reason, who="operator", reviewed_digest=gate.reviewed_digest)
@@ -739,7 +740,7 @@ class TheGateRefresh(FixCase):
                 sent = self.calls()[-1][3]
                 self.assertIn(digest, sent)
                 # Bound in the recording command itself, not in a check run before it.
-                self.assertIn(f"--reviewed-digest {digest}", sent)
+                self.assertIn(f"--reviewed-digest {digest}:{self.index_sha()}", sent)
         # The draft moves during the run: the gate line the brief names is refused, so nothing is certified.
         (folder / "index.md").write_text("---\ntitle: Fixture piece\nstatus: review\n---\n\n## Draft\n\nAnother.\n")
         (folder / "fact-check.md").write_text("| C1 | An argument. | supported |\n")
@@ -763,7 +764,7 @@ class TheGateRefresh(FixCase):
         sent = self.calls()[-1][3]
         self.assertIn("sd-research", sent)
         # Nothing is stamped: the one command installs the report as it is (build/sd-2906 review, round 3).
-        self.assertIn("--note 'no draft yet' --reviewed-digest ''", sent)
+        self.assertIn(f"--note 'no draft yet' --reviewed-digest :{self.index_sha()}`", sent)
         self.assertIn("nothing is stamped", sent)
         self.assertIn("no draft yet", sent)
         launched = len(self.calls())
@@ -862,7 +863,7 @@ class TheGateRefresh(FixCase):
         self.assertEqual(status, 200, state)
         self.assertEqual(seen["backup"], "Operator corrections to research\n")
         self.assertIn("write its report to content/2026/fixture/.research.md.refresh", seen["text"])
-        self.assertIn("--reviewed-digest ''`", seen["text"])
+        self.assertIn(f"--reviewed-digest :{self.index_sha()}`", seen["text"])
         self.assertNotRegex(seen["text"], r"\b(mv|cp) ")
 
     def test_no_brief_writes_the_report_or_moves_a_file_onto_it(self):
@@ -925,10 +926,13 @@ class TheGateRefresh(FixCase):
         self.assertRegex(said["error"], "points outside its repository|escapes the registered repository")
         self.assertEqual(self.calls(), [])
 
-    def stamp(self, digest):
+    def index_sha(self):
         import hashlib
+        return hashlib.sha256((self.work / "content" / "2026" / "fixture" / "index.md").read_bytes()).hexdigest()
+
+    def stamp(self, digest):
         from datetime import datetime, timezone
-        index = hashlib.sha256((self.work / "content" / "2026" / "fixture" / "index.md").read_bytes()).hexdigest()
+        index = self.index_sha()
         return f"<!-- reconciled-with-draft: {digest} on {datetime.now(timezone.utc):%Y-%m-%d} gen=0 index={index} -->"
 
     def record(self, item, text):

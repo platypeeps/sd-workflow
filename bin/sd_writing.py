@@ -388,7 +388,8 @@ def register(groups: Any) -> None:
             parser.add_argument("--verdict", required=True, choices=("pass", "fail"))
             parser.add_argument("--findings-json", default="[]")
             parser.add_argument("--reason", required=True)
-            parser.add_argument("--reviewed-digest", help="draft digest actually reviewed, required for an unstamped report")
+            parser.add_argument("--reviewed-digest", help="draft digest actually reviewed, required for an unstamped report; "
+                                "a refresh run adds ':<index.md sha256>' and records its .fact-check.md.refresh")
         elif action == "adversarial":
             parser.add_argument("--model", help="codex model; default is codex's own")
             parser.add_argument("--timeout", type=int, default=1800, help="seconds before codex is stopped (default 1800)")
@@ -398,4 +399,5 @@ def register(groups: Any) -> None:
             note.add_argument("--note", help="for adversarial: what became of each finding; "
                                              "for research: which claims the revision added and where each is sourced")
             note.add_argument("--note-file", help="read the note from a file; use it when the note holds backticks")
-            parser.add_argument("--reviewed-digest", help="draft digest the caller read; refuses when the draft moved since")
+            parser.add_argument("--reviewed-digest", help="draft digest the caller read; refuses when the draft moved since; "
+                                "a refresh run adds ':<index.md sha256>' and records its .research.md.refresh")

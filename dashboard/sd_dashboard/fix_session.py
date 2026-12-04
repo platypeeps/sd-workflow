@@ -102,6 +102,8 @@ APPLY = ("Apply the adversarial review of piece sd:{id}. Read `sd task show {id}
 #: at launch, since the digest ignores whitespace and the text above the draft. The recording verb then checks the
 #: candidate against the piece as it is (publication claim, digest, bytes) and installs it, in its one transaction;
 #: a refusal leaves the report as it was. No brief checks and then moves a file: that is two steps.
+#: `--reviewed-digest <digest>:<index.md sha256>` is what marks the command a refresh run's (round 4): the verb checks
+#: those bytes itself, with or without a draft, and reads the candidate only then; an ordinary command never does.
 REFUSED = ("When it refuses, the piece moved during the run or a publication owns it: delete {candidate}, leave "
            "{report} as it is, say so, and install or record no other way. ")
 STAMPED = ("Make this line the first line of {candidate}, exactly as written: `{stamp}`. It names the draft and the "
@@ -112,7 +114,7 @@ REFRESH = {
         "{candidate}, not to {report}: no step of yours writes {report}. " + STAMPED +
         "Skip its stage step: leave its stage as it is. Write which claims this run added and where each is sourced "
         "to a note file outside the repository. Then run `sd writing reconcile --piece {piece} --artifact research "
-        "--note-file <file> --reviewed-digest {digest}`: it checks {candidate} against the piece as it is then, and "
+        "--note-file <file> --reviewed-digest {digest}:{index}`: it checks {candidate} against the piece as it is then, and "
         "installs and stamps it in one step. " + REFUSED + "Commit nothing, stage nothing and publish nothing.")),
     "factcheck": ("fact-check.md", (
         "{saved}Use the sd-fact-check skill with `input={folder}/{piece}/index.md` on piece sd:{id}. Save its whole "
@@ -121,7 +123,7 @@ REFRESH = {
         "`[{{\"id\": \"C1\", \"disposition\": \"open\"}}]`, to a file outside the repository, `[]` for none. The "
         "gate's flag takes the JSON itself, not a file name; pass only when every claim is supported. Then run "
         "`sd writing gate --piece {piece} --artifact fact-check --verdict pass|fail "
-        "--findings-json \"$(cat <file>)\" --reason '<one line>' --reviewed-digest {digest}`: it checks {candidate} "
+        "--findings-json \"$(cat <file>)\" --reason '<one line>' --reviewed-digest {digest}:{index}`: it checks {candidate} "
         "against the piece as it is then, and installs and records it in one step. " + REFUSED +
         "Edit nothing else. Commit nothing, stage nothing and publish nothing.")),
 }
@@ -130,7 +132,8 @@ REFRESH = {
 UNDRAFTED = ("{saved}Use the sd-research skill with `piece={piece}` on piece sd:{id}, but have it write its report to "
              "{candidate}, not to {report}: no step of yours writes {report}. Skip its stage step: leave its stage as "
              "it is. The piece has no draft yet, so nothing is stamped: run `sd writing reconcile --piece {piece} "
-             "--artifact research --note 'no draft yet' --reviewed-digest ''`, which installs {candidate} as it is; a "
+             "--artifact research --note 'no draft yet' --reviewed-digest :{index}`, which installs {candidate} as it is while index.md is "
+             "byte for byte the one this run read; a "
              "later Refresh research stamps the report once a draft exists. " + REFUSED +
              "Commit nothing, stage nothing and publish nothing.")
 #: What a refresh's session is told of the report `start` saved.
@@ -177,7 +180,7 @@ def row_prompt(kind: str, *, source: str = "") -> str:
 
 
 def prompt(kind: str, item: int, *, grill: str | None = None, apply: bool = False, refresh: str | None = None,
-           piece: str = "", folder: str = "content", digest: str = "", backup: str = "", stamp: str = "") -> str:
+           piece: str = "", folder: str = "content", digest: str = "", backup: str = "", stamp: str = "", index: str = "") -> str:
     """The text the new session starts on: a piece's gate refresh, grill step or Apply review, a debug session for a
     report, else a builder."""
     if refresh:
@@ -186,7 +189,7 @@ def prompt(kind: str, item: int, *, grill: str | None = None, apply: bool = Fals
         values = {"name": name, "report": report, "candidate": candidate, "backup": shlex.quote(backup)}
         text = REFRESH[refresh][1] if digest else UNDRAFTED
         return text.format(piece=piece, folder=folder, id=int(item), digest=digest, report=report, candidate=candidate,
-                           stamp=stamp, saved=SAVED.format(**values) if backup else "")
+                           stamp=stamp, index=index, saved=SAVED.format(**values) if backup else "")
     text = {"ask": GRILL, "apply": ANSWERS}.get(grill) or (APPLY if apply else DEBUG if kind == "report" else BUILD)
     return text.format(id=int(item))
 
@@ -235,7 +238,7 @@ def start(connection, item: int, *, expected_revision: str, who: str, grill: str
             _grillable(row, state["notes"], grill)
         if apply:
             _reviewed(connection, row)
-        digest, stamp = _refreshable(connection, row, state["notes"], refresh) if refresh else ("", "")
+        digest, stamp, index = _refreshable(connection, row, state["notes"], refresh) if refresh else ("", "", "")
         directory = checkout(row)
         session = (f"refresh-{refresh}" if refresh else {"ask": "grill", "apply": "apply-answers"}.get(grill)
                    or ("apply-review" if apply else "debug" if row["kind"] == "report" else "builder"))
@@ -247,7 +250,7 @@ def start(connection, item: int, *, expected_revision: str, who: str, grill: str
         backup = _save_report(row, refresh) if refresh else ""
         pane = _launch(directory, f"sd-{item}", prompt(row["kind"], item, grill=grill, apply=apply, refresh=refresh,
                                                         piece=row.get("piece") or "", folder=folder,
-                                                        digest=digest, backup=backup, stamp=stamp))
+                                                        digest=digest, backup=backup, stamp=stamp, index=index))
         if isinstance(pane, tuple):
             return _noted(connection, item, who, *pane)
         where = paths.key(str(directory))
@@ -289,10 +292,11 @@ def _grillable(row: dict, notes: list[dict], grill: str) -> None:
         raise workflow.WorkflowError("no grill question is answered yet; answer one grill question first")
 
 
-def _refreshable(connection, row: dict, notes: list[dict], gate: str) -> tuple[str, str]:
+def _refreshable(connection, row: dict, notes: list[dict], gate: str) -> tuple[str, str, str]:
     """A gate refresh's item: a piece with a well-formed name and no refresh of that gate running; else `WorkflowError`.
     Returns the draft's digest now, "" when it has no draft, and the stamp line that opens the session's report: that
-    digest and index.md's sha256, from one read. The recording verb refuses a report whose stamp is not the piece's."""
+    digest and index.md's sha256, from one read. The recording verb refuses a report whose stamp is not the piece's.
+    Last, that sha256 alone: the command names it, so the verb checks the bytes with or without a draft."""
     from sd_db import writing
 
     if row["kind"] != "idea" or row.get("piece") is None:
@@ -317,8 +321,9 @@ def _refreshable(connection, row: dict, notes: list[dict], gate: str) -> tuple[s
     if gate == "factcheck" and not digest:
         raise workflow.WorkflowError(f"{row['piece']} has no draft to check; write its '## Draft' first")
     day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-    return digest, (f"<!-- reconciled-with-draft: {digest} on {day} gen={row['gate_generation']} "
-                    f"index={snapshot['hashes']['index']} -->" if digest else "")
+    index = snapshot["hashes"]["index"]
+    return digest, (f"<!-- reconciled-with-draft: {digest} on {day} gen={row['gate_generation']} index={index} -->"
+                    if digest else ""), index
 
 
 def _save_report(row: dict, gate: str) -> str:
