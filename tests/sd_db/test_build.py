@@ -2529,6 +2529,17 @@ class Reap(Case):
         build.queue_again(self.db, [lead], who="operator")
         self.assertIsNotNone(item_state(self.db, member)["item"]["parked_at"], "the question still holds it")
 
+    def test_a_retry_unparks_a_member_marked_design_with_no_question(self):
+        """Lane review of build/sd-2933 (sd:12051): the blocked run parked the member, and Retry made it ready but
+        left that park, so auto-pickup never started its design run. A park by hand stays."""
+        self.block_the_bundle()
+        lead, member = self.items
+        self.assertIsNotNone(item_state(self.db, member)["item"]["parked_at"], "the reaper parked it")
+        workflow.edit_item(self.db, member, {"work_kind": "design"}, who="operator")
+        build.queue_again(self.db, [lead], who="operator")
+        state = item_state(self.db, member)["item"]
+        self.assertEqual((state["status"], state["parked_at"]), ("ready", None))
+
     def test_a_bulk_build_of_a_lead_marked_design_and_its_member_refuses_whole(self):
         """Class pass, round 3 of build/sd-2933 (sd:12044): the lead's design run comes first and its member
         cannot resume the bundle under it, so the press says so and writes nothing, as the member's own does."""

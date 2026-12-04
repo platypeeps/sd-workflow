@@ -1173,6 +1173,7 @@ def retry(connection, build: int, *, who: str, finding: str = "", only: Collecti
                 transition(connection, member["item"], "ready", who=who,
                            reason=f"left out of a Retry of build run {ran}")
             if _undesigned(connection, member["item"]) and member["item"] not in asked:
+                unpark(connection, member["item"])  # the blocked run's park; one by hand stays (sd:12051)
                 continue  # ready and unparked: the next press or pickup starts its design run
             why = (f"its question note #{asked[member['item']]} waits on the operator" if member["item"] in asked
                    else "named other items")
