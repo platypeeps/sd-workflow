@@ -27,6 +27,7 @@ import time
 import unicodedata
 from datetime import datetime, timezone
 
+import sd_gate_receipts
 import sd_lane
 import sd_lib
 import sd_local_gate
@@ -68,7 +69,7 @@ from sd_ship_review import (
     named_commits,
     restart_reason,
 )
-from sd_ship_workflow import blocked, failure
+from sd_ship_workflow import BUILD_FAULTS, blocked, failure, is_hub_fault
 
 BIN = pathlib.Path(__file__).resolve().parent
 #: When this process started, for the invoker a receipt names (sd:2078).
@@ -4666,8 +4667,28 @@ def main(argv=None) -> int:
             connection.close()
     except (Refusal, WorkflowError, SdDbError, sd_lib.ConfigError, OSError, sqlite3.Error, ValueError, subprocess.SubprocessError) as error:
         result = failure(args.command, error)
+        if is_hub_fault(error, BUILD_FAULTS):
+            hand_over_gate()
     print(json.dumps(result, indent=2, sort_keys=True) if args.json else result)
     return 0 if result["ok"] else 3
+
+
+def hand_over_gate() -> None:
+    """Leave the gate pass a build fault cut off in the lane folder, for the reclaimed prepare (sd:11885).
+
+    The follow that clears the fault moves the pack code the pass's receipt
+    binds, so without this the next prepare ran the gate again. The verb
+    still ends `hub_unavailable`; a write that fails is said, and the next
+    prepare runs its gate as before.
+    """
+    try:
+        path = sd_gate_receipts.hand_over()
+    except OSError as error:
+        print(f"sd-ship: the gate pass was not handed over: {error}", file=sys.stderr)
+        return
+    if path is not None:
+        print(f"sd-ship: a build fault ended the verb after its gate passed; the pass is handed over in {path}",
+              file=sys.stderr)
 
 
 if __name__ == "__main__":

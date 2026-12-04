@@ -79,10 +79,10 @@ URGENT_FIELDS = frozenset({URGENT})
 #: set and clears it; a build reads it (`build._item`) and nothing writes on a done.
 DEPENDENCY_FIELDS = frozenset({"blocked_by"})
 #: `work_kind` (sd:10758), kept as `item.fields.work_kind`: `mechanical` makes
-#: the item half a bundle slot (`build._slots`); `normal` drops the key. A
-#: design run's `design` is its own and is not set or replaced here.
+#: the item half a bundle slot (`build._slots`); `normal` drops the key;
+#: `design` makes it a design item (sd:12044), which nothing here replaces.
 WORK_KIND_FIELDS = frozenset({"work_kind"})
-WORK_KINDS = ("mechanical", "normal")
+WORK_KINDS = ("mechanical", "normal", "design")
 AREAS = ("home", "hoa", "personal")
 #: A realm id, as the dashboard's `places.parse_realms` takes one.
 AREA_ID = re.compile(r"[a-z0-9][a-z0-9-]*")
@@ -649,7 +649,7 @@ def edit_item(
         values = _area(item, row, values)
         area_moved = "fields" in values
         values, waits = _blocked_by(connection, item, row, values, who=who)
-        values, kind_moved = _work_kind(item, row, values)
+        values, kind_moved = _work_kind(connection, item, row, values)
         values, urgent_moved = _urgent(item, row, values)
         if "body" in values and row["kind"] not in ("task", "followup"):
             raise WorkflowError("body text can only be edited here for task and followup items")
@@ -740,11 +740,13 @@ def _area(item: int, row: Any, values: dict) -> dict:
     return values
 
 
-def _work_kind(item: int, row: Any, values: dict) -> tuple[dict, bool]:
+def _work_kind(connection, item: int, row: Any, values: dict) -> tuple[dict, bool]:
     """`values` with `work_kind` folded into the row's `fields`, and whether it moved (sd:10758).
 
-    `normal` drops the key. Refused on unreadable fields and on a design
-    item, whose `design` a design run set and a build reads (sd:10096).
+    `normal` drops the key. Refused on unreadable fields, and on a design
+    item for any kind but `design`: its design run and build read it (sd:10096).
+    `design` is refused while a build owns the item, waits on a quiet dispatcher to queue again, or the lane or
+    its pull request holds its work: that build took the code path (reviews of build/sd-2922).
     """
     if "work_kind" not in values:
         return values, False
@@ -757,9 +759,36 @@ def _work_kind(item: int, row: Any, values: dict) -> tuple[dict, bool]:
         fields = None
     if not isinstance(fields, dict):
         raise WorkflowError(f"item {item} has unreadable fields; its work kind cannot be set here")
-    if fields.get("work_kind") == "design":
-        raise WorkflowError(f"item {item} is a design item; its design run owns its work kind")
+    # Until a design run starts or writes one, the operator's design mark is theirs to undo: a mark no draft can
+    # run (a satellite lane, an unmanaged repository) would strand the item (lead review of build/sd-2933).
+    if fields.get("work_kind") == "design" and kind != "design":
+        from . import build  # noqa: PLC0415 -- build imports this module
+        from .runner import OWNING  # noqa: PLC0415 -- as build reads it
+        drafting = connection.execute(f"SELECT 1 FROM build WHERE item = ? AND scope = ? AND status IN "
+                                      f"({', '.join('?' * len(OWNING))})", (item, build.DRAFT, *OWNING)).fetchone()
+        if drafting or build.draft_design(connection, item) is not None:
+            raise WorkflowError(f"item {item} is a design item; its design run owns its work kind")
     wanted = None if kind == "normal" else kind
+    if wanted == "design" and fields.get("work_kind") != "design":
+        from . import build  # noqa: PLC0415 -- build imports this module
+        from .runner import OWNING  # noqa: PLC0415 -- as build reads it
+        owner = connection.execute(f"SELECT id, status FROM build WHERE item = ? AND status IN "
+                                   f"({', '.join('?' * len(OWNING))}) ORDER BY id LIMIT 1",
+                                   (item, *OWNING)).fetchone()
+        if owner is not None:
+            raise WorkflowError(f"item {item} has {owner['status']} build {owner['id']}; cancel it, "
+                                "then mark the item design")
+        # A build blocked on its host's quiet dispatcher queues again, whole with its bundle, once the beat is
+        # back (`build._requeue_beat_blocked`): it still owns the item (review round 3 of build/sd-2922).
+        waits = connection.execute("SELECT id FROM build WHERE item = ? AND scope = ? AND status = 'blocked' "
+                                   "AND result LIKE ? ORDER BY id DESC LIMIT 1",
+                                   (item, build.SCOPE, build._BEAT_RESULT)).fetchone()
+        if waits is not None:
+            raise WorkflowError(f"item {item}'s build {waits['id']} waits on its host's dispatcher and queues "
+                                "again when it is back; cancel that build, then mark the item design")
+        if build.lane_waits(connection, item) or build._pull_waits(connection, item):
+            raise WorkflowError(f"item {item}'s lane entry or open pull request holds its work; "
+                                "let it land or cancel it, then mark the item design")
     if fields.get("work_kind") == wanted:
         return values, False  # no change: no write, no note, the revision holds
     if wanted is None:

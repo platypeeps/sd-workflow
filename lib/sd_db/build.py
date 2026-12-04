@@ -1002,6 +1002,17 @@ def waits_on_operator(connection, item: int, since: str) -> bool:
             or design_waits(connection, item, delivered=True) is not None)
 
 
+def _undesigned(connection, item: int) -> bool:
+    """Whether `item` is a design item with no design yet: its next build is its design run, never a Retry or Fix
+    of a code bundle it was in before it was marked design (review of build/sd-2922)."""
+    return work_kind(connection, item) == DESIGN_KIND and draft_design(connection, item) is None
+
+
+def _design_first(item: int) -> str:
+    return (f"sd:{item} is a design item with no design; its design run comes first: Build sd:{item} on its own, "
+            "or Retry its bundle, which leaves it out")
+
+
 def draft_design(connection, item: int) -> str | None:
     from . import draft  # noqa: PLC0415 -- draft imports this module
     return draft.design(connection, item)
@@ -1101,6 +1112,9 @@ def retry(connection, build: int, *, who: str, finding: str = "", only: Collecti
         # A done or planning lead refuses: the claim would lead with a member, on a new branch and worktree.
         if _unbuilt(items, current["item"]):
             raise BuildRefused(f"Retry refused: its lead sd:{current['item']} is {items[current['item']]['status']}")
+        if _undesigned(connection, current["item"]):
+            raise BuildRefused(f"Retry refused: its lead sd:{current['item']} is a design item with no design; "
+                               "its design run comes first, and its members build once it is done")
         if only is not None and current["item"] not in only and {member["item"] for member in members} - set(only):
             raise BuildRefused(f"Retry refused: a retry of part of the bundle names its lead sd:{current['item']}, "
                                f"whose worktree holds its work")
@@ -1110,8 +1124,12 @@ def retry(connection, build: int, *, who: str, finding: str = "", only: Collecti
                 raise BuildRefused(f"Retry refused: sd:{number} is planning; Build it to set it ready")
         # A member whose item wants no build (`UNBUILT`) leaves as one `only` omits: a cancelled bundle keeps a
         # member moved to planning in its view, and queueing it refused the whole Retry (pack sd:10113).
+        # A member marked design since leaves too: its design run comes first, fresh (review of build/sd-2922),
+        # and once that run queued its code row, the member rides that row (lead review of build/sd-2933).
         members = [member for member in members if (only is None or member["item"] in only)
-                   and not _unbuilt(items, member["item"])]
+                   and not _unbuilt(items, member["item"]) and not _undesigned(connection, member["item"])
+                   and not (work_kind(connection, member["item"]) == DESIGN_KIND
+                            and not _current(connection, member))]
         stamp = clock()
         # A dependency inside the bundle (`_inside`, review of build/sd-1306): a lead that waits on its members
         # cannot retry, so they leave and build fresh on their own branch while the lead stays ended; a member
@@ -1139,7 +1157,9 @@ def retry(connection, build: int, *, who: str, finding: str = "", only: Collecti
         if lead_asked := _asked(connection, [{"item": current["item"]}], since):
             raise BuildRefused(f"Retry refused: its lead sd:{current['item']} waits on question note "
                                f"#{lead_asked[current['item']]}; answer it, then Retry")
-        asked = _asked(connection, [member for member in members if member["item"] != current["item"]], since)
+        # Every member's question, the ones this Retry leaves out too: a member marked design leaves before this
+        # read, and its question must still park it (lead review of build/sd-2933).
+        asked = _asked(connection, [member for member in built if member["item"] != current["item"]], since)
         members = [member for member in members if member not in behind and member["item"] not in asked]
         kept = {member["id"] for member in members}
         _refuse_in_lane(connection, build, [member for member in built if member["id"] not in kept])
@@ -1152,6 +1172,9 @@ def retry(connection, build: int, *, who: str, finding: str = "", only: Collecti
             if member["item"] in items and items[member["item"]]["status"] == "blocked":
                 transition(connection, member["item"], "ready", who=who,
                            reason=f"left out of a Retry of build run {ran}")
+            if _undesigned(connection, member["item"]) and member["item"] not in asked:
+                unpark(connection, member["item"])  # the blocked run's park; one by hand stays (sd:12051)
+                continue  # ready and unparked: the next press or pickup starts its design run
             why = (f"its question note #{asked[member['item']]} waits on the operator" if member["item"] in asked
                    else "named other items")
             park(connection, member["item"], ("ready",), stamp,
@@ -1178,6 +1201,10 @@ def _queue_members(connection, members: list[dict], items: dict, *, lead: int, w
         item = items.get(member["item"])
         if item is not None and item["status"] == "blocked":
             transition(connection, member["item"], "ready", who=who, reason=how)
+        # The one writer Retry and bundle drop queue an ended code build with: a design item with no design
+        # never passes it, whoever calls (class pass, review round 2 of build/sd-2922).
+        if _undesigned(connection, member["item"]):
+            raise BuildRefused(f"{verb} refused: {_design_first(member['item'])}")
         unpark(connection, member["item"])
         try:
             _item(connection, member["item"], lead=lead, riding=riding)
@@ -1242,6 +1269,11 @@ def drop_plan(connection, item: int) -> dict:
     if aboard(connection, [member["item"] for member in kept]) == {member["item"] for member in kept}:
         raise BuildRefused(f"Drop refused: build {lead} keeps only design items without sd:{item}, and a design "
                            f"ships with code; Retry or cancel it")
+    # A kept member marked design since has no design: its design run comes first, never this code bundle
+    # (review round 2 of build/sd-2922). Retry of the bundle leaves it out; then drop.
+    for member in kept:
+        if _undesigned(connection, member["item"]):
+            raise BuildRefused(f"Drop refused: {_design_first(member['item'])}")
     # As Retry: a kept member whose item a newer build owns would resume this older branch over that work.
     for member in kept:
         if not _current(connection, member):
@@ -1577,6 +1609,10 @@ def queue_again(connection, items: list[int], *, who: str, finding: str = "",
                     and (state["run"] is not None
                          or _resumable(connection, lead, state["item"], state["status"]) is not None)
                     and not (state["run"] and state["run"]["outcome"] is None and state["run"]["step"] in LANE_STEPS)
+                    and not _undesigned(connection, item)
+                    # A lead with a newer build (its design run queued its code row) owns the lead; Retry
+                    # refuses, so the member builds fresh (lead review of build/sd-2933).
+                    and _current(connection, {"id": lead, "item": state["item"]})
                     and not (_unbuilt(lead_items := reads.items_by_ids(connection, [state["item"]]), state["item"])
                              and not (state["item"] in items and lead_items[state["item"]]["status"] == "planning"))):
                 leads += [] if lead in leads else [lead]
@@ -1642,7 +1678,15 @@ def queue_again(connection, items: list[int], *, who: str, finding: str = "",
         if fresh:
             for item in fresh:
                 state = item_state(connection, item)
-                if state["item"]["status"] == "planning":
+                # A finding for an in_progress item (a lane-failed one Fix cannot take) sets it ready here, in
+                # the press's transaction: set ready by hand first, auto-pickup queued it without the finding
+                # (sd:12051). `queue` still refuses one a build owns or a run holds, and that undoes this. Its
+                # lane entry or open pull request holds its work: a fresh build from main is empty (sd:11980).
+                if finding and state["item"]["status"] == "in_progress" and (
+                        lane_waits(connection, item) or _pull_waits(connection, item)):
+                    raise BuildRefused(f"sd:{item} is in_progress and its lane entry or open pull request holds "
+                                       "its work; Fix or Retry it from the lane, or note the finding on it")
+                if state["item"]["status"] == "planning" or (finding and state["item"]["status"] == "in_progress"):
                     change_status(connection, item, "ready", who=who, expected_revision=state["revision"])
                 elif (state["item"]["status"] == "blocked" and item not in held
                       and (since := _build_blocked(connection, item)) is not None):
@@ -1738,9 +1782,11 @@ def _part(connection, lead: int, status: str, selected: Collection[int]) -> set[
     `_retry_takes` reads it and `queue_again` writes it, with the same inputs, so the press runs the Retry its
     read chose (lane cases 1 to 3, review of build/sd-1654). A done member counts as named: `retry` skips it, but
     the press named a part, so an unnamed open member must not ride along (review of build/sd-1654, build.py:1209)."""
+    # The press decides part or whole; a member marked design since then leaves the part, as Retry leaves it out,
+    # and its design run is its own fresh Build (review round 3 and lane review of build/sd-2933).
     named = {member["item"] for member in _members(connection, lead, status)
              if member["item"] in set(selected) and _reads(connection, member)}
-    return named if len(named) > 1 else None
+    return {item for item in named if not _undesigned(connection, item)} if len(named) > 1 else None
 
 
 def _past_cancel(rows: list):
@@ -3191,6 +3237,8 @@ def _recoverable(connection) -> list:
         f"JOIN item ON item.id = build.item LEFT JOIN repo ON repo.path = item.repo "
         f"WHERE {_BEAT_BLOCKED} AND item.status = 'ready' AND item.parked_at IS NULL "
         f"ORDER BY build.run_count > 0 DESC, build.id DESC", (SCOPE, _BEAT_RESULT)).fetchall()
+    # No row here is an item marked design since: the edit refuses one while its build is blocked on a beat
+    # (`workflow._work_kind`), so no filter drops a bundle out of recovery and pickup's wait (round 3, build/sd-2922).
     rows = [row for row in rows if not _stranded(connection, row)
             and ((lead := _lead(row)) is None or _in_work_repo(connection, lead, "blocked"))]
     # A bundle that ran queues again whole or not at all: each blocked member the claim takes with its lead, its
@@ -3276,10 +3324,13 @@ def _open_run(connection, lead: int, *, repo: str, owner: str, step: str, model:
 
 def _open_members(connection, lead: int, status: str) -> list[dict]:
     """`_members` but a done item's: Retry skips a delivered member, so no resume selector reads it (review of
-    sd:9788)."""
+    sd:9788). Nor a member marked design since, which Retry leaves out (`_undesigned`): a press that planned it
+    into the Retry dropped it from its fresh Builds, then refused itself (review round 3 of build/sd-2933). The
+    lead stays: Retry refuses under a design lead and says why."""
     members = _members(connection, lead, status)
     items = reads.items_by_ids(connection, [member["item"] for member in members])
-    return [member for member in members if not _done(items, member["item"])]
+    return [member for member in members if not _done(items, member["item"])
+            and (member["id"] == lead or not _undesigned(connection, member["item"]))]
 
 
 def _members(connection, lead: int, status: str = "running") -> list[dict]:
