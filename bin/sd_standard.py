@@ -3,8 +3,9 @@
 The standard is what the managed fleet holds today, read from its rows and
 from GitHub (design: system `docs/work/2026-10-21-manage-standard/design.md`):
 
-  * the sd-db row: `managed` yes, `runner_merge` auto, `ci` local, and the
-    review declaration's `copilot_review.automatic_deep` false;
+  * the sd-db row: `managed` yes, `runner_merge` auto, `ci` local (kept as
+    it is where the checkout tracks a Jenkinsfile), and the review
+    declaration's `copilot_review.automatic_deep` false;
   * GitHub, for an owner in `sd.fleet_owners` only: squash commits built from
     PR_TITLE / PR_BODY, rebase merging off, head branches deleted on merge,
     Issues only where `policy.issues` reads or asks, no Wiki or Projects,
@@ -364,7 +365,21 @@ def _file_stamp_item(connection: Any, path: str, paths: str) -> None:
 # --- the row ------------------------------------------------------------------
 
 
-def row_steps(connection: Any, row: Any) -> list[Step]:
+def row_ci_step(connection: Any, row: Any, *, jenkins: bool) -> Step:
+    """D3: `ci` local, unless the policy declares jenkins or the checkout tracks a Jenkinsfile (sd:11975)."""
+    from sd_db import repos  # noqa: PLC0415
+
+    ci = repos.policy_ci(row["declarations"])  # pack sd:7366: `policy.ci.provider`
+    if ci == "jenkins":
+        return Step("D3", "row", "ci", "skip", "the policy declares jenkins checks")
+    if ci != "local" and jenkins:  # its first build must not hit the local gate
+        return Step("D3", "row", "ci", "skip", f"the checkout tracks a Jenkinsfile, so ci stays {ci}; "
+                    "`sd-db repo ci PATH local` moves it to the local gate")
+    return Step("D3", "row", "ci", "ok" if ci == "local" else "change", "local", ci, "local",
+                None if ci == "local" else lambda: repos.set_ci(connection, row["path"], "local"))
+
+
+def row_steps(connection: Any, row: Any, *, jenkins: bool = False) -> list[Step]:
     """D4, D3, then D1 and D2 last: the lane takes the repository up only once both are set."""
     sd_lib.import_sd_db()
     from sd_db import repos  # noqa: PLC0415
@@ -396,12 +411,7 @@ def row_steps(connection: Any, row: Any) -> list[Step]:
                 steps.append(Step("D4", "row", "copilot_review.automatic_deep", "change",
                                   "set false, the review object's other keys kept", deep, False,
                                   lambda: repos.set_declaration(connection, path, "review", merged)))
-    ci = repos.policy_ci(row["declarations"])  # pack sd:7366: `policy.ci.provider`
-    if ci == "jenkins":
-        steps.append(Step("D3", "row", "ci", "skip", "the policy declares jenkins checks"))
-    else:
-        steps.append(Step("D3", "row", "ci", "ok" if ci == "local" else "change", "local", ci, "local",
-                          None if ci == "local" else lambda: repos.set_ci(connection, path, "local")))
+    steps.append(row_ci_step(connection, row, jenkins=jenkins))
     managed = bool(row["managed"])
     steps.append(Step("D1", "row", "managed", "ok" if managed else "change", "yes", "yes" if managed else "no", "yes",
                       None if managed else lambda: repos.set_managed(connection, path, "yes", bypass_standard=True)))
@@ -452,7 +462,9 @@ def build_plan(root: pathlib.Path, sources: Sources) -> Plan:
     takes_issues = repos.issues_policy(sources.connection, row["path"]) != "off"
     steps = (github_steps(sources.call, repo, takes_issues) if owned else
              [Step("G", "github", "GitHub settings", "skip", "employer repository: its owner sets them")])
-    steps += checkout_steps(root, row, sources) + row_steps(sources.connection, row)
+    # Tracked at HEAD, by its exact name: an untracked or renamed file runs no Jenkins build.
+    jenkins = sd_lib.git_output(["ls-tree", "--name-only", "HEAD", "--", "Jenkinsfile"], root) == "Jenkinsfile"
+    steps += checkout_steps(root, row, sources) + row_steps(sources.connection, row, jenkins=jenkins)
     identity = {"path": str(row["path"]), "remote": str(row["remote"]), "slug": slug,
                 "branch": str(repo["default_branch"])}
     return Plan(str(row["path"]), slug, str(repo["default_branch"]), repo.get("private") is True, owned,

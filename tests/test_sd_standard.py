@@ -359,6 +359,35 @@ class Standard(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertNotIn("change", self.states(self.plan()))
 
+    def test_a_tracked_jenkinsfile_keeps_ci_off_the_local_gate(self) -> None:
+        """sd:11975: a repository whose checks run in Jenkins keeps `ci` github; one the operator moved to
+        local stays local. An untracked Jenkinsfile, or one under another name, is no Jenkins repository."""
+        def git(*args: str) -> None:
+            subprocess.run(["git", "-C", str(self.root), *args], check=True, capture_output=True,
+                           env=clean_environment())
+
+        def d3() -> tuple[str, str]:
+            step = next(step for step in self.plan().steps if step.key == "D3")
+            return step.state, step.detail
+
+        (self.root / "Jenkinsfile.old").write_text("pipeline {}\n")
+        git("add", "Jenkinsfile.old")
+        git("-c", "user.name=operator", "-c", "user.email=operator@example.test", "commit", "-qm", "old")
+        (self.root / "Jenkinsfile").write_text("pipeline {}\n")
+        self.assertEqual(d3()[0], "change", "an untracked Jenkinsfile counts for nothing")
+        git("add", "Jenkinsfile")
+        git("-c", "user.name=operator", "-c", "user.email=operator@example.test", "commit", "-qm", "ci")
+        state, detail = d3()
+        self.assertEqual(state, "skip")
+        self.assertIn("Jenkinsfile", detail)
+        code, out = self.run_verb(apply=True)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.row()["ci"], "github")
+        from sd_db import repos
+
+        repos.set_ci(self.connection, str(self.root), "local")
+        self.assertEqual(d3()[0], "ok")
+
     def test_a_run_stopped_after_any_step_finishes_on_the_next(self) -> None:
         first = self.plan()
         changes = [(step.key, step.subject) for step in first.steps if step.state == "change"]
