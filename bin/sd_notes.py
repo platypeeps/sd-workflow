@@ -48,6 +48,14 @@ def item_id(text: str) -> int:
 ITEM_HELP = "the item id, as 234, sd:234 or item:234"
 
 
+def note_kind(text: str) -> str:
+    """A note kind, with `followup`, the action kind's old word, read as `action`.
+
+    Standing operator and job text still writes `--kind followup` (sd:11276).
+    """
+    return "action" if text == "followup" else text
+
+
 def note_id(text: str) -> int:
     """A note id as `sd-note add` printed it."""
     try:

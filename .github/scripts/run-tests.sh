@@ -14,8 +14,8 @@
 # Env:
 #   PYTHON_BIN     interpreter to run (default: python3)
 #   TEST_WORKERS   workers (default: all CPUs in CI; locally sd.gate_workers,
-#                  else the CPUs over the machine's gate cap, at least one;
-#                  half the CPUs with no cap)
+#                  else five eighths of the CPUs over the machine's gate cap,
+#                  rounded up; no cap reads as a cap of two)
 #
 # sd:1955. Locally the shards also run at `nice -n 10`, so the runner daemon,
 # the dashboard and the sessions run first. CI gets every CPU at normal
@@ -32,6 +32,10 @@
 # sd:9925. `sd.gate_workers` (read by `bin/sd_gate_slots.py workers`) sets the
 # count by hand: at a cap of 8 the rule gives 2 each, and the pack gate went
 # from 28 to 51 minutes with the CPU half idle (2026-11-21).
+# sd:11819. The CPUs over the cap still overran: two gates at 8 workers on 16
+# CPUs read a load5 of 48, while 5 each held it at 18 or less (2026-12-02).
+# Each shard starts git and Python children, so a worker loads more than one
+# CPU. The rule now takes five eighths of that share, rounded up.
 set -uo pipefail
 
 REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -82,11 +86,10 @@ else
     case "$pool" in
       '' | *[!0-9]*) pool=0 ;;
     esac
-    if [ "$pool" -gt 0 ]; then
-      TEST_WORKERS=$((cores / pool))
-    else
-      TEST_WORKERS=$((cores / 2))
-    fi
+    # sd:11819: five eighths of the CPUs over the cap, rounded up; no
+    # cap reads as two gates.
+    [ "$pool" -gt 0 ] || pool=2
+    TEST_WORKERS=$(((cores * 5 + 8 * pool - 1) / (8 * pool)))
     if [ -f "$REPO_ROOT/bin/sd_gate_slots.py" ]; then
       set_workers="$("$toolchain_python" "$REPO_ROOT/bin/sd_gate_slots.py" workers)" || set_workers=
       case "$set_workers" in '' | *[!0-9]*) ;; *) TEST_WORKERS="$set_workers" ;; esac

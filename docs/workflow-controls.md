@@ -28,9 +28,9 @@ progress belongs to the database.
 | Change task status | Item screen, or `sd task status ID STATUS` |
 | Close or reopen an idea | Item screen, or `sd task status ID done --reason TEXT` and `sd task status ID planning` — for an `idea` that is no writing piece and no vault row (`sd_db.workflow.hand_idea`); the reason is optional |
 | Close a task or followup nobody will do | `sd task cancel ID --reason TEXT` — `done` with a `cancelled` receipt, as `sd work cancel` writes; a finding carried to the row reopens |
-| Record and resolve a followup | Item notes, or `sd task note ID TEXT --kind followup` / `sd note resolve NOTE_ID` — a note on a done item prints an advisory naming its delivery, and still lands |
+| Record and resolve an action | Item notes, or `sd task note ID TEXT --kind action` / `sd note resolve NOTE_ID` — a note on a done item prints an advisory naming its delivery, and still lands |
 | Answer a question | The Decisions buttons, or `sd task note ID TEXT --kind decision --answers NOTE_ID` — records `Ruling on note #NOTE_ID: TEXT` and resolves the question in one write; it refuses a note that is not an open question on that item, and a review batch's question |
-| See the same inventory as the dashboard | `sd today` — a one-line summary, then ten tables in one order: attention, operations on this machine (each open report line that names this host, then the gate line), decisions (each with the note id `--answers` takes), landing now (position and the time each entry started or was queued), delivered in the last 24 hours by a merged PR or verified delivery (PR, merge commit, landed time, then a `+N closed by hand` line), planned (due after today), blocked, unscheduled, followups, each capped at five rows (`--all` lifts the cap), then all due and active work. An empty table prints its heading with `(0)`. `--only NAME`, repeatable, keeps one repository's rows by short name, or `fleet` for items in none, in every section, count and `--json`. `sd today --json` and `sd store items --json` give the work rows; `sd_db.today` gives every section as plain rows; the `sd-next` skill turns it into the operator's status |
+| See the same inventory as the dashboard | `sd today` — a one-line summary, then ten tables in one order: attention, operations on this machine (each open report line that names this host, then the gate line), decisions (each with the note id `--answers` takes), landing now (position and the time each entry started or was queued), delivered in the last 24 hours by a merged PR or verified delivery (PR, merge commit, landed time, then a `+N closed by hand` line), planned (due after today), blocked, unscheduled, actions (open action notes), each capped at five rows (`--all` lifts the cap), then all due and active work. An empty table prints its heading with `(0)`. `--only NAME`, repeatable, keeps one repository's rows by short name, or `fleet` for items in none, in every section, count and `--json`. `sd today --json` and `sd store items --json` give the work rows; `sd_db.today` gives every section as plain rows; the `sd-next` skill turns it into the operator's status |
 | Relink a moved work artifact | Item screen, or `sd work relink ID PATH` |
 | Cancel repository work | Item screen, or `sd work cancel ID --reason TEXT` |
 | Record verified code delivery | `sd work deliver ID FULL_COMMIT_SHA` |
@@ -58,21 +58,20 @@ progress belongs to the database.
 Capture defaults to Task. Followup, Comment, Question, Decision and Proposal
 require a Related item; the short inline CLI hint follows that selection.
 `sd task note` defaults to Comment and accepts all five note kinds through
-`--kind`. Use `--kind followup` for an action that should appear in Today.
+`--kind`. Use `--kind action` for work still owed that should appear in Today.
 
-Two of those five words are also item kinds, and Capture's list is the note
-side of both. `sd task note <item> --kind followup` hangs a followup off an
-item and resolves against it; `sd task add --kind followup` files one that
-has no parent item and is worked in its own right, and it needs no Related
-item because there is no parent. The test of which half you want is whether
-the followup should survive the item it was filed against being deleted: the
-note does not, the item does. The item half is otherwise a task -- it takes
+`followup` is an item kind only: `sd task add --kind followup` files one that
+has no parent item and is worked in its own right, so it survives the item it
+was filed against being deleted. Work still owed on an item is an `action`
+note, which `sd note resolve` closes; migration 056 (sd:11276) renamed that
+note kind from `followup`, so the word has one meaning. The item is otherwise
+a task -- it takes
 the registered checkout enclosing cwd (`--no-repo` files it against none), and
 `sd task edit` changes its title, body, priority, due date and checkout.
-`proposal` is the same collision with only one live half: the
+`proposal` is a word in both lists with only one live half: the
 note exists, the item kind is reserved and nothing creates it, so neither
 `sd task add --kind` nor `sd task edit --kind` offers it. The other three --
-Comment, Question, Decision -- are notes and nothing else. [docs/sd-db-reference.md](sd-db-reference.md#the-item-kinds-and-the-two-words-called-followup)
+Comment, Question, Decision -- are notes and nothing else. [docs/sd-db-reference.md](sd-db-reference.md#the-item-kinds-and-the-note-kinds)
 holds the full table of both closed lists.
 
 The `sd` launcher is installed at `~/bin/common/sd` and is also managed by the

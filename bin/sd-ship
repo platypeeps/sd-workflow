@@ -461,6 +461,20 @@ def moment() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def dated(root: pathlib.Path, head: str, onto: str) -> list[str]:
+    """`env` pinning the committer date of a prepare's rewrite of `head` onto `onto` (sd:11972).
+
+    Dated by its inputs, as `join_train` is, not now: a retry from the same
+    queued head writes the same commits, so the head it reviewed is still the
+    head it offers, and the review is not orphaned.
+    """
+    when = max(int(git(root, "show", "-s", "--format=%ct", each)) for each in (head, onto))
+    # The environment sd_lib's git runs under: no fsmonitor daemon to start and wait on, no prompt (sd:2993).
+    plain = {**sd_lib.without_fsmonitor(os.environ), "GIT_TERMINAL_PROMPT": "0"}
+    return ["env", *(f"{key}={value}" for key, value in plain.items() if os.environ.get(key) != value),
+            f"GIT_COMMITTER_DATE={when} +0000"]
+
+
 def current_head(root: pathlib.Path) -> str:
     if git(root, "status", "--porcelain", "--untracked-files=all"):
         raise Refusal("checkout has uncommitted changes; commit enumerated paths before preparing",
@@ -697,7 +711,7 @@ def settled_followups(connection: sqlite3.Connection, item: int) -> set[int]:
     leaves a followup open, which is safe; a false one hides work.
     """
     return {row[0] for row in connection.execute(
-        "SELECT id, session, body FROM note WHERE item = ? AND kind = 'followup' AND resolved_at IS NULL", (item,))
+        "SELECT id, session, body FROM note WHERE item = ? AND kind = 'action' AND resolved_at IS NULL", (item,))
         if sd_lane.lane_note(row[1], row[2])}
 
 
@@ -3106,9 +3120,10 @@ class Ship(SharedReview):
                           next_action=f"Run git merge origin/{base}, resolve the conflict, commit, then run prepare again.")
         return current_head(self.root)
 
-    def abort_catch_up(self, head: str) -> None:
-        """Abort a conflicted catch-up merge and drop any merge-back before it, so the branch is at `head` again."""
-        sd_lib.git_output(["merge", "--abort"], self.root)
+    def abort_catch_up(self, head: str, verb: str = "merge") -> None:
+        """Abort a conflicted catch-up `verb` (merge or rebase) and drop any merge-back before it, so the branch
+        is at `head` again."""
+        sd_lib.git_output([verb, "--abort"], self.root)
         if current_head(self.root) != head:
             git(self.root, "reset", "--keep", head)
 
@@ -3323,7 +3338,7 @@ class Ship(SharedReview):
         if getattr(self.args, "catch_up", False) and onto != git(self.root, "rev-parse", remote):
             onto = git(self.root, "rev-parse", remote)
             self.rebase_onto(head, onto)
-        self.relink(onto, (self.state.get("rebase_tip") or {}).get("commit"))
+        self.relink(onto, (self.state.get("rebase_tip") or {}).get("commit"), queued)
         commits = git(self.root, "rev-list", "--reverse", f"{onto}..HEAD").split()
         if not commits:
             raise Refusal(f"{self.branch} lands no commit on {base}", code="empty_branch", boundary="input",
@@ -3335,7 +3350,8 @@ class Ship(SharedReview):
         original = stored["message"] if stored.get("commit") == tip else git(self.root, "show", "-s", "--format=%B", tip)
         message, _ = self.compose_tip(original, onto, len(commits), tip)
         if message.strip() != git(self.root, "show", "-s", "--format=%B", tip).strip():
-            run(self.root, ["git", "commit", "--amend", "--no-verify", "--allow-empty", "--file=-"], input=message)
+            run(self.root, [*dated(self.root, queued, onto), "git", "commit", "--amend", "--no-verify",
+                            "--allow-empty", "--file=-"], input=message)
         head = current_head(self.root)
         # `from` is the head this prepare rewrote: the lane follows the rewrite by it, not by guessing (sd:10223).
         self.save(rebase_tip={"commit": head, "message": original, "from": queued}, landed_commits=len(commits))
@@ -3343,16 +3359,23 @@ class Ship(SharedReview):
 
     def rebase_onto(self, head: str, onto: str, *flags: str) -> None:
         """`git rebase` onto `onto`; a conflict aborts, puts the branch back at `head` and refuses."""
-        if sd_lib.git_output(["-c", "sequence.editor=true", "rebase", *flags, "--no-autostash", "--no-verify", onto],
-                             self.root) is None:
-            sd_lib.git_output(["rebase", "--abort"], self.root)
-            if current_head(self.root) != head:
-                git(self.root, "reset", "--keep", head)
+        argv = [*dated(self.root, head, onto), "git", "-c", "sequence.editor=true", "rebase", *flags,
+                "--no-autostash", "--no-verify", onto]
+        try:
+            failed = completed_process(self.root, argv, answers=frozenset(range(256))).returncode != 0
+        except Refusal as unfinished:
+            # Git did not finish (a timeout, no git): no conflict was found, so none is reported (sd:11972 review).
+            self.abort_catch_up(head, "rebase")
+            raise Refusal(f"rebasing {self.branch} onto {onto[:12]} did not finish: {unfinished}; the branch "
+                          "is unchanged", code="command_unavailable", boundary="runtime",
+                          state="retryable_failure", next_action="Run prepare again.") from None
+        if failed:
+            self.abort_catch_up(head, "rebase")
             raise Refusal(f"rebasing {self.branch} onto {onto[:12]} conflicts; the branch is unchanged",
                           code="merge_conflict", boundary="ci", state="operator_decision",
                           next_action=f"Run git rebase {onto[:12]}, resolve the conflict, then run prepare again.")
 
-    def relink(self, onto: str, prepared: str | None) -> None:
+    def relink(self, onto: str, prepared: str | None, queued: str) -> None:
         """Rewrite each commit after `onto` whose message carries a closing trailer (`without_closes`).
 
         Same trees and authors; a commit with nothing to change and an unchanged parent is kept as it is,
@@ -3371,8 +3394,9 @@ class Ship(SharedReview):
                 parent = commit
                 continue
             name, email, date = git(self.root, "show", "-s", "--format=%an%x00%ae%x00%aI", commit).split("\0")
-            parent = run(self.root, ["env", f"GIT_AUTHOR_NAME={name}", f"GIT_AUTHOR_EMAIL={email}",
-                                     f"GIT_AUTHOR_DATE={date}", "git", "commit-tree", f"{commit}^{{tree}}",
+            parent = run(self.root, [*dated(self.root, queued, onto), f"GIT_AUTHOR_NAME={name}",
+                                     f"GIT_AUTHOR_EMAIL={email}", f"GIT_AUTHOR_DATE={date}",
+                                     "git", "commit-tree", f"{commit}^{{tree}}",
                                      "-p", parent, "-F", "-"], input=changed + "\n")
         if parent != current_head(self.root):
             git(self.root, "reset", "-q", "--keep", parent)

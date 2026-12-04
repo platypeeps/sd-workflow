@@ -224,7 +224,7 @@ class TheRowDecides(Fixture):
 
         connection = self.seed("in_progress")
         row = sd_db.writes.item_by_external(connection, sd_lib.ITEM_ROW_SOURCE, self.identity())
-        note = sd_db.add_note(connection, row["id"], "followup", "Keep the original history")
+        note = sd_db.add_note(connection, row["id"], "action", "Keep the original history")
         moved = self.work / "2026-09-08-renamed"
         self.item.rename(moved)
         progress.relink_artifact(connection, row["id"], "docs/work/2026-09-08-renamed/prd.md", who="user")

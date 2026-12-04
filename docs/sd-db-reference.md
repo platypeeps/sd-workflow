@@ -549,7 +549,7 @@ A blind batch never reads `accept`, because its labeller saw no proposal.
 `state.kind` has no CHECK since migration 031 (sd:3506): `writes.STATE_KINDS` is its one list, and `writes.record_state` refuses a kind outside it.
 A list the library validates gets no CHECK: SQLite cannot alter one, so each new kind used to rebuild the whole table.
 
-## The item kinds, and the two words called `followup`
+## The item kinds and the note kinds
 
 `item.kind` is a closed list, guarded by a CHECK. Five values:
 
@@ -567,12 +567,12 @@ Its `fields.area` says whose it is: `sd task add --kind idea --area work`.
 Migration 051 (sd:11217) folded `work-idea` into `idea` with area `work`, and `personal-idea` with area `personal`.
 `sd task add --kind work-idea` is refused and names the new form.
 
-`note.kind` is its own closed list of seven: `followup`, `decision`, `proposal`, `question`, `comment`, `exec` and `status_change`.
-Only `followup` is in both lists. Migration 032 (sd:3510) dropped the `proposal` and `dep` item kinds: neither had a producer or a row.
+`note.kind` is its own closed list of seven: `action`, `decision`, `proposal`, `question`, `comment`, `exec` and `status_change`.
+No word is in both lists since migration 056 (sd:11276) renamed the `followup` note kind `action`. Migration 032 (sd:3510) dropped the `proposal` and `dep` item kinds: neither had a producer or a row.
 Migration 046 (sd:7004) moved every `personal` and `skill-review` row to `task` and dropped both kinds.
 A to-do is a task in a repository; the catalogue files a skill review as a `task` whose `fields.skill_review.action` is `review` (`skills_catalog.is_review`).
 
-- A `followup` note hangs off an item and is resolved against it (`sd task note <item> --kind followup`).
+- An `action` note hangs off an item and is resolved against it (`sd task note <item> --kind action`).
   A `followup` item stands on its own (`sd task add --kind followup`).
   If it makes no sense with the parent deleted, it is a note.
 - A `proposal` is a note: `sd task note <item> --kind proposal` records one, and `reads.brief_notes` carries it into a brief.

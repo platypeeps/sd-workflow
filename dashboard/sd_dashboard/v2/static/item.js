@@ -15,8 +15,8 @@ addEventListener('DOMContentLoaded', () => {
     empty: () => !ID ? 'This address names no item.' : TD.DET.failed[ID] ? `#${ID} was not read: ${TD.DET.failed[ID]}.` : `Reading #${ID}…`,
     more: () => "" });
 
-  const LABEL = { comment: 'Comment', decision: 'Decision', question: 'Question', followup: 'Followup', status_change: 'Status' };
-  const note = n => html`<li><span class="meta"><b>${LABEL[n.kind] || n.kind}</b>${n.kind === 'followup' ? (n.resolved ? ' · resolved' : ' · open') : ''}
+  const LABEL = { comment: 'Comment', decision: 'Decision', question: 'Question', action: 'Action', status_change: 'Status' };
+  const note = n => html`<li><span class="meta"><b>${LABEL[n.kind] || n.kind}</b>${n.kind === 'action' ? (n.resolved ? ' · resolved' : ' · open') : ''}
     · <time class="rel" datetime="${n.at}"></time>${n.session ? ` · ${n.session}` : ''}</span><p class="prose">${n.body}</p></li>`;
   function draw() {
     if (!DOC) {
