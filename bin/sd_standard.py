@@ -393,6 +393,7 @@ def ci_kept(row: Any, jenkins: bool) -> str | None:
 
 def row_ci_step(connection: Any, row: Any, *, jenkins: bool) -> Step:
     """D3: `ci` local, unless `ci_kept` says why not."""
+    sd_lib.import_sd_db()
     from sd_db import repos  # noqa: PLC0415
 
     kept, ci = ci_kept(row, jenkins), repos.policy_ci(row["declarations"])

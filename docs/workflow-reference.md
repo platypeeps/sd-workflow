@@ -104,7 +104,7 @@ A repository whose `repo.ci` row says `local` runs no GitHub Actions.
 That covers the sd-db row, GitHub merge and protection settings, Actions as `sd ci local` sets them, and the untracked fleet files.
 It previews an unmanaged row too, and sets `managed` and `runner_merge` last, after every other step held.
 It writes no ruleset, never turns Dependabot alerts on (off is a kept choice), and changes no GitHub setting outside `sd.fleet_owners`.
-A checkout that tracks a `Jenkinsfile`, or a policy that declares jenkins checks, keeps its `ci` (sd:11975).
+A checkout that tracks a `Jenkinsfile`, or a policy that declares jenkins checks, keeps its `ci`.
 There it requires no `sd/local-gate`, leaves the workflows on, and stamps for the `ci` the row keeps: no merge posts that status.
 
 Switch a repository with `sd ci local`, run from its checkout.
