@@ -74,6 +74,16 @@ class OversizeTests(ReviewFixture):
         self.assertEqual(result["status"], "clean")
         self.assertEqual(result["input_manifest"]["status"], "within_limit")
 
+    def test_unreadable_material_is_reported_not_a_crash(self):
+        """sd:12243: a material read that fails names itself in the manifest; the request digest still forms."""
+        root = self.make_repo()
+        (root / "change.py").write_text("small change")
+        with mock.patch.object(sd_review, "collect_material", side_effect=ValueError("review patch and path inventory disagree")):
+            result = sd_review.review(root, namespace(), FakeRunner(), self.environment(), self.chatgpt_home())
+        self.assertEqual(result["input_manifest"]["status"], "unreadable")
+        self.assertIn("disagree", result["input_manifest"]["error"])
+        self.assertRegex(result["request_sha256"], r"^[0-9a-f]{64}$")
+
     def test_oversize_is_advisory_without_gate_provider_or_meter(self):
         root = self.make_repo()
         registry = self.registry_home / ".local/share/sd/providers.yaml"
@@ -189,6 +199,30 @@ class OversizeTests(ReviewFixture):
         self.assertEqual(len(grouped), len(set(grouped)))
         self.assertEqual(set(grouped), expected)
         self.assertEqual(plan["measured_bytes"], len(("prompt" + material + "overhead").encode()))
+
+    def test_a_symlink_that_becomes_a_file_is_one_entry_with_both_halves(self):
+        """sd:12243: a type change gives git two patch pieces for one path; both go as that path's entry."""
+        for scope in ("worktree", "branch"):
+            with self.subTest(scope=scope):
+                root = self.make_repo(scope)
+                (root / "rules.md").write_text("the rules\n")
+                os.symlink("rules.md", root / "AGENTS.md")
+                subprocess.run(["git", "add", "-A"], cwd=root, check=True, capture_output=True, env=clean_environment())
+                subprocess.run(["git", "commit", "--quiet", "-m", "link"], cwd=root, check=True, capture_output=True, env=clean_environment())
+                if scope == "branch":
+                    subprocess.run(["git", "checkout", "--quiet", "-b", "typechange"], cwd=root, check=True, capture_output=True, env=clean_environment())
+                (root / "AGENTS.md").unlink()
+                (root / "AGENTS.md").write_text("the rules, now here\n")
+                (root / "README.md").write_text("edited\n")
+                if scope == "branch":
+                    subprocess.run(["git", "commit", "--quiet", "-am", "file"], cwd=root, check=True, capture_output=True, env=clean_environment())
+                subject = sd_review.resolve_subject(root, scope)
+                material, entries = sd_review.sd_review_material.collect_review_material(root, subject)
+                self.assertEqual([entry["path"] for entry in entries], list(subject.paths))
+                self.assertEqual(set(subject.paths), {"AGENTS.md", "README.md"})
+                self.assertEqual(sum(entry["bytes"] for entry in entries), len(material.encode()))
+                self.assertIn("-rules.md", material)
+                self.assertIn("+the rules, now here", material)
 
     def test_folder_rename_is_sent_as_rename_records_with_both_paths(self):
         """sd:2400: a moved file costs a rename record, not a full delete and a full add."""
