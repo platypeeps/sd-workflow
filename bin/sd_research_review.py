@@ -995,7 +995,7 @@ def committed_target(repo):
     On disk is not enough: the commit of the new CLAUDE.md would import nothing (lane review of sd:11731).
     Outside a repository nothing is tracked or committed, so the verb lays as it always did."""
     try:
-        done = subprocess.run(["git", "ls-files", "-z", "--", "AGENTS.md"], cwd=repo, capture_output=True,
+        done = subprocess.run(["git", "ls-files", "-z", "--deduplicate", "--", "AGENTS.md"], cwd=repo, capture_output=True,
                               text=True, timeout=15, check=False)
     except (OSError, subprocess.SubprocessError):
         done = None

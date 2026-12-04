@@ -470,7 +470,7 @@ class Tree:
         """
         if self.commit is not None:
             return True
-        listed = sd_lib.git_output(["ls-files", "-z", "--", rel], self.root)
+        listed = sd_lib.git_output(["ls-files", "-z", "--deduplicate", "--", rel], self.root)
         if listed is None:
             raise Unread(rel)
         return listed != ""
