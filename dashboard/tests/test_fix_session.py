@@ -653,12 +653,13 @@ class TheGateRefresh(FixCase):
                 status, _, state = self.fix(item, refresh=gate)
                 self.assertEqual(status, 200, state)
                 sent = self.calls()[-1][3]
-                self.assertEqual(sent, fix_session.prompt("idea", item, refresh=gate, piece="2026/fixture"))
+                digest = __import__("sd_db").writing.piece_state(self.connection, item)["writing"]["gates"]["digest"]
+                self.assertEqual(sent, fix_session.prompt("idea", item, refresh=gate, piece="2026/fixture", digest=digest))
                 for line in said + ["Commit nothing", "publish nothing"]:
                     self.assertIn(line, sent)
                 self.assertEqual(state["fix"]["session"], session)
 
-    def commands(self, gate, item, values):
+    def commands(self, gate, item, values, digest):
         """Each `sd writing ...` line the gate's brief names, placeholders filled, parsed by the real verb's parser."""
         import argparse
         import re
@@ -672,7 +673,8 @@ class TheGateRefresh(FixCase):
         parser = argparse.ArgumentParser(exit_on_error=False)
         sd_writing.register(parser.add_subparsers(dest="group"))
         found = []
-        for line in re.findall(r"`(sd writing [^`]+)`", fix_session.prompt("idea", item, refresh=gate, piece="2026/fixture")):
+        for line in re.findall(r"`(sd writing [^`]+)`", fix_session.prompt("idea", item, refresh=gate, piece="2026/fixture",
+                                                                      digest=digest)):
             for name, value in values.items():
                 line = line.replace(name, value)
             self.assertNotRegex(line, r"<[a-z ]+>", "a placeholder the test does not fill")
@@ -691,27 +693,70 @@ class TheGateRefresh(FixCase):
         note = self.work / "note.md"
         note.write_text("Added one claim, sourced at https://example.test/source.\n")
         digest = writing.piece_state(self.connection, item)["writing"]["gates"]["digest"]
-        [reconcile] = self.commands("research", item, {"<file>": str(note)})
-        self.assertEqual((reconcile.verb, reconcile.artifact), ("reconcile", "research"))
+        get, reconcile = self.commands("research", item, {"<file>": str(note)}, digest)
+        self.assertEqual((get.verb, get.json, reconcile.verb, reconcile.artifact), ("get", True, "reconcile", "research"))
+        self.assertEqual(writing.piece_state(self.connection, item)["writing"]["gates"]["digest"], digest)
         writing.reconcile_companion(self.connection, item, reconcile.artifact, note=Path(reconcile.note_file).read_text())
         self.assertNotIn("research.md is missing, unstamped or stale against this draft",
                          writing.piece_state(self.connection, item)["writing"]["gates"]["problems"])
         (folder / "fact-check.md").write_text("| C1 | An argument. | supported |\n")
         findings = self.work / "findings.json"
         findings.write_text(json.dumps([{"id": "C1", "disposition": "open"}]))
-        gate, get = self.commands("factcheck", item, {
+        [gate] = self.commands("factcheck", item, {
             '"$(cat <file>)"': __import__("shlex").quote(findings.read_text()), "pass|fail": "fail",
-            "'<one line>'": "'one claim open'", "<digest>": digest})
-        self.assertEqual((gate.verb, get.verb, get.json), ("gate", "get", True))
-        # As `sd_writing.run` calls it: the flag's value is JSON, and `get --json` holds the digest where the brief says.
+            "'<one line>'": "'one claim open'"}, digest)
+        self.assertEqual((gate.verb, gate.reviewed_digest), ("gate", digest))
+        # As `sd_writing.run` calls it: the flag's value is JSON, and the digest is the one the brief names.
         writing.record_gate(self.connection, item, gate.artifact, verdict=gate.verdict, findings=json.loads(gate.findings_json),
                             reason=gate.reason, who="operator", reviewed_digest=gate.reviewed_digest)
         problems = writing.piece_state(self.connection, item)["writing"]["gates"]["problems"]
         self.assertIn("fact-check finding C1 is unresolved", problems)
         self.assertNotIn("fact-check has no explicit current gate record; record its verdict and findings", problems)
-        sent = fix_session.prompt("idea", item, refresh="factcheck", piece="2026/fixture")
+        sent = fix_session.prompt("idea", item, refresh="factcheck", piece="2026/fixture", digest=digest)
         self.assertIn('"id": "C1", "disposition": "open"', sent)
-        self.assertIn("`writing.gates.digest`", sent)
+
+    def test_a_brief_certifies_only_the_draft_read_at_launch(self):
+        """Review of build/sd-2906: a brief that reads the digest when it records certifies a draft edited during the
+        run, one the session never read. Each brief names the launch digest; a changed draft records nothing."""
+        from sd_db import writing
+
+        self.running()
+        item = self.piece()
+        folder = self.work / "content" / "2026" / "fixture"
+        (folder / "research.md").write_text("Research fixture report\n")
+        digest = writing.piece_state(self.connection, item)["writing"]["gates"]["digest"]
+        for gate in ("research", "factcheck"):
+            with self.subTest(gate=gate):
+                self.assertEqual(self.fix(item, refresh=gate)[0], 200)
+                sent = self.calls()[-1][3]
+                self.assertIn(digest, sent)
+        self.assertIn(f"--reviewed-digest {digest}", sent)
+        # The draft moves during the run: the gate line the brief names is refused, so nothing is certified.
+        (folder / "index.md").write_text("---\ntitle: Fixture piece\nstatus: review\n---\n\n## Draft\n\nAnother.\n")
+        (folder / "fact-check.md").write_text("| C1 | An argument. | supported |\n")
+        with self.assertRaisesRegex(Exception, "must match the current draft"):
+            writing.record_gate(self.connection, item, "fact-check", verdict="pass", findings=[], reason="ok",
+                                who="operator", reviewed_digest=digest)
+
+    def test_research_runs_before_a_draft_and_stamps_nothing_then(self):
+        """Review of build/sd-2906: research needs no draft, but `sd writing reconcile` does. With no draft the
+        research brief skips the stamp; Fact-check, which checks a draft, is refused."""
+        self.running()
+        item = self.piece()
+        folder = self.work / "content" / "2026" / "fixture"
+        (folder / "index.md").write_text("---\ntitle: Fixture piece\nstatus: review\n---\n\nNotes only.\n")
+        (folder / "research.md").write_text("Research fixture report\n")
+        status, _, said = self.fix(item, refresh="research")
+        self.assertEqual(status, 200, said)
+        sent = self.calls()[-1][3]
+        self.assertIn("sd-research", sent)
+        self.assertNotIn("sd writing reconcile", sent)
+        self.assertIn("no draft yet", sent)
+        launched = len(self.calls())
+        status, _, said = self.fix(item, refresh="factcheck")
+        self.assertEqual(status, 400, said)
+        self.assertIn("has no draft to check", said["error"])
+        self.assertEqual(len(self.calls()), launched)
 
     def test_fact_check_waits_for_research_which_its_gate_record_needs(self):
         """`sd writing gate` refuses without research.md, so a fact-check session started before it could record nothing."""

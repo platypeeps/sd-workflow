@@ -61,8 +61,11 @@ posts Fix with `{"refresh": "research"}` or `{"refresh": "factcheck"}`,
 and claude runs the skill in the piece's repository. Research stamps
 `research.md` with `sd writing reconcile`; Fact-check saves its ledger
 as `fact-check.md` and records the verdict with `sd writing gate`,
-since the lamps read those. Fact-check is off until `research.md`
-exists: its gate record needs it. The piece's
+since the lamps read those. Each brief names the draft's digest at
+launch: Research stamps nothing, and the gate refuses Fact-check's
+record, when the draft changed during the run. Research runs before a
+draft exists and then stamps nothing. Fact-check is off until a draft
+and `research.md` exist: its gate record needs both. The piece's
 `refreshing` says when a run started; it is off until the report lands,
 or an hour after the start. A report's view opens it in the editor's evidence
 pane, read only from `GET /api/writing/<id>/<gate>`

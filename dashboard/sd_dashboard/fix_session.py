@@ -92,12 +92,15 @@ APPLY = ("Apply the adversarial review of piece sd:{id}. Read `sd task show {id}
          "nothing and publish nothing.")
 #: Research and Fact-check on a piece (sd:11632): the gate's report and the text its session starts on. Each run leaves
 #: what the lamp reads, not only the skill's answer: research.md stamped with `sd writing reconcile`, and fact-check.md
-#: with its verdict recorded by `sd writing gate`. The piece is checked against `PIECE` first.
+#: with its verdict recorded by `sd writing gate`. The piece is checked against `PIECE` first. `{digest}` is the draft's
+#: digest at launch: a session certifies only the draft it read, never one edited during the run (build/sd-2906 review).
 REFRESH = {
     "research": ("research.md", (
         "Use the sd-research skill with `piece={piece}` on piece sd:{id}; it writes {folder}/{piece}/research.md. "
-        "Skip its stage step: leave its stage as it is. Then stamp the report against the current draft: write which "
-        "claims this run added and where each is sourced to a note file, and run `sd writing reconcile --piece {piece} "
+        "Skip its stage step: leave its stage as it is. Then stamp the report against the draft you read, digest "
+        "{digest}: first read `writing.gates.digest` in `sd writing get --piece {piece} --json`; when it is not "
+        "{digest}, the draft changed during the run, so stamp nothing and say so. Otherwise write which claims this "
+        "run added and where each is sourced to a note file, and run `sd writing reconcile --piece {piece} "
         "--artifact research --note-file <file>`. Commit nothing, stage nothing and publish nothing.")),
     "factcheck": ("fact-check.md", (
         "Use the sd-fact-check skill with `input={folder}/{piece}/index.md` on piece sd:{id}. Save its whole claim "
@@ -105,10 +108,14 @@ REFRESH = {
         "that is not supported, as a JSON list `[{{\"id\": \"C1\", \"disposition\": \"open\"}}]` in a file, `[]` "
         "for none. The flag takes the JSON itself, not a file name, so run "
         "`sd writing gate --piece {piece} --artifact fact-check --verdict pass|fail --findings-json \"$(cat <file>)\" "
-        "--reason '<one line>' --reviewed-digest <digest>`, the digest being `writing.gates.digest` in "
-        "`sd writing get --piece {piece} --json`; pass only when every claim is supported. Edit nothing else. Commit "
-        "nothing, stage nothing and publish nothing.")),
+        "--reason '<one line>' --reviewed-digest {digest}`, {digest} being the draft you checked; pass only when every "
+        "claim is supported. When the draft changed during the run the gate refuses: record nothing else and say so. "
+        "Edit nothing else. Commit nothing, stage nothing and publish nothing.")),
 }
+#: Research with no draft yet: `sd writing reconcile` needs one to stamp against, so the run stamps nothing.
+UNDRAFTED = ("Use the sd-research skill with `piece={piece}` on piece sd:{id}; it writes {folder}/{piece}/research.md. "
+             "Skip its stage step: leave its stage as it is. The piece has no draft yet, so stamp nothing: a later "
+             "Refresh research stamps the report once a draft exists. Commit nothing, stage nothing and publish nothing.")
 PIECE = re.compile(r"[0-9]{4}/[A-Za-z0-9][A-Za-z0-9._-]*")
 #: How long a started refresh counts as running when its report has not landed: a session that died frees the gate.
 RUNNING = 3600
@@ -151,11 +158,12 @@ def row_prompt(kind: str, *, source: str = "") -> str:
 
 
 def prompt(kind: str, item: int, *, grill: str | None = None, apply: bool = False, refresh: str | None = None,
-           piece: str = "", folder: str = "content") -> str:
+           piece: str = "", folder: str = "content", digest: str = "") -> str:
     """The text the new session starts on: a piece's gate refresh, grill step or Apply review, a debug session for a
     report, else a builder."""
     if refresh:
-        return REFRESH[refresh][1].format(piece=piece, folder=folder, id=int(item))
+        text = REFRESH[refresh][1] if digest else UNDRAFTED
+        return text.format(piece=piece, folder=folder, id=int(item), digest=digest)
     text = {"ask": GRILL, "apply": ANSWERS}.get(grill) or (APPLY if apply else DEBUG if kind == "report" else BUILD)
     return text.format(id=int(item))
 
@@ -204,8 +212,7 @@ def start(connection, item: int, *, expected_revision: str, who: str, grill: str
             _grillable(row, state["notes"], grill)
         if apply:
             _reviewed(connection, row)
-        if refresh:
-            _refreshable(row, state["notes"], refresh)
+        digest = _refreshable(connection, row, state["notes"], refresh) if refresh else ""
         directory = checkout(row)
         session = (f"refresh-{refresh}" if refresh else {"ask": "grill", "apply": "apply-answers"}.get(grill)
                    or ("apply-review" if apply else "debug" if row["kind"] == "report" else "builder"))
@@ -214,7 +221,8 @@ def start(connection, item: int, *, expected_revision: str, who: str, grill: str
             raise workflow.WorkflowError(f"item {item} {waiting}; Fix starts no builder until then")
         folder = "content-parked" if (row.get("path") or "").startswith("content-parked/") else "content"
         pane = _launch(directory, f"sd-{item}", prompt(row["kind"], item, grill=grill, apply=apply, refresh=refresh,
-                                                        piece=row.get("piece") or "", folder=folder))
+                                                        piece=row.get("piece") or "", folder=folder,
+                                                        digest=digest))
         if isinstance(pane, tuple):
             return _noted(connection, item, who, *pane)
         where = paths.key(str(directory))
@@ -254,8 +262,9 @@ def _grillable(row: dict, notes: list[dict], grill: str) -> None:
         raise workflow.WorkflowError("no grill question is answered yet; answer one grill question first")
 
 
-def _refreshable(row: dict, notes: list[dict], gate: str) -> None:
-    """A gate refresh's item: a piece with a well-formed name and no refresh of that gate running; else `WorkflowError`."""
+def _refreshable(connection, row: dict, notes: list[dict], gate: str) -> str:
+    """A gate refresh's item: a piece with a well-formed name and no refresh of that gate running; else `WorkflowError`.
+    Returns the draft's digest now, the one the session reads, or "" when it has no draft."""
     from sd_db import writing
 
     if row["kind"] != "idea" or row.get("piece") is None:
@@ -272,6 +281,10 @@ def _refreshable(row: dict, notes: list[dict], gate: str) -> None:
     if started := refreshing(notes, files, gate):
         raise workflow.WorkflowError(f"a {gate} refresh is running since {started}; wait for {REFRESH[gate][0]}, "
                                      f"or {RUNNING // 60} minutes after the start")
+    digest = writing.piece_state(connection, row["id"])["writing"]["gates"]["digest"] or ""
+    if gate == "factcheck" and not digest:
+        raise workflow.WorkflowError(f"{row['piece']} has no draft to check; write its '## Draft' first")
+    return digest
 
 
 def _reviewed(connection, row: dict) -> None:

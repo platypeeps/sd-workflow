@@ -1217,6 +1217,10 @@ DOC.ideas.areas = { Personal: 157, Work: 50 }; window.PAGE_AGAIN.run(); await fl
         out = self.run_page("R.off = [cmd('piece.factcheck').when(C.get('11')), cmd('piece.research').when(C.get('11'))];",
                             prelude="DOC.pieces[0].files['research.md'] = null;\n")
         self.assertEqual(out["R"]["off"], ["research.md is missing; run Refresh research first", True])
+        # Review of build/sd-2906: research needs no draft, so Research runs before one; Fact-check checks a draft.
+        out = self.run_page("R.off = [cmd('piece.research').when(C.get('11')), cmd('piece.factcheck').when(C.get('11'))];",
+                            prelude="DOC.pieces[0].words = 0;\n")
+        self.assertEqual(out["R"]["off"], [True, "no draft yet"])
 
     def test_each_gate_row_links_its_drive_copy_or_says_why_not(self):
         """pack sd:7243: each gate row has a Drive icon. A delivered copy is a link that opens in a new tab; a queued
