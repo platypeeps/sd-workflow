@@ -15,10 +15,10 @@ window.PAGE_VIEWS = [{ id: 'decisions', label: 'Decisions' }, { id: 'scoring', l
     const known = Object.keys(WHAT).filter(k => COUNTS[k]), sum = known.reduce((a, k) => a + COUNTS[k], 0);
     window.shell?.attention?.({ state: sum ? 'caution' : 'ok', n: sum, what: known.map(k => WHAT[k]).join(' and ') || 'decisions or questions' });
   };
-  // review.js sets its own Read again for the queue; this one runs it and reads Decisions too.
-  addEventListener('DOMContentLoaded', () => {
-    const queue = window.PAGE_AGAIN;
-    window.PAGE_AGAIN = { title: 'Read decisions, the review queue, ideas and followups again',
-      run: () => Promise.all([queue && queue.run(), window.decisions && window.decisions.load(), window.decideQueue && window.decideQueue.load()]) };
-  });
+  // review.js sets its own Read again for the queue, in a listener that runs after any this file adds; this one keeps
+  // what it sets and runs it with Decisions, Ideas and Followups (lead review of sd:11216).
+  let queue = null;
+  const again = { title: 'Read decisions, the review queue, ideas and followups again',
+    run: () => Promise.all([queue && queue.run(), window.decisions && window.decisions.load(), window.decideQueue && window.decideQueue.load()]) };
+  Object.defineProperty(window, 'PAGE_AGAIN', { configurable: true, get: () => again, set: v => { if (v !== again) queue = v; } });
 })();

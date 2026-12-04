@@ -74,6 +74,15 @@ class TheQueues(ScreenCase):
         # An idea or a followup waits on no ruling: the rail badge counts Decisions and Scoring only.
         self.assertTrue(all(a["n"] == 0 for a in out["attention"]), out["attention"])
 
+    def test_read_again_reads_ideas_too_when_scoring_sets_its_own_after_decide(self):
+        # Lead review of sd:11216: review.js's listener runs after decide.js's and replaced the wrapper, so Read again
+        # read Scoring alone. The wrapper takes the page's later Read again as the one it runs.
+        out = self.run_page("""window.PAGE_AGAIN = { title: 'scoring', run: () => { R.scoring = (R.scoring || 0) + 1; } };
+R.title = window.PAGE_AGAIN.title; window.decideQueue.load = () => { R.queue = (R.queue || 0) + 1; };
+await window.PAGE_AGAIN.run();""")
+        self.assertEqual((out["R"].get("scoring"), out["R"].get("queue")), (1, 1))
+        self.assertIn("ideas and followups", out["R"]["title"])
+
     def test_the_ideas_tab_shows_the_oldest_idea_in_full_and_its_keys(self):
         out = self.run_page("R.card = ELS['idea-card'].html; R.tally = ELS['ideas-tally'].html;"
                             "R.keys = ['idea.promote', 'idea.park', 'idea.decline'].map(id => cmd(id).key);")
