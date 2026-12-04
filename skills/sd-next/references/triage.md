@@ -57,7 +57,7 @@ Budget: about 45 minutes. Follow `references/decide-ask-record.md` to decide, as
      A failure with code `member_cancelled_alone` is the exception: never `sd-ship lane retry N`, which checks the saved `closes` again and refuses.
      Queue it again with `sd-ship lane enqueue --build <build>`, which leaves that member out, or the long form without it.
    - A build whose item left its bundle: act on what its notes say. Close an item a builder found fixed, citing the fix (`sd task status N done --reason`);
-     add `--blocked-by` for an item it waits on; press it again once its ruling allows a build; cancel the build once its item is closed or rides another bundle.
+     add a wait with `--blocked-by`, naming every item `sd task show N` lists under `waits on:` plus the new one, as `--blocked-by` replaces the set; press it again once its ruling allows a build; cancel the build once its item is closed or rides another bundle.
    - An item that waits on an unfinished item with no `waits on:` line: add it with `--blocked-by`, so no press builds it early.
      An item whose `waits on:` items are all done builds as it is: no edit needed.
    - A stale build: retry it with `sd builds build N` if its item is still wanted; if the item is done or superseded, cancel it with `sd builds cancel <build> --if-revision <revision>` and put the reason in `sd task note N "<reason>"`.

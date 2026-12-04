@@ -16,9 +16,9 @@ Budget: about 20 minutes. Record in the workflow database only: no handoff file.
    - on the hub (`sd-db fence` reads `holder`): satellites lose the workflow database while it is down, so check that no satellite ship is mid-write, and when the database backup job last ran.
 2. Make each thing safe:
    - Let it finish if it ends within 15 minutes.
-   - A gate that will not end in time: stop it by its process group (`kill -- -<pgid>`), and note on the item that its lane entry needs `sd-ship lane retry N` after the reboot.
-   - Read auto-pickup's state first (`sd builds pickup`), then turn it off (`sd builds pickup off`) and note the state you read.
-     A queued build still starts when a builder slot opens: cancel each queued build that has not started (`sd builds cancel <build>`), noting it on its item so the press queues it again after the reboot.
+   - A gate this session holds that will not end in time: stop it by its process group (`kill -- -<pgid>`), and note on the item that its lane entry needs `sd-ship lane retry N` after the reboot.
+     Another session's gate or work: list it with what it waits on and when it ends; the reboot waits for it or for the operator.
+   - Leave auto-pickup as it is: it is one setting for the whole fleet. A builder that starts in the window is reaped after the reboot, and Retry builds it again.
    - A builder that will not end in time: note its item, run and worktree; the dispatcher reaps it after the reboot and Retry builds it again.
    - Commit finished work in this session's worktrees; note unfinished work on its item. Never delete unpushed work.
    - On the hub, run the database backup job when its last run is older than an hour.
@@ -30,5 +30,5 @@ Budget: about 20 minutes. Record in the workflow database only: no handoff file.
 
 1. Run the machine's service health check and setup status; restart any service still down or on an old build.
 2. Run `sd gate status --json` and `sd-ship lane list` per lane; retry each lane entry the reboot stopped.
-3. Turn auto-pickup back on only if the state read before the reboot was on (`sd builds pickup on`), and press again each build cancelled for the reboot (`sd builds build N`).
+3. Retry each build the reboot stopped (`sd builds build N`).
 4. Restart each lane watch and build watch the table listed.
