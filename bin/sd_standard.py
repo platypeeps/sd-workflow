@@ -3,9 +3,11 @@
 The standard is what the managed fleet holds today, read from its rows and
 from GitHub (design: system `docs/work/2026-10-21-manage-standard/design.md`):
 
-  * the sd-db row: `managed` yes, `runner_merge` auto, `ci` local (kept as
-    it is where the checkout tracks a Jenkinsfile), and the review
-    declaration's `copilot_review.automatic_deep` false;
+  * the sd-db row: `managed` yes, `runner_merge` auto, `ci` local, and the
+    review declaration's `copilot_review.automatic_deep` false. `ci` is
+    kept where the checkout tracks a Jenkinsfile or the policy declares
+    jenkins checks; protection, Actions and the stamp's workflows are then
+    left as they are, since no merge there posts `sd/local-gate`;
   * GitHub, for an owner in `sd.fleet_owners` only: squash commits built from
     PR_TITLE / PR_BODY, rebase merging off, head branches deleted on merge,
     Issues only where `policy.issues` reads or asks, no Wiki or Projects,
@@ -132,8 +134,9 @@ class Sources:
     call: sd_ci.Call
     connection: Any
     owners: tuple[str, ...]
-    #: `(root, remote) -> sd_fleet.Plan`, the stamp's plan of the checkout as it stands.
-    stamp: Callable[[pathlib.Path, str | None], Any]
+    #: `(root, remote, ci) -> sd_fleet.Plan`, the stamp's plan of the checkout as it stands, for the `ci`
+    #: the row holds once the standard ran.
+    stamp: Callable[[pathlib.Path, str | None, str], Any]
     #: The checkout's branch, and its default branch's name.
     branches: Callable[[pathlib.Path], tuple[str | None, str | None]]
 
@@ -276,7 +279,9 @@ def standard_actions(call: sd_ci.Call, branch: str, private: bool, active: list[
                  write=found_step.write) for found_step in found if found_step.state in ("ok", "change")]
 
 
-def github_steps(call: sd_ci.Call, repo: dict, takes_issues: bool) -> list[Step]:
+def github_steps(call: sd_ci.Call, repo: dict, takes_issues: bool, kept: str | None = None) -> list[Step]:
+    """`kept` is why D3 leaves `ci` off local (`ci_kept`): nothing then posts the local gate's status, so
+    G1 requires nothing and G9 turns nothing off."""
     branch = str(repo["default_branch"])
     private = repo.get("private") is True
     steps = [
@@ -288,6 +293,11 @@ def github_steps(call: sd_ci.Call, repo: dict, takes_issues: bool) -> list[Step]
         alerts_step(call),
         scanning_step(call, repo),
     ]
+    if kept:
+        return steps + [
+            Step("G1", "github", f"protection on {branch}", "skip", f"{kept}, so no merge posts {CONTEXT}; "
+                 "protection is left as it is"),
+            Step("G9", "github", "Actions", "skip", f"{kept}; the workflows are left as they are")]
     protection, active = protection_steps(call, branch, f"{repo.get('html_url') or 'the repository'}/settings/branches")
     # G9 waits on G1: workflows go off only once G1 makes sd/local-gate the required check, so a ruleset G1 leaves
     # alone, or protection it could not read, holds them on with their checks still required.
@@ -311,9 +321,9 @@ def open_stamp_item(connection: Any, path: str) -> int | None:
     return int(found[0]) if found else None
 
 
-def checkout_steps(root: pathlib.Path, row: Any, sources: Sources) -> list[Step]:
+def checkout_steps(root: pathlib.Path, row: Any, sources: Sources, ci: str = "local") -> list[Step]:
     try:
-        stamped = sources.stamp(root, row["remote"])
+        stamped = sources.stamp(root, row["remote"], ci)
     except (sd_fleet.FleetRefusal, OSError, ValueError) as error:
         return [Step("F1", "checkout", "fleet files", "unknown", f"not read: {error}")]
     steps: list[Step] = [Step("F1", "checkout", "fleet files", "skip", reason) for reason in stamped.refused]
@@ -365,16 +375,30 @@ def _file_stamp_item(connection: Any, path: str, paths: str) -> None:
 # --- the row ------------------------------------------------------------------
 
 
-def row_ci_step(connection: Any, row: Any, *, jenkins: bool) -> Step:
-    """D3: `ci` local, unless the policy declares jenkins or the checkout tracks a Jenkinsfile (sd:11975)."""
+def ci_kept(row: Any, jenkins: bool) -> str | None:
+    """Why D3 leaves the row's `ci` off local, or None when the standard's `ci` is local (sd:11975).
+
+    Read by every step that holds only under the local gate: G1's required status, G9's workflows and the
+    stamp's workflow files."""
+    sd_lib.import_sd_db()
     from sd_db import repos  # noqa: PLC0415
 
     ci = repos.policy_ci(row["declarations"])  # pack sd:7366: `policy.ci.provider`
     if ci == "jenkins":
-        return Step("D3", "row", "ci", "skip", "the policy declares jenkins checks")
+        return "the policy declares jenkins checks"
     if ci != "local" and jenkins:  # its first build must not hit the local gate
-        return Step("D3", "row", "ci", "skip", f"the checkout tracks a Jenkinsfile, so ci stays {ci}; "
-                    "`sd-db repo ci PATH local` moves it to the local gate")
+        return f"the checkout tracks a Jenkinsfile, so ci stays {ci}"
+    return None
+
+
+def row_ci_step(connection: Any, row: Any, *, jenkins: bool) -> Step:
+    """D3: `ci` local, unless `ci_kept` says why not."""
+    from sd_db import repos  # noqa: PLC0415
+
+    kept, ci = ci_kept(row, jenkins), repos.policy_ci(row["declarations"])
+    if kept:
+        return Step("D3", "row", "ci", "skip", kept if ci == "jenkins" else
+                    f"{kept}; `sd-db repo ci PATH local` moves it to the local gate")
     return Step("D3", "row", "ci", "ok" if ci == "local" else "change", "local", ci, "local",
                 None if ci == "local" else lambda: repos.set_ci(connection, row["path"], "local"))
 
@@ -460,11 +484,13 @@ def build_plan(root: pathlib.Path, sources: Sources) -> Plan:
         raise StandardRefusal(f"{slug}: this token has no admin on the repository, so its settings cannot be "
                               "changed")
     takes_issues = repos.issues_policy(sources.connection, row["path"]) != "off"
-    steps = (github_steps(sources.call, repo, takes_issues) if owned else
-             [Step("G", "github", "GitHub settings", "skip", "employer repository: its owner sets them")])
     # Tracked at HEAD, by its exact name: an untracked or renamed file runs no Jenkins build.
     jenkins = sd_lib.git_output(["ls-tree", "--name-only", "HEAD", "--", "Jenkinsfile"], root) == "Jenkinsfile"
-    steps += checkout_steps(root, row, sources) + row_steps(sources.connection, row, jenkins=jenkins)
+    kept = ci_kept(row, jenkins)
+    steps = (github_steps(sources.call, repo, takes_issues, kept) if owned else
+             [Step("G", "github", "GitHub settings", "skip", "employer repository: its owner sets them")])
+    steps += (checkout_steps(root, row, sources, repos.policy_ci(row["declarations"]) if kept else "local")
+              + row_steps(sources.connection, row, jenkins=jenkins))
     identity = {"path": str(row["path"]), "remote": str(row["remote"]), "slug": slug,
                 "branch": str(repo["default_branch"])}
     return Plan(str(row["path"]), slug, str(repo["default_branch"]), repo.get("private") is True, owned,
@@ -527,10 +553,10 @@ def live_sources(root: pathlib.Path, connection: Any) -> Sources:
     pin = sd_fleet.pack_pin(None)
     owners = sd_fleet.configured_owners()
 
-    def stamp_checkout(checkout: pathlib.Path, remote: str | None) -> Any:
+    def stamp_checkout(checkout: pathlib.Path, remote: str | None, ci: str) -> Any:
         return sd_fleet.plan_repo(checkout, remote, pin=pin, tree=sd_fleet.Tree(checkout, None),
                                   local_block=lambda text: installer.local_block_text(text)[0],
-                                  tracked=installer.path_is_tracked, ci="local", owners=owners)
+                                  tracked=installer.path_is_tracked, ci=ci, owners=owners)
 
     return Sources(sd_ci.gh_call(root), connection, owners, stamp_checkout, _branches)
 
