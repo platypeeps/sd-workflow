@@ -360,7 +360,9 @@ class KissAuditRuns(unittest.TestCase):
     def test_each_rerun_lookup_finishes_a_partial_grill(self):
         text = reference("sd-next", "kiss-audit.md")
         opening = text.split("## Open with", 1)[1].split("## 1. ", 1)[0]
-        self.assertIn("the walk closes no grill without it, so an unfinished one stays open", opening)
+        self.assertIn("The walk closes no grill without the mark, so an unfinished one stays open", opening)
+        # Lane review of sd:11199: a run that stopped after the mark left an answered grill open.
+        self.assertIn("when no question note on it is open, close it as step 5's last line says", opening)
         self.assertIn("When that item is not done and holds no `grill seeded` note, seed it as step 5 says", opening)
         seed = text.split("## 5. Seed the questions", 1)[1]
         self.assertIn("the walk closes the item only once it holds the mark", seed)
