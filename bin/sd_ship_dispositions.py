@@ -10,7 +10,10 @@ import hashlib
 import json
 import os
 import pathlib
+import posixpath
 import re
+import subprocess
+import sys
 from datetime import datetime, timezone
 from typing import Any
 
@@ -508,15 +511,170 @@ def adjudicate(operation: Any) -> dict:
         except (ValueError, RecursionError):
             raise Refusal("disposition proposal is not bounded valid JSON") from None
     proposal_digest = validate(operation, head, proposal, run_tests=True)
-    from sd_db.database import transaction
+    revision = record_accepted(operation, proposal, proposal_digest)
+    return operation.result("disposition_recorded", proposal_digest=proposal_digest, adjudication_revision=revision)
+
+
+def record_accepted(operation: Any, proposal: dict, proposal_digest: str) -> int:
+    """Save a validated proposal as accepted, refusing a ship receipt that moved since it was read."""
+    from sd_db.database import transaction  # noqa: PLC0415
     with transaction(operation.connection):
         source_revision, source_state = operation.store.read(operation.connection, operation.key)
         if source_revision != operation.revision or source_state != operation.state:
             raise Refusal("ship receipt changed before the dispositions were recorded")
         where = recorded_key(operation, proposal["bindings"])
         previous, prior = operation.store.read(operation.connection, where)
-        revision = operation.store.save(operation.connection, where, previous, {
+        return operation.store.save(operation.connection, where, previous, {
             "decision": "accepted", "proposal": proposal, "proposal_digest": proposal_digest,
             "source_checkpoint": source_revision, "previous_adjudication_digest": digest(prior),
             "accepted_at": datetime.now(timezone.utc).isoformat()})
-    return operation.result("disposition_recorded", proposal_digest=proposal_digest, adjudication_revision=revision)
+
+
+#: A full commit id, SHA-1 or SHA-256: the head a recorded proposal binds.
+COMMIT_ID = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+
+
+def whole_finding(finding: dict) -> str:
+    """Every field of a finding but its reader's name, types kept: 1 is not True, a list is not its text."""
+    return json.dumps({name: value for name, value in finding.items() if name not in ("backend", "backends")},
+                      sort_keys=True, default=repr)
+
+
+def same_finding(old: Any, new: Any) -> bool:
+    """sd:11974. One finding twice: every field equal, exactly, but the reader's name.
+
+    A rebuttal answers the finding it was shown. A list of fields to compare left the others free to
+    differ, and folding whitespace made `f(' ')` equal `f('')`; either let a rebuttal clear a blocker
+    with another failing input (review rounds 4 and 5). A finding with no path or no summary is none."""
+    return (isinstance(old, dict) and isinstance(new, dict)
+            and isinstance(new.get("path"), str) and bool(new["path"])
+            and isinstance(new.get("summary"), str) and bool(new["summary"].strip())
+            and whole_finding(old) == whole_finding(new))
+
+
+def same_blob(root: pathlib.Path, old: str, new: str, path: str) -> bool:
+    """Whether `path` holds the same blob at both commits; a path either lacks, or a read that fails, is changed."""
+    before = sd_lib.git_output(["rev-parse", "--verify", "--quiet", f"{old}:{path}"], root)
+    return bool(before) and before == sd_lib.git_output(["rev-parse", "--verify", "--quiet", f"{new}:{path}"], root)
+
+
+def last_rebuttals(operation: Any) -> tuple[str, list[dict]] | None:
+    """The head the last accepted proposal bound, and its rebutted rows, when it answered the pass just
+    before this review's: its `passes_digest` is the history less the newest pass. A restart sets the
+    passes it answered aside, and an older proposal answered an older pass; neither carries (sd:11974)."""
+    revision, value = operation.store.read(operation.connection, key(operation))
+    proposal = value.get("proposal") if revision and isinstance(value, dict) and value.get("decision") == "accepted" else None
+    if not isinstance(proposal, dict) or not isinstance(proposal.get("bindings"), dict) \
+            or not isinstance(proposal.get("findings"), list):
+        return None
+    passes = operation.state.get("passes")
+    if not isinstance(passes, list) or len(passes) < 2 \
+            or proposal["bindings"].get("passes_digest") != digest(passes[:-1]):
+        return None
+    old = proposal["bindings"].get("head")
+    if not isinstance(old, str) or not COMMIT_ID.fullmatch(old):
+        return None
+    return old, [row for row in proposal["findings"]
+                 if isinstance(row, dict) and row.get("response_disposition") == "rebutted"
+                 and isinstance(row.get("reason"), str)]
+
+
+def context_unchanged(operation: Any, old: str, head: str) -> bool:
+    """Whether nothing a rebuttal of `old` rests on moved by `head`, as far as git can show (sd:11974 review).
+
+    The cited file alone is not enough: a caller of it can change while it stays the same. So the
+    branch's own change, fork..head against origin/<base>, keeps one patch-id; the base's new commits
+    stay out of the branch's files and directories (`base_near_branch`, the sd:1485 ruling); and nothing
+    between the heads touches a directory holding a file the blockers cite, by `path` or `instances`.
+    An unread base, diff or citation is a change.
+    """
+    import sd_ship_review  # noqa: PLC0415 -- it imports this module
+
+    base, root = operation.state.get("base"), operation.root
+    if not isinstance(base, str) or not base:
+        return False
+    ref = f"refs/remotes/origin/{base}"
+    before = sd_ship_review.own_patch_id(root, old, ref)
+    if before is None or before != sd_ship_review.own_patch_id(root, head, ref) \
+            or sd_ship_review.base_near_branch(root, old, head, ref):
+        return False
+    cited = sd_ship_review.cited_files(operation.review_inputs(head))
+    changed = sd_ship_review.paths_between(root, old, head)
+    if not cited or changed is None:
+        return False
+    beside = {posixpath.dirname(path) for path in cited}
+    if any(posixpath.dirname(path) in beside for path in changed):
+        return False
+    return not names_any(root, (old, head), changed, cited)
+
+
+def names_any(root: pathlib.Path, commits: tuple[str, ...], paths: set[str], cited: list[str]) -> bool:
+    """Whether a file in `paths`, at any of `commits`, names a cited file by its stem (sd:11974 review).
+
+    A directory is no fence: a caller elsewhere imports or runs the cited file by name, and adding,
+    editing or removing it can make a rebutted finding true. Unanswerable reads as named.
+
+    ponytail: a text match on the stem; a short stem names more than its callers, which only costs a review.
+    """
+    stems = {posixpath.splitext(posixpath.basename(path))[0] for path in cited} - {""}
+    if not paths:
+        return False
+    if not stems:
+        return True
+    patterns = [arg for stem in sorted(stems) for arg in ("-e", stem)]
+    try:  # fixed argv, no shell; exit 1 is "none", so not sd_lib.git_output
+        done = subprocess.run(["git", "grep", "-q", "-I", "-F", *patterns, *commits, "--", *sorted(paths)],
+                              cwd=str(root), capture_output=True, text=True,
+                              timeout=sd_lib.GIT_TIMEOUT_SECONDS, check=False,
+                              env={**sd_lib.without_fsmonitor(os.environ), "GIT_TERMINAL_PROMPT": "0"})
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return True
+    return done.returncode != 1
+
+
+def carried_row(root: pathlib.Path, old: str, new: str, row: dict, rebutted: list[dict]) -> dict | None:
+    """`row` rebutted again with the reason and test of its match in `rebutted`, or None for no match."""
+    match = next((one for one in rebutted if same_finding(one.get("raw_finding"), row["raw_finding"])), None)
+    if match is None or not same_blob(root, old, new, row["raw_finding"]["path"]):
+        return None
+    reason = match["reason"]
+    if not reason.startswith("Carried from the review of "):
+        reason = f"Carried from the review of {old[:12]}, same finding, file unchanged: {reason}"
+    return dict(row, response_disposition="rebutted", reason=reason, test=match.get("test") or [])
+
+
+def carry_rejections(operation: Any, head: str) -> bool:
+    """sd:11974. Record the last accepted rebuttals again for a new blocking review of `head`; True when recorded.
+
+    A catch-up merge of main, or a fix in another file, moves the head; the
+    fresh review then blocks on the finding the lead already rebutted, with a
+    new digest, and each repeat cost a lane round. Every blocking finding
+    must be one a rebutted row of the last accepted proposal answered
+    (`same_finding`) on a file that holds the same blob at both heads, that
+    proposal must answer the pass before this one (`last_rebuttals`), and the
+    branch's diff and what main brought must leave the rebuttal's ground
+    alone (`context_unchanged`); otherwise
+    nothing carries, and the review blocks as before. Each row keeps its reason,
+    marked as carried, and its test, which the clearance runs at `head`.
+    """
+    last = last_rebuttals(operation)
+    try:
+        bindings, rows = context(operation, head)
+    except Refusal:
+        return False
+    if last is None or last[0] == bindings.get("head") or bindings.get("source") == sd_lib.LEAD_REVIEW_SOURCE:
+        return False
+    old, rebutted = last
+    if not context_unchanged(operation, old, head):
+        return False
+    findings = [carried_row(operation.root, old, bindings["head"], row, rebutted) for row in rows]
+    if None in findings:
+        return False
+    carried = {"schema_version": 1, "bindings": bindings, "findings": findings}
+    try:
+        record_accepted(operation, carried, validate(operation, head, carried))
+    except Refusal:
+        return False
+    print(f"sd-ship: each blocking finding at {head[:12]} is one rebutted at {old[:12]} on an unchanged file; "
+          "the rebuttals carry forward", file=sys.stderr)
+    return True
