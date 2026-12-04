@@ -3921,6 +3921,20 @@ class TheItemPage(ScreenCase):
         edits = [p for p in out["posts"] if p[0] == f"/api/items/{item}"]
         self.assertEqual([p[1]["revision"] for p in edits], [after["revision"]])
 
+    def test_a_failed_read_after_the_mark_leaves_no_details_write_at_the_old_revision(self):
+        """Lane review of sd:11216: the mark moved the revision and the read after it failed, so Details kept the old
+        one and its next write was refused as stale. A failed read leaves Details at its "not read" state instead."""
+        from sd_db import routine_briefs
+
+        item = routine_briefs.add(self.connection, "2026-09-06 - Slack Digest", "---\nseries: x\n---\n\nText.\n",
+                                  repo=self.repo("/repos/briefs"), who="test")["item"]
+        self.connection.commit()
+        before = tasks_screen.details(self.connection, item, now=NOW)
+        detail = f"(MARKED = false, id => MARKED ? [500, {{ error: 'down' }}] : [200, {json.dumps(before)}])"
+        write = "(path, body) => { if (path === '/api/briefs/read') MARKED = true; return [200, {}]; }"
+        out = self.run_item(f"/items/{item}", "change('det-p', '1'); await flush();", detail=detail, write=write)
+        self.assertEqual([p for p in out["posts"] if p[0] == f"/api/items/{item}"], [])
+
     def test_a_brief_that_grew_since_the_page_read_it_stays_new_and_says_so(self):
         """Review of sd:11229: the mark took the text's sha256 at write time, so findings added after the page read the
         brief were marked read unseen. The page sends the sha256 it shows; a `changed` answer leaves it new and says so."""

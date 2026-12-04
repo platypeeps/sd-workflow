@@ -42,7 +42,9 @@ addEventListener('DOMContentLoaded', () => {
     const grew = (out?.changed || []).length > 0;
     if (!grew) DOC.brief.new = false;
     await TD.readDet(ID, true);
-    if (TD.DET.failed[ID]) S.toast(`#${ID} was not read again: ${TD.DET.failed[ID]}`);
+    // Lane review of sd:11216: Details holds the revision the mark moved; with no fresh read it leaves the row, and
+    // Details says it was not read, with Read again, rather than offer writes the server refuses as stale.
+    if (TD.DET.failed[ID]) { T = []; S.toast(`#${ID} was not read again: ${TD.DET.failed[ID]}`); }
     draw(); TD.renderDetails();
     if (grew) throw new Error(`#${ID} grew since this page read it; it stays new, the page now shows the new text`);
     return `Read · #${ID}`;
