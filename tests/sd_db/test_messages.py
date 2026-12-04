@@ -216,6 +216,45 @@ class TheMentions(Case):
         self.assertEqual(len(problems), 2)
 
 
+class ThroughTheHub(unittest.TestCase):
+    """Lane review of build/sd-2988: a satellite's dashboard reads through a hub `remote.Connection`, which has no
+    `create_function`; the read raised AttributeError there even with no mention name set."""
+
+    def setUp(self):
+        from .test_wire import Served
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.served = Served(Path(tmp.name))
+        self.addCleanup(self.served.stop)
+        local = connect(self.served.database)
+        self.addCleanup(local.close)
+        writes.set_setting(local, messages.WATCHERS_KEY, LIST)
+        self.local = local
+
+    def read(self):
+        # A hub connection stands in for sqlite3.Connection, as the dashboard's does.
+        hub: Any = self.served.connect(write=False, create=False, busy_timeout=5000)
+        self.addCleanup(hub.close)
+        return messages.read(hub)
+
+    def test_an_unset_mention_list_reads_the_group(self):
+        messages.add(self.local, {"watcher": "proj-example-watch", "messages": [msg(1, text="@operator")]})
+        group = self.read()["watchers"][0]
+        self.assertEqual([m["text"] for m in group["messages"]], ["@operator"])
+        self.assertEqual(group["mentioned"], [])
+
+    def test_a_mention_past_the_unread_page_is_listed_through_the_hub(self):
+        writes.set_setting(self.local, messages.MENTIONS_KEY, "@operator\n")
+        plain = [{"id": f"1.{n:04d}", "text": f"plain {n}", "at": "2026-11-30T10:00:00Z"}
+                 for n in range(messages.PAGE_LIMIT * 2)]
+        early = {"id": "0.1", "text": "first @Operator", "at": "2026-11-30T09:00:00Z"}
+        late = {"id": "2.1", "text": "@operator look", "at": "2026-11-30T11:00:00Z"}
+        messages.add(self.local, {"watcher": "proj-example-watch", "messages": [early] + plain + [late]})
+        group = self.read()["watchers"][0]
+        self.assertEqual([m["text"] for m in group["mentioned"]], ["@operator look", "first @Operator"])
+        self.assertEqual(group, messages.read(self.local)["watchers"][0])
+
+
 class TheVerb(unittest.TestCase):
     """`sd reports messages add` through `bin/sd`, under a temp HOME whose default database is the fixture's."""
 

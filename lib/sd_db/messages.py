@@ -44,6 +44,8 @@ MAX_MESSAGES = 2_000
 PAGE_LIMIT = 300
 #: The read messages shown under them for context, newest first.
 READ_LIMIT = 50
+#: Rows per page the mention scan reads.
+SCAN_PAGE = 500
 
 
 class MessageRefused(SdDbError):
@@ -68,7 +70,8 @@ def parse_watchers(text: str | None) -> tuple[list[str], list[str]]:
 
 def parse_mentions(text: str | None) -> tuple[list[str], list[str]]:
     """`(names, problems)` from the mention list: one name per line, `#` comments; a name holds a letter or digit."""
-    names, problems = [], []
+    names: list[str] = []
+    problems: list[str] = []
     for number, line in enumerate((text or "").splitlines(), 1):
         line = line.split("#", 1)[0].strip()
         if not line:
@@ -214,6 +217,25 @@ def _read_id(connection: sqlite3.Connection, watcher: str) -> int | None:
 COLUMNS = "id, source, source_id, thread, author, own, text, url, at"
 
 
+def _mentioned(connection: sqlite3.Connection, watcher: str, pattern: re.Pattern[str]) -> list[Any]:
+    """`watcher`'s newest messages that `pattern` matches, up to `PAGE_LIMIT`, newest first.
+
+    Plain SQL pages of `SCAN_PAGE` rows, matched here: a hub `remote.Connection` takes no `create_function`
+    (lane review of build/sd-2988), and the match before the limit keeps 300 plain messages from hiding one.
+    """
+    found: list[Any] = []
+    below = None
+    while len(found) < PAGE_LIMIT:
+        rows = connection.execute(
+            f"SELECT {COLUMNS} FROM message WHERE watcher = ? AND (? IS NULL OR id < ?) ORDER BY id DESC LIMIT ?",
+            (watcher, below, below, SCAN_PAGE)).fetchall()
+        found += [row for row in rows if _names(pattern, row["text"], row["author"])]
+        if len(rows) < SCAN_PAGE:
+            break
+        below = rows[-1]["id"]
+    return found[:PAGE_LIMIT]
+
+
 def read(connection: sqlite3.Connection) -> dict[str, Any]:
     """The page's document: one group per listed watcher, its summary, read mark and messages.
 
@@ -228,9 +250,6 @@ def read(connection: sqlite3.Connection) -> dict[str, Any]:
     names, problems = parse_watchers(held.get(WATCHERS_KEY))
     mine, unnamed = parse_mentions(held.get(MENTIONS_KEY))
     pattern = _pattern(mine)
-    # The match runs in the query, so its LIMIT counts mentions only; a connection outlives this read, so the
-    # function is registered on each call with this call's names.
-    connection.create_function("sd_mentions", 2, lambda text, author: _names(pattern, text, author), deterministic=True)
 
     def shown(row, new: bool) -> dict[str, Any]:
         return {**dict(row), "own": bool(row["own"]), "new": new}
@@ -244,9 +263,7 @@ def read(connection: sqlite3.Connection) -> dict[str, Any]:
         read_rows = connection.execute(
             f"SELECT {COLUMNS} FROM message WHERE watcher = ? AND id <= ? ORDER BY id DESC LIMIT ?",
             (name, read_id or 0, READ_LIMIT)).fetchall()
-        mentioned = connection.execute(
-            f"SELECT {COLUMNS} FROM message WHERE watcher = ? AND sd_mentions(text, author) ORDER BY id DESC LIMIT ?",
-            (name, PAGE_LIMIT)).fetchall() if pattern else []
+        mentioned = _mentioned(connection, name, pattern) if pattern else []
         unread = connection.execute("SELECT count(*) FROM message WHERE watcher = ? AND id > ?",
                                     (name, read_id or 0)).fetchone()[0]
         summary = _latest(connection, "heartbeat", f"messages:summary:{name}")
