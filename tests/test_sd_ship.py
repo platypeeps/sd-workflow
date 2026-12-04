@@ -10655,6 +10655,43 @@ class DeclaredGapCase(unittest.TestCase):
         self.refuse("did not show its bypass actors", "prerequisite_failed")
         self.assertEqual(self.puts(), 0)
 
+    def push_only(self, can_bypass, classic=None) -> None:
+        """sd:12222 review: the token may push, not administer. GitHub then answers 404 (or 403) for classic
+        protection and withholds `bypass_actors`, but still says whether this caller can bypass the ruleset."""
+        self.commit({".github/workflows/tests.yml": self.TESTS, ".github/workflows/sd-review-route.yml": self.ROUTE})
+        self.double.admin = False
+        self.double.rules = self.gating_rules()
+        self.double.rulesets = {42: {"id": 42, "name": "main", "enforcement": "active",
+                                     **({"current_user_can_bypass": can_bypass} if can_bypass else {})}}
+        if classic is not None:
+            self.remote.protection = classic
+        self.green()
+
+    def test_a_push_only_token_merges_under_a_ruleset_it_cannot_bypass(self):
+        self.push_only("never")
+        result = self.merge()
+        self.assertEqual(self.puts(), 1)
+        self.assertEqual(result["protection"]["source"], "ruleset")
+        self.assertIs(result["protection"]["push_only"], True)
+
+    def test_a_push_only_token_reads_a_classic_403_as_unseen(self):
+        self.push_only("never", classic=RemoteRefusal(403, "Must have admin rights to Repository."))
+        self.merge()
+        self.assertEqual(self.puts(), 1)
+
+    def test_a_push_only_token_under_classic_protection_alone_refuses_and_says_why(self):
+        self.push_only("never", classic=RemoteRefusal(403, "Must have admin rights to Repository."))
+        self.double.rules = []
+        self.refuse("a push-only token cannot read classic branch protection", "protection_required")
+
+    def test_a_push_only_token_that_can_bypass_the_ruleset_or_is_not_told_refuses(self):
+        for index, can_bypass in enumerate(("always", "pull_requests_only", "exempt", None)):
+            if index:
+                self.restart()
+            with self.subTest(can_bypass=can_bypass):
+                self.push_only(can_bypass)
+                self.refuse("this token can bypass" if can_bypass else "did not say whether this token")
+
     def test_a_ruleset_that_only_forbids_deletion_is_not_protection(self):
         """example-org/simulator's ruleset 21772988: `deletion` and
         `non_fast_forward`, nothing a pull request must satisfy. Path B, so the
