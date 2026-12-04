@@ -266,7 +266,8 @@ class GitHub:
         # three clauses cleared. The disjunction below is unchanged: the same
         # calls refuse, with the same reason (sd:1347).
         # sd:12222: push stands in for admin only on the answer `push_only` reads.
-        rights = metadata.get("permissions") if isinstance(metadata.get("permissions"), dict) else {}
+        granted = metadata.get("permissions")
+        rights: dict = granted if isinstance(granted, dict) else {}
         self.metadata = metadata if (str(metadata.get("full_name", "")).lower() == self.repository
                                      and metadata.get("fork") is False
                                      and (rights.get("admin") is True
