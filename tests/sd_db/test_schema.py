@@ -6,6 +6,7 @@ import sqlite3
 import subprocess
 import tempfile
 import unittest
+from datetime import UTC, datetime
 from pathlib import Path
 from unittest import mock
 
@@ -722,6 +723,42 @@ class TheNoteKindAction(SchemaCase):
         self.assertEqual(schema_version(raw), self.VERSION - 1)
         self.assertEqual([row[0] for row in raw.execute("SELECT kind FROM note ORDER BY id")],
                          ["followup", "followup", "comment"])
+
+    def test_a_read_of_a_store_at_fifty_five_shows_its_followup_notes_as_actions(self):
+        """Review of build/sd-2993: a read-only open of a store not yet migrated filtered on `action`
+        and hid every open followup note. `open_local` shows them as `action` through the
+        connection's temp view (`current_names`), so each reader below, the library's and the
+        dashboard's, reads one word; the file stays unwritten."""
+        from sd_db import reads, reporting, today, workflow  # noqa: PLC0415
+
+        self.migrate_through(self.VERSION - 1)
+        raw = sqlite3.connect(self.path)
+        task = int(raw.execute("INSERT INTO item (kind, title, status, created_at, updated_at) "
+                               "VALUES ('task', 't', 'ready', 't1', 't2')").lastrowid or 0)
+        report = raw.execute("INSERT INTO item (kind, title, status, source, fields, created_at, updated_at) "
+                             "VALUES ('report', 'r', 'planning', 'cron-report', '{\"attention\": false}', "
+                             "'2026-12-01T00:00:00+00:00', 't2')").lastrowid
+        raw.executemany("INSERT INTO note (item, timestamp, kind, body, session) "
+                        "VALUES (?, '2026-12-01T00:00:00+00:00', ?, ?, 'operator')",
+                        [(task, "followup", "still owed"), (task, "comment", "a remark"),
+                         (report, "followup", "check the disk")])
+        raw.commit()
+        raw.close()
+        before = self.path.read_bytes()
+        connection = connect(self.path, write=False)
+        self.addCleanup(connection.close)
+        self.assertEqual([row["body"] for row in reads.open_followups(connection)], ["still owed", "check the disk"])
+        self.assertEqual([row["kind"] for row in reads.brief_notes(connection, [task])], ["action"])
+        self.assertEqual([row["note"] for row in today.followups(connection)], [1, 3])
+        self.assertEqual([note["kind"] for note in workflow.item_state(connection, task)["notes"]],
+                         ["action", "comment"])
+        cutoff = reporting.cutoff("2026-12-02")
+        declined = reporting.clean_reports(connection, before=cutoff, now=datetime(2026, 12, 3, tzinfo=UTC))["declined"]
+        self.assertEqual(declined, [{"id": report, "why": "it has an unresolved action"}])
+        self.assertEqual(connection.execute("SELECT count(*) FROM note WHERE kind = 'followup'").fetchone()[0], 0)
+        connection.close()
+        self.assertEqual(self.path.read_bytes(), before)
+        self.assertEqual(schema_version(sqlite3.connect(self.path)), self.VERSION - 1)
 
     def test_an_unknown_note_shape_is_refused_and_left_at_fifty_five(self):
         self._at_fifty_five()

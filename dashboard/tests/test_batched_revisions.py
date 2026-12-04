@@ -9,6 +9,8 @@ the page makes. An `item_state` call opens the savepoint `sd_workflow_state`; `r
 
 from __future__ import annotations
 
+import unittest
+
 from sd_dashboard import decisions, now_screen, reports_screen, review_screen
 from sd_db import reporting, workflow
 from support import NOW, ScreenCase
@@ -87,3 +89,42 @@ if __name__ == "__main__":
     import unittest
 
     unittest.main()
+
+
+class AStoreBeforeTheNoteKindRename(unittest.TestCase):
+    """Review of build/sd-2993: the dashboard reads a store the hub has not migrated yet through
+    `sd_db.connect(write=False)`. Its pages filter on `action`, so a store at 55 showed none of its
+    open followup notes. The read connection shows them as `action` (`database.current_names`)."""
+
+    def test_the_reports_page_and_task_details_show_a_followup_note_as_an_action(self):
+        import sqlite3  # noqa: PLC0415
+        import tempfile  # noqa: PLC0415
+        from pathlib import Path  # noqa: PLC0415
+        from unittest import mock  # noqa: PLC0415
+
+        from sd_dashboard import tasks_screen  # noqa: PLC0415
+        from sd_db import schema  # noqa: PLC0415
+        from sd_db.database import connect  # noqa: PLC0415
+        from sd_db.migrate import migrate  # noqa: PLC0415
+
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        path = Path(folder.name) / "sd.db"
+        through = [m for m in schema.migrations() if m[0] <= 55]
+        with mock.patch("sd_db.migrate.migrations", return_value=through):
+            migrate(path)
+        raw = sqlite3.connect(path)
+        report = raw.execute("INSERT INTO item (kind, title, status, source, fields, created_at, updated_at) VALUES "
+                             "('report', 'job: run report', 'planning', 'cron-report', '{}', 't1', 't2')").lastrowid
+        task = int(raw.execute("INSERT INTO item (kind, title, status, created_at, updated_at) "
+                               "VALUES ('task', 't', 'ready', 't1', 't2')").lastrowid or 0)
+        raw.executemany("INSERT INTO note (item, timestamp, kind, body, session) VALUES (?, 't3', 'followup', ?, 'x')",
+                        [(report, "check the disk"), (task, "still owed")])
+        raw.commit()
+        raw.close()
+        connection = connect(path, write=False)
+        self.addCleanup(connection.close)
+        [shown] = [row for row in reports_screen._reports(connection) if row["id"] == report]
+        self.assertEqual(shown["followups"], [1])
+        details = tasks_screen.details(connection, task, now=NOW)
+        self.assertEqual([(note["kind"], note["body"]) for note in details["notes"]], [("action", "still owed")])

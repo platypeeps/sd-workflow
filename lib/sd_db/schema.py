@@ -96,6 +96,21 @@ def migrations() -> list[tuple[int, Path]]:
     return ordered
 
 
+#: The stored values a migration renamed: `(version, table, column, {old: new})`.
+#: A read of a store below `version` shows each old value as the new one
+#: (`database.current_names`), so a reader written for one word misses no row.
+VALUE_RENAMES = ((56, "note", "kind", {"followup": "action"}),)
+
+
+def renamed_values(after: int = 0) -> dict[str, dict[str, dict[str, str]]]:
+    """`{table: {column: {old value: new}}}` for the value renames newer than `after`."""
+    found: dict[str, dict[str, dict[str, str]]] = {}
+    for version, table, column, values in VALUE_RENAMES:
+        if version > after:
+            found.setdefault(table, {}).setdefault(column, {}).update(values)
+    return found
+
+
 #: A migration's rename statement, alone on its line: a commented reverse
 #: (`--   ALTER ...`) does not match, so only the forward rename counts.
 RENAMED = re.compile(r"ALTER TABLE (\w+) RENAME (?:COLUMN (\w+) )?TO (\w+);")
