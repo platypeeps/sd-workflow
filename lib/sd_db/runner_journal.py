@@ -310,6 +310,32 @@ def before(database: Path | str, version: int) -> int:
     return written
 
 
+def refresh_released(database: Path) -> int:
+    """Rewrite each released run's journal file still in an old shape as `canonical` reads it; how many it wrote
+    (sd:12283, ruling on sd:12175).
+
+    A file from before migration 014, 018 or 042 (an absolute repository path, a missing later column) or a
+    rename keeps that shape for ever: no runner writes a released run again. Every reader already compares
+    `canonical`, so the rewrite changes no answer and leaves no reader for the old shape. An open run's file
+    waits for its runner's next `persist`; one that does not read, or a restore under way, is left as it is.
+    """
+    root = directory(Path(database))
+    if restore_pending(Path(database)) or root.is_symlink() or not root.is_dir():
+        return 0
+    written = 0
+    for path in sorted(root.glob("*.json")):
+        with lock(root / f"{path.stem}.lock"):
+            try:
+                record = read(path)
+            except RunnerRefused:
+                continue
+            keyed = canonical(record)
+            if keyed.get("released_at") and json.loads(path.read_text())["record"] != keyed:
+                _write(path, keyed)
+                written += 1
+    return written
+
+
 def records(database: Path) -> list[dict]:
     root = directory(database)
     return validate_path(root) if root.exists() else []

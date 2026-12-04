@@ -27,9 +27,10 @@ its snapshot restored and compared, and never before. What the table says:
                      held 700 MB on 2026-10-12. A key whose newest row is
                      younger than `CHECKPOINT_IDLE_AGE` keeps every row, so
                      a live ship's phases stay readable. `STALE_CHECKPOINTS`:
-                     an `sd-gate-receipt:` key, or a merged `ship:` key that
-                     owes no close and whose items are done, goes whole once
-                     it sat `STALE_KEY_AGE`.
+                     an `sd-gate-receipt:` key, a merged `ship:` key that
+                     owes no close and whose items are done, or an unmerged
+                     one that dispatched nothing (sd:12283), goes whole
+                     once it sat `STALE_KEY_AGE`.
                      `NEWEST_AND_RESOLVED_CHECKPOINTS`: the newest row and
                      the newest resolved row, at any age: `contribution_sync`
                      and `removal` read only the newest resolved one, and
@@ -80,6 +81,10 @@ its snapshot restored and compared, and never before. What the table says:
                      that does not read is named in the report, which asks
                      for a person; so is a lane entry that does not read,
                      and that night removes no build log at all.
+    runner journals  rewritten, never removed (sd:12283).  A released run's
+                     file from before migration 014, 018 or 042 takes
+                     today's shape (`runner_journal.refresh_released`):
+                     the backup check needs a file for each run.
     kept worktrees   never.  A kept clone may hold work; this prune does not
                      touch it.
     untouched P4     thirty days, then parked (sd:3007).  An open priority-4
@@ -124,7 +129,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from . import pack, reporting, sessions
+from . import pack, reporting, runner_journal, sessions
 from .backup import BULK_PATTERN, Snapshot, passed
 from .database import refuse_hub_only, transaction
 from .errors import SdDbError
@@ -150,9 +155,10 @@ NEWEST_ONLY_CHECKPOINTS = (
 #: Newest-only prefixes whose newest row goes too once the key sat
 #: `STALE_KEY_AGE` (sd:8879): after the rules above, these newest rows held
 #: most of 426 MB on 2026-11-14. A gate receipt stands six hours at most
-#: (`sd_gate_receipts.TREE_REUSE_WINDOW_SECONDS`). A ship receipt goes only
-#: once its phase is `merged`: an unfinished one, a paused prepare or an
-#: interrupted merge, is what resume, watch and reconcile read, at any age.
+#: (`sd_gate_receipts.TREE_REUSE_WINDOW_SECONDS`). A ship receipt goes once
+#: its phase is `merged`, or an `UNSENT_PHASES` one (sd:12283); one with a
+#: push, create or merge in flight is what resume, watch and reconcile read,
+#: at any age.
 #: A merged one with a `closing_owed` not yet `closing_paid` stays too:
 #: `sd_ship_squash.owed_closes` pays it on a later squash. So does one
 #: whose delivered or co-delivered items are not all `done` (`_delivered`).
@@ -160,6 +166,9 @@ STALE_CHECKPOINTS = ("ship:", "sd-gate-receipt:")
 
 #: How long a `STALE_CHECKPOINTS` key goes unwritten before its newest row goes.
 STALE_KEY_AGE = timedelta(days=30)
+#: The unmerged ship phases that dispatched nothing (no push, pull request create or merge in flight), whose
+#: receipt goes whole once idle `STALE_KEY_AGE`, as a merged one does (sd:12283): a new prepare starts fresh.
+UNSENT_PHASES = ("new", "reviewing", "reviewed", "ready_to_send", "ci_passed")
 
 #: Checkpoint keys, whole keys and not prefixes, whose readers take the newest
 #: row and the newest resolved row: `contribution_sync._queue` and
@@ -259,12 +268,13 @@ class Pruned:
     parked: int = 0
     checkpoints: int = 0
     build_logs: int = 0
+    journals: int = 0
 
     @property
     def counts(self) -> dict[str, int]:
         return {"exec_outputs": self.exec_outputs, "heartbeats": self.heartbeats,
                 "checkpoints": self.checkpoints, "clean_reports": self.clean_reports, "parked": self.parked,
-                "build_logs": self.build_logs}
+                "build_logs": self.build_logs, "journals": self.journals}
 
     def __str__(self) -> str:
         return (f"{self.exec_outputs} exec output(s) expired, "
@@ -272,7 +282,8 @@ class Pruned:
                 f"{self.checkpoints} superseded checkpoint row(s) removed, "
                 f"{self.clean_reports} clean report(s) settled, "
                 f"{self.parked} untouched item(s) parked, "
-                f"{self.build_logs} old build log file(s) removed")
+                f"{self.build_logs} old build log file(s) removed, "
+                f"{self.journals} old runner journal file(s) rewritten")
 
 
 def _cutoff(now: datetime, age: timedelta) -> str:
@@ -503,11 +514,13 @@ def _victims(connection, *, now: datetime) -> list[tuple]:
         *NEWEST_AND_RESOLVED_CHECKPOINTS]
     lane, lane_args = _prefixed(FIRST_AND_NEWEST_CHECKPOINTS)
     stale, stale_args = _prefixed(STALE_CHECKPOINTS)
-    # A `ship:` row goes only once merged and owing no close: idle is not finished (review of sd:8879).
+    # A `ship:` row goes once merged and owing no close, or unmerged with nothing dispatched (sd:12283):
+    # idle is not finished while a push, create or merge may have happened (review of sd:8879).
+    unsent = ", ".join("?" for _ in UNSENT_PHASES)
     held = ("substr(ranked.key, 1, 5) = 'ship:' AND NOT EXISTS (SELECT 1 FROM state AS row"
-            " WHERE row.id = ranked.id AND json_valid(row.body) AND json_extract(row.body, '$.phase') = 'merged'"
+            " WHERE row.id = ranked.id AND json_valid(row.body) AND (json_extract(row.body, '$.phase') = 'merged'"
             " AND (json_extract(row.body, '$.closing_owed') IS NULL"
-            " OR json_extract(row.body, '$.closing_paid') IS NOT NULL))")
+            f" OR json_extract(row.body, '$.closing_paid') IS NOT NULL) OR json_extract(row.body, '$.phase') IN ({unsent})))")
     sql = (
         "SELECT id, first, last, timestamp, resolved_at FROM (SELECT id, key, rule, timestamp, resolved_at,"
         "  ROW_NUMBER() OVER (PARTITION BY key ORDER BY id DESC) AS rank,"
@@ -522,7 +535,7 @@ def _victims(connection, *, now: datetime) -> list[tuple]:
     rows = [tuple(row) for row in connection.execute(sql, (
         *newest_args, *queue_args, *lane_args,
         _cutoff(now, CHECKPOINT_IDLE_AGE), _cutoff(now, LANE_IDLE_AGE), _cutoff(now, STALE_KEY_AGE),
-        *stale_args))]
+        *stale_args, *UNSENT_PHASES))]
     # A newest row here is a stale key's; a ship receipt's goes only once each item it closes is done.
     return [row for row in rows if row[0] != row[2] or _delivered(connection, row[0])]
 
@@ -546,6 +559,8 @@ def _delivered(connection, ident: int) -> bool:
         return True
     try:
         body = json.loads(row["body"])
+        if body.get("phase") in UNSENT_PHASES:
+            return True  # unmerged: it closed nothing (sd:12283)
         closing = body.get("closing")
         named = closing["items"] if isinstance(closing, dict) else [
             int(number) for number in TITLE_ID.findall(str(body.get("title") or ""))]
@@ -796,8 +811,9 @@ def prune(connection, backup: Snapshot, *, now: datetime | None = None,
     clean_reports = settle_clean_reports(connection, now=now)
     parked = park_untouched(connection, now=now)
     build_logs, unread = expire_build_logs(connection, build_roots, now=now)
+    journals = runner_journal.refresh_released(Path(connection.execute("PRAGMA database_list").fetchone()[2]))
     result = Pruned(exec_outputs=exec_outputs, heartbeats=heartbeats, clean_reports=clean_reports, report=0,
-                    parked=len(parked), checkpoints=checkpoints, build_logs=build_logs)
+                    parked=len(parked), checkpoints=checkpoints, build_logs=build_logs, journals=journals)
     text = (f"sd-db prune after backup {backup.directory.name} ({backup.run_id}): {result}; "
             f"cost rows and exec notes are never pruned.\n")
     if parked:
@@ -826,4 +842,5 @@ def prune(connection, backup: Snapshot, *, now: datetime | None = None,
                              exit_code=0, text=text, source_path=str(backup.directory), removed=result.counts,
                              **attention)
     return Pruned(exec_outputs=exec_outputs, heartbeats=heartbeats, clean_reports=clean_reports,
-                  report=state["item"]["id"], parked=len(parked), checkpoints=checkpoints, build_logs=build_logs)
+                  report=state["item"]["id"], parked=len(parked), checkpoints=checkpoints, build_logs=build_logs,
+                  journals=journals)
