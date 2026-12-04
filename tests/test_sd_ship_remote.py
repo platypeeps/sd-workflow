@@ -447,7 +447,8 @@ class RulesetCase(unittest.TestCase):
         self.assertEqual(value["required_pull_request_reviews"]["required_approving_review_count"], 1)
         self.assertEqual(value["required_status_checks"],
                          {"strict": True, "contexts": ["check"], "checks": [{"context": "check", "app_id": 7}]})
-        self.assertEqual(remote.requested, [f"{self.PREFIX}/branches/main/protection",
+        # The repository read after the 404 asks whether GitHub is hiding protection from a push-only token (sd:12222).
+        self.assertEqual(remote.requested, [f"{self.PREFIX}/branches/main/protection", self.PREFIX,
                                             sd_protection.rules_path(self.PREFIX, "main", 1),
                                             f"{self.PREFIX}/rulesets/42"])
         # A second read of the same remote is the same object, which is what
@@ -490,7 +491,8 @@ class RulesetCase(unittest.TestCase):
         remote = Endless({f"{self.PREFIX}/branches/main/protection": NOT_PROTECTED}, DECLARATION)
         error = self.refused(remote, rf"^branch rulesets ran past {sd_protection.MAX_PAGES} pages")
         self.assertEqual(error.workflow["blocker"]["code"], "prerequisite_failed")
-        self.assertEqual(len(remote.requested), 1 + sd_protection.MAX_PAGES)
+        # The protection read, the repository read behind its 404 (sd:12222), then every page.
+        self.assertEqual(len(remote.requested), 2 + sd_protection.MAX_PAGES)
 
     def test_a_ruleset_without_a_pull_request_rule_is_refused_by_name(self) -> None:
         self.refused(self.remote(ruleset_rules(pull_request=None)),

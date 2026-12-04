@@ -116,6 +116,10 @@ class ShipDouble(GitHubDouble):
         self.push = True
         self.fork = False
         self.no_permissions = False
+        #: What GitHub answers a token that does not administer the repository for classic protection: 404, or
+        #: 403 (sd:12222). `branch_refusal` is the branch read failing; it otherwise says `protection.enabled`.
+        self.classic_status = 404
+        self.branch_refusal = None
         self.moved = False
         self.lose_merge = False
         self.lose_create = False
@@ -218,6 +222,19 @@ class ShipDouble(GitHubDouble):
             return 200, self.statuses
         if method == "GET" and path.endswith("/protection") and isinstance(self.remote.protection, RemoteRefusal):
             raise self.remote.protection  # a 403 or 5xx, which is not "absent" (sd:1110)
+        if method == "GET" and path.endswith("/protection") and not self.admin:
+            # GitHub shows classic protection to an administrator alone, whether or not there is any (sd:12222).
+            raise RemoteRefusal(self.classic_status, "Not Found" if self.classic_status == 404
+                                else "Must have admin rights to Repository.")
+        if method == "GET" and re.fullmatch(re.escape(prefix) + r"/branches/[^/]+", path):
+            if self.branch_refusal is not None:
+                raise self.branch_refusal
+            classic = isinstance(self.remote.protection, dict)
+            checks = (self.remote.protection or {}).get("required_status_checks") or {} if classic else {}
+            return 200, {"name": path.rsplit("/", 1)[1], "protected": classic or bool(self.rules),
+                         "protection": {"enabled": classic, "required_status_checks": {
+                             "enforcement_level": "non_admins" if classic else "off",
+                             "contexts": checks.get("contexts", []), "checks": checks.get("checks", [])}}}
         if method == "GET" and "/rules/branches/" in path:
             # Paged as the endpoint pages: thirty a page unless asked otherwise.
             size, page = int(query.get("per_page", [30])[0]), int(query.get("page", [1])[0])
@@ -10655,16 +10672,19 @@ class DeclaredGapCase(unittest.TestCase):
         self.refuse("did not show its bypass actors", "prerequisite_failed")
         self.assertEqual(self.puts(), 0)
 
-    def push_only(self, can_bypass, classic=None) -> None:
+    CLASSIC = {"enforce_admins": {"enabled": True}, "required_pull_request_reviews": {"required_approving_review_count": 1},
+               "required_status_checks": {"strict": True, "contexts": ["route"], "checks": [{"context": "route", "app_id": 7}]}}
+
+    def push_only(self, can_bypass=None, *, rules=True, classic=None) -> None:
         """sd:12222 review: the token may push, not administer. GitHub then answers 404 (or 403) for classic
-        protection and withholds `bypass_actors`, but still says whether this caller can bypass the ruleset."""
+        protection, there or not, and withholds `bypass_actors`; it still says whether this caller can bypass a
+        ruleset, and the branch read says whether classic protection is on."""
         self.commit({".github/workflows/tests.yml": self.TESTS, ".github/workflows/sd-review-route.yml": self.ROUTE})
         self.double.admin = False
-        self.double.rules = self.gating_rules()
+        self.double.rules = self.gating_rules() if rules else []
         self.double.rulesets = {42: {"id": 42, "name": "main", "enforcement": "active",
                                      **({"current_user_can_bypass": can_bypass} if can_bypass else {})}}
-        if classic is not None:
-            self.remote.protection = classic
+        self.remote.protection = classic
         self.green()
 
     def test_a_push_only_token_merges_under_a_ruleset_it_cannot_bypass(self):
@@ -10675,14 +10695,52 @@ class DeclaredGapCase(unittest.TestCase):
         self.assertIs(result["protection"]["push_only"], True)
 
     def test_a_push_only_token_reads_a_classic_403_as_unseen(self):
-        self.push_only("never", classic=RemoteRefusal(403, "Must have admin rights to Repository."))
-        self.merge()
-        self.assertEqual(self.puts(), 1)
+        for rules, classic in ((True, None), (False, self.CLASSIC)):
+            with self.subTest(rules=rules):
+                self.push_only("never", rules=rules, classic=classic)
+                self.double.classic_status = 403
+                self.merge()
+                self.assertEqual(self.puts(), 1)
+            self.restart()
 
-    def test_a_push_only_token_under_classic_protection_alone_refuses_and_says_why(self):
-        self.push_only("never", classic=RemoteRefusal(403, "Must have admin rights to Repository."))
-        self.double.rules = []
-        self.refuse("a push-only token cannot read classic branch protection", "protection_required")
+    def test_a_push_only_token_merges_under_classic_protection_it_cannot_read(self):
+        """Round 3: classic protection alone. The branch read says it is on; GitHub enforces what it hides, and
+        every check at the head must pass, as under a declared gap. The receipt says the object was not seen."""
+        self.push_only(rules=False, classic=self.CLASSIC)
+        result = self.merge()
+        self.assertEqual(self.puts(), 1)
+        self.assertEqual(result["protection"]["source"], "classic-unseen")
+        self.assertIs(result["protection"]["push_only"], True)
+
+    def test_under_unseen_classic_protection_every_check_must_pass(self):
+        self.push_only(rules=False, classic=self.CLASSIC)
+        pull = next(iter(self.remote.pull_requests.values()))
+        pull.checks.append(self.check("lint", conclusion="failure"))
+        self.refuse("lint")
+
+    def test_a_push_only_token_on_an_unprotected_branch_refuses(self):
+        self.push_only(rules=False)
+        self.refuse("not protected", "protection_required")
+
+    def test_a_push_only_token_that_cannot_read_the_branch_refuses(self):
+        self.push_only(rules=False, classic=self.CLASSIC)
+        self.double.branch_refusal = RemoteRefusal(502, "bad gateway")
+        self.refuse("could not be observed")
+
+    def test_a_declaration_beside_unseen_classic_protection_is_a_contradiction(self):
+        self.declare()
+        self.double.admin = False
+        self.remote.protection = self.CLASSIC
+        self.green()
+        self.refuse("declares main unprotected, but")
+
+    def test_the_gate_reads_as_the_token_sees_with_no_ownership_read_before_it(self):
+        """The lane's train lands through `GitHub.gate` on an adapter `owned()` never ran on."""
+        self.push_only(rules=False, classic=self.CLASSIC)
+        self.assertEqual(self.adapter().gate("main", self.head())["source"], "classic-unseen")
+        self.double.rules = self.gating_rules()
+        self.double.rulesets[42]["current_user_can_bypass"] = "never"
+        self.assertEqual(self.adapter().gate("main", self.head())["source"], "ruleset")
 
     def test_a_push_only_token_that_can_bypass_the_ruleset_or_is_not_told_refuses(self):
         for index, can_bypass in enumerate(("always", "pull_requests_only", "exempt", None)):

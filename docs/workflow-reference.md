@@ -240,7 +240,10 @@ In a shared repository:
   see [Standing authorization](#standing-authorization). No permission covers a merge that skips
   the review lane. Ownership and protection gates still decide whether `sd-ship` can execute it;
   a refusal is a stop. Push permission on a non-fork stands in for admin at merge time
-  (sd:12222): GitHub allows that merge, subject to branch protection.
+  (sd:12222): GitHub allows that merge, subject to branch protection. Such a token cannot read
+  classic protection or a ruleset's bypass list, so the gate reads what it can: each gating
+  ruleset must say this token can never bypass it, and under classic protection alone every
+  check at the head must pass on a fresh base. GitHub enforces the rules it hides.
 - No issue filed. `sd suggest add` writes a row everywhere; `sd suggest publish`
   files it as an sd item when you run it, in the checkout you name with
   `--belongs-to`. No pack surface files a GitHub issue.

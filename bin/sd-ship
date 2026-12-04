@@ -52,6 +52,7 @@ from sd_ship_remote import (
     refuse_behind,
     run,
     slug,
+    unchecked,
 )
 from sd_ship_review import (
     RAW_CAPTURE_ENV,
@@ -2574,7 +2575,6 @@ class Ship(SharedReview):
         where the rule is stated, rather than through a second copy of the
         two words here.
         """
-        self.api.push_only = False
         try:
             metadata = self.api.owned()
         except Refusal:
@@ -2588,7 +2588,6 @@ class Ship(SharedReview):
                 granted = "auto" if self.row_merges() else "manual, --manual" if self.args.manual else None
                 if granted:
                     self.row_authority = {**self.row_authority_record(answer), "runner_merge": granted}
-                    self.api.push_only = True  # the gate reads what a push-only token can see
                     return self.api.metadata
             if answer is not None and not answer.full and sd_lib.remote_can_lower(sd_lib.written_mode(self.root)):
                 self.note_demotion(answer, at_push=False)
@@ -3054,7 +3053,7 @@ class Ship(SharedReview):
         # The remedy is a merge, not a rebase, as in `assert_current_base`:
         # a rebase rewrites the reviewed commits (sd:2034).
         unstrict = any(gap.get("id") == "strict" for gap in protection.get("accepted_gaps") or [])
-        if ("declared_gap" in protection or unstrict) and self.api.commits_behind(base, head) != 0:
+        if (unchecked(protection) or unstrict) and self.api.commits_behind(base, head) != 0:
             raise Refusal(f"the default branch advanced after the readiness check; merge origin/{base} "
                           "into the branch and re-review", code="base_moved", boundary="ci",
                           state="retryable_failure",
