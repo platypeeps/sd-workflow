@@ -4287,6 +4287,7 @@ def land_train(root: pathlib.Path, tip: str, base: str, items: list[int],
             return {"status": "failed", "reason": why[:600]}
         pull = train_pull(api, branch, base, f"chore(lane): land the train of {names}")
         if sd_ship_remote.unchecked(api.gate(base, tip)):  # no protection seen checks the tip, so every check must
+            api.ci = train_ci(database, root)  # `local`: the sd/local-gate status, no Actions run (sd:12222)
             api.every_check(tip)
         message = train_message(root, tip, base, len(items))
         if message is None:
@@ -4318,6 +4319,20 @@ def land_train(root: pathlib.Path, tip: str, base: str, items: list[int],
     finally:
         scratch_git(root, "push", "--quiet", "origin", "--delete", branch)
     return outcome
+
+
+def train_ci(database: pathlib.Path, root: pathlib.Path) -> str:
+    """`repo.ci` for the train's repository, as a lone merge reads it; `github`, the stricter, when it does not read."""
+    from sd_db.database import connect  # noqa: PLC0415
+
+    try:
+        connection = connect(database, write=False)
+    except Exception:  # noqa: BLE001 -- `github` asks for more checks, so a misread refuses rather than waives
+        return "github"
+    try:
+        return sd_lib.repo_ci(connection, root)
+    finally:
+        connection.close()
 
 
 def sent_train(api: Any, pull: int, base: str, body: dict[str, Any]) -> dict[str, Any]:
