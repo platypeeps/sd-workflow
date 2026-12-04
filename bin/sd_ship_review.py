@@ -87,7 +87,11 @@ def empty_branch_base(root: pathlib.Path, head: str) -> str | None:
 
 
 def own_patch_id(root: pathlib.Path, head: str, base_ref: str) -> str | None:
-    """`git patch-id --stable` of the branch's own change, fork..head, or None.
+    """`git patch-id --verbatim` of the branch's own change, fork..head, or None.
+
+    `--verbatim` keeps whitespace: `--stable` dropped it, so a whitespace edit
+    that changes behaviour kept the id (sd:11974 review). Line numbers still
+    drop out, so a merge of the base that shifts hunks keeps it.
 
     Bytes, not text: a diff of a non-UTF-8 file must still hash. `--binary`
     puts binary content in the hash; without it only an `index` line names
@@ -103,7 +107,7 @@ def own_patch_id(root: pathlib.Path, head: str, base_ref: str) -> str | None:
                               cwd=root, capture_output=True, timeout=120, check=False)
         if diff.returncode or not diff.stdout:
             return None
-        hashed = subprocess.run(["git", "patch-id", "--stable"], cwd=root, input=diff.stdout,
+        hashed = subprocess.run(["git", "patch-id", "--verbatim"], cwd=root, input=diff.stdout,
                                 capture_output=True, timeout=120, check=False)
     except (OSError, subprocess.SubprocessError):
         return None
