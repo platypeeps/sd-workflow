@@ -488,23 +488,41 @@ class GitHub:
         if read["error"]:
             raise Refusal(read["error"], next_action="Restore read access to the repository's rulesets, then retry merge.")
         synthesized = sd_protection.synthesize(read["rules"], read["rulesets"])
-        status, branch = self.api_status(f"{self.prefix}/branches/{quote(base, safe='')}")
-        summary = branch.get("protection") if status == 200 and isinstance(branch, dict) else None
-        if not isinstance(summary, dict) or type(summary.get("enabled")) is not bool:
-            raise Refusal(f"branch protection could not be observed: the read of {base} did not say (HTTP {status})")
-        if declaration is not None and (synthesized is not None or summary["enabled"]):
-            raise Refusal(f"{where} declares main unprotected, but {'a ruleset' if synthesized is not None else 'classic protection'} "
-                          "gates it; the declaration does not match the observed state")
         if synthesized is not None:
+            if declaration is not None:
+                raise Refusal(f"{where} declares main unprotected, but a ruleset gates it; the declaration does not "
+                              "match the observed state")
             return self.validate_protection(self.push_rulesets(synthesized, read["rulesets"]),
                                             self.accepted_gaps(head), push_only=True)
-        if summary["enabled"]:
+        status, branch = self.api_status(f"{self.prefix}/branches/{quote(base, safe='')}")
+        enabled = self.classic_enabled(branch) if status == 200 else None
+        if enabled is None:
+            raise Refusal(f"branch protection could not be observed: the read of {base} did not say (HTTP {status})")
+        if declaration is not None and enabled:
+            raise Refusal(f"{where} declares main unprotected, but classic protection gates it; the declaration "
+                          "does not match the observed state")
+        if enabled:
             return {"source": CLASSIC_UNSEEN, "push_only": True}
         if declaration is not None:
             return declaration
         raise Refusal(f"branch {base} is not protected; " + "; ".join(self.declaration_faults),
                       code="protection_required",
                       next_action=f"Restore branch protection, or declare the accepted gap in {where}.")
+
+    @staticmethod
+    def classic_enabled(branch: Any) -> bool | None:
+        """Whether a branch read says classic protection is on, or `None` when it does not say (sd:12222).
+
+        GitHub's documented Get-a-branch body carries `protected` and a `protection` object that may omit
+        `enabled`; `protection.enabled` wins when it is a boolean, else `protected` answers. `protected` also
+        counts rulesets, so a branch whose rulesets gate nothing reads as classic-unseen: stricter, not looser."""
+        if not isinstance(branch, dict):
+            return None
+        summary = branch.get("protection")
+        if isinstance(summary, dict) and type(summary.get("enabled")) is bool:
+            return summary["enabled"]
+        protected = branch.get("protected")
+        return protected if type(protected) is bool else None
 
     @staticmethod
     def push_rulesets(value: dict, rulesets: dict) -> dict:

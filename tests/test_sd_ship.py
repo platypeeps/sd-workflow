@@ -120,6 +120,8 @@ class ShipDouble(GitHubDouble):
         #: 403 (sd:12222). `branch_refusal` is the branch read failing; it otherwise says `protection.enabled`.
         self.classic_status = 404
         self.branch_refusal = None
+        #: The branch read as GitHub documents it: `protection` without `enabled` (sd:12222 review).
+        self.branch_documented = False
         self.moved = False
         self.lose_merge = False
         self.lose_create = False
@@ -231,10 +233,13 @@ class ShipDouble(GitHubDouble):
                 raise self.branch_refusal
             classic = isinstance(self.remote.protection, dict)
             checks = (self.remote.protection or {}).get("required_status_checks") or {} if classic else {}
+            summary = {"required_status_checks": {
+                "enforcement_level": "non_admins" if classic else "off",
+                "contexts": checks.get("contexts", []), "checks": checks.get("checks", [])}}
+            if not self.branch_documented:
+                summary["enabled"] = classic
             return 200, {"name": path.rsplit("/", 1)[1], "protected": classic or bool(self.rules),
-                         "protection": {"enabled": classic, "required_status_checks": {
-                             "enforcement_level": "non_admins" if classic else "off",
-                             "contexts": checks.get("contexts", []), "checks": checks.get("checks", [])}}}
+                         "protection": summary}
         if method == "GET" and "/rules/branches/" in path:
             # Paged as the endpoint pages: thirty a page unless asked otherwise.
             size, page = int(query.get("per_page", [30])[0]), int(query.get("page", [1])[0])
@@ -10726,6 +10731,29 @@ class DeclaredGapCase(unittest.TestCase):
         self.push_only(rules=False, classic=self.CLASSIC)
         self.double.branch_refusal = RemoteRefusal(502, "bad gateway")
         self.refuse("could not be observed")
+
+    def test_a_push_only_token_reads_the_documented_branch_response(self):
+        """sd:12222 review at 661c06aaa: GitHub's documented Get-a-branch body has `protected` and a
+        `protection` object with no `enabled`; it is an answer, not a failed read."""
+        self.push_only(rules=False, classic=self.CLASSIC)
+        self.double.branch_documented = True
+        self.assertEqual(self.merge()["protection"]["source"], "classic-unseen")
+        self.assertEqual(self.puts(), 1)
+        self.restart()
+        self.push_only(rules=False)
+        self.double.branch_documented = True
+        self.refuse("not protected", "protection_required")
+
+    def test_a_ruleset_gates_a_push_only_merge_whatever_the_branch_read_says(self):
+        """sd:12222 review at 661c06aaa: a valid ruleset was blocked by the branch read before it."""
+        for refusal in (None, RemoteRefusal(502, "bad gateway")):
+            with self.subTest(refusal=refusal):
+                self.push_only("never")
+                self.double.branch_documented = True
+                self.double.branch_refusal = refusal
+                self.assertEqual(self.merge()["protection"]["source"], "ruleset")
+                self.assertEqual(self.puts(), 1)
+            self.restart()
 
     def test_a_declaration_beside_unseen_classic_protection_is_a_contradiction(self):
         self.declare()
