@@ -1029,6 +1029,18 @@ class TaskCLI(unittest.TestCase):
         cleared = json.loads(self.call("task", "edit", item, "--work-kind", "normal", "--json").stdout)
         self.assertIsNone(cleared["item"]["fields"])
 
+    def test_edit_work_kind_design_marks_a_design_item(self):
+        """sd:12044. A ruling that says design first needs a verb: `--work-kind design`
+        sets `fields.work_kind` to the kind a build reads as a design item."""
+        item = json.loads(self.call("task", "add", "--priority", "3", "Plan", "--json").stdout)["item"]["id"]
+        state = json.loads(self.call("task", "edit", item, "--work-kind", "design", "--json").stdout)
+        self.assertEqual(json.loads(state["item"]["fields"]), {"work_kind": "design"})
+        again = json.loads(self.call("task", "edit", item, "--work-kind", "design", "--json").stdout)
+        self.assertEqual(again["revision"], state["revision"], "an equal value writes nothing")
+        # Until a design run starts, the mark is the operator's to undo (lead review of build/sd-2933).
+        back = json.loads(self.call("task", "edit", item, "--work-kind", "normal", "--json").stdout)
+        self.assertIsNone(back["item"]["fields"])
+
     def test_edit_urgent_sets_the_flag_and_not_urgent_drops_it(self):
         """sd:11327. `--urgent` sets `fields.urgent`, the second-branch grant; `--not-urgent` drops it."""
         item = json.loads(self.call("task", "add", "--priority", "3", "Hotfix", "--json").stdout)["item"]["id"]
