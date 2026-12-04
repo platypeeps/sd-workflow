@@ -777,6 +777,12 @@ def _work_kind(connection, item: int, row: Any, values: dict) -> tuple[dict, boo
         if build.lane_waits(connection, item) or build._pull_waits(connection, item):
             raise WorkflowError(f"item {item}'s lane entry or open pull request holds its work; "
                                 "let it land or cancel it, then mark the item design")
+        # A design item's run owns its kind, and drafts run on the hub only: a satellite task marked design
+        # could neither build nor switch back (lead review of build/sd-2933).
+        lane = connection.execute(build._REPO, (item,)).fetchone()["lane_host"]
+        if build.lane_of(connection, lane) is not None:
+            raise WorkflowError(f"item {item}'s lane runs on {lane}; drafts run on the hub only, so it cannot "
+                                "be marked design")
     if fields.get("work_kind") == wanted:
         return values, False  # no change: no write, no note, the revision holds
     if wanted is None:

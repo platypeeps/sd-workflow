@@ -5077,6 +5077,15 @@ class Hosts(Case):
         self.assertEqual((run["build"], run["work_path"]), (first["build"], first["work_path"]))
         self.assertEqual(sorted(member["item"] for member in run["members"]), sorted(items))
 
+    def test_design_is_refused_on_a_satellite_lane(self):
+        """Lead review of build/sd-2933 (sd:12044): a satellite task marked design could not build (drafts run on
+        the hub only) nor switch back (a design item's run owns its kind). The edit refuses; the task stays
+        buildable."""
+        item = self.item(repo=SAT)
+        with self.assertRaisesRegex(WorkflowError, "drafts run on the hub only"):
+            workflow.edit_item(self.db, item, {"work_kind": "design"}, who="operator")
+        self.assertIsNone(build.work_kind(self.db, item), "a refusal writes nothing")
+
     def test_pickup_leaves_a_beat_blocked_item_to_its_own_build(self):
         """sd:9774: after a hub outage the hub blocked a satellite's queued build on its quiet beat; once the beat
         was back, the satellite's auto-pickup queued the item fresh from main, and Retry of the old bundle
