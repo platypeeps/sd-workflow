@@ -1118,6 +1118,8 @@ def reconcile_companion(connection: sqlite3.Connection, item: int, artifact: str
     if artifact not in COMPANIONS:
         raise WorkflowError(f"reconcile takes one of {', '.join(sorted(COMPANIONS))}")
     note = _text(note, "reconcile note")
+    from .publication import assert_mutable
+    assert_mutable(connection, item)  # the report rewritten here is evidence a publication claim stands on
     row = _piece(connection, item)["item"]
     snapshot = _snapshot(row)
     piece, name = row["piece"], COMPANIONS[artifact]

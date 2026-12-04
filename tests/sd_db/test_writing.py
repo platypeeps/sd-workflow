@@ -1242,6 +1242,22 @@ class ReviewCompanions(WritingCase):
             with self.subTest(bad=bad), self.assertRaisesRegex(WorkflowError, "nothing was stamped"):
                 writing.reconcile_companion(self.db, self.item, "research", note="Sourced.", reviewed_digest=bad)
 
+    def test_a_reconcile_refuses_a_piece_a_publication_claim_owns(self):
+        """Review of build/sd-2906: a reconcile rewrites research.md or adversarial.md, the evidence a publication
+        claim stands on, so it refuses while one owns the piece, as `record_gate` does."""
+        self.write_draft(SENTENCES)
+        self.db.execute("INSERT INTO publication_claim (id, item, active_item, payload, state, created_at, updated_at) "
+                        "VALUES ('claim-1', ?, ?, '{}', '{\"phase\": \"publishing\"}', ?, ?)",
+                        (self.item, self.item, now(), now()))
+        self.db.commit()
+        for artifact in ("research", "adversarial"):
+            with self.subTest(artifact=artifact):
+                name = {"research": "research.md", "adversarial": "adversarial.md"}[artifact]
+                before = (self.folder / name).read_bytes()
+                with self.assertRaisesRegex(WorkflowError, "publication claim claim-1 owns this piece"):
+                    writing.reconcile_companion(self.db, self.item, artifact, note="Sourced.")
+                self.assertEqual((self.folder / name).read_bytes(), before)
+
     def test_reconcile_refuses_a_missing_companion_or_draft(self):
         (self.folder / "adversarial.md").unlink()
         with self.assertRaisesRegex(WorkflowError, "no adversarial.md"):

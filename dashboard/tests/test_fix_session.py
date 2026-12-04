@@ -661,7 +661,8 @@ class TheGateRefresh(FixCase):
                 sent = self.calls()[-1][3]
                 digest = __import__("sd_db").writing.piece_state(self.connection, item)["writing"]["gates"]["digest"]
                 self.assertEqual(sent, fix_session.prompt("idea", item, refresh=gate, piece="2026/fixture", digest=digest,
-                                                          backup=state["fix"].get("backup", "")))
+                                                          backup=state["fix"].get("backup", ""),
+                                                          index=self.index_sha()))
                 for line in said + ["Commit nothing", "publish nothing"]:
                     self.assertIn(line, sent)
                 self.assertEqual(state["fix"]["session"], session)
@@ -859,7 +860,7 @@ class TheGateRefresh(FixCase):
         self.assertEqual(status, 200, state)
         self.assertEqual(seen["backup"], "Operator corrections to research\n")
         self.assertIn("write its report to content/2026/fixture/.research.md.refresh", seen["text"])
-        self.assertIn("`mv content/2026/fixture/.research.md.refresh content/2026/fixture/research.md`", seen["text"])
+        self.assertIn(" && mv content/2026/fixture/.research.md.refresh content/2026/fixture/research.md`", seen["text"])
 
     def test_the_report_is_replaced_only_by_a_rename_after_the_draft_check(self):
         """A run refused or stopped before acceptance leaves the report as it was: the session writes a candidate,
@@ -878,8 +879,8 @@ class TheGateRefresh(FixCase):
                 text, report = seen["text"], f"content/2026/fixture/{name}"
                 candidate = f"content/2026/fixture/.{name}.refresh"
                 self.assertIn(f"to {candidate}, not to {report}", text)
-                check = text.index("sd writing readiness --piece 2026/fixture --json")
-                install = text.index(f"`mv {candidate} {report} && sd writing")
+                check = text.index("`sd writing get --piece 2026/fixture --json | python3 -c ")
+                install = text.index(f" && mv {candidate} {report} && sd writing")
                 self.assertLess(check, install)
                 self.assertIn(f"delete {candidate}, leave {report} as it is", text)
                 backup = state["fix"].get("backup")
@@ -925,8 +926,75 @@ class TheGateRefresh(FixCase):
         (self.work / "content" / "2026" / "fixture" / "research.md").symlink_to(outside)
         status, _, said = self.fix(item, refresh="research")
         self.assertEqual(status, 400, said)
-        self.assertIn("points outside its repository", said["error"])
+        self.assertRegex(said["error"], "points outside its repository|escapes the registered repository")
         self.assertEqual(self.calls(), [])
+
+    def index_sha(self):
+        import hashlib
+        return hashlib.sha256((self.work / "content" / "2026" / "fixture" / "index.md").read_bytes()).hexdigest()
+
+    def guard(self, item, text):
+        """Run the guard the brief names, fed `sd writing get`'s answer now; its exit status and words."""
+        import re
+        import shlex
+        import subprocess
+
+        from sd_db import writing
+
+        found = re.search(r"`sd writing get --piece 2026/fixture --json \| (python3 -c .+?) && mv ", text)
+        assert found is not None, text
+        done = subprocess.run(shlex.split(found[1].replace("python3", sys.executable, 1)), cwd=self.work, text=True,
+                              capture_output=True, input=json.dumps(writing.piece_state(self.connection, item)),
+                              check=False)
+        return done.returncode, done.stderr
+
+    def test_the_guard_refuses_a_piece_that_moved_during_the_run(self):
+        """Review of build/sd-2906, class: an install accepted on the draft digest alone. The digest ignores
+        whitespace and the text above the draft, and says nothing of a publication claim taken during the run; each
+        install path (research, fact-check, research with no draft) runs behind a guard that checks all three."""
+        from sd_db import writing
+
+        index = self.work / "content" / "2026" / "fixture" / "index.md"
+        drafted = "---\ntitle: Fixture piece\nstatus: review\n---\n\n## Draft\n\nAn argument.\n"
+        undrafted = "---\ntitle: Fixture piece\nstatus: review\n---\n\nNotes only.\n"
+        self.running()
+        item = self.piece()
+        (index.parent / "research.md").write_text("Operator corrections to research\n")
+        # Each run's start note would hold the next press; this test presses again at once.
+        running = patch.object(fix_session, "refreshing", lambda *_, **__: None)
+        running.start()
+        self.addCleanup(running.stop)
+        for case, gate, text in (("research", "research", drafted), ("factcheck", "factcheck", drafted),
+                                 ("undrafted", "research", undrafted)):
+            for moved, edit in (("nothing", None),
+                                ("the index.md bytes", text.replace("Fixture piece", "Another headline")),
+                                ("the index.md bytes", text.replace("An argument.", "An\nargument.")
+                                 .replace("Notes only.", "Notes\nonly.")),
+                                ("a publication claim", "claim")):
+                with self.subTest(case=case, moved=moved, edit=edit):
+                    self.connection.execute("DELETE FROM publication_claim")
+                    self.connection.commit()
+                    index.write_text(text)
+                    before = writing.piece_state(self.connection, item)["writing"]["gates"]["digest"]
+                    (status, _, state), seen = self.launched_with(item, gate)
+                    self.assertEqual(status, 200, state)
+                    if edit == "claim":
+                        self.connection.execute("INSERT INTO publication_claim VALUES (?,?,?,?,?,?,?)",
+                                                ("claim-1", item, item, "{}", '{"phase": "publishing"}',
+                                                 "2026-12-04T00:00:00Z", "2026-12-04T00:00:00Z"))
+                        self.connection.commit()
+                    elif edit:
+                        index.write_text(edit)
+                    code, said = self.guard(item, seen["text"])
+                    if moved == "nothing":
+                        self.assertEqual((code, said), (0, ""))
+                        continue
+                    self.assertNotEqual(code, 0)
+                    self.assertIn(f"refresh not accepted: {moved}", said)
+                    if "An\nargument" in str(edit):  # the whitespace edit keeps the digest the brief bound
+                        self.assertEqual(writing.piece_state(self.connection, item)["writing"]["gates"]["digest"], before)
+        self.connection.execute("DELETE FROM publication_claim")
+        self.connection.commit()
 
     def test_a_task_and_a_bad_gate_launch_nothing(self):
         self.running()
