@@ -41,7 +41,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from sd_lib import git_output
+from sd_lib import git_output, imports_agents
 
 # Imported, not spelled again: the two spellings split once already.
 from sd_research_publish import DASHBOARD_DIR, execute_conf
@@ -233,7 +233,7 @@ AGENTS_IMPORT = "@AGENTS.md"
 def instructions_file(repo):
     """The file that holds `repo`'s instructions: `AGENTS.md` when `CLAUDE.md` is only its import."""
     claude = os.path.join(repo, "CLAUDE.md")
-    if os.path.isfile(claude) and read_text(claude).strip() == AGENTS_IMPORT:
+    if os.path.isfile(claude) and imports_agents(read_text(claude)):
         return os.path.join(repo, "AGENTS.md")
     return claude
 
@@ -897,6 +897,11 @@ def init_main() -> int:
     `review` reports where the copy and the template disagree while
     `## Local overrides of the shared template` records the disagreements that
     are on purpose. Refusing to overwrite is not a missing feature.
+
+    An existing `AGENTS.md` with text of its own is a copy too, so this verb
+    refuses it and never adds to it (lead review of sd:11731). Only the fleet
+    stamp's two-line placeholder is replaced with the template, and `CLAUDE.md`
+    becomes the import (sd:11325).
     """
 
     repo = os.getcwd()
@@ -911,7 +916,17 @@ def init_main() -> int:
         print("sd-research-kit: no research.conf.py here — init-claude-md "
               "writes into a research repo, and this is not one", file=sys.stderr)
         return 1
-    if os.path.lexists(local_copy):
+    agents = os.path.join(repo, "AGENTS.md")
+    claude = os.path.join(repo, "CLAUDE.md")
+    replace = False  # AGENTS.md is the fleet stamp's placeholder, which the template replaces whole
+    if (ignored := agents_ignored(repo, imported=local_copy == agents)) is None:
+        return 1
+    beside = os.path.lexists(agents) and not ignored
+    if beside:
+        refused, replace = beside_agents(agents, claude)
+        if refused:
+            return 1
+    elif os.path.lexists(local_copy):
         print(f"sd-research-kit: {name} already exists here; this verb lays "
               "the first copy and never overwrites one.\n"
               "  `sd-research-kit review` reports where it has drifted from the "
@@ -920,28 +935,164 @@ def init_main() -> int:
               f"`## {OVERRIDES_HEADING}`.", file=sys.stderr)
         return 1
 
-    # The rules first and CLAUDE.md last, each whole or not at all (review of build/sd-2606): CLAUDE.md is
-    # what makes a retry refuse, so it lands only once every rule has. A rule the repo has is its own.
+    # The rules first and the instructions last, each whole or not at all (review of build/sd-2606): the
+    # instructions are what make a retry refuse, so they land only once every rule has. A rule the repo has is
+    # its own. Beside an AGENTS.md, AGENTS.md lands before CLAUDE.md's import: a retry finds the template there.
     folder = os.path.join(repo, REPO_RULES)
     try:
-        for name in rule_names():
-            target = os.path.join(folder, name)
+        for rule in rule_names():
+            target = os.path.join(folder, rule)
             if os.path.lexists(target):
-                print(f"  kept {REPO_RULES}/{name}: it exists")
+                print(f"  kept {REPO_RULES}/{rule}: it exists")
                 continue
             os.makedirs(folder, exist_ok=True)
-            lay_new(target, read_text(os.path.join(RULES, name)))
-            print(f"wrote {REPO_RULES}/{name}")
-        lay_new(local_copy, read_text(TEMPLATE))
+            lay_new(target, read_text(os.path.join(RULES, rule)))
+            print(f"wrote {REPO_RULES}/{rule}")
+        if not beside:
+            lay_new(local_copy, read_text(TEMPLATE))
+            print(f"wrote {name} from {TEMPLATE}")
+        else:
+            if replace:
+                lay_over(agents, read_text(TEMPLATE))
+                print(f"wrote AGENTS.md from {TEMPLATE} over the fleet stamp's placeholder")
+            if not os.path.lexists(claude):
+                if not replace and not committed_target(repo):
+                    return 1
+                lay_new(claude, AGENTS_IMPORT + "\n")
+                print(f"wrote CLAUDE.md as `{AGENTS_IMPORT}`")
     except OSError as error:
-        print(f"sd-research-kit: init-claude-md stopped: {error}; nothing is half laid, and CLAUDE.md is "
-              "not written, so run it again once the cause is fixed", file=sys.stderr)
+        print(f"sd-research-kit: init-claude-md stopped: {error}; nothing is half laid, so run it again "
+              "once the cause is fixed: it lays only what is missing", file=sys.stderr)
         return 1
-    print(f"wrote {name} from {TEMPLATE}")
-    print("  Fill in the `<...>` slots, record any mirror folder URL in CLAUDE.md "
+    held = "AGENTS.md" if beside else name  # the file the template went into, never the import
+    print(f"  Fill in the `<...>` slots, record any mirror folder URL in {held} "
           "(a Notion-only update loads no path-scoped rule), then run "
           "`sd-research-kit review`.")
     return 0
+
+
+def agents_ignored(repo, *, imported):
+    """Whether git ignores `AGENTS.md`, or None after a refusal printed here.
+
+    An ignored AGENTS.md is no import target: the commit leaves it out (lead review of sd:11731). With no
+    CLAUDE.md the template goes into CLAUDE.md, as before; a CLAUDE.md that imports it is refused."""
+    ignored = git_ignores(repo, "AGENTS.md")
+    if ignored is None:
+        print("sd-research-kit: git could not say whether AGENTS.md is ignored here, so nothing is laid; "
+              "run it again once `git check-ignore AGENTS.md` answers.", file=sys.stderr)
+        return None
+    if ignored and imported:
+        print(f"sd-research-kit: AGENTS.md is ignored by git, and CLAUDE.md imports it; a commit would leave "
+              f"the instructions out. Drop its ignore rule, or make CLAUDE.md the instructions, not "
+              f"`{AGENTS_IMPORT}`. Nothing is laid.", file=sys.stderr)
+        return None
+    return ignored
+
+
+def committed_target(repo):
+    """Whether `AGENTS.md`, which this run did not write, is in the index, so an import of it holds.
+
+    On disk is not enough: the commit of the new CLAUDE.md would import nothing (lane review of sd:11731).
+    Outside a repository nothing is tracked or committed, so the verb lays as it always did."""
+    try:
+        done = subprocess.run(["git", "ls-files", "-z", "--deduplicate", "--", "AGENTS.md"], cwd=repo, capture_output=True,
+                              text=True, timeout=15, check=False)
+    except (OSError, subprocess.SubprocessError):
+        done = None
+    if done is not None and done.returncode == 0 and done.stdout:
+        return True
+    if done is not None and done.returncode != 0 and "not a git repository" in done.stderr:
+        return True
+    why = ("AGENTS.md is not tracked by git" if done is not None and done.returncode == 0
+           else "git could not say whether AGENTS.md is tracked")
+    print(f"sd-research-kit: {why}, so a CLAUDE.md importing it would import nothing once committed; commit "
+          "AGENTS.md, then run it again. CLAUDE.md is not laid.", file=sys.stderr)
+    return False
+
+
+def git_ignores(repo, rel):
+    """Whether git ignores `rel` in `repo`: True, False, or None when git could not say.
+
+    Outside a repository nothing is ignored, so the verb lays as it always did."""
+    try:
+        done = subprocess.run(["git", "check-ignore", "-q", "--", rel], cwd=repo, capture_output=True,
+                              text=True, timeout=15, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if done.returncode in (0, 1):
+        return done.returncode == 0
+    return False if "not a git repository" in done.stderr else None
+
+
+def beside_agents(agents, claude):
+    """Whether `init_main` refuses beside an existing `AGENTS.md`, and whether the template replaces it.
+
+    `(True, False)` is a refusal, printed here; `(False, True)` replaces the fleet stamp's placeholder whole;
+    and `(False, False)` finds exactly the template, laid by a run cut short, so only the import is missing.
+    Text of the repo's own is never added to (lead review of sd:11731): a heading test missed renamed copies."""
+    head = "sd-research-kit: AGENTS.md already exists here and holds this repo's instructions; "
+    try:
+        own = read_exact(claude) if os.path.lexists(claude) else None
+    except (OSError, UnicodeDecodeError):
+        own = ""  # unreadable is not known to be the import: the merge advice loses nothing
+    if own is not None and not imports_agents(own):
+        print(f"{head}CLAUDE.md holds its own text beside it: merge its text into AGENTS.md first, "
+              f"and only then leave CLAUDE.md as exactly `{AGENTS_IMPORT}` and run "
+              "`sd-research-kit init-claude-md` again. This verb changes neither file.", file=sys.stderr)
+        return True, False
+    if os.path.islink(agents):  # it may point at a shared file: never written through
+        print(f"{head}it is a symbolic link, and this verb writes through none; replace it with a "
+              "file, then run it again.", file=sys.stderr)
+        return True, False
+    try:
+        mine = read_exact(agents)
+    except UnicodeDecodeError:
+        print(f"{head}it is not UTF-8, and this verb lays nothing beside text it cannot read exactly; save "
+              "it as UTF-8, then run it again. Nothing is laid.", file=sys.stderr)
+        return True, False
+    except OSError as error:
+        print(f"{head}it does not read ({error}), so nothing is laid.", file=sys.stderr)
+        return True, False
+    if mine == stamp_placeholder(os.path.dirname(agents)):
+        return False, True
+    if own is None and mine == read_text(TEMPLATE):
+        return False, False
+    print(f"{head}this verb lays the first copy and never adds to one. `sd-research-kit review` reports "
+          f"where it has drifted from the template, and anything this repo states differently on purpose "
+          f"belongs under `## {OVERRIDES_HEADING}`.", file=sys.stderr)
+    return True, False
+
+
+def stamp_placeholder(repo):
+    """The exact `AGENTS.md` the fleet stamp lays in `repo`, built by the stamp's own helper (sd:11731).
+
+    Only these bytes hold nothing of the operator's; a custom title above the stock sentence is text of its own."""
+    import sd_fleet  # noqa: PLC0415 - the stamp's planner, needed only beside an existing AGENTS.md
+
+    remote = git_output(["remote", "get-url", "origin"], Path(repo)) or ""
+    return sd_fleet.agents_placeholder(sd_fleet.owner_slug(remote) or remote, repo)
+
+
+def read_exact(path):
+    """`path` decoded as strict UTF-8 with its line endings kept: written back, the bytes are the same."""
+    with open(path, "rb") as handle:
+        return handle.read().decode("utf-8")
+
+
+def lay_over(target, text):
+    """Replace `target` with `text`, whole or not at all, keeping its mode: a rename publishes it."""
+    mode = os.stat(target).st_mode & 0o777
+    handle, scratch = tempfile.mkstemp(prefix=".sd-lay-", dir=os.path.dirname(target))
+    try:
+        with os.fdopen(handle, "wb") as out:
+            out.write(text.encode("utf-8"))
+            out.flush()
+            os.fsync(out.fileno())  # durable before the rename: a cut never leaves an empty target
+        os.chmod(scratch, mode)
+        os.replace(scratch, target)
+    except BaseException:
+        os.unlink(scratch)
+        raise
 
 
 def lay_new(target, text):
@@ -951,9 +1102,13 @@ def lay_new(target, text):
     `target`, and a write cut short leaves only the scratch file, which is removed."""
     handle, scratch = tempfile.mkstemp(prefix=".sd-lay-", dir=os.path.dirname(target))
     try:
-        with os.fdopen(handle, "w", encoding="utf-8") as out:
-            out.write(text)
-        os.chmod(scratch, 0o644)  # mkstemp's 0600 would make a tracked file private
+        with os.fdopen(handle, "wb") as out:
+            out.write(text.encode("utf-8"))
+            out.flush()
+            os.fsync(out.fileno())
+        mask = os.umask(0)  # mkstemp's 0600 would make a tracked file private: take open()'s mode
+        os.umask(mask)
+        os.chmod(scratch, 0o666 & ~mask)
         os.link(scratch, target)
     finally:
         os.unlink(scratch)

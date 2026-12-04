@@ -235,11 +235,14 @@ class Parse(unittest.TestCase):
                                      "Who marks it ready?\nOption: The operator (Recommended)\nOption: The lead"])
         self.assertEqual(draft.parse("## Spec\n\nJust the spec."), ("Just the spec.", []))
         self.assertEqual(draft.parse("## Spec\n\nJust the spec.\n\n## Questions\n\nNone.\n"), ("Just the spec.", []))
+        # sd:12173: a line of narration before the heading is dropped, not a reason to lose the spec.
+        self.assertEqual(draft.parse("Writing the design page now.\n\n" + REPLY), parsed())
 
     def test_anything_else_is_no_draft(self):
         one_option = REPLY.replace("Option: A new table\n", "")
         four = REPLY + "".join(f"\nAsk {n}?\nOption: x\nOption: y\n" for n in range(2))
-        cases = {"no spec": "Problem: x", "text first": "Sure, here it is.\n" + REPLY, "empty spec": "## Spec\n\n",
+        cases = {"no spec": "Problem: x", "a fenced example first": "Example format:\n```markdown\n## Spec\nReplace this.\n```",
+                 "empty spec": "## Spec\n\n",
                  "questions first": "## Questions\n\nA?\nOption: x\nOption: y\n## Spec\n\ny",
                  "spec twice": REPLY + "\n## Spec\n\nagain", "one option": one_option, "four questions": four,
                  "an option alone": "## Spec\n\nx\n\n## Questions\n\nOption: x\nOption: y",
