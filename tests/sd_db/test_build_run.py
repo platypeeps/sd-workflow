@@ -1168,7 +1168,7 @@ class Supervise(Case):
                                   start_new_session=True)
         self.addCleanup(leader.wait)
         # Every member, not only the leader: under gate load the forked child still ran when the leader was
-        # already a zombie, so the group read alive (2026-10-30 04:07 MDT).
+        # already a zombie, so the group read alive (2026-10-30 04:07 local time).
         def states():
             rows = subprocess.run(["ps", "-A", "-o", "pgid=,stat="], capture_output=True, text=True).stdout.split("\n")
             return [row.split()[1] for row in rows if row.split() and row.split()[0] == str(leader.pid)]
@@ -3388,7 +3388,7 @@ class Supervise(Case):
         self.assertEqual(kept["blockers"], [far], "a function context git could not read deferred a blocker")
 
     def test_a_blocker_in_an_unchanged_callee_of_a_changed_caller_still_blocks(self):
-        """Lead ruling on sd:9769 (15:20 MST): a changed caller can break an unchanged callee, as a crash on
+        """Lead ruling on sd:9769 (15:20 local time): a changed caller can break an unchanged callee, as a crash on
         an empty value; a finding cited inside a function the changed code calls is in scope, even when its
         words name only the failing input, so its path does not defer it."""
         self.press()

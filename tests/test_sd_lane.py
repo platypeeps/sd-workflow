@@ -8818,7 +8818,7 @@ class HubSkew(RefusingHub):
         self.assertEqual(([c[2] for c in self.calls], self.records()), (["prepare", "merge"], []))
 
     def test_a_merge_that_meets_the_upgrade_goes_back_to_pending_and_is_not_failed(self) -> None:
-        """Failure table, put-back after merge: sd:4019 met schema 32 against 33 at 08:10 MDT; reclaim failed it."""
+        """Failure table, put-back after merge: sd:4019 met schema 32 against 33 at 08:10 local time; reclaim failed it."""
         sd_lane.run_lane(self.repo, self.environ, self.upgrade_after("merge", self.refused("merge")))
         self.follow()
         answer = sd_lane.run_lane(self.repo, self.environ, self.ship)
