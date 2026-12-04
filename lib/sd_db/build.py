@@ -3918,8 +3918,11 @@ def _sent_back(connection, read: dict) -> list[dict]:
 def _send_back(connection, members: list[dict], finding: str, stamp: str, *, who: str, why: str, result: str,
                said: str) -> None:
     """Each member's item to `ready` with `finding` as its note, and its build queued again, as Send to builder
-    does: the next builder resumes the same branch and worktree, and its brief quotes the finding (pack sd:6020)."""
+    does: the next builder resumes the same branch and worktree, and its brief quotes the finding (pack sd:6020).
+    A machine park, such as retention's, lifts first, so the status the dispatcher reads is ready; a park by hand
+    never reaches here, since `_waiting` refuses it (lead review round 4 of build/sd-3003)."""
     for member in members:
+        unpark(connection, member["item"])
         transition(connection, member["item"], "ready", who=who, reason=why)
         add_note(connection, member["item"], "comment", finding)
         connection.execute("UPDATE build SET status = 'queued', queued_at = ?, started = NULL, ended = NULL, "
