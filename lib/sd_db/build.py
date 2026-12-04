@@ -1773,12 +1773,11 @@ def _part(connection, lead: int, status: str, selected: Collection[int]) -> set[
     `_retry_takes` reads it and `queue_again` writes it, with the same inputs, so the press runs the Retry its
     read chose (lane cases 1 to 3, review of build/sd-1654). A done member counts as named: `retry` skips it, but
     the press named a part, so an unnamed open member must not ride along (review of build/sd-1654, build.py:1209)."""
-    # A member marked design since names no part: Retry leaves it out, and its design run is its own fresh Build
-    # (review round 3 of build/sd-2933).
+    # The press decides part or whole; a member marked design since then leaves the part, as Retry leaves it out,
+    # and its design run is its own fresh Build (review round 3 and lane review of build/sd-2933).
     named = {member["item"] for member in _members(connection, lead, status)
-             if member["item"] in set(selected) and _reads(connection, member)
-             and not _undesigned(connection, member["item"])}
-    return named if len(named) > 1 else None
+             if member["item"] in set(selected) and _reads(connection, member)}
+    return {item for item in named if not _undesigned(connection, item)} if len(named) > 1 else None
 
 
 def _past_cancel(rows: list):

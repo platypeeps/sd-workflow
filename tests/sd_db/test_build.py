@@ -2412,11 +2412,11 @@ class Reap(Case):
             self.assertIsNone(build.work_kind(self.db, item), "a refusal writes nothing")
         workflow.edit_item(self.db, queued, {"work_kind": "mechanical"}, who="operator")  # no path change
 
-    def block_the_bundle(self):
+    def block_the_bundle(self, count=2):
         build.write(self.db, self.bundle["id"], step="building")
         row = build.run(self.db, build.reap(self.db, now=self.stale())[0]["retry"])
         build.reap(self.db, now=later(row["created_at"], build.STALE_SECONDS + 1))
-        self.assertEqual(self.statuses(self.items), ["blocked", "blocked"])
+        self.assertEqual(self.statuses(self.items), ["blocked"] * count)
 
     def design_runs(self, item):
         return self.count("SELECT COUNT(*) FROM build WHERE item = ? AND scope = ? AND status = 'queued'",
@@ -2460,9 +2460,23 @@ class Reap(Case):
                                        (self.items[0],)).fetchone()["id"]
                 part = build._part(self.db, lead, "blocked", self.items)
                 build.queue_again(self.db, self.items[order], who="operator")
-                self.assertIsNone(part, "a member marked design is in no part of the Retry")
+                self.assertEqual(part, {self.items[0]}, "a member marked design is in no part of the Retry")
                 self.assertEqual((self.code_runs(self.items[0]), self.code_runs(self.items[1])), (1, 0))
                 self.assertEqual(self.design_runs(self.items[1]), 1)
+
+    def test_a_part_build_with_a_member_marked_design_leaves_the_unnamed_member(self):
+        """Lane review of build/sd-2933 (sd:12044): a Build of the lead and a member marked design, in a bundle of
+        three, read as the whole bundle's Retry once the design member left the part, and queued the third member
+        the operator left out. The part comes from what the press names; the design member then leaves it."""
+        super(Reap, self).setUp()
+        self.items = [self.item(), self.item(), self.item()]
+        build.queue(self.db, self.items, who="operator")
+        self.bundle = self.claim()
+        self.block_the_bundle(count=3)
+        workflow.edit_item(self.db, self.items[1], {"work_kind": "design"}, who="operator")
+        build.queue_again(self.db, self.items[:2], who="operator")
+        self.assertEqual([self.code_runs(item) for item in self.items], [1, 0, 0], "the third member stays out")
+        self.assertEqual(self.design_runs(self.items[1]), 1)
 
     def test_a_bulk_build_of_a_lead_marked_design_and_its_member_refuses_whole(self):
         """Class pass, round 3 of build/sd-2933 (sd:12044): the lead's design run comes first and its member
