@@ -9,7 +9,7 @@ Budget: about 20 minutes. Record in the workflow database only: no handoff file.
    - other live sessions (`ListAgents` where the harness has it) and agent processes (`ps` for claude, codex and opencode, and any `sd-review` or `sd-ship` with no build or lane entry): which are busy, and on what;
      a session no list shows is unknown, not idle: ask the operator before you report safe;
    - this session's background watches and long commands;
-   - worktrees with uncommitted or unpushed work, and git operations in progress;
+   - worktrees with uncommitted or unpushed work, git operations in progress, and session scratchpads under the temp folder, which the reboot clears;
    - scheduled jobs due during the reboot window (the machine's job scheduler, and any wake slot it sets);
    - services and containers that write data (the machine's service health check, `docker ps`);
    - the gate RAM disk (`sd.tmp_disk`): its contents do not outlive the reboot;
@@ -20,7 +20,7 @@ Budget: about 20 minutes. Record in the workflow database only: no handoff file.
      Another session's gate or work: list it with what it waits on and when it ends; the reboot waits for it or for the operator.
    - Leave auto-pickup as it is: it is one setting for the whole fleet. A builder that starts in the window is reaped after the reboot, and Retry builds it again.
    - A builder that will not end in time: note its item, run and worktree; the dispatcher reaps it after the reboot and Retry builds it again.
-   - Commit finished work in this session's worktrees; note unfinished work on its item. Never delete unpushed work.
+   - Commit finished work in this session's worktrees; note unfinished work on its item, and copy what matters from this session's scratchpad into an sd note. Never delete unpushed work.
    - On the hub, run the database backup job when its last run is older than an hour.
    - Stop each data-writing container with its tool's `stop`, so it does not stop mid-write.
 3. Reply "safe to reboot" with one table: thread, state, and what restarts it after the reboot (launchd, lane, auto-pickup, the next session, the operator).
@@ -30,5 +30,5 @@ Budget: about 20 minutes. Record in the workflow database only: no handoff file.
 
 1. Run the machine's service health check and setup status; restart any service still down or on an old build.
 2. Run `sd gate status --json` and `sd-ship lane list` per lane; retry each lane entry the reboot stopped.
-3. Retry each build the reboot stopped (`sd builds build N`).
+3. Retry each build the reboot stopped (`sd builds build N`), except in a repository with an open question, which triage holds until the answer.
 4. Restart a lane watch for each entry `sd-ship lane list` shows pending or running, and a build watch for each running build in `sd builds list`: the database holds them, not the reply.

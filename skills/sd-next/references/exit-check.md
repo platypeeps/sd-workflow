@@ -20,6 +20,7 @@ Budget: about 15 minutes. Record in the workflow database only: no handoff file.
    - A gate this session holds that will not end in time: stop it by its process group (`kill -- -<pgid>`), then note the item and the lane step to rerun.
    - Stop idle agents this session spawned; stop a busy one only after its work is committed or noted.
    - Commit finished work in a worktree; note unfinished work on its item with the worktree path and branch. Never delete unpushed work.
+   - Copy what matters from the scratchpad into an sd note on its item before you report safe.
    - Fix an item's state to match the evidence, with `--reason`; file each unrecorded ruling, question or promise as an sd note on its item (`--kind decision` or `--kind question`).
 3. Reply "safe to exit" with one table: thread, state, and who picks it up (lane, auto-pickup, the next session from `sd today`, the operator).
    Below it, list threads other sessions own, one line each.
