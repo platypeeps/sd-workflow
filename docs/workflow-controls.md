@@ -233,8 +233,9 @@ Recovery material remains at:
 restores only files still matching this operation's output and preserves
 concurrent edits for explicit reconciliation. Database restore stages and
 validates the snapshot before replacing a live database; it does not unlink
-live WAL files. Migration 057 refuses a snapshot whose rows the files still
-own. `sd restore resume` ends the restore hold once its blocked builds and
+live WAL files. Migration 057 installs a snapshot from before or during
+the file cutover with its rows, which held each piece's stage then.
+`sd restore resume` ends the restore hold once its blocked builds and
 frozen bills are reconciled; it refuses while a checkout holds a piece file
 the restored store has no row for, until `sd writing register` adds one.
 

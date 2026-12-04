@@ -4,14 +4,10 @@
 -- repositories finished the sitting, and the code that read `file` or
 -- `retiring` is gone, so every registered repository's pieces are rows.
 --
--- One guard first, in a temporary table so it does not hang on `repo`'s
--- constraints. It refuses while any repository is `retiring`, or is `file`
--- and still holds piece rows: such a store predates the sitting, and
--- dropping the column would let rows the files still owned pass as the
--- truth. A refusal aborts the transaction `migrate` wraps the file in and
--- leaves the file at 56 with every row as it was; a restore of such a
--- snapshot refuses the same way. A `file` repository with no piece row is
--- the column's default and drops without a word. SQL cannot see the
+-- No guard: a store from before or during the sitting drops the column
+-- too, so a restore can install it. In file mode a stage change wrote the
+-- row with the file, and `retiring` began after every row was imported,
+-- so the rows already hold each piece's stage. SQL cannot see the
 -- checkout, so a snapshot whose checkout holds piece files with no row
 -- passes here; `sd restore resume` holds the restored store until each is
 -- registered (`writing.unrowed_pieces`).
@@ -63,15 +59,5 @@
 --   COMMIT;
 --   PRAGMA foreign_keys = ON;
 --   PRAGMA foreign_key_check;
-
-CREATE TEMP TABLE migration_057_guard (
-    refused TEXT CONSTRAINT migration_057_refuses_a_repository_its_files_own CHECK (refused IS NULL)
-);
-INSERT INTO migration_057_guard
-SELECT path FROM repo
- WHERE pieces_source = 'retiring'
-    OR (pieces_source = 'file'
-        AND EXISTS (SELECT 1 FROM item WHERE item.repo = repo.path AND item.piece IS NOT NULL));
-DROP TABLE migration_057_guard;
 
 ALTER TABLE repo DROP COLUMN pieces_source;

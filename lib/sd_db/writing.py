@@ -1294,7 +1294,7 @@ def unrowed_pieces(connection: sqlite3.Connection) -> list[str]:
 
     A restored snapshot from before a piece's row -- before the file cutover,
     or before a promote -- holds none for a file the checkout has, and the
-    store alone cannot see that: migration 057's guard reads rows only
+    store alone cannot see that: migration 057 reads rows only
     (sd:11977). A checkout absent from this machine is skipped.
     """
     found = []

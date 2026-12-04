@@ -845,9 +845,8 @@ class TheDroppedWorkKind(SchemaCase):
 
 
 class TheDroppedPiecesSource(SchemaCase):
-    """Migration 57 (sd:11977, step 4). `repo.pieces_source` leaves the table
-    once no repository is `retiring` and no `file` repository holds a piece.
-    One transaction: a refusal leaves 56 untouched; the reverse brings the
+    """Migration 57 (sd:11977, step 4). `repo.pieces_source` leaves the
+    table, whatever it said: rows own every piece. The reverse brings the
     column back as `row` for each repository with a piece."""
 
     VERSION = 57
@@ -891,20 +890,27 @@ class TheDroppedPiecesSource(SchemaCase):
         self.assertEqual([row[0] for row in raw.execute(
             "SELECT name FROM sqlite_temp_master WHERE name LIKE 'migration_057%'")], [])
 
-    def test_a_store_its_files_still_own_is_refused_and_left_at_fifty_six(self):
-        for name, repos in {"retiring": [("~/repos/writing", "retiring", False)],
+    def test_a_snapshot_its_files_still_own_restores_with_its_rows(self):
+        """A store from before or during the file cutover installs: in file
+        mode a stage change wrote the row with the file, and `retiring`
+        started after every row was in, so the rows hold its stages. A
+        piece file with no row is `unrowed_pieces`' to hold (sd:11977)."""
+        from sd_db.backup import _upgrade_restore_candidate
+
+        for name, repos in {"retiring": [("~/repos/writing", "retiring", True)],
                             "file with a piece": [("~/repos/writing", "file", True)]}.items():
             with self.subTest(name=name):
                 self.path.unlink(missing_ok=True)
                 self._at_fifty_six(*repos)
                 raw = sqlite3.connect(self.path)
-                before = self._repos(raw)
+                pieces = raw.execute("SELECT id, repo, piece, status FROM item ORDER BY id").fetchall()
                 raw.close()
-                with self.assertRaisesRegex(sqlite3.IntegrityError, "migration_057_refuses"):
-                    migrate(self.path)
+                _upgrade_restore_candidate(self.path)
                 raw = sqlite3.connect(self.path)
-                self.assertEqual((schema_version(raw), self._repos(raw)), (self.VERSION - 1, before))
-                self.assertIn("pieces_source", self._columns(raw))
+                self.assertEqual(schema_version(raw), SCHEMA_VERSION)
+                self.assertNotIn("pieces_source", self._columns(raw))
+                self.assertEqual(raw.execute("SELECT id, repo, piece, status FROM item ORDER BY id").fetchall(),
+                                 pieces)
                 raw.close()
 
     def test_a_restore_of_an_older_snapshot_keeps_every_count(self):
@@ -919,7 +925,7 @@ class TheDroppedPiecesSource(SchemaCase):
         self.assertNotIn("pieces_source", self._columns(raw))
 
     def test_a_pre_cutover_snapshot_names_the_piece_files_it_holds_no_row_for(self):
-        """sd:11977: the guard reads the store alone, so a `file` repository
+        """sd:11977: migration 057 reads the store alone, so a `file` repository
         whose checkout has piece files but no row passes it. The restored
         store names each such file, and `sd restore resume` holds on it."""
         from sd_db import writing
