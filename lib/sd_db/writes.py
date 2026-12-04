@@ -463,7 +463,10 @@ def _transition(
             "UPDATE item SET status = ?, fields = ?, updated_at = ? WHERE id = ?",
             (target, fields, stamp, item),
         )
-        if target in UNBUILT:
+        # An Unpark returns the item to the status it had when its blocked builds were recorded, so it cancels
+        # none (sd:11275); a move to another status, from a park or not, cancels as before.
+        returning = current == PARKED and (park_record(row) or {}).get("from") == target
+        if target in UNBUILT and not returning:
             cancel_unwanted_blocked(connection, item, stamp, f"item {item} moved to {target} by {who}")
         if target == "done":
             cancel_done_lane(connection, item, stamp, f"item {item} moved to done by {who}")

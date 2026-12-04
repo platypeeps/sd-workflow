@@ -145,6 +145,38 @@ class ParkStatus(Case):
         self.assertEqual([entry["item"] for entry in build.queue(self.db, [ready], who="operator")], [ready])
         self.assertEqual(self.raw([ready]), ["ready"])
 
+    def blocked_draft(self, item):
+        self.db.execute("INSERT INTO build (item, role, status, scope, result) "
+                        "VALUES (?, 'author', 'blocked', 'draft', 'draft parse failed')", (item,))
+        return lambda: self.db.execute("SELECT status, result FROM build WHERE item = ?", (item,)).fetchone()[:2]
+
+    def test_an_unpark_to_planning_keeps_the_blocked_build_it_returns_to(self):
+        """Lead review of build/sd-3003: Unpark restores `planning` through `_transition`, which cancelled the
+        item's blocked build and overwrote its result. The item returns to the status it had when the build was
+        recorded, so the build stays as it was; any other move to planning still cancels."""
+        for how in ("edit", "build"):
+            with self.subTest(how=how):
+                item = self.item(status="planning", kind="task")
+                build_row = self.blocked_draft(item)
+                if how == "edit":
+                    edit_item(self.db, item, {"parked": True}, who="operator", park_reason="hold")
+                    edit_item(self.db, item, {"parked": False}, who="dashboard")
+                else:
+                    build.park(self.db, item, ("planning",), "2026-12-04T00:00:00+00:00")
+                    build.unpark(self.db, item)
+                self.assertEqual((self.raw([item]), build_row()), (["planning"], ("blocked", "draft parse failed")))
+
+    def test_a_plain_move_to_planning_still_cancels_the_blocked_build_and_so_does_one_out_of_a_park(self):
+        item = self.item(status="ready", kind="task")
+        build_row = self.blocked_draft(item)
+        change_status(self.db, item, "planning", who="dashboard")
+        self.assertEqual(build_row(), ("cancelled", f"item {item} moved to planning by dashboard"))
+        other = self.item(status="ready", kind="task")
+        build_row = self.blocked_draft(other)
+        edit_item(self.db, other, {"parked": True}, who="operator")
+        change_status(self.db, other, "planning", who="dashboard")
+        self.assertEqual(build_row(), ("cancelled", f"item {other} moved to planning by dashboard"))
+
     def test_a_plain_status_move_leaves_a_park(self):
         item = self.item(kind="task")
         edit_item(self.db, item, {"parked": True}, who="operator", park_reason="hold")
