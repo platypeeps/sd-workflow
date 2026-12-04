@@ -2,7 +2,7 @@
 
 A weekly scheduled run follows this file: one read-only pass over what one week added to the managed repositories.
 It seeds the grill that `sd-next` walks when the operator says "grill".
-The machine's job scheduler starts it, for example `claude -p` with this file as the prompt, read-only tools and `sd task add`, `sd task note`.
+The machine's job scheduler starts it, as an agent run with this file as the prompt, read-only tools and `sd task add`, `sd task note`.
 Budget: about 30 minutes.
 
 ## Quoting
