@@ -545,6 +545,7 @@ def _print_today(connection: Any, repos: list[str | None] | None, *, show_all: b
     if issues and repos is not None:  # `--here` (sd:8844)
         found["issues"] = today.issues(connection, repos=repos)
         found["summary"]["issues"] = len(found["issues"])
+        today.fold_issues(connection, found)  # sd:12224: an issue an item is filed under is the item's row
     width = shutil.get_terminal_size((sd_views.DEFAULT_WIDTH, 24)).columns
     print(sd_views.render_sections(found, now=now, width=width, show_all=show_all), end="")
     line = _session_age_line(os.environ)

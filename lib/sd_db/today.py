@@ -423,8 +423,37 @@ def issues(connection: sqlite3.Connection, *, repos: Iterable[str | None]) -> li
         "ORDER BY last_seen DESC, id DESC", list(by_slug)).fetchall()
     found = [{"id": row["number"], "repo": by_slug[row["repo"].lower()], "status": "open",
               "why": "needs you" if row["reason"] in MINE else "", "title": row["title"], "url": row["url"],
-              "at": row["last_seen"]} for row in rows]
+              "at": row["last_seen"], "ref": f"github:{row['repo']}#{row['number']}".lower()} for row in rows]
     return sorted(found, key=lambda row: not row["why"])
+
+
+def fold_issues(connection: sqlite3.Connection, found: dict) -> None:
+    """sd:12224: an issue an open item shown above is filed under (`--ref github:<owner>/<repo>#N`) is that item's row.
+
+    The issue leaves `found["issues"]` and every row of the item names it, `aura#832 · <title>`; an issue whose item is
+    done or not shown stays listed. The header count follows the list.
+    """
+    refs = {row["ref"]: row for row in found.get("issues") or []}
+    if not refs:
+        return
+    linked = {row["id"]: str(row["external_id"]).lower() for row in connection.execute(
+        "SELECT id, external_id FROM item WHERE source = 'task-ref' AND status != 'done' "
+        f"AND lower(external_id) IN ({', '.join('?' for _ in refs)})", list(refs))}
+    named = set()
+    for key, rows in found.items():
+        if key == "issues" or not isinstance(rows, list):
+            continue
+        for row in rows:
+            ref = linked.get(row.get("id")) if isinstance(row, dict) else None
+            if ref and row.get("title") is not None:
+                slug, _, number = ref.removeprefix("github:").partition("#")
+                tag = f"{slug.rpartition('/')[2]}#{number} · "
+                if not str(row["title"]).startswith(tag):  # one row dict can sit in two sections
+                    row["title"] = tag + str(row["title"])
+                named.add(ref)
+    found["issues"] = [row for row in found["issues"] if row["ref"] not in named]
+    if "issues" in found.get("summary", {}):
+        found["summary"]["issues"] = len(found["issues"])
 
 
 def _gate(gate: Any) -> dict | None:
