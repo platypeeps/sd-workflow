@@ -104,12 +104,14 @@ REFRESH = {
         "Commit nothing, stage nothing and publish nothing.")),
     "factcheck": ("fact-check.md", (
         "Use the sd-fact-check skill with `input={folder}/{piece}/index.md` on piece sd:{id}. Save its whole claim "
-        "ledger to {folder}/{piece}/fact-check.md, replacing the last one. Then record the gate: one finding per claim "
+        "ledger to a scratch file outside the repository first. Then record the gate: one finding per claim "
         "that is not supported, as a JSON list `[{{\"id\": \"C1\", \"disposition\": \"open\"}}]` in a file, `[]` "
         "for none. The flag takes the JSON itself, not a file name, so run "
         "`sd writing gate --piece {piece} --artifact fact-check --verdict pass|fail --findings-json \"$(cat <file>)\" "
         "--reason '<one line>' --reviewed-digest {digest}`, {digest} being the draft you checked; pass only when every "
-        "claim is supported. When the draft changed during the run the gate refuses: record nothing else and say so. "
+        "claim is supported. Copy the ledger to {folder}/{piece}/fact-check.md, replacing the last one, only once the "
+        "gate records it. When the draft changed during the run the gate refuses: keep the last fact-check.md, record "
+        "nothing else and say so. "
         "Edit nothing else. Commit nothing, stage nothing and publish nothing.")),
 }
 #: Research with no draft yet: `sd writing reconcile` needs one to stamp against, so the run stamps nothing.
