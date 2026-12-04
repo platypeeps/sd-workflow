@@ -2478,6 +2478,21 @@ class Reap(Case):
         self.assertEqual([self.code_runs(item) for item in self.items], [1, 0, 0], "the third member stays out")
         self.assertEqual(self.design_runs(self.items[1]), 1)
 
+    def test_a_member_builds_fresh_once_its_lead_marked_design_has_a_newer_build(self):
+        """Lead review of build/sd-2933 (sd:12044): a blocked lead marked design ran its design, which queued a new
+        code row for it (draft.py, `queue_row`). Build of the member still chose the old bundle's Retry, which
+        refuses on the lead's newer row, so neither item could go on. The member now builds fresh."""
+        self.block_the_bundle()
+        lead, member = self.items
+        workflow.edit_item(self.db, lead, {"work_kind": "design"}, who="operator")
+        build.queue_again(self.db, [lead], who="operator")
+        self.db.execute("UPDATE build SET status = 'done' WHERE item = ? AND scope = ? AND status = 'queued'",
+                        (lead, build.DRAFT))
+        add_note(self.db, lead, "comment", f"{draft.DESIGN}\n\nThe design.", session=f"{draft.SESSION}run")
+        build.queue_row(self.db, lead, who="design run")
+        build.queue_again(self.db, [member], who="operator")
+        self.assertEqual(self.code_runs(member), 1)
+
     def test_a_bulk_build_of_a_lead_marked_design_and_its_member_refuses_whole(self):
         """Class pass, round 3 of build/sd-2933 (sd:12044): the lead's design run comes first and its member
         cannot resume the bundle under it, so the press says so and writes nothing, as the member's own does."""

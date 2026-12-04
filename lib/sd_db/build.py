@@ -1604,6 +1604,9 @@ def queue_again(connection, items: list[int], *, who: str, finding: str = "",
                          or _resumable(connection, lead, state["item"], state["status"]) is not None)
                     and not (state["run"] and state["run"]["outcome"] is None and state["run"]["step"] in LANE_STEPS)
                     and not _undesigned(connection, item)
+                    # A lead with a newer build (its design run queued its code row) owns the lead; Retry
+                    # refuses, so the member builds fresh (lead review of build/sd-2933).
+                    and _current(connection, {"id": lead, "item": state["item"]})
                     and not (_unbuilt(lead_items := reads.items_by_ids(connection, [state["item"]]), state["item"])
                              and not (state["item"] in items and lead_items[state["item"]]["status"] == "planning"))):
                 leads += [] if lead in leads else [lead]
