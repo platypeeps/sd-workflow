@@ -238,9 +238,9 @@ OWNER_TEXT = ("The policy preset of GitHub owner {owner}: a JSON object of commi
 
 def owner_rows(connection) -> list[dict]:
     """Each owner preset row the database holds, as an editable Dashboard field, by key (sd:11412)."""
-    keys = [row[0] for row in connection.execute(
-        "SELECT DISTINCT key FROM state WHERE kind = 'setting' AND key LIKE 'policy.owner.%' ORDER BY key")]
     from sd_db import writes
+
+    keys = writes.setting_keys(connection, "policy.owner.")
 
     held = writes.read_settings(connection, [key for key in keys if OWNER_KEY.fullmatch(key)])
     return [{"key": key, "value": value, "row": value, "source": "database", "choices": None,

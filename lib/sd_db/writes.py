@@ -1048,6 +1048,13 @@ def set_setting(
     return was
 
 
+def setting_keys(connection: sqlite3.Connection, prefix: str) -> list[str]:
+    """Each setting key starting with `prefix`, sorted, so a screen lists rows without SQL of its own (sd:11412)."""
+    return [row[0] for row in connection.execute(
+        "SELECT DISTINCT key FROM state WHERE kind = 'setting' AND substr(key, 1, ?) = ? ORDER BY key",
+        (len(prefix), prefix))]
+
+
 def read_settings(connection: sqlite3.Connection, keys: list[str]) -> dict[str, str | None]:
     """The latest `setting` row for each of `keys` the database has held: its value, `None` when cleared.
 
