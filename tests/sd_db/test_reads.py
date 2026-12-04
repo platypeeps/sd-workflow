@@ -241,7 +241,8 @@ class TheUnscopedBacklog(unittest.TestCase):
         """sd:3012. The default read hides a parked item, so nothing listed one to unpark.
         `parked=True` reads the open parked items: not a parked piece, which revives
         through its own workflow, and not a done one, which has nothing to come back to.
-        Done ends a park (sd:11275): the done item reads as any done item does."""
+        A done one closed from a park keeps it closed (sd:11275) and stays out of the
+        week of finished work, as the flag kept it (lead review round 5 of build/sd-3003)."""
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / "sd.db"
             initialise(path)
@@ -259,7 +260,7 @@ class TheUnscopedBacklog(unittest.TestCase):
             connection = connect(path, write=False)
             self.addCleanup(connection.close)
 
-            self.assertEqual([row["id"] for row in reads.backlog_items(connection, now=NOW)], [shown, finished])
+            self.assertEqual([row["id"] for row in reads.backlog_items(connection, now=NOW)], [shown])
             self.assertEqual([row["id"] for row in reads.backlog_items(connection, now=NOW, parked=True)], [parked])
 
     def test_a_repository_registered_under_the_token_does_not_shadow_the_selector(self):

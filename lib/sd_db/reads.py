@@ -181,7 +181,8 @@ def document_view(fields: Any) -> str | None:
 def _unparked_clause(connection: sqlite3.Connection, *, parked: bool = False, documents: bool = False) -> str:
     """The rows the active lists show: not parked, and in no Documents view.
 
-    A parked row is one whose status is `parked` (sd:11275). `parked` selects the
+    A parked row is one whose status is `parked` (sd:11275), or a done one the
+    park flag hid and that keeps its park closed (`_CLOSED_PARK`). `parked` selects the
     other side: the parked items, never a writing piece, which revives through its
     own workflow (sd:3012).
 
@@ -193,7 +194,17 @@ def _unparked_clause(connection: sqlite3.Connection, *, parked: bool = False, do
     shown = "1" if documents else NOT_A_DOCUMENT
     if parked:
         return f"(item.status = 'parked' AND item.piece IS NULL AND {shown})"
-    return f"(item.status != 'parked' AND {shown})"
+    return f"(item.status != 'parked' AND NOT {_CLOSED_PARK} AND {shown})"
+
+
+#: SQL: a done row the old `parked_at` flag hid from the active lists and that stays done now: one closed from a
+#: park (`writes.closed_park`), a piece set aside (`writing.PIECE_PARK`) or cancelled (`writing.piece_parked`)
+#: (lead review round 5 of build/sd-3003).
+#: `IS`, not `=`: a NULL would make the whole test NULL, and `NOT` NULL drops every done row.
+_CLOSED_PARK = ("(item.status = 'done' AND CASE WHEN json_valid(item.fields) THEN "
+                "json_type(item.fields, '$.park') IS 'object' OR json_type(item.fields, '$.piece_park') IS NOT NULL "
+                "OR (item.piece IS NOT NULL AND json_extract(item.fields, '$.completion.outcome') IS 'cancelled') "
+                "ELSE 0 END)")
 
 
 def opens_on_clause(connection: sqlite3.Connection) -> str:

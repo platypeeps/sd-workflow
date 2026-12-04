@@ -328,6 +328,24 @@ class APublishedPieceSetAsideStaysDone(Case):
         self.assertEqual(self.db.execute("SELECT status FROM item WHERE id = ?", (piece,)).fetchone()[0], "done")
         self.assertFalse(writing.piece_state(self.db, piece)["writing"]["parked"])
 
+    def test_a_set_aside_or_cancelled_piece_and_a_closed_park_leave_tasks_recently_finished(self):
+        """Lead review round 5 of build/sd-3003: Tasks' week of finished work read `status != 'parked'`, so a
+        piece set aside or cancelled while done, and an item closed from a park, came back to it; the flag kept
+        them out. Each stays out, and a plain done item stays in."""
+        from sd_db import reads
+
+        aside = self.published()
+        cancelled = create_item(self.db, kind="idea", title="Gone", repo=A, status="done",
+                                fields={"completion": {"outcome": "cancelled"}})
+        writes.set_item_fields(self.db, cancelled, piece="2026/gone")
+        closed = create_item(self.db, kind="task", title="Closed", repo=A, status="ready")
+        edit_item(self.db, closed, {"parked": True}, who="operator")
+        writes.transition(self.db, closed, "done", who="operator")
+        plain = create_item(self.db, kind="task", title="Shipped", repo=A, status="done")
+        shown = {row["id"] for row in reads.backlog_items(self.db)}
+        self.assertEqual((aside in shown, cancelled in shown, closed in shown, plain in shown),
+                         (False, False, False, True))
+
     def test_a_wait_on_a_parked_published_piece_stays_met(self):
         piece = self.published()
         task = self.item()
