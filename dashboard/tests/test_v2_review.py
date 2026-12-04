@@ -18,6 +18,7 @@ import sqlite3
 import subprocess
 import unittest
 from pathlib import Path
+from typing import Any
 from unittest import mock
 
 from sd_dashboard import decisions, review_screen, v2
@@ -73,7 +74,7 @@ def questions_of(connection, item):
 class TheRegistration(Registers, unittest.TestCase):
     page, section, route = "decide", "Decide", "/decide"
     api = ("/api/decisions", "/api/decisions/answer", "/api/decisions/reverse", "/api/review", "/api/review/7/export",
-           "/api/review/rule", "/api/review/withdraw")
+           "/api/review/rule", "/api/review/withdraw", "/api/review/suggest")
 
     def test_decide_follows_today_in_now_with_reviews_chord_and_icon(self):
         now = re.search(r"\['Now',\s*\[(.*?)\]\],", GROUP_BLOCK).group(1)
@@ -1032,6 +1033,192 @@ class TheSweepPanel(unittest.TestCase):
                             "(path, body) => [200, DOC]", doc=doc)
         self.assertIn('<tr class="empty"><td colspan="6">No sweep has run yet.</td></tr>', out["R"]["rows"])
         self.assertEqual(out["R"]["tally"], "0 weeks · log: no log: the job has not run <b>")
+
+
+def fallback_registry(*names):
+    """`names` as `url` entries holding the fallback role in that order, each on its own plan bill."""
+    from sd_db.registry import Bill, Provider, Registry
+
+    entries = {name: Provider(name=name, vendor=name, bill=name, url=f"https://{name}.example.test/v1", model="fixture-model",
+                              max_tokens=4096, price={"in": 0.0, "out": 0.0}, env=("FIXTURE_KEY",),
+                              roles=("reviewer", "fallback"), ranks={"fallback": rank})
+               for rank, name in enumerate(names)}
+    return Registry(path=Path("providers.yaml"), bills={name: Bill(name, "plan") for name in names}, providers=entries)
+
+
+def reply(content, status=200, down=()):
+    """A transport that answers `content` as the model's message, `status` for its HTTP status and 500 for a host in
+    `down`, and records each request as (host, body)."""
+    sent = []
+
+    def transport(request, timeout):
+        host = request.full_url.split("/")[2]
+        sent.append((host, json.loads(request.data)))
+        body = {"choices": [{"message": {"content": content}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 100, "completion_tokens": 20}}
+        return (500 if host.split(".")[0] in down else status), json.dumps(body).encode()
+
+    return transport, sent
+
+
+class TheSuggestion(ScreenCase):
+    """sd:12212: Suggest labels asks the fallback provider role about one open row; it never labels."""
+
+    def suggest(self, item, note, content, names=("first",), **changes):
+        from sd_dashboard import review_suggest
+        from sd_db import registry as registry_module
+
+        transport, sent = reply(content, **changes)
+        registry_module.seed(self.connection, fallback_registry(*names))  # the bill and provider rows the ledger names
+        self.connection.commit()
+        with mock.patch.object(registry_module, "read", lambda **_: fallback_registry(*names)):
+            found = review_suggest.suggest(self.connection, item, note, environ={"FIXTURE_KEY": "k"}, transport=transport)
+        return found, sent
+
+    def judgments(self):
+        return [tuple(row) for row in self.connection.execute(
+            "SELECT provider, stage, primitive, outcome, answer FROM judgment ORDER BY id")]
+
+    def test_a_row_gets_the_first_fallback_providers_pick_and_no_label_is_written(self):
+        ids = seed(self)
+        note = questions_of(self.connection, ids["open"])[0]
+        content = '<think>{"option": 1}</think>```json\n{"option": 2, "reason": "the diff\\nonly renames"}\n```'
+        before = review.read(self.connection, ids["open"])["labels"]
+        found, sent = self.suggest(ids["open"], note, content)
+        self.assertEqual(found, {"item": ids["open"], "note": note, "provider": "first", "position": 2, "option": "no",
+                                 "reason": "the diff only renames"})
+        self.assertEqual([host for host, _ in sent], ["first.example.test"])
+        prompt = sent[0][1]["messages"][0]["content"]
+        # Only what the row shows: the question, its subject, its evidence and its options; not the batch's purpose.
+        for shown in ("Is file 1 right? Read it whole.", "example.test/repo@1a2b3c4:file1.py",
+                      "diff: git show 1a2b3c4 -- file1.py", '"2": "no"'):
+            self.assertIn(shown, prompt)
+        self.assertNotIn("Fixture batch.", prompt)
+        # Suggest, never answer: the batch keeps its labels; the judgment ledger holds the call, its answer a position.
+        self.assertEqual(review.read(self.connection, ids["open"])["labels"], before)
+        self.assertEqual(self.judgments(), [("first", "review-suggest", "choice", "ok", "2")])
+
+    def test_a_failed_call_asks_the_next_fallback_provider(self):
+        ids = seed(self)
+        note = questions_of(self.connection, ids["open"])[0]
+        found, sent = self.suggest(ids["open"], note, '{"option": "yes", "reason": "fine"}', names=("first", "second"),
+                                   down=("first",))
+        self.assertEqual((found["provider"], found["option"]), ("second", "yes"))
+        self.assertEqual([host for host, _ in sent], ["first.example.test", "second.example.test"])
+        self.assertEqual([row[3] for row in self.judgments()], ["unavailable", "ok"])
+
+    def test_every_provider_failing_is_an_error_never_a_suggestion(self):
+        ids = seed(self)
+        note = questions_of(self.connection, ids["open"])[0]
+        found, sent = self.suggest(ids["open"], note, '{"option": 1}', names=("first", "second"), status=500)
+        self.assertEqual(found[0], 502)
+        self.assertIn("first: HTTP 500", found[1]["error"])
+        self.assertEqual(len(sent), 2)
+
+    def test_an_invalid_answer_yields_no_suggestion(self):
+        ids = seed(self)
+        note = questions_of(self.connection, ids["open"])[0]
+        for content in ("I think yes.", '{"option": 3}', '{"option": 0}', '{"option": true}', '{"option": "maybe"}',
+                        '["yes"]', '{"option": 1'):
+            with self.subTest(content=content):
+                found, _ = self.suggest(ids["open"], note, content)
+                self.assertEqual(set(found), {"item", "note", "provider", "why"}, found)
+        self.assertEqual({row[3] for row in self.judgments()}, {"invalid"})
+        self.assertEqual({row[4] for row in self.judgments()}, {None})
+
+    def test_no_fallback_provider_sends_nothing_and_the_read_says_why(self):
+        from sd_dashboard import review_suggest
+        from sd_db import registry as registry_module
+
+        ids = seed(self)
+        found, sent = self.suggest(ids["open"], questions_of(self.connection, ids["open"])[0], "{}", names=())
+        self.assertEqual(found[0], 503)
+        self.assertIn("no fallback provider enabled", found[1]["error"])
+        self.assertEqual(sent, [])
+        for names, expected in (((), {"reason": "no fallback provider enabled"}), (("first",), {"provider": "first"})):
+            with mock.patch.object(registry_module, "read", lambda names=names, **_: fallback_registry(*names)):
+                self.assertEqual(review_suggest.available(self.connection), expected)
+
+    def test_a_blind_batch_a_closed_one_and_a_note_not_open_send_nothing(self):
+        ids = seed(self)
+        for item, note, status in ((ids["blind"], questions_of(self.connection, ids["blind"])[0], 409),
+                                   (ids["closed"], questions_of(self.connection, ids["closed"])[0], 409),
+                                   (ids["open"], 999999, 409), (999999, 1, 404)):
+            with self.subTest(item=item):
+                found, sent = self.suggest(item, note, "{}")
+                self.assertEqual(found[0], status, found)
+                self.assertEqual(sent, [])
+
+    def test_a_second_press_while_one_runs_is_refused_and_sends_nothing(self):
+        from sd_dashboard import review_suggest
+
+        ids = seed(self)
+        with review_suggest.ASKING:
+            found, sent = self.suggest(ids["open"], questions_of(self.connection, ids["open"])[0], "{}")
+        self.assertEqual(found[0], 409)
+        self.assertEqual(sent, [])
+
+    def test_a_body_out_of_shape_is_refused(self):
+        from sd_dashboard import review_suggest
+
+        payloads: list[Any] = [{"item": 3}, {"item": 3, "note": 0}, {"item": 3, "note": "1"}, {"item": 3, "note": True},
+                               {"item": 3, "note": 1, "who": "operator"}, {"item": 3, "notes": [1]}, []]
+        for payload in payloads:
+            with self.subTest(payload=payload), self.assertRaises(ValueError):
+                review_suggest.request(payload)
+
+
+class TheSuggestButton(unittest.TestCase):
+    """sd:12212: the bar's Suggest labels posts each selected row and shows each suggestion on it; it never labels."""
+
+    run_page: Any = TheScript.run_page
+    PICK = TheBulkView.PICK
+    CLICK = TheScript.CLICK
+    SUGGEST = """(path, body) => path === '/api/review' ? [200, JSON.parse(JSON.stringify(DOC))]
+      : path === '/api/review/suggest' ? (body.note === 11 ? [200, { item: body.item, note: 11, provider: 'fallbackone', why: 'option 7 is not one of the 3 offered' }]
+          : body.note === 12 ? [502, { error: 'No fallback provider answered: fallbackone: HTTP 500' }]
+          : [200, { item: body.item, note: body.note, provider: 'fallbackone', position: 2, option: 'Reject', reason: 'seen <b>before</b>' }])
+      : path === '/api/review/rule' ? [200, { item: body.item, note: body.note, revision: 'c'.repeat(64), ruling: 100 + body.note }]
+      : [500, { error: 'unexpected' }]"""
+
+    def doc(self, **changes):
+        return {**two_batches(), "suggest": {"provider": "fallbackone"}, **changes}
+
+    def test_the_bar_asks_each_row_shows_each_answer_and_writes_no_label(self):
+        out = self.run_page(self.PICK + "bar('#select-all'); R.bar = ELS.bulk.html; bar('#suggest'); await settle();"
+                            " R.rows = ELS.rows.html; R.after = ELS.bulk.html;", self.SUGGEST, doc=self.doc())
+        self.assertIn('id="suggest">Suggest labels <span class="n">5</span></button>', out["R"]["bar"])
+        self.assertEqual([(p[0], p[1]) for p in out["posts"]],
+                         [("/api/review/suggest", {"item": item, "note": note}) for item, note in
+                          ((11, 10), (11, 11), (11, 12), (12, 30), (12, 31))])
+        rows = out["R"]["rows"]
+        self.assertIn('<p class="rec">Suggested by fallbackone: <button class="linkbtn" type="button" data-note="10" data-i="1">'
+                      'Reject</button> · seen &lt;b&gt;before&lt;/b&gt;</p>', rows)
+        self.assertEqual(rows.count("Suggested by fallbackone"), 3)
+        self.assertEqual(rows.count('<span class="tag">suggested</span>'), 3)
+        self.assertIn('<p class="rec none">No suggestion: option 7 is not one of the 3 offered · fallbackone</p>', rows)
+        self.assertIn("Not suggested · note #12: No fallback provider answered: fallbackone: HTTP 500", out["R"]["after"])
+        self.assertEqual(out["toasts"][-1][0], "Suggested 3 of 5 · 1 call failed")
+
+    def test_a_click_on_a_suggestion_labels_it_as_an_option_does(self):
+        out = self.run_page(self.PICK + self.CLICK + "ELS.rows.querySelector = s => ({ focus() {}, scrollIntoView() {} });"
+                            " bar('#select-all'); bar('#suggest'); await settle();"
+                            " click('button[data-i]', { note: '10', i: '1' }); await settle();", self.SUGGEST, doc=self.doc())
+        rules = [p[1] for p in out["posts"] if p[0] == "/api/review/rule"]
+        self.assertEqual([(r["note"], r["option"]) for r in rules], [(10, "Reject")])
+
+    def test_with_no_fallback_provider_the_action_is_off_and_says_why(self):
+        out = self.run_page(self.PICK + "bar('#select-all'); R.bar = ELS.bulk.html; bar('#suggest'); await settle();",
+                            self.SUGGEST, doc=self.doc(suggest={"reason": "no fallback provider enabled"}))
+        self.assertIn('id="suggest" disabled title="no fallback provider enabled">Suggest labels', out["R"]["bar"])
+        self.assertIn('<span class="why">no fallback provider enabled</span>', out["R"]["bar"])
+        self.assertEqual(out["posts"], [])
+
+    def test_a_blind_batch_is_never_asked(self):
+        out = self.run_page(self.PICK + "bar('#select-all'); R.bar = ELS.bulk.html; bar('#suggest'); await settle();",
+                            self.SUGGEST, doc={**doc_with(2, mode="blind"), "suggest": {"provider": "fallbackone"}})
+        self.assertIn('id="suggest" disabled>Suggest labels <span class="n">0</span></button>', out["R"]["bar"])
+        self.assertEqual(out["posts"], [])
 
 
 if __name__ == "__main__":

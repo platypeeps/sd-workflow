@@ -595,6 +595,7 @@ class TheHandParkField(SchemaCase):
         notes = [tuple(row) for row in raw.execute("SELECT * FROM note ORDER BY id")]
         raw.close()
         self.assertEqual(self.migrate_through(self.VERSION).applied, [self.VERSION])
+        migrate(self.path)  # the later files: the library opens only its own version
         connection = connect(self.path, write=True)
         self.addCleanup(connection.close)
         held = self.HELD
@@ -629,6 +630,7 @@ class TheHandParkField(SchemaCase):
             (self.P, None, None, [(None, self.BLOCKED), ("retention", "Parked: planning, never run, untouched for 60 days")]))
         comments += ["retention", "retention"]
         self.migrate_through(self.VERSION)
+        migrate(self.path)  # the later files: the library opens only its own version
         connection = connect(self.path, write=True)
         self.addCleanup(connection.close)
         self.assertEqual(self._hand_parks(connection), [None] * len(comments))
@@ -643,6 +645,7 @@ class TheHandParkField(SchemaCase):
         self._at_fifty_four((self.P, None, None, [(None, self.BLOCKED)]),
                             (self.P, None, None, [("operator", "Parked by operator")]))
         self.migrate_through(self.VERSION)
+        migrate(self.path)  # the later files: the library opens only its own version
         connection = connect(self.path, write=True)
         self.addCleanup(connection.close)
         self.assertEqual((build.hand_park(connection, 1), build.hand_park(connection, 2)), ("", self.HELD))

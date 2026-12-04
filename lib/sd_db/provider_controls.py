@@ -38,7 +38,7 @@ def snapshot(connection, *, path=None):
 
 
 def configure(connection, *, enabled, orders, expected_revision, path=None, who):
-    """Validate both role lists and every enabled flag before any state write."""
+    """Validate every role list and enabled flag before any state write; `fallback` may be left out."""
     with transaction(connection):
         current = snapshot(connection, path=path)
         if expected_revision != current["revision"]:
@@ -46,18 +46,23 @@ def configure(connection, *, enabled, orders, expected_revision, path=None, who)
         source = registry.read(path, connection=connection)
         if not isinstance(enabled, dict) or set(enabled) != set(source.providers) or any(type(value) is not bool for value in enabled.values()):
             raise WorkflowError("provide an enabled choice for every known provider")
-        if not isinstance(orders, dict) or set(orders) != set(registry.ROLES):
-            raise WorkflowError("provide both author and reviewer orders together")
+        # `fallback` (sd:12212) is optional and may be empty: a caller written before it keeps the order in force.
+        if (not isinstance(orders, dict) or not set(registry.PAIRED) <= set(orders)
+                or not set(orders) <= set(registry.ROLES)):
+            raise WorkflowError("provide both author and reviewer orders together, and a fallback order or none")
+        orders = {"fallback": current["orders"]["fallback"], **orders}
         for role, names in orders.items():
-            if not isinstance(names, list) or not names or any(not isinstance(name, str) for name in names) or len(set(names)) != len(names):
-                raise WorkflowError(f"{role} order must list distinct provider names and cannot be empty")
+            if (not isinstance(names, list) or (not names and role in registry.PAIRED)
+                    or any(not isinstance(name, str) for name in names) or len(set(names)) != len(names)):
+                raise WorkflowError(f"{role} order must list distinct provider names and cannot be empty"
+                                    if role in registry.PAIRED else f"{role} order must list distinct provider names")
             invalid = [name for name in names if name not in source.providers or role not in source.providers[name].roles]
             if invalid:
                 raise WorkflowError(f"{role} order requires capable providers: {', '.join(invalid)}")
         entries = {name: replace(entry, enabled=enabled[name], ranks={role: names.index(name)
                    for role, names in orders.items() if name in names}) for name, entry in source.providers.items()}
         proposed = replace(source, providers=entries)
-        for role in registry.ROLES:
+        for role in registry.PAIRED:
             proposed.resolve(role)
         registry._refuse_one_provider_for_both_roles(proposed)
         previous_policy = current["order_policy"]
@@ -68,8 +73,8 @@ def configure(connection, *, enabled, orders, expected_revision, path=None, who)
             return current
         registry.seed(connection, source)
         for name, entry in entries.items():
-            connection.execute("UPDATE provider SET author_rank=?,reviewer_rank=? WHERE name=?",
-                (entry.ranks.get("author"), entry.ranks.get("reviewer"), name))
+            connection.execute("UPDATE provider SET author_rank=?,reviewer_rank=?,fallback_rank=? WHERE name=?",
+                (entry.ranks.get("author"), entry.ranks.get("reviewer"), entry.ranks.get("fallback"), name))
             if entry.enabled != source.providers[name].enabled:
                 connection.execute("UPDATE provider SET enabled=?,reason=? WHERE name=?",
                     (int(entry.enabled), None if entry.enabled else f"Disabled by {who}", name))

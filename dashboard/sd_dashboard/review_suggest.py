@@ -1,0 +1,212 @@
+"""Suggest labels (sd:12212): the `fallback` provider role suggests an option for one Scoring row; it never labels.
+
+`/api/review/suggest` takes `{item, note}`, one open question the page has selected; the page bounds the batch and posts
+its rows one at a time. `request` checks the body before the server opens a connection; `suggest` then
+
+1. takes `ASKING` without waiting, so a second press while one runs answers 409 and is never a second charge;
+2. reads the batch (`review.read`) and refuses a closed batch, a blind or sealed one (a suggestion shown before the label
+   would bias the label the batch exists to collect) and a note that is not an open question in it;
+3. asks the first enabled entry of the registry's `fallback` order through `sd_db.call`, the cost ledger's only road to a
+   `url` entry, and the next entry when a call fails; each call is one row of the judgment ledger;
+4. reads the answer defensively: a provider may ignore `response_format` (MiniMax-M3 does, sd:1827).
+
+It writes no label and no note: the operator's ruling of 2026-12-04 is "suggest, never answer". The prompt carries only
+what the row shows: the question, its subject, its evidence lines and its options. No vendor is named here: the order is
+`sd providers configure`'s. The key comes from the server's environment, else from `~/.config/shell/env.sh` by name on a
+pipe: the dashboard under launchd has no key of its own.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import threading
+import time
+
+__all__ = ["MAX_BATCH", "NO_PROVIDER", "ROLE", "available", "request", "suggest"]
+
+#: The registry role Suggest labels calls.
+ROLE = "fallback"
+#: The bar's reason when the role holds no enabled entry.
+NO_PROVIDER = "no fallback provider enabled"
+#: The most rows one press asks about; the page asks one row a post.
+MAX_BATCH = 25
+#: One field's characters in the prompt, so a long question or evidence line cannot fill the model's window.
+FIELD_MAX = 2000
+REASON_MAX = 300
+#: Seconds one call may take, each entry of the order its own.
+TIMEOUT = 120
+ASKING = threading.Lock()
+MAX_ID = 9223372036854775807
+_VARIABLE = re.compile(r"[A-Z_][A-Z0-9_]{0,63}")
+_THINK = re.compile(r"<think>.*?</think>", re.S)
+_OBJECT = re.compile(r"\{.*\}", re.S)
+
+PROMPT = ("You suggest a label for one review question. The operator labels it; your suggestion is advice they read "
+          "first. Pick exactly one of the numbered options and give a reason of one short sentence. Answer with JSON "
+          'alone, no prose and no fence: {"option": <the option\'s number>, "reason": "<one sentence>"}.')
+
+
+def _id(value) -> bool:
+    return type(value) is int and 1 <= value <= MAX_ID
+
+
+def available(connection) -> dict:
+    """`{provider}`, the entry a press asks first, or `{reason}` when none would answer; read with the page."""
+    import sd_db
+    from sd_db.registry import read as read_registry
+
+    try:
+        order = read_registry(connection=connection).order(ROLE)
+    except sd_db.SdDbError as problem:
+        return {"reason": f"the provider registry did not read: {problem}"}
+    return {"provider": order[0].name} if order else {"reason": NO_PROVIDER}
+
+
+def request(payload: dict):
+    """The POST's checks, before the server opens a connection; the suggestion as `action_route` returns one."""
+    if not isinstance(payload, dict) or set(payload) != {"item", "note"} or not _id(payload["item"]) \
+            or not _id(payload["note"]):
+        raise ValueError("Send the batch item and one open question note of it.")
+    return lambda connection: suggest(connection, payload["item"], payload["note"])
+
+
+def _cut(value) -> str:
+    text = " ".join(str(value or "").split()) if value is not None else ""
+    return text if len(text) <= FIELD_MAX else text[:FIELD_MAX - 1] + "…"
+
+
+def _prompt(question: dict) -> str:
+    # The row hides `Proposed label:` evidence and shows it as the recommendation; the model is not shown either.
+    evidence = [_cut(line) for line in question.get("evidence") or [] if not str(line).startswith("Proposed label: ")]
+    asked = {"question": _cut(question["text"]), "subject": _cut(question.get("subject")), "evidence": evidence,
+             "options": {str(number): option for number, option in enumerate(question["options"], 1)}}
+    return "\n\n".join([PROMPT, json.dumps(asked, ensure_ascii=False, indent=1)])
+
+
+def _environ(names) -> dict:
+    """The server's environment, with each of `names` it lacks read from env.sh; a value that does not read stays out."""
+    found = dict(os.environ)
+    missing = [name for name in names if not found.get(name) and _VARIABLE.fullmatch(name)]
+    if not missing:
+        return found
+    line = ('f="$HOME/.config/shell/env.sh"; [ ! -f "$f" ] || . "$f" >/dev/null 2>&1; printf "%s\\0" '
+            + " ".join(f'"${{{name}:-}}"' for name in missing))
+    try:
+        done = subprocess.run(["/bin/sh", "-c", line], stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                              timeout=10, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return found
+    values = done.stdout.split("\0")
+    if done.returncode != 0 or len(values) != len(missing) + 1:
+        return found
+    found.update({name: value for name, value in zip(missing, values[:-1], strict=True) if value})
+    return found
+
+
+def pick(body: str, options: list[str]) -> tuple[int, str] | str:
+    """`(position, reason)` from an OpenAI-shaped reply, counting from 1; else why there is none, in words.
+
+    The JSON may come fenced, after a `<think>` block or inside prose; the option may come as its number or its words.
+    """
+    try:
+        content = json.loads(body)["choices"][0]["message"]["content"]
+    except (ValueError, KeyError, IndexError, TypeError, RecursionError):
+        return "the reply is not a chat completion"
+    if not isinstance(content, str):
+        return "the reply has no text"
+    found = _OBJECT.search(_THINK.sub("", content))
+    try:
+        answer = json.loads(found[0]) if found else None
+    except (ValueError, RecursionError):
+        answer = None
+    if not isinstance(answer, dict):
+        return "the answer is not a JSON object"
+    option, reason = answer.get("option"), answer.get("reason")
+    if isinstance(option, str) and option.strip().isdigit():
+        option = int(option.strip())
+    if isinstance(option, str) and option in options:
+        option = options.index(option) + 1
+    if type(option) is not int or not 1 <= option <= len(options):
+        return f"option {str(option)[:40]!r} is not one of the {len(options)} offered"
+    reason = " ".join(reason.split()) if isinstance(reason, str) else ""
+    return option, reason if len(reason) <= REASON_MAX else reason[:REASON_MAX - 1] + "…"
+
+
+def _meter(connection, entry, *, outcome, started, result=None, answer=None, cause=None, error=None):
+    """One judgment-ledger row per call: the provider, and the pick as a number, never its words."""
+    import sd_db
+
+    sd_db.record_judgment(
+        connection, caller="sd-dashboard", stage="review-suggest", provider=entry.name, model=entry.model,
+        primitive="choice", outcome=outcome, cause=cause, answer=None if answer is None else str(answer),
+        tokens_in=getattr(result, "tokens_in", None), tokens_out=getattr(result, "tokens_out", None),
+        duration_ms=int((time.monotonic() - started) * 1000), error_class=error,
+        error_detail=None if result is None or result.http_status is None else str(result.http_status))
+
+
+def suggest(connection, item: int, note: int, *, environ=None, transport=None):
+    """One open question of batch `item`: `{item, note, provider, option, position, reason}`, `{..., why}` when the
+    provider's answer does not read, or `(status, error)` when nothing answered."""
+    import sd_db
+    from sd_db import review, workflow
+    from sd_db.registry import read as read_registry
+
+    from .review_screen import BLIND
+
+    if not ASKING.acquire(blocking=False):
+        return 409, {"error": "A suggestion is still running; press again when it is shown."}
+    try:
+        try:
+            found = review.read(connection, item)
+        except workflow.MissingItem as problem:
+            return 404, {"error": str(problem)}
+        except review.ReviewError as problem:
+            return 400, {"error": str(problem)}
+        if found["closed"] is not None:
+            return 409, {"error": f"sd:{item} is closed; nothing was sent."}
+        mode = found["header"]["mode"]
+        if mode in BLIND:
+            return 409, {"error": f"sd:{item} is {mode}: a suggestion would show before the label; nothing was sent."}
+        question = next((q for q in found["questions"] if q["note"] == note and q["open"]), None)
+        if question is None:
+            return 409, {"error": f"Note #{note} is not open in sd:{item}; read again. Nothing was sent.", "reload": True}
+        try:
+            registry = read_registry(connection=connection)
+            order = registry.order(ROLE)
+        except sd_db.SdDbError as problem:
+            return 503, {"error": f"The provider registry did not read: {problem}. Nothing was sent."}
+        if not order:
+            return 503, {"error": f"No suggestion: {NO_PROVIDER}. Nothing was sent."}
+        prompt, failed = _prompt(question), []
+        for entry in order:
+            started = time.monotonic()
+            try:
+                result = sd_db.call(connection, entry=entry, prompt=prompt,
+                                    environ=_environ(entry.env) if environ is None else environ,
+                                    timeout=TIMEOUT, registry=registry, transport=transport)
+            except (sd_db.CallRefused, sd_db.LedgerRefused) as problem:
+                _meter(connection, entry, outcome="unavailable", cause="unavailable", started=started,
+                       error=type(problem).__name__)
+                failed.append(f"{entry.name}: {problem}")
+                continue
+            if result.http_status != 200:
+                why = result.reason or f"HTTP {result.http_status}"
+                timed_out = result.http_status is None and "timed out" in why
+                _meter(connection, entry, outcome="timeout" if timed_out else "unavailable", started=started,
+                       cause="timeout" if timed_out else "unavailable", result=result)
+                failed.append(f"{entry.name}: {why}")
+                continue
+            picked = pick(result.body, question["options"])
+            if isinstance(picked, str):
+                _meter(connection, entry, outcome="invalid", cause="invalid", started=started, result=result)
+                return {"item": item, "note": note, "provider": entry.name, "why": picked}
+            position, reason = picked
+            _meter(connection, entry, outcome="ok", started=started, result=result, answer=position)
+            return {"item": item, "note": note, "provider": entry.name, "position": position,
+                    "option": question["options"][position - 1], "reason": reason}
+        return 502, {"error": "No fallback provider answered: " + "; ".join(failed)}
+    finally:
+        ASKING.release()

@@ -16,6 +16,11 @@
 // Context (sd:5759): each band carries its batch's purpose, rubric and what the labels feed. A question's recommendation
 // shows with its reason; a blind or sealed batch's arrives only with the label's reply or a ruled row, and a ruled row says
 // whether the label matched it.
+// Suggest labels (sd:12212): the bar asks /api/review/suggest about the selected rows, one row a post, up to 25 a press,
+// and the server asks the `fallback` provider role. Each pick shows on its row under the provider's name and tags its
+// option; it never labels (operator 2026-12-04: suggest, never answer): its digit, or a click on it, labels as before.
+// An unreadable answer shows "No suggestion: <why>" on its row; a failed call says so on the bar and the next row goes on.
+// A blind or sealed batch is never asked: its label must stay independent. With no fallback provider the action is off.
 // Writes run one at a time, each with the batch revision the last write returned, so ten quick digits are ten labels.
 // A refused write puts its question back; a stale one (409) rereads and keeps the place; a write with no answer is unknown
 // and rereads. Markup is html`…` from markup.js: every value put in it is escaped, and put() is the only way in.
@@ -34,6 +39,11 @@
   const PENDING = new Map(), SKIPPED = new Set(), OPENED = new Set();
   // PICKED holds the checked open questions; REFUSED a bulk label's refusal by note, shown on its row until the next try.
   const PICKED = new Set(), REFUSED = new Map();
+  // SUGGESTED holds a suggestion by note ({ provider, option, position, reason } or { provider, why }); ASKING is true
+  // while a press's posts run; SUGGEST_FAILED the failed calls of the last press, shown on the bar.
+  const SUGGESTED = new Map();
+  let ASKING = false, SUGGEST_FAILED = '';
+  const SUGGEST_MAX = 25;
   let chain = Promise.resolve();
   const queue = f => (chain = chain.catch(() => {}).then(f));
 
@@ -105,7 +115,7 @@
       : label ? html`<td class="g g-ok" title="labelled">${G.ok}<span class="sr"> labelled</span></td>`
       : html`<td class="g g-queued" title="expired">${G.queued}<span class="sr"> expired</span></td>`;
     const choose = open
-      ? html`<div class="opts" role="group" aria-label="${`Label note ${q.note}`}">${q.options.map((o, i) => html`<button type="button" class="btn quiet sm opt" data-note="${q.note}" data-i="${i}" aria-keyshortcuts="${i + 1}"><kbd>${i + 1}</kbd><span>${o}</span>${o === proposed ? html`<span class="tag">recommended</span>` : ''}</button>`)}</div>`
+      ? html`<div class="opts" role="group" aria-label="${`Label note ${q.note}`}">${q.options.map((o, i) => html`<button type="button" class="btn quiet sm opt" data-note="${q.note}" data-i="${i}" aria-keyshortcuts="${i + 1}"><kbd>${i + 1}</kbd><span>${o}</span>${o === proposed ? html`<span class="tag">recommended</span>` : ''}${open && SUGGESTED.has(q.note) && SUGGESTED.get(q.note).position === i + 1 ? html`<span class="tag">suggested</span>` : ''}</button>`)}</div>`
       : html`<p class="chose">${label ? html`${PENDING.has(q.note) ? 'Labelling' : 'Labelled'} <b>${label}</b>` : 'Expired with no label'}${!PENDING.has(q.note) && q.ruling
         ? html` · <button class="linkbtn" type="button" data-withdraw="${q.note}">Withdraw label</button>` : ''}</p>`;
     // sd:5497: the recommendation in words on every open row of a batch that shows its evidence. sd:5759: its reason, and on
@@ -113,10 +123,13 @@
     const matched = !open && label && advice ? html` · <span class="agree">${label === advice.option ? 'matches' : 'differs from'} your label</span>` : '';
     const rec = advice && (open || label) ? html`<p class="rec">Recommended: <b>${advice.option}</b>${advice.reason ? html` · ${advice.reason}` : ''}${matched}</p>`
       : open && !blind ? html`<p class="rec none">No recommendation</p>` : '';
+    const sg = open && SUGGESTED.get(q.note);
+    const suggested = !sg ? '' : sg.why ? html`<p class="rec none">No suggestion: ${sg.why} · ${sg.provider}</p>`
+      : html`<p class="rec">Suggested by ${sg.provider}: <button class="linkbtn" type="button" data-note="${q.note}" data-i="${sg.position - 1}">${sg.option}</button>${sg.reason ? html` · ${sg.reason}` : ''}</p>`;
     const pick = open ? html`<td class="pk"><label class="pickl"><input type="checkbox" data-pick="${q.note}" aria-label="${`Select note ${q.note}`}"${PICKED.has(q.note) ? html` checked` : ''}></label></td>` : html`<td class="pk"></td>`;
     return html`<tr data-id="${rowId(q.note)}"${open ? '' : html` data-reviewed=""`} aria-selected="${String(sel === q.note)}">
       ${pick}${state}
-      <td class="what"><p class="ask">${firstLine(q.text)}</p>${q.subject || context.length ? html`<p class="ctx">${q.subject ? html`<span class="subject">${q.subject}</span>` : ''}${context.map((e, i) => html`${i || q.subject ? ' · ' : ''}${e}`)}</p>` : ''}${rec}${REFUSED.has(q.note) && open
+      <td class="what"><p class="ask">${firstLine(q.text)}</p>${q.subject || context.length ? html`<p class="ctx">${q.subject ? html`<span class="subject">${q.subject}</span>` : ''}${context.map((e, i) => html`${i || q.subject ? ' · ' : ''}${e}`)}</p>` : ''}${rec}${suggested}${REFUSED.has(q.note) && open
         ? html`<p class="refused" role="alert">Not labelled: ${REFUSED.get(q.note)}</p>` : ''}
         <div class="pick">${choose}
         <details class="more"${OPENED.has(q.note) ? html` open` : ''}><summary>Whole question</summary><p class="full">${q.text}</p>${blind
@@ -178,7 +191,47 @@
       <button class="btn quiet sm" type="button" id="clear-sel"${list.length ? '' : html` disabled`}>Clear</button>${list.length ? html`
       <span class="as">Label selected as</span>${common.length ? common.map(o => html`<button class="btn sm" type="button" data-bulk-option="${o}">${o}</button>`)
         : html`<span class="why">No option common to the selection</span>`}
-      <button class="btn quiet sm" type="button" id="accept-rec"${recs ? '' : html` disabled`}>Accept recommendation <span class="n">${recs}</span></button>` : ''}`);
+      <button class="btn quiet sm" type="button" id="accept-rec"${recs ? '' : html` disabled`}>Accept recommendation <span class="n">${recs}</span></button>
+      ${suggestButton()}` : ''}`);
+  }
+
+  // The bar's Suggest labels: off while a press runs, with nothing askable, or with no fallback provider (the read says why).
+  function suggestButton() {
+    const why = (DOC && DOC.suggest && DOC.suggest.reason) || '', n = Math.min(askable().length, SUGGEST_MAX);
+    return html`<button class="btn quiet sm" type="button" id="suggest"${ASKING || !n || why ? html` disabled` : ''}${why ? html` title="${why}"` : ''}>${ASKING ? 'Suggesting…' : 'Suggest labels'} <span class="n">${n}</span></button>${why
+      ? html`<span class="why">${why}</span>` : SUGGEST_FAILED ? html`<span class="why" role="alert">${SUGGEST_FAILED}</span>` : ''}`;
+  }
+
+  // The picked rows a fallback provider may see: open, in a batch that is neither blind nor sealed.
+  const askable = () => picked().filter(q => !blindOf(q));
+
+  // Suggest labels: the first SUGGEST_MAX askable rows, one post each, one at a time. A suggestion is shown, never sent as
+  // a label. A failed post goes on the bar and the next row is asked; a note no longer open (409 reload) or a post with no
+  // answer reads the page again once the press ends.
+  async function suggest() {
+    const list = askable().slice(0, SUGGEST_MAX);
+    if (ASKING || !list.length || (DOC && DOC.suggest && DOC.suggest.reason)) return;
+    ASKING = true; SUGGEST_FAILED = ''; bar();
+    let got = 0, reread = false;
+    const failed = [];
+    for (const q of list) {
+      try {
+        const out = await window.shell.post('/api/review/suggest', { item: q.item, note: q.note });
+        if (out.note !== q.note) throw new Error('the reply names another note');
+        SUGGESTED.set(q.note, out.why ? { provider: out.provider, why: out.why }
+          : { provider: out.provider, option: out.option, position: out.position, reason: out.reason });
+        if (!out.why) got += 1;
+      } catch (e) {
+        failed.push(`note #${q.note}: ${e.message}`);
+        if ((e.answer && e.answer.reload) || !e.status) reread = true;
+      }
+      SUGGEST_FAILED = failed.length ? `Not suggested · ${failed.join(' · ')}` : '';
+      draw();
+    }
+    ASKING = false;
+    draw();
+    window.shell.toast(`Suggested ${got} of ${list.length}${failed.length ? ` · ${plural(failed.length, 'call')} failed` : ''}`);
+    if (reread) await load();
   }
 
   // The weekly advisory sweep (sd:9505): one row per week from `sweeps`, newest first. A count the log does not hold is
@@ -264,6 +317,7 @@
     // A pick or a refusal outlives a read only while its question is still open.
     [...PICKED].forEach(n => { const q = find(n); if (!q || !isOpen(q)) PICKED.delete(n); });
     [...REFUSED.keys()].forEach(n => { const q = find(n); if (!q || !isOpen(q)) REFUSED.delete(n); });
+    [...SUGGESTED.keys()].forEach(n => { const q = find(n); if (!q || !isOpen(q)) SUGGESTED.delete(n); });
     window.shell.state(doc.batches.length ? null : { kind: 'empty', text: 'No review batch is open. A new one appears here.', source: '/api/review' });
     draw(); first();
   }
@@ -441,6 +495,8 @@
       if (b && !b.disabled) return void bulk(q => q.options.includes(b.dataset.bulkOption) ? b.dataset.bulkOption : null, b.dataset.bulkOption);
       const a = e.target.closest('#accept-rec');
       if (a && !a.disabled) return void bulk(recOf, 'recommended');
+      const m = e.target.closest('#suggest');
+      if (m && !m.disabled) return void suggest();
       if (e.target.closest('#select-all')) return void pickAll(shown(), true);
       if (e.target.closest('#clear-sel')) { PICKED.clear(); rows(); progress(); }
     });

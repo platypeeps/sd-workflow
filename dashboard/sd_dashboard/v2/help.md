@@ -10,6 +10,7 @@
 
 - [Today](/today): what is going on, then what needs you.
 - [Decide](/decide): the questions and rulings that wait on you, and Scoring.
+  On Scoring, Suggest labels asks the `fallback` provider role (`sd providers configure`) to pick an option for each selected row, up to 25 a press; it shows the pick and a reason under the provider's name and never labels: its digit or a click on it labels as before.
 - [Briefs](/briefs): the routine briefs, to read and mark read.
 - [Messages](/messages): Slack messages the watchers flagged, to read and mark read.
 - [Tasks](/tasks): every item, with its notes, status and controls.

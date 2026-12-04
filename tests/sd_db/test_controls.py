@@ -97,6 +97,29 @@ class Controls(unittest.TestCase):
             provider_controls.configure(self.db, enabled=enabled, orders=orders, expected_revision=state["revision"], who="operator")
         self.assertEqual(before, self.snapshot()); self.assertNotEqual(changed["revision"], state["revision"])
 
+    def test_the_fallback_role_orders_like_the_others_and_may_be_empty(self):
+        """sd:12212: `fallback` is a third role list that `configure` orders and may empty."""
+        self.providers.write_text(REGISTRY.replace("bill: c, roles: [reviewer]}", "bill: c, roles: [reviewer, fallback]}")
+                                  + "  fallback: [minimax]\n")
+        self.assertEqual([p.name for p in registry.read(connection=self.db).order("fallback")], ["minimax"])
+        state = provider_controls.snapshot(self.db)
+        self.assertEqual(state["orders"]["fallback"], ["minimax"])
+        enabled = {entry["name"]: entry["enabled"] for entry in state["providers"]}
+        emptied = provider_controls.configure(self.db, enabled=enabled, orders={**state["orders"], "fallback": []},
+            expected_revision=state["revision"], who="operator")
+        self.assertEqual(registry.read(connection=self.db).order("fallback"), [])
+        # A caller that sends only the two older orders keeps the fallback order it did not name.
+        kept = provider_controls.configure(self.db, enabled=enabled,
+            orders={"author": emptied["orders"]["author"], "reviewer": ["codex", "claude"]},
+            expected_revision=emptied["revision"], who="operator")
+        self.assertEqual(kept["orders"]["fallback"], [])
+        restored = provider_controls.configure(self.db, enabled=enabled, orders={**kept["orders"], "fallback": ["minimax"]},
+            expected_revision=kept["revision"], who="operator")
+        self.assertEqual([p.name for p in registry.read(connection=self.db).order("fallback")], ["minimax"])
+        with self.assertRaisesRegex(SdDbError, "fallback order requires capable providers: claude"):
+            provider_controls.configure(self.db, enabled=enabled, orders={**restored["orders"], "fallback": ["claude"]},
+                expected_revision=restored["revision"], who="operator")
+
     def file_hash(self):
         return hashlib.sha256(self.providers.read_bytes()).hexdigest()
 

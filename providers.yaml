@@ -47,7 +47,7 @@ providers:
              price: { in: 3.00, out: 15.00 }, env: [MOONSHOT_API_KEY],
              response_format: json_schema }
   minimax: { url: "https://api.minimax.io/v1", model: MiniMax-M3, vendor: minimax,
-             bill: minimax, roles: [reviewer], max_tokens: 65536,
+             bill: minimax, roles: [reviewer, fallback], max_tokens: 65536,
              price: { in: 0, out: 0 }, env: [MINIMAX_API_KEY] }
   baseten: { url: "https://inference.baseten.co/v1",
              model: deepseek-ai/DeepSeek-V4-Pro-0813, vendor: deepseek,
@@ -60,3 +60,6 @@ roles:
   # `sd providers configure` writes win, and `sd providers list` shows them.
   # Entries outside the order in force need an explicit --provider request.
   reviewer: [codex, claude, opencode]
+  # Scoring's Suggest labels (sd:12212): the first enabled entry here, the
+  # next on failure. A file with no `fallback` list offers no suggestion.
+  fallback: [minimax]

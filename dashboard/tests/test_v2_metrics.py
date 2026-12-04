@@ -2081,7 +2081,7 @@ class TheControls(Controlled):
     def test_the_controls_carry_the_revision_the_routes_check_and_each_bills_write(self):
         controls = self.doc()["controls"]
         self.assertEqual(controls["revision"], provider_controls.snapshot(self.connection)["revision"])
-        self.assertEqual(controls["orders"], {"author": ["claude", "kimi"], "reviewer": ["kimi", "claude"]})
+        self.assertEqual(controls["orders"], {"author": ["claude", "kimi"], "reviewer": ["kimi", "claude"], "fallback": []})
         self.assertEqual([(p["name"], p["enabled"]) for p in controls["providers"]], [("claude", True), ("kimi", True)])
         self.assertEqual({b["name"]: (b["cap_usd_month"], b["write"], b["why"]) for b in controls["bills"]},
                          {"capped": (100.0, "set", ""), "plan": (None, "set", ""),
@@ -2131,7 +2131,7 @@ class TheWrites(BrowserSession):
         self.assertEqual(self.snapshot(), before)
         status, _, answer = self.post("/api/providers/configure", {**refused, "orders": {"author": ["kimi", "claude"], "reviewer": ["claude", "kimi"]}})
         self.assertEqual(status, 200, answer)
-        self.assertEqual(self.controls()["orders"], {"author": ["kimi", "claude"], "reviewer": ["claude", "kimi"]})
+        self.assertEqual(self.controls()["orders"], {"author": ["kimi", "claude"], "reviewer": ["claude", "kimi"], "fallback": []})
 
 
 class ThePage(BrowserSession):
@@ -2987,9 +2987,9 @@ POSTED = () => [502, { error: 'bad gateway' }]; lastUndo().undo(); await flush()
         out = self.write("""FIELD_VALUES = { enabled: 'kimi, claude', reviewer: 'claude, kimi' }; C.run(cmd('providers.configure'), OBJ.get('sc:kimi')); await flush();
 lastUndo().undo(); await flush();""")
         self.assertEqual(out["posts"][0][:2], ["/api/providers/configure", {"revision": revision, "enabled": {"claude": True, "kimi": True},
-                                                                         "orders": {"author": ["claude", "kimi"], "reviewer": ["claude", "kimi"]}}])
+                                                                         "orders": {"author": ["claude", "kimi"], "reviewer": ["claude", "kimi"], "fallback": []}}])
         self.assertEqual(out["posts"][1][:2], ["/api/providers/configure", {"revision": "after-1", "enabled": {"claude": True, "kimi": True},
-                                                                         "orders": {"author": ["claude", "kimi"], "reviewer": ["kimi", "claude"]}}])
+                                                                         "orders": {"author": ["claude", "kimi"], "reviewer": ["kimi", "claude"], "fallback": []}}])
         self.assertEqual(out["toasts"][0], ["Providers configured · kimi", True])
 
     def test_configure_disables_the_providers_left_out_and_refuses_an_unknown_name_before_posting(self):
