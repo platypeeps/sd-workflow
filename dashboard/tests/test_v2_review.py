@@ -1261,6 +1261,17 @@ class TheSuggestion(ScreenCase):
                 self.assertEqual(self.asked(filed), [])
         self.assertEqual(self.judgments(), [])
 
+    def test_a_row_from_a_checkout_absent_on_this_host_is_never_sent(self):
+        """Round-cap ruling on build/sd-3023: a registered repository whose checkout is not on the dashboard host has
+        no readable `reviewers` line, so its rows are not sent on the machine's policy alone."""
+        import shutil
+
+        gone = self.checkout("gone", "second@second.example.test")
+        shutil.rmtree(gone)
+        row = {"subject": "none", "text": "Right?", "evidence": [], "options": ["yes", "no"]}
+        self.assertEqual(self.asked(batch("G1", source="sweep", repo=str(gone), questions=[row])), [])
+        self.assertEqual(self.judgments(), [])
+
     def test_a_repository_a_row_only_mentions_is_never_its_source(self):
         """Last round of build/sd-3023. Class: a repository the row's own words mention was taken as where the row
         came from, so a private Kev document that names a work item, a path or `name@` of a checkout that allows the

@@ -106,6 +106,9 @@ def allowances(registry, repo, environ=None) -> tuple[dict, str]:
         lib, consent = pack_module("sd_lib"), pack_module("sd_registry")
     except ImportError as problem:
         return {}, f"the review consent could not be read: {problem}"
+    if repo and not Path(repo).expanduser().is_dir():
+        # An absent checkout has no readable `reviewers` line: refuse, never fall back to the machine's policy.
+        return {}, f"the checkout {repo} is not on this host, so its reviewers line cannot be read"
     try:
         line = lib.local_block(Path(repo).expanduser()).get(lib.CONSENT_KEY) if repo else None
         return consent.resolve_consent(registry, line, lib.core_setting("external_reviews", environ))[0], ""
