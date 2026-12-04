@@ -16,8 +16,8 @@ Budget: about 20 minutes. Record in the workflow database only: no handoff file.
    - on the hub (`sd-db fence` reads `holder`): satellites lose the workflow database while it is down, so check that no satellite ship is mid-write, and when the database backup job last ran.
 2. Make each thing safe:
    - Let it finish if it ends within 15 minutes.
-   - A gate this session holds that will not end in time: stop it by its process group (`kill -- -<pgid>`), and note on the item that its lane entry needs `sd-ship lane retry N` after the reboot.
-     Another session's gate or work: list it with what it waits on and when it ends; the reboot waits for it or for the operator.
+   - A gate this session holds that will not end in time: stop it by its process group (`kill -- -<pgid>`), and note on the item which lane step it stopped.
+     Another session's gate, work or scratchpad: list it with what it waits on and when it ends; the reboot waits until that session saves it or the operator says go.
    - Leave auto-pickup as it is: it is one setting for the whole fleet. A builder that starts in the window is reaped after the reboot, and Retry builds it again.
    - A builder that will not end in time: note its item, run and worktree; the dispatcher reaps it after the reboot and Retry builds it again.
    - Commit finished work in this session's worktrees; note unfinished work on its item, and copy what matters from this session's scratchpad into an sd note. Never delete unpushed work.
@@ -29,6 +29,6 @@ Budget: about 20 minutes. Record in the workflow database only: no handoff file.
 ## After the reboot
 
 1. Run the machine's service health check and setup status; restart any service still down or on an old build.
-2. Run `sd gate status --json` and `sd-ship lane list` per lane; retry each lane entry the reboot stopped.
+2. Run `sd gate status --json` and `sd-ship lane list` per lane. A prepare the reboot stopped returns to pending on its own. For a merge it stopped, read the pull request's state first: GitHub may have merged it. Retry only an entry `lane list` shows failed.
 3. Retry each build the reboot stopped (`sd builds build N`), except in a repository with an open question, which triage holds until the answer.
 4. Restart a lane watch for each entry `sd-ship lane list` shows pending or running, and a build watch for each running build in `sd builds list`: the database holds them, not the reply.
