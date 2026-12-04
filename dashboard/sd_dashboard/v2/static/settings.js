@@ -1,5 +1,5 @@
 // Settings (sd:3438): the theme buttons are theme.js's; this script wires the sections width to shell.railWidth (sd:3445)
-// and says Saved after a change. Fleet (sd:3989) lists the sd.* keys one value serves on every machine, Sweeps (sd:5109)
+// and says Saved after a change. Plugins (sd:12087) lists each registered plugin's declared keys. Fleet (sd:3989) lists the sd.* keys one value serves on every machine, Sweeps (sd:5109)
 // the Run sweep settings, and Dashboard (sd:5109) the dashboard lists and the adversarial review's model, from /api/settings.
 // It loads before shell.js, so it reads the shell once the page has loaded.
 window.PAGE_ATTENTION = { state: 'ok', n: 0, what: 'settings' };
@@ -32,6 +32,8 @@ function sections(S) {
   const { html, put } = window.markup;
   const SECTIONS = {
     fleet: { post: '/api/settings/fleet', name: k => `sd.${k.key}`, ok: 'One value serves every machine. A change saves at once.' },
+    // sd:12087: each registered plugin's declared keys, named <prefix>.<key>; sd checks the manifest's pattern.
+    plugins: { post: '/api/settings/plugin', name: k => k.key, ok: "Each registered plugin's declared settings. A change saves at once." },
     sweeps: { post: '/api/settings/row', name: k => k.key, before: true,
               ok: 'What Run sweep reads on Tasks, for every machine. A change saves at once; an empty value unsets it.' },
     dashboard: { post: '/api/settings/row', name: k => k.key, before: true,

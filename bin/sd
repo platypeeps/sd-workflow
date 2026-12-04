@@ -68,7 +68,9 @@ import os
 import pathlib
 import queue
 import re
+import signal
 import sqlite3
+import subprocess
 import sys
 import threading
 import time
@@ -123,7 +125,7 @@ KIND_REQUIRED = ("fields", "initial-status")
 # surfaces that folded into it, whose renders may still exist on some machine.
 RESERVED_PREFIXES = frozenset({"sd", "se"})
 PREFIX_PATTERN = re.compile(r"^[a-z]{2,5}$")
-# A tab name reaches the tile as a command-line argument. Leading dashes and
+# A tab or action name reaches an argv. Leading dashes and
 # anything shell-shaped are excluded so a name can never read as a flag.
 TAB_PATTERN = re.compile(r"^[a-z][a-z0-9-]{0,31}$")
 # Kind names, statuses and action names travel the same way -- into an argv, or
@@ -244,14 +246,13 @@ def validate_prefix(manifest: dict[str, object], *, known: dict[str, pathlib.Pat
     return value
 
 
-def validate_dashboard(manifest: dict[str, object]) -> tuple[str, list[str]] | None:
-    """The `dashboard.tile` command and the tabs it serves, when declared.
+def validate_pages(manifest: dict[str, object], root: pathlib.Path) -> pathlib.Path | None:
+    """`dashboard.pages`: the folder of page modules the dashboard loads (sd:12087).
 
-    The tab names are part of the manifest rather than something the tile
-    announces at run time, because the loader invokes the tile **once per tab**
-    -- each tab under its own time and byte budget -- and it has to know what
-    to ask for before it can ask. A name is passed to the tile as an argument,
-    so it is constrained to a shape that cannot be mistaken for a flag.
+    A relative folder inside the plugin, checked by the same rule as every
+    other manifest path. The modules there define `PAGE`, as the core pages
+    do; the dashboard reads the folder from `sd plugin list --json` at start.
+    `tile` and `tabs` are gone: nothing read them once their loader was.
     """
 
     dashboard = manifest.get("dashboard")
@@ -259,30 +260,15 @@ def validate_dashboard(manifest: dict[str, object]) -> tuple[str, list[str]] | N
         return None
     if not isinstance(dashboard, dict):
         raise Refusal("`dashboard` is not an object")
-    # Before the `tile` read, not after: a plugin may declare `actions` and no
-    # tile, and that shape returns early. A typo checked after the return is a
-    # typo checked for tiles only.
-    unknown = sorted(set(dashboard) - {"tile", "tabs", "actions"})
+    unknown = sorted(set(dashboard) - {"pages", "actions"})
     if unknown:
         raise Refusal(f"`dashboard` carries unknown key(s): {', '.join(unknown)}")
-    tile = dashboard.get("tile")
-    if tile is None:
+    if "pages" not in dashboard:
         return None
-    if not isinstance(tile, str) or not tile.strip():
-        raise Refusal("`dashboard.tile` is not a non-empty command string")
-    tabs = dashboard.get("tabs")
-    if not isinstance(tabs, list) or not tabs:
-        raise Refusal("`dashboard.tile` declares no `dashboard.tabs` to serve")
-    seen: list[str] = []
-    for name in tabs:
-        if not isinstance(name, str) or not TAB_PATTERN.fullmatch(name):
-            raise Refusal(f"tab name {name!r} is not {TAB_PATTERN.pattern}")
-        if name in seen:
-            # Two tabs under one name is a tab nobody can reach, and the
-            # registry is where that is cheapest to catch.
-            raise Refusal(f"tab name {name!r} is declared twice")
-        seen.append(name)
-    return tile, seen
+    folder = inside(root, dashboard["pages"], "`dashboard.pages`")
+    if not folder.is_dir():
+        raise Refusal(f"`dashboard.pages` {dashboard['pages']!r} is not a folder")
+    return folder
 
 
 def validate_actions(manifest: dict[str, object]) -> list[dict[str, str]]:
@@ -1007,7 +993,7 @@ def add(args: argparse.Namespace) -> int:
         raise Refusal(f"{plugin_root} is already registered")
     validate_manifest_keys(manifest)
     prefix = validate_prefix(manifest, known=registered(roots))
-    validate_dashboard(manifest)
+    validate_pages(manifest, manifest_path.parent)
     validate_actions(manifest)
     kinds = validate_kinds(manifest, manifest_path.parent)
     validate_config(manifest)
@@ -1025,17 +1011,18 @@ def add(args: argparse.Namespace) -> int:
 def describe(root: str) -> dict[str, object]:
     """One registered root, read from its manifest now rather than recalled."""
 
+    where = checkout_of(pathlib.Path(root)) if pathlib.Path(root).is_dir() else {}
     try:
         manifest = read_manifest(pathlib.Path(root) / MANIFEST_NAME)
     except Refusal as refusal:
-        return {"root": root, "readable": False, "why": str(refusal)}
-    entry: dict[str, object] = {"root": root, "readable": True}
+        return {"root": root, "readable": False, "why": str(refusal), **where}
+    entry: dict[str, object] = {"root": root, "readable": True, **where}
     prefix = manifest.get("prefix")
     if isinstance(prefix, str):
         entry["prefix"] = prefix
     try:
         validate_manifest_keys(manifest)
-        declared = validate_dashboard(manifest)
+        pages = validate_pages(manifest, pathlib.Path(root))
         actions = validate_actions(manifest)
     except Refusal as refusal:
         # Reported rather than dropped: a manifest whose dashboard block has
@@ -1043,10 +1030,10 @@ def describe(root: str) -> dict[str, object]:
         # loader turns this into a visible row.
         entry["dashboardError"] = str(refusal)
         return entry
-    if declared is not None:
-        entry["tile"], entry["tabs"] = declared
-    # Independent of the tile: a plugin may declare an action and no tab, and
-    # a write-only plugin is a plugin.
+    if pages is not None:
+        entry["pages"] = str(pages)
+    # Independent of the pages: a plugin may declare an action and no page,
+    # and a write-only plugin is a plugin.
     if actions:
         entry["actions"] = actions
     try:
@@ -1128,15 +1115,14 @@ def plugin_list(args: argparse.Namespace) -> int:
         if not entry["readable"]:
             print(f"?  {entry['root']}  UNREADABLE: {entry['why']}")
             continue
-        tile = entry.get("tile")
-        tabs = entry.get("tabs")
-        names = ", ".join(str(name) for name in tabs) if isinstance(tabs, list) else ""
         if entry.get("dashboardError"):
             suffix = f"  dashboard: {entry['dashboardError']}"
-        elif tile:
-            suffix = f"  tile: {tile}  tabs: {names}"
+        elif entry.get("pages"):
+            suffix = f"  pages: {entry['pages']}"
         else:
             suffix = ""
+        if entry.get("head"):
+            suffix += f"  head: {str(entry['head'])[:12]}"
         actions = entry.get("actions")
         if isinstance(actions, list) and actions:
             suffix += f"  actions: {', '.join(a['id'] for a in actions)}"
@@ -1236,7 +1222,16 @@ def plugin_lock(args: argparse.Namespace) -> int:
                              encoding="utf-8")
         print(f"locked {manifest_path.parent}")
         return 0
+    check_lock(manifest_path, computed)
+    print(f"{manifest_path.parent} matches its {LOCK_NAME}")
+    return 0
 
+
+def check_lock(manifest_path: pathlib.Path, computed: dict[str, object] | None = None) -> None:
+    """Refuse when the checkout has drifted from its `sd-plugin.lock`, naming what moved."""
+
+    computed = compute_lock(manifest_path) if computed is None else computed
+    lock_path = manifest_path.parent / LOCK_NAME
     if not lock_path.exists():
         raise Refusal(f"no {LOCK_NAME} at {manifest_path.parent}; run `sd plugin lock` first")
     try:
@@ -1244,8 +1239,7 @@ def plugin_lock(args: argparse.Namespace) -> int:
     except (OSError, json.JSONDecodeError) as error:
         raise Refusal(f"cannot read {lock_path}: {error}") from None
     if recorded == computed:
-        print(f"{manifest_path.parent} matches its {LOCK_NAME}")
-        return 0
+        return
     # Named rather than counted. "drifted" sends somebody diffing two hashes by
     # eye; the entry that moved is the one they need.
     drifted: list[str] = []
@@ -1260,6 +1254,287 @@ def plugin_lock(args: argparse.Namespace) -> int:
     if recorded.get("interface") != computed["interface"]:
         drifted.append("interface")
     raise Refusal(f"{lock_path} is stale: {', '.join(drifted)} changed")
+
+
+#: How long one git step of `sd plugin update` may run before it is stopped (sd:12087).
+GIT_SECONDS = 120.0
+
+
+def plugin_git(checkout: pathlib.Path, *args: str, timeout: float = GIT_SECONDS) -> tuple[int, str]:
+    """`git -C checkout args`: its exit and its output, stdout then stderr.
+
+    In its own process group, so a timeout ends the helpers a fetch starts
+    (ssh, a credential helper) and not only git. No prompt: a fetch that would
+    ask for a password fails instead of waiting on a terminal nobody watches.
+    """
+
+    try:
+        process = subprocess.Popen(["git", "-C", str(checkout), *args], stdout=subprocess.PIPE,
+                                   stderr=subprocess.PIPE, text=True, start_new_session=True,
+                                   env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
+    except OSError as error:
+        return 127, f"git did not start: {error}"
+    try:
+        out, err = process.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(process.pid, signal.SIGKILL)
+        process.communicate()
+        return 124, f"git {' '.join(args)} did not finish within {timeout:.0f}s"
+    return process.returncode, (out + err).strip()
+
+
+def checkout_of(root: pathlib.Path) -> dict[str, object]:
+    """`checkout` (the git top level holding `root`) and its `head`, or nothing outside git.
+
+    Plugins in one checkout share one `HEAD`, so they update together: the
+    commit is read here each time and recorded nowhere (sd:12087).
+    """
+
+    code, top = plugin_git(root, "rev-parse", "--show-toplevel", timeout=ROOT_READ_SECONDS)
+    if code or not top:
+        return {}
+    code, head = plugin_git(root, "rev-parse", "--verify", "--quiet", "HEAD", timeout=ROOT_READ_SECONDS)
+    return {"checkout": str(pathlib.Path(top).resolve()), "head": head if code == 0 and head else None}
+
+
+def resolve_plugin(name: str, entries: list[dict[str, object]]) -> dict[str, object]:
+    """The registered entry `name` means: a registered root by its path, else a prefix.
+
+    A root is matched by path first, so a plugin whose manifest no longer reads,
+    and so has no prefix to name it by, can still be named.
+    """
+
+    path = str(pathlib.Path(name).expanduser().resolve())
+    for entry in entries:
+        if entry["root"] == path:
+            return entry
+    for entry in entries:
+        if entry.get("prefix") == name:
+            return entry
+    known = ", ".join(str(e.get("prefix") or e["root"]) for e in entries) or "none"
+    raise Refusal(f"no registered plugin has prefix or root {name!r} (registered: {known})")
+
+
+def validate_root(root: pathlib.Path, *, was: object, others: list[str]) -> None:
+    """Every `add` check against the manifest on disk now, and its lock when it has one.
+
+    `was` is the prefix the root carried before the move: a changed prefix
+    would leave the plugin's settings rows under a name nothing reads.
+    """
+
+    manifest_path = root / MANIFEST_NAME
+    manifest = read_manifest(manifest_path)
+    validate_manifest_keys(manifest)
+    prefix = manifest.get("prefix")
+    if isinstance(was, str) and prefix != was:
+        raise Refusal(f"its prefix changed from {was!r} to {prefix!r}; its settings stay under {was!r}")
+    if not isinstance(was, str):
+        validate_prefix(manifest, known=registered(others))
+    validate_pages(manifest, root)
+    validate_actions(manifest)
+    kinds = validate_kinds(manifest, root)
+    validate_config(manifest)
+    validate_issues(manifest)
+    validate_vendor(manifest, root)
+    store = validate_store(manifest, kinds, registering=True)
+    validate_workflow(manifest, kinds, store)
+    if (root / LOCK_NAME).exists():
+        check_lock(manifest_path)
+
+
+def earlier_head(checkout: pathlib.Path, head: str) -> str | None:
+    """The commit before `head` when the last move of HEAD was a checkout to `head`, else None.
+
+    An update cut off after its checkout leaves no record but git's own: the
+    reflog line `checkout: moving from <old> to <head>`. A re-run that finds
+    the manifests bad puts the checkout back there.
+    """
+
+    code, subject = plugin_git(checkout, "reflog", "-1", "--format=%gs", "HEAD")
+    if code or not re.fullmatch(rf"checkout: moving from \S+ to {re.escape(head)}", subject):
+        return None
+    code, before = plugin_git(checkout, "rev-parse", "--verify", "--quiet", "HEAD@{1}")
+    return before if code == 0 and before and before != head else None
+
+
+def update_checkout(checkout: pathlib.Path, members: list[dict[str, object]], commit: str | None,
+                    roots: list[str]) -> list[str]:
+    """Move one checkout to its target, validate every plugin in it, and put it back on a refusal.
+
+    Returns the lines that name each plugin moved. A target equal to `HEAD` is
+    validated without a move: that is how a re-run finishes an update cut off
+    after its checkout (sd:12087 failure table).
+    """
+
+    code, dirty = plugin_git(checkout, "status", "--porcelain", "--untracked-files=all")
+    if code:
+        raise Refusal(f"git status in {checkout} failed: {dirty}")
+    if dirty:
+        raise Refusal(f"{checkout} has uncommitted or untracked files; commit or remove them, then update:\n"
+                      + "\n".join(dirty.splitlines()[:5]))
+    code, old = plugin_git(checkout, "rev-parse", "--verify", "--quiet", "HEAD")
+    if code or not old:
+        raise Refusal(f"{checkout} has no commit at HEAD")
+    code, out = plugin_git(checkout, "fetch", "--quiet")
+    if code:
+        raise Refusal(f"git fetch in {checkout} failed, so nothing moved: {out}")
+    target = update_target(checkout, commit)
+    member_roots = [str(e["root"]) for e in members]
+    others = [r for r in roots if r not in member_roots]
+    back = old
+    if target == old:
+        back = earlier_head(checkout, old) or old
+    else:
+        code, out = plugin_git(checkout, "checkout", "--quiet", "--detach", target)
+        if code:
+            raise Refusal(f"git checkout {target[:12]} in {checkout} failed, so nothing moved: {out}")
+    roll_back(checkout, members, others, target, back)
+    said = [f"{e.get('prefix') or e['root']}: {old[:12]} -> {target[:12]}" if old != target
+            else f"{e.get('prefix') or e['root']}: at {target[:12]}" for e in members]
+    if len(members) > 1:
+        said.append(f"one checkout, {checkout}: these {len(members)} plugins share its HEAD and moved together")
+    return said
+
+
+def update_target(checkout: pathlib.Path, commit: str | None) -> str:
+    """The commit `update` moves to: `--commit`, else the branch's upstream, else `origin/HEAD`."""
+    wanted = [f"{commit}^{{commit}}"] if commit else ["@{u}^{commit}", "origin/HEAD^{commit}"]
+    for spec in wanted:
+        code, found = plugin_git(checkout, "rev-parse", "--verify", "--quiet", spec)
+        if code == 0 and found:
+            return found
+    raise Refusal(f"{checkout} has no {'commit ' + repr(commit) if commit else 'upstream'} to move to; "
+                  f"give --commit SHA")
+
+
+def roll_back(checkout: pathlib.Path, members: list[dict], others: list[str], target: str, back: str) -> None:
+    """Validate every plugin in the checkout at `target`; on a refusal, put it back at `back` and refuse."""
+    problems: list[str] = []
+    for entry in members:
+        try:
+            validate_root(pathlib.Path(str(entry["root"])), was=entry.get("prefix"), others=others)
+        except Refusal as refusal:
+            problems.append(f"{entry.get('prefix') or entry['root']}: {refusal}")
+    if problems:
+        refused = "; ".join(problems)
+        if back == target:
+            raise Refusal(f"{checkout} at {target[:12]} is refused and no earlier commit is known to go back to "
+                          f"(git reflog names none): {refused}. Move it with: "
+                          f"git -C {checkout} checkout --detach <commit>")
+        code, out = plugin_git(checkout, "checkout", "--quiet", "--detach", back)
+        if code:
+            raise Refusal(f"{checkout} at {target[:12]} is refused: {refused}. Going back to {back} failed: "
+                          f"{out}. Run: git -C {checkout} checkout --detach {back}")
+        raise Refusal(f"{checkout} at {target[:12]} is refused, so it is back at {back[:12]}: {refused}")
+
+
+#: Said after a lifecycle verb: the dashboard reads plugins once, at its start.
+RESTART = "Restart the dashboard to serve the change: Health names its kickstart line."
+
+
+def plugin_update(args: argparse.Namespace) -> int:
+    """Move each named plugin's checkout to its upstream, or to `--commit`, and validate every plugin in it."""
+
+    roots = registry(sd_lib.machine_config())
+    entries = described(roots)
+    if args.name:
+        chosen = [resolve_plugin(args.name, entries)]
+    elif args.commit:
+        raise UsageError("--commit needs NAME: one commit belongs to one checkout")
+    else:
+        chosen = entries
+    if not chosen:
+        print("no plugins registered")
+        return 0
+    checkouts: list[str] = []
+    code = 0
+    for entry in chosen:
+        top = entry.get("checkout")
+        if not isinstance(top, str):
+            print(f"sd: {entry['root']} is not in a git checkout, so it has nothing to update", file=sys.stderr)
+            code = 1
+        elif top not in checkouts:
+            checkouts.append(top)
+    moved = False
+    for top in checkouts:
+        try:
+            for line in update_checkout(pathlib.Path(top), [e for e in entries if e.get("checkout") == top],
+                                        args.commit, roots):
+                print(line)
+            moved = True
+        except Refusal as refusal:
+            print(f"sd: {refusal}", file=sys.stderr)
+            code = 1
+    if moved:
+        print(RESTART)
+    return code
+
+
+def setting_keys(prefix: str) -> list[str]:
+    """The `<prefix>.*` setting rows that hold a value now; none on a machine with no database."""
+
+    connection = sd_lib.fleet_connection()
+    if connection is None:
+        return []
+    from sd_db import writes as sd_writes  # noqa: PLC0415 - fleet_connection imported the library
+    try:
+        keys = [row[0] for row in connection.execute(
+            "SELECT DISTINCT key FROM state WHERE kind = 'setting' AND key LIKE ?", (f"{prefix}.%",))]
+        held = sd_writes.read_settings(connection, keys)
+    finally:
+        connection.close()
+    return sorted(key for key, value in held.items() if value is not None)
+
+
+def plugin_remove(args: argparse.Namespace) -> int:
+    """Drop one registration; ask before deleting its settings, rows first (sd:12087).
+
+    The rows go before the registration: a remove cut off between the two
+    leaves a registration that a re-run finishes with nothing left to ask.
+    The other order would leave rows no `sd config` prefix can reach.
+    """
+
+    config_path = sd_lib.machine_config_path()
+    roots = registry(sd_lib.machine_config(config_path))
+    entry = resolve_plugin(args.name, described(roots))
+    root, prefix = str(entry["root"]), entry.get("prefix")
+    if isinstance(prefix, str):
+        rows = setting_keys(prefix)
+        filed = settings(sd_lib.machine_config(config_path), prefix)
+        count = len(rows) + len(filed)
+        delete = False
+        if count:
+            print(f"delete {count} settings for {prefix}? [y/N] ", end="", file=sys.stderr, flush=True)
+            # No terminal and nothing piped in reads as no.
+            answer = sys.stdin.readline() if sys.stdin is not None and not sys.stdin.closed else ""
+            delete = answer.strip().lower() in ("y", "yes")
+            if not answer.endswith("\n"):
+                print(file=sys.stderr)
+        for key in rows if delete else []:
+            sd_lib.set_database_setting(key, None)
+    else:
+        count, delete = 0, False
+        print(f"sd: {root}'s manifest does not read, so no settings can be named for it", file=sys.stderr)
+    config = sd_lib.machine_config(config_path)
+    config["plugins"] = [r for r in registry(config) if r != root]
+    if delete:
+        held = config.get(SETTINGS_KEY)
+        if isinstance(held, dict) and isinstance(prefix, str):
+            kept = {k: v for k, v in held.items() if k != prefix}
+            if kept:
+                config[SETTINGS_KEY] = kept
+            else:
+                config.pop(SETTINGS_KEY, None)
+    write_config(config, config_path)
+    print(f"removed {prefix or root} ({root}); its checkout stays on disk")
+    if count and delete:
+        print(f"deleted {count} settings for {prefix}")
+    elif count:
+        print(f"kept {count} settings for {prefix}: they come back with `sd plugin add {root}`; "
+              f"to delete them, add it again and run `sd plugin remove {prefix}` at a terminal")
+    print(RESTART)
+    return 0
 
 
 # Plugin settings live under one machine-config key, namespaced by prefix,
@@ -3124,7 +3399,7 @@ def build_parser() -> argparse.ArgumentParser:
     sd_lib.directory_option(parser)
     groups = parser.add_subparsers(dest="group", required=True)
 
-    plugin = groups.add_parser("plugin", help="register and list plugins")
+    plugin = groups.add_parser("plugin", help="register, update, remove and list plugins")
     verbs = plugin.add_subparsers(dest="verb", required=True)
 
     adder = verbs.add_parser("add", help=f"register the plugin whose {MANIFEST_NAME} is at PATH")
@@ -3134,6 +3409,15 @@ def build_parser() -> argparse.ArgumentParser:
     lister = verbs.add_parser("list", help="list registered plugins")
     lister.add_argument("--json", action="store_true", help="machine-readable")
     lister.set_defaults(handler=plugin_list)
+
+    updater = verbs.add_parser("update", help="move a plugin's checkout to a new commit; every plugin in it moves")
+    updater.add_argument("name", nargs="?", help="a prefix or a registered root (default: every checkout once)")
+    updater.add_argument("--commit", help="the commit to move to (default: the checkout's upstream)")
+    updater.set_defaults(handler=plugin_update)
+
+    remover = verbs.add_parser("remove", help="drop a registration; asks before deleting its settings")
+    remover.add_argument("name", help="a prefix or a registered root")
+    remover.set_defaults(handler=plugin_remove)
 
     locker = verbs.add_parser("lock", help=f"pin the manifest and vendored content in {LOCK_NAME}")
     locker.add_argument("path", nargs="?", default=".",

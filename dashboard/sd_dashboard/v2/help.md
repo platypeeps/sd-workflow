@@ -30,7 +30,8 @@
 - [Activity](/activity): merges, runner work and jobs of the last 24 hours.
 - [Reports](/reports): the job reports and alerts.
 - [Designs](/designs): the design pages the dashboard serves.
-- [Settings](/settings): the `sd.*` keys and the sweeps.
+- [Settings](/settings): the `sd.*` keys, each plugin's declared keys under Plugins, and the sweeps.
+- Plugin pages: a plugin whose manifest names `dashboard.pages` adds its pages under `/<prefix>`. Health lists one it skipped, with why.
 - [Help](/help): this page.
 
 ## Item kinds
@@ -69,6 +70,13 @@
 - Every satellite follows the hub-pin tag, below under Hub and satellites.
 
 ![The machines: the hub with the database, dashboard and lanes; the satellites around it](/ui/help/machines.svg)
+
+## Plugins
+
+- `sd plugin add <path>` registers a plugin; `sd plugin list` shows each one's checkout and commit.
+- `sd plugin update [<prefix>]` moves the plugin's checkout to its upstream. Every plugin in that checkout moves with it; a bad manifest puts it back.
+- `sd plugin remove <prefix>` drops it and asks before it deletes its settings.
+- Restart the dashboard after each: it reads plugins at its start. Health shows the commit each plugin was read at.
 
 ## The system repo
 

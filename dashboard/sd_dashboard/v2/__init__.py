@@ -40,8 +40,8 @@ from pathlib import Path
 from .. import caching
 from . import pages as registry
 
-__all__ = ["ASSETS", "Badges", "PAGES", "SECTIONS", "VERSIONS", "action", "api", "asset", "digests", "listing", "page",
-           "sections"]
+__all__ = ["ASSETS", "Badges", "PAGES", "SECTIONS", "VERSIONS", "action", "api", "asset", "digests", "extend", "listing",
+           "page", "sections"]
 
 HERE = Path(__file__).resolve().parent
 STATIC = HERE / "static"
@@ -221,6 +221,32 @@ def digests(root: Path = STATIC) -> dict[str, str]:
 VERSIONS = digests()
 
 
+#: The core pages, as `pages/` enumerates them; `extend` adds plugin pages after them (sd:12087).
+CORE = registry.PAGES
+#: A plugin's static files by published name, `<prefix>/<name>`, each its file on disk (sd:12087).
+PLUGIN_ASSETS: dict[str, Path] = {}
+
+
+def extend(pages, assets: dict[str, Path]) -> None:
+    """Serve the core pages and these plugin pages and files, in place of any added before (`plugins.install`).
+
+    `PAGES`, `SECTIONS`, `ASSETS` and `VERSIONS` change in place, so a module that imported them sees the change.
+    """
+    registry.PAGES = CORE + tuple(pages)
+    PAGES.clear()
+    PAGES.update({route: entry.html for entry in registry.PAGES for route in entry.routes})
+    SECTIONS.clear()
+    SECTIONS.update({entry.section: entry.routes[0] for entry in registry.PAGES})
+    for name in PLUGIN_ASSETS:
+        ASSETS.pop(name, None)
+        VERSIONS.pop(name, None)
+    PLUGIN_ASSETS.clear()
+    PLUGIN_ASSETS.update(assets)
+    for name, path in assets.items():
+        ASSETS[name] = TYPES[path.suffix]
+        VERSIONS[name] = caching.digest(path.read_bytes())
+
+
 def page(path: str) -> str | None:
     """The page at a route, its asset links carrying `?v=`, or None when the path is not one."""
     name = PAGES.get(path) or next((html for entry in registry.PAGES for pattern, html in entry.more
@@ -260,6 +286,8 @@ def asset(name: str) -> tuple[bytes, str] | None:
     kind = ASSETS.get(name)
     if kind is None:
         return None
+    if name in PLUGIN_ASSETS:
+        return PLUGIN_ASSETS[name].read_bytes(), kind
     return _served(name, STATIC, VERSIONS), kind
 
 

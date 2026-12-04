@@ -41,6 +41,8 @@ from unittest import mock
 import sd_db
 from sd_db import writes as sd_writes
 
+from tests.clean_env import clean_environment
+
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 SD = REPO_ROOT / "bin" / "sd"
 
@@ -91,9 +93,11 @@ class PluginFixture(unittest.TestCase):
         self.config_home = self.tmp / "config"
         self.config_path = self.config_home / "sd-ai-command-pack" / "config.json"
 
-    def run_sd(self, *args: str, timeout: float | None = None) -> subprocess.CompletedProcess[str]:
+    def run_sd(self, *args: str, timeout: float | None = None, stdin: str | None = None
+               ) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
             [sys.executable, str(SD), *args],
+            input=stdin,
             capture_output=True,
             text=True,
             timeout=timeout,
@@ -158,13 +162,12 @@ class AddTests(PluginFixture):
     def test_a_manifest_edit_is_seen_without_re_registering(self) -> None:
         root = self.plugin()
         self.assertEqual(self.run_sd("plugin", "add", str(root)).returncode, 0)
-        self.assertIsNone(self.listed()[0].get("tile"))
+        self.assertIsNone(self.listed()[0].get("pages"))
+        (root / "pages").mkdir()
         (root / "sd-plugin.json").write_text(
-            json.dumps({"prefix": "pp", "dashboard": {"tile": "./bin/tile",
-                        "tabs": ["one"]}}), encoding="utf-8"
+            json.dumps({"prefix": "pp", "dashboard": {"pages": "pages"}}), encoding="utf-8"
         )
-        self.assertEqual(self.listed()[0]["tile"], "./bin/tile")
-        self.assertEqual(self.listed()[0]["tabs"], ["one"])
+        self.assertEqual(self.listed()[0]["pages"], str(root / "pages"))
 
     def test_an_unreadable_root_is_reported_rather_than_hidden(self) -> None:
         root = self.plugin()
@@ -195,11 +198,12 @@ class AddTests(PluginFixture):
         manifest = self.plugin() / "sd-plugin.json"
         self.assertEqual(self.run_sd("plugin", "add", str(manifest)).returncode, 0)
 
-    def test_the_tile_command_is_reported_when_declared(self) -> None:
-        root = self.plugin(dashboard={"tile": "./bin/tile", "tabs": ["one", "two"]})
+    def test_the_pages_folder_is_reported_when_declared(self) -> None:
+        root = self.plugin()
+        (root / "pages").mkdir()
+        root = self.plugin(dashboard={"pages": "pages"})
         self.assertEqual(self.run_sd("plugin", "add", str(root)).returncode, 0)
-        self.assertEqual(self.listed()[0]["tile"], "./bin/tile")
-        self.assertEqual(self.listed()[0]["tabs"], ["one", "two"])
+        self.assertEqual(self.listed()[0]["pages"], str(root / "pages"))
 
     def test_a_manifest_declaring_every_block_registers(self) -> None:
         """The inverse of what 6b-1 asserted, and the point of step 8-i.
@@ -276,43 +280,18 @@ class RefusalTests(PluginFixture):
             "plugin", "add", str(self.plugin("two")), because="already registered"
         )
 
-    def test_a_tile_without_tabs_refuses(self) -> None:
-        """The loader invokes the tile once per tab, so it must be told which.
-
-        A tile with nothing to serve is a registration that would silently
-        contribute no view, which is worth catching at the registry rather
-        than discovering as an empty dashboard.
-        """
-        done = self.run_sd(
-            "plugin", "add", str(self.plugin(dashboard={"tile": "./bin/tile"}))
-        )
-        self.assertEqual(done.returncode, 1)
-        self.assertIn("no `dashboard.tabs`", done.stderr)
-
-    def test_a_tab_name_shaped_like_a_flag_refuses(self) -> None:
-        """A name reaches the tile as an argument and must not read as one."""
-        done = self.run_sd(
-            "plugin",
-            "add",
-            str(self.plugin(dashboard={"tile": "./bin/tile", "tabs": ["--help"]})),
-        )
-        self.assertEqual(done.returncode, 1)
-        self.assertIn("tab name", done.stderr)
-
-    def test_a_repeated_tab_name_refuses(self) -> None:
-        done = self.run_sd(
-            "plugin",
-            "add",
-            str(self.plugin(dashboard={"tile": "./bin/tile", "tabs": ["a", "a"]})),
-        )
-        self.assertEqual(done.returncode, 1)
-        self.assertIn("declared twice", done.stderr)
-
-    def test_a_tile_that_is_not_a_command_refuses(self) -> None:
+    def test_tile_and_tabs_refuse_now_that_nothing_reads_them(self) -> None:
+        """sd:12087: `dashboard.pages` replaced `tile` and `tabs`; their loader was deleted long before."""
         self.assert_refused(
-            "plugin", "add", str(self.plugin(dashboard={"tile": ""})),
-            because="not a non-empty command string",
+            "plugin", "add", str(self.plugin(dashboard={"tile": "./bin/tile", "tabs": ["one"]})),
+            because="unknown key(s): tabs, tile",
         )
+
+    def test_a_pages_folder_outside_the_plugin_or_missing_refuses(self) -> None:
+        for value, why in (("../elsewhere", "must be a relative path inside the plugin"),
+                           ("nowhere", "does not exist"), ("sd-plugin.json", "is not a folder")):
+            with self.subTest(value=value):
+                self.assert_refused("plugin", "add", str(self.plugin(dashboard={"pages": value})), because=why)
 
     def test_a_malformed_machine_config_refuses(self) -> None:
         self.write_config({"plugins": {"pp": {"root": "/somewhere"}}})
@@ -1312,6 +1291,209 @@ class PluginSettingRowTests(PluginFixture):
         self.assertNotEqual(got.returncode, 0)
         self.assertNotIn("file", got.stdout)
 
+
+GIT = ["git", "-c", "user.name=operator", "-c", "user.email=operator@example.test",
+       "-c", "init.defaultBranch=main", "-c", "advice.detachedHead=false"]
+
+
+class LifecycleTests(PluginFixture):
+    """sd:12087: add, update and remove for a checkout holding two plugins, `alpha/` and `beta/`.
+
+    `origin.git` is the upstream; `plugins` is the registered checkout, a
+    clone of it; `work` is a second clone that commits and pushes the change
+    an update fetches.
+    """
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.git("init", "--quiet", "--bare", str(self.tmp / "origin.git"), cwd=self.tmp)
+        self.work = self.tmp / "work"
+        self.git("clone", "--quiet", str(self.tmp / "origin.git"), str(self.work), cwd=self.tmp)
+        for name, prefix in (("alpha", "aa"), ("beta", "bb")):
+            self.manifest(self.work / name, {"prefix": prefix, "interface": 1,
+                                             "config": ConfigTests.DECLARED})
+        self.push("two plugins")
+        self.checkout = self.tmp / "plugins"
+        self.git("clone", "--quiet", str(self.tmp / "origin.git"), str(self.checkout), cwd=self.tmp)
+        self.alpha, self.beta = self.checkout / "alpha", self.checkout / "beta"
+
+    def git(self, *args: str, cwd: pathlib.Path) -> str:
+        return subprocess.run([*GIT, *args], cwd=cwd, capture_output=True, text=True, check=True,
+                              env=clean_environment()).stdout.strip()
+
+    @staticmethod
+    def manifest(root: pathlib.Path, body: dict[str, object]) -> None:
+        root.mkdir(parents=True, exist_ok=True)
+        (root / "sd-plugin.json").write_text(json.dumps(body), encoding="utf-8")
+
+    def push(self, message: str) -> str:
+        self.git("add", "-A", cwd=self.work)
+        self.git("commit", "--quiet", "-m", message, cwd=self.work)
+        self.git("push", "--quiet", "origin", "HEAD:main", cwd=self.work)
+        return self.git("rev-parse", "HEAD", cwd=self.work)
+
+    def head(self) -> str:
+        return self.git("rev-parse", "HEAD", cwd=self.checkout)
+
+    def registered(self) -> None:
+        for root in (self.alpha, self.beta):
+            added = self.run_sd("plugin", "add", str(root))
+            self.assertEqual(added.returncode, 0, added.stderr)
+
+    def listed(self) -> list[dict[str, object]]:
+        result = self.run_sd("plugin", "list", "--json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return list(json.loads(result.stdout))
+
+    def run_in(self, *args: str, stdin: str = "") -> subprocess.CompletedProcess[str]:
+        return self.run_sd(*args, stdin=stdin)
+
+    def break_beta(self) -> str:
+        self.manifest(self.work / "beta", {"prefix": "bb", "interface": 1, "configg": {}})
+        return self.push("beta goes bad")
+
+    def environ(self) -> dict[str, str]:
+        return {"HOME": str(self.tmp / "home"), "XDG_CONFIG_HOME": str(self.config_home)}
+
+    def test_add_update_and_remove_two_plugins_of_one_checkout(self) -> None:
+        self.registered()
+        old = self.head()
+        self.assertEqual({e["prefix"]: (e["checkout"], e["head"]) for e in self.listed()},
+                         {"aa": (str(self.checkout), old), "bb": (str(self.checkout), old)})
+        self.manifest(self.work / "alpha", {"prefix": "aa", "interface": 2, "config": ConfigTests.DECLARED})
+        new = self.push("alpha moves")
+        updated = self.run_sd("plugin", "update", "aa")
+        self.assertEqual(updated.returncode, 0, updated.stderr)
+        self.assertIn(f"aa: {old[:12]} -> {new[:12]}", updated.stdout)
+        self.assertIn(f"bb: {old[:12]} -> {new[:12]}", updated.stdout, "one commit moves every plugin in the repo")
+        self.assertIn("Restart the dashboard", updated.stdout)
+        self.assertEqual([e["head"] for e in self.listed()], [new, new])
+        for name in ("aa", "bb"):
+            removed = self.run_in("plugin", "remove", name)
+            self.assertEqual(removed.returncode, 0, removed.stderr)
+        self.assertEqual(self.config()["plugins"], [])
+        self.assertTrue((self.alpha / "sd-plugin.json").exists(), "the checkout stays on disk")
+
+    def test_a_bad_sibling_at_the_new_commit_puts_the_checkout_back(self) -> None:
+        self.registered()
+        old = self.head()
+        self.break_beta()
+        updated = self.run_sd("plugin", "update", "aa")
+        self.assertEqual(updated.returncode, 1, updated.stdout)
+        self.assertIn("bb: manifest carries key(s) outside the closed vocabulary: configg", updated.stderr)
+        self.assertIn(f"back at {old[:12]}", updated.stderr)
+        self.assertEqual(self.head(), old)
+
+    def test_a_re_run_after_a_cut_off_update_validates_and_goes_back(self) -> None:
+        self.registered()
+        old = self.head()
+        new = self.break_beta()
+        # The update stopped after its checkout, before it validated.
+        self.git("fetch", "--quiet", cwd=self.checkout)
+        self.git("checkout", "--quiet", "--detach", new, cwd=self.checkout)
+        updated = self.run_sd("plugin", "update")
+        self.assertEqual(updated.returncode, 1, updated.stdout)
+        self.assertIn(f"back at {old[:12]}", updated.stderr)
+        self.assertEqual(self.head(), old)
+
+    def test_a_dirty_checkout_refuses_before_it_moves(self) -> None:
+        self.registered()
+        old = self.head()
+        self.manifest(self.work / "alpha", {"prefix": "aa", "interface": 2})
+        self.push("alpha moves")
+        (self.checkout / "notes.txt").write_text("scratch\n", encoding="utf-8")
+        updated = self.run_sd("plugin", "update", "aa")
+        self.assertEqual(updated.returncode, 1, updated.stdout)
+        self.assertIn("uncommitted or untracked files", updated.stderr)
+        self.assertEqual(self.head(), old)
+
+    def test_a_failed_rollback_names_the_commit_and_the_command(self) -> None:
+        self.registered()
+        old = self.head()
+        self.break_beta()
+        sd = load_sd()
+        real, checkouts = sd.plugin_git, []
+
+        def flaky(checkout: pathlib.Path, *args: str, **kwargs: object) -> tuple[int, str]:
+            if args[:1] == ("checkout",):
+                checkouts.append(args)
+                if len(checkouts) == 2:
+                    return 1, "error: the tree changed underneath"
+            return real(checkout, *args, **kwargs)
+
+        roots = [str(self.alpha), str(self.beta)]
+        with mock.patch.dict(os.environ, self.environ()), mock.patch.object(sd, "plugin_git", flaky):
+            members = [sd.describe(root) for root in roots]
+            with self.assertRaises(sd.Refusal) as refused:
+                sd.update_checkout(self.checkout, members, None, roots)
+        self.assertIn(f"Going back to {old} failed", str(refused.exception))
+        self.assertIn(f"git -C {self.checkout} checkout --detach {old}", str(refused.exception))
+
+    def settings_row(self, key: str) -> object:
+        connection = sd_db.connect(home=self.tmp / "home")
+        try:
+            return sd_writes.read_settings(connection, [key]).get(key)
+        finally:
+            connection.close()
+
+    def with_rows(self) -> None:
+        self.registered()
+        sd_db.initialise(home=self.tmp / "home")
+        for key, value in (("aa.google_account", "alias"), ("aa.drive_writing_folder", "folder")):
+            done = self.run_sd("config", "set", key, value)
+            self.assertEqual(done.returncode, 0, done.stderr)
+
+    def test_remove_asks_before_it_deletes_the_settings(self) -> None:
+        self.with_rows()
+        kept = self.run_in("plugin", "remove", "aa", stdin="n\n")
+        self.assertEqual(kept.returncode, 0, kept.stderr)
+        self.assertIn("delete 2 settings for aa? [y/N]", kept.stderr)
+        self.assertIn("kept 2 settings for aa", kept.stdout)
+        self.assertEqual(self.settings_row("aa.google_account"), "alias")
+        self.assertEqual(self.config()["plugins"], [str(self.beta)])
+        self.assertEqual(self.run_sd("plugin", "add", str(self.alpha)).returncode, 0)
+        self.assertEqual(self.run_sd("config", "get", "aa.google_account").stdout.strip(), "alias",
+                         "kept rows come back with the plugin")
+        deleted = self.run_in("plugin", "remove", "aa", stdin="y\n")
+        self.assertEqual(deleted.returncode, 0, deleted.stderr)
+        self.assertIn("deleted 2 settings for aa", deleted.stdout)
+        self.assertIsNone(self.settings_row("aa.google_account"))
+        listed = self.run_sd("config", "list", "aa")
+        self.assertEqual(listed.returncode, 1)
+        self.assertIn("no plugin registered", listed.stderr)
+
+    def test_no_answer_keeps_the_settings(self) -> None:
+        self.with_rows()
+        kept = self.run_in("plugin", "remove", "aa")
+        self.assertEqual(kept.returncode, 0, kept.stderr)
+        self.assertEqual(self.settings_row("aa.google_account"), "alias")
+
+    def test_a_remove_cut_off_after_the_rows_is_finished_by_a_re_run(self) -> None:
+        self.with_rows()
+        sd = load_sd()
+        with mock.patch.dict(os.environ, self.environ()), mock.patch.object(sd, "write_config",
+                                                                            side_effect=OSError("disk full")), \
+                mock.patch.object(sys, "stdin", io.StringIO("y\n")), contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(OSError):
+                sd.plugin_remove(argparse.Namespace(name="aa"))
+        self.assertIsNone(self.settings_row("aa.google_account"))
+        self.assertIn(str(self.alpha), self.config()["plugins"])
+        again = self.run_in("plugin", "remove", "aa")
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertNotIn("delete", again.stderr, "no row is left to ask about")
+        self.assertEqual(self.config()["plugins"], [str(self.beta)])
+
+    def test_a_moved_checkout_is_removed_by_path_and_its_rows_carry_over(self) -> None:
+        self.with_rows()
+        moved = self.tmp / "moved"
+        self.checkout.rename(moved)
+        entry = next(e for e in self.listed() if e["root"] == str(self.alpha))
+        self.assertFalse(entry["readable"])
+        removed = self.run_in("plugin", "remove", str(self.alpha))
+        self.assertEqual(removed.returncode, 0, removed.stderr)
+        self.assertIn("manifest does not read", removed.stderr)
+        self.assertEqual(self.run_sd("plugin", "add", str(moved / "alpha")).returncode, 0)
+        self.assertEqual(self.run_sd("config", "get", "aa.google_account").stdout.strip(), "alias")
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,0 +1,89 @@
+"""Plugin pages (sd:12087): the dashboard builds a plugin's pages and routes from its manifest's `dashboard.pages`.
+
+Three fixture plugins are registered through the real `bin/sd` in a temporary config: `ex` serves `/ex` and
+`/api/ex/x` and one static file; `bad`'s module raises on import; `hoa`'s route collides with the core HOA page. The
+dashboard serves `ex`, skips the other two, and Health names each with its reason.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import tempfile
+from pathlib import Path
+from unittest import mock
+
+from sd_dashboard import health_screen, pack_library, v2
+from sd_dashboard.v2 import plugins
+from test_workflow_actions import BrowserSession  # type: ignore[import-not-found]
+
+PAGE = '''from sd_dashboard.v2.pages import Api, Page
+
+
+def _x(read):
+    return {{"hello": "{prefix}"}}
+
+
+PAGE = Page(section="{section}", routes=("{route}",), html="{prefix}.html", item="sd:12087",
+            api=(Api("/api/{prefix}/x", _x),))
+'''
+
+
+class ThePluginPages(BrowserSession):
+    def setUp(self):
+        super().setUp()
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.enterContext(mock.patch.dict(os.environ, {"HOME": str(tmp / "home"), "XDG_CONFIG_HOME": str(tmp / "config")}))
+        sd = pack_library().parent / "bin" / "sd"
+        for prefix, section, route, body in (("ex", "Example", "/ex", None), ("bad", "Bad", "/bad", "raise RuntimeError('boom')\n"),
+                                             ("hoa", "Plugin HOA", "/hoa", None)):
+            root = tmp / prefix
+            (root / "pages" / "static").mkdir(parents=True)
+            (root / "sd-plugin.json").write_text(json.dumps({"prefix": prefix, "dashboard": {"pages": "pages"}}), encoding="utf-8")
+            (root / "pages" / f"{prefix}.py").write_text(body or PAGE.format(prefix=prefix, section=section, route=route),
+                                                         encoding="utf-8")
+            (root / "pages" / f"{prefix}.html").write_text(f"<!doctype html><title>{prefix}</title><script src=\"/ui/{prefix}/{prefix}.js\"></script>",
+                                                           encoding="utf-8")
+            (root / "pages" / "static" / f"{prefix}.js").write_text(f"window.{prefix} = 1;\n", encoding="utf-8")
+            added = subprocess.run([str(sd), "plugin", "add", str(root)], capture_output=True, text=True)
+            self.assertEqual(added.returncode, 0, added.stderr)
+        self.addCleanup(plugins.install, [])
+        plugins.install()
+
+    def test_a_plugin_page_and_its_api_serve_from_its_manifest(self):
+        status, _, body = self.request("/ex", headers={"Cookie": self.cookie})
+        self.assertEqual(status, 200)
+        self.assertIn("<title>ex</title>", body)
+        self.assertIn('/ui/ex/ex.js?v=', body, "its static file is linked with its digest")
+        status, _, body = self.request("/api/ex/x", headers={"Cookie": self.cookie})
+        self.assertEqual((status, json.loads(body)), (200, {"hello": "ex"}))
+        status, _, body = self.request("/ui/ex/ex.js")
+        self.assertEqual((status, body), (200, "window.ex = 1;\n"))
+        self.assertEqual(v2.SECTIONS["Example"], "/ex")
+
+    def test_a_raising_module_and_a_core_route_are_skipped_and_named_on_health(self):
+        skipped = {p["prefix"]: p["why"] for p in plugins.SKIPPED}
+        self.assertEqual(sorted(skipped), ["bad", "hoa"])
+        self.assertIn("a page module did not import: RuntimeError: boom", skipped["bad"])
+        self.assertEqual(skipped["hoa"], "route /hoa collides with a core page")
+        self.assertNotEqual(v2.page("/hoa"), None, "the core HOA page keeps serving")
+        self.assertNotIn("Plugin HOA", v2.SECTIONS)
+        self.assertIsNone(v2.page("/bad"))
+        heads, rows = health_screen._plugin_rows(plugins.LOADED, plugins.SKIPPED)
+        self.assertEqual(heads, "ex at no commit")
+        self.assertEqual([(r["id"], r["state"], r["detail"]) for r in rows],
+                         [("plugin:bad", "warning", skipped["bad"]), ("plugin:hoa", "warning", skipped["hoa"])])
+
+    def test_a_route_or_api_outside_the_prefix_is_skipped(self):
+        folder = Path(plugins.LOADED[0]["root"]) / "pages"
+        (folder / "ex.py").write_text(PAGE.format(prefix="ex", section="Example", route="/tasks"), encoding="utf-8")
+        plugins.install()
+        self.assertEqual([p["why"] for p in plugins.SKIPPED if p["prefix"] == "ex"], ["route /tasks is outside /ex"])
+        self.assertIsNone(v2.api("/api/ex/x"))
+
+    def test_a_list_that_was_not_read_is_one_skipped_row_and_core_serves(self):
+        with mock.patch.object(plugins, "listed", side_effect=ValueError("sd plugin list exited 1: no")):
+            plugins.install()
+        self.assertEqual(plugins.SKIPPED, [{"prefix": "", "root": "", "why": "sd plugin list exited 1: no"}])
+        self.assertIsNotNone(v2.page("/tasks"))
