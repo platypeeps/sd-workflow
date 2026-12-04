@@ -168,7 +168,8 @@ def check_argv(tree: pathlib.Path, own: bool, timeout: int, base: str | None, sl
 def check_in_worktree(root: pathlib.Path, head: str, *, timeout: int = CHECK_SECONDS, base: str | None = None,
                       database: pathlib.Path | None = None, run: Run | None = None,
                       environ: Mapping[str, str] | None = None, reuse: bool = True,
-                      record: bool = True, slot_timeout: int = 0, only: str | None = None) -> dict[str, Any]:
+                      record: bool = True, slot_timeout: int = 0, only: str | None = None,
+                      handover: pathlib.Path | None = None) -> dict[str, Any]:
     """`sd-check --json` in a clean detached worktree of `head`; the worktree is removed after.
 
     Returns `{"head", "status", "exit_code", "summary", "report", "stderr"}`,
@@ -184,7 +185,10 @@ def check_in_worktree(root: pathlib.Path, head: str, *, timeout: int = CHECK_SEC
     otherwise the result's `receipt_skipped` names what moved (sd:2612).
     `reuse=False` never reads one and `record=False` never writes one (the merge gate).
     `only` is `sd-check --only`: one check, which takes no base and leaves no receipt (sd:11147).
+    `handover` is the lane's hand-over folder (sd:11885): a pass handed over there answers when no receipt
+    does, and a pass is held for `sd_gate_receipts.hand_over`; `handover_refused` names a file that did not.
     """
+    sd_gate_receipts._held = None  # a pass belongs to the gate that ran last
     if only is not None and (base is not None or database is not None):
         raise GateError(f"--only {only} runs one check: no base scope and no receipt")
     with sd_gate_cache.gate_folder(root, head) as parent:  # sd:2739, sd:7557
@@ -203,7 +207,7 @@ def check_in_worktree(root: pathlib.Path, head: str, *, timeout: int = CHECK_SEC
             gated = sd_gate_receipts.Worktree(root, tree, head, base, env, content, fork, own,
                                               gate_inputs(root, head, content, own))
             identity = sd_gate_receipts.gate_binding(tree, head, gated.inputs, base, env, fork) if database is not None else None
-            answer, miss = sd_gate_receipts.from_receipts(database, gated, identity, reuse=reuse)
+            answer, miss, refused = sd_gate_receipts.standing_pass(database, handover, gated, identity, reuse=reuse)
             if answer is not None:
                 return {"head": gate_git(tree, "rev-parse", "HEAD"), **answer}
             argv = check_argv(tree, own, timeout, base, slot_timeout, only)
@@ -214,11 +218,13 @@ def check_in_worktree(root: pathlib.Path, head: str, *, timeout: int = CHECK_SEC
             reading = check_reading(code, output, errors, sd_tmpdisk.low_note(parent))  # sd:11070
             if record and database and identity and reading["status"] == "success" and checked == head:
                 sd_gate_receipts.record_gate_pass(database, gated, identity, reading)
+                sd_gate_receipts.hold(handover, gated, identity, reading)
         finally:
             # The administrative entry goes with the directory; the temporary
             # directory's own cleanup removes whatever the removal left.
             sd_lib.git_output(["worktree", "remove", "--force", str(tree)], root)
-    return {"head": checked, **reading, **({"reuse_miss": miss} if miss else {})}  # sd:2602; never in the receipt
+    return {"head": checked, **reading, **({"reuse_miss": miss} if miss else {}),  # sd:2602; never in the receipt
+            **({"handover_refused": refused} if refused else {})}
 
 
 def named_checks(report: dict[str, Any]) -> str:
