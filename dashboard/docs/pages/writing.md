@@ -8,7 +8,9 @@ and publication claims from `writing.piece_state`, each file's size from
 `writing.piece_files`, and its draft up to `DRAFT_CHARS`, cut at a paragraph
 and marked `draft_cut` past that. The repository goes out by its folder name
 only. Show draft (pack sd:7242), on each piece's row menu, the palette and
-Details, selects the piece and opens its draft in the read-only editor.
+the Draft row's eye icon, selects the piece and opens its draft in the
+read-only editor. Show draft and Refresh review are not Act bar buttons
+(sd:11634): the gate row icons run them.
 Stage asks first and posts
 `POST /api/items/<id>/stage` with the piece's revision; it has no Undo,
 because going back is a correction. Correct asks for a reason and posts the
@@ -59,6 +61,14 @@ content repository. A report's view opens it in the editor's evidence
 pane, read only from `GET /api/writing/<id>/<gate>`
 (`writing_screen.report`) and cut at `REPORT_CHARS`; a missing report's
 view is off and says so.
+
+Details' Readiness fact (sd:11633) is a closed fold whose summary is the
+state: recorded for this draft, stale, or not recorded. Opened, it shows
+the piece's latest status change when it moved it to Ready (when, by
+whom, linked; the stage left when the move gave no reason of its own), the
+draft digest the decision covers beside the current one, and that the
+gates passed then, since Ready refuses a move otherwise. `readiness` in
+`GET /api/writing` carries it; a stale or missing one says why.
 
 Not read yet, so drawn as a gap: a draft save. The editor is read only,
 since no route writes a draft.

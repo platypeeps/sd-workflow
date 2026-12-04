@@ -26,7 +26,7 @@
 - [Skills](/skills): the skills the command pack ships.
 - [Metrics](/metrics): four groups under the readings: Spend, Delivery flow, Review quality, and Cost and attention; each shows up to three headline lines, its tables closed under them.
 - [Management](/management): the repository table and each repository's settings.
-- [Health](/fleet-health): the fleet's lamps, by area.
+- [Health](/health): the fleet's lamps, by area; Machine holds this Mac's services, Jobs the scheduled jobs with their last 7 days, Run now and Cancel.
 - [Activity](/activity): merges, runner work and jobs of the last 24 hours.
 - [Reports](/reports): the job reports and alerts.
 - [Designs](/designs): the design pages the dashboard serves.
@@ -39,6 +39,8 @@
 - `work`: a change planned under `docs/work/`, with one `design.md`. Open now: {count:work}.
 - `idea`: an idea with an area (`sd task add --kind idea --area work`), or a writing piece. Open now: {count:idea}.
 - `followup`: something to come back to, filed as its own item. Open now: {count:followup}.
+  A step only the operator can do (a login, a password, a TTY) is a followup: no build takes one,
+  and the Ready queue leaves it out (`sd task edit N --kind followup`).
 - `report`: a run report a scheduled job wrote. Open now: {count:report}.
 
 ## How work flows
@@ -105,7 +107,7 @@
 - Builder cap (`sd.machine_cap`, `sd.repo_cap`): {live:machine_cap}.
 - No new builder starts while raw load1 or load5 is above {live:load_cap} (sd:11491). load5 now: {live:load5}.
 - Gate slots (`sd gate status`): {live:gate_slots}.
-- The usual heavy hitters: gates, builds, and the Docker VM (an end-to-end test database). See [Health](/fleet-health).
+- The usual heavy hitters: gates, builds, and the Docker VM (an end-to-end test database). See [Health](/health).
 
 ## Hub and satellites
 

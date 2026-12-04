@@ -529,7 +529,7 @@ class RulesetCase(unittest.TestCase):
 
     def test_a_declared_deploy_key_bypass_merges_and_travels_on_the_object(self) -> None:
         """The reviewed commit's `bypass` acceptance lists the deploy key in
-        `sd-status`'s words -- two rules in brackets, as platypeeps/system's
+        `sd-status`'s words -- two rules in brackets, as example-org/system's
         ruleset carries since its `pull_request` rule -- so the gate grants,
         and the object the receipt records names the entry it honoured."""
         value = self.remote(ruleset_rules(), dict(RULESET, bypass_actors=[DEPLOY_KEY]),
@@ -578,7 +578,7 @@ class RulesetCase(unittest.TestCase):
                 self.assertEqual(error.workflow["blocker"]["code"], "protection_required")
 
     def test_a_declared_strict_gap_is_honoured_only_on_its_exact_state(self) -> None:
-        """platypeeps/system's shape: named checks without `strict`, and the
+        """example-org/system's shape: named checks without `strict`, and the
         deploy key. Both acceptances matching, the gate grants and records
         both. A `strict` entry pinning another bypass list, one that does not
         pin `strict` at all, or checks with no name, still refuse."""

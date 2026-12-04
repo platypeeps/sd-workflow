@@ -419,6 +419,11 @@ class ReviewRoundFixes(unittest.TestCase):
         self.assertIn("Cancel only a build whose run has ended or lost its beat", triage)
         self.assertIn("A member of a live bundle waits for its run to end", triage)
 
+    def test_triage_presses_each_ready_item_alone(self):
+        """sd:12053: one press for several items refuses them all when one waits."""
+        triage = reference("sd-next", "triage.md")
+        self.assertIn("Press each item alone, one `sd builds build N` per item", triage)
+
     def test_triage_collects_failed_lane_entries_from_queues(self):
         """sd:11185: two triages missed four failed lane entries the Queues table listed."""
         triage = reference("sd-next", "triage.md")

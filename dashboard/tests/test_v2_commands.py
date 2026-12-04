@@ -62,7 +62,8 @@ class OneDeclaration(unittest.TestCase):
         # page that loads one loads the shared module first. today-github.js is GitHub's Pull requests view (sd:5633,
         # sd:5781), loaded by github.html. learning.js is Documents' Books and Videos (pack sd:7081), loaded by documents.html.
         # dependabot.js is GitHub's Dependabot view (pack sd:7515), loaded by github.html.
-        modules = {"brief-details.js": ["briefs.html", "hoa.html", "home.html", "place.html"], "report-details.js": ["hoa.html", "home.html", "reports.html"],
+        modules = {"brief-details.js": ["briefs.html", "hoa.html", "home.html", "place.html"], "report-details.js": ["health.html", "hoa.html", "home.html", "reports.html"],
+                   # sd:11304: Health > Jobs draws its last-7-days strip with report-details.js.
                    "task-details.js": ["hoa.html", "home.html", "item.html", "place.html", "tasks.html", "today.html"],
                    "today-github.js": ["github.html"], "learning.js": ["documents.html"], "dependabot.js": ["github.html"],
                    # pack sd:7682: the Issues page loads github.js for its read and Sync from GitHub.

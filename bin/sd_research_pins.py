@@ -270,7 +270,7 @@ def report(repo):
 # is invisible to Dependabot once the pack is told to ignore it, and `ref:`,
 # `<NAME>_REVISION:` and a committed tarball's `"source_commit"` are invisible
 # to every ecosystem by construction. Nothing reported staleness, and the cost
-# was paid on 2026-09-11: this pack's own tests.yml pins `platypeeps/system` at
+# was paid on 2026-09-11: this pack's own tests.yml pinned a companion repository at
 # a commit predating a function the tests import, and CI failed on an
 # ImportError that no staleness report existed to predict.
 # ---------------------------------------------------------------------------

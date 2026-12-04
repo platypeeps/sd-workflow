@@ -392,6 +392,23 @@ class Queue(Case):
         self.assertEqual([row["id"] for row in build.eligible(self.db)], [plain])
         self.assertNotIn(chore, [row["id"] for row in build.eligible(self.db)])
 
+    def test_eligible_skips_an_item_its_lane_entry_or_open_pull_request_holds(self):
+        """sd:11980: pickup built a ready item whose lane entry was pending, or failed with its pull request
+        waiting on review; the empty build blocked the item. An ended entry, or a merged one, holds nothing."""
+        plain = self.item()
+        entries = {status: self.item() for status in ("pending", "failed", "merged", "cancelled")}
+        for number, (status, item) in enumerate(entries.items()):
+            body = {"id": f"entry-{number}", "item": item, "closes": [], "status": status}
+            self.db.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
+                            (f"lane:v1:example/repo:entry-{number}", build.clock(), json.dumps(body)))
+        url = "https://github.com/example/repo/pull/9"
+        self.item(fields={"contribution": {"pull_url": url}})
+        self.db.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
+                        (f"contribution:github:{url}", build.clock(), json.dumps({"observation": {"state": "open"}})))
+        self.db.commit()
+        self.assertEqual(sorted(row["id"] for row in build.eligible(self.db)),
+                         sorted([plain, entries["merged"], entries["cancelled"]]))
+
 
 class Claim(Case):
     def test_a_bundle_is_one_run_one_lease_and_its_items_in_progress(self):
@@ -4099,8 +4116,8 @@ class Pickup(Case):
         return build.room(self.db, **{**IDLE, **inputs})
 
     def test_on_stays_on_until_off(self):
-        """pack sd:8930: On has no end; it stays on past 09:00 America/Denver and the next day, until Off."""
-        build.set_pickup(self.db, True, now="2026-11-04T15:59:00+00:00")  # 08:59 MST
+        """pack sd:8930: On has no end; it stays on past 09:00 in the operator's zone and the next day, until Off."""
+        build.set_pickup(self.db, True, now="2026-11-04T15:59:00+00:00")  # 08:59 at UTC-7
         for later_on in ("2026-11-04T16:01:00+00:00", "2026-11-05T16:01:00+00:00", "2027-07-01T15:00:00+00:00"):
             self.assertTrue(build.pickup_state(self.db, now=later_on)["on"], f"still on at {later_on}")
         self.assertEqual(build.pickup_state(self.db)["value"], "on")
