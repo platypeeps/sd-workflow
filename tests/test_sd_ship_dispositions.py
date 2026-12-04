@@ -1185,6 +1185,19 @@ class DispositionTests(unittest.TestCase):
         self.assertTrue(row["reason"].startswith(f"Carried from the review of {self.head[:12]}"), row["reason"])
         self.assertIn("src.py:1 reads the value", row["reason"])
 
+    def test_a_rejection_does_not_carry_to_a_finding_with_another_failing_input(self):
+        """sd:11974 review round 4: the fresh review blocks at the same place with the same summary, but its
+        evidence names another failing input. The rebuttal answered the old input, so nothing carries."""
+        self.blocked()
+        self.accepted()
+        provider = self.programs / "review-fixture"
+        provider.write_text(provider.read_text().replace("python3 src.py: Traceback", "python3 src.py --empty: Traceback"))
+        self.remote.commit_on("main", "far\n\nAuthored-with: human", files={"far/away.txt": "main\n"})
+        with self.assertRaises(ship.Refusal) as caught:
+            self.prepare("--catch-up")
+        self.assertIn("findings", caught.exception.details)
+        self.assertEqual(self.carried_proposal()["bindings"]["head"], self.head, "nothing new is recorded")
+
     def test_a_rejection_does_not_carry_once_main_changes_a_file_beside_the_cited_one(self):
         """sd:11974 review, round 3: main can bring a caller of the cited code while the cited file and the
         branch's diff stay the same. Main's commits beside the cited file, or beside a file the branch
@@ -1225,7 +1238,7 @@ class DispositionTests(unittest.TestCase):
     def test_a_finding_matches_only_on_its_exact_path_line_and_summary(self):
         same = sd_ship_review.sd_ship_dispositions.same_finding
         old = {"path": "a.py", "line": 3, "summary": "x  y\n z"}
-        self.assertTrue(same(old, {"path": "a.py", "line": 3, "summary": "x y z", "evidence": "new"}))
+        self.assertTrue(same(old, {"path": "a.py", "line": 3, "summary": "x y z"}))
         for new in ({"path": "a.py", "line": 4, "summary": "x y z"}, {"path": "b/a.py", "line": 3, "summary": "x y z"},
                     {"path": "a.py", "line": 3, "summary": "x y"}, {"path": "", "line": 3, "summary": "x y z"},
                     {"path": "a.py", "line": 3, "summary": ""}, {"path": None, "line": 3, "summary": "x y z"},
@@ -1237,6 +1250,19 @@ class DispositionTests(unittest.TestCase):
         self.assertTrue(same(cited, dict(cited)))
         self.assertFalse(same(cited, {**cited, "instances": ["a.py:3", "c.py:1"]}), "another place is cited")
 
+
+    def test_a_finding_with_another_failing_input_is_another_finding(self):
+        """sd:11974 review round 4: a rebuttal answers the input it was shown. A finding whose full text,
+        evidence or severity differs names another failing input, even at the same place and summary."""
+        same = sd_ship_review.sd_ship_dispositions.same_finding
+        old = {"severity": "high", "path": "a.py", "line": 3, "summary": "x...", "text": "x  fails on ''",
+               "evidence": "run f('')\n -> crash"}
+        self.assertTrue(same(old, {**old, "text": "x fails on ''", "evidence": "run f('') -> crash"}))
+        for change in ({"text": "x fails on 'long'"}, {"evidence": "run f('\u00e9') -> crash"},
+                       {"evidence": None}, {"severity": "critical"}):
+            with self.subTest(change=change):
+                self.assertFalse(same(old, {**old, **change}))
+        self.assertFalse(same({k: v for k, v in old.items() if k != "evidence"}, old), "evidence appears")
 
 sd_ship_review = importlib.import_module("sd_ship_review")
 

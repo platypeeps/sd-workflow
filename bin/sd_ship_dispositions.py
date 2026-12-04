@@ -538,11 +538,14 @@ def folded_summary(value: Any) -> str | None:
 
 
 def same_finding(old: Any, new: Any) -> bool:
-    """sd:11974. One finding twice: the same path, line, instances and whitespace-folded summary, compared exactly."""
+    """sd:11974. One finding twice: the same severity, path, line and instances, and the same whitespace-folded
+    summary, full text and evidence, compared exactly. The summary is cut short and the failing input sits in
+    the text and evidence, so a rebuttal answers only the input it was shown (review round 4)."""
     return (isinstance(old, dict) and isinstance(new, dict) and isinstance(new.get("path"), str) and bool(new["path"])
             and old.get("path") == new["path"] and old.get("line") == new.get("line")
-            and old.get("instances") == new.get("instances")
-            and bool(folded_summary(new.get("summary"))) and folded_summary(old.get("summary")) == folded_summary(new.get("summary")))
+            and old.get("severity") == new.get("severity") and old.get("instances") == new.get("instances")
+            and bool(folded_summary(new.get("summary"))) and folded_summary(old.get("summary")) == folded_summary(new.get("summary"))
+            and all(folded_summary(old.get(name)) == folded_summary(new.get(name)) for name in ("text", "evidence")))
 
 
 def same_blob(root: pathlib.Path, old: str, new: str, path: str) -> bool:
