@@ -9,7 +9,9 @@
 -- and drops it on any move out of `parked`.
 --
 -- Each open row with `parked_at` set becomes `parked`, its old status,
--- stamp and `fields.hand_park` line moved into `fields.park`. A done row
+-- stamp and `fields.hand_park` line moved into `fields.park`. So does a
+-- done writing piece, from done: a published piece set aside stays off
+-- the piece lists, and revive returns it (sd:11392). Any other done row
 -- with `parked_at` set (an item closed while parked, or a cancelled
 -- writing piece) stays done: a park of a closed row holds nothing, and
 -- reopening it would put closed work back on every list. It loses the
@@ -128,7 +130,12 @@ UPDATE item
                                                'hand', json_extract(fields, '$.hand_park'))
                               ELSE json_object('from', status, 'at', parked_at) END),
        status = 'parked'
- WHERE parked_at IS NOT NULL AND status != 'done';
+ WHERE parked_at IS NOT NULL
+   AND (status != 'done'
+        -- A done writing piece parks from done, so revive returns it (sd:11392); a
+        -- cancelled one stays done, closed for good, as `writing.piece_parked` reads it.
+        OR (piece IS NOT NULL
+            AND COALESCE(json_extract(fields, '$.completion.outcome'), '') != 'cancelled'));
 
 UPDATE item
    SET fields = NULLIF(json_remove(fields, '$.hand_park'), '{}')

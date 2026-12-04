@@ -4149,7 +4149,7 @@ class Supervise(Case):
             self.plan(claude=["pass"] * 9, sd_review=["blocking"] * 9)
         self.assertEqual(self.supervisor().run()["outcome"], "cancelled" if cancelled else "blocked")
         self.release_all()
-        writes.transition(self.db, self.items[2], target, who="operator")
+        writes.transition(self.db, self.items[2], target, who="operator", unpark=True)  # as change_status
         if not cancelled:
             self.assertEqual(self.db.execute("SELECT status FROM build WHERE item = ?",
                                              (self.items[2],)).fetchone()[0], "cancelled")

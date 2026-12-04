@@ -40,6 +40,7 @@ from .writes import (
     refuse_base_status,
     resolve_note,
     set_item_fields,
+    status_under_park,
     transition,
     unpark,
 )
@@ -503,7 +504,8 @@ def _branch_change(connection: sqlite3.Connection, row: Any, new: str | None) ->
     name replaces the old one in a single step instead.
     """
     item = row["id"]
-    if new is None and row["status"] == "in_progress":
+    # In progress under a park too: Unpark returns it there, with no branch (sd:11275).
+    if new is None and status_under_park(row) == "in_progress":
         raise WorkflowError(
             f"an in_progress item records its branch; item {item} would fail docs-lint: "
             f"set the new name with --branch NAME, or move the item out of in_progress first")

@@ -9,9 +9,9 @@ from sd_db import schema as schema_module
 from sd_db.database import connect, schema_version
 from sd_db.migrate import migrate
 from sd_db.workflow import WorkflowError, change_status, edit_item
-from sd_db.writes import TransitionRefused, create_item
+from sd_db.writes import TransitionRefused, create_item, upsert_repo
 
-from .test_build import IDLE, Case
+from .test_build import IDLE, Case, later
 from .test_schema import SchemaCase
 
 
@@ -123,6 +123,86 @@ class ParkStatus(Case):
         self.assertNotIn("parked", allowed_statuses(self.db, task))
 
 
+class ReadsUnderAPark(Case):
+    """Review of build/sd-3003, one class: a read or write of `item.status` that misses the park record. Since
+    sd:11275 the status a park left lives in `fields.park.from`; each path below read `parked` in its place, or
+    ended a park it did not mean to end."""
+
+    def setUp(self):
+        super().setUp()
+        self.items = [self.item(), self.item()]
+        build.queue(self.db, self.items, who="operator")
+        self.bundle = self.claim()
+
+    def block(self):
+        build.write(self.db, self.bundle["id"], step="building")
+        row = build.run(self.db, build.reap(self.db, now=later(self.bundle["created_at"], build.STALE_SECONDS + 1))[0]["retry"])
+        build.reap(self.db, now=later(row["created_at"], build.STALE_SECONDS + 1))
+
+    def raw(self, item):
+        return self.db.execute("SELECT status FROM item WHERE id = ?", (item,)).fetchone()[0]
+
+    def done_bundle(self):
+        self.db.execute("UPDATE build SET status = 'done' WHERE id = ? OR parent = ?", (self.bundle["build"],) * 2)
+
+    def test_a_merged_draft_pull_closes_a_task_parked_by_hand_while_it_ran(self):
+        edit_item(self.db, self.items[1], {"parked": True}, who="operator", park_reason="hold")
+        self.done_bundle()
+        self.db.execute("UPDATE runner_run SET step = 'enqueued' WHERE id = ?", (self.bundle["id"],))
+        read = dict(self.db.execute("SELECT * FROM runner_run WHERE id = ?", (self.bundle["id"],)).fetchone())
+        self.assertTrue(build.pull_merged(self.db, read, "https://example.test/pull/1"))
+        self.assertEqual([self.raw(item) for item in self.items], ["done", "done"])
+
+    def test_lane_fix_names_a_member_parked_by_hand_instead_of_dropping_it(self):
+        edit_item(self.db, self.items[1], {"parked": True}, who="operator", park_reason="hold")
+        self.done_bundle()
+        sent = build._sent_back(self.db, {"build": self.bundle["build"]})
+        self.assertEqual([member["item"] for member in sent], self.items)
+        self.assertIn(f"item {self.items[1]} is parked: Parked by operator: hold", build._waiting(self.db, sent))
+
+    def test_a_hand_park_and_unpark_leave_the_builds_block_its_own(self):
+        self.block()
+        item = self.items[1]
+        self.assertIsNotNone(build._build_blocked(self.db, item))
+        build.unpark(self.db, item)
+        edit_item(self.db, item, {"parked": True}, who="operator")
+        edit_item(self.db, item, {"parked": False}, who="operator")
+        self.assertEqual(self.raw(item), "blocked")
+        self.assertIsNotNone(build._build_blocked(self.db, item))
+
+    def test_a_block_the_run_wrote_under_a_hand_park_is_the_builds(self):
+        item = self.items[1]
+        edit_item(self.db, item, {"parked": True}, who="operator")
+        self.block()
+        edit_item(self.db, item, {"parked": False}, who="operator")
+        self.assertEqual(self.raw(item), "blocked")
+        self.assertIsNotNone(build._build_blocked(self.db, item))
+
+    def test_retry_never_lifts_the_park_of_a_member_it_leaves_out(self):
+        """Retry lifted every member's park before it chose what to queue, then parked the ones it left out again:
+        a park lifted and set anew, with its time, for an item Retry never builds. It reads the status under the
+        park instead, and lifts only what it queues."""
+        self.block()
+        member = self.items[1]
+        first = park_of(self.db, member)
+        notes = self.count("SELECT COUNT(*) FROM note WHERE item = ? AND kind = 'status_change'", member)
+        build.retry(self.db, self.bundle["build"], who="operator", only=[self.items[0]])
+        moved = [row[0] for row in self.db.execute(
+            "SELECT body FROM note WHERE item = ? AND kind = 'status_change' ORDER BY id", (member,))][notes:]
+        self.assertEqual((self.raw(member), moved), ("parked", [
+            "blocked -> ready by operator, under its park: left out of a Retry of build run "
+            + self.db.execute("SELECT id FROM runner_run ORDER BY rowid DESC LIMIT 1").fetchone()[0]]))
+        self.assertEqual((park_of(self.db, member)["at"], park_of(self.db, member)["from"]), (first["at"], "ready"))
+
+    def test_an_in_progress_item_parked_by_hand_keeps_its_branch(self):
+        upsert_repo(self.db, "/repos/work")
+        item = create_item(self.db, kind="work", status="in_progress", title="Work", repo="/repos/work",
+                           branch="feat/live")
+        edit_item(self.db, item, {"parked": True}, who="operator")
+        with self.assertRaisesRegex(WorkflowError, "in_progress item records its branch"):
+            edit_item(self.db, item, {"branch": None}, who="operator")
+
+
 class TheParkedStatusMigration(SchemaCase):
     """Migration 56 (sd:11275): each open row with `parked_at` becomes `parked`, its old status, stamp and hand
     line in `fields.park`; a done row stays done; the column goes."""
@@ -139,6 +219,25 @@ class TheParkedStatusMigration(SchemaCase):
                         "VALUES ('task', 't', ?, ?, ?, 't1', 't2')", (status, fields, parked))
         raw.commit()
         raw.close()
+
+    def test_a_parked_done_piece_stays_parked_and_a_cancelled_one_stays_closed(self):
+        """Review of build/sd-3003: 56 left a done piece with `parked_at` done, which revived it in the piece
+        lists and dropped its hand line. A piece parks from done; a cancelled one stays done, closed for good."""
+        self.migrate_through(self.VERSION - 1)
+        raw = sqlite3.connect(self.path)
+        for fields in ('{"hand_park": "Parked by operator"}', '{"completion": {"outcome": "cancelled"}}'):
+            raw.execute("INSERT INTO item (kind, title, status, fields, piece, parked_at, created_at, updated_at) "
+                        "VALUES ('idea', 't', 'done', ?, '2026/p', ?, 't1', 't2')", (fields, self.P))
+        raw.commit()
+        raw.close()
+        self.migrate_through(self.VERSION)
+        connection = connect(self.path, write=True)
+        self.addCleanup(connection.close)
+        rows = [(row["status"], json.loads(row["fields"]) if row["fields"] else None)
+                for row in connection.execute("SELECT * FROM item ORDER BY id")]
+        self.assertEqual(rows, [
+            ("parked", {"park": {"from": "done", "at": self.P, "hand": "Parked by operator"}}),
+            ("done", {"completion": {"outcome": "cancelled"}})])
 
     def test_parked_rows_move_to_the_status_and_keep_what_they_left(self):
         self._at_fifty_five(

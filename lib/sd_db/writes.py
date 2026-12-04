@@ -552,6 +552,17 @@ def parked_since(row: Any) -> str | None:
     return held["at"] if held is not None and isinstance(held.get("at"), str) else row["updated_at"]
 
 
+
+def status_under_park(row: Any) -> str:
+    """The status `row` holds: a parked row's, the one its park left (`park.from`), which Unpark returns it to; a
+    park whose record does not read stays `parked` (sd:11275). Read it where a path asks what state the work is in,
+    not whether a list shows it: a merge closes in_progress work, a branch clear refuses it, parked or not."""
+    if row["status"] != PARKED:
+        return row["status"]
+    held = park_record(row)
+    return held["from"] if held is not None else PARKED
+
+
 def park(connection: sqlite3.Connection, item: int, *, who: str, reason: str | None = None,
          hand: str | None = None, session: str | None = None) -> bool:
     """Park `item`: its status becomes `parked`, the status it left kept in `fields.park`; whether it parked.

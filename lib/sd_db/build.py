@@ -1119,11 +1119,11 @@ def retry(connection, build: int, *, who: str, finding: str = "", only: Collecti
                          "SELECT id, item, status, result FROM build WHERE parent = ? AND status = ? "
                          "AND scope = ? ORDER BY id", (build, current["status"], SCOPE))])
                  if member["status"] in AGAIN and not (member["result"] or "").startswith((ALONE, SKIPPED))]
-        # Retry lifts its run's park first, so each status below is the one the run left (sd:11275): a member it
-        # leaves out parks again from ready, as before; a park by hand stays, and the press check refuses it.
-        for number in dict.fromkeys([current["item"], *(member["item"] for member in members + built)]):
-            unpark(connection, number)
-        items = reads.items_by_ids(connection, [current["item"], *(member["item"] for member in members + built)])
+        # Each status below is the one under a park (sd:11275): Retry lifts a run's park only on what it queues
+        # (`_queue_members`), so a member it leaves out keeps its park and its time; one by hand stays, and the
+        # press check refuses it.
+        items = _under_parks(connection, reads.items_by_ids(
+            connection, [current["item"], *(member["item"] for member in members + built)]))
         # A done or planning lead refuses: the claim would lead with a member, on a new branch and worktree.
         if _unbuilt(items, current["item"]):
             raise BuildRefused(f"Retry refused: its lead sd:{current['item']} is {items[current['item']]['status']}")
@@ -1204,6 +1204,15 @@ def retry(connection, build: int, *, who: str, finding: str = "", only: Collecti
         how = f"{'Send to builder' if finding else 'Retry'} of build run {ran}"
         return {"run": ran, "queued": _queue_members(connection, members, items, lead=build, who=who,
                                                              finding=finding, parked=parked, how=how, verb="Retry")}
+
+
+def _under_parks(connection, items: dict) -> dict:
+    """`items` (`reads.items_by_ids`), a parked one's status the one its park left (`writes.status_under_park`)."""
+    for number, row in items.items():
+        if row["status"] == writes.PARKED:
+            items[number] = {**dict(row), "status": writes.status_under_park(connection.execute(
+                "SELECT status, fields FROM item WHERE id = ?", (number,)).fetchone())}
+    return items
 
 
 def _queue_members(connection, members: list[dict], items: dict, *, lead: int, who: str, finding: str, parked: str,
@@ -1739,18 +1748,37 @@ def _build_blocked(connection, item: int) -> str | None:
                              "ORDER BY id DESC LIMIT 1", (item, SCOPE)).fetchone()
     if row is None or row["status"] != "blocked" or not row["result"]:
         return None
-    # The build's own park and its lift (`build.park`, `build.unpark`) sit on top of its block: skip them.
-    moved = connection.execute("SELECT body FROM note WHERE item = ? AND kind = 'status_change' "
-                               "AND body NOT LIKE 'blocked -> parked by build%' "
-                               "AND body NOT LIKE 'parked -> blocked by build' "
-                               "ORDER BY id DESC LIMIT 1", (item,)).fetchone()
-    if moved is None or re.fullmatch(r"\w+ -> blocked by build: " + re.escape(row["result"]),
-                                     moved["body"] or "", re.DOTALL) is None:
+    moved = _last_move(connection, item)
+    if moved is None or re.fullmatch(r"\w+ -> blocked by build(?:, under its park)?: " + re.escape(row["result"]),
+                                     moved, re.DOTALL) is None:
         return None
     lead = row["parent"] or row["id"]
     number = _blocking_run(connection, lead, row["result"])
     # A block that names no run of its bundle reads every question: no time stands in for the run.
     return asked_since(connection, lead, number) if number is not None else ""
+
+
+def _last_move(connection, item: int) -> str | None:
+    """The body of `item`'s newest status change that moved its work, or None: a park and the lift that returns it
+    to the status it left, by a build or by hand, set it aside and back and move nothing (sd:11275), as does a park
+    not lifted yet. A lift to another status than the park left is the move."""
+    returned = None
+    for (body,) in connection.execute("SELECT body FROM note WHERE item = ? AND kind = 'status_change' "
+                                      "ORDER BY id DESC", (item,)):
+        body = body or ""
+        if lift := re.match(r"parked -> (\w+) by ", body):
+            if returned is not None:
+                return body
+            returned = lift[1]
+            continue
+        if parked := re.match(r"(\w+) -> parked by ", body):
+            if returned is not None and returned != parked[1]:
+                return body
+            returned = None
+            continue
+        # A move made under the park (`writes._move_under_park`) set the status the lift returned to: it is the move.
+        return body if returned is None or body.partition(" by ")[0].endswith(f" -> {returned}") else None
+    return None
 
 
 def _rebuild_since(connection, item: int) -> str | None:
@@ -3690,8 +3718,10 @@ def pull_merged(connection, read: dict, url: str) -> bool:
         if not _after_merge(connection, read, "cleaning"):
             return False
         for member in _members(connection, read["build"], "done"):
-            row = connection.execute("SELECT kind, status FROM item WHERE id = ?", (member["item"],)).fetchone()
-            if row is None or row["status"] != "in_progress":
+            row = connection.execute("SELECT kind, status, fields FROM item WHERE id = ?",
+                                     (member["item"],)).fetchone()
+            # One parked by hand while it ran is still in_progress under its park; done ends the park (sd:11275).
+            if row is None or writes.status_under_park(row) != "in_progress":
                 continue
             if row["kind"] != "task":
                 add_note(connection, member["item"], "followup",
@@ -3859,9 +3889,11 @@ def _sent_back(connection, read: dict) -> list[dict]:
     A member whose item a newer build owns (`_current`) is that build's: its `in_progress` is not this bundle's,
     so Fix, a conflict rebuild and the Build path's split never move or park it (review of build/sd-1306)."""
     lead = read["build"]
+    # A member parked by hand is in_progress under its park: it stays in, so `_waiting` names the park and Fix
+    # refuses, rather than leave the member out of its bundle with no word (sd:11275).
     members = [member for member in _members(connection, lead, "done")
-               if connection.execute("SELECT status FROM item WHERE id = ?",
-                                     (member["item"],)).fetchone()["status"] == "in_progress"
+               if writes.status_under_park(connection.execute("SELECT status, fields FROM item WHERE id = ?",
+                                                              (member["item"],)).fetchone()) == "in_progress"
                and _current(connection, member)]
     return members if members and members[0]["id"] == lead else []
 
