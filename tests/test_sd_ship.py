@@ -864,8 +864,7 @@ roles:
 
     def test_a_merge_with_content_of_its_own_is_not_carried(self):
         # An edit folded into the merge commit is not git's merge result, so
-        # nothing reviewed it, whatever the patch-id says: `--stable` ignores
-        # whitespace, and this one breaks the file.
+        # nothing reviewed it, whatever the patch-id says.
         self.assertEqual(self.prepare()["phase"], "ready_to_send")
         before = _git(self.root, "rev-parse", "HEAD")
         self.remote.commit_on("main", "unrelated main work\n\nAuthored-with: human", files={"lib/other.txt": "main\n"})
@@ -874,16 +873,24 @@ roles:
         (self.root / "src.py").write_text("    value = 1\n")
         _git(self.root, "commit", "-qam", "Merge origin/main into topic\n\nAuthored-with: human")
         operation = self.operation()
-        base = "refs/remotes/origin/main"
-        self.assertEqual(sd_ship_review.own_patch_id(self.root, before, base),
-                         sd_ship_review.own_patch_id(self.root, "HEAD", base),
-                         "the premise: patch-id cannot see a whitespace edit")
         self.assertEqual(operation.prepare()["phase"], "ready_to_send")
         state = self.operation().state
         self.assertNotIn("review_carry_forward", state)
         # sd:11510: main stays clear of the branch, so the pass verifies the edit the merge folded in, alone.
         self.assertEqual(state["passes"][-1]["base"], before)
         self.assertEqual(state["passes"][-1]["report"]["subject"]["paths"], ["src.py"])
+
+    def test_the_own_patch_id_sees_a_whitespace_edit(self):
+        # sd:11974 review: `--stable` dropped whitespace, so `'allow all'` to
+        # `'allowall'` kept the patch-id and a stale rebuttal cleared a blocker.
+        self.assertEqual(self.prepare()["phase"], "ready_to_send")
+        base = "refs/remotes/origin/main"
+        before = sd_ship_review.own_patch_id(self.root, "HEAD", base)
+        text = (self.root / "src.py").read_text()
+        (self.root / "src.py").write_text(text.replace(" ", "  ", 1) if " " in text else " " + text)
+        _git(self.root, "commit", "-qam", "whitespace\n\nAuthored-with: human")
+        self.assertIsNotNone(before)
+        self.assertNotEqual(before, sd_ship_review.own_patch_id(self.root, "HEAD", base))
 
     def test_a_commit_after_the_merge_is_not_carried(self):
         self.assertEqual(self.prepare()["phase"], "ready_to_send")

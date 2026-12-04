@@ -497,6 +497,40 @@ class Enqueue(Lane):
         sd_lane.cancel(self.repo, 1, self.environ)  # no longer open: the stacked branch queues
         sd_lane.enqueue_entry(stacked, 2, "fix: on top", self.body, self.environ, claim="deliver")
 
+    def test_the_stacked_refusal_names_the_rebase_onto_that_keeps_its_deletions(self) -> None:
+        """sd:11505. After the base squash-merges, `git merge origin/main` silently restores a line the
+        stacked branch deleted (the merge base holds neither side); the refusal names the step that keeps
+        the deletion: `git rebase --onto origin/main <old base head>`."""
+        (self.repo / "rules.txt").write_text("keep\n", encoding="utf-8")
+        git(self.repo, "add", "rules.txt")
+        git(self.repo, "commit", "-q", "-m", "rules")
+        git(self.repo, "push", "-q", "origin", "main")
+        git(self.feature, "merge", "-q", "--ff-only", "main")
+        (self.feature / "rules.txt").write_text("keep\nexempt\n", encoding="utf-8")
+        git(self.feature, "commit", "-q", "-am", "fix: base adds an exemption")
+        base_head = git(self.feature, "rev-parse", "HEAD")
+        sd_lane.enqueue_entry(self.feature, 1, "fix: base", self.body, self.environ, claim="deliver")
+        stacked = self.tmp / "stacked"
+        git(self.repo, "worktree", "add", "-q", "-b", "stacked", str(stacked), "feature")
+        (stacked / "rules.txt").write_text("keep\n", encoding="utf-8")
+        git(stacked, "commit", "-q", "-am", "fix: stacked drops the exemption")
+        with self.assertRaises(sd_lane.LaneError) as caught:
+            sd_lane.enqueue_entry(stacked, 2, "fix: on top", self.body, self.environ, claim="deliver")
+        step = f"git rebase --onto origin/main {base_head}"
+        self.assertIn(step, str(caught.exception))
+        # The base lands as one squash commit on main.
+        git(self.repo, "merge", "-q", "--squash", "feature")
+        git(self.repo, "commit", "-q", "-m", "fix: base (#1)")
+        git(self.repo, "push", "-q", "origin", "main")
+        git(stacked, "fetch", "-q", "origin")
+        merged = self.tmp / "merged"
+        git(self.repo, "worktree", "add", "-q", "--detach", str(merged), "stacked")
+        git(merged, "merge", "-q", "--no-edit", "origin/main")
+        self.assertIn("exempt", (merged / "rules.txt").read_text(encoding="utf-8"))  # the hazard
+        git(stacked, *step.split()[1:])
+        self.assertEqual((stacked / "rules.txt").read_text(encoding="utf-8"), "keep\n")
+        self.assertEqual(git(stacked, "rev-list", "--count", "origin/main..HEAD"), "1")
+
     def test_a_cancelled_entry_is_not_run(self) -> None:
         sd_lane.enqueue_entry(self.feature, 3, "fix: t", self.body, self.environ, claim="deliver")
         sd_lane.cancel(self.repo, 3, self.environ)
