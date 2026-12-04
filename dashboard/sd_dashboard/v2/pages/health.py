@@ -85,8 +85,9 @@ def schedules(connection, backend, now: str) -> dict:
 #: How a job's prompt names its routine (sd:11887): "a scheduled run of the '<name>' routine", the line every
 #: routine job's JOB_PROMPT carries. The name is a store title, as `sd store get sys.routine <name>` reads it.
 ROUTINE_NAMED = re.compile(r"the '([a-z0-9][a-z0-9_-]{0,99})' routine")
-#: How a job's command reads its routine, which wins over the intro: "sd store get sys.routine <name>".
-ROUTINE_READ = re.compile(r"sd store get sys\.routine ([a-z0-9][a-z0-9_-]{0,99})\b")
+#: How a job's command reads its routine, which wins over the intro: "sd store get sys.routine <name>". The name is the
+#: whole shell word, any store title; the row lookup refuses a name it does not hold (lead review round 4).
+ROUTINE_READ = re.compile(r"sd store get sys\.routine ([^\s'\"`;|&<>()\\]+)")
 #: The prefix `records.edit_row` gives the note that keeps a replaced body (sd:11253).
 OLD_BODY = re.compile(r"Old body, before the edit by (.+?):\n\n", re.DOTALL)
 #: A job file is a few lines; a larger one is read this far.

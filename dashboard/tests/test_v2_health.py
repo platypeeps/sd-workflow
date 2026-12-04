@@ -3161,6 +3161,20 @@ shellRun(c, o); await flush(); FIELD_VALUES = { body: '    Print this example tw
     REOPEN = ("var REOPENED = []; C.run = (c, o) => { REOPENED.push({ cmd: c.id, obj: o.id, fields: c.fields(o).map(f => ({ name: f.name, value: f.value })),"
               " said: c.consequence(o, {}) }); };\n")
 
+    def test_the_routine_a_command_reads_is_its_whole_shell_word(self):
+        """Lead review round 4: a title is any store title; the read stopped at the first character outside [a-z0-9_-]."""
+        for title in ("daily.digest", "daily-digest-"):
+            with self.subTest(title=title):
+                self.connection.execute("DELETE FROM item")
+                self.routine(title=title, body="# Odd title\n")
+                job = "JOB_PROMPT=\"Run \\`sd store get sys.routine " + title + " --field body\\` and carry it out.\"\n"
+                routine = self.jobs({"digest": job})["digest"]["routine"]
+                self.assertEqual((routine["name"], routine["error"], routine["body"]), (title, "", "# Odd title\n"))
+        job = "JOB_PROMPT=\"Run \\`sd store get sys.routine no.such-routine\\` and carry it out.\"\n"
+        routine = self.jobs({"digest": job})["digest"]["routine"]
+        self.assertEqual(routine["name"], "no.such-routine")
+        self.assertIn("the job reads no row", routine["error"])
+
     def save_refused(self, status, error):
         item, doc = self.doc()
         answer = ("ANSWER = (path, body) => HEALTH_READ(path) ? HEALTH(path) : [" + str(status) + ", { error: "
