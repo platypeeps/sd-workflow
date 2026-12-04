@@ -25,7 +25,7 @@ Budget: about 45 minutes. Follow `references/decide-ask-record.md` to decide, as
 2. Decide, for each one. Read why it stopped and what it waits on.
    A repository with an open question waits for step 4: queue no build in it until the operator answers,
    then decide its items here as below: an answered item that failed review or a build is still retried, never set ready.
-   - Nothing it needs is missing (the item it waits on is done, the date has passed, the measurement now passes), and no operator keep-parked ruling in its notes and no operator pause of its repository holds it: unpark it if parked (`sd task edit N --unpark`), and set it ready (`sd task status N ready`).
+   - Nothing it needs is missing (the item it waits on is done, the date has passed, the measurement now passes), and no operator keep-parked ruling in its notes and no operator pause of its repository (`sd builds pickup` lists them) holds it: unpark it if parked (`sd task edit N --unpark`), and set it ready (`sd task status N ready`).
      Add `--if-revision <revision>` to the item's first write, the `revision:` line of the `sd task show N` you decided from:
      a refusal means the item changed since, so read it again and decide again.
    - A suggested planning item that waits on nothing (no unfinished waits-on item, no future date, no failed review or build) and that a build can finish unattended: set it ready (`sd task status N ready`), with `--if-revision` as above, so step 3 builds it.
@@ -102,7 +102,7 @@ List them with `sd store items --parked --belongs-to <repo>` for each repo, plus
 Before any press, read the open question notes of every planning, ready, blocked or parked item of each repository, as step 1 does: step 0's hold needs them, parked or not.
 For each, read why it was parked and what it waits on.
 
-- If that item is done, that date has passed, or that measurement now passes, and no operator keep-parked ruling in its notes and no operator pause of its repository holds it: unpark it (`sd task edit N --unpark`), set it ready (`sd task status N ready`), and run `sd builds build N`; the press refuses an item already building, as in step 3.
+- If that item is done, that date has passed, or that measurement now passes, and no operator keep-parked ruling in its notes and no operator pause of its repository (`sd builds pickup` lists them) holds it: unpark it (`sd task edit N --unpark`), set it ready (`sd task status N ready`), and run `sd builds build N`; the press refuses an item already building, as in step 3.
   Bind the first write with `--if-revision <revision>`, as in step 2.
 - If it was parked by a failed review or build: fix or split it, then retry its build with `sd builds build N`, the dashboard's Retry.
   Parked by the round cap: record each build or review blocker and name the blockers' class as step 2 says, then retry it so its builder runs that class pass.
