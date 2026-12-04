@@ -30,6 +30,7 @@ import json
 import os
 import pathlib
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -1431,6 +1432,20 @@ class LifecycleTests(PluginFixture):
         self.assertEqual(updated.returncode, 1, updated.stdout)
         self.assertIn(f"Going back to {old} failed", updated.stderr)
         self.assertEqual((self.alpha / "cache.txt").read_text(encoding="utf-8"), "mine\n")
+        # The command it names is the one it ran: it refuses too, and keeps the file.
+        named = updated.stderr.split("then run: ", 1)[-1].strip()
+        self.assertEqual(shlex.split(named)[:3], ["git", "-C", str(self.checkout)], updated.stderr)
+        again = subprocess.run(shlex.split(named), capture_output=True, text=True, env=clean_environment())
+        self.assertNotEqual(again.returncode, 0, named)
+        self.assertEqual((self.alpha / "cache.txt").read_text(encoding="utf-8"), "mine\n")
+
+    def test_no_known_way_back_names_a_command_that_keeps_ignored_files(self) -> None:
+        self.registered()
+        self.break_beta()
+        self.git("pull", "--quiet", cwd=self.checkout)  # moved outside update: the reflog names no checkout
+        updated = self.run_sd("plugin", "update")
+        self.assertEqual(updated.returncode, 1, updated.stdout)
+        self.assertIn(f"git -C {self.checkout} checkout --no-overwrite-ignore --detach <commit>", updated.stderr)
 
     def malformed_lock(self, lock: bytes) -> None:
         self.registered()
@@ -1479,7 +1494,7 @@ class LifecycleTests(PluginFixture):
             with self.assertRaises(sd.Refusal) as refused:
                 sd.update_checkout(self.checkout, members, None, roots)
         self.assertIn(f"Going back to {old} failed", str(refused.exception))
-        self.assertIn(f"git -C {self.checkout} checkout --detach {old}", str(refused.exception))
+        self.assertIn(f"git -C {self.checkout} checkout --no-overwrite-ignore main", str(refused.exception))
 
     def settings_row(self, key: str) -> object:
         connection = sd_db.connect(home=self.tmp / "home")

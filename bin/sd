@@ -68,6 +68,7 @@ import os
 import pathlib
 import queue
 import re
+import shlex
 import signal
 import sqlite3
 import subprocess
@@ -1402,7 +1403,7 @@ def update_checkout(checkout: pathlib.Path, members: list[dict[str, object]], co
     back, branch = way_back(checkout, old, target)
     if target != old:
         # Git overwrites an ignored file the target tracks unless told not to.
-        code, out = plugin_git(checkout, "checkout", "--quiet", "--no-overwrite-ignore", "--detach", target)
+        code, out = plugin_git(checkout, *CHECKOUT, "--quiet", "--detach", target)
         if code:
             raise Refusal(f"git checkout {target[:12]} in {checkout} failed, so nothing moved: {out}")
     roll_back(checkout, members, others, target, (back, branch))
@@ -1422,6 +1423,16 @@ def update_target(checkout: pathlib.Path, commit: str | None) -> str:
             return found
     raise Refusal(f"{checkout} has no {'commit ' + repr(commit) if commit else 'upstream'} to move to; "
                   f"give --commit SHA")
+
+
+#: The checkout `update` runs, and the one it names for the operator: git overwrites an ignored
+#: file the other commit tracks unless told not to, so the named command carries the flag too.
+CHECKOUT = ("checkout", "--no-overwrite-ignore")
+
+
+def said_checkout(checkout: pathlib.Path, *where: str) -> str:
+    """The checkout command to run by hand, quoted for a shell; `<commit>` stays a placeholder."""
+    return shlex.join(["git", "-C", str(checkout), *CHECKOUT, *where]).replace("'<commit>'", "<commit>")
 
 
 def roll_back(checkout: pathlib.Path, members: list[dict], others: list[str], target: str,
@@ -1445,13 +1456,12 @@ def roll_back(checkout: pathlib.Path, members: list[dict], others: list[str], ta
         refused = "; ".join(problems)
         if back == target:
             raise Refusal(f"{checkout} at {target[:12]} is refused and no earlier commit is known to go back to "
-                          f"(git reflog names none): {refused}. Move it with: "
-                          f"git -C {checkout} checkout --detach <commit>")
-        code, out = plugin_git(checkout, "checkout", "--quiet", "--no-overwrite-ignore",
-                               *([branch] if branch else ["--detach", back]))
+                          f"(git reflog names none): {refused}. Move it with: {said_checkout(checkout, '--detach', '<commit>')}")
+        where = [branch] if branch else ["--detach", back]
+        code, out = plugin_git(checkout, *CHECKOUT, "--quiet", *where)
         if code:
             raise Refusal(f"{checkout} at {target[:12]} is refused: {refused}. Going back to {back} failed: "
-                          f"{out}. Run: git -C {checkout} checkout --detach {back}")
+                          f"{out}. Clear what git names, then run: {said_checkout(checkout, *where)}")
         raise Refusal(f"{checkout} at {target[:12]} is refused, so it is back at {back[:12]}: {refused}")
 
 
@@ -1557,7 +1567,7 @@ def plugin_remove(args: argparse.Namespace) -> int:
     if count and delete:
         print(f"deleted {count} settings for {prefix}")
     elif count:
-        print(f"kept {count} settings for {prefix}: they come back with `sd plugin add {root}`; "
+        print(f"kept {count} settings for {prefix}: they come back with `sd plugin add {shlex.quote(str(root))}`; "
               f"to delete them, add it again and run `sd plugin remove {prefix}` at a terminal")
     print(RESTART)
     return 0
