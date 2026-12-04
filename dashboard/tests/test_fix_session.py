@@ -766,6 +766,23 @@ class TheGateRefresh(FixCase):
         self.assertIn("has no draft to check", said["error"])
         self.assertEqual(len(self.calls()), launched)
 
+    def test_a_piece_mid_publication_refreshes_nothing(self):
+        # Lead review of sd:11506: a refresh rewrites the reports a publication claim stands on.
+        self.running()
+        item = self.piece()
+        (self.work / "content" / "2026" / "fixture" / "research.md").write_text("Research fixture report\n")
+        self.connection.execute("INSERT INTO publication_claim VALUES (?,?,?,?,?,?,?)",
+                                ("claim-1", item, item, "{}", '{"phase": "publishing"}',
+                                 "2026-12-04T00:00:00Z", "2026-12-04T00:00:00Z"))
+        self.connection.commit()
+        launched = len(self.calls())
+        for gate in ("research", "factcheck"):
+            with self.subTest(gate=gate):
+                status, _, said = self.fix(item, refresh=gate)
+                self.assertEqual(status, 400, said)
+                self.assertIn("publication claim claim-1 owns this piece", said["error"])
+        self.assertEqual(len(self.calls()), launched)
+
     def test_fact_check_waits_for_research_which_its_gate_record_needs(self):
         """`sd writing gate` refuses without research.md, so a fact-check session started before it could record nothing."""
         self.running()

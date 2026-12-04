@@ -275,6 +275,9 @@ def _refreshable(connection, row: dict, notes: list[dict], gate: str) -> str:
         raise workflow.WorkflowError(f"item {row['id']} is not a writing piece; {gate} refreshes a piece's report")
     if not PIECE.fullmatch(row["piece"]):
         raise workflow.WorkflowError(f"piece name {row['piece']!r} is not year/slug, so no skill line is built for it")
+    from sd_db import publication
+
+    publication.assert_mutable(connection, row["id"])  # a refresh rewrites the reports a publication stands on
     try:
         files = writing.piece_files(row)
     except (OSError, workflow.WorkflowError):
