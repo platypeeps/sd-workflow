@@ -1124,9 +1124,12 @@ def retry(connection, build: int, *, who: str, finding: str = "", only: Collecti
                 raise BuildRefused(f"Retry refused: sd:{number} is planning; Build it to set it ready")
         # A member whose item wants no build (`UNBUILT`) leaves as one `only` omits: a cancelled bundle keeps a
         # member moved to planning in its view, and queueing it refused the whole Retry (pack sd:10113).
-        # A member marked design since leaves too: its design run comes first, fresh (review of build/sd-2922).
+        # A member marked design since leaves too: its design run comes first, fresh (review of build/sd-2922),
+        # and once that run queued its code row, the member rides that row (lead review of build/sd-2933).
         members = [member for member in members if (only is None or member["item"] in only)
-                   and not _unbuilt(items, member["item"]) and not _undesigned(connection, member["item"])]
+                   and not _unbuilt(items, member["item"]) and not _undesigned(connection, member["item"])
+                   and not (work_kind(connection, member["item"]) == DESIGN_KIND
+                            and not _current(connection, member))]
         stamp = clock()
         # A dependency inside the bundle (`_inside`, review of build/sd-1306): a lead that waits on its members
         # cannot retry, so they leave and build fresh on their own branch while the lead stays ended; a member
