@@ -1401,7 +1401,7 @@ def refuse_contribution(contribution: dict, repository: str, ref: str | None,
                           f"of {repository}; nothing was pushed", code="issue_first", boundary="policy",
                           state="operator_decision",
                           next_action=f"File or find the issue, file this work under it with "
-                                      f"`sd task add \"<title>\" --ref github:{repository}#<number>`, "
+                                      f"`sd task add \"<title>\" --priority 3 --ref github:{repository}#<number>`, "
                                       "and ship that item: an item's reference is set when it is filed.")
     template = contribution.get("pr_template")
     if not template or read_template is None:

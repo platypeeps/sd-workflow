@@ -1203,26 +1203,32 @@ class AttributionTests(unittest.TestCase):
 
 
 class RecoveryCommandTests(unittest.TestCase):
-    def test_the_issue_first_recovery_command_parses(self) -> None:
-        """sd:12016 review: the issue-first refusal names an `sd` command the CLI takes as written."""
-        import importlib.machinery
-        import importlib.util
+    def test_the_issue_first_recovery_command_runs_and_clears_the_refusal(self) -> None:
+        """sd:12016 review: the issue-first refusal names an `sd` command that runs as written, on a
+        scratch store, and files an item the same check then passes. Parsing alone is no proof: the
+        verb refuses after its parse, as `sd task add` does without a priority."""
+        import shlex
 
         from sd_ship_remote import Refusal
-        loader = importlib.machinery.SourceFileLoader("sd_cli_recovery", str(ROOT / "bin" / "sd"))
-        spec = importlib.util.spec_from_loader(loader.name, loader)
-        assert spec is not None
-        cli = importlib.util.module_from_spec(spec)
-        loader.exec_module(cli)
+
+        from tests.test_sd_work import TaskCLI
+
+        class Case(TaskCLI):
+            def runTest(self) -> None:  # pragma: no cover - fixture host only
+                pass
+
+        case = Case()
+        case.setUp()
+        self.addCleanup(case.doCleanups)
+        policy = {"issue_first": True}
         with self.assertRaises(Refusal) as caught:
-            sd_ship_body.refuse_contribution({"issue_first": True}, "owner/example", "", None, {})
+            sd_ship_body.refuse_contribution(policy, "owner/example", "", None, {})
         commands = re.findall(r"`(sd [^`]*)`", caught.exception.workflow["next_action"])
-        self.assertTrue(commands)
-        for command in commands:
-            argv = command.split()[1:]
-            argv = [word.replace("<number>", "7").replace("<title>", "t") for word in argv]
-            with self.subTest(command=command):
-                cli.build_parser().parse_args(argv)
+        self.assertEqual(len(commands), 1, commands)
+        argv = shlex.split(commands[0].replace("<number>", "7").replace("<title>", "A title"))[1:]
+        item = json.loads(case.call(*argv, "--json").stdout)["item"]["id"]
+        ref = json.loads(case.call("task", "show", item, "--json").stdout)["item"]["external_id"]
+        sd_ship_body.refuse_contribution(policy, "owner/example", ref, None, {})
 
 
 class TemplateTests(unittest.TestCase):
