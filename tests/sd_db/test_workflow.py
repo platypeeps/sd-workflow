@@ -232,6 +232,22 @@ class StatusGuards(WorkflowCase):
             change_status(self.db, state["item"]["id"], "shipped", who="operator")
         self.assertEqual(item_state(self.db, state["item"]["id"]), state)
 
+    def test_ready_is_refused_while_a_waits_on_item_is_open(self):
+        """sd:12261: the dashboard set an item ready while the item it waits on was open; a build would then
+        work from input that does not exist yet. The status route and `sd task status` refuse it; the Build
+        press, whose build waits for that item, may still."""
+        first, second = (self.capture()["item"]["id"] for _ in range(2))
+        edit_item(self.db, second, {"blocked_by": [first]}, who="operator")
+        before = item_state(self.db, second)
+        with self.assertRaisesRegex(TransitionRefused, f"item {second} waits on sd:{first}"):
+            change_status(self.db, second, "ready", who="operator")
+        self.assertEqual(item_state(self.db, second), before)
+        self.assertEqual(change_status(self.db, second, "ready", who="build", allow_waits=True)["item"]["status"],
+                         "ready")
+        change_status(self.db, second, "planning", who="operator")
+        change_status(self.db, first, "done", who="operator")
+        self.assertEqual(change_status(self.db, second, "ready", who="operator")["item"]["status"], "ready")
+
     def test_work_done_cannot_bypass_delivery_checks(self):
         upsert_repo(self.db, "/repos/work")
         item = create_item(self.db, kind="work", title="Code delivery", repo="/repos/work")

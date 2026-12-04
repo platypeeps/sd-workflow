@@ -1653,7 +1653,7 @@ def queue_again(connection, items: list[int], *, who: str, finding: str = "",
         for item in sorted({item for lead in leads for item in named[lead]}):
             state = item_state(connection, item)
             if state["item"]["status"] == "planning":
-                change_status(connection, item, "ready", who=who, expected_revision=state["revision"])
+                change_status(connection, item, "ready", who=who, expected_revision=state["revision"], allow_waits=True)
         # One named item is the row's Retry of its whole bundle; two or more name the part to retry (pack sd:9581).
         queued = []
         for lead in leads:
@@ -1695,7 +1695,7 @@ def queue_again(connection, items: list[int], *, who: str, finding: str = "",
                     raise BuildRefused(f"sd:{item} is in_progress and its lane entry or open pull request holds "
                                        "its work; Fix or Retry it from the lane, or note the finding on it")
                 if state["item"]["status"] == "planning" or (finding and state["item"]["status"] == "in_progress"):
-                    change_status(connection, item, "ready", who=who, expected_revision=state["revision"])
+                    change_status(connection, item, "ready", who=who, expected_revision=state["revision"], allow_waits=True)
                 elif (state["item"]["status"] == "blocked" and item not in held
                       and (since := _build_blocked(connection, item)) is not None):
                     # A member its run blocked, whose bundle cannot retry (its lead done: the code shipped

@@ -1027,6 +1027,8 @@ class TaskCLI(unittest.TestCase):
         shown = self.call("task", "show", item).stdout
         self.assertIn(f"  waits on: sd:{first}, sd:{second}\n", shown)
         self.assertIn(f"Waits on sd:{first}, sd:{second}; set by", shown)
+        self.assertIn(f"item {item} waits on sd:{first}, sd:{second}; set it ready once that is done",
+                      self.call("task", "status", item, "ready", code=1).stderr, "sd:12261")
         self.call("task", "status", first, "done")
         self.assertIn("  planning  Waits", self.call("task", "show", item).stdout, "a done moves no dependent")
         cleared = json.loads(self.call("task", "edit", item, "--clear-blocked-by", "--json").stdout)

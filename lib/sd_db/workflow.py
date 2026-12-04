@@ -1149,9 +1149,13 @@ def resolve_post_merge(connection: sqlite3.Connection, items: Collection[int],
 def change_status(
     connection: sqlite3.Connection, item: int, target: str, *, who: str,
     reason: str | None = None, expected_revision: str | None = None, session: str | None = None,
-    followups: Collection[int] | None = None, resolve_actions: bool = False,
+    followups: Collection[int] | None = None, resolve_actions: bool = False, allow_waits: bool = False,
 ) -> dict:
     """Move a task, followup, hand idea or active work item without bypassing delivery authority.
+
+    A move to ready refuses while an item `fields.blocked_by` names is not done (`build.waiting_on`,
+    sd:12261): a build would work from input that does not exist yet. `allow_waits` is the Build press's,
+    whose build itself waits for that item.
 
     `session` is the status note's session, `who` when not given (pack sd:6046).
     A move to done always resolves the machine's followups, and never the
@@ -1268,6 +1272,13 @@ def change_status(
                 held = "kept open notes " + ", ".join(str(note) for note in kept)
                 reason = f"{reason}; {held}" if reason else held
         transition(connection, item, target, who=who, reason=reason, session=session)
+        if target == "ready" and not allow_waits:
+            # After the move, so a reopen's dropped cycle entry (`reopen_waits`) holds nothing; the refusal
+            # rolls the move back with the transaction.
+            from .build import waiting_on
+            if waiting := waiting_on(connection, item_by_id(connection, item)):
+                raise TransitionRefused(f"item {item} {waiting}; set it ready once that is done, or Build it, "
+                                        "which waits for it")
         if target != "done" or row.get("recurrence") is None:
             return item_state(connection, item)
         spawned, ended = _next_occurrence(connection, row, who=who)
