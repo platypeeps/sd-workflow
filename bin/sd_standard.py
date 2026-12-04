@@ -440,7 +440,11 @@ def row_steps(connection: Any, row: Any, *, jenkins: bool = False) -> list[Step]
     managed = bool(row["managed"])
     steps.append(Step("D1", "row", "managed", "ok" if managed else "change", "yes", "yes" if managed else "no", "yes",
                       None if managed else lambda: repos.set_managed(connection, path, "yes", bypass_standard=True)))
-    merge = repos.policy_merge(row["declarations"])
+    merge, kept = repos.policy_merge(row["declarations"]), ci_kept(row, jenkins)
+    if kept and merge != "auto":  # G1 sets up no protection here, so every lane merge would refuse (sd:11975 review)
+        steps.append(Step("D2", "row", "runner_merge", "skip", f"{kept}; once main is protected, "
+                          "`sd-db repo runner-merge PATH auto` turns it on"))
+        return steps
     steps.append(Step("D2", "row", "runner_merge", "ok" if merge == "auto" else "change", "auto", merge, "auto",
                       None if merge == "auto" else lambda: repos.set_runner_merge(connection, path, "auto")))
     return steps

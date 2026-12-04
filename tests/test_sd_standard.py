@@ -409,6 +409,8 @@ class Standard(unittest.TestCase):
             for part in ("classic", "actions", "workflows"):
                 self.assertEqual(self.github.state[part], before[part], why)
             self.assertNotIn("change", self.states(self.plan()), why)
+            # Lane review of sd:11975: with no protection set up, runner_merge=auto made every merge refuse.
+            self.assertNotEqual(repos.policy_merge(self.row()["declarations"]), "auto", why)
 
         (self.root / "Jenkinsfile").write_text("pipeline {}\n")
         for args in (("add", "Jenkinsfile"), ("-c", "user.name=operator", "-c",
