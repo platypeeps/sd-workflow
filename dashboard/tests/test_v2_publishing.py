@@ -631,7 +631,7 @@ class PieceMirror(ScreenCase):
         folder = self.checkout / "content" / "2026" / "a-piece"
         folder.mkdir(parents=True)
         (folder / "index.md").write_text("---\ntitle: A piece\nstatus: review\n---\n\n## Draft\n\nA claim.\n", encoding="utf-8")
-        upsert_repo(self.connection, str(self.checkout), pieces_source="file")
+        upsert_repo(self.connection, str(self.checkout))
         self.piece = writing.import_piece(self.connection, str(self.checkout), "2026/a-piece", who="operator")["item"]["id"]
 
     def test_each_file_carries_its_drive_copy_from_the_queue_the_receipt_or_the_item(self):

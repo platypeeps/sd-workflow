@@ -207,8 +207,9 @@ bookkeeping pull request.
 
 From the writing checkout, `sd writing list`, `sd writing readiness --piece
 YEAR/slug`, and `sd writing stage` share the dashboard's writing controls.
-Import and cutover have separate preview and verification commands. `list`,
-`import` and `verify` refuse a checkout with no `content/` folder.
+Rows own every piece's stage; `sd writing verify` checks no file carries a
+status line again. `list` and `verify` refuse a checkout with no `content/`
+folder.
 `sd writing promote ID` turns an idea row into a registered piece in the
 current writing checkout, from its piece template. `sd writing adversarial`
 runs the shared adversarial gate on a draft, and `sd writing reconcile` marks

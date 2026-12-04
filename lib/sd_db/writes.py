@@ -241,7 +241,6 @@ def upsert_repo(
     runner_merge: str | None = None,
     managed: int | None = None,
     ci: str | None = None,
-    pieces_source: str | None = None,
 ) -> str:
     """Record a repository, or update the fields given.
 
@@ -272,7 +271,6 @@ def upsert_repo(
             "runner_merge": runner_merge,
             "managed": managed,
             "ci": ci,
-            "pieces_source": pieces_source,
         }
         given: dict[str, Any] = {key: value for key, value in updates.items() if value is not None}
         if runner_merge is not None or ci is not None:

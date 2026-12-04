@@ -72,11 +72,8 @@ addEventListener('DOMContentLoaded', () => {
   const lamps = p => html`<span class="lamps" role="img" aria-label="${gates(p).map(([, n, s]) => `${n} ${s}`).join(', ')}">${gates(p).map(([k, , s]) => html`<span class="lamp" data-s="${s}"><span class="g" aria-hidden="true">${GLYPH[s]}</span>${k}</span>`)}</span>`;
 
   // ---------- Stage rules: sd_db.writing._normal and change_stage ----------
-  // build: the dashboard's stage and park routes require row ownership (require_row), so a file-owned piece moves nowhere here.
-  // An empty owner is a repository missing or not registered (sd_db.writing.piece_state), not a file-owned piece.
-  const owned = p => p.owner === 'row' || (p.owner === 'retiring' ? 'writing cutover is in progress'
-    : !p.owner ? "the piece's repository is missing or not registered"
-      : 'the piece files own this piece; the dashboard moves it after the writing cutover');
+  // An empty owner is a repository missing or not registered (sd_db.writing.piece_state).
+  const owned = p => !!p.owner || "the piece's repository is missing or not registered";
   function legal(p, to) {
     if (p.stage === to) return { ok: false, same: true, reason: 'Already here.' };
     if (p.parked) return { ok: false, reason: 'Parked. Revive it first; a parked piece keeps its stage.' };

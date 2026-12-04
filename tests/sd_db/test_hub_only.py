@@ -114,8 +114,6 @@ VERBS = [
     ("the runner's executions directory", lambda c, t: runner_exec.prepare(
         c, 1, "command", {}, expected_revision=0, expected_catalog="", who="test")),
     ("the runner's executions directory", lambda c, t: runner_exec._validate(c, [1], "{}")),
-    ("the writing cutover",
-     lambda c, t: writing.cutover_pieces(c, str(t.root / "repo"), expected_fingerprint="", who="test")),
     ("the writing cutover journal", lambda c, t: writing._journal_path(c, str(t.root / "repo"))),
     # sd:3075 part 1: a move holds the lane host's ship flock, beside the hub's file.
     ("repo lane-host", lambda c, t: repos.set_lane_host(c, str(t.root / "repo"), "hub")),

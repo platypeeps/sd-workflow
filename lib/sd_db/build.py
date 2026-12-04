@@ -2156,8 +2156,8 @@ def _key(repo: str | None) -> str | None:
 #: `room`'s answers for an input it did not read: the tick claims nothing and says which; the tick's beat may add
 #: the reason after the constant (pack sd:8606).
 UNREAD = ("the load was not read", "the interactive builders were not counted")
-#: Why nothing claims while a restore reimport is pending: the press, the claim and the tick's beat say it.
-RESTORING = "database restore reimport is incomplete; builds are held"
+#: Why nothing claims while a restore awaits `sd restore resume`: the press, the claim and the tick's beat say it.
+RESTORING = "database restore awaits `sd restore resume`; builds are held"
 
 
 def unread(load: float | None, load_cap: float | None, interactive: list[dict] | None) -> str:
@@ -4250,7 +4250,7 @@ def reap(connection, *, now: str | None = None, probe=Probe, kill=kill_group,
     open run at `enqueued` is left alone: it waits on the lane, and no
     supervisor runs until the merge; `checking` and `cleaning` run under a
     fresh supervisor and take the verdict like any step. Nothing is reaped while a restore
-    reimport is pending: `abandon` ended
+    awaits `sd restore resume`: `abandon` ended
     every run the restore found, and a run it did not find is not this
     store's to judge.
 

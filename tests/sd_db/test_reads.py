@@ -21,8 +21,6 @@ from sd_db.writes import (
     upsert_shadow,
 )
 from sd_db.writing import (
-    cutover_pieces,
-    cutover_preview,
     import_piece,
     list_pieces,
     park_piece,
@@ -146,19 +144,17 @@ class ParkedWritingReads(unittest.TestCase):
             upsert_repo(connection, str(repo))
             piece = import_piece(connection, str(repo), "2026/a-piece", who="operator")["item"]["id"]
             followup = add_note(connection, piece, "followup", "Resume the parked piece only when revived")
-            preview = cutover_preview(connection, str(repo))
-            cutover_pieces(connection, str(repo), expected_fingerprint=preview["fingerprint"], who="operator")
             task = create_item(connection, kind="task", title="Due ordinary task", status="planning", due="2026-09-01")
             for query in (reads.today_items, reads.backlog_items):
                 self.assertEqual({row["id"] for row in query(connection, now=NOW)}, {piece, task})
             self.assertEqual([row["id"] for row in reads.open_followups(connection)], [followup])
-            park_piece(connection, piece, require_row=True, who="operator")
+            park_piece(connection, piece, who="operator")
             for query in (reads.today_items, reads.backlog_items):
                 self.assertEqual([row["id"] for row in query(connection, now=NOW)], [task])
             self.assertEqual(reads.open_followups(connection), [])
             self.assertEqual(list_pieces(connection, str(repo)), [])
             self.assertEqual([row["id"] for row in list_pieces(connection, str(repo), include_parked=True)], [piece])
-            park_piece(connection, piece, parked=False, require_row=True, who="operator")
+            park_piece(connection, piece, parked=False, who="operator")
             for query in (reads.today_items, reads.backlog_items):
                 self.assertEqual({row["id"] for row in query(connection, now=NOW)}, {piece, task})
             self.assertEqual([row["id"] for row in reads.open_followups(connection)], [followup])

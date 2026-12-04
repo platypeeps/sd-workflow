@@ -1,4 +1,4 @@
-"""The shared writing lifecycle, its evidence, and explicit file cutover.
+"""The shared writing lifecycle and its evidence.
 
 The library reads registered piece paths. UI and CLI pass stable item IDs and
 intent; neither reimplements the ladder or decides whether a gate is current.
@@ -26,17 +26,14 @@ from . import paths as sdpaths
 from .database import refuse_hub_only, transaction
 from .progress import _fields, _git, completion_record, small_int
 from .sources.frontmatter import split as split_frontmatter
-from .workflow import StaleItem, WorkflowError, _checked_state, _text, item_state
+from .workflow import StaleItem, WorkflowError, _checked_state, _text
 from .writes import (
     PROMOTED_COLUMNS,
     _transition,
     add_note,
     create_item,
     now,
-    record_state,
-    resolve_state,
     set_item_fields,
-    upsert_repo,
 )
 from .yaml_lite import _Flow
 
@@ -45,7 +42,6 @@ STAGE_STATUS = {"inbox": "planning", "accepted": "ready", "researching": "in_pro
                 "drafting": "in_progress", "review": "in_progress", "ready": "ready_to_send",
                 "published": "done", "declined": "done"}
 FILE_STAGES = {"idea": "accepted", **{key: key for key in STAGES[2:7]}}
-MARKER = "content/.status-source"
 REPORTS = {"research": "research.md", "fact-check": "fact-check.md", "adversarial": "adversarial.md"}
 STAMP = re.compile(r"<!-- reconciled-with-draft: ([0-9a-f]{12})\b(.*?)-->")
 SOURCE = "writing-piece"
@@ -73,13 +69,17 @@ def _canonical(connection: sqlite3.Connection, repo: str) -> str:
 
 
 def pieces_owner(connection: sqlite3.Connection, repo: str) -> str:
+    """`row` for a registered repository, else a refusal naming the problem.
+
+    Rows own every piece's state since the file cutover; migration 057
+    dropped the column that said so (sd:11977).
+    """
     from .repos import row_for
     if not repo:
         raise WorkflowError("this piece names no repository")
-    row = row_for(connection, repo)
-    if row is None:
+    if row_for(connection, repo) is None:
         raise WorkflowError(f"repository {repo!r} is not registered")
-    return row["pieces_source"]
+    return "row"
 
 
 def _key(piece: str) -> str:
@@ -105,8 +105,8 @@ def checkout(repo: str, root: Path | str):
     worktree records gates against the prose it changed there. `root` must
     share the registered checkout's Git directory; any other path is refused.
     Another repository's rows keep reading their own registered checkout.
-    Registration, cutover and recovery journal the registered checkout, so
-    they refuse to run inside it.
+    Registration and its recovery journal the registered checkout, so they
+    refuse to run inside it.
     """
     registered = sdpaths.expand(repo).resolve()
     root = Path(root).resolve()
@@ -134,7 +134,7 @@ def _disk(repo: str) -> Path:
 def _registered_only(repo: str) -> None:
     """Journals name the registered checkout, so their writers run only there."""
     if _disk(repo) != sdpaths.expand(repo).resolve():
-        raise WorkflowError("writing registration, cutover and recovery run only in the registered checkout, not a worktree")
+        raise WorkflowError("writing registration and recovery run only in the registered checkout, not a worktree")
 
 
 def _path(repo: str, piece: str, relative: str | None = None) -> Path:
@@ -226,24 +226,10 @@ def _hash(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def _carry_index_hash(fields: dict, before: bytes, after: bytes) -> None:
-    """The pack's own frontmatter rewrite moves index.md bytes: a gate bound to the old bytes moves with them (sd:10719).
-
-    A gate bound to other bytes, a hand edit after it, stays stale, so a render still refuses it.
-    """
-    gates = fields.get("writing_gates")
-    if not isinstance(gates, dict):
-        return
-    old, new = _hash(before), _hash(after)
-    for gate in gates.values():
-        if isinstance(gate, dict) and gate.get("index_sha256") == old:
-            gate["index_sha256"] = new
-
-
 def _headline(row, fields: dict) -> str:
     """A hash of the headline a publication shows for this piece, read as the publication reads it (sd:10719).
 
-    It is not in the draft digest, and after cutover an edit moves no index.md byte: a gate holds this hash,
+    It is not in the draft digest, and an edit to it moves no index.md byte: a gate holds this hash,
     so an edit by any writer, to the file or the row, leaves the gate stale at its one reader, `_problems`.
     A tip is not here: it is its own row with its own approval, which the publication checks.
     """
@@ -291,7 +277,7 @@ def _layout(report: str, artifact: str, index: str) -> str | None:
 def _reviewed_headline(report: str, artifact: str, headline: str) -> str:
     """The headline hash a gate on `report` answers for, once it is the one shown now (sd:10719).
 
-    After cutover the headline is a row, not index.md bytes, so the pack's run shows it to the reviewer and
+    The headline is a row, not index.md bytes, so the pack's run shows it to the reviewer and
     stamps `title=`. A run report without one lost it and is refused; a report the pack did not write names
     none, and its gate stands on the recorder's word for the headline shown now, as for layout.
     """
@@ -449,7 +435,7 @@ def _piece(connection: sqlite3.Connection, item: int, expected: str | None = Non
     return state
 
 
-def _problems(row, snapshot: dict, owner: str) -> list[str]:
+def _problems(row, snapshot: dict) -> list[str]:
     problems = []
     digest, generation = snapshot["digest"], row["gate_generation"]
     if not digest:
@@ -483,9 +469,9 @@ def _problems(row, snapshot: dict, owner: str) -> list[str]:
             problems.append(f"{name} index.md changed after its gate record; review the current layout")
         if "title_sha256" in gate and gate["title_sha256"] != _headline(row, fields):
             problems.append(f"{name} headline changed after its gate record; review it as shown")
-        # After cutover the headline lives in the row, where no index.md byte binds it: a gate older than
+        # The headline lives in the row, where no index.md byte binds it: a gate older than
         # `title_sha256` cannot say which headline it reviewed, so it authorizes none (sd:10719).
-        if "title_sha256" not in gate and owner != "file":
+        if "title_sha256" not in gate:
             problems.append(f"{name} gate names no headline; record it again for the piece as shown")
         if gate.get("verdict") != "pass":
             problems.append(f"{name} verdict is not pass")
@@ -510,7 +496,7 @@ def piece_state(connection: sqlite3.Connection, item: int) -> dict:
         owner, unowned = "", str(error)
     try:
         snapshot = _snapshot(row)
-        problems = _problems(row, snapshot, owner)
+        problems = _problems(row, snapshot)
         digest = snapshot["digest"]
         document = snapshot["text"]
         companions = {name: _companion(snapshot, name) for name in COMPANIONS}
@@ -523,7 +509,7 @@ def piece_state(connection: sqlite3.Connection, item: int) -> dict:
     stages = _normal(row["stage"])
     corrections = [target for target in ("researching", "drafting", "review")
                    if row["stage"] in STAGES and STAGES.index(target) < STAGES.index(row["stage"])]
-    if owner in ("retiring", "") or row["parked_at"]:
+    if not owner or row["parked_at"]:
         stages, corrections = [], []
     state["writing"] = {"stage": row["stage"], "available_stages": stages, "correction_stages": corrections,
                         "owner": owner, "parked": row["parked_at"] is not None,
@@ -581,11 +567,9 @@ def _import_piece(connection: sqlite3.Connection, repo: str, piece: str, *, path
     piece = _key(piece)
     repo = _canonical(connection, repo)
     with transaction(connection):
-        owner = pieces_owner(connection, repo)
-        if owner == "retiring":
-            raise WorkflowError("writing cutover is in progress")
+        pieces_owner(connection, repo)
         existing = piece_for_key(connection, repo, piece)
-        if existing is not None and owner == "row":
+        if existing is not None:
             raise WorkflowError("database owns this piece; importing its former status would overwrite progress")
         source = _path(repo, piece, path)
         text = source.read_text(encoding="utf-8")
@@ -627,16 +611,13 @@ def _import_piece(connection: sqlite3.Connection, repo: str, piece: str, *, path
 
 
 def import_piece(connection: sqlite3.Connection, repo: str, piece: str, *, path: str | None = None, who: str) -> dict:
-    """Import historical input, or explicitly register a newly created piece.
+    """Register a newly created piece, retiring its template bookkeeping once.
 
-    Registration after cutover retires its template bookkeeping once. The
-    journal distinguishes this from repository cutover because repository
-    ownership is already row while the new item may still roll back.
+    A journal names the file it rewrites, so `recover_cutover` can finish or
+    roll back a registration a kill stopped.
     """
     repo = _canonical(connection, repo)
     _registered_only(repo)
-    if pieces_owner(connection, repo) != "row":
-        return _import_piece(connection, repo, piece, path=path, who=who)
     journal_path = _journal_path(connection, repo)
     if journal_path.exists() and json.loads(journal_path.read_text()).get("phase") not in ("complete", "rolled_back"):
         raise WorkflowError("unfinished writing operation; recover_cutover before registering a piece")
@@ -692,15 +673,6 @@ def _inventory(repo: str) -> list[dict]:
     return list(entries.values())
 
 
-def import_pieces(connection: sqlite3.Connection, repo: str, *, who: str) -> dict:
-    repo = _canonical(connection, repo)
-    with transaction(connection):
-        items = [import_piece(connection, repo, entry["piece"], path=entry["path"], who=who) for entry in _inventory(repo)]
-        return {"items": items, "warnings": [f"{state['item']['piece']}: historical readiness needs fresh gate evidence"
-                                               for state in items if state["item"]["stage"] in ("ready", "published")
-                                               and not state["writing"]["gates"]["ok"]]}
-
-
 TEMPLATE = "templates/piece-template.md"
 
 
@@ -711,8 +683,7 @@ def _pieces_repo(connection: sqlite3.Connection, repo: str | None) -> str:
         pieces_owner(connection, repo)
         return repo
     found = [row[0] for row in connection.execute(
-        "SELECT path FROM repo WHERE pieces_source != 'file' "
-        "UNION SELECT repo FROM item WHERE piece IS NOT NULL AND repo IS NOT NULL ORDER BY 1")]
+        "SELECT DISTINCT repo FROM item WHERE piece IS NOT NULL AND repo IS NOT NULL ORDER BY 1")]
     if len(found) != 1:
         named = f"several repositories register pieces ({', '.join(found)})" if found else "no repository registers pieces"
         raise WorkflowError(f"{named}; name the target repository")
@@ -752,9 +723,7 @@ def promote(connection: sqlite3.Connection, item: int, *, slug: str | None = Non
             if any(ord(char) < 32 or ord(char) == 127 for char in title):
                 raise WorkflowError("title must be one line of text without control characters")
             target = _pieces_repo(connection, repo)
-            owner = pieces_owner(connection, target)
-            if owner == "retiring":
-                raise WorkflowError("writing cutover is in progress")
+            pieces_owner(connection, target)
             slug = _slug(title) if slug is None else slug
             if not slug:
                 raise WorkflowError(f"title {title!r} gives no slug; pass one")
@@ -781,7 +750,7 @@ def promote(connection: sqlite3.Connection, item: int, *, slug: str | None = Non
                 if prose:
                     head, fence, rest = source.partition("\n---\n")
                     source = f"{head}{fence}\n{prose}\n{rest}"
-                return source, _rewrite(source, {}, remove=("status", "published")) if owner == "row" else source
+                return source, _rewrite(source, {}, remove=("status", "published"))
 
             text, written = scaffold(today)
             orphan = None
@@ -864,8 +833,6 @@ def record_gate(connection: sqlite3.Connection, item: int, artifact: str, *, ver
         assert_mutable(connection, item)
         state = _piece(connection, item, expected_revision)
         row = state["item"]
-        if pieces_owner(connection, row["repo"]) == "retiring":
-            raise WorkflowError("writing cutover is in progress")
         snapshot = _snapshot(row)
         if not snapshot["digest"] or artifact not in snapshot["files"] or "research" not in snapshot["files"]:
             raise WorkflowError("gate recording requires a draft, research and the full report file")
@@ -1151,97 +1118,78 @@ def reconcile_companion(connection: sqlite3.Connection, item: int, artifact: str
 
 def change_stage(connection: sqlite3.Connection, item: int, target: str, *, actor: str = "human", who: str,
                  correct: bool = False, reason: str | None = None, expected_revision: str | None = None,
-                 confirmed: bool = False, require_row: bool = False) -> dict:
+                 confirmed: bool = False) -> dict:
     if target not in STAGES or actor not in ("human", "session"):
         raise WorkflowError("unknown writing stage or actor")
     who = _text(who, "who")
-    original = None
-    source = None
-    try:
-        with transaction(connection):
-            from .publication import assert_mutable
-            assert_mutable(connection, item)
-            state = _piece(connection, item, expected_revision)
-            row = state["item"]
-            owner = pieces_owner(connection, row["repo"])
-            if require_row and owner != "row":
-                raise WorkflowError("dashboard stage controls require database ownership after writing cutover")
-            if owner == "retiring" or row["parked_at"]:
-                raise WorkflowError("piece is parked or its source is retiring")
-            current = row["stage"]
-            if current == target:
-                return piece_state(connection, item)
-            if target in ("inbox", "declined"):
-                raise WorkflowError("an existing piece is parked instead of declined or returned to inbox")
-            correction = correct and target in ("researching", "drafting", "review") and STAGES.index(target) < STAGES.index(current)
-            if correct and (not correction or actor != "human"):
-                raise WorkflowError("only the human operator can correct a piece to an earlier research or draft stage")
-            if correction:
-                reason = _text(reason, "correction reason")
-            elif target == "published":
-                if current != "ready" or not confirmed:
-                    raise WorkflowError("published requires ready plus explicit confirmation of the publication")
-            elif target not in _normal(current):
-                raise WorkflowError(f"writing stage cannot move from {current} to {target} without an explicit correction")
-            snapshot = _snapshot(row)
-            if target in ("ready", "published"):
-                problems = _problems(row, snapshot, owner)
-                if problems:
-                    raise WorkflowError("writing gate refused: " + "; ".join(problems))
-                if target == "published" and row["ready_digest"] != snapshot["digest"]:
-                    raise WorkflowError("draft differs from the one granted readiness")
-            fields = _fields(row["fields"])
-            metadata = fields.setdefault("writing", {})
-            if target == "published" and not any((metadata.get("published_urls") or {}).values()):
-                raise WorkflowError("published requires an actual recorded publication URL")
-            manual_targets = {key: value for key, value in (metadata.get("published_urls") or {}).items()
-                              if key in _manual_destinations() and value}
-            if target == "published" and not manual_targets:
-                raise WorkflowError("Drive publication requires a verified claim and native destination readback; a manually attached Drive URL is unverified")
-            changed = {"stage": target, "ready_digest": snapshot["digest"] if target == "ready" else None}
-            if correction:
-                changed["gate_generation"] = row["gate_generation"] + 1
-            if target == "published":
-                changed["shipped_at"] = now()
-                metadata["published"] = changed["shipped_at"][:10]
-                metadata["publication_confirmation"] = {"kind": "manual-acknowledgement", "who": who,
-                                                         "at": changed["shipped_at"], "targets": manual_targets}
-            elif current == "published":
-                changed["shipped_at"] = None
-                metadata["published"] = None
-            metadata["status"] = "idea" if target == "accepted" else target
-            metadata["updated"] = now()[:10]
-            changed["fields"] = fields
-            if owner == "file":
-                source, original = snapshot["path"], snapshot["files"]["index"]
-                text = _rewrite(snapshot["text"], {key: metadata.get(key) for key in ("status", "updated", "published")})
-                _replace(source, text.encode("utf-8"))
-                _carry_index_hash(fields, original, text.encode("utf-8"))
-                changed["body"] = {"source": text}
-            set_item_fields(connection, item, **changed)
-            _transition(connection, item, STAGE_STATUS[target], who=who, reason=reason or f"writing {current} -> {target}")
-            if STAGE_STATUS[current] == STAGE_STATUS[target]:
-                add_note(connection, item, "comment", f"Writing stage {current} -> {target} by {who}" + (f": {reason}" if reason else ""), session=who)
+    with transaction(connection):
+        from .publication import assert_mutable
+        assert_mutable(connection, item)
+        state = _piece(connection, item, expected_revision)
+        row = state["item"]
+        pieces_owner(connection, row["repo"])
+        if row["parked_at"]:
+            raise WorkflowError("piece is parked")
+        current = row["stage"]
+        if current == target:
             return piece_state(connection, item)
-    except BaseException:
-        if original is not None:
-            _replace(source, original)
-        raise
+        if target in ("inbox", "declined"):
+            raise WorkflowError("an existing piece is parked instead of declined or returned to inbox")
+        correction = correct and target in ("researching", "drafting", "review") and STAGES.index(target) < STAGES.index(current)
+        if correct and (not correction or actor != "human"):
+            raise WorkflowError("only the human operator can correct a piece to an earlier research or draft stage")
+        if correction:
+            reason = _text(reason, "correction reason")
+        elif target == "published":
+            if current != "ready" or not confirmed:
+                raise WorkflowError("published requires ready plus explicit confirmation of the publication")
+        elif target not in _normal(current):
+            raise WorkflowError(f"writing stage cannot move from {current} to {target} without an explicit correction")
+        snapshot = _snapshot(row)
+        if target in ("ready", "published"):
+            problems = _problems(row, snapshot)
+            if problems:
+                raise WorkflowError("writing gate refused: " + "; ".join(problems))
+            if target == "published" and row["ready_digest"] != snapshot["digest"]:
+                raise WorkflowError("draft differs from the one granted readiness")
+        fields = _fields(row["fields"])
+        metadata = fields.setdefault("writing", {})
+        if target == "published" and not any((metadata.get("published_urls") or {}).values()):
+            raise WorkflowError("published requires an actual recorded publication URL")
+        manual_targets = {key: value for key, value in (metadata.get("published_urls") or {}).items()
+                          if key in _manual_destinations() and value}
+        if target == "published" and not manual_targets:
+            raise WorkflowError("Drive publication requires a verified claim and native destination readback; a manually attached Drive URL is unverified")
+        changed = {"stage": target, "ready_digest": snapshot["digest"] if target == "ready" else None}
+        if correction:
+            changed["gate_generation"] = row["gate_generation"] + 1
+        if target == "published":
+            changed["shipped_at"] = now()
+            metadata["published"] = changed["shipped_at"][:10]
+            metadata["publication_confirmation"] = {"kind": "manual-acknowledgement", "who": who,
+                                                     "at": changed["shipped_at"], "targets": manual_targets}
+        elif current == "published":
+            changed["shipped_at"] = None
+            metadata["published"] = None
+        metadata["status"] = "idea" if target == "accepted" else target
+        metadata["updated"] = now()[:10]
+        changed["fields"] = fields
+        set_item_fields(connection, item, **changed)
+        _transition(connection, item, STAGE_STATUS[target], who=who, reason=reason or f"writing {current} -> {target}")
+        if STAGE_STATUS[current] == STAGE_STATUS[target]:
+            add_note(connection, item, "comment", f"Writing stage {current} -> {target} by {who}" + (f": {reason}" if reason else ""), session=who)
+        return piece_state(connection, item)
 
 
 def park_piece(connection: sqlite3.Connection, item: int, *, parked: bool = True, actor: str = "human",
-               who: str, expected_revision: str | None = None, require_row: bool = False) -> dict:
+               who: str, expected_revision: str | None = None) -> dict:
     if actor != "human" or type(parked) is not bool:
         raise WorkflowError("parking is the human operator's decision")
     with transaction(connection):
         from .publication import assert_mutable
         assert_mutable(connection, item)
         state = _piece(connection, item, expected_revision)
-        owner = pieces_owner(connection, state["item"]["repo"])
-        if require_row and owner != "row":
-            raise WorkflowError("writing controls require row ownership; complete the writing cutover first")
-        if owner == "retiring":
-            raise WorkflowError("writing cutover is in progress")
+        pieces_owner(connection, state["item"]["repo"])
         if bool(state["item"]["parked_at"]) == parked:
             return piece_state(connection, item)
         if not parked and (completion_record(state["item"]) or {}).get("outcome") == "cancelled":  # sd:11392 review
@@ -1275,84 +1223,51 @@ def update_piece_metadata(connection: sqlite3.Connection, item: int, changes: di
                     raise WorkflowError("publication and review URLs must be actual https URLs or null")
         elif name == "tip" and value is not None:
             _text(value, "tip")
-    original = source = None
-    try:
-        with transaction(connection):
-            from .publication import assert_mutable
-            assert_mutable(connection, item)
-            state = _piece(connection, item, expected_revision)
-            row = state["item"]
-            owner = pieces_owner(connection, row["repo"])
-            if owner == "retiring":
-                raise WorkflowError("writing source is retiring")
-            fields = _fields(row["fields"])
-            previous_fields = json.dumps(fields, sort_keys=True)
-            metadata = fields.setdefault("writing", {})
-            for key, value in changes.items():
-                if isinstance(value, dict):
-                    held = metadata.setdefault(key, {})
-                    if held is None:
-                        held = metadata[key] = {}
-                    allowed_targets = ({"gdrive"} | _manual_destinations()) if key == "published_urls" else {"gdocs", "gdocs_digest"}
-                    for target, url in value.items():
-                        if target not in allowed_targets and (target not in held or held[target] != url):
-                            raise WorkflowError(f"unknown {key} destination {target}")
-                        if key == "published_urls" and row["stage"] not in ("ready", "published") and url is not None and held.get(target) != url:
-                            raise WorkflowError("published URLs belong only to ready or published pieces")
-                    changed_urls = {target: url for target, url in value.items() if held.get(target) != url}
-                    held.update(value)
-                    if key == "published_urls":
-                        provenance = metadata.setdefault("publication_url_provenance", {})
-                        for target, url in changed_urls.items():
-                            if url is not None:
-                                provenance[target] = {"kind": "manual-unverified", "who": who, "url": url}
-                else:
-                    metadata[key] = value
-            retitled = "title" in changes and changes["title"] != row["title"]
-            if json.dumps(fields, sort_keys=True) == previous_fields and not retitled:
-                return piece_state(connection, item)
-            values = {"fields": fields}
-            if retitled:
-                values["title"] = changes["title"]
-            if owner == "file":
-                snapshot = _snapshot(row)
-                source, original = snapshot["path"], snapshot["files"]["index"]
-                text = _rewrite(snapshot["text"], {key: metadata[key] for key in changes})
-                _replace(source, text.encode("utf-8"))
-                # These bytes are the pack's own rewrite, so the gate's index hash follows them. What the gate
-                # answers for a new headline is `title_sha256`, for either owner; a tip has its own approval.
-                _carry_index_hash(fields, original, text.encode("utf-8"))
-                values["body"] = {"source": text}
-            set_item_fields(connection, item, **values)
-            add_note(connection, item, "comment", f"Updated writing metadata: {', '.join(sorted(changes))}", session=who)
-            if retitled:
-                add_note(connection, item, "comment",
-                         f"Title changed from {row['title']!r} to {changes['title']!r} by {who}", session=who)
+    with transaction(connection):
+        from .publication import assert_mutable
+        assert_mutable(connection, item)
+        state = _piece(connection, item, expected_revision)
+        row = state["item"]
+        pieces_owner(connection, row["repo"])
+        fields = _fields(row["fields"])
+        previous_fields = json.dumps(fields, sort_keys=True)
+        metadata = fields.setdefault("writing", {})
+        for key, value in changes.items():
+            if isinstance(value, dict):
+                held = metadata.setdefault(key, {})
+                if held is None:
+                    held = metadata[key] = {}
+                allowed_targets = ({"gdrive"} | _manual_destinations()) if key == "published_urls" else {"gdocs", "gdocs_digest"}
+                for target, url in value.items():
+                    if target not in allowed_targets and (target not in held or held[target] != url):
+                        raise WorkflowError(f"unknown {key} destination {target}")
+                    if key == "published_urls" and row["stage"] not in ("ready", "published") and url is not None and held.get(target) != url:
+                        raise WorkflowError("published URLs belong only to ready or published pieces")
+                changed_urls = {target: url for target, url in value.items() if held.get(target) != url}
+                held.update(value)
+                if key == "published_urls":
+                    provenance = metadata.setdefault("publication_url_provenance", {})
+                    for target, url in changed_urls.items():
+                        if url is not None:
+                            provenance[target] = {"kind": "manual-unverified", "who": who, "url": url}
+            else:
+                metadata[key] = value
+        retitled = "title" in changes and changes["title"] != row["title"]
+        if json.dumps(fields, sort_keys=True) == previous_fields and not retitled:
             return piece_state(connection, item)
-    except BaseException:
-        if original is not None:
-            _replace(source, original)
-        raise
-
-
-def cutover_preview(connection: sqlite3.Connection, repo: str) -> dict:
-    repo = _canonical(connection, repo)
-    owner = pieces_owner(connection, repo)
-    pending = _journal_path(connection, repo)
-    if pending.exists():
-        journal = json.loads(pending.read_text(encoding="utf-8"))
-        if journal.get("phase") not in ("complete", "rolled_back"):
-            raise WorkflowError(f"unfinished writing cutover; run recover_cutover before retrying; backup {journal.get('backup_path')}")
-    files = _inventory(repo)
-    rows = [{"id": row["id"], "piece": row["piece"], "revision": item_state(connection, row["id"])["revision"]}
-            for row in list_pieces(connection, repo, include_parked=True)]
-    payload = {"repo": repo, "owner": owner, "files": files, "rows": rows}
-    payload["fingerprint"] = _hash(json.dumps(payload, sort_keys=True).encode())
-    payload["warnings"] = []
-    return payload
+        values = {"fields": fields}
+        if retitled:
+            values["title"] = changes["title"]
+        set_item_fields(connection, item, **values)
+        add_note(connection, item, "comment", f"Updated writing metadata: {', '.join(sorted(changes))}", session=who)
+        if retitled:
+            add_note(connection, item, "comment",
+                     f"Title changed from {row['title']!r} to {changes['title']!r} by {who}", session=who)
+        return piece_state(connection, item)
 
 
 def verify_pieces(connection: sqlite3.Connection, repo: str) -> dict:
+    """Each piece file against its row: no retired status line, one row per file."""
     repo = _canonical(connection, repo)
     owner = pieces_owner(connection, repo)
     files = _inventory(repo)
@@ -1368,28 +1283,10 @@ def verify_pieces(connection: sqlite3.Connection, repo: str) -> dict:
         metadata = _metadata(text)
         if row["path"] != entry["path"]:
             differences.append(f"{entry['piece']}: artifact path differs")
-        if owner == "row":
-            if "status" in metadata or "published" in metadata:
-                differences.append(f"{entry['piece']}: retired status or published line remains")
-        else:
-            if FILE_STAGES.get(metadata.get("status")) != row["stage"]:
-                differences.append(f"{entry['piece']}: file stage differs from imported row")
-            if _fields(row["fields"]).get("writing") != metadata:
-                differences.append(f"{entry['piece']}: imported metadata differs from source")
-            if _fields(row["body"]).get("source") != text:
-                differences.append(f"{entry['piece']}: imported source body differs")
-            if bool(row["parked_at"]) != entry["path"].startswith("content-parked/"):
-                differences.append(f"{entry['piece']}: parked identity differs from source")
+        if "status" in metadata or "published" in metadata:
+            differences.append(f"{entry['piece']}: retired status or published line remains")
     differences.extend(f"{piece}: database row has no artifact" for piece in rows)
-    if owner == "row":
-        marker = _disk(repo) / MARKER
-        if not marker.exists() or marker.read_text(encoding="utf-8") != "row\n":
-            differences.append("writing status marker is missing or incorrect")
     return {"ok": not differences, "owner": owner, "files": len(files), "rows": row_count, "differences": differences}
-
-
-def _write_marker(repo: str) -> None:
-    _replace(sdpaths.expand(repo) / MARKER, b"row\n")
 
 
 def _journal_path(connection: sqlite3.Connection, repo: str) -> Path:
@@ -1439,7 +1336,7 @@ def _restore_journal_files(journal: dict, entries: list[dict]) -> list[str]:
 
 
 def recover_cutover(connection: sqlite3.Connection, repo: str, *, who: str) -> dict:
-    """Recover a killed cutover without overwriting subsequent user edits."""
+    """Finish or roll back a registration a kill stopped, keeping later edits."""
     repo = _canonical(connection, repo)
     _registered_only(repo)
     journal_path = _journal_path(connection, repo)
@@ -1452,7 +1349,7 @@ def recover_cutover(connection: sqlite3.Connection, repo: str, *, who: str) -> d
         owner = pieces_owner(connection, repo)
         registration = journal.get("operation") == "registration"
         registered = not registration or piece_for_key(connection, repo, journal["piece"]) is not None
-        if owner == "row" and registered:
+        if registered:
             result = verify_pieces(connection, repo)
             if not result["ok"]:
                 raise WorkflowError(f"cutover committed but files now differ; preserve edits and inspect {journal['backup_path']}")
@@ -1465,107 +1362,4 @@ def recover_cutover(connection: sqlite3.Connection, repo: str, *, who: str) -> d
         _save_journal(journal_path, journal)
         if conflicts:
             raise WorkflowError(f"cutover recovery preserved concurrent edits: {'; '.join(conflicts)}; backup {journal['backup_path']}")
-        if owner == "retiring":
-            upsert_repo(connection, repo, pieces_source="file")
         return {"ok": True, "recovered": "rolled_back", "owner": owner, "backup_path": journal["backup_path"]}
-
-
-def cutover_pieces(connection: sqlite3.Connection, repo: str, *, expected_fingerprint: str, who: str) -> dict:
-    """Retire only status bookkeeping, retaining every source artifact.
-
-    A dry-run fingerprint binds the source files and rows. Backups are retained
-    outside the repository and returned to the caller. An ordinary exception
-    restores exact files while SQLite rolls back the ownership and row writes.
-    """
-    refuse_hub_only(connection, "the writing cutover")
-    original, rewritten, touched = {}, {}, []
-    journal = None
-    repo = _canonical(connection, repo)
-    _registered_only(repo)
-    disk = sdpaths.expand(repo)
-    journal_path = _journal_path(connection, repo)
-    try:
-        with transaction(connection):
-            preview = cutover_preview(connection, repo)
-            if preview["fingerprint"] != expected_fingerprint:
-                raise StaleItem("writing files or rows changed since cutover preview; review a fresh preview")
-            if preview["owner"] == "row":
-                return verify_pieces(connection, repo)
-            if preview["owner"] != "file":
-                raise WorkflowError("writing source is already retiring")
-            import_pieces(connection, repo, who=who)
-            verified = verify_pieces(connection, repo)
-            if not verified["ok"]:
-                raise WorkflowError("writing import verification failed: " + "; ".join(verified["differences"]))
-            database = Path(connection.execute("PRAGMA database_list").fetchone()[2])
-            backup = Path(tempfile.mkdtemp(prefix="writing-cutover-", dir=database.parent))
-            for entry in preview["files"]:
-                path = disk / entry["path"]
-                data = path.read_bytes()
-                if _hash(data) != entry["sha256"]:
-                    raise StaleItem(f"{entry['piece']} changed during cutover")
-                original[path] = data
-                rewritten[path] = _rewrite(data.decode("utf-8"), {}, remove=("status", "published")).encode("utf-8")
-                target = backup / entry["path"]
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_bytes(data)
-            marker = disk / MARKER
-            original[marker] = marker.read_bytes() if marker.exists() else None
-            rewritten[marker] = b"row\n"
-            if original[marker] is not None:
-                saved_marker = backup / MARKER
-                saved_marker.parent.mkdir(parents=True, exist_ok=True)
-                saved_marker.write_bytes(original[marker])
-            (backup / "manifest.json").write_text(json.dumps(preview, indent=2) + "\n", encoding="utf-8")
-            entries = [{"path": path.relative_to(disk).as_posix(),
-                        "before_sha256": _hash(data) if data is not None else None,
-                        "after_sha256": _hash(rewritten[path])} for path, data in original.items()]
-            journal = {"repo": repo, "backup_path": str(backup), "phase": "prepared", "files": entries,
-                       "fingerprint": expected_fingerprint, "who": who, "at": now()}
-            _save_journal(journal_path, journal)
-            # Cutover drops only the status and published lines, which the pack owns: a gate bound to the old
-            # bytes moves with them, as on a ready transition, so a passing gate stays passing (sd:10719).
-            ids = {row["piece"]: row["id"] for row in preview["rows"]}
-            for entry in preview["files"]:
-                path = disk / entry["path"]
-                if entry["piece"] in ids:
-                    held = connection.execute("SELECT fields FROM item WHERE id = ?", (ids[entry["piece"]],)).fetchone()
-                    fields = _fields(held["fields"])
-                    before = json.dumps(fields, sort_keys=True)
-                    _carry_index_hash(fields, original[path], rewritten[path])
-                    if json.dumps(fields, sort_keys=True) != before:
-                        set_item_fields(connection, ids[entry["piece"]], fields=fields)
-            upsert_repo(connection, repo, pieces_source="retiring")
-            for entry in entries:
-                path = disk / entry["path"]
-                if _file_hash(path) != entry["before_sha256"]:
-                    raise StaleItem(f"{entry['path']} changed immediately before cutover write")
-                touched.append(entry)
-                if path == marker:
-                    _write_marker(repo)
-                else:
-                    _replace(path, rewritten[path])
-            upsert_repo(connection, repo, pieces_source="row")
-            result = verify_pieces(connection, repo)
-            if not result["ok"]:
-                raise WorkflowError("writing cutover verification failed: " + "; ".join(result["differences"]))
-            result["backup_path"] = str(backup)
-            receipt = record_state(connection, "verified", key=f"{repo}:pieces_source",
-                                   body={"fingerprint": expected_fingerprint, "rows": result["rows"], "files": preview["files"]})
-            resolve_state(connection, receipt)
-        journal["phase"] = "complete"
-        _save_journal(journal_path, journal)
-        return result
-    except BaseException as error:
-        if journal is not None:
-            # After SQLite commits, retain the durable journal for explicit
-            # recovery. Reverting files then would conflict with row authority.
-            if pieces_owner(connection, repo) == "row":
-                raise WorkflowError(f"cutover committed; finalize its journal with recover_cutover; backup {journal['backup_path']}") from error
-            conflicts = _restore_journal_files(journal, touched)
-            journal["phase"] = "conflict" if conflicts else "rolled_back"
-            journal["conflicts"] = conflicts
-            _save_journal(journal_path, journal)
-            if conflicts:
-                raise WorkflowError(f"cutover stopped and preserved concurrent edits: {'; '.join(conflicts)}; backup {journal['backup_path']}") from error
-        raise

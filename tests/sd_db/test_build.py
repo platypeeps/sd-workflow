@@ -366,13 +366,13 @@ class Queue(Case):
         with self.assertRaisesRegex(workflow.TransitionRefused, f"cancel queued build {queued[0]['id']} first"):
             workflow.change_status(self.db, items[0], "blocked", who="operator")
 
-    def test_a_restore_reimport_holds_the_press_and_the_claim(self):
+    def test_an_unsettled_restore_holds_the_press_and_the_claim(self):
         item = self.item()
         build.queue(self.db, [item], who="operator")
         record_state(self.db, "restore", body={})
-        with self.assertRaisesRegex(build.BuildRefused, "restore reimport"):
+        with self.assertRaisesRegex(build.BuildRefused, "restore awaits `sd restore resume`"):
             build.queue(self.db, [self.item()], who="operator")
-        with self.assertRaisesRegex(build.BuildRefused, "restore reimport"):
+        with self.assertRaisesRegex(build.BuildRefused, "restore awaits `sd restore resume`"):
             self.claim()
         self.assertEqual(self.count("SELECT COUNT(*) FROM runner_run"), 0)
 

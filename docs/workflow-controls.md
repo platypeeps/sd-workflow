@@ -229,15 +229,13 @@ Recovery material remains at:
 - `/private/tmp/sd-workflow-implementation-kl1o4lht/acceptance`: rehearsal
   results, apply manifests, CLI/HTTP acceptance tests and verification reports.
 
-`sd writing recover` reconciles an interrupted cutover journal. It restores
-only files still matching this operation's output and preserves concurrent
-edits for explicit reconciliation. Database restore stages and validates the
-snapshot before replacing a live database; it does not unlink live WAL files.
-An older backup can lack post-cutover progress. `sd restore reimport REPOSITORY`
-now previews recovery from verified historical source evidence. Applying that
-preview requires its `--if-fingerprint` value. Missing or unproven sources
-refuse recovery; the command cannot invent progress absent from the surviving
-evidence. Retain backups and reconcile authority before resuming dispatch.
+`sd writing recover` reconciles an interrupted registration journal. It
+restores only files still matching this operation's output and preserves
+concurrent edits for explicit reconciliation. Database restore stages and
+validates the snapshot before replacing a live database; it does not unlink
+live WAL files. Migration 057 refuses a snapshot from before the cutover, so a
+restore never brings back file-owned pieces. `sd restore resume` ends the
+restore hold once its blocked builds and frozen bills are reconciled.
 
 `sd shadow sync --strict` fails when any *configured* tracker's interval
 remains incomplete; a tracker whose variables are unset is reported as not

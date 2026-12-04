@@ -91,7 +91,7 @@ class TaskCancellation(ProgressCase):
         from sd_db.writes import set_item_fields
         from sd_db.writing import list_pieces
 
-        upsert_repo(self.db, str(self.repo), pieces_source="row")
+        upsert_repo(self.db, str(self.repo))
         piece = create_item(self.db, kind="idea", title="Folded in", repo=str(self.repo), stage="drafting",
                             status="in_progress")
         set_item_fields(self.db, piece, piece="2026/folded")
@@ -110,14 +110,14 @@ class TaskCancellation(ProgressCase):
         from sd_db.writes import set_item_fields
         from sd_db.writing import park_piece, piece_state
 
-        upsert_repo(self.db, str(self.repo), pieces_source="row")
+        upsert_repo(self.db, str(self.repo))
         piece = create_item(self.db, kind="idea", title="Folded in", repo=str(self.repo), stage="drafting",
                             status="in_progress")
         set_item_fields(self.db, piece, piece="2026/folded")
         self.db.commit()
         cancel_work(self.db, piece, reason="superseded by sd:2", who="operator")
         with self.assertRaisesRegex(WorkflowError, "cancelled") as refused:
-            park_piece(self.db, piece, parked=False, require_row=True, who="operator")
+            park_piece(self.db, piece, parked=False, who="operator")
         self.assertNotIn("sd task status", str(refused.exception))  # status refuses writing pieces (review round 2)
         self.assertIsNotNone(piece_state(self.db, piece)["item"]["parked_at"])
 
@@ -126,31 +126,13 @@ class TaskCancellation(ProgressCase):
         from sd_db.writes import set_item_fields
         from sd_db.writing import park_piece, piece_state
 
-        upsert_repo(self.db, str(self.repo), pieces_source="row")
+        upsert_repo(self.db, str(self.repo))
         piece = create_item(self.db, kind="idea", title="Out", repo=str(self.repo), stage="published", status="done")
         set_item_fields(self.db, piece, piece="2026/out")
         self.db.commit()
-        park_piece(self.db, piece, require_row=True, who="operator")
-        park_piece(self.db, piece, parked=False, require_row=True, who="operator")
+        park_piece(self.db, piece, who="operator")
+        park_piece(self.db, piece, parked=False, who="operator")
         self.assertIsNone(piece_state(self.db, piece)["item"]["parked_at"])
-
-    def test_a_piece_whose_files_own_its_state_is_refused_and_left_unchanged(self):
-        """A file-owned or retiring source holds stage and parked identity in its files, and a cutover's
-        import moves the row back to the file's stage: a cancel there would park a row whose file is under
-        content/ (verify fails) and be undone by the import (sd:11392 review)."""
-        from sd_db.writes import set_item_fields
-
-        for owner in ("file", "retiring"):
-            with self.subTest(owner=owner):
-                upsert_repo(self.db, str(self.repo), pieces_source=owner)
-                piece = create_item(self.db, kind="idea", title=f"Piece {owner}", repo=str(self.repo),
-                                    stage="drafting", status="in_progress")
-                set_item_fields(self.db, piece, piece=f"2026/{owner}")
-                self.db.commit()
-                before = item_state(self.db, piece)
-                with self.assertRaisesRegex(WorkflowError, "writing cutover"):
-                    cancel_work(self.db, piece, reason="superseded by sd:2", who="operator")
-                self.assertEqual(item_state(self.db, piece), before)
 
     def test_an_idea_that_is_no_piece_is_refused_by_both_cancels_without_a_loop(self):
         idea = create_item(self.db, kind="idea", title="Loose idea")

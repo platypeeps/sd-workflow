@@ -303,7 +303,7 @@ def enqueue(connection, items: list[int], *, parallel=False, role="author", scop
         raise RunnerRefused("budget_minutes must be a positive integer")
     with transaction(connection):
         if restoration_pending(connection):
-            raise RunnerRefused("database restore reimport is incomplete; queue dispatch is held")
+            raise RunnerRefused("database restore awaits `sd restore resume`; queue dispatch is held")
         # Under the same write lock as the rows: the registry read may seed
         # the provider tables, and the check must see what the runner will.
         budget_usd = ledger.budget_for_selection(connection, budget_usd, role=role, items=items)
@@ -378,7 +378,7 @@ def claim(connection, build: int, *, owner: str, work_root: Path, retention_root
     with transaction(connection):
         request = queue_state(connection, build)
         if restoration_pending(connection):
-            raise RunnerRefused("database restore reimport is incomplete; queue dispatch is held")
+            raise RunnerRefused("database restore awaits `sd restore resume`; queue dispatch is held")
         _acyclic(connection)
         # A wait set while its item was done, then a reopen, can contradict an explicit prerequisite: the run
         # queued after ends blocked naming both items, as one whose predecessor ended (lane review 7379bf9a).

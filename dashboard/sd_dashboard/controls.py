@@ -224,8 +224,6 @@ def writing_controls(connection, row, *, state=None):
             tag("code", f"sd writing publication-status --piece {row['piece']} --claim {publication['id']}"), class_="operation-card"))
     if not detail["owner"]:
         body.append(tag("p", "This piece has no registered repository, so it cannot move.", class_="hint"))
-    elif detail["owner"] != "row":
-        body.append(tag("p", "This collection is read-only until its database migration is verified.", class_="hint"))
     else:
         parked = detail["parked"]
         action = "revive" if parked else "park"

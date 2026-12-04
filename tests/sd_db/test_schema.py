@@ -732,7 +732,7 @@ class TheDroppedWorkKind(SchemaCase):
         raw.close()
         result = self.migrate_through(self.VERSION)
         self.assertEqual((result.before, result.applied), (self.VERSION - 1, [self.VERSION]))
-        connection = connect(self.path, write=True)
+        connection = sqlite3.connect(self.path)  # raw: the library opens only the newest schema
         self.addCleanup(connection.close)
         self.assertEqual(self._kinds(connection), self.AFTER)
         self.assertEqual(self._rows(connection), [
@@ -842,6 +842,103 @@ class TheDroppedWorkKind(SchemaCase):
                          [("work", "docs/work"), ("task", None)])
         self.assertEqual(self.migrate_through(self.VERSION).applied, [self.VERSION])
 
+
+
+class TheDroppedPiecesSource(SchemaCase):
+    """Migration 57 (sd:11977, step 4). `repo.pieces_source` leaves the table
+    once no repository is `retiring` and no `file` repository holds a piece.
+    One transaction: a refusal leaves 56 untouched; the reverse brings the
+    column back as `row` for each repository with a piece."""
+
+    VERSION = 57
+
+    def _body(self):
+        return dict(schema_module.migrations())[self.VERSION].read_text(encoding="utf-8")
+
+    def _at_fifty_six(self, *repos):
+        """`repos`: (path, pieces_source, holds a piece)."""
+        self.migrate_through(self.VERSION - 1)
+        raw = sqlite3.connect(self.path)
+        for path, source, piece in repos:
+            raw.execute("INSERT INTO repo (path, pieces_source, created_at, updated_at) VALUES (?, ?, 't1', 't2')",
+                        (path, source))
+            if piece:
+                raw.execute("INSERT INTO item (kind, title, status, repo, piece, created_at, updated_at) "
+                            "VALUES ('idea', 'a piece', 'planning', ?, '2026/a', 't1', 't2')", (path,))
+        raw.commit()
+        raw.close()
+
+    def _repos(self, connection):
+        return [tuple(row) for row in connection.execute("SELECT * FROM repo ORDER BY path")]
+
+    def _columns(self, connection):
+        return [row[1] for row in connection.execute("PRAGMA table_info(repo)")]
+
+    def test_the_column_leaves_and_every_other_value_stays(self):
+        self._at_fifty_six(("~/repos/writing", "row", True), ("~/repos/code", "file", False))
+        raw = sqlite3.connect(self.path)
+        before = [tuple(value for name, value in zip(self._columns(raw), row, strict=True) if name != "pieces_source")
+                  for row in self._repos(raw)]
+        raw.close()
+        result = self.migrate_through(self.VERSION)
+        self.assertEqual((result.before, result.applied), (self.VERSION - 1, [self.VERSION]))
+        raw = sqlite3.connect(self.path)
+        self.addCleanup(raw.close)
+        self.assertNotIn("pieces_source", self._columns(raw))
+        self.assertEqual(self._repos(raw), before)
+        self.assertEqual(raw.execute("PRAGMA integrity_check").fetchone()[0], "ok")
+        self.assertEqual(raw.execute("PRAGMA foreign_key_check").fetchall(), [])
+        self.assertEqual([row[0] for row in raw.execute(
+            "SELECT name FROM sqlite_temp_master WHERE name LIKE 'migration_057%'")], [])
+
+    def test_a_store_its_files_still_own_is_refused_and_left_at_fifty_six(self):
+        for name, repos in {"retiring": [("~/repos/writing", "retiring", False)],
+                            "file with a piece": [("~/repos/writing", "file", True)]}.items():
+            with self.subTest(name=name):
+                self.path.unlink(missing_ok=True)
+                self._at_fifty_six(*repos)
+                raw = sqlite3.connect(self.path)
+                before = self._repos(raw)
+                raw.close()
+                with self.assertRaisesRegex(sqlite3.IntegrityError, "migration_057_refuses"):
+                    migrate(self.path)
+                raw = sqlite3.connect(self.path)
+                self.assertEqual((schema_version(raw), self._repos(raw)), (self.VERSION - 1, before))
+                self.assertIn("pieces_source", self._columns(raw))
+                raw.close()
+
+    def test_a_restore_of_an_older_snapshot_keeps_every_count(self):
+        from sd_db.backup import _upgrade_restore_candidate
+
+        self._at_fifty_six(("~/repos/writing", "row", True), ("~/repos/code", "file", False))
+        _upgrade_restore_candidate(self.path)
+        raw = sqlite3.connect(self.path)
+        self.addCleanup(raw.close)
+        self.assertEqual(schema_version(raw), SCHEMA_VERSION)
+        self.assertEqual(raw.execute("SELECT COUNT(*) FROM repo").fetchone()[0], 2)
+        self.assertNotIn("pieces_source", self._columns(raw))
+
+    def test_the_reverse_brings_the_column_back(self):
+        self._at_fifty_six(("~/repos/writing", "row", True), ("~/repos/code", "file", False))
+        self.migrate_through(self.VERSION)
+        raw = sqlite3.connect(self.path, isolation_level=None)
+        self.addCleanup(raw.close)
+        raw.executescript("\n".join(line[4:] for line in self._body().splitlines() if line.startswith("--   ")))
+        self.assertEqual(schema_version(raw), self.VERSION - 1)
+        reference = sqlite3.connect(":memory:")
+        self.addCleanup(reference.close)
+        for version, path in schema_module.migrations():
+            if version < self.VERSION:
+                reference.executescript(path.read_text(encoding="utf-8"))
+        # A restore compares column order, so the rebuild must give 56's exact list.
+        self.assertEqual(raw.execute("PRAGMA table_info(repo)").fetchall(),
+                         reference.execute("PRAGMA table_info(repo)").fetchall())
+        self.assertEqual(raw.execute("PRAGMA foreign_key_check").fetchall(), [])
+        self.assertEqual([tuple(row) for row in raw.execute("SELECT path, pieces_source FROM repo ORDER BY path")],
+                         [("~/repos/code", "file"), ("~/repos/writing", "row")])
+        with self.assertRaises(sqlite3.IntegrityError):
+            raw.execute("UPDATE repo SET pieces_source = 'other'")
+        self.assertEqual(self.migrate_through(self.VERSION).applied, [self.VERSION])
 
 class TheConnection(SchemaCase):
     def test_wal_and_foreign_keys_are_on(self):

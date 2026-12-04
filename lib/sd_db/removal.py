@@ -799,8 +799,6 @@ def _plan_repo(connection, path, *, with_items, home):
                        with_items=with_items)
     row = dict(row)
     refusals = _guards(connection)
-    if row["pieces_source"] == "retiring":
-        refusals.append(_refusal("P2", "repo", path, f"repo {_quoted(path)} has pieces_source retiring"))
     tables = {"repo": [row], "repo_protection": _rows(connection, "SELECT * FROM repo_protection WHERE repo=?", (path,)),
               "item": [], "note": [], "build": [], "cost": []}
     refusals += [_refusal("P7", "vote", key, f"vote {key} names repo {_quoted(path)}; a vote has no other copy")

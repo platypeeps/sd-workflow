@@ -1,4 +1,4 @@
-"""One writing lifecycle, snapshot-bound reviews, and reversible cutover."""
+"""One writing lifecycle, snapshot-bound reviews, and journalled registration."""
 
 import argparse
 import hashlib
@@ -18,17 +18,14 @@ from unittest.mock import patch
 from sd_db import connect, upsert_repo, writing
 from sd_db.migrate import initialise
 from sd_db.testing.wire import hub_only
-from sd_db.workflow import StaleItem, WorkflowError
+from sd_db.workflow import WorkflowError
 from sd_db.writes import create_item, now
 from sd_db.writing import (
     adversarial_brief,
     change_stage,
     checkout,
-    cutover_pieces,
-    cutover_preview,
     import_piece,
     list_pieces,
-    park_piece,
     piece_files,
     piece_for_key,
     piece_state,
@@ -44,8 +41,6 @@ from sd_db.writing import (
 )
 
 from tests.clean_env import GIT_ISOLATION
-
-from . import support
 
 
 class WritingCase(unittest.TestCase):
@@ -75,9 +70,6 @@ class WritingCase(unittest.TestCase):
         for artifact in ("fact-check", "adversarial"):
             record_gate(self.db, self.item, artifact, verdict="pass", findings=[], reason="Reviewed full report", reviewed_digest=self.digest, who="operator")
 
-    def cutover(self):
-        preview = cutover_preview(self.db, str(self.repo))
-        return cutover_pieces(self.db, str(self.repo), expected_fingerprint=preview["fingerprint"], who="operator")
 
 
 class Rewrite(unittest.TestCase):
@@ -128,13 +120,14 @@ class SharedTransitions(WritingCase):
             "SELECT body FROM note WHERE item = ? AND body LIKE 'Title changed%' ORDER BY id", (self.item,))]
 
     def test_a_title_change_reaches_the_row_the_file_and_the_history(self):
-        """sd:2368: the title was not editable metadata. A file-owned piece
-        carries it in the frontmatter, so the file and the row move together
-        and verification still matches them; the note keeps the old title."""
+        """sd:2368: the title was not editable metadata. The row owns it, so
+        the file keeps its bytes and verification still passes; the note keeps
+        the old title."""
+        before = self.index.read_bytes()
         state = update_piece_metadata(self.db, self.item, {"title": "A # better: piece"}, who="operator")
         self.assertEqual(state["item"]["title"], "A # better: piece")
         self.assertEqual(state["writing"]["metadata"]["title"], "A # better: piece")
-        self.assertIn('title: "A # better: piece"\n', self.index.read_text())
+        self.assertEqual(self.index.read_bytes(), before)
         self.assertTrue(verify_pieces(self.db, str(self.repo))["ok"])
         self.assertEqual(self.title_notes(), ["Title changed from 'A piece' to 'A # better: piece' by operator"])
         # The same title again is no change and writes no note.
@@ -177,30 +170,22 @@ class SharedTransitions(WritingCase):
         self.assertFalse(state["writing"]["gates"]["ok"])
 
     def test_template_comments_quoted_hashes_and_quoted_commas_survive_import(self):
-        source = self.index.read_text().replace('title: "A piece"', 'title: "A # piece"')
+        source = self.index.read_text().replace('title: "A piece"', 'title: "A # piece"\nstatus: review')
         source = source.replace("published_urls:", "published_urls: # actual targets")
-        source = source.replace("published: null", "published: null # unknown date")
         source = source.replace("review_urls:", 'tip: null # not attached\ncustom: ["a,b", "c"]\nreview_urls:')
-        self.index.write_text(source)
-        state = import_piece(self.db, str(self.repo), self.piece, who="operator")
+        other = self.repo / "content/2026/other/index.md"
+        other.parent.mkdir(parents=True)
+        other.write_text(source)
+        state = import_piece(self.db, str(self.repo), "2026/other", who="operator")
         metadata = state["writing"]["metadata"]
         self.assertEqual(metadata["title"], "A # piece")
         self.assertIsNone(metadata["tip"])
         self.assertEqual(metadata["custom"], ["a,b", "c"])
         self.assertTrue(verify_pieces(self.db, str(self.repo))["ok"])
 
-    def test_dashboard_cannot_use_file_owner_as_a_write_bypass(self):
-        before = self.index.read_bytes()
-        with self.assertRaisesRegex(WorkflowError, "ownership"):
-            change_stage(self.db, self.item, "drafting", correct=True, reason="Correction", require_row=True, who="operator")
-        with self.assertRaisesRegex(WorkflowError, "ownership"):
-            park_piece(self.db, self.item, require_row=True, who="operator")
-        self.assertIsNone(piece_state(self.db, self.item)["item"]["parked_at"])
-        self.assertEqual(self.index.read_bytes(), before)
-
-    def test_import_is_idempotent_and_piece_identity_unique(self):
-        again = import_piece(self.db, str(self.repo), self.piece, who="operator")
-        self.assertEqual(again["item"]["id"], self.item)
+    def test_a_second_registration_is_refused_and_piece_identity_unique(self):
+        with self.assertRaisesRegex(WorkflowError, "database owns this piece"):
+            import_piece(self.db, str(self.repo), self.piece, who="operator")
         self.assertEqual(len(list_pieces(self.db, str(self.repo))), 1)
         self.assertEqual(piece_for_key(self.db, str(self.repo), self.piece)["id"], self.item)
 
@@ -211,7 +196,7 @@ class SharedTransitions(WritingCase):
         state = change_stage(self.db, self.item, "ready", who="operator")
         self.assertEqual((state["item"]["stage"], state["item"]["status"]), ("ready", "ready_to_send"))
         self.assertEqual(state["item"]["ready_digest"], self.digest)
-        self.assertIn("status: ready", self.index.read_text())
+        self.assertNotIn("status:", self.index.read_text())
 
     def index_hashes(self):
         gates = json.loads(piece_state(self.db, self.item)["item"]["fields"])["writing_gates"]
@@ -262,30 +247,27 @@ class SharedTransitions(WritingCase):
         self.gates()
         self.assertEqual(self.index_hashes(), {"fact-check": seen, "adversarial": seen})
 
-    def test_the_packs_own_frontmatter_rewrites_carry_the_index_hash(self):
-        """sd:10719. A file-owned ready or metadata rewrite moves index.md bytes; the gate hash follows."""
+    def test_a_stage_or_metadata_change_moves_no_index_byte(self):
+        """sd:10719, sd:11977. Rows own stage and metadata, so index.md and the gate's hash of it stay put."""
         self.attest()
         self.gates()
+        before = self.index.read_bytes()
         change_stage(self.db, self.item, "ready", who="operator")
-        self.assertEqual(set(self.index_hashes().values()), {hashlib.sha256(self.index.read_bytes()).hexdigest()})
         update_piece_metadata(self.db, self.item, {"review_urls": {"gdocs": "https://example.test/d"}}, who="operator")
-        self.assertEqual(set(self.index_hashes().values()), {hashlib.sha256(self.index.read_bytes()).hexdigest()})
+        self.assertEqual(self.index.read_bytes(), before)
+        self.assertEqual(set(self.index_hashes().values()), {hashlib.sha256(before).hexdigest()})
 
     def test_a_headline_edit_stales_the_gate_whoever_owns_the_piece(self):
-        """sd:10719. After cutover a title lives in the row, so no index.md byte moves: the gate must still go stale."""
-        for owner in ("file", "file-unattested", "row"):
+        """sd:10719. A title lives in the row, so no index.md byte moves: the gate must still go stale."""
+        for owner in ("attested", "unattested"):
             with self.subTest(owner=owner):
-                if owner != "file-unattested":
-                    self.attest()
-                if owner == "row":
-                    self.cutover()
+                if owner == "attested":
                     self.attest()
                 self.gates()
                 self.assertEqual(readiness(self.db, self.item)["problems"], [])
                 before = self.index.read_bytes()
                 update_piece_metadata(self.db, self.item, {"title": f"Renamed under {owner}"}, who="operator")
-                if owner == "row":
-                    self.assertEqual(self.index.read_bytes(), before)
+                self.assertEqual(self.index.read_bytes(), before)
                 problems = readiness(self.db, self.item)["problems"]
                 for name in ("fact-check", "adversarial"):
                     self.assertIn(f"{name} headline changed after its gate record; review it as shown", problems)
@@ -297,29 +279,14 @@ class SharedTransitions(WritingCase):
 
     def test_a_tip_keeps_its_own_approval_and_leaves_the_gate_current(self):
         """sd:10719. A tip is a row with its own approval, attached to a ready piece: the piece's gates stand."""
-        for owner in ("file", "row"):
-            with self.subTest(owner=owner):
-                self.attest()
-                if owner == "row":
-                    self.cutover()
-                    self.attest()
-                self.gates()
-                update_piece_metadata(self.db, self.item, {"tip": f"A tip under {owner}"}, who="operator")
-                self.assertEqual(readiness(self.db, self.item)["problems"], [])
-
-    def test_a_gate_recorded_before_the_headline_hash_still_passes(self):
+        self.attest()
         self.gates()
-        fields = json.loads(piece_state(self.db, self.item)["item"]["fields"])
-        for gate in fields["writing_gates"].values():
-            del gate["title_sha256"]
-        writing.set_item_fields(self.db, self.item, fields=fields)
-        update_piece_metadata(self.db, self.item, {"title": "A renamed piece"}, who="operator")
+        update_piece_metadata(self.db, self.item, {"tip": "A tip"}, who="operator")
         self.assertEqual(readiness(self.db, self.item)["problems"], [])
 
-    def test_after_cutover_a_gate_without_the_headline_hash_cannot_authorize(self):
-        """sd:10719. After cutover no index.md byte holds the headline: a legacy gate cannot say which it reviewed."""
+    def test_a_gate_without_the_headline_hash_cannot_authorize(self):
+        """sd:10719. No index.md byte holds the headline: a legacy gate cannot say which it reviewed."""
         self.gates()
-        self.cutover()
         fields = json.loads(piece_state(self.db, self.item)["item"]["fields"])
         for gate in fields["writing_gates"].values():
             gate.pop("title_sha256")
@@ -336,10 +303,8 @@ class SharedTransitions(WritingCase):
 
     def test_an_unchanged_report_cannot_certify_a_headline_it_never_reviewed(self):
         """sd:10719. Re-recording the same report after a rename would bind the new headline to the old review."""
-        for owner in ("file", "row"):
+        for owner in ("row",):
             with self.subTest(owner=owner):
-                if owner == "row":
-                    self.cutover()
                 self.gates()
                 update_piece_metadata(self.db, self.item, {"title": f"Renamed under {owner}"}, who="operator")
                 with self.assertRaisesRegex(WorkflowError, "reviewed another headline"):
@@ -351,25 +316,14 @@ class SharedTransitions(WritingCase):
                 self.gates()
                 self.assertEqual(readiness(self.db, self.item)["problems"], [])
 
-    def test_cutover_keeps_a_passing_gate_current(self):
-        """sd:10719. Cutover drops status and published from index.md; the gate hash follows the pack's rewrite."""
+    def test_registration_leaves_a_passing_gate_current(self):
+        """sd:10719. Registration drops status and published from index.md before any gate binds its bytes."""
         self.attest()
         self.gates()
         self.assertTrue(readiness(self.db, self.item)["ok"])
-        self.cutover()
         self.assertNotIn("status:", self.index.read_text())
         self.assertEqual(set(self.index_hashes().values()), {hashlib.sha256(self.index.read_bytes()).hexdigest()})
         self.assertEqual(readiness(self.db, self.item)["problems"], [])
-
-    def test_a_gate_after_the_packs_rewrite_asks_for_a_fresh_review(self):
-        """sd:10719. A stamp names the bytes before a title rewrite: the gate refuses, never certifies, the new ones."""
-        self.attest()
-        update_piece_metadata(self.db, self.item, {"title": "A renamed piece"}, who="operator")
-        with self.assertRaisesRegex(WorkflowError, "index.md bytes changed after the review"):
-            self.gates()
-        self.attest()
-        self.gates()
-        self.assertEqual(set(self.index_hashes().values()), {hashlib.sha256(self.index.read_bytes()).hexdigest()})
 
     def test_a_rewrite_leaves_a_hash_for_other_bytes_alone(self):
         """sd:10719. A gate hash for bytes edited by hand after the gate stays stale through a rewrite."""
@@ -442,10 +396,9 @@ class SharedTransitions(WritingCase):
             preflight(self.db, self.item)
 
 
-class Cutover(WritingCase):
+class Registration(WritingCase):
     @hub_only
     def test_registration_after_cutover_retires_new_template_bookkeeping_once(self):
-        self.cutover()
         new = self.repo / "content/2026/new/index.md"
         new.parent.mkdir(parents=True)
         original = b'---\ntitle: New piece\nstatus: idea\npublished: null\n---\n\n## Draft\nFuture prose.\n'
@@ -463,64 +416,17 @@ class Cutover(WritingCase):
             self.db.execute("INSERT INTO item(kind,repo,piece,title,status,created_at,updated_at) VALUES('idea',?,?,?,'planning','','')",
                             (str(self.repo), self.piece, "Duplicate"))
 
-    def test_verification_reports_metadata_and_body_loss_with_actual_row_count(self):
-        self.db.execute("UPDATE item SET fields = '{}', body = '{}' WHERE id = ?", (self.item,))
+    def test_verification_reports_a_status_line_back_in_the_file_with_the_row_count(self):
+        self.index.write_text(self.index.read_text().replace("---\n\n", "status: review\n---\n\n", 1))
         report = verify_pieces(self.db, str(self.repo))
         self.assertFalse(report["ok"])
         self.assertEqual(report["rows"], 1)
-        self.assertTrue(any("metadata" in difference for difference in report["differences"]))
-        self.assertTrue(any("body" in difference for difference in report["differences"]))
-
-    @hub_only
-    def test_killed_cutover_restores_from_durable_journal(self):
-        before = self.index.read_bytes()
-        script = """import os, sys
-from sd_db import connect
-from sd_db import writing
-c = connect(sys.argv[1])
-p = writing.cutover_preview(c, sys.argv[2])
-writing._write_marker = lambda repo: os._exit(86)
-writing.cutover_pieces(c, sys.argv[2], expected_fingerprint=p['fingerprint'], who='operator')
-"""
-        package = support.LIB
-        result = subprocess.run([sys.executable, "-c", script, str(self.path), str(self.repo)],
-                                env={**os.environ, "PYTHONPATH": str(package)}, capture_output=True, text=True)
-        self.assertEqual(result.returncode, 86, result.stderr)
-        self.assertNotEqual(self.index.read_bytes(), before)
-        with self.assertRaisesRegex(WorkflowError, "unfinished"):
-            cutover_preview(self.db, str(self.repo))
-        recovered = recover_cutover(self.db, str(self.repo), who="operator")
-        self.assertEqual(recovered["recovered"], "rolled_back")
-        self.assertEqual(self.index.read_bytes(), before)
-        self.assertEqual(piece_state(self.db, self.item)["writing"]["owner"], "file")
-
-    @hub_only
-    def test_failed_cutover_preserves_concurrent_edit_and_names_recovery_backup(self):
-        preview = cutover_preview(self.db, str(self.repo))
-        changed = b"Concurrent user edit\n"
-
-        def concurrent_change(repo):
-            self.index.write_bytes(changed)
-            raise OSError("stop")
-
-        with patch("sd_db.writing._write_marker", side_effect=concurrent_change):
-            with self.assertRaisesRegex(WorkflowError, "preserved concurrent edits.*backup"):
-                cutover_pieces(self.db, str(self.repo), expected_fingerprint=preview["fingerprint"], who="operator")
-        self.assertEqual(self.index.read_bytes(), changed)
-
-    @hub_only
-    def test_cutover_records_verified_authority_receipt(self):
-        self.cutover()
-        receipt = self.db.execute("SELECT * FROM state WHERE kind='verified' AND key=?", (f"{self.repo}:pieces_source",)).fetchone()
-        self.assertIsNotNone(receipt)
-        self.assertTrue(receipt["resolved_at"])
-        self.assertEqual(json.loads(receipt["body"])["rows"], 1)
+        self.assertEqual(report["differences"], [f"{self.piece}: retired status or published line remains"])
 
     @hub_only
     def test_retired_status_and_metadata_edits_leave_all_source_bytes_unchanged(self):
         self.gates()
         change_stage(self.db, self.item, "ready", who="operator")
-        self.cutover()
         before = {path.relative_to(self.repo): path.read_bytes() for path in self.repo.rglob("*") if path.is_file()}
         update_piece_metadata(self.db, self.item, {"tip": "Approved tip", "review_urls": {"gdocs": "https://docs.google.com/document/d/review"},
                                                  "published_urls": {"blog": "https://blog.example.com/live"}}, who="operator")
@@ -543,42 +449,7 @@ writing.cutover_pieces(c, sys.argv[2], expected_fingerprint=p['fingerprint'], wh
         self.assertTrue(verify_pieces(self.db, str(self.repo))["ok"])
 
     @hub_only
-    def test_preview_writes_nothing_and_cutover_status_writes_only_database(self):
-        before = self.index.read_bytes()
-        state = piece_state(self.db, self.item)
-        preview = cutover_preview(self.db, str(self.repo))
-        self.assertEqual(self.index.read_bytes(), before)
-        self.assertEqual(piece_state(self.db, self.item), state)
-        result = cutover_pieces(self.db, str(self.repo), expected_fingerprint=preview["fingerprint"], who="operator")
-        self.assertTrue(result["ok"])
-        retired = self.index.read_bytes()
-        self.assertNotIn(b"status:", retired)
-        self.assertIn(b"A claim.", retired)
-        change_stage(self.db, self.item, "drafting", correct=True, reason="Rework", who="operator")
-        self.assertEqual(self.index.read_bytes(), retired)
-        self.assertTrue(verify_pieces(self.db, str(self.repo))["ok"])
-
-    @hub_only
-    def test_cutover_refuses_changed_files_without_changing_row_owner(self):
-        preview = cutover_preview(self.db, str(self.repo))
-        self.index.write_text(self.index.read_text() + "Changed after preview\n")
-        with self.assertRaises(StaleItem):
-            cutover_pieces(self.db, str(self.repo), expected_fingerprint=preview["fingerprint"], who="operator")
-        self.assertEqual(piece_state(self.db, self.item)["writing"]["owner"], "file")
-
-    @hub_only
-    def test_cutover_failure_restores_exact_files_and_database(self):
-        before = self.index.read_bytes()
-        preview = cutover_preview(self.db, str(self.repo))
-        with patch("sd_db.writing._write_marker", side_effect=OSError("disk full")):
-            with self.assertRaises(OSError):
-                cutover_pieces(self.db, str(self.repo), expected_fingerprint=preview["fingerprint"], who="operator")
-        self.assertEqual(self.index.read_bytes(), before)
-        self.assertEqual(piece_state(self.db, self.item)["writing"]["owner"], "file")
-
-    @hub_only
     def test_row_owner_import_never_overwrites_current_database_stage(self):
-        self.cutover()
         change_stage(self.db, self.item, "drafting", correct=True, reason="Rework", who="operator")
         with self.assertRaises(WorkflowError):
             import_piece(self.db, str(self.repo), self.piece, who="operator")
@@ -588,11 +459,10 @@ writing.cutover_pieces(c, sys.argv[2], expected_fingerprint=p['fingerprint'], wh
     def test_parked_pieces_are_preserved_and_excluded_from_default_list(self):
         parked = self.repo / "content-parked/2026/parked/index.md"
         parked.parent.mkdir(parents=True)
-        parked.write_bytes(self.index.read_bytes())
+        parked.write_text(self.index.read_text().replace("---\n\n", "status: review\n---\n\n", 1))
         import_piece(self.db, str(self.repo), "2026/parked", path="content-parked/2026/parked/index.md", who="operator")
         self.assertEqual(len(list_pieces(self.db, str(self.repo))), 1)
         self.assertEqual(len(list_pieces(self.db, str(self.repo), include_parked=True)), 2)
-        self.cutover()
         self.assertTrue(parked.exists())
 
 
@@ -680,6 +550,8 @@ class Promote(WritingCase):
         """The untouched scaffold a promote stopped before its commit leaves, dated another day."""
         text = TEMPLATE.replace('title: ""', 'title: "An idea: Über café!"').replace("YYYY-MM-DD", "2026-01-02").replace(
             "---\n\n", "---\n\nThe angle.\n\n") + extra
+        # Rows own the stage, so the scaffold a promote writes has no status or published line.
+        text = writing._rewrite(text, {}, remove=("status", "published"))
         self.file().parent.mkdir(parents=True, exist_ok=True)
         self.file().write_text(text)
         return text
@@ -715,9 +587,9 @@ class Promote(WritingCase):
             promote(self.db, self.idea, who="operator")
         self.assertIsNone(self.db.execute("SELECT piece FROM item WHERE id = ?", (self.idea,)).fetchone()[0])
 
-    def test_the_idea_prose_survives_a_later_import(self):
-        piece = promote(self.db, self.idea, who="operator")["item"]["piece"]
-        state = import_piece(self.db, str(self.repo), piece, who="operator")
+    def test_the_idea_prose_reaches_the_piece(self):
+        promote(self.db, self.idea, who="operator")
+        state = piece_state(self.db, self.idea)
         self.assertIn("The angle.", state["writing"]["document"])
         self.assertIn("The angle.", json.loads(state["item"]["body"])["source"])
 
@@ -767,7 +639,10 @@ class Promote(WritingCase):
         other = self.root / "other"
         (other / "templates").mkdir(parents=True)
         (other / "templates/piece-template.md").write_text(TEMPLATE)
-        upsert_repo(self.db, str(other), pieces_source="row")
+        upsert_repo(self.db, str(other))
+        self.db.execute("INSERT INTO item (kind, title, status, repo, piece, created_at, updated_at) "
+                        "VALUES ('idea', 'held', 'planning', ?, '2026/held', 't', 't')", (str(other),))
+        self.db.commit()
         with self.assertRaisesRegex(WorkflowError, "several"):
             promote(self.db, self.idea, who="operator")
         promote(self.db, self.idea, repo=str(other), who="operator")
@@ -781,7 +656,6 @@ class Promote(WritingCase):
 
     @hub_only
     def test_a_row_owned_repository_gets_no_status_bookkeeping(self):
-        self.cutover()
         promote(self.db, self.idea, who="operator")
         text = self.file().read_text()
         self.assertNotIn("status:", text)
@@ -918,7 +792,6 @@ class ReviewCompanions(WritingCase):
     def test_a_review_cannot_certify_a_headline_its_reviewer_never_saw(self):
         """sd:10719. After cutover the headline is a row, not index.md bytes: the run shows it and attests it."""
         self.write_draft(SENTENCES)
-        self.cutover()
         update_piece_metadata(self.db, self.item, {"title": "Row headline: Über café"}, who="operator")
         result, _ = self.cli_run(lambda read: (read(), update_piece_metadata(
             self.db, self.item, {"title": "Renamed mid-review"}, who="operator")))
@@ -1276,10 +1149,8 @@ class WorktreeCheckout(WritingCase):
                     pass
 
     @hub_only
-    def test_cutover_and_recovery_refuse_a_worktree(self):
+    def test_registration_and_recovery_refuse_a_worktree(self):
         with checkout(str(self.repo), self.worktree):
-            with self.assertRaisesRegex(WorkflowError, "registered checkout"):
-                cutover_pieces(self.db, str(self.repo), expected_fingerprint="x", who="operator")
             with self.assertRaisesRegex(WorkflowError, "registered checkout"):
                 recover_cutover(self.db, str(self.repo), who="operator")
             with self.assertRaisesRegex(WorkflowError, "registered checkout"):
@@ -1289,7 +1160,8 @@ class WorktreeCheckout(WritingCase):
         other = self.root / "other"
         folder = other / "content" / self.piece
         folder.mkdir(parents=True)
-        (folder / "index.md").write_text(self.index.read_text().replace("A claim.", "Other repository prose."))
+        (folder / "index.md").write_text(self.index.read_text().replace("A claim.", "Other repository prose.").replace(
+            "---\n\n", "status: review\n---\n\n", 1))
         upsert_repo(self.db, str(other))
         item = import_piece(self.db, str(other), self.piece, who="operator")["item"]["id"]
         self.linked.write_text(self.linked.read_text().replace("A claim.", "Worktree prose."))
@@ -1300,7 +1172,6 @@ class WorktreeCheckout(WritingCase):
 
     @hub_only
     def test_registration_refuses_a_worktree_and_leaves_its_file_alone(self):
-        self.cutover()
         new = self.worktree / "content/2026/new/index.md"
         new.parent.mkdir(parents=True)
         original = b'---\ntitle: New piece\nstatus: idea\npublished: null\n---\n\n## Draft\nFuture prose.\n'

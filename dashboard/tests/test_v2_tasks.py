@@ -274,7 +274,7 @@ class TheDocuments(ScreenCase):
         root = Path(self.tmp.name) / "writing"
         (root / "content" / "2026" / "a-piece").mkdir(parents=True)
         (root / "content" / "2026" / "a-piece" / "index.md").write_text("---\ntitle: A piece\nstatus: review\n---\n\n## Draft\n\nWords.\n")
-        upsert_repo(self.connection, str(root), pieces_source="file")
+        upsert_repo(self.connection, str(root))
         piece = writing.import_piece(self.connection, str(root), "2026/a-piece", who="test")["item"]["id"]
         claim = "INSERT INTO publication_claim (id, item, payload, state, created_at, updated_at) VALUES (?, ?, '{}', ?, ?, ?)"
         self.connection.execute(claim, ("c1aim0000000", piece, json.dumps({"phase": "published", "url": "https://example.test/c"}), NOW, NOW))
@@ -305,7 +305,7 @@ class TheDocuments(ScreenCase):
         root = Path(self.tmp.name) / "writing"
         (root / "content" / "2026" / "a-piece").mkdir(parents=True)
         (root / "content" / "2026" / "a-piece" / "index.md").write_text("---\ntitle: A piece\nstatus: review\n---\n\nWords.\n")
-        upsert_repo(self.connection, str(root), pieces_source="file")
+        upsert_repo(self.connection, str(root))
         piece = writing.import_piece(self.connection, str(root), "2026/a-piece", who="test")["item"]["id"]
         set_item_fields(self.connection, piece, parked_at="2026-09-01T02:00:00Z")
         # pack sd:6262: a learning row moved to a Documents view shows only there.

@@ -68,7 +68,7 @@ COLUMNS = {
     "provider": {"none": "name enabled reason author_rank reviewer_rank"},
     "publication_claim": {"history": "payload",
                           "none": "id item active_item state created_at updated_at"},
-    "repo": {"key": "path", "none": "remote mode runner_merge managed ci lane_host pieces_source created_at updated_at "
+    "repo": {"key": "path", "none": "remote mode runner_merge managed ci lane_host created_at updated_at "
                       "channels clone_profiles dependabot jira_project declarations"},
     "repo_protection": {"key": "repo", "history": "body reason",
                         "none": "observed_at status default_branch"},
@@ -324,7 +324,6 @@ EQUALITY_LOOKUPS = {
                  "`lane_holds` binds the queued row's item `repo` to `runner_run.repo`, which the claim "
                  "wrote from that same item `repo` (sd:11408)"),
     "progress.py": (2, "stored row values; `item.path` is repo-relative; `shadow.repo` is a slug"),
-    "recovery.py": (1, "`_pieces` takes the row path `reimport` found with `row_for`"),
     "repos.py": (9, "`set_channels`, `set_clones`, `set_dependabot`, `set_github_issues`, `set_jira_project` and "
                  "`set_declaration` "
                  "write the row path "

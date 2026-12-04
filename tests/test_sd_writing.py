@@ -25,59 +25,6 @@ with patch.object(sys, "path", [str(ROOT / "bin"), *sys.path]):
     cli = importlib.import_module("sd_writing")
 
 
-class WritingImport(unittest.TestCase):
-    """`writing.import_pieces` takes `who` with no default (sd:749).
-
-    The library call is an autospec mock, so leaving `who` out is the
-    library's own TypeError rather than a mock that accepts anything.
-    """
-
-    def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.repo = Path(tmp.name).resolve()
-        (self.repo / "content").mkdir()
-        self.parser = argparse.ArgumentParser()
-        cli.register(self.parser.add_subparsers(required=True))
-        self.connection = Mock()
-        self.connect = Mock(return_value=self.connection)
-        for patcher in (
-            patch.object(cli.sd_handoff_rows, "library", return_value=sd_db),
-            patch.object(cli.sd_handoff_rows, "connect", self.connect),
-            patch.object(cli.sd_lib, "repo_root", return_value=self.repo),
-            patch.object(cli.getpass, "getuser", return_value="operator"),
-        ):
-            patcher.start()
-            self.addCleanup(patcher.stop)
-        self.imported = self.autospec("import_pieces", {"items": [], "warnings": []})
-        self.preview = self.autospec("cutover_preview", {"pieces": []})
-
-    def autospec(self, name, result):
-        patcher = patch.object(writing, name, autospec=True, return_value=result)
-        self.addCleanup(patcher.stop)
-        return patcher.start()
-
-    def call(self, *argv):
-        arguments = self.parser.parse_args(["writing", "import", "--json", *argv])
-        with redirect_stdout(io.StringIO()) as output:
-            code = arguments.handler(arguments)
-        self.assertEqual(code, 0)
-        return json.loads(output.getvalue())
-
-    def test_applied_import_names_the_operator(self):
-        self.assertEqual(self.call("--apply"), {"items": [], "warnings": []})
-        self.imported.assert_called_once_with(self.connection, str(self.repo), who="operator")
-        self.connect.assert_called_once_with(sd_db, write=True)
-        self.preview.assert_not_called()
-        self.connection.close.assert_called_once()
-
-    def test_preview_writes_nothing_and_names_no_operator(self):
-        self.assertEqual(self.call(), {"pieces": []})
-        self.preview.assert_called_once_with(self.connection, str(self.repo))
-        self.connect.assert_called_once_with(sd_db, write=False)
-        self.imported.assert_not_called()
-
-
 class WritingPromote(unittest.TestCase):
     """`sd writing promote` hands an idea row to the library that registers it (sd:1994).
 
@@ -210,15 +157,14 @@ class WritingVerifyCheckout(unittest.TestCase):
 
 
 class WritingContentCheckout(unittest.TestCase):
-    """`list` and `import` refuse where there are no pieces, as `verify` does (sd:1803).
+    """`list` refuses where there are no pieces, as `verify` does (sd:1803).
 
     In a checkout with no content/ folder they printed empty results and
     exited 0, which reads as "this repository has no pieces" rather than
     "you are in the wrong checkout".
     """
 
-    VERBS = (("list", "list_pieces", []), ("import", "cutover_preview", {"pieces": []}),
-             ("import --apply", "import_pieces", {"items": [], "warnings": []}))
+    VERBS = (("list", "list_pieces", []),)
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -365,7 +311,7 @@ class WritingReview(unittest.TestCase):
         self.assertEqual(argv[:6] + argv[7:], ["exec", "-s", "read-only", "-C", str(self.repo), "-o", "-"])
         self.assertTrue(argv[6].endswith("report.md"))
         self.assertTrue((self.stubs / "codex.stdin").read_text().startswith("word word"))
-        # sd:10719. After cutover the headline is a row the file does not hold: the reviewer reads it in the prompt.
+        # sd:10719. The headline is a row the file does not hold: the reviewer reads it in the prompt.
         self.assertTrue((self.stubs / "codex.stdin").read_text().endswith(
             '\nThe headline readers see above this draft: "A <b>héadline</b>\\nsecond line"\n'))
         self.recorded.assert_called_once_with(self.connection, 7, "# Review\n", digest="0123456789ab",
@@ -512,8 +458,8 @@ class WritingFromWorktree(unittest.TestCase):
         writing.piece_for_key.assert_called_once_with(self.connection, str(self.main), "2026/a")
         self.checkout.assert_not_called()
 
-    def test_publication_and_cutover_refuse_a_worktree(self):
-        for argv in (["publication-render", "--piece", "2026/a"], ["import"], ["recover"],
+    def test_publication_and_registration_refuse_a_worktree(self):
+        for argv in (["publication-render", "--piece", "2026/a"], ["recover"],
                      ["register", "--piece", "2026/a"]):
             with self.subTest(argv=argv[0]):
                 with self.assertRaisesRegex(cli.WorkRefusal, "only in the main checkout"):

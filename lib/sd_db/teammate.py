@@ -196,7 +196,7 @@ def start(connection, items: list[int], *, worktree: str, branch: str, budget_mi
         raise TeammateRefused(f"a second open branch's reason is state-move, in-lane or urgent, not {reason!r}")
     with transaction(connection):
         if restoration_pending(connection):
-            raise TeammateRefused("database restore reimport is incomplete; teammate runs are held")
+            raise TeammateRefused("database restore awaits `sd restore resume`; teammate runs are held")
         repos, rows = set(), []
         for item in items:
             row = connection.execute(build._REPO, (item,)).fetchone()

@@ -1641,7 +1641,7 @@ UNSHIELDED = {
     "test_sd_research_kit.py": 6,
     "test_sd_research_pins.py": 5,
     "test_sd_research_publish.py": 1,
-    "test_sd_restore.py": 4,
+    "test_sd_restore.py": 3,
     "test_sd_review.py": 16,
     "test_sd_review_check_receipt.py": 1,
     "test_sd_review_empty_subject.py": 2,

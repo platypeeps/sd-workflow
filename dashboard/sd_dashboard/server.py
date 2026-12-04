@@ -728,7 +728,7 @@ def action_route(path, payload, *, principal, operations_backend=None, services_
             raise ValueError("Parking accepts only the current item revision.")
         def park(connection):
             return _queued_piece(connection, number, writing.park_piece(connection, number,
-                parked=suffix == "/park", actor="human", require_row=True, **options))
+                parked=suffix == "/park", actor="human", **options))
         return park
     if entity == "items" and suffix == "/stage":
         from sd_db import writing
@@ -758,7 +758,7 @@ def action_route(path, payload, *, principal, operations_backend=None, services_
             if values["stage"] == "published":
                 raise ValueError("Publication uses the reviewed publishing workflow.")
             return _queued_piece(connection, number, writing.change_stage(connection, number, values["stage"],
-                actor="human", require_row=True, reason=values.get("reason") or None,
+                actor="human", reason=values.get("reason") or None,
                 correct=values.get("correct", False), **options))
         return stage
     if entity == "items" and suffix == "/cancel":
