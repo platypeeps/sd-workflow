@@ -642,7 +642,9 @@ class TheGateRefresh(FixCase):
         # stamps research.md; Fact-check saves its ledger as fact-check.md and records the gate's verdict.
         wants = {"research": ("refresh-research", ["sd-research", "`piece=2026/fixture`",
                                                    "sd writing reconcile --piece 2026/fixture --artifact research",
-                                                   "leave its stage as it is"]),
+                                                   "leave its stage as it is",
+                                                   # Lane review of sd:11506: a refused stamp keeps the last report.
+                                                   "copy the saved research.md back"]),
                  "factcheck": ("refresh-factcheck", ["sd-fact-check", "`input=content/2026/fixture/index.md`",
                                                      "content/2026/fixture/fact-check.md",
                                                      "sd writing gate --piece 2026/fixture --artifact fact-check",

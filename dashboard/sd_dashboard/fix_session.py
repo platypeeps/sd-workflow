@@ -96,11 +96,13 @@ APPLY = ("Apply the adversarial review of piece sd:{id}. Read `sd task show {id}
 #: digest at launch: a session certifies only the draft it read, never one edited during the run (build/sd-2906 review).
 REFRESH = {
     "research": ("research.md", (
+        "First copy {folder}/{piece}/research.md, if any, to a scratch file outside the repository. "
         "Use the sd-research skill with `piece={piece}` on piece sd:{id}; it writes {folder}/{piece}/research.md. "
         "Skip its stage step: leave its stage as it is. Then stamp the report against the draft you read, digest "
         "{digest}: write which claims this run added and where each is sourced to a note file, and run "
         "`sd writing reconcile --piece {piece} --artifact research --note-file <file> --reviewed-digest {digest}`. "
-        "When the draft changed during the run it refuses and stamps nothing: say so, and stamp no other way. "
+        "When the draft changed during the run it refuses and stamps nothing: copy the saved research.md back, or "
+        "delete the new one if there was none, say so, and stamp no other way. "
         "Commit nothing, stage nothing and publish nothing.")),
     "factcheck": ("fact-check.md", (
         "Use the sd-fact-check skill with `input={folder}/{piece}/index.md` on piece sd:{id}. Save its whole claim "
