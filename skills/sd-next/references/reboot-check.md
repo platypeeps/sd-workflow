@@ -6,7 +6,7 @@ Budget: about 20 minutes. Record in the workflow database only: no handoff file.
 
 1. Collect:
    - running builders, reviews, lane prepares and merges, and gates (`sd builds list`, `sd-ship -C <checkout> lane list` per lane on this machine, `sd gate status --json`: `holders` and `waiters`);
-   - other live sessions (`ListAgents` where the harness has it) and agent processes (`ps` for claude, codex and opencode, and any `sd-review` or `sd-ship` with no build or lane entry): which are busy, and on what;
+   - other live sessions (`ListAgents` where the harness has it) and agent processes (`ps` for each agent CLI the machine runs, and any `sd-review` or `sd-ship` with no build or lane entry): which are busy, and on what;
      a session no list shows is unknown, not idle: ask the operator before you report safe;
    - this session's background watches and long commands;
    - worktrees with uncommitted or unpushed work, git operations in progress, and session scratchpads under the temp folder, which the reboot clears;
