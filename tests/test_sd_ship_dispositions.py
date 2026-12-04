@@ -1237,8 +1237,8 @@ class DispositionTests(unittest.TestCase):
 
     def test_a_finding_matches_only_on_its_exact_path_line_and_summary(self):
         same = sd_ship_review.sd_ship_dispositions.same_finding
-        old = {"path": "a.py", "line": 3, "summary": "x  y\n z"}
-        self.assertTrue(same(old, {"path": "a.py", "line": 3, "summary": "x y z"}))
+        old = {"path": "a.py", "line": 3, "summary": "x y z"}
+        self.assertTrue(same(old, dict(old)))
         for new in ({"path": "a.py", "line": 4, "summary": "x y z"}, {"path": "b/a.py", "line": 3, "summary": "x y z"},
                     {"path": "a.py", "line": 3, "summary": "x y"}, {"path": "", "line": 3, "summary": "x y z"},
                     {"path": "a.py", "line": 3, "summary": ""}, {"path": None, "line": 3, "summary": "x y z"},
@@ -1250,19 +1250,25 @@ class DispositionTests(unittest.TestCase):
         self.assertTrue(same(cited, dict(cited)))
         self.assertFalse(same(cited, {**cited, "instances": ["a.py:3", "c.py:1"]}), "another place is cited")
 
-
     def test_a_finding_with_another_failing_input_is_another_finding(self):
-        """sd:11974 review round 4: a rebuttal answers the input it was shown. A finding whose full text,
-        evidence or severity differs names another failing input, even at the same place and summary."""
+        """sd:11974 review rounds 4 and 5: a rebuttal answers the finding it was shown, whole. Any field
+        that differs, by one space or by type, or that only one side has, makes another finding; only
+        the reader's name may differ."""
         same = sd_ship_review.sd_ship_dispositions.same_finding
-        old = {"severity": "high", "path": "a.py", "line": 3, "summary": "x...", "text": "x  fails on ''",
-               "evidence": "run f('')\n -> crash"}
-        self.assertTrue(same(old, {**old, "text": "x fails on ''", "evidence": "run f('') -> crash"}))
-        for change in ({"text": "x fails on 'long'"}, {"evidence": "run f('\u00e9') -> crash"},
-                       {"evidence": None}, {"severity": "critical"}):
+        old = {"severity": "high", "path": "a.py", "line": 3, "family": "correctness", "disposition": "blocking",
+               "summary": "x fails", "evidence": "run f('') -> crash", "backend": "one"}
+        self.assertTrue(same(old, {**old, "backend": "two", "backends": ["two", "one"]}), "another reader, same finding")
+        for change in ({"evidence": "run f(' ') -> crash"}, {"evidence": "run f('')\n-> crash"},
+                       {"evidence": "run f('\u00e9') -> crash"}, {"evidence": None}, {"evidence": ["run f('')"]},
+                       {"summary": "x  fails"}, {"severity": "critical"}, {"family": "security"},
+                       {"line": 3.0}, {"repro": "f(None)"}):
             with self.subTest(change=change):
                 self.assertFalse(same(old, {**old, **change}))
-        self.assertFalse(same({k: v for k, v in old.items() if k != "evidence"}, old), "evidence appears")
+                self.assertFalse(same({**old, **change}, old))
+        odd = {**old, "evidence": ["run f('')"]}
+        self.assertFalse(same(odd, {**old, "evidence": {"run": "f(None)"}}), "two shapes that are not text")
+        self.assertFalse(same({**old, "line": 1}, {**old, "line": True}), "1 is not True")
+
 
 sd_ship_review = importlib.import_module("sd_ship_review")
 
