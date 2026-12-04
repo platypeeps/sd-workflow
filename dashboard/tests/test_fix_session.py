@@ -648,7 +648,7 @@ class TheGateRefresh(FixCase):
                                                      "sd writing gate --piece 2026/fixture --artifact fact-check",
                                                      "--reviewed-digest",
                                                      # Lane review of sd:11506: a refused gate keeps the last ledger.
-                                                     "only once the gate records it"])}
+                                                     "copy the saved fact-check.md back"])}
         for gate, (session, said) in wants.items():
             with self.subTest(gate=gate):
                 (self.work / "content" / "2026" / "fixture" / "research.md").write_text("Research fixture report\n")
