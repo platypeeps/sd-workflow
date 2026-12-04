@@ -76,7 +76,8 @@ row. No new table, column or file kind.
      `pr` until the item has a `--ref github:` issue; `cla` holds the
      merge until the CLA check is green; `pr_template` is read into
      the body draft. CODEOWNERS is read live, never stored.
-3. **`sd repo detect <path>`** reads `CONTRIBUTING.md`, the commitlint
+3. **`sd repo detect`** (in the checkout, or `sd -C <path> repo
+   detect`: a command resolves its repository from cwd) reads `CONTRIBUTING.md`, the commitlint
    config, `Jenkinsfile`, the PR template, `CODEOWNERS` and DCO or CLA
    bot config, and prints a proposed policy object beside the
    effective one. It writes nothing; the operator applies it with
@@ -140,8 +141,8 @@ behaviour silently).
 - [ ] Each failure-table test fails before its slice and passes after.
 - [ ] A repo with no owner preset and no policy behaves as before: the
   pack suite passes with no fixture changed.
-- [ ] `sd repo detect` on a fixture with a commitlint config prints its
-  types and writes no row.
+- [x] `sd repo detect` on a fixture with a commitlint config prints its
+  types and writes no row (sd:12017).
 
 ## Risks
 
@@ -155,5 +156,5 @@ behaviour silently).
 ## Questions
 
 1. Owner-level inheritance as a setting row: yes (note #98396).
-2. `sd repo detect` as a verb under `sd repo`: open, on sd:11412.
+2. `sd repo detect` as a read-only verb under `sd repo`: yes (note #106459).
 3. How the operator writes the preset row: open, on sd:11412.

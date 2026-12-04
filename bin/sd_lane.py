@@ -228,7 +228,9 @@ never the entry's, so past `HUB_RETRIES` the entry is held, not failed, and
 too, as it refuses a build it moved past, the runner records the stop in
 its lane folder (`record_hub_stop`) and the next run's reclaim reads it:
 eight prepares spent a reclaim as a dead runner's, and a merge failed,
-in one day of hub upgrades.
+in one day of hub upgrades. A hub that starts refusing this build while
+`sd-ship` runs ends it at the next probe (`ship_process`, sd:12064), so a
+satellite's gate does not run on for a result the hub will refuse.
 The retry's prepare reuses a review that cleared before the fault, as at any
 head the ship receipt records reviewed; a review whose report the fault kept
 from the receipt is incomplete, and spends the one `--retry-review`.
@@ -2928,20 +2930,80 @@ def set_hold(root: pathlib.Path, item: int, environ: dict[str, str], *, held: bo
     return update(queue_for(root, environ), toggle_hold)
 
 
+#: How often a running `sd-ship` child's runner asks whether the hub still takes this build (sd:12064).
+HUB_PROBE_SECONDS = 60.0
+
+
+def build_refused() -> str | None:
+    """The hub's refusal of this process's `sd_db` build (`sd_ship_workflow.BUILD_FAULTS`), or None.
+
+    Any other answer, a hub that is down among them, is None: only a build
+    fault is one no wait in this process can pass.
+    """
+    if sd_lib.import_sd_db().module is None:
+        return None
+    from sd_db.database import connect, default_path  # noqa: PLC0415
+    try:
+        connect(default_path(), write=False).close()
+    except Exception as error:  # noqa: BLE001 -- only a build fault stops the child
+        if sd_ship_workflow.is_hub_fault(error, sd_ship_workflow.BUILD_FAULTS):
+            return f"{type(error).__name__}: {error}"[:400]
+    return None
+
+
 def ship_process(argv: list[str], log: pathlib.Path, timeout: int) -> dict[str, Any]:
     """Run `sd-ship` with `--json`; its whole output goes to `log`, its answer comes back.
 
     It leads a process group of its own (`sd_lib.run_group`), so the timeout
     ends its review, `sd-check` and test shards too, which held the gate slot
     when only `sd-ship` was killed (sd:3480).
+
+    Every `HUB_PROBE_SECONDS` a thread asks whether the hub still takes this
+    build (sd:12064). A hub migrated mid-gate lost a 43 min gate's result at
+    its write, twice, while `follow` waited behind the lane. On a refusal the
+    group ends at once and the answer is `hub_unavailable`: the entry goes
+    back, the run stops, and follow runs. The gate's pass could not stand
+    anyway: its receipt binds the pack files follow replaces.
     """
     log.parent.mkdir(parents=True, exist_ok=True)
+    guard, ended = threading.Lock(), threading.Event()
+    group: list[int] = []
+    refused: list[str] = []
+
+    def group_heard(pid: int | None) -> None:
+        with guard:
+            group[:] = [pid] if pid else []
+
+    def watch_hub_build() -> None:
+        while not ended.wait(HUB_PROBE_SECONDS):
+            why = build_refused()
+            if why:
+                with guard:  # a child already ended keeps its own answer
+                    if group:
+                        refused.append(why)
+                        with contextlib.suppress(ProcessLookupError, PermissionError):
+                            os.killpg(group[0], signal.SIGTERM)
+                return
+
+    watcher = threading.Thread(target=watch_hub_build, name="sd-lane-hub-probe", daemon=True)
+    watcher.start()
     try:
         done = sd_lib.run_group([sys.executable, str(BIN / "sd-ship"), *argv], cwd=pathlib.Path("."),
-                                env={**os.environ, LANE_CHILD: "1"}, timeout=timeout)
+                                env={**os.environ, LANE_CHILD: "1"}, timeout=timeout, started=group_heard)
         out, err = done.stdout, done.stderr
     except sd_lib.GroupTimeout as error:
         out, err = error.stdout, f"timed out after {timeout} s\n{error.stderr}"
+    finally:
+        ended.set()  # not joined: a probe may wait on a silent hub for minutes, and its answer no longer counts
+    with guard:
+        stopped = list(refused)
+    if stopped:
+        why = f"the hub refuses this build mid-run; sd-ship stopped: {stopped[0]}"
+        log.write_text(f"$ sd-ship {' '.join(argv)}\n{out}\n--- stderr ---\n{err}\n--- stopped ---\n{why}\n",
+                       encoding="utf-8")
+        return {"ok": False, "error": why, "workflow": sd_ship_workflow.blocked(
+            sd_ship_workflow.HUB_UNAVAILABLE, "runtime", "Run repo-sync.sh follow, then the lane again.",
+            state="retryable_failure")}
     log.write_text(f"$ sd-ship {' '.join(argv)}\n{out}\n--- stderr ---\n{err}", encoding="utf-8")
     try:
         answer = json.loads(out)
@@ -6909,9 +6971,15 @@ def run_parallel(order: list[tuple[str, pathlib.Path]], start: Start, deadline: 
     `cap` running (`lane_parallel`). A lane's refusal is its own row. When this
     run ends early, a TERM among them, every lane still running is stopped.
 
+    A lane `pending` names no runnable entry for starts without `room`
+    (sd:11984): it gates nothing, and it held every lane behind it, and
+    every rescan, until the slow lane's gate ended.
+
     Then, inside the budget, every `RESCAN_SECONDS` and once no lane runs,
     `pending` names each idle lane with an entry its last worker did not
     see at its start; such a lane starts again on the same terms (sd:5809).
+    The scan runs while a later lane still waits to start, too, and goes
+    first: its entry was enqueued after that lane's turn came (sd:11984).
     An entry a worker left pending starts none, so the run ends once a scan
     read after the last lane ended finds no new work.
     """
@@ -6919,36 +6987,58 @@ def run_parallel(order: list[tuple[str, pathlib.Path]], start: Start, deadline: 
     running: dict[int, StartedLane] = {}
     seen: dict[int, frozenset[str]] = {}
 
-    def lane_fits() -> bool:
-        return len(running) < cap and (not running or clock() >= deadline or room() is None)
+    def lane_fits(ids: frozenset[str]) -> bool:
+        return len(running) < cap and (not ids or not running or clock() >= deadline or room() is None)
 
     def begin_lane(index: int, ids: frozenset[str]) -> None:
         seen[index] = ids
         running[index] = start(order[index][1], max(0.0, deadline - clock()))
 
     def start_late_lanes() -> bool:
-        found = pending({checkout: seen[index] for index, (_, checkout) in enumerate(order) if index not in running})
+        found = pending({checkout: seen[index] for index, (_, checkout) in enumerate(order)
+                         if index in seen and index not in running})
         started = False
         for index, (_, checkout) in enumerate(order):
-            if checkout in found and lane_fits():
+            if index in seen and checkout in found and lane_fits(found[checkout]):
                 begin_lane(index, found[checkout])
                 started = True
         return started
+
+    scanned = -math.inf
+
+    def rescan_due() -> bool:
+        nonlocal scanned
+        if clock() >= deadline or time.monotonic() - scanned < RESCAN_SECONDS:
+            return False
+        scanned = time.monotonic()
+        return True
+
+    def begin_in_turn(index: int) -> None:
+        """Start lane `index` once it fits; the lanes that ended are scanned first while it waits."""
+        checkout = order[index][1]
+        ids, waited = pending({checkout: frozenset()}).get(checkout, frozenset()), False
+        while True:
+            collect_ended(running, rows)
+            if rescan_due():
+                start_late_lanes()
+            if lane_fits(ids) and not waited:
+                break
+            if lane_fits(ids):  # read again after a wait, and fit again: an empty lane may have got an entry
+                ids, waited = pending({checkout: frozenset()}).get(checkout, frozenset()), False
+                continue
+            waited = True
+            time.sleep(START_POLL_SECONDS)
+        begin_lane(index, ids)
     with sd_lib.term_ends_group():
         try:
-            for index, (_, checkout) in enumerate(order):
-                while True:
-                    collect_ended(running, rows)
-                    if lane_fits():
-                        break
-                    time.sleep(START_POLL_SECONDS)
-                begin_lane(index, pending({checkout: frozenset()}).get(checkout, frozenset()))
-            scanned = -math.inf
+            for index in range(len(order)):
+                begin_in_turn(index)
             while True:
                 collect_ended(running, rows)
                 idle, started = not running, False
-                if clock() < deadline and (idle or time.monotonic() - scanned >= RESCAN_SECONDS):
-                    scanned = time.monotonic()
+                if idle and clock() < deadline:
+                    scanned = -math.inf  # once no lane runs, scan at once
+                if rescan_due():
                     started = start_late_lanes()
                 if idle and not started:  # a scan read every lane after the last one ended
                     break
