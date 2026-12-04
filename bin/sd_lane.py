@@ -228,7 +228,9 @@ never the entry's, so past `HUB_RETRIES` the entry is held, not failed, and
 too, as it refuses a build it moved past, the runner records the stop in
 its lane folder (`record_hub_stop`) and the next run's reclaim reads it:
 eight prepares spent a reclaim as a dead runner's, and a merge failed,
-in one day of hub upgrades.
+in one day of hub upgrades. A hub that starts refusing this build while
+`sd-ship` runs ends it at the next probe (`ship_process`, sd:12064), so a
+satellite's gate does not run on for a result the hub will refuse.
 The retry's prepare reuses a review that cleared before the fault, as at any
 head the ship receipt records reviewed; a review whose report the fault kept
 from the receipt is incomplete, and spends the one `--retry-review`.
@@ -2894,20 +2896,80 @@ def set_hold(root: pathlib.Path, item: int, environ: dict[str, str], *, held: bo
     return update(queue_for(root, environ), toggle_hold)
 
 
+#: How often a running `sd-ship` child's runner asks whether the hub still takes this build (sd:12064).
+HUB_PROBE_SECONDS = 60.0
+
+
+def build_refused() -> str | None:
+    """The hub's refusal of this process's `sd_db` build (`sd_ship_workflow.BUILD_FAULTS`), or None.
+
+    Any other answer, a hub that is down among them, is None: only a build
+    fault is one no wait in this process can pass.
+    """
+    if sd_lib.import_sd_db().module is None:
+        return None
+    from sd_db.database import connect, default_path  # noqa: PLC0415
+    try:
+        connect(default_path(), write=False).close()
+    except Exception as error:  # noqa: BLE001 -- only a build fault stops the child
+        if sd_ship_workflow.is_hub_fault(error, sd_ship_workflow.BUILD_FAULTS):
+            return f"{type(error).__name__}: {error}"[:400]
+    return None
+
+
 def ship_process(argv: list[str], log: pathlib.Path, timeout: int) -> dict[str, Any]:
     """Run `sd-ship` with `--json`; its whole output goes to `log`, its answer comes back.
 
     It leads a process group of its own (`sd_lib.run_group`), so the timeout
     ends its review, `sd-check` and test shards too, which held the gate slot
     when only `sd-ship` was killed (sd:3480).
+
+    Every `HUB_PROBE_SECONDS` a thread asks whether the hub still takes this
+    build (sd:12064). A hub migrated mid-gate lost a 43 min gate's result at
+    its write, twice, while `follow` waited behind the lane. On a refusal the
+    group ends at once and the answer is `hub_unavailable`: the entry goes
+    back, the run stops, and follow runs. The gate's pass could not stand
+    anyway: its receipt binds the pack files follow replaces.
     """
     log.parent.mkdir(parents=True, exist_ok=True)
+    guard, ended = threading.Lock(), threading.Event()
+    group: list[int] = []
+    refused: list[str] = []
+
+    def group_heard(pid: int | None) -> None:
+        with guard:
+            group[:] = [pid] if pid else []
+
+    def watch_hub_build() -> None:
+        while not ended.wait(HUB_PROBE_SECONDS):
+            why = build_refused()
+            if why:
+                with guard:  # a child already ended keeps its own answer
+                    if group:
+                        refused.append(why)
+                        with contextlib.suppress(ProcessLookupError, PermissionError):
+                            os.killpg(group[0], signal.SIGTERM)
+                return
+
+    watcher = threading.Thread(target=watch_hub_build, name="sd-lane-hub-probe", daemon=True)
+    watcher.start()
     try:
         done = sd_lib.run_group([sys.executable, str(BIN / "sd-ship"), *argv], cwd=pathlib.Path("."),
-                                env={**os.environ, LANE_CHILD: "1"}, timeout=timeout)
+                                env={**os.environ, LANE_CHILD: "1"}, timeout=timeout, started=group_heard)
         out, err = done.stdout, done.stderr
     except sd_lib.GroupTimeout as error:
         out, err = error.stdout, f"timed out after {timeout} s\n{error.stderr}"
+    finally:
+        ended.set()  # not joined: a probe may wait on a silent hub for minutes, and its answer no longer counts
+    with guard:
+        stopped = list(refused)
+    if stopped:
+        why = f"the hub refuses this build mid-run; sd-ship stopped: {stopped[0]}"
+        log.write_text(f"$ sd-ship {' '.join(argv)}\n{out}\n--- stderr ---\n{err}\n--- stopped ---\n{why}\n",
+                       encoding="utf-8")
+        return {"ok": False, "error": why, "workflow": sd_ship_workflow.blocked(
+            sd_ship_workflow.HUB_UNAVAILABLE, "runtime", "Run repo-sync.sh follow, then the lane again.",
+            state="retryable_failure")}
     log.write_text(f"$ sd-ship {' '.join(argv)}\n{out}\n--- stderr ---\n{err}", encoding="utf-8")
     try:
         answer = json.loads(out)
