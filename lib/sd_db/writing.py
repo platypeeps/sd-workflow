@@ -330,6 +330,47 @@ def _snapshot(row) -> dict:
             "hashes": {key: _hash(value) for key, value in files.items()}}
 
 
+def _refreshed(snapshot: dict, artifact: str, *, bound: bool = True) -> Path | None:
+    """The report a refresh session left to be accepted, `.<report>.refresh` beside the report, or None.
+
+    Its bytes take the report's place in `snapshot`, so the caller's own checks judge them, and the caller installs
+    those same bytes with `_install` once every check has passed, inside its transaction: the check and the write
+    are one step, never a session's check followed by its `mv` (build/sd-2906 review). `bound`, a candidate must
+    name the draft and the index.md bytes its run read, since the draft digest ignores whitespace and the text
+    above the draft.
+    """
+    path = snapshot["path"].with_name(f".{REPORTS[artifact]}.refresh")
+    if not path.is_symlink() and not path.exists():
+        return None
+    if path.is_symlink() or not path.is_file():
+        raise WorkflowError(f"{path.name} is not a plain file; remove it, then record again")
+    data = path.read_bytes()
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise WorkflowError(f"{path.name} is not UTF-8 text; remove it, then record again") from error
+    if bound:
+        stamped = _STAMP_LINE.search(text)
+        if stamped and stamped.group(1) != snapshot["digest"]:
+            raise WorkflowError(f"{path.name} read draft {stamped.group(1)}, and the draft is now "
+                                f"{snapshot['digest'] or 'gone'}; nothing was stamped. Remove it, then refresh again.")
+        if _layout(text, artifact, snapshot["hashes"]["index"]) is None:
+            raise WorkflowError(f"{path.name} names no index.md bytes, so nothing says which layout its run read; "
+                                "remove it, then refresh again")
+    snapshot["files"][artifact], snapshot["hashes"][artifact] = data, _hash(data)
+    return path
+
+
+def _install(candidate: Path | None, report: Path, data: bytes) -> None:
+    """Put the checked candidate's bytes in the report's place, whole, and drop the candidate."""
+    if candidate is None:
+        return
+    umask = os.umask(0)
+    os.umask(umask)
+    _replace(report, data, mode=None if report.exists() else 0o666 & ~umask)
+    candidate.unlink(missing_ok=True)
+
+
 def piece_files(row) -> dict[str, dict | None]:
     """Each piece file's size and change time, keyed by file name; None for one absent or outside the repository.
 
@@ -867,6 +908,8 @@ def record_gate(connection: sqlite3.Connection, item: int, artifact: str, *, ver
         if pieces_owner(connection, row["repo"]) == "retiring":
             raise WorkflowError("writing cutover is in progress")
         snapshot = _snapshot(row)
+        # A refresh session's new report, judged below in place of the last one and installed only after.
+        candidate = _refreshed(snapshot, artifact) if snapshot["digest"] else None
         if not snapshot["digest"] or artifact not in snapshot["files"] or "research" not in snapshot["files"]:
             raise WorkflowError("gate recording requires a draft, research and the full report file")
         evidence_stamps = list(STAMP.finditer(snapshot["files"][artifact].decode("utf-8")))
@@ -898,11 +941,12 @@ def record_gate(connection: sqlite3.Connection, item: int, artifact: str, *, ver
         if (isinstance(existing, dict) and existing.get("evidence_sha256") == record["evidence_sha256"]
                 and "title_sha256" in existing and existing["title_sha256"] != record["title_sha256"]):
             raise WorkflowError(f"{artifact} report reviewed another headline; review the piece as shown")
-        if isinstance(existing, dict) and {key: value for key, value in existing.items() if key != "at"} == record:
-            return piece_state(connection, item)
-        gates[artifact] = {**record, "at": now()}
-        set_item_fields(connection, item, fields=fields)
-        add_note(connection, item, "comment", f"{artifact} gate {verdict}: {reason}", session=who)
+        if not (isinstance(existing, dict) and {key: value for key, value in existing.items() if key != "at"} == record):
+            gates[artifact] = {**record, "at": now()}
+            set_item_fields(connection, item, fields=fields)
+            add_note(connection, item, "comment", f"{artifact} gate {verdict}: {reason}", session=who)
+        # Last, so a refusal above leaves the report as it was; a failure here rolls the record back.
+        _install(candidate, snapshot["path"].with_name(REPORTS[artifact]), snapshot["files"][artifact])
         return piece_state(connection, item)
 
 
@@ -1118,45 +1162,55 @@ def reconcile_companion(connection: sqlite3.Connection, item: int, artifact: str
     if artifact not in COMPANIONS:
         raise WorkflowError(f"reconcile takes one of {', '.join(sorted(COMPANIONS))}")
     note = _text(note, "reconcile note")
-    from .publication import assert_mutable
-    assert_mutable(connection, item)  # the report rewritten here is evidence a publication claim stands on
-    row = _piece(connection, item)["item"]
-    snapshot = _snapshot(row)
-    piece, name = row["piece"], COMPANIONS[artifact]
-    if artifact not in snapshot["files"]:
-        raise WorkflowError(f"no {name} for {piece}; there is nothing to reconcile. "
-                            "Run the gate, or write the research, first.")
-    digest = snapshot["digest"]
-    if not digest:
-        raise WorkflowError(f"{piece} has no '## Draft' section to reconcile against")
-    if reviewed_digest is not None and reviewed_digest != digest:
-        raise WorkflowError(f"{piece} {name}: the caller read draft {reviewed_digest or 'unnamed'}, and the draft is "
-                            f"now {digest}; nothing was stamped. Read the current draft, then reconcile again.")
-    before = _companion(snapshot, artifact)
-    text = snapshot["files"][artifact].decode("utf-8")
-    if before["state"] != "current" and artifact == "adversarial":
-        share, record = _adversarial_rewrite(row, snapshot, text)
-        rerun = f"Run the adversarial gate on {piece} again; a fresh run is current by construction."
-        if share is None:
-            raise WorkflowError(f"{piece} adversarial: cannot tell how much of the draft the last run read "
-                                f"({before['detail']}), so a reconcile would stamp prose nobody reviewed. {rerun}")
-        if share > REWRITE_LIMIT:
-            raise WorkflowError(f"{piece} adversarial: {share:.0%} of the draft is prose the last run did not read "
-                                f"(the limit is {REWRITE_LIMIT:.0%}), so a reconcile would stamp a rewrite nobody "
-                                f"reviewed. {rerun}")
-        if record:
-            text = f"{record}\n\n{text}"
-    day = now()[:10]
-    heading = "## Resolution ledger" if artifact == "adversarial" else "## Reconciled with the draft"
-    body = _STAMP_LINE.sub("", text).strip()
-    # A reconcile answers for the prose, never the layout: it keeps the last run's attestation as it was, so a
-    # gate on this report still refuses bytes no reviewer read; only a fresh run moves it (sd:10719).
-    kept, shown = _attested(text), _attested(text, "title")
-    layout = (f" index={kept}" if kept else "") + (f" title={shown}" if shown else "")
-    _write_report(snapshot["path"].with_name(name),
-                  f"<!-- reconciled-with-draft: {digest} on {day} gen={row['gate_generation']}{layout} -->\n\n"
-                  f"{body}\n\n{heading} — {day}\n\n{note}\n")
-    return {"piece": piece, "artifact": artifact, "digest": digest, "was": before}
+    # One write transaction: no publication claim can take the piece between the check and the write.
+    with transaction(connection):
+        from .publication import assert_mutable
+        assert_mutable(connection, item)  # the report rewritten here is evidence a publication claim stands on
+        row = _piece(connection, item)["item"]
+        snapshot = _snapshot(row)
+        piece, name = row["piece"], COMPANIONS[artifact]
+        digest = snapshot["digest"]
+        if reviewed_digest is not None and reviewed_digest != digest:
+            raise WorkflowError(f"{piece} {name}: the caller read draft {reviewed_digest or 'unnamed'}, and the draft is "
+                                f"now {digest or 'gone'}; nothing was stamped. Read the current draft, then reconcile again.")
+        # A refresh session's new research, judged here in place of the last report and written only below.
+        candidate = _refreshed(snapshot, artifact, bound=bool(digest)) if artifact == "research" else None
+        if not digest and candidate is not None and reviewed_digest == "":
+            # Research ahead of a draft: there is nothing to stamp, so the run's report goes in as it is.
+            _install(candidate, snapshot["path"].with_name(name), snapshot["files"][artifact])
+            return {"piece": piece, "artifact": artifact, "digest": "", "was": {"state": "unstamped", "detail": "no draft yet"}}
+        if artifact not in snapshot["files"]:
+            raise WorkflowError(f"no {name} for {piece}; there is nothing to reconcile. "
+                                "Run the gate, or write the research, first.")
+        if not digest:
+            raise WorkflowError(f"{piece} has no '## Draft' section to reconcile against")
+        before = _companion(snapshot, artifact)
+        text = snapshot["files"][artifact].decode("utf-8")
+        if before["state"] != "current" and artifact == "adversarial":
+            share, record = _adversarial_rewrite(row, snapshot, text)
+            rerun = f"Run the adversarial gate on {piece} again; a fresh run is current by construction."
+            if share is None:
+                raise WorkflowError(f"{piece} adversarial: cannot tell how much of the draft the last run read "
+                                    f"({before['detail']}), so a reconcile would stamp prose nobody reviewed. {rerun}")
+            if share > REWRITE_LIMIT:
+                raise WorkflowError(f"{piece} adversarial: {share:.0%} of the draft is prose the last run did not read "
+                                    f"(the limit is {REWRITE_LIMIT:.0%}), so a reconcile would stamp a rewrite nobody "
+                                    f"reviewed. {rerun}")
+            if record:
+                text = f"{record}\n\n{text}"
+        day = now()[:10]
+        heading = "## Resolution ledger" if artifact == "adversarial" else "## Reconciled with the draft"
+        body = _STAMP_LINE.sub("", text).strip()
+        # A reconcile answers for the prose, never the layout: it keeps the last run's attestation as it was, so a
+        # gate on this report still refuses bytes no reviewer read; only a fresh run moves it (sd:10719).
+        kept, shown = _attested(text), _attested(text, "title")
+        layout = (f" index={kept}" if kept else "") + (f" title={shown}" if shown else "")
+        _write_report(snapshot["path"].with_name(name),
+                      f"<!-- reconciled-with-draft: {digest} on {day} gen={row['gate_generation']}{layout} -->\n\n"
+                      f"{body}\n\n{heading} — {day}\n\n{note}\n")
+        if candidate is not None:
+            candidate.unlink(missing_ok=True)
+        return {"piece": piece, "artifact": artifact, "digest": digest, "was": before}
 
 
 def change_stage(connection: sqlite3.Connection, item: int, target: str, *, actor: str = "human", who: str,

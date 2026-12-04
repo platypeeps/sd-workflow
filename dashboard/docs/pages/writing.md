@@ -58,13 +58,15 @@ Draft's refresh reads the pieces again and its view is Show draft.
 Adversarial's refresh is Refresh review. Research's and Fact-check's
 are Refresh research and Refresh fact-check (sd:11632): each asks, then
 posts Fix with `{"refresh": "research"}` or `{"refresh": "factcheck"}`,
-and claude runs the skill in the piece's repository. Research stamps
-`research.md` with `sd writing reconcile`; Fact-check saves its ledger
-as `fact-check.md` and records the verdict with `sd writing gate`,
-since the lamps read those. Each brief names the draft's digest at
-launch as `--reviewed-digest`: `sd writing reconcile` stamps nothing,
-and the gate refuses Fact-check's record, when the draft changed
-during the run. Research runs before a
+and claude runs the skill in the piece's repository. Fix first saves
+the last report outside the repository. The session never writes the
+report: it writes `.research.md.refresh` or `.fact-check.md.refresh`
+beside it, opened by a stamp of the draft digest and `index.md` bytes
+at launch. `sd writing reconcile` (Research) or `sd writing gate`
+(Fact-check) then checks that file against the piece as it is and
+installs it, in one transaction. It refuses, and the report stays as
+it was, when the draft or the `index.md` bytes changed during the run
+or a publication claim owns the piece. Research runs before a
 draft exists and then stamps nothing. Fact-check is off until a draft
 and `research.md` exist: its gate record needs both. The piece's
 `refreshing` says when a run started; it is off until the report lands,

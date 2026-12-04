@@ -96,52 +96,45 @@ APPLY = ("Apply the adversarial review of piece sd:{id}. Read `sd task show {id}
 #: what the lamp reads, not only the skill's answer: research.md stamped with `sd writing reconcile`, and fact-check.md
 #: with its verdict recorded by `sd writing gate`. The piece is checked against `PIECE` first. `{digest}` is the draft's
 #: digest at launch: a session certifies only the draft it read, never one edited during the run (build/sd-2906 review).
-#: The report in the repository may hold the operator's corrections, so no step overwrites it before the new one is
-#: accepted (lane review of sd:11506, round 11): `start` saves it outside the repository before the launch, on every
-#: path; the session writes `{candidate}` beside it and renames it in only once the draft is still `{digest}`; a record
-#: refused after the rename puts `{backup}` back. The rename is in the report's own folder, so it is atomic.
-#: The install runs behind `{guard}` (build/sd-2906 review): the digest ignores whitespace and the text above the
-#: draft, so the guard also binds index.md's bytes at launch, and it refuses once a publication claim owns the piece.
-ACCEPT = ("Install the new report and record it in one line, behind the guard that opens it: ")
-REFUSED = ("When the guard prints `refresh not accepted`, the piece moved during the run: delete {candidate}, leave "
-           "{report} as it is, record nothing and say so. ")
-#: The guard, run as `sd writing get --piece P --json | python3 -c GUARD <index.md> <digest> <sha256>`: it exits
-#: non-zero, saying why, when the draft digest, index.md's bytes or the piece's publication ownership moved since launch.
-GUARD = ('import hashlib, json, sys; index, digest, sha = sys.argv[1:4]; state = json.load(sys.stdin)["writing"]; '
-         'moved = [why for why, bad in (("the draft digest", (state["gates"]["digest"] or "") != digest), '
-         '("the index.md bytes", hashlib.sha256(open(index, "rb").read()).hexdigest() != sha), '
-         '("a publication claim owns the piece", any(claim.get("active") for claim in state.get("publications") or []))) '
-         'if bad]; sys.exit("refresh not accepted: " + ", ".join(moved) + " changed" if moved else 0)')
+#: The report in the repository may hold the operator's corrections, so no session writes it (lane review of
+#: sd:11506, round 11; build/sd-2906 review, round 3). `start` saves it outside the repository before the launch, on
+#: every path. The session writes `{candidate}` beside it, opened by `{stamp}`: the draft digest and index.md's bytes
+#: at launch, since the digest ignores whitespace and the text above the draft. The recording verb then checks the
+#: candidate against the piece as it is (publication claim, digest, bytes) and installs it, in its one transaction;
+#: a refusal leaves the report as it was. No brief checks and then moves a file: that is two steps.
+REFUSED = ("When it refuses, the piece moved during the run or a publication owns it: delete {candidate}, leave "
+           "{report} as it is, say so, and install or record no other way. ")
+STAMPED = ("Make this line the first line of {candidate}, exactly as written: `{stamp}`. It names the draft and the "
+           "index.md bytes this run reads. ")
 REFRESH = {
     "research": ("research.md", (
         "{saved}Use the sd-research skill with `piece={piece}` on piece sd:{id}, but have it write its report to "
-        "{candidate}, not to {report}: the report in the repository stays as it is until the new one is accepted. "
+        "{candidate}, not to {report}: no step of yours writes {report}. " + STAMPED +
         "Skip its stage step: leave its stage as it is. Write which claims this run added and where each is sourced "
-        "to a note file outside the repository. " + ACCEPT +
-        "`{guard} && mv {candidate} {report} && sd writing reconcile --piece {piece} --artifact research --note-file <file> "
-        "--reviewed-digest {digest}`. " + REFUSED + "When reconcile refuses or does not finish, {restore}, say so, and "
-        "stamp no other way. Commit nothing, stage nothing and publish nothing.")),
+        "to a note file outside the repository. Then run `sd writing reconcile --piece {piece} --artifact research "
+        "--note-file <file> --reviewed-digest {digest}`: it checks {candidate} against the piece as it is then, and "
+        "installs and stamps it in one step. " + REFUSED + "Commit nothing, stage nothing and publish nothing.")),
     "factcheck": ("fact-check.md", (
         "{saved}Use the sd-fact-check skill with `input={folder}/{piece}/index.md` on piece sd:{id}. Save its whole "
-        "claim ledger to {candidate}, not to {report}: the ledger in the repository stays as it is until the new one "
-        "is accepted. Write one finding per claim that is not supported, as a JSON list "
+        "claim ledger to {candidate}, not to {report}: no step of yours writes {report}. " + STAMPED +
+        "Write one finding per claim that is not supported, as a JSON list "
         "`[{{\"id\": \"C1\", \"disposition\": \"open\"}}]`, to a file outside the repository, `[]` for none. The "
-        "gate's flag takes the JSON itself, not a file name; pass only when every claim is supported. " + ACCEPT +
-        "`{guard} && mv {candidate} {report} && sd writing gate --piece {piece} --artifact fact-check --verdict pass|fail "
-        "--findings-json \"$(cat <file>)\" --reason '<one line>' --reviewed-digest {digest}`. " + REFUSED +
-        "When the gate refuses or does not finish, {restore}, record nothing else and say so. "
+        "gate's flag takes the JSON itself, not a file name; pass only when every claim is supported. Then run "
+        "`sd writing gate --piece {piece} --artifact fact-check --verdict pass|fail "
+        "--findings-json \"$(cat <file>)\" --reason '<one line>' --reviewed-digest {digest}`: it checks {candidate} "
+        "against the piece as it is then, and installs and records it in one step. " + REFUSED +
         "Edit nothing else. Commit nothing, stage nothing and publish nothing.")),
 }
-#: Research with no draft yet: `sd writing reconcile` needs one to stamp against, so the run stamps nothing; the last
-#: report is still saved first and replaced only by the rename.
+#: Research with no draft yet: there is nothing to stamp, so the verb installs the candidate as it is, and only
+#: while the piece still has no draft and no publication claim.
 UNDRAFTED = ("{saved}Use the sd-research skill with `piece={piece}` on piece sd:{id}, but have it write its report to "
-             "{candidate}, not to {report}. Skip its stage step: leave its stage as it is. When it has finished, "
-             "install it behind the guard: `{guard} && mv {candidate} {report}`. " + REFUSED + "The piece has no draft yet, so stamp nothing: a later "
-             "Refresh research stamps the report once a draft exists. Commit nothing, stage nothing and publish nothing.")
-#: What a refresh's session is told of the report `start` saved, or of none.
-SAVED = "The last {name} is saved at {backup}; it is the copy to restore. "
-RESTORE = "put the last report back with `cp {backup} {candidate} && mv {candidate} {report}`"
-NONE_SAVED = "delete {report}: there was none before this run"
+             "{candidate}, not to {report}: no step of yours writes {report}. Skip its stage step: leave its stage as "
+             "it is. The piece has no draft yet, so nothing is stamped: run `sd writing reconcile --piece {piece} "
+             "--artifact research --note 'no draft yet' --reviewed-digest ''`, which installs {candidate} as it is; a "
+             "later Refresh research stamps the report once a draft exists. " + REFUSED +
+             "Commit nothing, stage nothing and publish nothing.")
+#: What a refresh's session is told of the report `start` saved.
+SAVED = "The last {name} is saved at {backup}, a copy for the operator; leave it. "
 PIECE = re.compile(r"[0-9]{4}/[A-Za-z0-9][A-Za-z0-9._-]*")
 #: How long a started refresh counts as running when its report has not landed: a session that died frees the gate.
 RUNNING = 3600
@@ -184,19 +177,16 @@ def row_prompt(kind: str, *, source: str = "") -> str:
 
 
 def prompt(kind: str, item: int, *, grill: str | None = None, apply: bool = False, refresh: str | None = None,
-           piece: str = "", folder: str = "content", digest: str = "", backup: str = "", index: str = "") -> str:
+           piece: str = "", folder: str = "content", digest: str = "", backup: str = "", stamp: str = "") -> str:
     """The text the new session starts on: a piece's gate refresh, grill step or Apply review, a debug session for a
     report, else a builder."""
     if refresh:
         name = REFRESH[refresh][0]
         report, candidate = f"{folder}/{piece}/{name}", f"{folder}/{piece}/.{name}.refresh"
         values = {"name": name, "report": report, "candidate": candidate, "backup": shlex.quote(backup)}
-        restore = (RESTORE if backup else NONE_SAVED).format(**values)
-        guard = (f"sd writing get --piece {piece} --json | python3 -c {shlex.quote(GUARD)} "
-                 f"{folder}/{piece}/index.md {shlex.quote(digest)} {index}")
         text = REFRESH[refresh][1] if digest else UNDRAFTED
         return text.format(piece=piece, folder=folder, id=int(item), digest=digest, report=report, candidate=candidate,
-                           restore=restore, guard=guard, saved=SAVED.format(**values) if backup else "")
+                           stamp=stamp, saved=SAVED.format(**values) if backup else "")
     text = {"ask": GRILL, "apply": ANSWERS}.get(grill) or (APPLY if apply else DEBUG if kind == "report" else BUILD)
     return text.format(id=int(item))
 
@@ -245,7 +235,7 @@ def start(connection, item: int, *, expected_revision: str, who: str, grill: str
             _grillable(row, state["notes"], grill)
         if apply:
             _reviewed(connection, row)
-        digest, index = _refreshable(connection, row, state["notes"], refresh) if refresh else ("", "")
+        digest, stamp = _refreshable(connection, row, state["notes"], refresh) if refresh else ("", "")
         directory = checkout(row)
         session = (f"refresh-{refresh}" if refresh else {"ask": "grill", "apply": "apply-answers"}.get(grill)
                    or ("apply-review" if apply else "debug" if row["kind"] == "report" else "builder"))
@@ -257,7 +247,7 @@ def start(connection, item: int, *, expected_revision: str, who: str, grill: str
         backup = _save_report(row, refresh) if refresh else ""
         pane = _launch(directory, f"sd-{item}", prompt(row["kind"], item, grill=grill, apply=apply, refresh=refresh,
                                                         piece=row.get("piece") or "", folder=folder,
-                                                        digest=digest, backup=backup, index=index))
+                                                        digest=digest, backup=backup, stamp=stamp))
         if isinstance(pane, tuple):
             return _noted(connection, item, who, *pane)
         where = paths.key(str(directory))
@@ -301,8 +291,8 @@ def _grillable(row: dict, notes: list[dict], grill: str) -> None:
 
 def _refreshable(connection, row: dict, notes: list[dict], gate: str) -> tuple[str, str]:
     """A gate refresh's item: a piece with a well-formed name and no refresh of that gate running; else `WorkflowError`.
-    Returns the draft's digest now, "" when it has no draft, and index.md's sha256, from one read: the pair the
-    session's guard compares before it installs a report."""
+    Returns the draft's digest now, "" when it has no draft, and the stamp line that opens the session's report: that
+    digest and index.md's sha256, from one read. The recording verb refuses a report whose stamp is not the piece's."""
     from sd_db import writing
 
     if row["kind"] != "idea" or row.get("piece") is None:
@@ -326,7 +316,9 @@ def _refreshable(connection, row: dict, notes: list[dict], gate: str) -> tuple[s
     digest = snapshot["digest"]
     if gate == "factcheck" and not digest:
         raise workflow.WorkflowError(f"{row['piece']} has no draft to check; write its '## Draft' first")
-    return digest, snapshot["hashes"]["index"]
+    day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    return digest, (f"<!-- reconciled-with-draft: {digest} on {day} gen={row['gate_generation']} "
+                    f"index={snapshot['hashes']['index']} -->" if digest else "")
 
 
 def _save_report(row: dict, gate: str) -> str:

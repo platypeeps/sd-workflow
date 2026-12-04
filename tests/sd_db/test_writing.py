@@ -1267,6 +1267,125 @@ class ReviewCompanions(WritingCase):
             self.reconcile("research")
 
 
+class RefreshedReports(WritingCase):
+    """Review of build/sd-2906, round 3, class: acceptance checked apart from the write it guards. A refresh session
+    leaves its new report as `.<report>.refresh`; the recording verb checks it against the piece as it is inside its
+    own transaction (publication claim, draft digest, index.md bytes) and installs it there, or changes nothing."""
+
+    def candidate(self, name, body="A new report.\n", stamp=True, digest=None):
+        index = hashlib.sha256(self.index.read_bytes()).hexdigest()
+        line = f"<!-- reconciled-with-draft: {digest or self.digest} on 2026-12-04 gen=0 index={index} -->\n\n"
+        path = self.folder / f".{name}.refresh"
+        path.write_text((line if stamp else "") + body)
+        return path
+
+    def claim(self):
+        self.db.execute("INSERT INTO publication_claim (id, item, active_item, payload, state, created_at, updated_at) "
+                        "VALUES ('claim-1', ?, ?, '{}', '{\"phase\": \"publishing\"}', ?, ?)",
+                        (self.item, self.item, now(), now()))
+        self.db.commit()
+
+    def record(self, name, digest=None):
+        digest = self.digest if digest is None else digest
+        if name == "fact-check.md":
+            return record_gate(self.db, self.item, "fact-check", verdict="pass", findings=[], reason="Reviewed",
+                               reviewed_digest=digest, who="operator")
+        return reconcile_companion(self.db, self.item, "research", note="Sourced.", reviewed_digest=digest)
+
+    def test_the_recording_verb_installs_the_candidate_it_checked(self):
+        for name in ("research.md", "fact-check.md"):
+            with self.subTest(name=name):
+                candidate = self.candidate(name)
+                self.record(name)
+                self.assertFalse(candidate.exists())
+                self.assertIn("A new report.", (self.folder / name).read_text())
+                self.assertIn(f"index={hashlib.sha256(self.index.read_bytes()).hexdigest()}", (self.folder / name).read_text())
+        problems = readiness(self.db, self.item)["problems"]
+        self.assertNotIn("research.md is missing, unstamped or stale against this draft", problems)
+        self.assertNotIn("fact-check has no explicit current gate record; record its verdict and findings", problems)
+        gate = json.loads(self.db.execute("SELECT fields FROM item WHERE id=?", (self.item,)).fetchone()["fields"])
+        self.assertEqual(gate["writing_gates"]["fact-check"]["evidence_sha256"],
+                         hashlib.sha256((self.folder / "fact-check.md").read_bytes()).hexdigest())
+
+    def refused(self, name, pattern, digest=None):
+        """The verb refuses, and the report and its candidate are as they were."""
+        report, candidate = self.folder / name, self.folder / f".{name}.refresh"
+        before = (report.read_bytes(), candidate.read_bytes() if candidate.is_file() and not candidate.is_symlink() else None)
+        with self.assertRaisesRegex(WorkflowError, pattern):
+            self.record(name, digest)
+        self.assertEqual(report.read_bytes(), before[0])
+        if before[1] is not None:
+            self.assertEqual(candidate.read_bytes(), before[1])
+
+    def test_an_edit_that_keeps_the_digest_is_refused(self):
+        """The digest ignores whitespace and the text above the draft; the candidate names the bytes it read."""
+        for name in ("research.md", "fact-check.md"):
+            for edit in (lambda text: text.replace("A claim.", "A\nclaim."), lambda text: text.replace("A piece", "Another")):
+                with self.subTest(name=name):
+                    original = self.index.read_text()
+                    self.candidate(name)
+                    self.index.write_text(edit(original))
+                    self.assertEqual(readiness(self.db, self.item)["digest"], self.digest)
+                    self.refused(name, "index.md bytes changed after the review")
+                    self.index.write_text(original)
+
+    def test_a_draft_that_moved_is_refused(self):
+        for name in ("research.md", "fact-check.md"):
+            with self.subTest(name=name):
+                original = self.index.read_text()
+                self.candidate(name)
+                self.index.write_text(original.replace("A claim.", "Another claim."))
+                self.refused(name, "nothing was stamped|must match the current draft|stamp is stale")
+                self.index.write_text(original)
+
+    def test_a_publication_claim_taken_during_the_run_is_refused(self):
+        for name in ("research.md", "fact-check.md"):
+            self.candidate(name)
+        self.claim()
+        for name in ("research.md", "fact-check.md"):
+            with self.subTest(name=name):
+                self.refused(name, "publication claim claim-1 owns this piece")
+
+    def test_a_candidate_that_names_no_bytes_or_another_draft_is_refused(self):
+        for name in ("research.md", "fact-check.md"):
+            with self.subTest(name=name, case="unstamped"):
+                self.candidate(name, stamp=False)
+                self.refused(name, "names no index.md bytes")
+            with self.subTest(name=name, case="another draft"):
+                self.candidate(name, digest="0" * 12)
+                self.refused(name, "stamp is stale|read draft 000000000000")
+            with self.subTest(name=name, case="symlink"):
+                outside = self.root / "elsewhere.md"
+                outside.write_text("Not this repository's\n")
+                (self.folder / f".{name}.refresh").unlink()
+                (self.folder / f".{name}.refresh").symlink_to(outside)
+                self.refused(name, "is not a plain file")
+                (self.folder / f".{name}.refresh").unlink()
+
+    def test_research_with_no_draft_installs_unstamped_and_only_while_no_claim_owns_the_piece(self):
+        drafted = self.index.read_text()
+        self.index.write_text(drafted.split("## Draft", 1)[0] + "Notes only.\n")
+        candidate = self.candidate("research.md", stamp=False)
+        self.claim()
+        self.refused("research.md", "publication claim claim-1 owns this piece", digest="")
+        self.db.execute("DELETE FROM publication_claim")
+        self.db.commit()
+        # A session that read a draft which is gone installs nothing.
+        self.refused("research.md", "nothing was stamped", digest=self.digest)
+        self.record("research.md", digest="")
+        self.assertFalse(candidate.exists())
+        self.assertEqual((self.folder / "research.md").read_text(), "A new report.\n")
+        # A draft written during a no-draft run: the session read none, so nothing is installed.
+        self.index.write_text(drafted)
+        self.candidate("research.md", "Another report.\n", stamp=False)
+        self.refused("research.md", "nothing was stamped", digest="")
+        # With no candidate, no draft still has nothing to reconcile.
+        (self.folder / ".research.md.refresh").unlink()
+        self.index.write_text(drafted.split("## Draft", 1)[0] + "Notes only.\n")
+        with self.assertRaisesRegex(WorkflowError, "no '## Draft' section to reconcile against"):
+            reconcile_companion(self.db, self.item, "research", note="Sourced.")
+
+
 class WorktreeCheckout(WritingCase):
     """A writer in a linked worktree reads its own files under the registered row (sd:2024)."""
 
