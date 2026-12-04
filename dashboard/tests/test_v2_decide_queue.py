@@ -183,6 +183,14 @@ for (const [id, key] of acts) {{
         out = self.run_page(f"R.off = ['idea.promote', 'idea.park', 'idea.decline'].map(id => C.offWhy(cmd(id), C.get('idea:{self.old}')));")
         self.assertEqual(set(out["R"]["off"]), {"a blog-idea row moves by its stage: open its page"})
 
+    def test_a_writing_piece_offers_neither_promote_nor_park(self):
+        # Lead review of sd:11216: the server refuses both for a piece (workflow.py: its kind stays idea, and it parks
+        # through its own control, which moves its file), so the card must not offer them.
+        row = next(r for r in self.doc["rows"] if r["id"] == self.old)
+        row["piece"] = "2026-12-01-a-post"
+        out = self.run_page(f"R.off = ['idea.promote', 'idea.promote-linked', 'idea.park'].map(id => C.offWhy(cmd(id), C.get('idea:{self.old}')));")
+        self.assertEqual(set(out["R"]["off"]), {"a writing piece moves through sd writing: open its page"})
+
     def test_followups_split_who_owes_with_the_overdue_row_first(self):
         out = self.run_page(f"""R.owe = ELS['owe-list'].html; R.owed = ELS['owed-list'].html; R.tally = ELS['owe-tally'].html;
 R.nudge = [C.offWhy(cmd('followup.nudge'), C.get('followup:{self.theirs}')), C.offWhy(cmd('followup.nudge'), C.get('followup:{self.mine}'))];

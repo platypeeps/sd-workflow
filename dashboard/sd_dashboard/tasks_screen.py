@@ -199,7 +199,7 @@ def _rows(connection, rows, found, *, now: str) -> list[dict]:
             "id": row["id"], "title": row["title"], "kind": row["kind"], "status": row["status"],
             "priority": row["priority"], "due": row["due"],
             "repo": label(row["repo"]) if row["repo"] else None, "repo_path": row["repo"],
-            "recurrence": row["recurrence"], "recurrence_anchor": state["item"]["recurrence_anchor"],
+            "recurrence": row["recurrence"], "piece": row["piece"], "recurrence_anchor": state["item"]["recurrence_anchor"],
             # pack sd:5648: the lead in days (None is 0), and the day a scheduled occurrence opens. A store before 041 or
             # a pack before sd:5648 has neither: None and 0, and `_document`'s `lead` turns the Lead field off.
             "recurrence_lead": state["item"].get("recurrence_lead"),

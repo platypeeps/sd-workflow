@@ -51,6 +51,8 @@ addEventListener('DOMContentLoaded', () => {
 
   // ---------- Ideas ----------
   const vaultWhy = t => vault(t) ? `a ${t.base} row moves by its stage: open its page` : true;
+  // A writing piece keeps kind idea and parks through its own control, which moves its file (lead review of sd:11216).
+  const pieceWhy = t => t.piece != null ? 'a writing piece moves through sd writing: open its page' : vaultWhy(t);
   // Closing a repeating row opens its next occurrence and moves the rule there, so a move back leaves two open rows:
   // that close asks first and offers no Undo, as Tasks' Done → next occurrence does (class pass of sd:11216).
   const repeats = t => !!t.recurrence;
@@ -61,17 +63,17 @@ addEventListener('DOMContentLoaded', () => {
     // (sd:5142), and a move back to kind idea must clear it in the same edit (workflow.REPO_LESS_KINDS): no one edit
     // undoes that idea's Promote, so it takes Promote → task, which asks first and offers no Undo.
     { id: 'idea.promote', on: 'idea', label: 'Promote', does: 'Makes the idea a task; Undo makes it an idea again.', key: 'p', risk: 'undo',
-      when: o => vaultWhy(o.row) !== true ? vaultWhy(o.row) : linked(o.row) ? 'it has a repository: Promote → task moves it' : true,
+      when: o => pieceWhy(o.row) !== true ? pieceWhy(o.row) : linked(o.row) ? 'it has a repository: Promote → task moves it' : true,
       cli: o => `sd task edit ${o.row.id} --kind task`,
       run: o => edit(o.row, { kind: 'task' }).then(leave(o.row, `Promoted to a task · ${o.label}`)),
       undo: o => edit(o.row, { kind: 'idea' }).then(back(o.row)) },
     { id: 'idea.promote-linked', on: 'idea', label: 'Promote → task', does: 'Makes this idea, which has a repository, a task in it.', key: 'p', risk: 'confirm', executes: true,
-      when: o => vaultWhy(o.row) !== true ? vaultWhy(o.row) : linked(o.row) || 'it has no repository: Promote moves it',
+      when: o => pieceWhy(o.row) !== true ? pieceWhy(o.row) : linked(o.row) || 'it has no repository: Promote moves it',
       cli: o => `sd task edit ${o.row.id} --kind task`,
       consequence: o => `Makes ${o.label} a task in ${o.row.repo || o.row.repo_path}. A task goes back to an idea only without its repository, so there is no Undo: the Kind field on its page moves it back and clears the repository.`,
       run: o => edit(o.row, { kind: 'task' }).then(leave(o.row, `Promoted to a task · ${o.label}`)) },
     { id: 'idea.park', on: 'idea', label: 'Park', does: 'Parks the idea; Undo unparks it.', key: 'k', risk: 'undo',
-      when: o => vaultWhy(o.row), cli: o => `sd task edit ${o.row.id} --park`,
+      when: o => pieceWhy(o.row), cli: o => `sd task edit ${o.row.id} --park`,
       run: o => edit(o.row, { parked_at: new Date().toISOString() }).then(leave(o.row, `Parked · ${o.label}`)),
       undo: o => edit(o.row, { parked_at: null }).then(back(o.row)) },
     { id: 'idea.decline', on: 'idea', label: 'Decline', does: 'Closes the idea as done; Undo opens it again.', key: 'd', risk: 'undo',
