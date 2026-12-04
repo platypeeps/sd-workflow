@@ -49,7 +49,7 @@ class OneRevisionReadPerPage(ScreenCase):
         for item in ids:
             state = workflow.item_state(self.connection, item)
             expected[item] = (state["revision"], [n["id"] for n in state["notes"]
-                                                  if n["kind"] == "followup" and not n["resolved_at"]])
+                                                  if n["kind"] == "action" and not n["resolved_at"]])
         rows, reads = self.traced(lambda: reports_screen._reports(self.connection))
         self.assertEqual({row["id"]: (row["revision"], row["followups"]) for row in rows}, expected)
         self.assertEqual(len(expected[ids[0]][1]), 2)

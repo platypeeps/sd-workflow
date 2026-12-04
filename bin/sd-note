@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Write a followup to the row, so a session that dies does not take it with it.
+"""Write an action note to the row, so a session that dies does not take it with it.
 
 A followup named in conversation lives in the conversation. Compact it, kill
 the session, and the work is gone -- which is item A's criterion 29: a session
@@ -11,7 +11,7 @@ So this writes one row per followup, as it is named, and
 `bin/sd-handoff-restore` reads them back on the next start. A row survives a
 kill because it was never in the session.
 
-`sd_db.add_note(kind='followup')` is the write and it is not new; the
+`sd_db.add_note(kind='action')` is the write and it is not new; the
 vocabulary is the `CHECK` on `note.kind` in the schema. What is new is that
 anything in this pack calls it. `--resolve` closes one with `resolve_note`,
 which is how a followup stops being handed to the next session: when the work
@@ -80,11 +80,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="sd-note", description=__doc__.splitlines()[0],
                                      epilog="Exit codes: 0 done, 1 refused, 2 usage.")
     verbs = parser.add_subparsers(dest="verb", required=True)
-    add = verbs.add_parser("add", help="write a followup against a work item")
+    add = verbs.add_parser("add", help="write an action note against a work item")
     add.add_argument("body", help="what is left to do, in one line")
     add.add_argument("--item", required=True, help="work-item directory name")
     add.add_argument("--kind", default=sd_handoff_rows.FOLLOWUP,
-                     help="note kind (default: followup)")
+                     help="note kind (default: action)")
     add.set_defaults(handler=cmd_write)
     sd_notes.add_verbs(verbs)
     return parser

@@ -113,7 +113,7 @@ class RowCase(unittest.TestCase):
         )
 
     def followup(self, item: int, body: str) -> int:
-        return sd_db.add_note(self.connection, item, "followup", body)
+        return sd_db.add_note(self.connection, item, "action", body)
 
     def read(self) -> list[str]:
         """What the restore hook injects for this checkout: `note_brief`'s lines."""
@@ -223,7 +223,7 @@ class TheRenderedShape(RowCase):
         note = self.followup(item, "close me")
         bullets = [line for line in self.read() if line.startswith("- [")]
         self.assertEqual(len(bullets), 1, bullets)
-        self.assertTrue(bullets[0].startswith(f"- [followup #{note} "), bullets)
+        self.assertTrue(bullets[0].startswith(f"- [action #{note} "), bullets)
         self.assertTrue(bullets[0].endswith("] close me"), bullets)
 
 
@@ -550,7 +550,7 @@ class TheWriter(RowCase):
         self.item()
         code, out, err = self.note(["add", "wire the hook", "--item", "an-item"])
         self.assertEqual(code, 0, err)
-        self.assertIn("followup [", out)
+        self.assertIn("action [", out)
         self.assertIn("wire the hook", "\n".join(self.read()))
 
     def test_an_unknown_item_directory_refuses_and_writes_nothing(self):
@@ -638,7 +638,7 @@ class TheLister(RowCase):
         self.assertEqual(lines[0], f"checkout sd:{item} an-item (in_progress): 4 notes, oldest first")
         # The opening `status_change` `create_item` writes is history too.
         self.assertTrue(lines[1].startswith("- [status_change #"), lines)
-        self.assertRegex(lines[2], rf"^- \[followup #{first} \d{{4}}-\d\d-\d\d, "
+        self.assertRegex(lines[2], rf"^- \[action #{first} \d{{4}}-\d\d-\d\d, "
                                    rf"resolved \d{{4}}-\d\d-\d\d\] wire the hook$")
         self.assertRegex(lines[3], rf"^- \[question #{question} [0-9-]+\] which tag\?$")
         self.assertEqual(lines[4:7], ["  the pin or HEAD", "  Option: Yes (Recommended)", "  Option: No"])

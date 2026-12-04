@@ -13,7 +13,7 @@ Budget: about 45 minutes. Follow `references/decide-ask-record.md` to decide, as
    - every parked item, with its open question notes: `sd store items --parked --belongs-to <repo>` for each repo, plus blocked items whose reason says Parked;
    - every build in `sd builds list` for these repos that is blocked, cancelled, or running with no recent beat;
    - every failed lane entry: in `sd today --here --all`, each `Queues` row with Queue `lane` and State `failed` or `skipped`, with its reason, code and step from `sd-ship -C <checkout> lane list` in that repo's checkout.
-     Read the Queues table and the lane, not each item's last note: the lane notes a stopped entry as a comment on a hub-hosted lane and as an open followup on any other, and either can sit behind a later note;
+     Read the Queues table and the lane, not each item's last note: the lane notes a stopped entry as a comment on a hub-hosted lane and as an open action note on any other, and either can sit behind a later note;
    - every open review advisory: the weekly "Open review advisories" items and any advisory finding a review report names but no item holds yet;
    - every filed advisory item, kind advisory: each open item whose ref starts with `advisory:`, in this repo and its companion repos.
      List them with `sd store items --open --belongs-to <repo> --json` for each repo and keep a row only when its `external_id` field starts with `advisory:`: that field holds the ref, and `--grep` reads titles, bodies and notes, not it.

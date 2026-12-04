@@ -4909,7 +4909,7 @@ def run_release(root: pathlib.Path, queue: Queue, environ: dict[str, str], acts:
     save_release(state)
     reason = str(state.get("reason") or "")
     if reason and reason != before.get("reason"):
-        default_note(chain["item"], f"Release: {reason}", main, "followup" if state.get("failed") else "comment")
+        default_note(chain["item"], f"Release: {reason}", main, "action" if state.get("failed") else "comment")
     return reason
 
 
@@ -4971,10 +4971,10 @@ def post_merge_stamp(row: dict[str, Any]) -> str:
 def note_post_merge(rows: list[dict[str, Any]], ran: str, main: pathlib.Path) -> str:
     """Note each row's item with `ran`, a comment when the target passed, else a followup naming its merge;
     `ran` with any failure."""
-    kind = "comment" if ran.startswith(POST_MERGE_PASSED) else "followup"
+    kind = "comment" if ran.startswith(POST_MERGE_PASSED) else "action"
     for row in rows:
         try:
-            stamp = post_merge_stamp(row) if kind == "followup" else ""
+            stamp = post_merge_stamp(row) if kind == "action" else ""
             written = default_note(row["item"], f"Post-merge: {ran}{stamp}", main, kind)
         except Exception as error:  # noqa: BLE001 -- the merge stands; the answer keeps what the note could not
             written = f"failed: {type(error).__name__}: {error}"
@@ -5131,7 +5131,7 @@ def note_ended(row: dict[str, Any], root: pathlib.Path, note: Note | None = None
     """
     if row.get("status") not in NOTED and not row.get("delivery_pending"):
         return {}
-    kind = "followup" if row.get("delivery_pending") else ended_kind(queue)  # the operator owes a step
+    kind = "action" if row.get("delivery_pending") else ended_kind(queue)  # the operator owes a step
     reason = next((line.strip() for line in str(row.get("reason") or "").splitlines() if line.strip()),
                   str(row.get("code") or "no reason recorded"))
     head = str(row.get("head") or row.get("expected_head") or "an unrecorded head")[:12]
@@ -5174,8 +5174,8 @@ def ended_kind(queue: Queue) -> str:
         if host is None or (host == this_host() and sd_gate_receipts.served_hub(database) is None):
             return "comment"
     except Exception:  # noqa: BLE001 -- unknown is not the hub's: the failure stays open
-        return "followup"
-    return "followup"
+        return "action"
+    return "action"
 
 
 def resolve_ended(row: dict[str, Any], queue: Queue) -> dict[str, str]:
@@ -5203,7 +5203,7 @@ def resolve_ended(row: dict[str, Any], queue: Queue) -> dict[str, str]:
         for item in items:
             try:
                 open_ids = [found["id"] for found in connection.execute(
-                    "SELECT id, session, body FROM note WHERE item = ? AND kind = 'followup' AND resolved_at IS NULL"
+                    "SELECT id, session, body FROM note WHERE item = ? AND kind = 'action' AND resolved_at IS NULL"
                     " ORDER BY id", (item,)) if lane_note(found["session"], found["body"])]
                 for number in open_ids:
                     writes.resolve_note(connection, number)

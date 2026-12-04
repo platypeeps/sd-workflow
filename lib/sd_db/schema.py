@@ -16,7 +16,7 @@ SCHEMA_DIR = Path(__file__).resolve().parent / "schema"
 
 #: The version this build of the library was written against. Bumped in the
 #: same commit that adds a migration file, and nowhere else.
-SCHEMA_VERSION = 55
+SCHEMA_VERSION = 56
 
 #: The storage tables. `report` is an `item.kind`
 #: value. The tuple is the document requirement 1 points at: a record kind

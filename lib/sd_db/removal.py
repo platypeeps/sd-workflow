@@ -426,7 +426,7 @@ def _item(connection, item, *, queue, pending, costs=None, removing=frozenset())
     for vote in _votes(connection, "SELECT key, repo FROM vote WHERE item=? ORDER BY repo, key", (item,)):
         refusals.append(_refusal("I11", "vote", vote["key"], f"vote {vote['key']} in {_quoted(vote['repo'])} links item {item}"))
     for note in notes:
-        if note["kind"] in ("followup", "question") and note["resolved_at"] is None:
+        if note["kind"] in ("action", "question") and note["resolved_at"] is None:
             refusals.append(_refusal("I7", "note", note["id"], f"note {note['id']} is an unresolved {note['kind']}"))
 
     if row["repo"] and row["path"] and (row["source"] == "docs/work" or row["path"].startswith("docs/work/")) \

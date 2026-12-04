@@ -402,7 +402,7 @@ def _block(connection, build, reason: str, stamp: str, *, note: bool) -> None:
     connection.execute("UPDATE build SET status = 'blocked', ended = ?, result = ? WHERE id = ?",
                        (stamp, reason, build["id"]))
     if note:
-        add_note(connection, build["item"], "followup",
+        add_note(connection, build["item"], "action",
                  f"{BLOCKED} {reason}. Read the log, then write the spec by hand or capture the item again.")
 
 

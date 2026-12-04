@@ -120,7 +120,7 @@ class Controls(unittest.TestCase):
         self.assertTrue(rule.startswith("--"))
         self.assertTrue(row.startswith(f"#{item} "), row)
         self.assertIn("fixture", row)
-        done = self.cli("reports", "acknowledge", str(item), "--resolve-followups", "--json")
+        done = self.cli("reports", "acknowledge", str(item), "--resolve-actions", "--json")
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(self.cli("reports", "list", "--open").stdout, "no open reports\n")
         self.assertEqual(json.loads(self.cli("reports", "list", "--open", "--json").stdout), [])
@@ -189,9 +189,9 @@ class Controls(unittest.TestCase):
             "reports", "acknowledge", report, "--if-revision", state["revision"], "--json"
         )
         self.assertEqual(refused.returncode, 1)
-        self.assertIn("resolve the report's followups", refused.stderr)
+        self.assertIn("resolve the report's actions", refused.stderr)
         self.assertNotIn("Traceback", refused.stderr)
-        [followup] = [note for note in state["notes"] if note["kind"] == "followup"]
+        [followup] = [note for note in state["notes"] if note["kind"] == "action"]
         resolved = self.cli("note", "resolve", str(followup["id"]))
         self.assertEqual(resolved.returncode, 0, resolved.stderr)
         resolved = self.cli("task", "show", report, "--json")
@@ -326,13 +326,13 @@ class Controls(unittest.TestCase):
         self.assertEqual((self.status(first), self.status(second)), ("done", "done"))
 
     def test_the_single_item_flags_are_refused_with_all_clean(self):
-        # `--if-revision` and `--resolve-followups` belong to the
+        # `--if-revision` and `--resolve-actions` belong to the
         # single-item verb. The bulk verb has no revision to check and never
         # touches a followup, so with `--all-clean` each is refused before the
         # store is opened rather than read and ignored (review of #1002).
         self.clean_reports()
         before = self.dump()
-        for form in (("--if-revision", "0" * 64), ("--resolve-followups",)):
+        for form in (("--if-revision", "0" * 64), ("--resolve-actions",)):
             with self.subTest(form=form):
                 refused = self.cli("reports", "acknowledge", "--all-clean", "--before", "2026-09-10", *form)
                 self.assertEqual(refused.returncode, 1, refused.stdout)
@@ -351,13 +351,13 @@ class Controls(unittest.TestCase):
 
         first, second = self.clean_reports()
         with contextlib.closing(sd_db.connect(home=self.home)) as connection:
-            add_note(connection, second, "followup", "look at this", session="example")
+            add_note(connection, second, "action", "look at this", session="example")
         human = self.cli("reports", "acknowledge", "--all-clean", "--before", "2026-09-10")
         self.assertEqual(human.returncode, 0, human.stderr)
         lines = human.stdout.rstrip("\n").splitlines()
         self.assertEqual(lines[0], "clean reports before 2026-09-10T00:00:00+00:00: 1 selected, 1 declined")
         self.assertIn(f"  selected fleet sd:{first}  {self.FILED}  alpha: run report", lines)
-        self.assertIn(f"  declined fleet sd:{second}: it has an unresolved followup", lines)
+        self.assertIn(f"  declined fleet sd:{second}: it has an unresolved action", lines)
         self.assertTrue(lines[-1].startswith(
             f"sd reports acknowledge --all-clean --before {self.CUTOFF} --apply --if-plan "), lines[-1])
 
@@ -406,7 +406,7 @@ class Controls(unittest.TestCase):
         def bulk(**flags):
             fields = dict(
                 control_group="reports", control_action="acknowledge", item=None, if_revision=None,
-                resolve_followups=False, json=True, all_clean=True, before="2026-09-10",
+                resolve_actions=False, json=True, all_clean=True, before="2026-09-10",
                 apply=False, if_plan=None, who=None,
             )
             return argparse.Namespace(**{**fields, **flags})
@@ -424,7 +424,7 @@ class Controls(unittest.TestCase):
         failed = self.cli(*self.ingest("failed", 1, "boom\n"))
         self.assertEqual(failed.returncode, 0, failed.stderr)
         state = json.loads(failed.stdout)
-        [followup] = [note for note in state["notes"] if note["kind"] == "followup"]
+        [followup] = [note for note in state["notes"] if note["kind"] == "action"]
         self.assertEqual((followup["session"], followup["resolved_at"]), ("cron", None))
         return str(state["item"]["id"]), state["revision"], followup["id"]
 
@@ -433,13 +433,13 @@ class Controls(unittest.TestCase):
         self.assertEqual(shown.returncode, 0, shown.stderr)
         state = json.loads(shown.stdout)
         return state["item"]["status"], [(note["id"], note["session"], note["resolved_at"] is not None)
-                                         for note in state["notes"] if note["kind"] == "followup"]
+                                         for note in state["notes"] if note["kind"] == "action"]
 
     def test_reopen_undoes_an_acknowledge(self):
         """sd:3504. The dashboard's Undo had no CLI: `sd reports reopen` is it."""
         report, revision, _ = self.failed_run()
         done = self.cli("reports", "acknowledge", report, "--if-revision", revision,
-                        "--resolve-followups", "--json")
+                        "--resolve-actions", "--json")
         self.assertEqual(done.returncode, 0, done.stderr)
         stale = self.cli("reports", "reopen", f"sd:{report}", "--if-revision", revision, "--json")
         self.assertEqual(stale.returncode, 1, stale.stdout)
@@ -457,7 +457,7 @@ class Controls(unittest.TestCase):
         refused = self.cli("reports", "acknowledge", report, "--if-revision", revision, "--json")
         self.assertEqual(refused.returncode, 1)
         self.assertIn(
-            f"resolve the report's followups before acknowledging it: resolve followup {note}",
+            f"resolve the report's actions before acknowledging it: resolve action {note}",
             refused.stderr,
         )
         self.assertNotIn("Traceback", refused.stderr)
@@ -466,14 +466,14 @@ class Controls(unittest.TestCase):
         # With the flag, one call resolves that note and finishes the report,
         # and the status note says which note it resolved.
         result = self.cli(
-            "reports", "acknowledge", report, "--if-revision", revision, "--resolve-followups", "--json"
+            "reports", "acknowledge", report, "--if-revision", revision, "--resolve-actions", "--json"
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         state = json.loads(result.stdout)
         self.assertEqual(state["item"]["status"], "done")
         self.assertEqual(self.followups(report), ("done", [(note, "cron", True)]))
         self.assertIn(
-            f"planning -> done by {getpass.getuser()}: resolved followup {note}",
+            f"planning -> done by {getpass.getuser()}: resolved action {note}",
             [entry["body"] for entry in state["notes"] if entry["kind"] == "status_change"],
         )
 
@@ -481,17 +481,17 @@ class Controls(unittest.TestCase):
         # sd:4722: the flag covers every open followup the report owns.
         report, revision, cron = self.failed_run()
         noted = self.cli(
-            "task", "note", report, "--kind", "followup", "--body", "check the disk too",
+            "task", "note", report, "--kind", "action", "--body", "check the disk too",
             "--if-revision", revision, "--json",
         )
         self.assertEqual(noted.returncode, 0, noted.stderr)
         owed = json.loads(noted.stdout)["note"]["id"]
         refused = self.cli("reports", "acknowledge", report, "--json")
         self.assertEqual(refused.returncode, 1)
-        self.assertIn(f"resolve followup {owed}", refused.stderr)
+        self.assertIn(f"resolve action {owed}", refused.stderr)
         self.assertNotIn("Traceback", refused.stderr)
         self.assertEqual(self.followups(report)[0], "planning")
-        done = self.cli("reports", "acknowledge", report, "--resolve-followups", "--json")
+        done = self.cli("reports", "acknowledge", report, "--resolve-actions", "--json")
         self.assertEqual(done.returncode, 0, done.stderr)
         status, notes = self.followups(report)
         self.assertEqual(status, "done")
@@ -499,7 +499,7 @@ class Controls(unittest.TestCase):
 
     def test_the_flag_refuses_a_library_without_the_keyword_naming_the_provisioner(self):
         # A library that predates system #394 takes no
-        # `resolve_followups`; the flag must not reach it as a
+        # `resolve_actions`; the flag must not reach it as a
         # TypeError. The verb runs in-process here so the library function can
         # be replaced by one with the old signature.
         report, revision, note = self.failed_run()
@@ -509,7 +509,7 @@ class Controls(unittest.TestCase):
 
         args = argparse.Namespace(
             control_group="reports", control_action="acknowledge", item=int(report),
-            if_revision=revision, resolve_followups=True, json=True,
+            if_revision=revision, resolve_actions=True, json=True,
             all_clean=False, before=None, apply=False, if_plan=None, who=None,
         )
         from sd_db import reporting
@@ -521,7 +521,7 @@ class Controls(unittest.TestCase):
                 sd_controls.run(args)
         self.assertEqual(
             str(raised.exception),
-            "this sd_db takes no --resolve-followups; "
+            "this sd_db takes no --resolve-actions; "
             "run bin/ and lib/ from one pack checkout",
         )
         self.assertEqual(self.followups(report), ("planning", [(note, "cron", False)]))

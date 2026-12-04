@@ -43,6 +43,10 @@
   and the Ready queue leaves it out (`sd task edit N --kind followup`).
 - `report`: a run report a scheduled job wrote. Open now: {count:report}.
 
+Work still owed on an item is an `action` note, not an item: `sd task note N TEXT --kind action` adds one,
+`sd note resolve NOTE` closes it, and a report's open action holds its Acknowledge until
+`sd reports acknowledge N --resolve-actions`. Migration 056 (sd:11276) renamed it from the `followup` note kind.
+
 ## How work flows
 
 - An item starts in planning. Triage makes it ready. A builder takes it in progress. The lane merges it, and it is done.

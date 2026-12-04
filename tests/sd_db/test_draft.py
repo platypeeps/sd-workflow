@@ -301,7 +301,7 @@ class Reap(Case):
         self.assertEqual(second[0]["retry"], None)
         self.assertEqual(self.db.execute("SELECT status FROM build WHERE id = ?", (build_id,)).fetchone()[0],
                          "blocked")
-        followups = [note["body"] for note in self.notes(item) if note["kind"] == "followup"]
+        followups = [note["body"] for note in self.notes(item) if note["kind"] == "action"]
         self.assertEqual(len(followups), 1)
         self.assertTrue(followups[0].startswith("Draft blocked: draft run"))
         self.assertEqual(self.status(item), "planning", "a blocked draft leaves the item planning")
