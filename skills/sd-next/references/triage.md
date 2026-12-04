@@ -67,6 +67,7 @@ Budget: about 45 minutes. Follow `references/decide-ask-record.md` to decide, as
    Run `sd builds build N` for every ready item, including items that were ready before this run.
    Press nothing in a repository that step 0 holds: step 4 asks first, then builds there.
    Filter on no list of builds first: the press refuses an item it cannot build, such as one already building, and writes nothing.
+   Press each item alone, one `sd builds build N` per item: a press that names several refuses them all when one waits, and builds none.
    Report a refusal as that item's state.
 
 4. Ask
