@@ -672,29 +672,53 @@ class TheCheckpointRows(PruneCase):
         self.assertEqual(retention.STALE_KEY_AGE, timedelta(days=30))
 
     def test_an_unmerged_receipt_idle_past_the_age_goes_whole_before_any_side_effect(self):
-        """sd:12283 (ruling on sd:12175): an unmerged receipt idle past `STALE_KEY_AGE` that dispatched nothing
-        goes whole, old shapes included (a binding before manifest schema 2, a Copilot pass before its
-        repository key, a review request before sd:10008); a younger one stays, and a new prepare starts fresh."""
+        """sd:12283 (ruling on sd:12175): an unmerged receipt idle past `STALE_KEY_AGE` that opened no pull
+        request goes whole, old shapes included (a binding before manifest schema 2, a review request before
+        sd:10008); a younger one stays, and a new prepare starts fresh."""
         old = {"binding": {"head": "a" * 40}, "binding_manifest": {"schema": 1}}
-        copilot = {"passes": [{"report": {"remote_reviews": {"copilot": {"state": "clean"}}}}]}
         request = {"passes": [{"review_request": {"verify": "x"}}]}
-        for phase, shape in (("new", old), ("reviewing", {}), ("reviewed", request), ("ready_to_send", copilot),
-                             ("ci_passed", {})):
+        for phase, shape in (("new", old), ("reviewing", {}), ("reviewed", request)):
             self.rows(f"ship:{phase}", days=40, count=2)
             self.receipt(f"ship:{phase}", days=31, phase=phase, item=9, **shape)
         recent = self.receipt("ship:recent", days=29, phase="reviewed", item=9, **old)
-        self.assertEqual(self.compact(), 5 * 3)
-        for phase in ("new", "reviewing", "reviewed", "ready_to_send", "ci_passed"):
+        self.assertEqual(self.compact(), 3 * 3)
+        for phase in ("new", "reviewing", "reviewed"):
             with self.subTest(phase=phase):
                 self.assertEqual((self.ids(f"ship:{phase}"), ship.read(self.db, f"ship:{phase}")), ([], (0, {})))
         self.assertEqual(self.ids("ship:recent"), [recent])
+
+    def test_a_receipt_whose_pull_request_exists_or_may_keeps_its_newest_row_at_any_age(self):
+        """Review of build/sd-3042: merge and reconcile read the receipt of a prepared pull request. Once a create
+        was dispatched, a pull request opened or recorded, the receipt stays, whatever its phase: a re-review
+        after the create goes back to `reviewing` and `reviewed` with its pull request still recorded."""
+        pull = {"number": 7, "repository": "example/repo", "base": "main",
+                "url": "https://github.com/example/repo/pull/7"}
+        kept: dict[tuple[str, str | None], int] = {}
+        for phase in ("new", "reviewing", "reviewed", "ready_to_send", "ci_passed"):
+            for key, value in (("pull_request", pull), ("opened_pull_request", pull), ("create_dispatched", True)):
+                kept[phase, key] = self.receipt(f"ship:{phase}:{key}", days=90, phase=phase, item=9,
+                                                branch=f"b-{phase}-{key}", repository="example/repo", **{key: value})
+        for phase in ("ready_to_send", "ci_passed"):
+            kept[phase, None] = self.receipt(f"ship:{phase}", days=90, phase=phase, item=9)
+        kept["reviewed", "null"] = self.receipt("ship:reviewed:null", days=90, phase="reviewed", pull_request=None)
+        self.assertEqual(self.compact(), 0)
+        unsent = {"phase": "reviewed", "item": 9}
+        self.assertEqual([retention._unsent(body) for body in (unsent, {**unsent, "pull_request": None},
+                                                                {**unsent, "phase": "ci_passed"})],
+                         [True, False, False])
+        for (shown, field), ident in kept.items():
+            with self.subTest(phase=shown, key=field):
+                self.assertEqual(self.ids(f"ship:{shown}" + (f":{field}" if field else "")), [ident])
+        self.assertEqual(ship.for_item(self.db, "example/repo", 9, "b-ci_passed-pull_request")[1],
+                         kept["ci_passed", "pull_request"])
 
     def test_an_unfinished_or_owing_ship_receipt_keeps_its_newest_row_at_any_age(self):
         """Review of sd:8879: idle is not finished. An interrupted push, create or merge must still resume,
         and `ship.for_item` must still find it; a merged receipt that owes a close waits for its carrier.
         An unmerged one that dispatched nothing ages out (sd:12283)."""
         kept = {}
-        for phase in ("push_dispatch", "create_dispatch", "merge_dispatch", "train_joined", "held", None):
+        for phase in ("push_dispatch", "create_dispatch", "ready_to_send", "ci_passed", "merge_dispatch",
+                      "train_joined", "held", None):
             body = {"repository": "example/repo", "branch": f"b-{phase}", "item": 9}
             kept[phase] = self.receipt(f"ship:{phase}", days=90, **body, **({"phase": phase} if phase else {}))
         owed = self.receipt("ship:owed", days=60, phase="merged", closing_owed={"item": 7})
