@@ -43,7 +43,9 @@ LISTS = {
                                   "logs; a name the dashboard cannot read shows unknown."),
     "dashboard.status_services": ("The services Health's Status view and the Usage flags watch: "
                                   "one <name> <kind> <url> [provider,provider] line each; kinds statuspage, slack, "
-                                  "google-incidents, http."),
+                                  "google-incidents, http. A statuspage line may add groups=<slug>[,<slug>], "
+                                  "each a group or a single component by its lower-case hyphenated name, "
+                                  "and stale=<days>."),
     "dashboard.message_watchers": ("The Slack watchers whose messages Messages shows: "
                                    "one watcher name per line, lower case and hyphens, # comments. "
                                    "sd reports messages add files only a watcher on this list."),
