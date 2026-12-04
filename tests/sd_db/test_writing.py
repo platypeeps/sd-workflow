@@ -595,6 +595,29 @@ writing.cutover_pieces(c, sys.argv[2], expected_fingerprint=p['fingerprint'], wh
         self.cutover()
         self.assertTrue(parked.exists())
 
+    @hub_only
+    def test_an_import_of_a_parked_piece_to_published_keeps_it_done_and_set_aside(self):
+        """Lead review round 2 of build/sd-3003: a done item does not park, so a parked piece its file moves to
+        published becomes done with its park mark, and one moved back off published parks again."""
+        parked = self.repo / "content-parked/2026/parked/index.md"
+        parked.parent.mkdir(parents=True)
+        parked.write_bytes(self.index.read_bytes())
+        relative = "content-parked/2026/parked/index.md"
+        item = import_piece(self.db, str(self.repo), "2026/parked", path=relative, who="operator")["item"]["id"]
+
+        def row():
+            return self.db.execute("SELECT * FROM item WHERE id = ?", (item,)).fetchone()
+
+        self.assertEqual(row()["status"], "parked")
+        parked.write_text(parked.read_text().replace("status: review", "status: published"))
+        import_piece(self.db, str(self.repo), "2026/parked", path=relative, who="operator")
+        self.assertEqual((row()["status"], writing.piece_parked(row())), ("done", True))
+        parked.write_text(parked.read_text().replace("status: published", "status: review"))
+        import_piece(self.db, str(self.repo), "2026/parked", path=relative, who="operator")
+        self.assertEqual((row()["status"], writing.piece_parked(row()), "piece_park" in (row()["fields"] or "")),
+                         ("parked", True, False))
+        self.assertEqual(json.loads(row()["fields"])["park"]["from"], "in_progress")
+
 
 TEMPLATE = ('---\ntitle: ""\ntype: blog        # blog | research | article\nstatus: idea       # idea | drafting\n'
             'created: YYYY-MM-DD\nupdated: YYYY-MM-DD\npublished: null\npublished_urls:      # filled on publish\n'
