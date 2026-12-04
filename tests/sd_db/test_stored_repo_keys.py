@@ -7,18 +7,14 @@ matches such a value to the keyed column; a different repository still
 differs, and without `$HOME` a legacy value fails to match.
 """
 
-import json
 import os
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from sd_db import connect, create_item, paths, publication_journal, ship, upsert_repo
-from sd_db.database import transaction
+from sd_db import connect, create_item, paths, publication_journal, upsert_repo
 from sd_db.migrate import initialise
-from sd_db.testing.wire import hub_only
-from sd_db.workflow import WorkflowError
 
 KEY = "~/repos/x"
 
@@ -70,48 +66,9 @@ class StoreCase(HomeCase):
         self.db = connect(self.path)
         self.addCleanup(self.db.close)
         upsert_repo(self.db, KEY)
-        self.item = create_item(self.db, kind="work", title="Keyed work", repo=KEY)
+        self.item = create_item(self.db, kind="task", title="Keyed work", repo=KEY)
 
 
-class DeliveryProof(StoreCase):
-    """`ship.finalize_delivery` binds a proof to its run by repository."""
-
-    COMMIT = "c" * 40
-
-    def finalize(self, proof_repo, key="build"):
-        proof = {"run": "r1", key: 5, "item": self.item, "repo": proof_repo,
-                 "evidence": {"commit": self.COMMIT}}
-        receipt = self.db.execute(
-            "INSERT INTO state(kind, key, timestamp, body, resolved_at) VALUES ('verified', ?, ?, ?, ?)",
-            ("runner-delivery:r1", "2026-09-24T12:00:00+00:00", json.dumps(proof), "2026-09-24T12:00:01+00:00"),
-        ).lastrowid
-        # The run and build as a released merge run: its row, which 014
-        # keyed. The proof is the value under test.
-        run = {"build": 5, "repo": KEY, "end_step": "released", "released_at": "2026-09-24T12:00:00+00:00",
-               "retained_path": "/retained", "quarantine": 0}
-        build = {"id": 5, "item": self.item, "status": "done", "phase": "merged"}
-        with mock.patch("sd_db.runner.run_state", return_value=run), \
-                mock.patch("sd_db.runner.queue_state", return_value=build), transaction(self.db):
-            return ship.finalize_delivery(self.db, "r1", {"run": "r1", "receipt": receipt, "commit": self.COMMIT})
-
-    def test_a_pre_014_proof_finalizes_against_the_keyed_run(self):
-        self.assertEqual(self.finalize(str(self.repo))["item"]["id"], self.item)
-
-    def test_a_proof_saved_before_054_finalizes(self):
-        """pack sd:11274: a proof stored before 054 names its build by the old word; a release after the
-        upgrade still finalizes it."""
-        from sd_db import build as build_module
-        self.assertEqual(self.finalize(KEY, key=build_module.WAS)["item"]["id"], self.item)
-
-    def test_a_proof_for_another_repository_is_refused(self):
-        for other in self.others():
-            with self.subTest(other=other):
-                self.db.execute("DELETE FROM state")
-                with self.assertRaisesRegex(WorkflowError, "retained, successfully released merge run"):
-                    self.finalize(other)
-
-
-@hub_only
 class PublicationJournal(StoreCase):
     """`publication_journal.for_piece` finds a manifest by repository and piece."""
 

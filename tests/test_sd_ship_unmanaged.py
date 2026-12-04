@@ -75,7 +75,7 @@ class Unmanaged(unittest.TestCase):
         self.addCleanup(self.connection.close)
         self.key = self.register(self.root, managed=0)
         self.declare({"mode": "external", "merge_method": "rebase"})
-        self.item = sd_db.create_item(self.connection, kind="work", title="theirs work", status="in_progress",
+        self.item = sd_db.create_item(self.connection, kind="task", title="theirs work", status="in_progress",
                                       repo=self.key, branch="work")
         self.connection.commit()
         self.github()
@@ -217,7 +217,7 @@ class ARefusedMerge(Unmanaged):
     def test_an_item_of_another_repository_refuses_before_any_github_call(self) -> None:
         other = self.home / "other"
         self.git_init(other)
-        foreign = sd_db.create_item(self.connection, kind="work", title="other work", status="in_progress",
+        foreign = sd_db.create_item(self.connection, kind="task", title="other work", status="in_progress",
                                     repo=self.register(other, managed=1), branch="work")
         self.connection.commit()
         exit_code, result = self.merge("--item", str(foreign))

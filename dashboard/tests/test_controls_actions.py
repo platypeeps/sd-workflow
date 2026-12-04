@@ -407,39 +407,18 @@ class ItemRepository(BrowserSession):
         self.assertEqual(status, 200)
         self.assertEqual(state["item"]["repo"], "/repos/gone")
 
-    def test_a_work_item_is_offered_no_repository_field_because_the_library_refuses_one(self):
-        first = self.repo("/repos/system")
-        upsert_repo(self.connection, first)
-        other = self.repo("/repos/other")
-        upsert_repo(self.connection, other)
-        item = self.item("Work with a source identity", kind="work", repo=first, path="docs/work/x/prd.md")
-        markup = self.details_form(item)
-        self.assertNotIn("repo", Fields(markup).fields)
-        # Why the field is absent rather than present: the library refuses the
-        # reassignment, and the refusal takes the whole save with it.
-        revision = workflow.item_state(self.connection, item)["revision"]
-        status, _, result = self.post(f"/api/items/{item}",
-            {"revision": revision, "title": "Renamed", "repo": other})
-        self.assertEqual(status, 400)
-        self.assertIn("source identity", result["error"])
-        self.assertEqual(workflow.item_state(self.connection, item)["item"]["title"],
-                         "Work with a source identity")
-
 
 class ItemKind(BrowserSession):
     """sd:743 -- the item screen reclassifies a task through `edit_item`."""
 
     details_form = ItemRepository.details_form
 
-    def test_a_task_offers_the_hand_kinds_and_a_work_item_offers_none(self):
+    def test_a_task_offers_the_hand_kinds(self):
         item = self.item("Errand", kind="task")
         options = Fields(self.details_form(item)).options["kind"]
         self.assertEqual([entry["attributes"]["value"] for entry in options], list(workflow.HAND_KINDS))
         self.assertEqual([entry["attributes"]["value"] for entry in options
                           if "selected" in entry["attributes"]], ["task"])
-        self.repo("/repos/system")
-        work = self.item("Work", kind="work", repo="/repos/system")
-        self.assertNotIn('name="kind"', str(controls.item_controls(self.connection, work)))
 
     def test_a_store_older_than_migration_009_offers_only_the_kinds_its_check_admits(self):
         """The page reads through `connect(write=False)`, which accepts a store
@@ -598,18 +577,11 @@ class ItemStatusOnly(BrowserSession):
         self.assertIsNone(self.status_form(item))
         self.assertIsNotNone(self.details_form(item))
 
-    def test_task_and_work_keep_both_forms(self):
+    def test_a_task_keeps_both_forms(self):
         task = self.item("Errand", kind="task")
         self.assertIsNotNone(self.details_form(task))
         self.assertEqual([entry["attributes"]["value"] for entry in Fields(self.status_form(task)).options["status"]],
                          list(workflow.TASK_STATUSES))
-        self.repo("/repos/system")
-        upsert_repo(self.connection, "/repos/system")
-        work = self.item("Work", kind="work", repo="/repos/system")
-        self.assertIsNotNone(self.details_form(work))
-        self.assertEqual([entry["attributes"]["value"] for entry in Fields(self.status_form(work)).options["status"]],
-                         workflow.allowed_statuses(self.connection, work))
-        self.assertNotIn("done", workflow.allowed_statuses(self.connection, work))
 
     def test_kinds_with_their_own_workflow_still_render_no_item_controls(self):
         for kind in ("report",):

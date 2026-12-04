@@ -30,7 +30,7 @@ def seed_row(home: pathlib.Path, repo: pathlib.Path, item: pathlib.Path, status:
         sd_db.upsert_item(
             connection, source=sd_lib.ITEM_ROW_SOURCE,
             external_id=sd_lib.external_id(repo, item),
-            kind="work", title=item.name, status=status, who="test",
+            kind="task", title=item.name, status=status, who="test",
             repo=str(repo), branch=branch,
         )
     finally:

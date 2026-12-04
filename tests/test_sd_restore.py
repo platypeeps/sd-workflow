@@ -222,7 +222,7 @@ class AgainstADatabase(unittest.TestCase):
 
     def test_resume_names_what_is_blocked_and_what_is_frozen(self) -> None:
         self.sd_db.upsert_repo(self.connection, "/repos/one")
-        item = self.sd_db.create_item(self.connection, kind="work", title="A thing")
+        item = self.sd_db.create_item(self.connection, kind="task", title="A thing")
         build = self.sd_db.create_build(
             self.connection, role="reviewer", status="queued", item=item)
         self.sd_db.update_build(self.connection, build, status="blocked")

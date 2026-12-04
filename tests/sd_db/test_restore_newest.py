@@ -58,7 +58,7 @@ class Case(unittest.TestCase):
 
     def snapshot(self, when, *, title=None):
         if title:
-            create_item(self.open(), kind="work", title=title)
+            create_item(self.open(), kind="task", title=title)
         return run(home=self.home, destination=self.local, when=when).directory
 
     def mirror(self, directory, name=None):
@@ -837,7 +837,7 @@ class TheNewest(Case):
         # `run` keeps a snapshot of a source with broken references as a forensic copy.
         self.mirror(self.snapshot(datetime(2026, 10, 12, 9, 0, tzinfo=UTC), title="first"))
         connection = self.open()
-        create_item(connection, kind="work", title="second")
+        create_item(connection, kind="task", title="second")
         break_foreign_keys(self.home / ".local/share/sd/sd.db")
         forensic = self.mirror(self.snapshot(NOW))
         home = self.fresh_home()
@@ -895,7 +895,7 @@ class TheNewest(Case):
         from sd_db import runner_journal as journal
         connection = self.open()
         upsert_repo(connection, "/fixture")
-        item = create_item(connection, kind="work", title="leased", repo="/fixture")
+        item = create_item(connection, kind="task", title="leased", repo="/fixture")
         build = create_build(connection, role="worker", status="running", item=item)
         connection.execute(
             "INSERT INTO runner_run (id,build,run,repo,branch,owner,journal_version,work_path,retained_path,"

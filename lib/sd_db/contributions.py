@@ -82,8 +82,8 @@ LANE_BODY = re.compile(r"PR lane: (\w+) · (\w+) · (\S+?)( \(backfilled\))?")
 ON_YOU = frozenset({"awaiting_you", "newly_unblocked"})
 ON_REVIEWERS = frozenset({"awaiting_them"})
 #: The item kinds a contribution may hang on: those `sd-ship --deliver` closes (its `DELIVERING_KINDS`), since a
-#: lane-opened pull request delivers a work, task or followup item and each one waits on it (sd:7859).
-KINDS = ("task", "work", "followup")
+#: lane-opened pull request delivers a task or followup item and each one waits on it (sd:7859).
+KINDS = ("task", "followup")
 
 
 def _digest(value) -> str:
@@ -721,8 +721,6 @@ def _merge_close_refusal(connection, row: dict, metadata: dict, url: str, opened
     retained = build._held(connection, item) or teammate.lane_holding(connection, item)
     if retained:
         return retained
-    if row["kind"] == "work":
-        return "a work item closes only with delivery evidence"
     if "done" not in allowed_statuses(connection, item):
         return f"a {row['kind']} item does not move to done through task controls"
     return _unmet(connection, item, url, metadata.get("depends_on") or [])

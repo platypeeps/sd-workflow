@@ -688,7 +688,7 @@ def action_route(path, payload, *, principal, operations_backend=None, services_
         if parent is not None and (type(parent) is not int or not 1 <= parent <= 9223372036854775807):
             raise ValueError("Choose a valid item for the followup to follow up.")
         return lambda connection: capture_followup(connection, followup_of=parent, who="dashboard", **values)
-    match = re.fullmatch(r"/api/(items|notes)/([1-9][0-9]*)(/status|/notes|/resolve|/relink|/cancel|/cancel-task|/stage|/park|/revive|/fix|/draft-email|/file-issue|/experiment)?", path)
+    match = re.fullmatch(r"/api/(items|notes)/([1-9][0-9]*)(/status|/notes|/resolve|/cancel|/cancel-task|/stage|/park|/revive|/fix|/draft-email|/file-issue|/experiment)?", path)
     if not match:
         raise NotFound(path)
     entity, number, suffix = match.groups()
@@ -761,14 +761,12 @@ def action_route(path, payload, *, principal, operations_backend=None, services_
                 actor="human", require_row=True, reason=values.get("reason") or None,
                 correct=values.get("correct", False), **options))
         return stage
-    if entity == "items" and suffix in ("/relink", "/cancel"):
+    if entity == "items" and suffix == "/cancel":
         from sd_db import progress
 
-        if suffix == "/relink" and set(values) == {"path"}:
-            return lambda connection: progress.relink_artifact(connection, number, values["path"], **options)
-        if suffix == "/cancel" and set(values) == {"reason"}:
+        if set(values) == {"reason"}:
             return lambda connection: progress.cancel_work(connection, number, reason=values["reason"], **options)
-        raise ValueError("Provide the artifact path or cancellation reason.")
+        raise ValueError("Provide the cancellation reason.")
     if entity == "items" and suffix == "/fix":
         from . import fix_session
 

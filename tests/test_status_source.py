@@ -147,7 +147,7 @@ class Fixture(unittest.TestCase):
             connection,
             source=sd_lib.ITEM_ROW_SOURCE,
             external_id=self.identity(name),
-            kind="work",
+            kind="task",
             title="A thing",
             status=status,
             who="the test",
@@ -218,22 +218,6 @@ class Fixture(unittest.TestCase):
 class TheRowDecides(Fixture):
     """Requirement 2, on a machine that has the database."""
 
-    def test_explicit_relink_preserves_status_and_followups(self) -> None:
-        import sd_db.progress as progress
-        import sd_handoff_rows
-
-        connection = self.seed("in_progress")
-        row = sd_db.writes.item_by_external(connection, sd_lib.ITEM_ROW_SOURCE, self.identity())
-        note = sd_db.add_note(connection, row["id"], "followup", "Keep the original history")
-        moved = self.work / "2026-09-08-renamed"
-        self.item.rename(moved)
-        progress.relink_artifact(connection, row["id"], "docs/work/2026-09-08-renamed/prd.md", who="user")
-        self.assertEqual(sd_lib.status_report(moved).status, "in_progress")
-        linked = sd_handoff_rows.item_for(connection, sd_db, self.root, moved)
-        self.assertEqual(linked["id"], row["id"])
-        self.assertEqual(linked["external_id"], self.identity())
-        self.assertIn(note, [entry["id"] for entry in sd_db.reads.item_notes(connection, row["id"])])
-
     def test_archive_location_does_not_override_a_live_row(self) -> None:
         self.seed("in_progress")
         archived = self.work / "archive" / "2026-09" / ITEM
@@ -249,7 +233,7 @@ class TheRowDecides(Fixture):
         self.write(prd(None))
         connection = self.seed("in_progress")
         row = sd_db.writes.item_by_external(connection, sd_lib.ITEM_ROW_SOURCE, self.identity())
-        progress.cancel_work(connection, row["id"], reason="No longer needed", who="user")
+        progress.cancel_work(connection, row["id"], reason="No longer needed", who="user", guard=progress.task_guard)
         with mock.patch.object(sd_lib, "delivered", side_effect=AssertionError("asked Git")):
             item = self.only()
         self.assertEqual(item.status, "done")
@@ -939,22 +923,6 @@ class ATaskKeyedFolder(Fixture):
                     item.inconsistencies,
                 )
 
-    def test_a_named_work_row_is_refused_and_the_key_is_named(self) -> None:
-        """A work row is found by its path. Reaching one through the key would
-        let a folder borrow another item's status, so the key refuses it."""
-        self.seed("in_progress", OTHER)
-        other = sd_db.writes.item_by_external(
-            self._connection, sd_lib.ITEM_ROW_SOURCE, self.identity(OTHER))
-        self.named(f"sd:{other['id']}")
-        item = self.only()
-        self.assertEqual(item.status, "unknown")
-        self.assertTrue(
-            any(f"item: sd:{other['id']}" in problem and "work" in problem
-                for problem in item.inconsistencies),
-            item.inconsistencies,
-        )
-        self.assertEqual(self.picked(), [])
-
     def test_the_row_found_by_path_wins_over_the_key(self) -> None:
         self.seed("in_progress")
         number = self.row("followup", "planning")
@@ -1141,13 +1109,12 @@ class TheUnmarkedCheckAsksTheIdEveryWriterWrites(Fixture):
 
 
 class AFollowupRowIsClearedByItsTrailerAlone(Fixture):
-    """sd:1113. A row whose `kind` is not `work` has no other way to clear.
+    """sd:1113. A followup row has no other way to clear.
 
     `completion_record` is read off the row `item_for_artifact` finds by path,
-    and `sd work relink` refuses to give a `followup` row a path -- "this
-    operation is for work items". So the trailer clause is the only clause
-    that can ever mark such an item, and asking it by the folder's name left
-    the item permanently unmarked. Row 788 is the live instance.
+    and nothing gives a `followup` row a path. So the trailer clause is the
+    only clause that can ever mark such an item, and asking it by the folder's
+    name left the item permanently unmarked. Row 788 is the live instance.
     """
 
     named = ATaskKeyedFolder.named

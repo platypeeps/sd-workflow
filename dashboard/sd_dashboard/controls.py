@@ -110,13 +110,8 @@ def _item_controls(connection, item_id, row, revision):
             tag("div", _status_control(connection, item_id, row, revision, statuses),
                 tag("p", "An idea can close here, or reopen to planning.", class_="hint")),
             class_="control-panel")
-    if row["kind"] not in ("task", "work", *workflow.TASK_STATUS_KINDS):
+    if row["kind"] not in ("task", *workflow.TASK_STATUS_KINDS):
         return Markup("")
-    if row["kind"] == "work":
-        from sd_db import progress
-
-        if progress.work_controls(connection, item_id)["reason"]:
-            return Markup("")
     priorities = [("", "Unprioritized"), (1, "1 · Highest"), (2, "2 · High"),
                   (3, "3 · Normal"), (4, "4 · Low")]
     if row["priority"] is not None and row["priority"] not in (1, 2, 3, 4):
@@ -201,31 +196,6 @@ def note_resolution(note, revision):
         return tag("span", "Recorded", class_="hint")
     return form(f"/api/notes/{note['id']}/resolve", label="Resolve",
                 command=f"sd note resolve {note['id']}", revision=revision, compact=True)
-
-
-def progress_controls(connection, item_id):
-    from sd_db import progress
-
-    state = workflow.item_state(connection, item_id)
-    available = progress.work_controls(connection, item_id)
-    row, revision = state["item"], state["revision"]
-    if row["kind"] != "work":
-        return Markup("")
-    controls = []
-    if available["relink"]:
-        controls.append(form(f"/api/items/{item_id}/relink",
-            field("Artifact path within the repository", "path", row["path"], required=True),
-            label="Update artifact link", command=f"sd work relink {item_id} PATH",
-            revision=revision))
-    if available["cancel"]:
-        controls.append(tag("details", tag("summary", "Cancel this work item"),
-            tag("p", "Records why this work stopped. It does not mark code as delivered or remove files.", class_="hint"),
-            form(f"/api/items/{item_id}/cancel",
-                field("Reason for cancelling", "reason", id="cancel-reason", required=True),
-                label="Cancel work", command=f"sd work cancel {item_id} --reason TEXT", revision=revision)))
-    if not controls:
-        return tag("p", available["reason"], class_="hint") if available["reason"] else Markup("")
-    return tag("section", tag("h2", "Work references"), join(controls), class_="control-panel")
 
 
 def writing_controls(connection, row, *, state=None):

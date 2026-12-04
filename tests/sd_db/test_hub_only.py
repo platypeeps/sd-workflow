@@ -126,7 +126,7 @@ def exec_note(path: Path) -> int:
     """An exec note whose log would sit in `executions/` beside `path`."""
     local = database.connect(path)
     try:
-        item = create_item(local, kind="work", title="exec")
+        item = create_item(local, kind="task", title="exec")
         local.execute(
             "INSERT INTO note (item, timestamp, kind, body, started, output_path) VALUES (?, ?, 'exec', '{}', ?, ?)",
             (item, "2026-10-04T00:00:00+00:00", "2026-10-04T00:00:00+00:00",

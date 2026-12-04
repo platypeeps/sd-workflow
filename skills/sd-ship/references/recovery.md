@@ -12,7 +12,7 @@ The next `sd-ship` run repairs it; a killed run runs no handler.
 Read the pull request the row names.
 Reconciliation inspects that remote result; no merge is called.
 
-For `Delivers:`, run `sd work deliver <row-id> <full-merge-commit-sha>` to verify and record completion.
+For `Delivers:`, run `sd task status <row-id> done --delivered-by <full-merge-commit-sha>` to verify and record completion.
 A merge carrying `Item:` alone records the squash commit; its item stays open.
 If that merge was the whole item, run `sd work deliver <row-id> <full-merge-commit-sha> --associated --reason TEXT`.
 An open PR has not merged yet; leave it standing.
@@ -32,7 +32,7 @@ append the attribution paragraph after whatever the body ends with, so a
 `Delivers:` or `Closes:` line written above it stops being a trailer.
 
 Git reads the final paragraph and nothing else, so a demoted trailer and an
-absent one look identical to every reader downstream. `sd work deliver`
+absent one look identical to every reader downstream. `--delivered-by`
 refuses the commit, the unmarked check reports the item, and the code is
 already on the default branch. Nothing is wrong except the evidence.
 

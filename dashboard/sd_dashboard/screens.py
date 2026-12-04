@@ -236,10 +236,8 @@ def item(connection, item_id: int, *, now: str, parameters) -> str | None:
         "Tasks",
         *[
             command_reference(f"sd store item {item_id}"),
-            completion_summary(row),
             controls.writing_controls(connection, row, state=writing_state),
             controls.item_controls(connection, item_id),
-            controls.progress_controls(connection, item_id),
             join(build_cancel(connection, one["id"]) for one in builds),
             review_controls(connection, row, revision),
             report_controls(connection, row, revision),
@@ -259,22 +257,6 @@ def item(connection, item_id: int, *, now: str, parameters) -> str | None:
              "opens here. Every control, record and note for the item is on the left.",
         screen="item",
     )
-
-
-def completion_summary(row):
-    from sd_db import progress
-
-    if row["kind"] != "work" or row["status"] != "done":
-        return Markup("")
-    receipt = progress.completion_record(row)
-    if not receipt:
-        return tag("p", "Completed; no delivery or cancellation receipt is recorded here.", class_="hint")
-    if receipt["outcome"] == "cancelled":
-        return tag("section", tag("h2", "Cancelled"), tag("p", receipt["reason"]),
-                   readable_time(receipt["at"]), class_="control-panel")
-    return tag("section", tag("h2", "Delivered"),
-               tag("p", "Delivery is recorded against a verified commit."),
-               readable_time(receipt["at"]), class_="control-panel")
 
 
 def external_context(connection, row, shadow, *, now):

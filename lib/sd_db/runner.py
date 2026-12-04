@@ -66,7 +66,7 @@ def queue_state(connection, build: int) -> dict:
 #: repository and a branch for any kind, and since sd:809 a task reclassified
 #: to `followup` keeps both. `delivery_candidates` delivers these less a
 #: skill review, a `task` since sd:7004 (`skills_catalog.is_review`).
-RUNNABLE_KINDS = ("work", "task", "report")
+RUNNABLE_KINDS = ("task", "report")
 #: A teammate run's build status (pack sd:7221): a lead's in-session builder holds the item.
 IN_SESSION = "in_session"
 #: The statuses that own an item against a second writer: the runner's, plus a teammate's.
@@ -562,9 +562,6 @@ def release(connection, ident: str, *, output_path: str | None = None, exit_code
         connection.execute("UPDATE build SET status = ?, ended = ?, result = CASE WHEN phase = 'merged' THEN result ELSE ? END WHERE id = ?",
                            (run["outcome"], stamp, run["detail"], run["build"]))
         build = queue_state(connection, run["build"])
-        if run["delivery_proof"]:
-            from .ship import finalize_delivery
-            finalize_delivery(connection, ident, json.loads(run["delivery_proof"]))
         if build["item"] is not None and build["role"] != "exec":
             item = connection.execute("SELECT status FROM item WHERE id = ?", (build["item"],)).fetchone()
             target = "ready_to_send" if run["outcome"] == "done" else "blocked"

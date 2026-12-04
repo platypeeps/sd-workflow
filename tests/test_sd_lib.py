@@ -359,7 +359,7 @@ class RowFixture(Fixture):
         item = self.write_item(self.root, where, prd(title=name, status=status)
                                if text is None else text)
         sd_db.writes.create_item(
-            self.connection, kind="work", title=name, status=status, branch=branch,
+            self.connection, kind="task", title=name, status=status, branch=branch,
             repo=str(self.root), source=sd_lib.ITEM_ROW_SOURCE,
             external_id=sd_lib.external_id(self.root, item),
         )
@@ -809,7 +809,7 @@ class RowActivity(unittest.TestCase):
         self.root = self.root.resolve()
         sd_db.writes.upsert_repo(self.connection, str(self.root))
         self.item = sd_db.writes.create_item(
-            self.connection, kind="work", title="x", status="planning",
+            self.connection, kind="task", title="x", status="planning",
             repo=str(self.root), source=sd_lib.ITEM_ROW_SOURCE,
             external_id=sd_lib.external_id(self.root, self.item_dir),
         )

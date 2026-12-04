@@ -104,7 +104,7 @@ class RowCase(unittest.TestCase):
         item_dir.mkdir(parents=True, exist_ok=True)
         return sd_db.writes.create_item(
             self.connection,
-            kind="work",
+            kind="task",
             title=name,
             status=status,
             repo=str(self.root),
@@ -190,7 +190,7 @@ class WhatIsNotHandedOver(RowCase):
         other.mkdir()
         sd_db.writes.upsert_repo(self.connection, sd_lib.stored_repo(other))
         theirs = sd_db.writes.create_item(
-            self.connection, kind="work", title="theirs", status="in_progress",
+            self.connection, kind="task", title="theirs", status="in_progress",
             repo=str(other), source=sd_lib.ITEM_ROW_SOURCE,
             external_id=f"{other}::x/prd.md")
         self.followup(theirs, "not mine")
@@ -310,7 +310,7 @@ class TheBriefIsTheLibrarys(RowCase):
         branch = subprocess.run(["git", "-C", str(self.root), "branch", "--show-current"],
                                 check=True, capture_output=True, text=True).stdout.strip()
         on_main = sd_db.writes.create_item(
-            self.connection, kind="work", title="main-roots-branch", status="in_progress",
+            self.connection, kind="task", title="main-roots-branch", status="in_progress",
             repo=str(self.root), branch=branch, source=sd_lib.ITEM_ROW_SOURCE,
             external_id=f"{self.root}::{branch}/prd.md")
         other = self.item(name="unbranched")
@@ -331,7 +331,7 @@ class TheBriefIsTheLibrarys(RowCase):
         main root -- whatever is checked out there -- and brief the wrong item.
         """
         mine = sd_db.writes.create_item(
-            self.connection, kind="work", title="on-the-branch", status="in_progress",
+            self.connection, kind="task", title="on-the-branch", status="in_progress",
             repo=str(self.root), branch="feature-x", source=sd_lib.ITEM_ROW_SOURCE,
             external_id=f"{self.root}::feature-x/prd.md")
         other = self.item(name="elsewhere-on-main")
@@ -777,12 +777,6 @@ class TheRowIsFoundFromItsKey(RowCase):
         found = sd_handoff_rows.item_for(self.connection, sd_db, self.root, item_dir)
         self.assertIsNotNone(found, "the key read no row")
         self.assertEqual(found["id"], number)
-
-    def test_item_for_refuses_a_work_row_through_the_key(self):
-        number = self.item("another-item")
-        item_dir = self.prd(f"sd:{number}")
-        self.assertIsNone(
-            sd_handoff_rows.item_for(self.connection, sd_db, self.root, item_dir))
 
     def test_item_for_reads_nothing_for_a_row_that_is_not_there(self):
         item_dir = self.prd("sd:424242")

@@ -35,8 +35,7 @@
 
 ## Item kinds
 
-- `task`: a scoped piece of work in a repository. Open now: {count:task}.
-- `work`: a change planned under `docs/work/`, with one `design.md`. Open now: {count:work}.
+- `task`: a scoped piece of work in a repository; a change planned under `docs/work/` names its task in `design.md`. Open now: {count:task}.
 - `idea`: an idea with an area (`sd task add --kind idea --area work`), or a writing piece. Open now: {count:idea}.
 - `followup`: something to come back to, filed as its own item. Open now: {count:followup}.
   A step only the operator can do (a login, a password, a TTY) is a followup: no build takes one,

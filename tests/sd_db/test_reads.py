@@ -176,7 +176,7 @@ class TheUnscopedBacklog(unittest.TestCase):
             writer = connect(path)
             repo = str(Path(temporary) / "alpha")
             upsert_repo(writer, repo)
-            scoped = create_item(writer, kind="work", title="Scoped work",
+            scoped = create_item(writer, kind="task", title="Scoped work",
                                  status="planning", repo=repo)
             chore = create_item(writer, kind="idea", title="Fence the repo",
                                 status="planning")
@@ -272,7 +272,7 @@ class TheUnscopedBacklog(unittest.TestCase):
             initialise(path)
             writer = connect(path)
             upsert_repo(writer, reads.NO_REPO_TOKEN)
-            named = create_item(writer, kind="work", title="In a repo called none",
+            named = create_item(writer, kind="task", title="In a repo called none",
                                 status="planning", repo=reads.NO_REPO_TOKEN)
             unscoped = create_item(writer, kind="idea", title="Fence the repo",
                                    status="planning")
@@ -453,7 +453,7 @@ class CaptureItems(unittest.TestCase):
                 upsert_repo(writer, repo)
             fixtures = (
                 ("task", "planning", repositories[0], "2026-09-01", None),
-                ("work", "in_progress", repositories[1], "2026-09-01", None),
+                ("task", "in_progress", repositories[1], "2026-09-01", None),
                 ("followup", "ready", None, "2026-09-02", None),
                 ("task", "done", repositories[0], "2026-09-05", None),
                 ("idea", "planning", repositories[1], "2026-09-06", WHEN),
@@ -496,7 +496,7 @@ class TheActivityReads(unittest.TestCase):
         initialise(path)
         self.connection = connect(path)
         self.addCleanup(self.connection.close)
-        self.item = create_item(self.connection, kind="work", title="A slice")
+        self.item = create_item(self.connection, kind="task", title="A slice")
 
     def test_delivery_notes_are_the_code_delivery_comments_from_the_day_on(self):
         from sd_db.ship import note_merge
@@ -591,7 +591,7 @@ class TheActivityReads(unittest.TestCase):
         from sd_db.writes import create_build
 
         upsert_repo(self.connection, "/repos/system", remote="git@example.invalid:x.git")
-        item = create_item(self.connection, kind="work", title="In a repo", repo="/repos/system")
+        item = create_item(self.connection, kind="task", title="In a repo", repo="/repos/system")
         run = create_build(self.connection, item=item, role="author", status="done")
         self.connection.execute("UPDATE build SET started = '2026-09-06T08:00:00Z' WHERE id = ?", (run,))
         self.connection.commit()

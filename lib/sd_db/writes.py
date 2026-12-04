@@ -379,10 +379,6 @@ def transition(
         row = connection.execute(
             "SELECT id, kind, status, source, fields FROM item WHERE id = ?", (item,)
         ).fetchone()
-        if row is not None and row["kind"] == "work" and row["status"] != target and target == "done":
-            raise TransitionRefused(
-                "work completion requires deliver_work or cancel_work and their verified evidence"
-            )
         if row is not None:
             refuse_base_status(row)
         return _transition(connection, item, target, who=who, reason=reason, session=session)

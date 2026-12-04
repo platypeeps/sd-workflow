@@ -381,12 +381,11 @@ class DeliveryReasonTests(unittest.TestCase):
 class TaskDeliveryCLITests(unittest.TestCase):
     """The whole of sd:591, through the real `sd` binary on a scratch database.
 
-    `sd work deliver` refuses a `kind=task` row, so before this the only way
-    to close one was `sd task status done`, which recorded who and when and
-    nothing about what shipped it. Four items closed on 2026-09-12 lost their
-    SHA that way. The evidence now goes on the transition, in the sentence
-    `sd_db.progress` writes for a work item, so one query over the status
-    history answers "what delivered this" for either kind.
+    Before this the only way to close a task was `sd task status done`, which
+    recorded who and when and nothing about what shipped it. Four items closed
+    on 2026-09-12 lost their SHA that way. The evidence now goes on the
+    transition, so one query over the status history answers "what delivered
+    this".
     """
 
     def host(self):
@@ -639,29 +638,6 @@ class TaskDeliveryCLITests(unittest.TestCase):
         self.assertIn(f"--delivered-by {sha}", refused.stderr)
         self.assertIn("ordinary task", refused.stderr)
 
-    def test_a_work_item_is_sent_to_work_deliver(self) -> None:
-        """sd:772's control. A work item has a checkout and its own delivery
-        verb, so the refusal keeps naming that verb and leaves the row open."""
-        import sd_db
-        import sd_db.writes
-
-        case = self.host()
-        root = self.repository(case)
-        state = json.loads(case.call("task", "add", "--priority", "3", "Ship the feature", "--json",
-                                     cwd=root).stdout)
-        item = state["item"]["id"]
-        with sd_db.connect(sd_db.default_path(case.home), write=True) as connection:
-            sd_db.writes.set_item_fields(connection, item, kind="work")
-            connection.commit()
-        sha = self.commit(root, f"feat: the feature\n\nDelivers: sd:{item}\n", "one\n")
-
-        refused = case.call("task", "status", item, "done", "--delivered-by", sha,
-                            code=1, cwd=root)
-        self.assertIn(f"item {item} is a work item; `sd work deliver {item} {sha}` "
-                      "records its delivery", refused.stderr)
-        readback = json.loads(case.call("store", "item", item, "--json", cwd=root).stdout)
-        self.assertEqual("planning", readback["item"]["status"])
-
     def test_a_repository_less_item_says_there_is_nothing_to_verify(self) -> None:
         """sd:772. A followup or personal item takes task statuses since sd:768.
         Both rows here are filed off every checkout, so neither belongs to one
@@ -821,7 +797,7 @@ class TaskDeliveryCLITests(unittest.TestCase):
 
 
 class AssociatedDeliveryCLITests(unittest.TestCase):
-    """sd:1590: `sd work deliver --associated --reason` closes a work item whose
+    """sd:1590: `sd work deliver --associated --reason` closes an item whose
     whole-item merge carried `Item:` where `Delivers:` was meant.
 
     Seen on system sd:1577 (#592): prepared without `--deliver`, so the squash
@@ -838,40 +814,13 @@ class AssociatedDeliveryCLITests(unittest.TestCase):
     statuses = TaskDeliveryCLITests.statuses
 
     def work_item(self, case, root: pathlib.Path) -> int:
-        """A `kind=work` row in a row-status checkout, as `deliver_work` requires."""
-        import sd_db
-        import sd_db.writes
-
-        item = json.loads(case.call("task", "add", "--priority", "3", "Ship the feature", "--json",
+        """A task row in a row-status checkout: the `work` kind left (sd:11977)."""
+        return json.loads(case.call("task", "add", "--priority", "3", "Ship the feature", "--json",
                                     cwd=root).stdout)["item"]["id"]
-        with sd_db.connect(sd_db.default_path(case.home), write=True) as connection:
-            sd_db.writes.set_item_fields(connection, item, kind="work")
-            connection.commit()
-        return item
 
     def status(self, case, root: pathlib.Path, item: int) -> str:
         return json.loads(case.call("store", "item", item, "--json",
                                     cwd=root).stdout)["item"]["status"]
-
-    def test_an_item_merge_closes_only_through_associated_with_a_reason(self) -> None:
-        case = self.host()
-        root = self.repository(case)
-        item = self.work_item(case, root)
-        sha = self.commit(root, f"feat: the feature (#1)\n\nItem: sd:{item}\n", "one\n")
-
-        refused = case.call("work", "deliver", item, sha, code=1, cwd=root)
-        self.assertIn("no Delivers trailer", refused.stderr)
-        self.assertEqual("planning", self.status(case, root, item))
-
-        done = json.loads(case.call("work", "deliver", item, sha, "--associated",
-                                    "--reason", self.REASON, "--json", cwd=root).stdout)
-        self.assertEqual("done", done["item"]["status"])
-        fields = done["item"]["fields"]
-        completion = (json.loads(fields) if isinstance(fields, str) else fields)["completion"]
-        self.assertEqual(("delivered", sha, "Item", self.REASON),
-                         (completion["outcome"], completion["commit"],
-                          completion["trailer"], completion["after_the_fact"]))
-        self.assertIn(f"delivered at {sha} on refs/heads/main", self.statuses(case, item)[-1])
 
     def test_associated_without_a_reason_refuses_and_leaves_the_row_open(self) -> None:
         case = self.host()
@@ -905,7 +854,7 @@ class AssociatedDeliveryCLITests(unittest.TestCase):
         sha = self.commit(root, f"feat: the feature\n\nRefs: sd:{item}\n", "one\n")
         refused = case.call("work", "deliver", item, sha, "--associated",
                             "--reason", self.REASON, code=1, cwd=root)
-        self.assertIn(f"no Item trailer for sd:{item}", refused.stderr)
+        self.assertIn(f"carries no `Item: sd:{item}` trailer", refused.stderr)
         self.assertEqual("planning", self.status(case, root, item))
 
     def test_associated_closes_a_task_with_the_delivery_sentence_and_reason(self) -> None:

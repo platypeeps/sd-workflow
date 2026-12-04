@@ -153,8 +153,7 @@ def item_urgent(item: Any) -> bool:
 #: files (`ADD_KINDS`, `bin/sd_work.py`), for the reason that list gives. Each
 #: other kind in `item.kind`'s CHECK has a producer -- `report` the job that
 #: ran -- or is `idea`, which `writing.list_pieces` reads as a draft article
-#: only when it carries a `piece`, or is `work`, which is retiring and has
-#: none (pack sd:7064). A hand edit that made one would be a second way to
+#: only when it carries a `piece` (pack sd:7064). A hand edit that made one would be a second way to
 #: make that row,
 #: and a hand edit that unmade one would take a row away from its producer.
 #: `idea` joined when `work-idea` and `personal-idea` folded into it (sd:11217):
@@ -174,12 +173,11 @@ HAND_KINDS = ("task", "followup", "idea")
 REPO_LESS_KINDS = frozenset({"idea"})
 
 #: The kinds whose user fields `edit_item` edits: title, priority, due,
-#: repository and body, and `kind` beside them. A `work` row is further held to
-#: its file owner until cutover, and only a `task` or `followup` body is edited
-#: here. `followup` joined on 2026-09-14 (sd:809), so a followup can be moved
+#: repository and body, and `kind` beside them. Only a `task` or `followup`
+#: body is edited here. `followup` joined on 2026-09-14 (sd:809), so a followup can be moved
 #: to the repository it is about. Every other kind may have its `kind` edited
 #: alone, and its other fields keep their own editing workflow.
-DETAIL_KINDS = ("task", "followup", "work")
+DETAIL_KINDS = ("task", "followup")
 
 #: The `item.fields` keys a producer writes onto a hand kind, each read back
 #: by a reader that also keys on the row's kind. A row carrying one is a
@@ -204,8 +202,8 @@ TASK_STATUSES = ("planning", "ready", "in_progress", "blocked", "done")
 #: same five `TASK_STATUSES`. `followup` joined `task` on 2026-09-13 (sd:768):
 #: it is a hand-filed item worked in its own right, and before that the task
 #: controls offered it no status, so it could not be closed. `personal`
-#: joined then too and left with its kind (sd:7004). `work` has its own
-#: delivery rules, and `report` closes by acknowledgement. The ideas
+#: joined then too and left with its kind (sd:7004). `report` closes by
+#: acknowledgement. The ideas
 #: `hand_idea` names take `IDEA_STATUSES`; a writing piece and a vault
 #: row keep their own workflows and get no status choices here.
 TASK_STATUS_KINDS = ("task", "followup")
@@ -646,8 +644,6 @@ def edit_item(
         values, urgent_moved = _urgent(item, row, values)
         if "body" in values and row["kind"] not in ("task", "followup"):
             raise WorkflowError("body text can only be edited here for task and followup items")
-        if "repo" in values and row["kind"] == "work" and values["repo"] != row["repo"]:
-            raise WorkflowError("a work item's repository is part of its source identity and cannot be reassigned here")
         # Equal submissions should not manufacture activity or history.
         changed = {
             key: value for key, value in values.items()
@@ -927,15 +923,14 @@ def allowed_statuses(connection: sqlite3.Connection, item: int, *, state: dict |
     once (sd:2380); it must be this item's.
 
     A `TASK_STATUS_KINDS` item gets `TASK_STATUSES`; a `hand_idea` row gets
-    `IDEA_STATUSES`; work that is not done gets every status but `done`;
+    `IDEA_STATUSES`;
     every other kind, and any item with a queued or running build,
     gets none. A vault base row is an `idea` that is no `hand_idea`, so it
     gets none: it moves by stage only (sd:3972).
 
     The dashboard item screen offers exactly these choices, but only on the
     panels it renders: `task`, `TASK_STATUS_KINDS` and `hand_idea` items
-    always, a `work` item only while `progress.work_controls` gives no
-    reason, and no other kind. `edit_item` accepts a followup's details since sd:809, and since sd:816 the screen renders the matching
+    always, and no other kind. `edit_item` accepts a followup's details since sd:809, and since sd:816 the screen renders the matching
     form instead of a hint naming the CLI's `sd task edit`.
     """
     if state is not None and state["item"]["id"] != item:
@@ -951,10 +946,6 @@ def allowed_statuses(connection: sqlite3.Connection, item: int, *, state: dict |
         return list(TASK_STATUSES)
     if hand_idea(row):
         return list(IDEA_STATUSES)
-    if row["kind"] == "work":
-        if row["status"] == "done":
-            return []
-        return [status for status in STATUSES if status != "done"]
     return []
 
 
@@ -1077,7 +1068,7 @@ def change_status(
     reason: str | None = None, expected_revision: str | None = None, session: str | None = None,
     followups: Collection[int] | None = None, resolve_followups: bool = False,
 ) -> dict:
-    """Move a task, followup, hand idea or active work item without bypassing delivery authority.
+    """Move a task, followup or hand idea without bypassing delivery authority.
 
     `session` is the status note's session, `who` when not given (pack sd:6046).
     A move to done always resolves the machine's followups, and never the
@@ -1139,11 +1130,6 @@ def change_status(
                 named = "; ".join(f"#{note['id']}: {(note['body'].strip().splitlines() or [''])[0]}" for note in asked)
                 raise TransitionRefused(f"item {item} has {len(asked)} open draft "
                                         f"question{'s' if len(asked) > 1 else ''}; answer each first: {named}")
-        if row["kind"] == "work":
-            if row["status"] == "done":
-                raise TransitionRefused("completed work is terminal; its delivery or cancellation history cannot be reopened here")
-        if row["kind"] == "work" and target == "done":
-            raise TransitionRefused("work completion requires verified delivery or cancellation evidence")
         if target not in allowed_statuses(connection, item):
             # sd:5065: a report closes by acknowledgement; name that way out.
             way_out = (f"; acknowledge report {item} instead, which can resolve its open followups too"

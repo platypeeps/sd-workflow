@@ -96,7 +96,6 @@
       if (t.status === to) return { ok: false, reason: 'Already here.' };
       if (t.build === 'running') return { ok: false, reason: 'An agent is working on this task. Status is locked until it ends.' };
       if (t.build === 'queued') return { ok: false, reason: 'An agent run is queued for this task. Status is locked until it ends.' };
-      if (t.kind === 'work' && to === 'done') return { ok: false, reason: 'Work items close through verified completion (sd work), not a status write.' };
       if (!(t.allowed || []).includes(to)) return { ok: false, reason: t.allowed?.length ? `sd task status refuses ${slabel(to)} for this ${t.kind} item.` : `A ${t.kind} item takes no status write here; it has its own workflow.` };
       return { ok: true };
     }
@@ -541,30 +540,6 @@
         when: () => 'a task cannot be deleted; move it to Done to keep a record',
         cli: o => rowOr(o, t => `sd task delete ${t.id}`),
         consequence: () => 'The task, its notes and its history go. Its builds stay in the runner log. This cannot be undone; to keep a record, move it to Done instead.' },
-      // Artifact and cancel are sd work verbs (review item 17). build (sd:2200, the design's sd:2199): both post to the routes v1's
-      // item page uses, /api/items/<id>/(relink|cancel), with the row's revision. The text only the operator has, a moved path or a
-      // reason, is a confirm field; OK stays off until it is typed. Availability is progress.work_controls, read with the Details.
-      // Neither has Undo: relinking back is another relink, and no sd verb reopens a cancelled item.
-      { id: 'work.relink', on: 'item', label: 'Relink', key: 'l', risk: 'safe', executes: true, icon: 'link-2',
-        does: 'Points the work item at its file again after the file moved.',
-        when: o => { const t = T(o), d = detOf(t); return !t ? 'the task is no longer listed' : t.kind !== 'work' ? `Relink works on a work item; this is a ${t.kind}`
-          : !d ? 'the artifact was not read for this row' : !d.work.relink ? d.work.reason : d.item.path ? true : 'the item has no artifact to relink'; },
-        fields: o => { const d = detOf(T(o)); return [{ name: 'path', label: 'Moved path', required: true, placeholder: d.item.path,
-          help: `Relative to ${d.item.repo}. The item keeps its history; only the artifact path changes.` }]; },
-        cli: (o, v = {}) => rowOr(o, t => `sd work relink ${t.id} ${v.path ? window.shell.shq(v.path) : '<moved path>'}`),
-        sends: o => `POST /api/items/${T(o).id}/relink {path}`,
-        run: (o, v) => { const t = must(o);
-          return landing(write(t.key, x => `/api/items/${x.id}/relink`, { path: v.path }), () => `${label(t)} relinked → ${v.path} · sd work relink ${t.id} ${window.shell.shq(v.path)}`); } },
-      { id: 'work.cancel', on: 'item', label: 'Cancel', key: 'w', risk: 'confirm', executes: true, icon: 'ban',
-        does: 'Stops the work item as cancelled, with your reason.',
-        when: o => { const t = T(o), d = detOf(t); return !t ? 'the task is no longer listed' : t.kind !== 'work' ? `Cancel works on a work item; this is a ${t.kind}`
-          : t.status === 'done' ? 'the work item is done' : !d ? 'its cancel availability was not read for this row' : d.work.cancel || d.work.reason; },
-        fields: () => [{ name: 'reason', label: 'Reason', required: true, placeholder: 'why the work stops', help: 'Recorded with the cancellation. A cancel without a reason is refused.' }],
-        cli: (o, v = {}) => rowOr(o, t => `sd work cancel ${t.id} --reason ${v.reason ? window.shell.shq(v.reason) : "'<why>'"}`),
-        sends: o => `POST /api/items/${T(o).id}/cancel {reason}`,
-        consequence: () => 'Closes the work item as cancelled, with your reason. This cannot be undone.',
-        run: (o, v) => { const t = must(o);
-          return landing(write(t.key, x => `/api/items/${x.id}/cancel`, { reason: v.reason }), () => `${label(t)} cancelled · sd work cancel ${t.id} --reason ${window.shell.shq(v.reason)}`); } },
       // A followup note closes with sd note resolve. sd note has resolve and list only, so nothing reopens it: confirm, no Undo.
       // build: POST /api/notes/<note>/resolve with the item's revision; the readback is the item's state.
       NOTE_RESOLVE(o => { const item = String(o.item);
@@ -642,7 +617,7 @@
           <dt><label for="det-p">Priority</label>${hint('Priority', 'P1 is the most important and P4 the least; P1 and P2 count as important.')}</dt><dd><select id="det-p" class="fld"${dis}>${t.p ? '' : html`<option value="" selected>not recorded</option>`}${[1, 2, 3, 4].map(n => html`<option value="${n}"${t.p === n ? html` selected` : ''}>P${n}</option>`)}</select></dd>
           <dt><label for="det-due">Due</label>${hint('Due', 'The date the work is due; a date within 7 days makes the item urgent.')}</dt><dd><input id="det-due" class="fld" type="date" value="${String(t.due || '')}"${dis}>${t.due || t.overdue ? html` <span class="why">${t.due ? dt : 'overdue · date not recorded'}</span>` : ''}</dd>
           ${repeatFields(t, off)}
-          <dt><label for="det-repo">Repo</label>${hint('Repo', 'The checkout this item belongs to; a work item keeps the one its folder is in.')}</dt><dd><select id="det-repo" class="fld"${t.kind === 'work' && !off ? html` disabled title="A work item belongs to the checkout its folder is in."` : dis}>${repoOptions(t, null)}</select></dd>
+          <dt><label for="det-repo">Repo</label>${hint('Repo', 'The checkout this item belongs to.')}</dt><dd><select id="det-repo" class="fld"${dis}>${repoOptions(t, null)}</select></dd>
           ${areaField(t, dis)}
           <dt>Urgent${hint('Urgent', 'Set by the dashboard from the due date and the item\'s state, not by hand.')}</dt><dd>${urgent(t) ? 'yes' : 'no'} <span class="why">(derived)</span></dd>
           <dt><label for="det-q">Quadrant</label>${hint('Quadrant', 'Where urgency and importance place the item; a move sets its priority or due date.')}</dt><dd>${t.status === 'done' ? 'not placed' : html`<select id="det-q" class="fld"${dis}>${QUADS.map(q => html`<option value="${q[0]}"${q[0] === quadOf(t) ? html` selected` : ''}>${q[1]}</option>`)}</select>`}</dd>
@@ -675,7 +650,7 @@
           [...new Set([...LEADS, t.lead ?? 0])].sort((a, b) => a - b).map(n => html`<option value="${n}"${n === (t.lead ?? 0) ? html` selected` : ''}>${n ? `${plural(n, 'day')} early` : 'On the due date'}</option>`)}</select></dd>` : ''}`;
     }
     // sd:6231: Kind, a select of the hand kinds. edit_item takes a kind change on any hand kind, so an idea, whose
-    // other fields are off, can still be reclassified; a kind with a producer (work, report, idea) is off with the reason.
+    // other fields are off, can still be reclassified; a kind with a producer (report, idea) is off with the reason.
     function kindField(t, gone) {
       const why = gone ? 'this task was not read again after the change' : KINDS.includes(t.kind) ? '' : `${t.kind} items are owned by their producer; their kind cannot be changed here`;
       return html`<dt><label for="det-kind">Kind</label>${hint('Kind', 'What the item is: a task, a followup or an idea. An idea carries no repo.')}</dt><dd><select id="det-kind" class="fld"${why ? html` disabled title="${why}"` : ''}>${

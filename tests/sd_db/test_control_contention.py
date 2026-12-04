@@ -98,7 +98,7 @@ class ControlContention(unittest.TestCase):
         fixture.db = connect(database)
         self.addCleanup(fixture.db.close)
         snapshot = run(home=home)
-        item = create_item(fixture.db, kind="work", title="newer preserved work")
+        item = create_item(fixture.db, kind="task", title="newer preserved work")
         before = fixture.state()
         attempts = []
 

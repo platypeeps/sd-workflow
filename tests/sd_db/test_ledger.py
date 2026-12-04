@@ -85,7 +85,7 @@ class LedgerCase(unittest.TestCase):
         self.db = connect(home=self.home)
         self.addCleanup(self.db.close)
         seed(self.db, parse(REGISTRY, "providers.yaml"))
-        self.item = create_item(self.db, kind="work", title="a capped item")
+        self.item = create_item(self.db, kind="task", title="a capped item")
 
     def build(self, *, provider="kimi", budget_usd=None):
         return create_build(

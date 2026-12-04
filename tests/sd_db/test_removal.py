@@ -454,7 +454,7 @@ class ItemRefusals(Store):
         checkout = self.root / "checkouts" / "source"
         prd = checkout / "docs/work/an-item/prd.md"
         repo = self.repo()
-        item = self.item(repo=repo, kind="work", status="planning", path="docs/work/an-item/prd.md",
+        item = self.item(repo=repo, kind="task", status="planning", path="docs/work/an-item/prd.md",
                          source="docs/work", external_id=f"{repo}::docs/work/an-item/prd.md")
         self.assertEqual(self.refused(self.plan(item), "I8"), [])
         prd.parent.mkdir(parents=True); prd.write_text("---\n")

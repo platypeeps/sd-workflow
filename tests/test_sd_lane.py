@@ -4914,7 +4914,7 @@ class ItemChecks(SharedQueue):
 
     def test_a_title_naming_an_open_item_missing_from_item_is_refused(self) -> None:
         """sd:5375: the title's ids of this repository count too; prepare's warning ran where no one read it."""
-        first, second = self.items("in_progress", "ready_to_send", kind="work")
+        first, second = self.items("in_progress", "ready_to_send", kind="task")
         refused = self.refused(self.own, f"Three fixes (sd:{self.own}, sd:{first}, sd:{second})", closes=(first,))
         self.assertEqual(refused.code, "closing_set_incomplete")
         self.assertIn(f"add --item {second}", str(refused))

@@ -569,7 +569,7 @@ class ShipMergeFixture(Fixture):
         upsert_repo(self.connection, str(self.root), remote="https://github.com/example/thing.git",
                     runner_merge="auto")
         self.item = create_item(
-            self.connection, kind="work", title="a thing", status="in_progress", repo=str(self.root), branch="topic"
+            self.connection, kind="task", title="a thing", status="in_progress", repo=str(self.root), branch="topic"
         )
         loader = importlib.machinery.SourceFileLoader("sd_ship_demotion_tested", str(REPO_ROOT / "bin" / "sd-ship"))
         spec = importlib.util.spec_from_loader(loader.name, loader)

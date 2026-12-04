@@ -248,37 +248,24 @@ class BrowserActions(BrowserSession):
         identifiers = re.findall(r'\bid="([^"]+)"', body)
         self.assertEqual(len(identifiers), len(set(identifiers)))
 
-    def test_relink_and_cancel_keep_identity_and_leave_artifacts_intact(self):
-        root = Path(self.tmp.name) / "repo"
-        root.mkdir()
-        original = root / "original.md"
-        moved = root / "archived.md"
-        original.write_text("Original content")
-        moved.write_text("Archived content")
-        upsert_repo(self.connection, str(root))
-        item = self.item("Work to stop", repo=str(root), path="original.md",
-                         source="fixture", external_id="stable-source-identity")
+    def test_the_work_routes_are_gone_and_cancel_takes_a_writing_piece_alone(self):
+        """sd:11977: `relink` went with the `work` kind, and `/cancel` is `sd work cancel`, a writing piece's."""
+        upsert_repo(self.connection, "/repos/system")
+        item = self.item("Work to stop", repo="/repos/system", path="original.md",
+                         source="docs/work", external_id="/repos/system::docs/work/x/prd.md")
         state = workflow.item_state(self.connection, item)
         self.assertEqual(self.post(f"/api/items/{item}/relink", {
-            "revision": state["revision"], "path": "../outside.md"})[0], 400)
-        status, _, state = self.post(f"/api/items/{item}/relink", {
-            "revision": state["revision"], "path": "archived.md"})
-        self.assertEqual(status, 200)
-        self.assertEqual(state["item"]["path"], "archived.md")
-        self.assertEqual(state["item"]["external_id"], "stable-source-identity")
-        status, _, state = self.post(f"/api/items/{item}/cancel", {
+            "revision": state["revision"], "path": "archived.md"})[0], 404)
+        status, _, answer = self.post(f"/api/items/{item}/cancel", {
             "revision": state["revision"], "reason": "No longer needed"})
-        self.assertEqual(status, 200)
-        self.assertEqual(state["item"]["status"], "done")
-        self.assertIsNone(state["item"]["shipped_at"])
-        self.assertEqual(json.loads(state["item"]["fields"])["completion"]["outcome"], "cancelled")
-        self.assertEqual(original.read_text(), "Original content")
-        self.assertEqual(moved.read_text(), "Archived content")
+        self.assertEqual(status, 400)
+        self.assertIn("cancel is for writing pieces", answer["error"])
+        self.assertEqual(workflow.item_state(self.connection, item), state)
         self.assertEqual(self.post(f"/api/items/{item}/deliver", {"revision": state["revision"]})[0], 404)
 
     def test_cancel_task_closes_a_task_with_its_reason_under_its_revision(self):
         # sd:3012: the Tasks page's Close is `sd task cancel`: cancel_work with task_guard, the row's revision and a reason.
-        task, work = self.item("Nobody will do this", kind="task"), self.item("Work item", kind="work")
+        task, work = self.item("Nobody will do this", kind="task"), self.item("A report", kind="report")
         old = workflow.item_state(self.connection, task)["revision"]
         self.assertEqual(self.post(f"/api/items/{task}/cancel-task", {"revision": old})[0], 400)
         status, _, state = self.post(f"/api/items/{task}/cancel-task", {"revision": old, "reason": "Superseded"})
@@ -294,15 +281,6 @@ class BrowserActions(BrowserSession):
         self.assertEqual(workflow.item_state(self.connection, followup)["item"]["status"], "planning")
         revision = workflow.item_state(self.connection, work)["revision"]
         self.assertEqual(self.post(f"/api/items/{work}/cancel-task", {"revision": revision, "reason": "No"})[0], 400)
-
-    def test_active_builds_do_not_offer_cancel(self):
-        self.repo()
-        item = self.item("Row-owned", repo="/repos/system")
-        self.assertIn(f'action="/api/items/{item}/cancel"', self.request(f"/item/{item}")[2])
-        self.build(item, status="running")
-        body = self.request(f"/item/{item}")[2]
-        self.assertNotIn(f'action="/api/items/{item}/cancel"', body)
-        self.assertNotIn(f'action="/api/items/{item}/relink"', body)
 
     def test_external_state_and_unsafe_links_do_not_control_local_progress(self):
         state = workflow.capture_task(self.connection, title="Local task", who="operator")

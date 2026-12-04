@@ -1175,12 +1175,6 @@ class MergeCloses(SyncCase):
                 with patch(target, return_value="a lane entry delivers it"):
                     self.assertIn("a lane entry delivers it", self.kept(item))
 
-    def test_a_work_item_keeps_it_open(self):
-        item = self.item()
-        self.db.execute("UPDATE item SET kind = 'work' WHERE id = ?", (item,))
-        self.db.commit()
-        self.assertIn("delivery evidence", self.kept(item))
-
     def test_an_unmet_dependency_keeps_it_open(self):
         # Review of sd:8455: blocked_on was checked and depends_on was not.
         prerequisite = capture_task(self.db, title="First", priority=3, who="operator")["item"]["id"]

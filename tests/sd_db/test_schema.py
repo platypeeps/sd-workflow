@@ -406,12 +406,14 @@ class TheFoldedHandIdeas(SchemaCase):
         raw.close()
         result = self.migrate_through(self.VERSION)
         self.assertEqual((result.before, result.applied), (self.VERSION - 1, [self.VERSION]))
+        raw = sqlite3.connect(self.path)
+        self.assertEqual((self._kinds(raw), self._sql(raw)), (self.AFTER, self._sql(self._reference(self.VERSION))))
+        raw.close()
         # A writable open needs the latest version; the later files add no
-        # `item` column and move no row.
+        # `item` column and move no `idea` or `task` row (056 drops `work`).
         migrate(self.path)
         connection = connect(self.path, write=True)
         self.addCleanup(connection.close)
-        self.assertEqual(self._kinds(connection), self.AFTER)
         self.assertEqual(self._rows(connection), [
             (1, "idea", None, "a work-idea", "planning", '{"area":"work"}', "t2"),
             (2, "idea", None, "a work-idea", "planning", '{"x":1,"area":"work"}', "t2"),
@@ -424,7 +426,6 @@ class TheFoldedHandIdeas(SchemaCase):
                          notes)
         self.assertEqual(connection.execute("PRAGMA integrity_check").fetchone()[0], "ok")
         self.assertEqual(connection.execute("PRAGMA foreign_key_check").fetchall(), [])
-        self.assertEqual(self._sql(connection), self._sql(self._reference(self.VERSION)))
         self.assertEqual([row[0] for row in connection.execute(
             "SELECT name FROM sqlite_master WHERE name LIKE 'migration_051%'")], [])
 
@@ -595,6 +596,7 @@ class TheHandParkField(SchemaCase):
         notes = [tuple(row) for row in raw.execute("SELECT * FROM note ORDER BY id")]
         raw.close()
         self.assertEqual(self.migrate_through(self.VERSION).applied, [self.VERSION])
+        migrate(self.path)
         connection = connect(self.path, write=True)
         self.addCleanup(connection.close)
         held = self.HELD
@@ -629,6 +631,7 @@ class TheHandParkField(SchemaCase):
             (self.P, None, None, [(None, self.BLOCKED), ("retention", "Parked: planning, never run, untouched for 60 days")]))
         comments += ["retention", "retention"]
         self.migrate_through(self.VERSION)
+        migrate(self.path)
         connection = connect(self.path, write=True)
         self.addCleanup(connection.close)
         self.assertEqual(self._hand_parks(connection), [None] * len(comments))
@@ -643,6 +646,7 @@ class TheHandParkField(SchemaCase):
         self._at_fifty_four((self.P, None, None, [(None, self.BLOCKED)]),
                             (self.P, None, None, [("operator", "Parked by operator")]))
         self.migrate_through(self.VERSION)
+        migrate(self.path)
         connection = connect(self.path, write=True)
         self.addCleanup(connection.close)
         self.assertEqual((build.hand_park(connection, 1), build.hand_park(connection, 2)), ("", self.HELD))
@@ -671,6 +675,172 @@ class TheHandParkField(SchemaCase):
         self.addCleanup(raw.close)
         self.assertEqual((schema_version(raw), raw.execute("SELECT fields FROM item").fetchall()),
                          (self.VERSION - 1, [("[1]",)]))
+
+
+class TheDroppedWorkKind(SchemaCase):
+    """Migration 56 (sd:11977). Each `work` row becomes a `task` row with its
+    notes, fields and status, and `work` leaves `item.kind`'s CHECK, edited in
+    place as 51 did. One transaction: a failure leaves 55 untouched; an
+    unknown shape is refused; a replay changes nothing; the reverse widens the
+    list back."""
+
+    VERSION = 56
+    BEFORE = ("work", "idea", "task", "report", "followup")
+    AFTER = ("idea", "task", "report", "followup")
+    RECEIPT = '{"completion": {"outcome": "delivered", "item": 1}}'
+
+    def _sql(self, connection):
+        return connection.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'item'").fetchone()[0]
+
+    def _kinds(self, connection):
+        from sd_db.workflow import schema_kinds
+
+        connection.row_factory = sqlite3.Row
+        return schema_kinds(connection)
+
+    def _body(self):
+        return dict(schema_module.migrations())[self.VERSION].read_text(encoding="utf-8")
+
+    def _reference(self, upto):
+        reference = sqlite3.connect(":memory:")
+        self.addCleanup(reference.close)
+        for version, path in schema_module.migrations():
+            if version <= upto:
+                reference.executescript(path.read_text(encoding="utf-8"))
+        return reference
+
+    def _at_fifty_five(self, *rows):
+        """`rows`: (kind, status, fields), each filed with one note."""
+        self.migrate_through(self.VERSION - 1)
+        raw = sqlite3.connect(self.path)
+        raw.executemany("INSERT INTO item (kind, title, status, path, source, fields, created_at, updated_at) "
+                        "VALUES (?, ?, ?, 'docs/work/a/prd.md', 'docs/work', ?, 't1', 't2')",
+                        [(kind, f"a {kind}", status, fields) for kind, status, fields in rows])
+        raw.execute("INSERT INTO note (item, timestamp, kind, body) SELECT id, 't', 'comment', title FROM item")
+        raw.commit()
+        raw.close()
+
+    def _rows(self, connection):
+        return [tuple(row) for row in connection.execute(
+            "SELECT id, kind, title, status, path, source, fields, updated_at FROM item ORDER BY id")]
+
+    def test_each_work_row_becomes_a_task_with_its_notes_and_receipt(self):
+        self._at_fifty_five(("work", "done", self.RECEIPT), ("work", "planning", None), ("task", "ready", None),
+                            ("idea", "planning", None))
+        raw = sqlite3.connect(self.path)
+        notes = raw.execute("SELECT item, body FROM note ORDER BY id").fetchall()
+        raw.close()
+        result = self.migrate_through(self.VERSION)
+        self.assertEqual((result.before, result.applied), (self.VERSION - 1, [self.VERSION]))
+        connection = connect(self.path, write=True)
+        self.addCleanup(connection.close)
+        self.assertEqual(self._kinds(connection), self.AFTER)
+        self.assertEqual(self._rows(connection), [
+            (1, "task", "a work", "done", "docs/work/a/prd.md", "docs/work", self.RECEIPT, "t2"),
+            (2, "task", "a work", "planning", "docs/work/a/prd.md", "docs/work", None, "t2"),
+            (3, "task", "a task", "ready", "docs/work/a/prd.md", "docs/work", None, "t2"),
+            (4, "idea", "a idea", "planning", "docs/work/a/prd.md", "docs/work", None, "t2"),
+        ])
+        self.assertEqual([tuple(row) for row in connection.execute("SELECT item, body FROM note ORDER BY id")],
+                         notes)
+        self.assertEqual(connection.execute("PRAGMA integrity_check").fetchone()[0], "ok")
+        self.assertEqual(connection.execute("PRAGMA foreign_key_check").fetchall(), [])
+        self.assertEqual(self._sql(connection), self._sql(self._reference(self.VERSION)))
+        self.assertEqual([row[0] for row in connection.execute(
+            "SELECT name FROM sqlite_master WHERE name LIKE 'migration_056%'")], [])
+
+    def test_the_check_refuses_work_afterwards(self):
+        initialise(self.path)
+        connection = connect(self.path, write=True)
+        self.addCleanup(connection.close)
+        with self.assertRaises(sqlite3.IntegrityError):
+            connection.execute("INSERT INTO item (kind, title, status, created_at, updated_at) "
+                               "VALUES ('work', 't', 'planning', 't', 't')")
+
+    def test_a_rerun_changes_nothing(self):
+        self._at_fifty_five(("work", "done", None))
+        self.migrate_through(self.VERSION)
+        raw = sqlite3.connect(self.path, isolation_level=None)
+        self.addCleanup(raw.close)
+        before, rows = self._sql(raw), self._rows(raw)
+        raw.executescript("BEGIN;\n" + self._body() + "\nCOMMIT;")
+        self.assertEqual((self._sql(raw), self._rows(raw)), (before, rows))
+
+    def test_a_failure_after_the_update_leaves_fifty_five_and_a_rerun_finishes(self):
+        """Failure table, row "Crash after the `UPDATE`": the abort comes from
+        the second guard, after the rows moved, so the transaction puts them back."""
+        self._at_fifty_five(("work", "done", None))
+        raw = sqlite3.connect(self.path)
+        before, sql = self._rows(raw), self._sql(raw)
+        raw.close()
+        body = self._body().replace("DROP TABLE migration_056_guard;",
+                                    "INSERT INTO migration_056_guard VALUES ('stopped');\nDROP TABLE migration_056_guard;")
+        self.assertNotEqual(body, self._body())
+        path = self.home / "056_stopped.sql"
+        path.write_text(body, encoding="utf-8")
+        through = [m for m in schema_module.migrations() if m[0] < self.VERSION] + [(self.VERSION, path)]
+        with mock.patch("sd_db.migrate.migrations", return_value=through), \
+                self.assertRaisesRegex(sqlite3.IntegrityError, "migration_056_refuses"):
+            migrate(self.path)
+        raw = sqlite3.connect(self.path)
+        self.assertEqual(schema_version(raw), self.VERSION - 1)
+        self.assertEqual((self._rows(raw), self._sql(raw)), (before, sql))
+        raw.close()
+        self.assertEqual(self.migrate_through(self.VERSION).applied, [self.VERSION])
+
+    def test_an_unknown_item_shape_is_refused_and_left_at_fifty_five(self):
+        shapes = {
+            "another order": lambda sql: sql.replace("'work', 'idea'", "'idea', 'work'"),
+            "a second kind CHECK": lambda sql: sql[:-1] + ",\n    check (kind in ('work', 'task')))",
+        }
+        for shape, change in shapes.items():
+            with self.subTest(shape=shape):
+                self.path.unlink(missing_ok=True)
+                self._at_fifty_five(("work", "done", None))
+                raw = sqlite3.connect(self.path, isolation_level=None)
+                old = self._sql(raw)
+                raw.execute("PRAGMA writable_schema = ON")
+                raw.execute("UPDATE sqlite_master SET sql = ? WHERE name = 'item'", (change(old),))
+                raw.execute("PRAGMA writable_schema = RESET")
+                before = self._sql(raw)
+                self.assertNotEqual(before, old)
+                raw.close()
+                with self.assertRaisesRegex(sqlite3.IntegrityError, "migration_056_refuses"):
+                    migrate(self.path)
+                raw = sqlite3.connect(self.path)
+                self.assertEqual((schema_version(raw), self._sql(raw)), (self.VERSION - 1, before))
+                self.assertEqual(raw.execute("SELECT kind FROM item").fetchall(), [("work",)])
+                raw.close()
+
+    def test_a_restore_of_an_older_snapshot_keeps_every_count(self):
+        from sd_db.backup import _upgrade_restore_candidate
+
+        self._at_fifty_five(("work", "done", None), ("task", "ready", None))
+        _upgrade_restore_candidate(self.path)
+        raw = sqlite3.connect(self.path)
+        self.addCleanup(raw.close)
+        self.assertEqual(schema_version(raw), SCHEMA_VERSION)
+        self.assertEqual(sorted(row[0] for row in raw.execute("SELECT kind FROM item")), ["task", "task"])
+        self.assertEqual(raw.execute("SELECT COUNT(*) FROM note").fetchone()[0], 2)
+
+    def test_the_reverse_widens_the_list_back(self):
+        self._at_fifty_five(("work", "done", None))
+        raw = sqlite3.connect(self.path)
+        raw.execute("INSERT INTO item (kind, title, status, created_at, updated_at) "
+                    "VALUES ('task', 'a hand task', 'ready', 't1', 't2')")
+        raw.commit()
+        raw.close()
+        self.migrate_through(self.VERSION)
+        raw = sqlite3.connect(self.path, isolation_level=None)
+        self.addCleanup(raw.close)
+        raw.executescript("\n".join(line[4:] for line in self._body().splitlines() if line.startswith("--   ")))
+        self.assertEqual(schema_version(raw), self.VERSION - 1)
+        self.assertEqual(self._sql(raw), self._sql(self._reference(self.VERSION - 1)))
+        self.assertEqual(self._kinds(raw), self.BEFORE)
+        # A row a folder landed is `work` again; any other `task` stays one.
+        self.assertEqual([tuple(row) for row in raw.execute("SELECT kind, source FROM item ORDER BY id")],
+                         [("work", "docs/work"), ("task", None)])
+        self.assertEqual(self.migrate_through(self.VERSION).applied, [self.VERSION])
 
 
 class TheConnection(SchemaCase):

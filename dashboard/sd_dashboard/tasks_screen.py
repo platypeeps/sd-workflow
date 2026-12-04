@@ -23,8 +23,7 @@ query of the store:
   (`item`, `notes`, `revision`, from `workflow.item_state`), split into the
   status history and the other notes as v1's item page splits them, plus the
   item's builds (`reads.item_builds`, with the cancel capability
-  and revision `sd builds cancel` checks), a work
-  item's relink and cancel availability (`progress.work_controls`) and its
+  and revision `sd builds cancel` checks), and its
   external context (`reads.item_shadow` and `progress.tracker_freshness`,
   v1's "External context" block), or `null` when the item has none. A vault base row's
   `base` is its stage moves, declared fields and body (`_base`), or `null` for any other row.
@@ -32,7 +31,7 @@ query of the store:
 
 Every write the page makes goes through a route `server.action_route`
 already answered for v1: status, edit (priority, due, recurrence), note
-resolve, work relink and cancel, task cancel (`/cancel-task`, the bulk
+resolve, task cancel (`/cancel-task`, the bulk
 Close of sd:3012), Unpark (the edit route with `parked_at: null`, sd:3012), and Park (the
 same route with `parked_at` as now, sd:5906, which needs pack sd:5905).
 Fix (`/fix`, sd:3456) is new, and Reports and Today post it too: `fix_session`
@@ -413,7 +412,7 @@ def details(connection, item: int, *, now: str) -> dict:
 
 
 def _details(connection, item: int, *, now: str) -> dict:
-    from sd_db import build, operations, progress
+    from sd_db import build, operations
 
     from .places import realms
 
@@ -451,9 +450,6 @@ def _details(connection, item: int, *, now: str) -> dict:
         "documents": _documents(connection, state),
         "published": _published(connection, state),
         "blocked_by": _blocked_by(connection, state),
-        # `sd work relink` and `sd work cancel` availability, as the mutation checks it under its lock
-        # (`progress.work_controls`), for a work item; None for any other kind (sd:2200).
-        "work": progress.work_controls(connection, item) if state["item"]["kind"] == "work" else None,
         "base": _base(state),
         "experiment": _experiment(connection, state),
         "row": _rows(connection, [_scheduled(connection, row, now=now)], realms(connection), now=now)[0],

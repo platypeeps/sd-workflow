@@ -18,10 +18,7 @@ clears it with None, as `sd task edit N --area <area>` and `--clear-area` do; it
 area back.
 Completing a repeating task asks first and names the outcome (sd:2250): the next
 occurrence's date, or that sd sets it, or, for a rule sd cannot walk, that the
-series ends, on the danger button. `sd work relink` and `sd work cancel` run
-through the work routes after a confirm that takes the moved path or the reason;
-OK stays off until it is typed (sd:2200), and `progress.work_controls` turns
-each off where sd would refuse it. The page reads through the shell's reader,
+series ends, on the danger button. The page reads through the shell's reader,
 `read.js` (sd:2484): a landed write rereads, a row the read no longer lists runs
 no command, and a failed reread keeps the rows and says the write landed.
 Tasks queues no runs since the runner stopped (sd:3041). A build's Cancel

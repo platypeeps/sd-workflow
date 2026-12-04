@@ -271,7 +271,7 @@ class TwoHomes(HomeCase):
             repos.add(connection, checkout, home=self.home)
         # The row `work register` filed until pack sd:7064 retired it.
         key = repos.row_for(connection, str(checkout))["path"]
-        create_item(connection, kind="work", status="planning", title="an item", repo=str(checkout),
+        create_item(connection, kind="task", status="planning", title="an item", repo=str(checkout),
                     path="docs/work/2026-09-24-an-item/prd.md", source="docs/work",
                     external_id=f"{key}::docs/work/2026-09-24-an-item/prd.md")
         self.task = workflow.capture_task(connection, title="a task", repo=str(checkout), who="fixture")
@@ -323,7 +323,7 @@ EQUALITY_LOOKUPS = {
                  "binds the queued row's item `repo` its one caller, `_press_refusal`, read (sd:10096); "
                  "`lane_holds` binds the queued row's item `repo` to `runner_run.repo`, which the claim "
                  "wrote from that same item `repo` (sd:11408)"),
-    "progress.py": (5, "stored row values; `item.path` is repo-relative; `shadow.repo` is a slug"),
+    "progress.py": (2, "stored row values; `item.path` is repo-relative; `shadow.repo` is a slug"),
     "recovery.py": (1, "`_pieces` takes the row path `reimport` found with `row_for`"),
     "repos.py": (9, "`set_channels`, `set_clones`, `set_dependabot`, `set_github_issues`, `set_jira_project` and "
                  "`set_declaration` "

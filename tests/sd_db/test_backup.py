@@ -287,7 +287,7 @@ class TheRestoreAndCompare(BackupCase):
 
     def test_a_database_whose_newest_row_is_a_month_old_backs_up_and_restores(self):
         connection = self.open()
-        item = create_item(connection, kind="work", title="Old")
+        item = create_item(connection, kind="task", title="Old")
         old = (datetime.now(UTC) - timedelta(days=30)).isoformat(timespec="seconds")
         connection.execute("UPDATE item SET created_at = ?, updated_at = ? WHERE id = ?",
                            (old, old, item))
@@ -297,7 +297,7 @@ class TheRestoreAndCompare(BackupCase):
 
     def test_a_database_with_a_fresh_row_backs_up_and_restores(self):
         connection = self.open()
-        create_item(connection, kind="work", title="New")
+        create_item(connection, kind="task", title="New")
         snapshot = run(home=self.home)
         self.assertEqual(snapshot.counts["item"], 1)
         self.assertEqual(snapshot.counts["note"], 1)
@@ -305,7 +305,7 @@ class TheRestoreAndCompare(BackupCase):
     def test_a_truncated_copy_fails_the_comparison(self):
         connection = self.open()
         for index in range(5):
-            create_item(connection, kind="work", title=f"Item {index}")
+            create_item(connection, kind="task", title=f"Item {index}")
         snapshot = run(home=self.home)
         copy = snapshot.directory / "sd.db"
 
@@ -439,7 +439,7 @@ restore(sys.argv[1], home=sys.argv[2])
 class TheRestore(BackupCase):
     def test_a_restored_database_lands_as_an_unresolved_record(self):
         connection = self.open()
-        create_item(connection, kind="work", title="Before")
+        create_item(connection, kind="task", title="Before")
         snapshot = run(home=self.home)
 
         other = Path(self.tmp.name) / "other-home"
@@ -910,13 +910,13 @@ def one_migration_back(database):
     """
     raw = sqlite3.connect(database, isolation_level=None)
     try:
-        # The reverse of 055_item_hand_park.sql, which its header carries as `--   ` lines:
-        # `fields.hand_park` goes, and the version goes to 54. The helper is rewritten with
+        # The reverse of 056_item_drop_work_kind.sql, which its header carries as `--   ` lines:
+        # `item.kind` takes `work` again, and the version goes to 55. The helper is rewritten with
         # every migration: a migration that adds a table or a column would be refused if left in place.
-        text = (SCHEMA_DIR / "055_item_hand_park.sql").read_text()
+        text = (SCHEMA_DIR / "056_item_drop_work_kind.sql").read_text()
         script = "\n".join(line[4:] for line in text.splitlines() if line.startswith("--   "))
-        assert "PRAGMA user_version = 54" in script, \
-            "055's reverse is not where this helper expects it"
+        assert "PRAGMA user_version = 55" in script, \
+            "056's reverse is not where this helper expects it"
         raw.executescript(script)
         assert raw.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION - 1
     finally:
@@ -945,7 +945,7 @@ class TheDatabaseWaitingForMigrate(BackupCase):
     @hub_only
     def test_the_copy_is_taken_read_only_and_proved_by_counts(self):
         connection = self.open()
-        create_item(connection, kind="work", title="Before the migration")
+        create_item(connection, kind="task", title="Before the migration")
         connection.close()
         self.older()
         before = self.database.read_bytes()
@@ -988,7 +988,7 @@ class TheDatabaseWaitingForMigrate(BackupCase):
     @hub_only
     def test_the_snapshot_restores_after_the_library_moved_on(self):
         connection = self.open()
-        create_item(connection, kind="work", title="Survives")
+        create_item(connection, kind="task", title="Survives")
         connection.close()
         self.older()
         snapshot = run(home=self.home)
@@ -1572,7 +1572,7 @@ class TheReferentialCheckOnTheSnapshot(BackupCase):
         """The other side of the same contract, so the refusal above is not
         simply `restore` being broken."""
         connection = self.open()
-        create_item(connection, kind="work", title="Before")
+        create_item(connection, kind="task", title="Before")
         snapshot = run(home=self.home)
         other = Path(self.tmp.name) / "clean-restore-home"
         (other / ".local/share/sd").mkdir(parents=True)
@@ -1611,7 +1611,7 @@ class TheReferentialCheckOnTheSnapshot(BackupCase):
         reaches the copy, and the check on the copy reports it.
         """
         connection = self.open()
-        item = create_item(connection, kind="work", title="Has a note")
+        item = create_item(connection, kind="task", title="Has a note")
         add_note(connection, item, kind="comment", body="Valid, for now")
         connection.close()
         def orphan_between(root, when):

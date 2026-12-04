@@ -132,7 +132,7 @@ class TheSurface(unittest.TestCase):
     def test_a_library_write_passes_inside_the_surface(self):
         connection = database.connect(self.path)
         self.addCleanup(connection.close)
-        item = create_item(connection, kind="work", title="through the guard")
+        item = create_item(connection, kind="task", title="through the guard")
         self.assertFalse(connection.in_transaction)
         self.assertEqual(
             connection.execute("SELECT title FROM item WHERE id = ?", (item,)).fetchone()["title"],
@@ -408,7 +408,7 @@ class TheConfinement(ServedCase):
         wire.execute("PRAGMA foreign_keys = ON")
         self.assertEqual(wire.execute("PRAGMA foreign_key_check").fetchall(), [])
         self.assertEqual(wire.execute("PRAGMA busy_timeout").fetchone()[0], 6000)
-        item = create_item(wire, kind="work", title="over the confined wire")
+        item = create_item(wire, kind="task", title="over the confined wire")
         self.assertEqual(wire.execute("SELECT title FROM item WHERE id = ?", (item,)).fetchone()[0],
                          "over the confined wire")
 
