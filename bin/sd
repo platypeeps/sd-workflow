@@ -86,6 +86,8 @@ import sd_handoff_rows  # noqa: E402
 import sd_lib  # noqa: E402
 import sd_notes  # noqa: E402
 import sd_operations  # noqa: E402
+import sd_repo_detect  # noqa: E402
+import sd_repo_policy  # noqa: E402
 import sd_restore  # noqa: E402
 import sd_shadow  # noqa: E402
 import sd_skill  # noqa: E402
@@ -3095,6 +3097,27 @@ def gate_check(args: argparse.Namespace) -> int:
     return 0 if result.get("status") == "success" else 1
 
 
+def repo_detect(args: argparse.Namespace) -> int:
+    """`sd repo detect` (sd:12017): the policy this repository's files propose, beside the effective one.
+
+    The repository is the one cwd is in, as for every command; `sd -C DIR repo detect` reads another.
+    Prints one JSON object and writes nothing; `sd-db repo declare PATH policy JSON` applies a proposal.
+    A row or owner preset that does not read refuses, as every policy reader does.
+    """
+    root = sd_lib.repo_root(None)
+    if root is None:
+        raise Refusal("cwd is not inside a Git repository")
+    found = sd_repo_detect.detect(root)
+    try:
+        declared = sd_lib.repo_declaration(root, "policy")
+    except sd_lib.ConfigError as error:
+        raise Refusal(str(error)) from None
+    found["effective"] = sd_repo_policy.effective(declared)
+    found["problems"] = sd_repo_policy.problems(found["proposed"])
+    print(json.dumps({"path": str(root), **found}, indent=2, sort_keys=True))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="sd", description=__doc__.splitlines()[0],
                                      epilog="Exit codes: 0 done, 1 refused, 2 usage.")
@@ -3395,6 +3418,12 @@ def build_parser() -> argparse.ArgumentParser:
                          help="the branch the pull request targets, as prepare's gate compares (default: main)")
     checker.add_argument("--database", type=pathlib.Path, help="the workflow database (default: this machine's)")
     gate.set_defaults(handler=cmd_gate)
+
+    repo = groups.add_parser("repo", help="a repository's policy, read from its own files")
+    repo_verbs = repo.add_subparsers(dest="verb", required=True)
+    detector = repo_verbs.add_parser("detect", help="print the policy this repository's files propose beside "
+                                     "the effective one; writes nothing")
+    detector.set_defaults(handler=repo_detect)
 
     sd_work.register(groups, kept)
     sd_writing.register(groups)

@@ -130,7 +130,8 @@ class Stamp:
         self.changes: list[sd_fleet.Change] = []
         self.refused: list[str] = []
 
-    def __call__(self, root: pathlib.Path, remote: str | None) -> sd_fleet.Plan:
+    def __call__(self, root: pathlib.Path, remote: str | None, ci: str = "local") -> sd_fleet.Plan:
+        self.ci = ci
         written = [change for change in self.changes
                    if not (change.where == "local" and (root / change.path).exists())]
         return sd_fleet.Plan(root=str(root), slug="example/widget", base="worktree", changes=list(written),
@@ -358,6 +359,69 @@ class Standard(unittest.TestCase):
         code, out = self.run_verb(apply=True)
         self.assertEqual(code, 0, out)
         self.assertNotIn("change", self.states(self.plan()))
+
+    def test_a_tracked_jenkinsfile_keeps_ci_off_the_local_gate(self) -> None:
+        """sd:11975: a repository whose checks run in Jenkins keeps `ci` github; one the operator moved to
+        local stays local. An untracked Jenkinsfile, or one under another name, is no Jenkins repository."""
+        def git(*args: str) -> None:
+            subprocess.run(["git", "-C", str(self.root), *args], check=True, capture_output=True,
+                           env=clean_environment())
+
+        def d3() -> tuple[str, str]:
+            step = next(step for step in self.plan().steps if step.key == "D3")
+            return step.state, step.detail
+
+        (self.root / "Jenkinsfile.old").write_text("pipeline {}\n")
+        git("add", "Jenkinsfile.old")
+        git("-c", "user.name=operator", "-c", "user.email=operator@example.test", "commit", "-qm", "old")
+        (self.root / "Jenkinsfile").write_text("pipeline {}\n")
+        self.assertEqual(d3()[0], "change", "an untracked Jenkinsfile counts for nothing")
+        git("add", "Jenkinsfile")
+        git("-c", "user.name=operator", "-c", "user.email=operator@example.test", "commit", "-qm", "ci")
+        state, detail = d3()
+        self.assertEqual(state, "skip")
+        self.assertIn("Jenkinsfile", detail)
+        code, out = self.run_verb(apply=True)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.row()["ci"], "github")
+        from sd_db import repos
+
+        repos.set_ci(self.connection, str(self.root), "local")
+        self.assertEqual(d3()[0], "ok")
+
+    def test_a_repository_kept_off_the_local_gate_gets_no_step_that_needs_it(self) -> None:
+        """Review of build/sd-2969: where D3 keeps `ci` (a tracked Jenkinsfile, or declared jenkins checks),
+        nothing posts `sd/local-gate`. So G1 must not require it, G9 must not turn the workflows off, and the
+        stamp plans for the `ci` the row keeps."""
+        from sd_db import repos
+
+        def kept(why: str, ci: str) -> None:
+            before = copy.deepcopy(self.github.state)
+            steps = {step.key: step for step in self.plan().steps if step.key in ("G1", "G9")}
+            self.assertEqual({key: step.state for key, step in steps.items()}, {"G1": "skip", "G9": "skip"}, why)
+            self.assertIn(sd_standard.CONTEXT, steps["G1"].detail)
+            self.assertEqual(self.stamp.ci, ci, why)
+            code, out = self.run_verb(apply=True)
+            self.assertEqual(code, 0, out)
+            gate = [entry for entry in self.github.writes
+                    if "/protection" in entry[1] or "/actions/" in entry[1]]
+            self.assertEqual(gate, [], why)
+            for part in ("classic", "actions", "workflows"):
+                self.assertEqual(self.github.state[part], before[part], why)
+            self.assertNotIn("change", self.states(self.plan()), why)
+            # Lane review of sd:11975: with no protection set up, runner_merge=auto made every merge refuse.
+            self.assertNotEqual(repos.policy_merge(self.row()["declarations"]), "auto", why)
+
+        (self.root / "Jenkinsfile").write_text("pipeline {}\n")
+        for args in (("add", "Jenkinsfile"), ("-c", "user.name=operator", "-c",
+                                               "user.email=operator@example.test", "commit", "-qm", "ci")):
+            subprocess.run(["git", "-C", str(self.root), *args], check=True, capture_output=True,
+                           env=clean_environment())
+        kept("a tracked Jenkinsfile", "github")
+        self.github = FakeGitHub(model())
+        repos.set_declaration(self.connection, str(self.root), "policy", {
+            "ci": {"provider": "jenkins", "url": "http://127.0.0.1:10168", "job": "team/widget/PR-{pr}"}})
+        kept("declared jenkins checks", "jenkins")
 
     def test_a_run_stopped_after_any_step_finishes_on_the_next(self) -> None:
         first = self.plan()

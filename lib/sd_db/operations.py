@@ -580,9 +580,12 @@ def build_state(connection: sqlite3.Connection, build_id: int) -> dict:
 def build_end(connection: sqlite3.Connection, build_id: int) -> dict:
     """The worktree and builder report of build `build_id`'s newest run, each None until a run has one: what
     `sd builds watch` prints at the end (sd:11279). A member's run is its lead's (`build.rides`); the report
-    is the run's `Build run ID report:` note, its first line dropped."""
+    is the run's `Build run ID report:` note, its first line dropped. A teammate or design run writes none
+    (sd:12038): a design run's is its `Design:` or `Draft spec:` note, and else the build's recorded result,
+    a teammate lead's end reason or a draft's block."""
     _identifier(build_id, "build")
-    run = connection.execute(f"SELECT runner_run.id, runner_run.work_path FROM build JOIN runner_run "
+    run = connection.execute(f"SELECT runner_run.id, runner_run.work_path, build.scope, build.result "
+                             f"FROM build JOIN runner_run "
                              f"ON {build.rides()} WHERE build.id = ? "
                              "ORDER BY runner_run.created_at DESC, runner_run.run DESC LIMIT 1",
                              (build_id,)).fetchone()
@@ -591,7 +594,13 @@ def build_end(connection: sqlite3.Connection, build_id: int) -> dict:
     note = connection.execute("SELECT body FROM note WHERE session IS NULL AND substr(body, 1, length(?)) = ? "
                               "ORDER BY id DESC LIMIT 1",
                               (f"Build run {run['id']} report:\n",) * 2).fetchone()
-    return {"worktree": run["work_path"], "report": note["body"].split("\n", 1)[1] if note else None}
+    if note:
+        return {"worktree": run["work_path"], "report": note["body"].split("\n", 1)[1]}
+    if run["scope"] == "build":
+        return {"worktree": run["work_path"], "report": None}
+    drafted = connection.execute("SELECT body FROM note WHERE session = ? AND kind = 'comment' "
+                                 "ORDER BY id DESC LIMIT 1", (f"draft:{run['id']}",)).fetchone()
+    return {"worktree": run["work_path"], "report": drafted["body"] if drafted else run["result"]}
 
 
 def newest_build(connection: sqlite3.Connection, item: int) -> int:
