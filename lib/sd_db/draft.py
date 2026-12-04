@@ -230,6 +230,8 @@ def parse(result: object) -> tuple[str, list[str]] | None:
                 return None
             sections[current] = []
         elif current is None:
+            if line.lstrip().startswith(("```", "~~~")):
+                return None  # a fenced example: its heading is no reply heading
             continue  # narration before the first heading is no part of the reply (sd:12173)
         else:
             sections[current].append(line.rstrip())

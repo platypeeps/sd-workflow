@@ -241,7 +241,8 @@ class Parse(unittest.TestCase):
     def test_anything_else_is_no_draft(self):
         one_option = REPLY.replace("Option: A new table\n", "")
         four = REPLY + "".join(f"\nAsk {n}?\nOption: x\nOption: y\n" for n in range(2))
-        cases = {"no spec": "Problem: x", "empty spec": "## Spec\n\n",
+        cases = {"no spec": "Problem: x", "a fenced example first": "Example format:\n```markdown\n## Spec\nReplace this.\n```",
+                 "empty spec": "## Spec\n\n",
                  "questions first": "## Questions\n\nA?\nOption: x\nOption: y\n## Spec\n\ny",
                  "spec twice": REPLY + "\n## Spec\n\nagain", "one option": one_option, "four questions": four,
                  "an option alone": "## Spec\n\nx\n\n## Questions\n\nOption: x\nOption: y",
