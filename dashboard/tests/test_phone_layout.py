@@ -123,13 +123,14 @@ class TheBuildControls(unittest.TestCase):
     def test_a_filter_segment_wraps_inside_the_screen_on_a_phone(self):
         # sd:11966: Queue's Show segment (four nowrap buttons in a fixed-height row) cut off
         # "Ended builds" at 375 px; on a phone a segment wraps its buttons onto a second line.
+        # `body` outranks the later desktop rule of equal weight that pins the height (sd:11966 review).
         phone = [body for sels, body in rules(blocks(SHELL_CSS, "(max-width: 899px)"))
-                 if ",".join(sels) == ":is(.toolbar-2,.filters) .fseg"]
+                 if ",".join(sels) == "body :is(.toolbar-2,.filters) .fseg"]
         self.assertEqual(len(phone), 1)
         for want in ("flex-wrap: wrap", "height: auto", "max-width: 100%"):
             self.assertIn(want, phone[0])
         button = [body for sels, body in rules(blocks(SHELL_CSS, "(max-width: 899px)"))
-                  if ",".join(sels) == ":is(.toolbar-2,.filters) .fseg > button"]
+                  if ",".join(sels) == "body :is(.toolbar-2,.filters) .fseg > button"]
         self.assertEqual(len(button), 1)
         self.assertIn("min-height: calc(var(--filter-h) - 2px)", button[0])
 

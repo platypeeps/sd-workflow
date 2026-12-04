@@ -682,9 +682,10 @@ body[data-rail="min"] .rail nav .subnav { display: none; }
   body[data-rail="min"] .rail .mark span, body[data-rail="min"] .cmd .txt { display: initial; }
   body[data-rail="min"] .rail .cmd { padding: 0 var(--space-sm); }
   main { padding: var(--space-md) var(--space-md) var(--space-2xl); }
-  /* sd:11966: a filter segment wraps its buttons on a phone; Queue's Show ran past the edge at 375 px. */
-  :is(.toolbar-2, .filters) .fseg { flex-wrap: wrap; height: auto; max-width: 100%; }
-  :is(.toolbar-2, .filters) .fseg > button { min-height: calc(var(--filter-h) - 2px); }
+  /* sd:11966: a filter segment wraps its buttons on a phone; Queue's Show ran past the edge at 375 px.
+   `body` outranks the later rule of equal weight that pins the segment to one row. */
+  body :is(.toolbar-2, .filters) .fseg { flex-wrap: wrap; height: auto; max-width: 100%; }
+  body :is(.toolbar-2, .filters) .fseg > button { min-height: calc(var(--filter-h) - 2px); }
 }
 @media (max-width: 599px) {
   .cmd kbd, .cmd .txt { display: none; }
