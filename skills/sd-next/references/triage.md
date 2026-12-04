@@ -63,6 +63,8 @@ Budget: about 45 minutes. Follow `references/decide-ask-record.md` to decide, as
      In Slack, read the conversation with `slack_read_channel`, `oldest` set to the nudge's timestamp, then each thread it shows: a top-level DM reply sat unread 14 days while two triages read only the nudge's thread (sd:12012).
      A reply found: note it on the item with its link, then decide the item again.
    - It waits on the operator: add it to the questions for step 4.
+     A step only the operator can do (an interactive login, a password, a TTY, credentials only they hold) is no build:
+     make it a followup (`sd task edit N --kind followup`), which neither a press nor auto-pickup builds.
    - Otherwise: leave it as it is, with a note naming what it still waits on: an item, a date, a measurement, or the operator.
 
 3. Build
