@@ -10781,7 +10781,7 @@ class ShipProcess(Lane):
         from unittest import mock
         seen = {}
 
-        def run_group(argv, cwd, env, timeout):
+        def run_group(argv, cwd, env, timeout, started=None):
             seen.update(env)
             return mock.Mock(stdout="{}", stderr="")
         with mock.patch.object(sd_lane.sd_lib, "run_group", run_group):
@@ -10816,6 +10816,42 @@ class ShipProcess(Lane):
         self.assertEqual(answer["ok"], False)
         self.assertIn("timed out after 2", log.read_text(encoding="utf-8"))
         self.assertIn("started", log.read_text(encoding="utf-8"))
+
+
+    def test_a_hub_that_refuses_this_build_stops_the_prepare_at_once(self) -> None:
+        """sd:12064. A hub migration mid-gate: the satellite's gate ran 43 min, then lost its result at the hub
+        write, twice, and follow waited behind it. A probe that hears the hub refuse this build ends the
+        child's group and answers hub_unavailable, so the entry goes back and follow runs now."""
+        fake, child = self.tmp / "bin", self.tmp / "child.pid"
+        fake.mkdir()
+        (fake / "sd-ship").write_text(
+            "import pathlib, subprocess, time\n"
+            "spawned = subprocess.Popen(['sleep', '60'])\n"
+            f"pathlib.Path({str(child)!r}).write_text(str(spawned.pid))\n"
+            "time.sleep(60)\n", encoding="utf-8")
+        started = time.monotonic()
+        with mock.patch.object(sd_lane, "BIN", fake), mock.patch.object(sd_lane, "HUB_PROBE_SECONDS", 0.2), \
+                mock.patch.object(sd_lane, "build_refused", lambda: "BuildMismatch: hub build cced8d43"):
+            answer = sd_lane.ship_process(["prepare", "--json"], self.tmp / "logs/step.log", 50)
+        self.assertLess(time.monotonic() - started, 30)
+        self.assertTrue(sd_lane.answered_hub_fault(answer), answer)
+        self.assertIn("BuildMismatch", answer["error"])
+        pid = int(child.read_text(encoding="utf-8"))
+        for _ in range(50):
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.1)
+        else:
+            os.kill(pid, signal.SIGKILL)
+            self.fail("the gate's child outlived the stop")
+
+    def test_a_hub_that_answers_lets_the_prepare_run(self) -> None:
+        with mock.patch.object(sd_lane, "HUB_PROBE_SECONDS", 0.05), \
+                mock.patch.object(sd_lane, "build_refused", lambda: None), mock.patch.dict(os.environ, self.environ):
+            answer = sd_lane.ship_process(["-C", str(self.repo), "lane", "list"], self.tmp / "logs/step.log", 120)
+        self.assertEqual((answer["ok"], answer["entries"]), (True, []))
 
 
 class Resolution(unittest.TestCase):
@@ -11392,6 +11428,74 @@ class HostedParallel(Lane):
         with mock.patch.object(sd_lane, "RESCAN_SECONDS", 0.0, create=True):
             sd_lane.run_parallel([("a", a), ("b", b)], start, sd_lane.clock() + 60, lambda: None, pending)
         self.assertEqual(starts, ["a", "b", "b", "a"])
+
+    def test_an_empty_lane_starts_without_gate_room(self) -> None:
+        """sd:11984. A lane with no runnable entry gates nothing: it waited for room behind the slow lane A."""
+        a, empty = self.tmp / "a", self.tmp / "empty"
+        events: list[str] = []
+        ended = threading.Event()
+
+        def start(checkout: pathlib.Path, budget: float) -> sd_lane.StartedLane:
+            events.append(f"start {checkout.name}")
+            if checkout == a:
+                timer = threading.Timer(1.0, ended.set)  # bounds the test, not a speed
+                timer.start()
+                self.addCleanup(timer.cancel)
+
+                def answer() -> dict | None:
+                    if not ended.is_set():
+                        return None
+                    events.append("end a")
+                    return {"ran": []}
+                return sd_lane.StartedLane(answer)
+            return sd_lane.StartedLane(lambda: {"ran": []})
+
+        def pending(seen: dict[pathlib.Path, frozenset[str]]) -> dict[pathlib.Path, frozenset[str]]:
+            return {lane: frozenset({"x"}) for lane, ids in seen.items() if lane == a and not ids}
+        sd_lane.run_parallel([("a", a), ("empty", empty)], start, sd_lane.clock() + 60,
+                             lambda: None if ended.is_set() else "busy", pending)
+        self.assertEqual(events, ["start a", "start empty", "end a"])
+
+    def test_phase_one_starts_an_ended_lanes_new_entry_before_a_later_lane(self) -> None:
+        """sd:11984. Lane B ended, then got an entry, while the run still waited to start lane D: B goes first."""
+        a, b, d = self.tmp / "a", self.tmp / "b", self.tmp / "d"
+        queues = {a: frozenset({"1"}), b: frozenset(), d: frozenset({"4"})}
+        starts: list[str] = []
+        gating: set[pathlib.Path] = set()
+        limit = [1]
+        ended = threading.Event()
+        timer = threading.Timer(1.0, ended.set)  # bounds the test, not a speed
+        timer.start()
+        self.addCleanup(timer.cancel)
+
+        def start(checkout: pathlib.Path, budget: float) -> sd_lane.StartedLane:
+            starts.append(checkout.name)
+            if checkout == b and starts.count("b") == 1:
+                def first() -> dict:
+                    queues[b] = frozenset({"2"})  # enqueued once B's worker read its queue and ended
+                    limit[0] = 2  # one more gate may start: B's new entry or D's
+                    return {"ran": []}
+                return sd_lane.StartedLane(first)
+            if not queues[checkout]:
+                return sd_lane.StartedLane(lambda: {"ran": []})
+            gating.add(checkout)
+
+            def answer() -> dict | None:
+                if checkout == b or ended.is_set():
+                    gating.discard(checkout)
+                    queues[checkout] = frozenset()
+                    if checkout == b:
+                        ended.set()
+                    return {"ran": []}
+                return None
+            return sd_lane.StartedLane(answer)
+
+        def pending(seen: dict[pathlib.Path, frozenset[str]]) -> dict[pathlib.Path, frozenset[str]]:
+            return {lane: queues[lane] for lane, ids in seen.items() if queues[lane] - ids}
+        with mock.patch.object(sd_lane, "RESCAN_SECONDS", 0.0, create=True):
+            sd_lane.run_parallel([("a", a), ("b", b), ("d", d)], start, sd_lane.clock() + 60,
+                                 lambda: None if len(gating) < limit[0] else "busy", pending)
+        self.assertEqual(starts[:3], ["a", "b", "b"], starts)
 
     def test_no_free_gate_slot_defers_the_next_lane_until_one_ends(self) -> None:
         """With every gate slot held, the second lane starts only once the first ended; unknown is no room too."""

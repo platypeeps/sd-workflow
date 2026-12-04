@@ -1954,14 +1954,28 @@ def adjudicated_check(root: pathlib.Path, head: str, base: str | None, database:
 
     try:
         gate = sd_gate_run.check_in_worktree(root, head, timeout=timeout, base=sd_gate_run.base_ref(base),
-                                             database=database, slot_timeout=slot_timeout)
+                                             database=database, slot_timeout=slot_timeout,
+                                             handover=handover_folder(root) if database else None)
     except sd_gate_run.GateError as error:
         gate = {"status": "failure", "exit_code": None, "stderr": str(error), "head": head}
+    if gate.get("handover_refused"):
+        print(f"sd-ship: the gate hand-over at {head[:12]} did not answer: {gate['handover_refused']}", file=sys.stderr)
     passed = gate["status"] == "success" if base else gate["exit_code"] == 0
     check = {"status": "pass" if passed and gate.get("head") == head else "fail", "exit_code": gate["exit_code"],
              "detail": str(gate.get("stderr") or "").strip()[-2000:], "checks": (gate.get("report") or {}).get("checks"),
              "summary": gate.get("summary"), **({"slot_ran_out": True} if sd_lib.slot_ran_out(gate) else {})}
     return {**check, "reused": gate["reused"]} if gate.get("reused") else check
+
+
+def handover_folder(root: pathlib.Path) -> pathlib.Path | None:
+    """The lane folder's gate hand-over folder (sd:11885), or None when the lane folder cannot be named."""
+    import sd_gate_receipts  # noqa: PLC0415
+    import sd_lane  # noqa: PLC0415
+
+    try:
+        return sd_lane.lane_dir(root, dict(os.environ)) / sd_gate_receipts.HANDOVER_FOLDER
+    except (sd_lib.ConfigError, OSError):
+        return None
 
 
 def gate_code(check: dict) -> str:

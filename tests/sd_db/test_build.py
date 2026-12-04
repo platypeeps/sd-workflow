@@ -20,7 +20,7 @@ from unittest import mock
 
 from sd_db import build, draft, operations, recovery, remote, runner, today, workflow
 from sd_db.database import connect
-from sd_db.errors import BackupError
+from sd_db.errors import BackupError, SdDbError
 from sd_db.migrate import initialise
 from sd_db.workflow import WorkflowError, item_state
 from sd_db.writes import (
@@ -549,11 +549,18 @@ class Claim(Case):
                          {"area": "home", "work_kind": "mechanical"}, "other keys stay")
         workflow.edit_item(self.db, items[0], {"work_kind": "normal"}, who="operator")
         self.assertEqual(json.loads(item_state(self.db, items[0])["item"]["fields"]), {"area": "home"})
-        for bad in ("design", "Mechanical", "", None, 1):
+        for bad in ("Design", "Mechanical", "", None, 1):
             with self.subTest(bad=bad), self.assertRaises(WorkflowError):
                 workflow.edit_item(self.db, items[1], {"work_kind": bad}, who="operator")
+        # A design item switches back until its design run starts; then the run owns its kind (lead review of
+        # build/sd-2933).
         designed = self.item(fields={"work_kind": "design"})
-        with self.assertRaisesRegex(WorkflowError, "design"):
+        workflow.edit_item(self.db, designed, {"work_kind": "mechanical"}, who="operator")
+        workflow.edit_item(self.db, designed, {"work_kind": "design"}, who="operator")
+        drafting = create_build(self.db, item=designed, role="author", status="running", lane="parallel",
+                                budget_minutes=1)
+        self.db.execute("UPDATE build SET scope = ? WHERE id = ?", (build.DRAFT, drafting))
+        with self.assertRaisesRegex(WorkflowError, "design run owns its work kind"):
             workflow.edit_item(self.db, designed, {"work_kind": "mechanical"}, who="operator")
 
     def test_an_item_edited_urgent_builds_beside_and_not_urgent_clears(self):
@@ -2358,6 +2365,192 @@ class Reap(Case):
         for item in (self.items[0], fresh):
             notes = [row[0] for row in self.db.execute("SELECT body FROM note WHERE item = ?", (item,))]
             self.assertEqual(notes.count(build.FINDING + "check the parser"), 1, notes)
+
+    def test_a_finding_builds_an_in_progress_item_in_one_press(self):
+        """sd:12051. A finding for an in_progress item no build holds was refused ("a build takes a ready
+        item"); setting it ready first let auto-pickup queue a build without the finding. The press now sets
+        it ready, queues it and notes the finding in one transaction. Without a finding it still refuses."""
+        item = self.item()
+        self.db.execute("UPDATE item SET status = 'in_progress' WHERE id = ?", (item,))
+        with self.assertRaisesRegex(build.BuildRefused, "a build takes a ready item"):
+            build.queue_again(self.db, [item], who="operator")
+        queued = build.queue_again(self.db, [item], who="operator", finding="check the parser")
+        self.assertEqual([(entry["item"], entry["status"]) for entry in queued], [(item, "queued")])
+        notes = [row[0] for row in self.db.execute("SELECT body FROM note WHERE item = ? ORDER BY id", (item,))]
+        self.assertEqual(notes[-1], build.FINDING + "check the parser", notes)
+        # A build that owns it still refuses, and the refusal moves no status.
+        self.db.execute("UPDATE item SET status = 'in_progress' WHERE id = ?", (item,))
+        with self.assertRaisesRegex(SdDbError, "queued or running build"):
+            build.queue_again(self.db, [item], who="operator", finding="again")
+        self.assertEqual(self.statuses([item]), ["in_progress"])
+
+    def test_a_finding_leaves_an_in_progress_item_the_lane_or_its_pull_request_holds(self):
+        """Review of build/sd-2922: the finding press built an in_progress item fresh while its lane entry was
+        pending; the build from main is empty and blocks the item (sd:11980). It refuses and writes nothing."""
+        pending, failed, pulled = self.item(), self.item(), self.item()
+        for number, (status, item) in enumerate((("pending", pending), ("failed", failed))):
+            body = {"id": f"entry-{number}", "item": item, "closes": [], "status": status}
+            self.db.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
+                            (f"lane:v1:example/repo:entry-{number}", build.clock(), json.dumps(body)))
+        url = "https://github.com/example/repo/pull/9"
+        self.db.execute("UPDATE item SET fields = ? WHERE id = ?",
+                        (json.dumps({"contribution": {"pull_url": url}}), pulled))
+        self.db.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
+                        (f"contribution:github:{url}", build.clock(), json.dumps({"observation": {"state": "open"}})))
+        for item in (pending, failed, pulled):
+            self.db.execute("UPDATE item SET status = 'in_progress' WHERE id = ?", (item,))
+            with self.subTest(item=item), self.assertRaisesRegex(build.BuildRefused, f"sd:{item} .*(lane|pull)"):
+                build.queue_again(self.db, [item], who="operator", finding="check the parser")
+        self.assertEqual(self.statuses([pending, failed, pulled]), ["in_progress"] * 3, "a refusal writes nothing")
+        self.assertEqual(self.count("SELECT COUNT(*) FROM build WHERE item IN (?, ?, ?)", pending, failed, pulled), 0)
+
+    def test_design_is_refused_while_a_build_owns_the_item_or_the_lane_holds_it(self):
+        """Review of build/sd-2922 (sd:12044): an item marked design under a queued or running build kept that
+        code build, which the claim then blocked; one the lane holds would rebuild its work fresh from main."""
+        queued = self.item()
+        build.queue(self.db, [queued], who="operator")
+        laned = self.item()
+        body = {"id": "entry-0", "item": laned, "closes": [], "status": "pending"}
+        self.db.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
+                        ("lane:v1:example/repo:entry-0", build.clock(), json.dumps(body)))
+        for item, why in ((self.items[0], "running build"), (queued, "queued build"), (laned, "lane")):
+            with self.subTest(item=item), self.assertRaisesRegex(WorkflowError, why):
+                workflow.edit_item(self.db, item, {"work_kind": "design"}, who="operator")
+            self.assertIsNone(build.work_kind(self.db, item), "a refusal writes nothing")
+        workflow.edit_item(self.db, queued, {"work_kind": "mechanical"}, who="operator")  # no path change
+
+    def block_the_bundle(self, count=2):
+        build.write(self.db, self.bundle["id"], step="building")
+        row = build.run(self.db, build.reap(self.db, now=self.stale())[0]["retry"])
+        build.reap(self.db, now=later(row["created_at"], build.STALE_SECONDS + 1))
+        self.assertEqual(self.statuses(self.items), ["blocked"] * count)
+
+    def design_runs(self, item):
+        return self.count("SELECT COUNT(*) FROM build WHERE item = ? AND scope = ? AND status = 'queued'",
+                          item, build.DRAFT)
+
+    def code_runs(self, item):
+        return self.count("SELECT COUNT(*) FROM build WHERE item = ? AND scope = ? AND status = 'queued'",
+                          item, build.SCOPE)
+
+    def test_a_member_marked_design_after_its_bundle_blocked_runs_its_design_first(self):
+        """Review of build/sd-2922 (sd:12044): Retry resumed the member's code build and skipped its design run.
+        It builds fresh, its design first; the lead's Retry leaves it out of the bundle."""
+        self.block_the_bundle()
+        workflow.edit_item(self.db, self.items[1], {"work_kind": "design"}, who="operator")
+        build.queue_again(self.db, [self.items[1]], who="operator")
+        self.assertEqual((self.design_runs(self.items[1]), self.code_runs(self.items[1])), (1, 0))
+        build.queue_again(self.db, [self.items[0]], who="operator")
+        self.assertEqual((self.code_runs(self.items[0]), self.code_runs(self.items[1])), (1, 0))
+
+    def test_a_lead_marked_design_after_its_bundle_blocked_runs_its_design_first(self):
+        """Review of build/sd-2922 (sd:12044): the lead's design run comes first; its bundle cannot resume
+        its code worktree under it, so a member's Retry refuses and says why."""
+        self.block_the_bundle()
+        workflow.edit_item(self.db, self.items[0], {"work_kind": "design"}, who="operator")
+        build.queue_again(self.db, [self.items[0]], who="operator")
+        self.assertEqual((self.design_runs(self.items[0]), self.code_runs(self.items[0])), (1, 0))
+        with self.assertRaisesRegex(build.BuildRefused, f"lead sd:{self.items[0]} is a design item"):
+            build.queue_again(self.db, [self.items[1]], who="operator")
+        self.assertEqual(self.code_runs(self.items[1]), 0, "a refusal writes nothing")
+
+    def test_a_bulk_build_of_a_lead_and_its_member_marked_design_builds_both(self):
+        """Review round 3 of build/sd-2933 (sd:12044): the press planned the member into the lead's Retry, which
+        leaves a design item out, then refused the whole press as leaving it unbuilt. The plan now reads what
+        Retry takes: the lead's code bundle resumes and the member's design run starts, in either order."""
+        for order in (slice(None), slice(None, None, -1)):
+            with self.subTest(order=order):
+                self.setUp()
+                self.block_the_bundle()
+                workflow.edit_item(self.db, self.items[1], {"work_kind": "design"}, who="operator")
+                lead = self.db.execute("SELECT id FROM build WHERE item = ? ORDER BY id DESC LIMIT 1",
+                                       (self.items[0],)).fetchone()["id"]
+                part = build._part(self.db, lead, "blocked", self.items)
+                build.queue_again(self.db, self.items[order], who="operator")
+                self.assertEqual(part, {self.items[0]}, "a member marked design is in no part of the Retry")
+                self.assertEqual((self.code_runs(self.items[0]), self.code_runs(self.items[1])), (1, 0))
+                self.assertEqual(self.design_runs(self.items[1]), 1)
+
+    def test_a_part_build_with_a_member_marked_design_leaves_the_unnamed_member(self):
+        """Lane review of build/sd-2933 (sd:12044): a Build of the lead and a member marked design, in a bundle of
+        three, read as the whole bundle's Retry once the design member left the part, and queued the third member
+        the operator left out. The part comes from what the press names; the design member then leaves it."""
+        super(Reap, self).setUp()
+        self.items = [self.item(), self.item(), self.item()]
+        build.queue(self.db, self.items, who="operator")
+        self.bundle = self.claim()
+        self.block_the_bundle(count=3)
+        workflow.edit_item(self.db, self.items[1], {"work_kind": "design"}, who="operator")
+        build.queue_again(self.db, self.items[:2], who="operator")
+        self.assertEqual([self.code_runs(item) for item in self.items], [1, 0, 0], "the third member stays out")
+        self.assertEqual(self.design_runs(self.items[1]), 1)
+
+    def test_a_member_builds_fresh_once_its_lead_marked_design_has_a_newer_build(self):
+        """Lead review of build/sd-2933 (sd:12044): a blocked lead marked design ran its design, which queued a new
+        code row for it (draft.py, `queue_row`). Build of the member still chose the old bundle's Retry, which
+        refuses on the lead's newer row, so neither item could go on. The member now builds fresh."""
+        self.block_the_bundle()
+        lead, member = self.items
+        workflow.edit_item(self.db, lead, {"work_kind": "design"}, who="operator")
+        build.queue_again(self.db, [lead], who="operator")
+        self.db.execute("UPDATE build SET status = 'done' WHERE item = ? AND scope = ? AND status = 'queued'",
+                        (lead, build.DRAFT))
+        add_note(self.db, lead, "comment", f"{draft.DESIGN}\n\nThe design.", session=f"{draft.SESSION}run")
+        build.queue_row(self.db, lead, who="design run")
+        build.queue_again(self.db, [member], who="operator")
+        self.assertEqual(self.code_runs(member), 1)
+
+    def test_a_lead_retries_once_its_member_marked_design_has_a_newer_build(self):
+        """Lead review of build/sd-2933 (sd:12044), the member side: a member marked design ran its design, which
+        queued a new code row for it; Retry of the lead then refused on that newer row. The member leaves the
+        Retry and rides its own row; the lead resumes."""
+        self.block_the_bundle()
+        lead, member = self.items
+        workflow.edit_item(self.db, member, {"work_kind": "design"}, who="operator")
+        build.queue_again(self.db, [member], who="operator")
+        self.db.execute("UPDATE build SET status = 'done' WHERE item = ? AND scope = ? AND status = 'queued'",
+                        (member, build.DRAFT))
+        add_note(self.db, member, "comment", f"{draft.DESIGN}\n\nThe design.", session=f"{draft.SESSION}run")
+        build.queue_row(self.db, member, who="design run")
+        build.queue_again(self.db, [lead], who="operator")
+        self.assertEqual((self.code_runs(lead), self.code_runs(member)), (1, 1))
+
+    def test_a_retry_parks_a_member_marked_design_whose_question_waits(self):
+        """Lead review of build/sd-2933 (sd:12044): Retry of the lead left a member marked design out before it read
+        the members' questions, so the member went ready and its design run could start over an open question.
+        It is parked, as any member whose question waits."""
+        self.block_the_bundle()
+        lead, member = self.items
+        self.db.execute("UPDATE item SET parked_at = NULL WHERE id = ?", (member,))  # the reaper parked it
+        ran = self.db.execute("SELECT id FROM runner_run ORDER BY run DESC LIMIT 1").fetchone()["id"]
+        add_note(self.db, member, "question", "Which one?\nOption: A (Recommended)\nOption: B",
+                 session=f"build-run:{ran}")
+        workflow.edit_item(self.db, member, {"work_kind": "design"}, who="operator")
+        build.queue_again(self.db, [lead], who="operator")
+        self.assertIsNotNone(item_state(self.db, member)["item"]["parked_at"], "the question still holds it")
+
+    def test_a_retry_unparks_a_member_marked_design_with_no_question(self):
+        """Lane review of build/sd-2933 (sd:12051): the blocked run parked the member, and Retry made it ready but
+        left that park, so auto-pickup never started its design run. A park by hand stays."""
+        self.block_the_bundle()
+        lead, member = self.items
+        self.assertIsNotNone(item_state(self.db, member)["item"]["parked_at"], "the reaper parked it")
+        workflow.edit_item(self.db, member, {"work_kind": "design"}, who="operator")
+        build.queue_again(self.db, [lead], who="operator")
+        state = item_state(self.db, member)["item"]
+        self.assertEqual((state["status"], state["parked_at"]), ("ready", None))
+
+    def test_a_bulk_build_of_a_lead_marked_design_and_its_member_refuses_whole(self):
+        """Class pass, round 3 of build/sd-2933 (sd:12044): the lead's design run comes first and its member
+        cannot resume the bundle under it, so the press says so and writes nothing, as the member's own does."""
+        self.block_the_bundle()
+        workflow.edit_item(self.db, self.items[0], {"work_kind": "design"}, who="operator")
+        for order in (slice(None), slice(None, None, -1)):
+            with self.subTest(order=order), self.assertRaisesRegex(
+                    build.BuildRefused, f"lead sd:{self.items[0]} is a design item"):
+                build.queue_again(self.db, self.items[order], who="operator")
+            self.assertEqual((self.design_runs(self.items[0]), self.code_runs(self.items[1])), (0, 0))
+            self.assertEqual(self.statuses(self.items), ["blocked", "blocked"], "a refusal writes nothing")
 
     def test_a_finding_on_a_fresh_design_item_refuses(self):
         """Lane review of build/sd-1782: a design item with no design builds a design run first, which reads
@@ -4889,6 +5082,41 @@ class Hosts(Case):
         run = self.claim(hosts=WORK)
         assert run is not None
         self.assertEqual(run["build"], rows[0], "the satellite claims it")
+
+    def test_design_is_refused_while_the_items_build_waits_on_a_quiet_dispatcher(self):
+        """Review round 3 of build/sd-2922 (sd:12044): a member of a beat-blocked bundle marked design took the
+        bundle out of recovery, and auto-pickup then built its siblings fresh, without the bundle's commits.
+        The edit refuses while recovery may still queue the build; the bundle resumes whole on its branch."""
+        items = [self.item(repo=SAT), self.item(repo=SAT)]
+        build.queue(self.db, items, who="operator")
+        first = self.claim(hosts=WORK)
+        self.retried(first)
+        self.db.execute("UPDATE build SET status = 'queued' WHERE parent = ?", (first["build"],))
+        self.db.execute("UPDATE item SET status = 'ready' WHERE id = ?", (items[1],))
+        self.quiet()
+        self.assertIsNone(self.claim(hosts=HUB))
+        self.assertEqual(self.count("SELECT COUNT(*) FROM build WHERE status = 'blocked'"), 2)
+        with self.assertRaisesRegex(WorkflowError, "waits on its host's dispatcher"):
+            workflow.edit_item(self.db, items[1], {"work_kind": "design"}, who="operator")
+        self.assertIsNone(build.work_kind(self.db, items[1]), "a refusal writes nothing")
+        record_state(self.db, "heartbeat", key="build-dispatch@work", body={})
+        build.set_pickup(self.db, True, now=Pickup.NOW)
+        with mock.patch.object(build, "lane_hosts", return_value=WORK):
+            build.pickup(self.db, build.room(self.db, **IDLE, hosts=WORK), now=Pickup.NOW)
+        self.assertEqual(self.count("SELECT COUNT(*) FROM build"), 2, "no fresh build replaces the bundle's")
+        run = self.claim(hosts=WORK)
+        assert run is not None
+        self.assertEqual((run["build"], run["work_path"]), (first["build"], first["work_path"]))
+        self.assertEqual(sorted(member["item"] for member in run["members"]), sorted(items))
+
+    def test_a_design_mark_no_draft_can_run_switches_back(self):
+        """Lead review of build/sd-2933 (sd:12044): a task marked design where no draft runs (a satellite lane, an
+        unmanaged repository) could neither build nor switch back. Until a design is written, the operator's mark
+        is theirs to undo; the task builds as code again."""
+        item = self.item(repo=SAT)
+        workflow.edit_item(self.db, item, {"work_kind": "design"}, who="operator")
+        workflow.edit_item(self.db, item, {"work_kind": "normal"}, who="operator")
+        self.assertIsNone(build.work_kind(self.db, item))
 
     def test_pickup_leaves_a_beat_blocked_item_to_its_own_build(self):
         """sd:9774: after a hub outage the hub blocked a satellite's queued build on its quiet beat; once the beat
