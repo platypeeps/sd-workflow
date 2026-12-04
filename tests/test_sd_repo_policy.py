@@ -355,6 +355,27 @@ class Policy(unittest.TestCase):
         reviews.append({"user": {"login": "linter[bot]"}, "state": "APPROVED", "commit_id": head})
         self.assertIsNone(sd_repo_policy.pending_bot(["linter[bot]", "scanner[bot]"], reviews, head))
 
+    def test_a_dco_check_is_no_cla(self):
+        """sd:12016 review: a DCO check certifies each commit's origin, not a signed CLA, so its pass
+        holds no CLA requirement, as a check run or as a status."""
+        head = "a" * 40
+        for name in ("dco", "DCO"):
+            with self.subTest(name=name):
+                self.assertFalse(sd_repo_policy.cla_passed(
+                    [{"name": name, "head_sha": head, "status": "completed", "conclusion": "success"}], [], head))
+                self.assertFalse(sd_repo_policy.cla_passed(
+                    [], [{"context": name, "state": "success", "sha": head}], head))
+        self.assertNotIn("dco", sd_repo_policy.CLA_CHECKS)
+
+    def test_an_unsubmitted_bot_review_is_no_review(self):
+        """sd:12016 review: a PENDING review is a draft nobody else sees, so it does not let the merge
+        past its bot."""
+        head = "a" * 40
+        reviews = [{"user": {"login": "linter[bot]"}, "state": "PENDING", "commit_id": head}]
+        self.assertEqual(sd_repo_policy.pending_bot(["linter[bot]"], reviews, head), "linter[bot]")
+        reviews.append({"user": {"login": "linter[bot]"}, "state": "COMMENTED", "commit_id": head})
+        self.assertIsNone(sd_repo_policy.pending_bot(["linter[bot]"], reviews, head))
+
     def test_extreme_values_are_refused_not_raised(self):
         for value in ([], "x", None, 1, {"review": []}, {"review": {"human": True}}, {"review": {"human": 10 ** 30}},
                       {"commit_convention": {"footer": "("}}, {"commit_convention": {"line_max": float("inf")}},

@@ -1202,6 +1202,29 @@ class AttributionTests(unittest.TestCase):
         self.assertIsNone(sd_ship_body.refuse_attribution(body, [("b" * 40, body)]))
 
 
+class RecoveryCommandTests(unittest.TestCase):
+    def test_the_issue_first_recovery_command_parses(self) -> None:
+        """sd:12016 review: the issue-first refusal names an `sd` command the CLI takes as written."""
+        import importlib.machinery
+        import importlib.util
+
+        from sd_ship_remote import Refusal
+        loader = importlib.machinery.SourceFileLoader("sd_cli_recovery", str(ROOT / "bin" / "sd"))
+        spec = importlib.util.spec_from_loader(loader.name, loader)
+        assert spec is not None
+        cli = importlib.util.module_from_spec(spec)
+        loader.exec_module(cli)
+        with self.assertRaises(Refusal) as caught:
+            sd_ship_body.refuse_contribution({"issue_first": True}, "owner/example", "", None, {})
+        commands = re.findall(r"`(sd [^`]*)`", caught.exception.workflow["next_action"])
+        self.assertTrue(commands)
+        for command in commands:
+            argv = command.split()[1:]
+            argv = [word.replace("<number>", "7").replace("<title>", "t") for word in argv]
+            with self.subTest(command=command):
+                cli.build_parser().parse_args(argv)
+
+
 class TemplateTests(unittest.TestCase):
     def test_the_template_writes_no_owned_trailer_outside_a_comment(self) -> None:
         text = re.sub(r"<!--.*?-->", "", TEMPLATE.read_text(encoding="utf-8"), flags=re.DOTALL)

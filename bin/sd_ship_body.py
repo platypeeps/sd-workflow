@@ -1400,8 +1400,9 @@ def refuse_contribution(contribution: dict, repository: str, ref: str | None,
             raise Refusal(f"this repository's policy asks for an issue first, and the item cites no GitHub issue "
                           f"of {repository}; nothing was pushed", code="issue_first", boundary="policy",
                           state="operator_decision",
-                          next_action=f"File or find the issue, add it with `sd task edit N --ref "
-                                      f"github:{repository}#<number>`, then try again.")
+                          next_action=f"File or find the issue, file this work under it with "
+                                      f"`sd task add \"<title>\" --ref github:{repository}#<number>`, "
+                                      "and ship that item: an item's reference is set when it is filed.")
     template = contribution.get("pr_template")
     if not template or read_template is None:
         return

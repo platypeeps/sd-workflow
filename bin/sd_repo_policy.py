@@ -61,7 +61,8 @@ RUNTIME_DATA = "runtime_data"
 CONTRIBUTION_FIELDS = ("via", "issue_first", "cla", "pr_template")
 CONTRIBUTION_VIA = ("branch", "fork")
 #: The exact check and status names of the common CLA bots, case-folded (sd:12016): no substring match.
-CLA_CHECKS = ("license/cla", "cla/google", "easycla", "cla-assistant", "cla", "dco")
+#: A DCO check is no CLA: it certifies each commit's origin, not a signed agreement (sd:12016 review).
+CLA_CHECKS = ("license/cla", "cla/google", "easycla", "cla-assistant", "cla")
 #: Slice 2's keys (design § Slices): accepted as objects now, so a preset written for both slices declares once.
 LATER = ("ci", "release", "test", "links")
 
@@ -418,13 +419,15 @@ class ConventionRefused(ValueError):
 
 
 def pending_bot(order: list[str], reviews: list, head: str) -> str | None:
-    """The first bot of `order` with no review of `head`, any state; None once each has one (sd:12016).
+    """The first bot of `order` with no submitted review of `head`, any state; None once each has one (sd:12016).
 
-    Logins compare case-folded and whole: GitHub logins are case-insensitive.
+    Logins compare case-folded and whole: GitHub logins are case-insensitive. A PENDING review is an
+    unsubmitted draft, so it is no review (sd:12016 review).
     """
     seen = {str(review["user"]["login"]).lower() for review in reviews
             if isinstance(review, dict) and isinstance(review.get("user"), dict)
-            and isinstance(review["user"].get("login"), str) and review.get("commit_id") == head}
+            and isinstance(review["user"].get("login"), str) and review.get("commit_id") == head
+            and review.get("state") != "PENDING"}
     return next((bot for bot in order if bot.lower() not in seen), None)
 
 
