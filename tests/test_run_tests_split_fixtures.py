@@ -210,8 +210,8 @@ class SplitModuleFixtures(unittest.TestCase):
                               env=env, text=True, capture_output=True, timeout=300)
 
     def test_ci_uses_all_cores_and_local_uses_half(self) -> None:
-        """sd:1955. Two gate slots at half the cores each fill the machine and no more."""
-        for environment, workers in (({}, 2), ({"FIXTURE_CORES": "5"}, 2), ({"FIXTURE_CORES": "16"}, 8),
+        """sd:1955, sd:11819. No cap reads as two gates at five eighths of half the cores each."""
+        for environment, workers in (({}, 2), ({"FIXTURE_CORES": "5"}, 2), ({"FIXTURE_CORES": "16"}, 5),
                                      ({"CI": "1"}, 4), ({"GITHUB_ACTIONS": "true"}, 4)):
             with self.subTest(environment=environment):
                 result = self.run_harness(workers=None, environment=environment)
@@ -219,14 +219,16 @@ class SplitModuleFixtures(unittest.TestCase):
                 self.assertIn(f"test runner: workers={workers} ", result.stdout)
 
     def test_local_workers_follow_the_gate_cap_so_the_pool_holds_the_cores(self) -> None:
-        """sd:2607, sd:6823: the cap a holder names, else this run's own, sets the workers; CI and an explicit count win."""
-        for environment, workers in (({"FIXTURE_CORES": "16", "SD_GATE_POOL_SIZE": "4", "SD_GATE_SLOTS": "0"}, 4),
-                                     ({"FIXTURE_CORES": "16", "SD_GATE_POOL_SIZE": "3", "SD_GATE_SLOTS": "0"}, 5),
-                                     ({"FIXTURE_CORES": "16", "SD_GATE_POOL_SIZE": "2", "SD_GATE_SLOTS": "0"}, 8),
+        """sd:2607, sd:6823: the cap a holder names, else this run's own, sets the workers; CI and an explicit count win.
+
+        sd:11819: five eighths of the CPUs over the cap, rounded up: two 8-worker gates read a load5 of 48 on 16 CPUs."""
+        for environment, workers in (({"FIXTURE_CORES": "16", "SD_GATE_POOL_SIZE": "4", "SD_GATE_SLOTS": "0"}, 3),
+                                     ({"FIXTURE_CORES": "16", "SD_GATE_POOL_SIZE": "3", "SD_GATE_SLOTS": "0"}, 4),
+                                     ({"FIXTURE_CORES": "16", "SD_GATE_POOL_SIZE": "2", "SD_GATE_SLOTS": "0"}, 5),
                                      ({"FIXTURE_CORES": "16", "SD_GATE_POOL_SIZE": "8", "SD_GATE_SLOTS": "0"}, 2),
-                                     ({"FIXTURE_CORES": "16", "SD_GATE_POOL_SIZE": "1", "SD_GATE_SLOTS": "0"}, 16),
+                                     ({"FIXTURE_CORES": "16", "SD_GATE_POOL_SIZE": "1", "SD_GATE_SLOTS": "0"}, 10),
                                      ({"FIXTURE_CORES": "16", "SD_GATE_POOL_SIZE": "64", "SD_GATE_SLOTS": "0"}, 1),
-                                     ({"FIXTURE_CORES": "16", "SD_GATE_POOL_SIZE": "0", "SD_GATE_SLOTS": "0"}, 8),
+                                     ({"FIXTURE_CORES": "16", "SD_GATE_POOL_SIZE": "0", "SD_GATE_SLOTS": "0"}, 5),
                                      ({"FIXTURE_CORES": "16", "SD_GATE_POOL_SIZE": "4", "CI": "1"}, 16)):
             with self.subTest(environment=environment):
                 result = self.run_harness(workers=None, environment=environment)

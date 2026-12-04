@@ -1,6 +1,6 @@
 ---
 name: sd-next
-description: 'Use when the operator asks for "status across all repos", "what next", recommendations, followups or "what do you need from me": done recently, landing soon, open items, numbered next steps, then the waiting questions one at a time; when the operator says "grill", to walk the weekly grill questions; and for the runs "triage", "park review", "machine health", "open threads", "collect followups" or "check open PRs". Not for the status of the one repository you stand in (sd-status) or for running its checks (sd-check).'
+description: 'Use when the operator asks for "status across all repos", "what next", recommendations, followups or "what do you need from me": done recently, landing soon, open items, numbered next steps, then the waiting questions one at a time; when the operator says "grill", to walk the weekly grill questions; and for the runs "triage", "park review", "machine health", "open threads", "collect followups", "check open PRs", "exit check" or "reboot check". Not for the status of the one repository you stand in (sd-status) or for running its checks (sd-check).'
 ---
 
 # sd-next
@@ -71,6 +71,8 @@ Every run decides, asks, records and reports as `references/decide-ask-record.md
 - `references/health.md`: "machine health" (this machine's health and open findings).
 - `skills/sd-ship/references/open-prs.md` in the sd-workflow checkout: "check open PRs" (every open pull request, what holds it and its next step); sd-ship is operator-invoked only, so this skill routes the plain ask.
 - `references/open-threads.md`: "open threads" or "collect followups" (this session's unfiled threads, filed and ruled).
+- `references/exit-check.md`: "exit check" (whether this session can end; each thread it owns made safe).
+- `references/reboot-check.md`: "reboot check" (whether this machine can reboot; every session and job on it made safe, then the restart).
 
 ## Never
 

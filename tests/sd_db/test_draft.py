@@ -170,6 +170,25 @@ class Claim(Case):
         self.assertIsNone(self.claim(available={**ROOM, "machine": 0, "why": "the load was not read"}))
         self.assertEqual(self.count("SELECT COUNT(*) FROM runner_run"), 0)
 
+    def test_a_paused_repositorys_draft_stays_queued_while_another_repositorys_claims(self):
+        """sd:11820 review: the draft claim took the oldest queued draft whatever its repository's pause."""
+        upsert_repo(self.db, "/fixture/b", remote="/fixture/remote-b", managed=1)
+        _, held = self.queued()
+        other, _ = self.queued(repo="/fixture/b")
+        build.set_paused(self.db, A, True, by="operator")
+        run = self.claim()
+        self.assertEqual(self.db.execute("SELECT item FROM build WHERE id = ?", (run["build"],)).fetchone()[0], other)
+        self.assertEqual(self.db.execute("SELECT status FROM build WHERE id = ?", (held,)).fetchone()[0], "queued")
+
+    def test_a_paused_repositorys_draft_waits_and_resume_claims_it(self):
+        """sd:11820 review: a paused draft is neither claimed nor cancelled; Resume claims it."""
+        _, held = self.queued()
+        build.set_paused(self.db, A, True, by="operator")
+        self.assertIsNone(self.claim())
+        self.assertEqual(self.db.execute("SELECT status FROM build WHERE id = ?", (held,)).fetchone()[0], "queued")
+        build.set_paused(self.db, A, False, by="operator")
+        self.assertEqual(self.claim()["build"], held)
+
     def test_a_moved_item_ends_its_draft_cancelled(self):
         moved, build = self.queued()
         transition(self.db, moved, "ready", who="operator")
@@ -235,11 +254,14 @@ class Parse(unittest.TestCase):
                                      "Who marks it ready?\nOption: The operator (Recommended)\nOption: The lead"])
         self.assertEqual(draft.parse("## Spec\n\nJust the spec."), ("Just the spec.", []))
         self.assertEqual(draft.parse("## Spec\n\nJust the spec.\n\n## Questions\n\nNone.\n"), ("Just the spec.", []))
+        # sd:12173: a line of narration before the heading is dropped, not a reason to lose the spec.
+        self.assertEqual(draft.parse("Writing the design page now.\n\n" + REPLY), parsed())
 
     def test_anything_else_is_no_draft(self):
         one_option = REPLY.replace("Option: A new table\n", "")
         four = REPLY + "".join(f"\nAsk {n}?\nOption: x\nOption: y\n" for n in range(2))
-        cases = {"no spec": "Problem: x", "text first": "Sure, here it is.\n" + REPLY, "empty spec": "## Spec\n\n",
+        cases = {"no spec": "Problem: x", "a fenced example first": "Example format:\n```markdown\n## Spec\nReplace this.\n```",
+                 "empty spec": "## Spec\n\n",
                  "questions first": "## Questions\n\nA?\nOption: x\nOption: y\n## Spec\n\ny",
                  "spec twice": REPLY + "\n## Spec\n\nagain", "one option": one_option, "four questions": four,
                  "an option alone": "## Spec\n\nx\n\n## Questions\n\nOption: x\nOption: y",
