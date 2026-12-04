@@ -8,7 +8,11 @@ from .database import transaction
 
 
 def prepare_restore(connection: sqlite3.Connection) -> None:
-    """Freeze work that an old snapshot must never dispatch a second time."""
+    """Freeze work that an old snapshot must never dispatch a second time.
+
+    The restore row stays unresolved until `sd restore resume`, which also
+    refuses while a checkout holds a piece file with no row (sd:11977).
+    """
     from .build import abandon
 
     with transaction(connection):

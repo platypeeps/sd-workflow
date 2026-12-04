@@ -10,8 +10,11 @@
 -- dropping the column would let rows the files still owned pass as the
 -- truth. A refusal aborts the transaction `migrate` wraps the file in and
 -- leaves the file at 56 with every row as it was; a restore of such a
--- snapshot refuses the same way. A `file` repository with no piece is the
--- column's default and holds nothing, so it drops without a word.
+-- snapshot refuses the same way. A `file` repository with no piece row is
+-- the column's default and drops without a word. SQL cannot see the
+-- checkout, so a snapshot whose checkout holds piece files with no row
+-- passes here; `sd restore resume` holds the restored store until each is
+-- registered (`writing.unrowed_pieces`).
 --
 -- `DROP COLUMN` rewrites `repo` in place. The column's own CHECK goes with
 -- it; no index, view, trigger or foreign key names the column. A rerun on

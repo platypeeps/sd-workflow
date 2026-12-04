@@ -8,8 +8,9 @@ unresolved `restore` row, and while it is unresolved the runner dispatches
 nothing and the palette runs nothing, with Today saying so first.
 
 `sd restore resume` clears it: the operator's word that the reconciliation
-is done. It names what was blocked and what was frozen, resolves the row, and
-dispatch resumes.
+is done. It refuses while a checkout holds a piece file the restored store
+has no row for. It names what was blocked and what was frozen, resolves the
+row, and dispatch resumes.
 
 `sd_db` is imported inside the handlers, not at module import. The library is
 the pack checkout's own `lib/` (sd:3280). Where it will not import, `sd` must
@@ -110,6 +111,18 @@ def resume(args: argparse.Namespace) -> int:
     connection = _open(sd_db)
     try:
         restore_row = open_restore(sd_db, connection)
+        from sd_db import writing
+        unrowed = writing.unrowed_pieces(connection)
+        if unrowed:
+            # sd:11977: the snapshot predates these pieces' rows; resolving
+            # would leave each file outside every writing list.
+            raise RestoreRefusal(
+                f"{len(unrowed)} piece file(s) have no row in the restored "
+                "store: " + ", ".join(unrowed) + ". Register each with `sd "
+                "writing register <piece>` from its checkout (a file with no "
+                "`status:` line needs one first), or restore a newer snapshot, "
+                "then run this again."
+            )
         blocked = blocked_builds(connection)
         frozen = frozen_bills(connection)
         print(f"sd: restore of {restore_row['key']}, restored at {restore_row['timestamp']}.")

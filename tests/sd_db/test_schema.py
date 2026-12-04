@@ -918,6 +918,23 @@ class TheDroppedPiecesSource(SchemaCase):
         self.assertEqual(raw.execute("SELECT COUNT(*) FROM repo").fetchone()[0], 2)
         self.assertNotIn("pieces_source", self._columns(raw))
 
+    def test_a_pre_cutover_snapshot_names_the_piece_files_it_holds_no_row_for(self):
+        """sd:11977: the guard reads the store alone, so a `file` repository
+        whose checkout has piece files but no row passes it. The restored
+        store names each such file, and `sd restore resume` holds on it."""
+        from sd_db import writing
+        from sd_db.backup import _upgrade_restore_candidate
+
+        repo = self.home / "writing"
+        index = repo / "content-parked/2026/kept/index.md"
+        index.parent.mkdir(parents=True)
+        index.write_text("---\ntitle: Kept\n---\n", encoding="utf-8")
+        self._at_fifty_six((str(repo), "file", False), ("~/repos/code", "file", False))
+        _upgrade_restore_candidate(self.path)
+        connection = connect(self.path)
+        self.addCleanup(connection.close)
+        self.assertEqual(writing.unrowed_pieces(connection), [f"{repo}: 2026/kept"])
+
     def test_the_reverse_brings_the_column_back(self):
         self._at_fifty_six(("~/repos/writing", "row", True), ("~/repos/code", "file", False))
         self.migrate_through(self.VERSION)

@@ -227,6 +227,29 @@ class AgainstADatabase(unittest.TestCase):
         self.assertEqual(self.sd_db.unresolved_state(self.connection, "restore"), [])
         del row
 
+    def test_resume_refuses_while_a_piece_file_has_no_row(self) -> None:
+        """sd:11977: a snapshot from before a piece's row (before the
+        cutover, or before a promote) holds no row for a file the checkout
+        has. Resume names it; once registered, resume clears the hold."""
+        repo = self.home / "writing"
+        index = repo / "content/2026/a-piece/index.md"
+        index.parent.mkdir(parents=True)
+        index.write_text("---\ntitle: A piece\n---\nText.\n", encoding="utf-8")
+        key = self.sd_db.paths.key(str(repo))
+        self.sd_db.upsert_repo(self.connection, key)
+        self.open_restore()
+        with self.assertRaises(sd_restore.RestoreRefusal) as raised:
+            sd_restore.resume(argparse.Namespace())
+        self.assertIn(f"{key}: 2026/a-piece", str(raised.exception))
+        self.assertIn("sd writing register", str(raised.exception))
+        self.assertEqual(len(self.sd_db.unresolved_state(self.connection, "restore")), 1)
+        index.write_text("---\ntitle: A piece\nstatus: idea\n---\nText.\n", encoding="utf-8")
+        from sd_db import writing
+        writing.import_piece(self.connection, key, "2026/a-piece", who="operator")
+        status, out, _err = run(sd_restore.resume)
+        self.assertEqual(status, 0)
+        self.assertIn("Dispatch resumes", out)
+
     def test_two_unresolved_restores_are_not_this_command_s_call(self) -> None:
         self.open_restore("2026-09-05")
         self.open_restore("2026-09-06")

@@ -1289,6 +1289,26 @@ def verify_pieces(connection: sqlite3.Connection, repo: str) -> dict:
     return {"ok": not differences, "owner": owner, "files": len(files), "rows": row_count, "differences": differences}
 
 
+def unrowed_pieces(connection: sqlite3.Connection) -> list[str]:
+    """`repo: piece` for each piece file a registered checkout holds and no row does.
+
+    A restored snapshot from before a piece's row -- before the file cutover,
+    or before a promote -- holds none for a file the checkout has, and the
+    store alone cannot see that: migration 057's guard reads rows only
+    (sd:11977). A checkout absent from this machine is skipped.
+    """
+    found = []
+    for (repo,) in connection.execute("SELECT path FROM repo ORDER BY path"):
+        root = sdpaths.expand(repo)
+        held = {row["piece"] for row in list_pieces(connection, repo, include_parked=True)}
+        for tree in ("content", "content-parked"):
+            for path in sorted(root.glob(f"{tree}/[0-9][0-9][0-9][0-9]/*/index.md")):
+                piece = f"{path.parent.parent.name}/{path.parent.name}"
+                if piece not in held:
+                    found.append(f"{repo}: {piece}")
+    return found
+
+
 def _journal_path(connection: sqlite3.Connection, repo: str) -> Path:
     """The journal is named by a hash of the repository, so it probes the hash
     of each stored form: a journal written before migration 014 is named by
