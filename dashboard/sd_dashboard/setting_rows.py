@@ -47,6 +47,8 @@ LISTS = {
     "dashboard.message_watchers": ("The Slack watchers whose messages Messages shows: "
                                    "one watcher name per line, lower case and hyphens, # comments. "
                                    "sd reports messages add files only a watcher on this list."),
+    "dashboard.operator_mentions": ("The names Messages' Mentions me filter matches: your Slack handle, "
+                                    "user id or display name, one per line, # comments, any case, whole words."),
 }
 
 
