@@ -70,6 +70,7 @@ Go down the body from line 1, and stop when the item holds 10 question notes, ea
 Skip a line when a question note, open or answered, starts with its `[<n>] `; on an item an older procedure seeded, also skip a line one of its untagged questions already asks about, and a line that is no finding.
 Else file its question.
 File each with one `sd task note N --kind question --body='[<n>] <question>'` call; its body is that line, then a line `Option: <recommended> (Recommended)` and a line `Option: <other>`.
+If any of these writes is refused, stop the run there: write no mark, so the next run's opening step finishes the item.
 After the last one, run `sd task note N --body='grill seeded'`: the mark that tells a finished grill from an interrupted one, and the walk closes the item only once it holds the mark.
 A run that stops before the mark leaves the item unfinished, and the next run's opening step finishes it.
 Then, when no question note on the item is open, close it: `sd task status N done --reason 'grill answered'`.

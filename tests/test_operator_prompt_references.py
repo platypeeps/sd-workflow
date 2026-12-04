@@ -356,6 +356,8 @@ class KissAuditRuns(unittest.TestCase):
         seed = reference("sd-next", "kiss-audit.md").split("## 5. Seed the questions", 1)[1]
         self.assertIn("when no question note on the item is open, close it: `sd task status N done --reason 'grill answered'`", seed)
         self.assertIn("no other status", seed)
+        # Lead review of sd:11199: a refused question write must not be followed by the mark.
+        self.assertIn("If any of these writes is refused, stop the run there: write no mark", seed)
 
     def test_each_rerun_lookup_finishes_a_partial_grill(self):
         text = reference("sd-next", "kiss-audit.md")
