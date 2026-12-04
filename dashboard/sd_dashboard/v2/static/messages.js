@@ -28,8 +28,8 @@ addEventListener('DOMContentLoaded', () => {
     <p class="text">${m.text}</p></div>`;
   function group(g) {
     return html`<details class="msg-group" data-watcher="${g.watcher}"${g.unread ? html` open` : ''}>
-      <summary>${g.watcher} <span class="n">${plural(g.messages.length, 'message')}${g.more ? `, ${g.more} more new after Mark read` : ''}</span>${
-        g.unread ? html` <span class="n unread">${g.unread} new</span>` : ''}</summary>
+      <summary>${g.watcher} ${g.unread ? html`<span class="count" title="${plural(g.unread, 'new message')}">${g.unread} new</span> ` : ''}<span class="n">${
+        plural(g.messages.length, 'message')}${g.more ? `, ${g.more} more new after Mark read` : ''}</span></summary>
       ${g.summary ? html`<p class="msg-summary">${g.summary}</p>` : html`<p class="why">The watcher has kept no summary.</p>`}
       ${g.mark ? html`<p class="msg-tools"><button class="btn sm quiet" type="button" data-read="${g.watcher}" data-to="${g.mark}">Mark read</button></p>` : ''}
       ${g.messages.length ? html`<ol class="msg-list">${threads(g.messages).map(t => html`<li>${t.root ? one(t.root) : ''}${
