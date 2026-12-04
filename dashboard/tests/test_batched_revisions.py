@@ -85,12 +85,6 @@ class OneRevisionReadPerPage(ScreenCase):
         self.assertEqual(reads, {"per_row": len(review_screen._rows(self.connection)), "batched": 1})
 
 
-if __name__ == "__main__":
-    import unittest
-
-    unittest.main()
-
-
 class AStoreBeforeTheNoteKindRename(unittest.TestCase):
     """Review of build/sd-2993: the dashboard reads a store the hub has not migrated yet through
     `sd_db.connect(write=False)`. Its pages filter on `action`, so a store at 55 showed none of its
@@ -128,3 +122,9 @@ class AStoreBeforeTheNoteKindRename(unittest.TestCase):
         self.assertEqual(shown["followups"], [1])
         details = tasks_screen.details(connection, task, now=NOW)
         self.assertEqual([(note["kind"], note["body"]) for note in details["notes"]], [("action", "still owed")])
+
+
+if __name__ == "__main__":
+    import unittest
+
+    unittest.main()
