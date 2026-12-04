@@ -11,9 +11,9 @@ its rows one at a time. `request` checks the body before the server opens a conn
 4. reads the answer defensively: a provider may ignore `response_format` (MiniMax-M3 does, sd:1827).
 
 Before step 3 sends anything, each entry must pass the consent `sd-review` applies to a diff (`allowances`): the
-machine's `sd.external_reviews` and the batch repository's `reviewers` line, through `sd_registry.resolve_consent`
-and `refuse_allowance`. A row's evidence is private review material; an entry they do not allow is passed over
-unasked, and with none allowed nothing is sent.
+machine's `sd.external_reviews` and the `reviewers` line of every repository the row's material comes from (`sources`),
+through `sd_registry.resolve_consent` and `refuse_allowance`. A row's evidence is private review material; an entry
+any of them does not allow is passed over unasked, and with none allowed nothing is sent.
 
 It writes no label and no note: the operator's ruling of 2026-12-04 is "suggest, never answer". The prompt carries only
 what the row shows: the question, its subject, its evidence lines and its options. No vendor is named here: the order is
@@ -110,6 +110,38 @@ def allowances(registry, repo, environ=None) -> tuple[dict, str]:
         return consent.resolve_consent(registry, line, lib.core_setting("external_reviews", environ))[0], ""
     except (consent.ConsentRefusal, lib.ConfigError, OSError) as problem:
         return {}, str(problem)
+
+
+#: A work item a row names, as `sd:12`; a row names few, and the cap bounds the reads.
+_ITEM = re.compile(r"\bsd:([0-9]{1,18})\b")
+ITEMS_MAX = 50
+
+
+def sources(connection, found: dict, question: dict) -> list[str]:
+    """Every repository the row's material comes from, as paths: the consent is read for each (review, round 3).
+
+    The batch's own, and each a row names: the registered checkout its header's Source or its subject names
+    (`name@commit`), each work item named `sd:N` in its subject, text or evidence (the priority sweep files a batch with
+    no repository whose rows carry each task's title and path), and each registered path written in them. A name two
+    checkouts share is both. A row that names none has no repository's line to read: the machine's policy alone decides.
+    """
+    from pathlib import Path
+
+    from sd_db import repos
+
+    shown = [str(question.get("subject") or ""), str(question.get("text") or ""),
+             *(str(line) for line in question.get("evidence") or [])]
+    registered = [row["path"] for row in repos.registered(connection)]
+    named = {Path(str(word).partition("@")[0].strip()).name
+             for word in (found["header"].get("source"), question.get("subject")) if word and "@" in str(word)}
+    paths = {found["header"].get("repo"), found["item"]["repo"]}
+    paths.update(path for path in registered if Path(path).name in named
+                 or any(form in text for text in shown for form in {path, str(Path(path).expanduser())}))
+    items = list(dict.fromkeys(int(number) for text in shown for number in _ITEM.findall(text)))[:ITEMS_MAX]
+    if items:
+        paths.update(row[0] for row in connection.execute(
+            f"SELECT repo FROM item WHERE id IN ({', '.join('?' for _ in items)})", items))
+    return sorted(str(Path(path).expanduser()) for path in paths if path)
 
 
 def _environ(names) -> dict:
@@ -225,7 +257,9 @@ def suggest(connection, item: int, note: int, *, environ=None, transport=None):
             return 503, {"error": f"No suggestion: {NO_PROVIDER}. Nothing was sent."}
         from . import pack_module
 
-        allowed, refused = allowances(registry, found["header"].get("repo") or found["item"]["repo"])
+        # One reading per repository the row's material comes from; an entry must pass every one.
+        named: list = sources(connection, found, question)
+        readings = [allowances(registry, repo) for repo in named or [None]]
         try:
             refuse = pack_module("sd_registry").refuse_allowance
         except ImportError as problem:
@@ -236,7 +270,8 @@ def suggest(connection, item: int, note: int, *, environ=None, transport=None):
         prompt, failed, unmetered, last, said, asked = _prompt(question), [], [], None, "", 0
         for entry in order:
             # Consent first: an entry it does not allow is never sent the row, so no call and no meter (sd:12212).
-            why = refused or refuse(entry, allowed.get(entry.name))
+            why = next((refused or refuse(entry, allowed.get(entry.name)) for allowed, refused in readings
+                        if refused or refuse(entry, allowed.get(entry.name))), None)
             if why:
                 failed.append(f"{entry.name}: {why}")
                 continue

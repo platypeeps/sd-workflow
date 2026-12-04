@@ -1149,6 +1149,59 @@ class TheSuggestion(ScreenCase):
         self.assertEqual(found["provider"], "second")
         self.assertEqual([row[0] for row in self.judgments()], ["second"])
 
+    def checkout(self, name, line):
+        """A registered checkout `name` whose local block holds the `reviewers` line `line`."""
+        from sd_db.writes import upsert_repo
+
+        root = Path(self.tmp.name) / name
+        root.mkdir()
+        (root / "CLAUDE.local.md").write_text("<!-- SD-AI-COMMAND-PACK:LOCAL:START -->\n"
+                                              f"reviewers: {line}\n<!-- SD-AI-COMMAND-PACK:LOCAL:END -->\n")
+        upsert_repo(self.connection, str(root))
+        self.connection.commit()
+        return root
+
+    def asked(self, filed, **changes):
+        """The hosts one press on the first question of batch `filed` reached, under machine consent `configured`."""
+        item = review.file(self.connection, filed, who="test")["item"]
+        _, sent = self.suggest(item, questions_of(self.connection, item)[0], '{"option": 1, "reason": "r"}',
+                               names=("first", "second"), **changes)
+        return [host for host, _ in sent]
+
+    def test_every_repository_a_row_names_must_allow_the_entry(self):
+        """sd:12212 review, round 3: the consent is read for the material's repositories, not the batch's alone.
+        A batch with no repository (the priority sweep's) still carries each task's title and path."""
+        only_second = "second@second.example.test"
+        root = self.checkout("apps", only_second)
+        task = self.item("A private title", repo=str(root))
+        row = {"text": "Priority?", "evidence": ["Kind: task"], "options": ["yes", "no"]}
+        cases = {
+            "the subject is an item of that repository": batch("S1", source="sweep", questions=[
+                {**row, "subject": f"sd:{task}"}]),
+            "the text names an item of that repository": batch("S2", source="sweep", questions=[
+                {**row, "subject": "none", "text": f"Priority for sd:{task}: a title"}]),
+            "the evidence names an item of that repository": batch("S3", source="sweep", questions=[
+                {**row, "subject": "none", "evidence": [f"See sd:{task}"]}]),
+            "the header's Source names that checkout": batch("S4", source="apps@1a2b3c4", questions=[
+                {**row, "subject": "none"}]),
+            "the subject names that checkout": batch("S5", source="sweep", questions=[
+                {**row, "subject": "example.test/apps@1a2b3c4:file.py"}]),
+            "the evidence names that checkout's path": batch("S6", source="sweep", questions=[
+                {**row, "subject": "none", "evidence": [f"Repo: {root}"]}]),
+        }
+        for label, filed in cases.items():
+            with self.subTest(label):
+                self.assertEqual(self.asked(filed), ["second.example.test"])
+
+    def test_two_repositories_that_allow_different_entries_send_nothing(self):
+        """sd:12212 review, round 3: a row of two repositories needs an entry both allow."""
+        ours = self.checkout("ours", "first@first.example.test")
+        self.checkout("theirs", "second@second.example.test")
+        filed = batch("T1", source="theirs@1a2b3c4", repo=str(ours), questions=[
+            {"subject": "none", "text": "Right?", "evidence": [], "options": ["yes", "no"]}])
+        self.assertEqual(self.asked(filed), [])
+        self.assertEqual(self.judgments(), [])
+
     def test_every_provider_failing_is_an_error_never_a_suggestion(self):
         ids = seed(self)
         note = questions_of(self.connection, ids["open"])[0]
