@@ -251,6 +251,12 @@ Use the ship workflow without inventing a planning artifact.
 After review, take a newer default branch with `git merge origin/<base>`, never a rebase:
 a rebase rewrites the reviewed commits, and the next push no longer fast-forwards
 the branch `sd-ship` pushed. `sd-ship prepare --catch-up` makes that merge.
+One exception: a branch stacked on another branch whose pull request
+squash-merged. Move it with `git rebase --onto origin/<base> <old base head>`,
+the base branch's head before the squash: a merge there takes the squash
+commit's lines over the stacked branch's deletions, since the merge base holds
+neither side, and restores them without a conflict. The lane's
+stacked-branch refusal names that command with the head filled in.
 
 Change that earns a work item: `sd task add` adds the row; write `design.md`
 from the pack's `templates/design.md` only for a change that moves state in steps. Then the small-change
