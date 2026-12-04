@@ -68,6 +68,19 @@ class ParkStatus(Case):
         edit_item(self.db, item, {"parked": False}, who="operator")
         self.assertEqual(self.raw([item]), ["ready"])
 
+    def test_a_park_through_the_status_route_is_a_hand_park(self):
+        """Review of build/sd-3003: `sd task status N parked` and the dashboard's status route park by hand, so
+        no Build, Retry or press lifts it; only Unpark does."""
+        item = self.item(kind="task")
+        change_status(self.db, item, "parked", who="operator", reason="hold this")
+        self.assertFalse(build.unpark(self.db, item))
+        self.assertEqual(self.raw([item]), ["parked"])
+        self.assertEqual(build.hand_park(self.db, item), "Parked by operator: hold this")
+        with self.assertRaisesRegex(build.BuildRefused, f"item {item} is parked: Parked by operator: hold this"):
+            build.queue(self.db, [item], who="operator")
+        edit_item(self.db, item, {"parked": False}, who="operator")
+        self.assertEqual(self.raw([item]), ["ready"])
+
     def test_a_build_park_lifts_on_retry_and_on_the_press(self):
         item = self.item(status="blocked")
         build.park(self.db, item, ("blocked",), "2026-12-04T00:00:00+00:00")

@@ -1208,7 +1208,13 @@ def change_status(
             if kept:
                 held = "kept open notes " + ", ".join(str(note) for note in kept)
                 reason = f"{reason}; {held}" if reason else held
-        transition(connection, item, target, who=who, reason=reason, session=session, unpark=True)
+        if target == PARKED:
+            # Every caller of this route is a person's (`sd task status`, the dashboard's status route), so its park
+            # is a park by hand, which only Unpark ends, as `edit_item`'s (review of build/sd-3003).
+            line = f"Parked by {who}" + (f": {reason}" if reason else "")
+            park(connection, item, who=who, reason=reason, hand=line, session=session)
+        else:
+            transition(connection, item, target, who=who, reason=reason, session=session, unpark=True)
         if target != "done" or row.get("recurrence") is None:
             return item_state(connection, item)
         spawned, ended = _next_occurrence(connection, row, who=who)
