@@ -1066,6 +1066,17 @@ def reply(content, status=200, down=(), by_host=None):
 class TheSuggestion(ScreenCase):
     """sd:12212: Suggest labels asks the fallback provider role about one open row; it never labels."""
 
+    def setUp(self):
+        super().setUp()
+        # The fixture batches' Source, `system@1a2b3c4`: a registered checkout with no `reviewers` line, so the
+        # machine's policy decides; a row of a checkout no row registers is never sent.
+        from sd_db.writes import upsert_repo
+
+        root = Path(self.tmp.name) / "system"
+        root.mkdir()
+        upsert_repo(self.connection, str(root))
+        self.connection.commit()
+
     def authorize(self, policy="configured"):
         """`sd.external_reviews` in this test's machine config (ScreenCase points XDG_CONFIG_HOME at its folder)."""
         path = Path(os.environ["XDG_CONFIG_HOME"]) / "sd-ai-command-pack" / "config.json"
@@ -1135,9 +1146,11 @@ class TheSuggestion(ScreenCase):
         note = questions_of(self.connection, ids["open"])[0]
         root = Path(self.tmp.name) / "repo"
         root.mkdir()
-        (root / "CLAUDE.local.md").write_text("<!-- SD-AI-COMMAND-PACK:LOCAL:START -->\n"
-                                              "reviewers: second@second.example.test\n"
-                                              "<!-- SD-AI-COMMAND-PACK:LOCAL:END -->\n")
+        # The batch's Source, `system@`, is a source too: it says the same, so the batch repository's line decides.
+        for place in (root, Path(self.tmp.name) / "system"):
+            (place / "CLAUDE.local.md").write_text("<!-- SD-AI-COMMAND-PACK:LOCAL:START -->\n"
+                                                   "reviewers: second@second.example.test\n"
+                                                   "<!-- SD-AI-COMMAND-PACK:LOCAL:END -->\n")
         from sd_db.writes import upsert_repo
 
         upsert_repo(self.connection, str(root))
@@ -1227,10 +1240,28 @@ class TheSuggestion(ScreenCase):
                 self.assertEqual(self.asked(unknown), [])
         self.assertEqual(self.judgments(), [])
 
+    def test_a_row_whose_source_repository_is_not_known_is_never_sent(self):
+        """Review of build/sd-3023, class pass: material from a repository whose `reviewers` line cannot be read is
+        never sent on the machine's policy alone. Every way a row's source goes unknown: a Kev label file (no
+        repository, Source `kev:<file>`), a batch with no repository whose rows name none, and a Source that names a
+        checkout no row registers, beside a repository that would allow the entry."""
+        ours = self.checkout("ours", "first@first.example.test")
+        kev = review.from_kev(json.dumps({"id": "span:a", "document": "A private document.", "proposed_label": "",
+                                          "question": {"instructions": "Label it.", "options": {"keep": "Keep."}}}),
+                              batch="K1", mode="open", source="kev:labels.jsonl")
+        row = {"subject": "none", "text": "Right?", "evidence": [], "options": ["yes", "no"]}
+        cases = {"a Kev label file": kev,
+                 "no repository and none named": batch("U1", source="sweep", questions=[row]),
+                 "a Source no row registers": batch("U2", source="gone@1a2b3c4", repo=str(ours), questions=[row])}
+        for label, filed in cases.items():
+            with self.subTest(label):
+                self.assertEqual(self.asked(filed), [])
+        self.assertEqual(self.judgments(), [])
+
     def test_a_path_is_matched_whole_never_as_the_prefix_of_another(self):
         """Review at 091e67f2b (advisory): `<root>-old` names another checkout, not `<root>`."""
         root = self.checkout("apps", "second@second.example.test")
-        filed = batch("P1", source="sweep", questions=[
+        filed = batch("P1", source="sweep", repo=str(Path(self.tmp.name) / "system"), questions=[
             {"subject": "none", "text": "Right?", "evidence": [f"Repo: {root}-old"], "options": ["yes", "no"]}])
         self.assertEqual(self.asked(filed), ["first.example.test"])
 

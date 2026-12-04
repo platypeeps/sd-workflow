@@ -13,7 +13,8 @@ its rows one at a time. `request` checks the body before the server opens a conn
 Before step 3 sends anything, each entry must pass the consent `sd-review` applies to a diff (`allowances`): the
 machine's `sd.external_reviews` and the `reviewers` line of every repository the row's material comes from (`sources`),
 through `sd_registry.resolve_consent` and `refuse_allowance`. A row's evidence is private review material; an entry
-any of them does not allow is passed over unasked, and with none allowed nothing is sent.
+any of them does not allow is passed over unasked, and with none allowed nothing is sent. A row whose repository is
+not known is never sent: the machine's policy alone does not cover private material.
 
 It writes no label and no note: the operator's ruling of 2026-12-04 is "suggest, never answer". The prompt carries only
 what the row shows: the question, its subject, its evidence lines and its options. No vendor is named here: the order is
@@ -126,13 +127,15 @@ def _names_path(text: str, path: str) -> bool:
 
 def sources(connection, found: dict, question: dict) -> list[str] | None:
     """Every repository the row's material comes from, as paths: the consent is read for each (review, round 3).
-    None when a source is not known: an adversarial batch whose Source names no registered checkout came from a
-    repository whose consent cannot be read, so it is not sent (review at 091e67f2b).
+    None when a source is not known, so no repository's `reviewers` line can be read and the row is not sent on the
+    machine's policy alone (review at 091e67f2b, class pass of build/sd-3023): a Source that names a checkout as
+    `name@` no row registers, an adversarial batch whose Source names none, and a row of no known repository at all
+    (a Kev label file, a batch with no repository whose rows name none).
 
     The batch's own, and each a row names: the registered checkout its header's Source or its subject names
     (`name@commit`), each work item named `sd:N` in its subject, text or evidence (the priority sweep files a batch with
     no repository whose rows carry each task's title and path), and each registered path written in them. A name two
-    checkouts share is both. A row that names none has no repository's line to read: the machine's policy alone decides.
+    checkouts share is both.
     """
     from pathlib import Path
 
@@ -146,11 +149,11 @@ def sources(connection, found: dict, question: dict) -> list[str] | None:
     origin = str(found["header"].get("source") or "")
     named = {Path(str(word).partition("@")[0].strip()).name
              for word in (origin, question.get("subject")) if word and "@" in str(word)}
-    if found["header"].get("queue") == ADVERSARIAL_QUEUE:
-        # Its evidence was read in the checkout its Source names, not the repository it is filed under.
-        home = Path(origin.partition("@")[0].strip()).name if "@" in origin else ""
-        if not home or not any(Path(path).name == home for path in registered):
-            return None
+    # An adversarial batch's evidence was read in the checkout its Source names, not the repository it is filed under.
+    home = Path(origin.partition("@")[0].strip()).name if "@" in origin else ""
+    if (home or found["header"].get("queue") == ADVERSARIAL_QUEUE) \
+            and not any(Path(path).name == home for path in registered):
+        return None
     paths = {found["header"].get("repo"), found["item"]["repo"]}
     paths.update(path for path in registered if Path(path).name in named
                  or any(_names_path(text, form) for text in shown for form in {path, str(Path(path).expanduser())}))
@@ -161,7 +164,7 @@ def sources(connection, found: dict, question: dict) -> list[str] | None:
         some = items[start:start + ITEMS_A_READ]
         paths.update(row[0] for row in connection.execute(
             f"SELECT repo FROM item WHERE id IN ({', '.join('?' for _ in some)})", some))
-    return sorted(str(Path(path).expanduser()) for path in paths if path)
+    return sorted(str(Path(path).expanduser()) for path in paths if path) or None
 
 
 def _environ(names) -> dict:
@@ -280,10 +283,9 @@ def suggest(connection, item: int, note: int, *, environ=None, transport=None):
         # One reading per repository the row's material comes from; an entry must pass every one.
         named = sources(connection, found, question)
         if named is None:
-            return 403, {"error": f"sd:{item} names no registered repository its rows were read in, so no review "
-                                  f"consent covers them. Nothing was sent."}
-        read: list = named or [None]
-        readings = [allowances(registry, repo) for repo in read]
+            return 403, {"error": f"sd:{item} names no registered repository its rows were read in, so no "
+                                  f"repository's review consent covers them. Nothing was sent."}
+        readings = [allowances(registry, repo) for repo in named]
         try:
             refuse = pack_module("sd_registry").refuse_allowance
         except ImportError as problem:
