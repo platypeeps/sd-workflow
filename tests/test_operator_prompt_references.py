@@ -349,6 +349,14 @@ class KissAuditRuns(unittest.TestCase):
         self.assertIn("and the item holds the `grill seeded` note, close it", walk)
         self.assertIn("Without that note a run is still seeding it: leave it open", walk)
 
+    def test_a_grill_answered_before_its_mark_is_closed_by_the_rerun(self):
+        """A run stopped after its last question, before the mark; the operator answered them all. The walk
+        then refused to close it, and once the rerun added the mark no open question was left, so `sd today`
+        named no grill and no walk ever closed the item."""
+        seed = reference("sd-next", "kiss-audit.md").split("## 5. Seed the questions", 1)[1]
+        self.assertIn("when no question note on the item is open, close it: `sd task status N done --reason 'grill answered'`", seed)
+        self.assertIn("no other status", seed)
+
     def test_each_rerun_lookup_finishes_a_partial_grill(self):
         text = reference("sd-next", "kiss-audit.md")
         opening = text.split("## Open with", 1)[1].split("## 1. ", 1)[0]

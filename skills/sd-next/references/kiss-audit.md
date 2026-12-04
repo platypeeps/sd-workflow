@@ -2,7 +2,7 @@
 
 A weekly scheduled run follows this file: one read-only pass over what one week added to the managed repositories.
 It seeds the grill that `sd-next` walks when the operator says "grill".
-The machine's job scheduler starts it, as an agent run with this file as the prompt, read-only tools and `sd task add`, `sd task note`.
+The machine's job scheduler starts it, as an agent run with this file as the prompt, read-only tools and `sd task add`, `sd task note`, `sd task status`.
 Budget: about 30 minutes.
 
 ## Quoting
@@ -71,5 +71,7 @@ Else file its question.
 File each with one `sd task note N --kind question --body='[<n>] <question>'` call; its body is that line, then a line `Option: <recommended> (Recommended)` and a line `Option: <other>`.
 After the last one, run `sd task note N --body='grill seeded'`: the mark that tells a finished grill from an interrupted one, and the walk closes the item only once it holds the mark.
 A run that stops before the mark leaves the item unfinished, and the next run's opening step finishes it.
+Then, when no question note on the item is open, close it: `sd task status N done --reason 'grill answered'`.
+The operator answered them all before the mark, and `sd today` names no grill without an open question, so no walk closes it.
 
-Change nothing else: no status, no edit, no other note.
+Change nothing else: no other status, no edit, no other note.
