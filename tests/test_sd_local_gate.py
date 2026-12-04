@@ -1300,6 +1300,15 @@ class BuildFaultHandover(ReceiptFixture):
         self.assertEqual((again["status"], again["reused"]["handover"], self.runs()), ("success", True, 1))
         self.assertEqual(list(self.folder.iterdir()), [])
 
+    def test_a_pass_handed_over_twice_keeps_its_first_time(self) -> None:
+        # Lead review of sd:11885: a second build fault wrote the current time, so a pass could outlive the window.
+        self.prepare()
+        first = json.loads(sd_gate_receipts.hand_over().read_text(encoding="utf-8"))["recorded_at"]
+        self.follow()
+        self.assertTrue(self.prepare()["reused"]["handover"])
+        again = sd_gate_receipts.hand_over(now=first + 1000)
+        self.assertEqual(json.loads(again.read_text(encoding="utf-8"))["recorded_at"], first)
+
     def test_without_a_hand_over_the_follow_runs_the_gate_again(self) -> None:
         self.prepare()
         self.follow()

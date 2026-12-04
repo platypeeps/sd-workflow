@@ -601,7 +601,9 @@ def hold(folder: pathlib.Path | None, gated: Worktree, identity: Mapping[str, An
     global _held
     base = base_commit(gated) if folder is not None and identity is not None else None
     if base and identity is not None and folder is not None and reusable(reading) and commit_name(gated.head):
-        _held = {"folder": str(folder), "head": gated.head, "base_commit": base,
+        # A reused pass keeps the time it first passed, so a second hand-over cannot renew its window (sd:11885).
+        since = (reading.get("reused") or {}).get("recorded_at")
+        _held = {"folder": str(folder), "head": gated.head, "base_commit": base, "since": since,
                  "binding": handover_binding(gated, identity),
                  "reading": {key: value for key, value in reading.items() if key not in ("reused", "reuse_miss")}}
 
@@ -621,7 +623,12 @@ def hand_over(now: float | None = None) -> pathlib.Path | None:
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / f"{held['head']}.json"
     temporary = folder / f".{path.name}.{os.getpid()}.tmp"
-    temporary.write_text(json.dumps({**held, "recorded_at": time.time() if now is None else now}), encoding="utf-8")
+    since = held.pop("since", None)
+    try:
+        recorded = float(since)
+    except (TypeError, ValueError):
+        recorded = time.time() if now is None else now
+    temporary.write_text(json.dumps({**held, "recorded_at": recorded}), encoding="utf-8")
     os.replace(temporary, path)  # a reader sees the whole file or none
     return path
 
