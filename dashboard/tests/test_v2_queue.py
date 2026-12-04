@@ -3622,8 +3622,7 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         self.doc["queues"]["suggested"] = [{**r, "kind": "followup" if r["id"] == item else "task"}
                                            for r in as_suggested(self.doc["queues"]["rows"])]
         answers = {f"/api/tasks/{item}": [200, tasks_screen.details(self.connection, item, now=NOW)]}
-        why = ("a build takes a work, task or report item; this one's kind is followup."
-               f" Make it a task first: sd task edit {item} --kind task")
+        why = "a followup is the operator's step: no build takes it"  # sd:12010
         unread = self.run_view(f"R.off = cmd('item.build').when({{ id: '{item}' }});", search="?show=suggested", answers=answers)
         self.assertEqual(unread["R"]["off"], why)
         read = self.run_view(self.PICK.replace("ID", str(item)) + f" R.off = cmd('item.build').when(C.get('{item}'));",
