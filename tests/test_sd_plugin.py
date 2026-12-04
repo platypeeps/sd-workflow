@@ -1550,6 +1550,71 @@ class LifecycleTests(PluginFixture):
         self.assertNotIn("delete", again.stderr, "no row is left to ask about")
         self.assertEqual(self.config()["plugins"], [str(self.beta)])
 
+    def test_remove_keeps_a_setting_the_core_dashboard_reads(self) -> None:
+        """Review of sd:12087: removing a plugin whose prefix core reads (`hoa`, until sd:11260 moves HOA
+        out) deleted `hoa.google_account`, which the core HOA page still reads. Core's keys stay."""
+        sd = load_sd()
+        self.assertIn("hoa.google_account", sd.CORE_SETTINGS)
+        self.manifest(self.checkout / "hoa", {"prefix": "hoa", "interface": 1, "config": ConfigTests.DECLARED})
+        self.assertEqual(self.run_sd("plugin", "add", str(self.checkout / "hoa")).returncode, 0)
+        sd_db.initialise(home=self.tmp / "home")
+        for key in ("hoa.google_account", "hoa.drive_writing_folder"):
+            self.assertEqual(self.run_sd("config", "set", key, "alias").returncode, 0)
+        removed = self.run_in("plugin", "remove", "hoa", stdin="y\n")
+        self.assertEqual(removed.returncode, 0, removed.stderr)
+        self.assertIn("delete 1 settings for hoa? [y/N]", removed.stderr)
+        self.assertIn("keeps hoa.google_account: the core dashboard reads it", removed.stderr)
+        self.assertEqual(self.settings_row("hoa.google_account"), "alias")
+        self.assertIsNone(self.settings_row("hoa.drive_writing_folder"))
+
+    def test_remove_keeps_a_core_key_in_the_config_file_too(self) -> None:
+        """With no database, settings sit in config.json's `config.<prefix>`; the core's key stays there."""
+        self.manifest(self.checkout / "hoa", {"prefix": "hoa", "interface": 1, "config": ConfigTests.DECLARED})
+        self.assertEqual(self.run_sd("plugin", "add", str(self.checkout / "hoa")).returncode, 0)
+        for key in ("hoa.google_account", "hoa.drive_writing_folder"):
+            self.assertEqual(self.run_sd("config", "set", key, "alias").returncode, 0)
+        self.assertEqual(self.config()["config"], {"hoa": {"google_account": "alias", "drive_writing_folder": "alias"}})
+        removed = self.run_in("plugin", "remove", "hoa", stdin="y\n")
+        self.assertEqual(removed.returncode, 0, removed.stderr)
+        self.assertIn("deleted 1 settings for hoa", removed.stdout)
+        self.assertEqual(self.config()["config"], {"hoa": {"google_account": "alias"}})
+
+    def test_core_settings_names_every_key_the_core_reads_under_a_plugin_prefix(self) -> None:
+        """The keys `remove` keeps are the ones the core HOA and Home pages and the build runner read."""
+        from sd_db import build as sd_build  # noqa: PLC0415
+        source = (SD.parent.parent / "dashboard" / "sd_dashboard" / "hoa_attach.py").read_text(encoding="utf-8")
+        read = set(re.findall(r'^[A-Z_]*KEY = "([a-z]+\.[a-z_]+)"', source, re.M))
+        self.assertEqual(len(read), 5, read)
+        self.assertLessEqual(read | {sd_build.AUTO_PICKUP, sd_build.PAUSED}, load_sd().CORE_SETTINGS)
+
+    def test_remove_keeps_settings_another_registered_plugin_names(self) -> None:
+        """Review of sd:12087: a manifest edited after registration took another plugin's prefix; removing it
+        cleared that plugin's settings. A prefix two registered roots name keeps its settings."""
+        self.with_rows()
+        self.manifest(self.beta, {"prefix": "aa", "interface": 1, "config": ConfigTests.DECLARED})
+        removed = self.run_in("plugin", "remove", str(self.beta), stdin="y\n")
+        self.assertEqual(removed.returncode, 0, removed.stderr)
+        self.assertNotIn("[y/N]", removed.stderr)
+        self.assertIn(f"keeps the settings for aa: {self.alpha} names that prefix too", removed.stderr)
+        self.assertEqual(self.settings_row("aa.google_account"), "alias")
+        self.assertEqual(self.config()["plugins"], [str(self.alpha)])
+
+    def test_a_re_run_after_a_cut_off_update_refuses_a_changed_prefix(self) -> None:
+        """Review of sd:12087: a re-run read the prefix from the moved checkout, so it accepted the prefix
+        change a whole update refuses. It reads the prefix at the commit it would go back to."""
+        self.registered()
+        old = self.head()
+        self.manifest(self.work / "beta", {"prefix": "cc", "interface": 1, "config": ConfigTests.DECLARED})
+        new = self.push("beta renames its prefix")
+        whole = self.run_sd("plugin", "update", "aa")
+        self.assertEqual(whole.returncode, 1, whole.stdout)
+        self.assertIn("its prefix changed from 'bb' to 'cc'", whole.stderr)
+        self.git("checkout", "--quiet", "--detach", new, cwd=self.checkout)
+        again = self.run_sd("plugin", "update")
+        self.assertEqual(again.returncode, 1, again.stdout)
+        self.assertIn("its prefix changed from 'bb' to 'cc'", again.stderr)
+        self.assertEqual(self.head(), old)
+
     def test_a_moved_checkout_is_removed_by_path_and_its_rows_carry_over(self) -> None:
         self.with_rows()
         moved = self.tmp / "moved"

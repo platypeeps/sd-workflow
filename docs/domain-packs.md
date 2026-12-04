@@ -45,8 +45,8 @@ Two consequences worth knowing before you go looking for a re-register verb:
   has gone bad since registration is reported as a row with an error, not
   dropped silently.
 - **A root already registered refuses** (`source:bin/sd::add`), as does a prefix
-  another root holds. There is no `remove`: a root leaves by editing the
-  machine config.
+  another root holds. A root leaves with `sd plugin remove`, which keeps a
+  setting the core reads and a prefix another root names.
 
 ## The manifest
 

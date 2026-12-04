@@ -125,6 +125,10 @@ KIND_REQUIRED = ("fields", "initial-status")
 # `sd` and `se` are reserved: the backbone owns one and the other names the
 # surfaces that folded into it, whose renders may still exist on some machine.
 RESERVED_PREFIXES = frozenset({"sd", "se"})
+#: Settings rows the core reads under a prefix a plugin may hold (review of sd:12087): `remove`
+#: never deletes them. The HOA and Home pages are core until sd:11260; build.* is the build runner's.
+CORE_SETTINGS = frozenset({"hoa.water_system_folder", "hoa.light_system_folder", "hoa.google_account",
+                           "home.drive_folder", "home.google_account", "build.auto_pickup", "build.paused_repos"})
 PREFIX_PATTERN = re.compile(r"^[a-z]{2,5}$")
 # A tab or action name reaches an argv. Leading dashes and
 # anything shell-shaped are excluded so a name can never read as a flag.
@@ -1402,6 +1406,10 @@ def update_checkout(checkout: pathlib.Path, members: list[dict[str, object]], co
     member_roots = [str(e["root"]) for e in members]
     others = [r for r in roots if r not in member_roots]
     back, branch = way_back(checkout, old, target)
+    if back != old:
+        # A re-run after a cut-off update: the manifests on disk are the new commit's, so each plugin's
+        # prefix before the move is read at the commit a refusal goes back to (review of sd:12087).
+        members = [{**e, "prefix": prefix_at(checkout, back, e) or e.get("prefix")} for e in members]
     if target != old:
         # Git overwrites an ignored file the target tracks unless told not to.
         code, out = plugin_git(checkout, *CHECKOUT, "--quiet", "--detach", target)
@@ -1413,6 +1421,24 @@ def update_checkout(checkout: pathlib.Path, members: list[dict[str, object]], co
     if len(members) > 1:
         said.append(f"one checkout, {checkout}: these {len(members)} plugins share its HEAD and moved together")
     return said
+
+
+def prefix_at(checkout: pathlib.Path, commit: str, entry: dict[str, object]) -> str | None:
+    """The prefix `entry`'s manifest names at `commit`, or None when it does not read there."""
+
+    try:
+        relative = (pathlib.Path(str(entry["root"])) / MANIFEST_NAME).relative_to(checkout).as_posix()
+    except ValueError:
+        return None
+    code, text = plugin_git(checkout, "show", f"{commit}:{relative}")
+    if code:
+        return None
+    try:
+        manifest = json.loads(text)
+    except ValueError:
+        return None
+    prefix = manifest.get("prefix") if isinstance(manifest, dict) else None
+    return prefix if isinstance(prefix, str) else None
 
 
 def update_target(checkout: pathlib.Path, commit: str | None) -> str:
@@ -1524,6 +1550,40 @@ def setting_keys(prefix: str) -> list[str]:
     return sorted(key for key, value in held.items() if value is not None)
 
 
+def removable_settings(entry: dict[str, object], entries: list[dict[str, object]],
+                       config: dict[str, object]) -> tuple[list[str], dict[str, object]]:
+    """The database rows and `config.<prefix>` keys `remove` may delete for `entry`; it says what it keeps.
+
+    Review of sd:12087: the prefix is read from the manifest now, which may
+    have changed since `add`. A prefix another registered root names, or a
+    key the core reads, is not this plugin's to delete.
+    """
+
+    root, prefix = str(entry["root"]), entry.get("prefix")
+    if not isinstance(prefix, str):
+        print(f"sd: {root}'s manifest does not read, so no settings can be named for it", file=sys.stderr)
+        return [], {}
+    sharer = next((str(e["root"]) for e in entries if e is not entry and e.get("prefix") == prefix), None)
+    if sharer:
+        print(f"sd: {root} keeps the settings for {prefix}: {sharer} names that prefix too", file=sys.stderr)
+        return [], {}
+    for key in sorted(k for k in CORE_SETTINGS if k.startswith(f"{prefix}.")):
+        print(f"sd: remove keeps {key}: the core dashboard reads it", file=sys.stderr)
+    rows = [k for k in setting_keys(prefix) if k not in CORE_SETTINGS]
+    filed = {k: v for k, v in settings(config, prefix).items() if f"{prefix}.{k}" not in CORE_SETTINGS}
+    return rows, filed
+
+
+def asked(question: str) -> bool:
+    """A y/N answer read from stdin; no terminal and nothing piped in reads as no."""
+
+    print(f"{question} [y/N] ", end="", file=sys.stderr, flush=True)
+    answer = sys.stdin.readline() if sys.stdin is not None and not sys.stdin.closed else ""
+    if not answer.endswith("\n"):
+        print(file=sys.stderr)
+    return answer.strip().lower() in ("y", "yes")
+
+
 def plugin_remove(args: argparse.Namespace) -> int:
     """Drop one registration; ask before deleting its settings, rows first (sd:12087).
 
@@ -1533,36 +1593,24 @@ def plugin_remove(args: argparse.Namespace) -> int:
     """
 
     config_path = sd_lib.machine_config_path()
-    roots = registry(sd_lib.machine_config(config_path))
-    entry = resolve_plugin(args.name, described(roots))
+    entries = described(registry(sd_lib.machine_config(config_path)))
+    entry = resolve_plugin(args.name, entries)
     root, prefix = str(entry["root"]), entry.get("prefix")
-    if isinstance(prefix, str):
-        rows = setting_keys(prefix)
-        filed = settings(sd_lib.machine_config(config_path), prefix)
-        count = len(rows) + len(filed)
-        delete = False
-        if count:
-            print(f"delete {count} settings for {prefix}? [y/N] ", end="", file=sys.stderr, flush=True)
-            # No terminal and nothing piped in reads as no.
-            answer = sys.stdin.readline() if sys.stdin is not None and not sys.stdin.closed else ""
-            delete = answer.strip().lower() in ("y", "yes")
-            if not answer.endswith("\n"):
-                print(file=sys.stderr)
-        for key in rows if delete else []:
-            sd_lib.set_database_setting(key, None)
-    else:
-        count, delete = 0, False
-        print(f"sd: {root}'s manifest does not read, so no settings can be named for it", file=sys.stderr)
+    rows, filed = removable_settings(entry, entries, sd_lib.machine_config(config_path))
+    count = len(rows) + len(filed)
+    delete = bool(count) and asked(f"delete {count} settings for {prefix}?")
+    for key in rows if delete else []:
+        sd_lib.set_database_setting(key, None)
     config = sd_lib.machine_config(config_path)
     config["plugins"] = [r for r in registry(config) if r != root]
-    if delete:
-        held = config.get(SETTINGS_KEY)
-        if isinstance(held, dict) and isinstance(prefix, str):
-            kept = {k: v for k, v in held.items() if k != prefix}
-            if kept:
-                config[SETTINGS_KEY] = kept
-            else:
-                config.pop(SETTINGS_KEY, None)
+    held = config.get(SETTINGS_KEY)
+    if delete and filed and isinstance(held, dict) and isinstance(held.get(prefix), dict):
+        kept = {k: v for k, v in held[prefix].items() if k not in filed}
+        rest = {k: v for k, v in held.items() if k != prefix} | ({prefix: kept} if kept else {})
+        if rest:
+            config[SETTINGS_KEY] = rest
+        else:
+            config.pop(SETTINGS_KEY, None)
     write_config(config, config_path)
     print(f"removed {prefix or root} ({root}); its checkout stays on disk")
     if count and delete:
