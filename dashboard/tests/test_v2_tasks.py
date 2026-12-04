@@ -478,6 +478,8 @@ function shellRun(c, o) {
   if (c.risk === 'confirm' || c.fields || asksFirst(c, o)) { OUT.confirms.push(c.id); if (typeof ON_CONFIRM === 'function') ON_CONFIRM(c, o); }
   // A raw field (Edit routine's prompt, sd:11887) keeps what was typed, as shell.js's confirm does; required still trims.
   var v = c.fields ? Object.fromEntries(c.fields(o).map(f => { var t = String((f.name in FIELD_VALUES ? FIELD_VALUES[f.name] : f.value) || ''); return [f.name, f.raw ? t : t.trim()]; })) : undefined;
+  var checked = c.fields ? c.fields(o).map(f => f.check ? f.check(v[f.name]) : '').find(Boolean) : '';
+  if (checked) { OUT.toasts.push({ msg: 'not run: ' + checked }); return; }
   if (c.fields && c.fields(o).some(f => f.required && !v[f.name].trim())) { OUT.toasts.push({ msg: 'not run: OK is off until ' + c.fields(o).filter(f => f.required && !v[f.name].trim()).map(f => f.label).join(', ') + ' is typed' }); return; }
   var msg = runOne(c, o, v);
   if (thenable(msg)) { settleOne(c, o, msg, { toast: shellToast }); return document.dispatchEvent(new CustomEvent('shell:ran', { detail: { cmd: c.id, obj: o.id } })); }
@@ -751,9 +753,9 @@ class TheConfirmFields(unittest.TestCase):
         script = "var window = globalThis;\n" + MARKUP_JS + r"""
 const { html } = window.markup, put = (el, m) => { el.html = String(m); }, CLOSE_X = '';
 var OUT = { focused: null, result: null, error: null };
-const yes = { disabled: false }, no = {}, line = { textContent: '' }, said = { textContent: '' }, inputs = { reason: { value: '', tagName: 'INPUT' } }, L = {};
+const yes = { disabled: false }, no = {}, line = { textContent: '' }, said = { textContent: '' }, checked = { textContent: '' }, inputs = { reason: { value: '', tagName: 'INPUT' } }, L = {};
 const form = { elements: inputs, addEventListener: (t, f) => { (L[t] = L[t] || []).push(f); },
-  querySelector: s => s === '[value="yes"]' ? yes : s === '#confirm-cli' ? line : s === '#confirm-said' ? said : null,
+  querySelector: s => s === '[value="yes"]' ? yes : s === '#confirm-cli' ? line : s === '#confirm-said' ? said : s === '#confirm-check' ? checked : null,
   requestSubmit: b => { confirmDlg.returnValue = b === yes ? 'yes' : 'no'; confirmDlg.onclose(); } };
 var confirmDlg = { html: '', returnValue: '', onclose: null, querySelector: s => s === 'form' ? form : s === '[value="no"]' ? no : null };
 const modal = (d, first) => { OUT.focused = first === inputs.reason ? 'reason' : first === no ? 'keep' : null; return null; };
@@ -879,6 +881,19 @@ OUT.off = yes.disabled; close('yes'); OUT.blank = await q;""")
         field = {"name": "body", "label": "Prompt", "multiline": True, "raw": True}
         self.assertEqual(textarea_value({**field, "value": "a\r\nb\rc\n"}), "a\nb\nc\n")
         self.assertEqual(textarea_value({**field, "value": "a\u0000b"}), "a\ufffdb")
+
+    def test_a_field_check_keeps_ok_off_and_says_why(self):
+        """sd:11887 round 3: a prompt past the server's limit is refused in the dialog, which stays open with the reason
+        and the text; OK on it runs nothing."""
+        out = self.confirm("""inputs.body = { value: 'short', tagName: 'TEXTAREA' };
+const p = confirmAction({ title: 'Edit routine: digest?', fields: [{ name: 'body', label: 'Prompt', multiline: true, raw: true, value: 'short',
+  check: v => v.length > 8 ? `${v.length} characters; the limit is 8` : '' }] });
+OUT.form = confirmDlg.html; OUT.steps = [[yes.disabled, checked.textContent]];
+inputs.body.value = 'much too long'; (L.input || []).forEach(f => f({})); OUT.steps.push([yes.disabled, checked.textContent]);
+close('yes'); OUT.result = await p;""")
+        self.assertIn('<p class="why" id="confirm-check" aria-live="polite"></p>', out["form"])
+        self.assertEqual(out["steps"], [[False, ""], [True, "13 characters; the limit is 8"]])
+        self.assertEqual((out["result"]["yes"], out["result"]["values"]), (False, {"body": "much too long"}))
 
     def test_a_confirm_without_fields_is_unchanged(self):
         out = self.confirm("""const p = confirmAction({ title: 'Delete: x?', cli: 'sd x' }); OUT.off = yes.disabled; close('yes'); OUT.result = await p;""")

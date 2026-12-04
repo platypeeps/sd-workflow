@@ -3062,7 +3062,7 @@ FIELD_VALUES = { body: '# Digest v3' }; OUT.gets = []; shellRun(c, o); await flu
     def test_edit_routine_with_the_body_unchanged_writes_nothing_and_a_refusal_says_not_changed(self):
         item, doc = self.doc()
         refused = ("ANSWER = (path, body) => HEALTH_READ(path) ? HEALTH(path) : [409, { error: 'state changed; refresh before trying again' }];\n")
-        out = self.run_page(refused + """const c = cmd('routine.edit'), o = C.get('cron:digest');
+        out = self.run_page(refused + self.REOPEN + """const c = cmd('routine.edit'), o = C.get('cron:digest');
 shellRun(c, o); await flush(); FIELD_VALUES = { body: 'other' }; shellRun(c, o); await flush();""", doc, view="jobs")
         self.assertEqual([post[0] for post in out["posts"]], [f"/api/items/{item}"])
         self.assertEqual(out["toasts"][0][0], "digest not changed: the body is the same")
@@ -3142,6 +3142,60 @@ shellRun(c, o); await flush(); FIELD_VALUES = { body: '    Print this example tw
         doc = {**self.run_doc(), "schedules": health_page.schedules(self.connection, jobs, NOW)}
         out = self.run_page("R.off = cmd('routine.edit').when(C.get('cron:digest'));", doc, view="jobs")
         self.assertIn("NUL", out["R"]["off"])
+
+    def test_the_routine_a_command_reads_wins_over_the_intro_and_a_mismatch_turns_edit_off(self):
+        """Lead review round 3: the job runs the routine its command reads. An intro that names another one must never
+        make Edit write that other routine."""
+        self.routine()
+        self.routine(title="weekly-digest", body="# Weekly\n")
+        weekly = ("JOB_PROMPT=\"You are an unattended scheduled run of the 'daily-digest' routine. "
+                  "Run \\`sd store get sys.routine weekly-digest --field body\\` and carry it out.\"\n")
+        bare = "JOB_PROMPT=\"Run \\`sd store get sys.routine weekly-digest --field body\\` and carry it out.\"\n"
+        jobs = self.jobs({"digest": weekly, "bare": bare})
+        self.assertEqual(jobs["digest"]["routine"]["name"], "weekly-digest")
+        self.assertIn("'daily-digest'", jobs["digest"]["routine"]["error"])
+        self.assertIn("'weekly-digest'", jobs["digest"]["routine"]["error"])
+        self.assertEqual((jobs["bare"]["routine"]["name"], jobs["bare"]["routine"]["error"]), ("weekly-digest", ""))
+
+    #: A page that reopens a command's dialog calls C.run; this records what that dialog would show instead of running it.
+    REOPEN = ("var REOPENED = []; C.run = (c, o) => { REOPENED.push({ cmd: c.id, obj: o.id, fields: c.fields(o).map(f => ({ name: f.name, value: f.value })),"
+              " said: c.consequence(o, {}) }); };\n")
+
+    def save_refused(self, status, error):
+        item, doc = self.doc()
+        answer = ("ANSWER = (path, body) => HEALTH_READ(path) ? HEALTH(path) : [" + str(status) + ", { error: "
+                  + json.dumps(error) + " }];\n")
+        return item, self.run_page(answer + self.REOPEN + """const c = cmd('routine.edit'), o = C.get('cron:digest');
+FIELD_VALUES = { body: '# My draft\\n' }; shellRun(c, o); await flush(); R.reopened = REOPENED;""", doc, view="jobs")
+
+    def test_a_save_the_server_refuses_reopens_edit_with_the_draft_and_why(self):
+        """Lead review round 3: a refused save lost the operator's text. A 409 also says the stored prompt changed."""
+        item, out = self.save_refused(409, "state changed; refresh before trying again")
+        self.assertEqual([post[0] for post in out["posts"]], [f"/api/items/{item}"])
+        self.assertTrue(out["toasts"][0][0].startswith("digest not changed: state changed"), out["toasts"])
+        [again] = out["R"]["reopened"]
+        self.assertEqual((again["cmd"], again["obj"], again["fields"]), ("routine.edit", "cron:digest", [{"name": "body", "value": "# My draft\n"}]))
+        self.assertIn("The stored prompt changed since you opened it", again["said"])
+        self.connection.execute("DELETE FROM item")
+        _, out = self.save_refused(413, "the request body is too large")
+        [again] = out["R"]["reopened"]
+        self.assertEqual(again["fields"], [{"name": "body", "value": "# My draft\n"}])
+        self.assertIn("the request body is too large", again["said"])
+
+    def test_a_prompt_past_the_servers_limit_never_posts_and_keeps_the_draft(self):
+        """Lead review round 3: the server refuses a request past MAX_BODY, so the dialog refuses it first."""
+        item, doc = self.doc()
+        big = "é" * (server.MAX_BODY // 2)
+        out = self.run_page(self.REOPEN + """const c = cmd('routine.edit'), o = C.get('cron:digest');
+R.ok = c.fields(o)[0].check('# fits\\n'); R.why = c.fields(o)[0].check(BIG);
+FIELD_VALUES = { body: BIG }; shellRun(c, o); await flush();
+c.run(o, { body: BIG }).then(() => { R.ran = true; }, e => { R.refused = e.message; }); await flush(); R.reopened = REOPENED.map(x => x.fields[0].value === BIG);""".replace("BIG", json.dumps(big)), doc, view="jobs")
+        self.assertEqual(out["posts"], [])
+        self.assertEqual(out["R"]["ok"], "")
+        self.assertIn(f"the limit is {server.MAX_BODY}", out["R"]["why"])
+        self.assertTrue(out["toasts"][0][0].startswith("not run: "), out["toasts"])
+        self.assertIn(f"the limit is {server.MAX_BODY}", out["R"]["refused"])
+        self.assertEqual(out["R"]["reopened"], [True])
 
     def test_a_routine_not_read_says_why_in_details(self):
         doc = {**self.run_doc(), "schedules": health_page.schedules(self.connection, self.backend({"digest": self.PROMPT}), NOW)}

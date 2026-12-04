@@ -888,15 +888,18 @@
     return new Promise(done => {
       put(confirmDlg, html`<form method="dialog" class="confirm-body">
         <h2 id="confirm-h">${title}</h2>${CLOSE_X}${say({}) ? html`<p id="confirm-said">${say({})}</p>` : ''}
-        ${fields.map(fieldOf)}
+        ${fields.map(fieldOf)}${fields.some(x => x.check) ? html`<p class="why" id="confirm-check" aria-live="polite"></p>` : ''}
         ${line({}) ? html`<div class="cli"><code id="confirm-cli">${line({})}</code></div>` : ''}
         <div class="actions"><button class="btn quiet" value="no" formnovalidate data-cancel>${keep}</button><button class="btn${danger ? ' danger' : ''}" value="yes">${ok}</button></div></form>`);
       const f = confirmDlg.querySelector('form'), yes = f.querySelector('[value="yes"]');
       // A raw field keeps what was typed (sd:11887): a routine's prompt is Markdown, where an indent is a code block.
       const values = () => Object.fromEntries(fields.map(x => { const v = f.elements[x.name].value; return [x.name, x.raw ? v : v.trim()]; }));
-      const filled = () => fields.every(x => !x.required || values()[x.name].trim());
-      const show = () => { const c = f.querySelector('#confirm-cli'), b = f.querySelector('#confirm-said');
-        if (c) c.textContent = line(values()); if (b) b.textContent = say(values()); yes.disabled = !filled(); };
+      // A field's check(value) answers why its value cannot be sent ('' when it can): OK stays off and the dialog stays
+      // open with the reason and the text (a routine's prompt past the server's limit, sd:11887).
+      const why = () => fields.map(x => x.check ? x.check(values()[x.name]) : '').find(Boolean) || '';
+      const filled = () => fields.every(x => !x.required || values()[x.name].trim()) && !why();
+      const show = () => { const c = f.querySelector('#confirm-cli'), b = f.querySelector('#confirm-said'), k = f.querySelector('#confirm-check');
+        if (c) c.textContent = line(values()); if (b) b.textContent = say(values()); if (k) k.textContent = why(); yes.disabled = !filled(); };
       if (fields.length) {
         f.addEventListener('input', show); show();
         f.addEventListener('keydown', e => { if (e.key !== 'Enter' || e.isComposing || e.target.tagName !== 'INPUT') return; e.preventDefault(); if (!yes.disabled) f.requestSubmit(yes); });
