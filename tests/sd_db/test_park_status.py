@@ -4,7 +4,7 @@ import json
 import sqlite3
 from unittest import mock
 
-from sd_db import build, writes, writing
+from sd_db import build, reporting, workflow, writes, writing
 from sd_db import schema as schema_module
 from sd_db.database import connect, schema_version
 from sd_db.migrate import migrate
@@ -225,6 +225,18 @@ class ReadsUnderAPark(Case):
         self.assertEqual([member["item"] for member in sent], self.items)
         self.assertIn(f"item {self.items[1]} is parked: Parked by operator: hold", build._waiting(self.db, sent))
 
+    def test_a_send_back_lifts_a_machine_park_so_the_queued_build_dispatches(self):
+        """Lead review round 4 of build/sd-3003: retention parks an untouched in_progress item after its lane entry
+        fails; Fix and a conflict rebuild then moved only `park.from` to ready, and the dispatcher, which reads the
+        real status, refused the queued build. A machine park lifts on a send-back, so the item is ready."""
+        writes.park(self.db, self.items[1], who="retention")
+        self.done_bundle()
+        sent = build._sent_back(self.db, {"build": self.bundle["build"]})
+        self.assertEqual(build._waiting(self.db, sent), "")
+        build._send_back(self.db, sent, "the finding", "2026-12-04T00:00:00Z", who="operator", why="Fix",
+                         result="Fix", said="Fix")
+        self.assertEqual([self.raw(item) for item in self.items], ["ready", "ready"])
+
     def test_a_member_whose_park_record_does_not_read_stays_in_the_send_back(self):
         """Fails closed: a parked member with no readable record was left out of the send-back with no word."""
         edit_item(self.db, self.items[1], {"parked": True}, who="operator")
@@ -337,7 +349,7 @@ class APublishedPieceSetAsideStaysDone(Case):
 
 class TheParkedStatusMigration(SchemaCase):
     """Migration 56 (sd:11275): each open row with `parked_at` becomes `parked`, its old status, stamp and hand
-    line in `fields.park`; a done row stays done; the column goes."""
+    line in `fields.park`; a done row stays done, its park closed (`writes.closed_park`); the column goes."""
 
     VERSION = 56
     P = "2026-11-20T10:00:00+00:00"
@@ -373,6 +385,48 @@ class TheParkedStatusMigration(SchemaCase):
             ("done", {"completion": {"outcome": "cancelled"}})])
         self.assertTrue(writing.piece_parked(connection.execute("SELECT * FROM item WHERE id = 1").fetchone()))
 
+    def test_a_report_parked_then_acknowledged_on_fifty_five_reopens_into_its_park(self):
+        """Lead review round 4 of build/sd-3003: 56 dropped the park of a done row, so the Undo of a report
+        parked by hand and acknowledged on 55 reopened it active. A done row keeps the closed park acknowledge
+        now keeps, its `from` the status the newest `-> done` note names, and reopen restores it; the reverse
+        returns `parked_at` and the hand line."""
+        self.migrate_through(self.VERSION - 1)
+        raw = sqlite3.connect(self.path)
+        for kind, fields in (("report", '{"hand_park": "Parked by dashboard: later"}'), ("task", None)):
+            raw.execute("INSERT INTO item (kind, title, status, fields, parked_at, created_at, updated_at) "
+                        "VALUES (?, 't', 'done', ?, ?, 't1', 't2')", (kind, fields, self.P))
+        raw.execute("INSERT INTO note (item, timestamp, kind, body) "
+                    "VALUES (1, 't2', 'status_change', 'in_progress -> done by dashboard')")
+        raw.commit()
+        raw.close()
+        self.migrate_through(self.VERSION)
+        connection = connect(self.path, write=True)
+        self.addCleanup(connection.close)
+        self.assertEqual([(row["status"], json.loads(row["fields"] or "null"))
+                          for row in connection.execute("SELECT * FROM item ORDER BY id")], [
+            ("done", {"park": {"from": "in_progress", "at": self.P, "hand": "Parked by dashboard: later"}}),
+            ("done", {"park": {"from": "planning", "at": self.P}})])
+        text = dict(schema_module.migrations())[self.VERSION].read_text(encoding="utf-8")
+        back = sqlite3.connect(self.path, isolation_level=None)
+        self.addCleanup(back.close)
+        back.executescript("BEGIN; CREATE TEMP TABLE kept AS SELECT * FROM item;\n"
+                           + "\n".join(line[4:] for line in text.splitlines() if line.startswith("--   "))
+                           .replace("BEGIN;", "").replace("COMMIT;", ""))
+        self.assertEqual(back.execute("SELECT status, fields, parked_at FROM item ORDER BY id").fetchall(),
+                         [("done", '{"hand_park":"Parked by dashboard: later"}', self.P), ("done", None, self.P)])
+        back.execute("ROLLBACK")
+        back.close()
+        connection.close()
+        migrate(self.path)
+        connection = connect(self.path, write=True)
+        self.addCleanup(connection.close)
+        state = reporting.reopen(connection, 1, expected_revision=workflow.item_state(connection, 1)["revision"],
+                                 who="dashboard")
+        self.assertEqual(state["item"]["status"], "parked")
+        self.assertEqual(build.hand_park(connection, 1), "Parked by dashboard: later")
+        edit_item(connection, 1, {"parked": False}, who="dashboard")
+        self.assertEqual(connection.execute("SELECT status FROM item WHERE id = 1").fetchone()[0], "in_progress")
+
     def test_parked_rows_move_to_the_status_and_keep_what_they_left(self):
         self._at_fifty_five(
             ("ready", self.P, '{"hand_park": "Parked by operator: hold", "area": "work"}'),
@@ -394,7 +448,7 @@ class TheParkedStatusMigration(SchemaCase):
              "t2"),
             ("parked", {"park": {"from": "blocked", "at": self.P}}, "t2"),
             ("parked", {"park": {"from": "planning", "at": self.P}}, "t2"),
-            ("done", None, "t2"),
+            ("done", {"park": {"from": "planning", "at": self.P, "hand": "Parked before schema 55"}}, "t2"),
             ("ready", None, "t2"),
             ("parked", {"area": "work", "park": {"from": "in_progress", "at": self.P}}, "t2")])
         self.assertNotIn("parked_at", {row[1] for row in connection.execute("PRAGMA table_info(item)")})

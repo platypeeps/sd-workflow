@@ -14,11 +14,16 @@
 -- bundle, the runner) reads the status. A done writing piece, not
 -- cancelled, keeps done and its stamp in `fields.piece_park`: a
 -- published piece set aside stays off the piece lists, and revive returns
--- it (sd:11392, `writing.PIECE_PARK`). Any other done row with `parked_at`
--- set (an item closed while parked, or a cancelled writing piece) stays
--- done: a park of a closed row holds nothing, and reopening it would put
--- closed work back on every list. It loses the stamp. Every row drops
--- `fields.hand_park`, which no reader reads now.
+-- it (sd:11392, `writing.PIECE_PARK`). A cancelled writing piece stays
+-- done, closed for good, and loses the stamp. Any other done row with
+-- `parked_at` set (an item closed while parked) stays done and keeps the
+-- closed park `writes._parked_fields` now keeps on a close from a park:
+-- `fields.park` with the stamp, the hand line and, as `from`, the status
+-- the newest `<status> -> done by` note names (`planning` without one),
+-- so an Undo of an acknowledgement returns the report to its park
+-- (`writes.closed_park`, `reporting.reopen`). No reader of a done row's
+-- status sees it. Every row drops `fields.hand_park`, which no reader
+-- reads now.
 -- Nothing else on a row moves -- not `updated_at`, not a note -- and no row
 -- is added, since a restore refuses a replay that changes a table's row
 -- count (`backup.py`).
@@ -44,7 +49,8 @@
 -- shape, `parked_at` where 55 had it, as a restore check compares column
 -- order; `legacy_alter_table` keeps the four foreign keys onto `item(id)`
 -- naming `item`, and the indexes come back with the table. A done row's
--- old stamp stays lost. Run `PRAGMA foreign_key_check` after it.
+-- closed park returns to `parked_at` and `fields.hand_park`; a cancelled
+-- piece's stamp stays lost. Run `PRAGMA foreign_key_check` after it.
 --
 --   PRAGMA foreign_keys = OFF;
 --   BEGIN;
@@ -78,14 +84,19 @@
 --   SELECT id, kind, repo, branch, path, title,
 --          CASE WHEN status = 'parked' THEN json_extract(fields, '$.park.from') ELSE status END,
 --          stage, priority, due, source, external_id, shipped_at,
---          CASE WHEN status = 'parked' AND json_type(fields, '$.park.hand') = 'text'
+--          CASE WHEN CASE WHEN status IN ('parked', 'done') AND json_valid(fields)
+--                         THEN json_type(fields, '$.park.hand') END = 'text'
 --               THEN json_set(json_remove(fields, '$.park'), '$.hand_park', json_extract(fields, '$.park.hand'))
---               WHEN status = 'parked' THEN NULLIF(json_remove(fields, '$.park'), '{}')
+--               WHEN CASE WHEN status IN ('parked', 'done') AND json_valid(fields)
+--                         THEN json_type(fields, '$.park') END = 'object'
+--               THEN NULLIF(json_remove(fields, '$.park'), '{}')
 --               WHEN CASE WHEN json_valid(fields) THEN json_type(fields, '$.piece_park') END IS NOT NULL
 --               THEN NULLIF(json_remove(fields, '$.piece_park'), '{}')
 --               ELSE fields END,
 --          body, created_at, updated_at, source_commit, piece,
---          CASE WHEN status = 'parked' THEN json_extract(fields, '$.park.at')
+--          CASE WHEN CASE WHEN status IN ('parked', 'done') AND json_valid(fields)
+--                         THEN json_type(fields, '$.park') END = 'object'
+--               THEN json_extract(fields, '$.park.at')
 --               WHEN CASE WHEN json_valid(fields) THEN json_type(fields, '$.piece_park') END IS NOT NULL
 --               THEN json_extract(fields, '$.piece_park.at') END,
 --          gate_generation, ready_digest, recurrence, recurrence_anchor, recurrence_lead
@@ -147,6 +158,26 @@ UPDATE item
                          json_object('at', parked_at))
  WHERE parked_at IS NOT NULL AND status = 'done' AND piece IS NOT NULL
    AND COALESCE(json_extract(fields, '$.completion.outcome'), '') != 'cancelled';
+
+-- Any other done row keeps its park closed, as a close from a park keeps
+-- it now; `from` is the status its newest `<status> -> done by` note
+-- names, read as `reporting.reopen` read it, else `planning`. The first
+-- guard read these fields as objects.
+UPDATE item
+   SET fields = json_set(json_remove(COALESCE(fields, '{}'), '$.hand_park'), '$.park', json(json_patch(
+           json_object('from', COALESCE((
+               SELECT word FROM (
+                   SELECT substr(note.body, 1, instr(note.body, ' -> done by ') - 1) AS word
+                     FROM note
+                    WHERE note.item = item.id AND note.kind = 'status_change'
+                      AND instr(note.body, ' -> done by ') > 1
+                      AND instr(substr(note.body, 1, instr(note.body, ' -> done by ') - 1), ' ') = 0
+                    ORDER BY note.id DESC LIMIT 1)
+                WHERE word IN ('planning', 'ready', 'in_progress', 'ready_to_send', 'blocked')), 'planning'),
+                       'at', parked_at),
+           CASE WHEN json_type(fields, '$.hand_park') = 'text'
+                THEN json_object('hand', json_extract(fields, '$.hand_park')) ELSE '{}' END)))
+ WHERE parked_at IS NOT NULL AND status = 'done' AND piece IS NULL;
 
 UPDATE item
    SET fields = NULLIF(json_remove(fields, '$.hand_park'), '{}')
