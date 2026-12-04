@@ -5,10 +5,10 @@
 // Markup is html`…` from markup.js: every value put in it is escaped, and put() is the only way into the page.
 (() => {
   const { html, plural } = window.markup;
-  const LABEL = { comment: 'Comment', decision: 'Decision', question: 'Question', followup: 'Followup', status_change: 'Status' };
+  const LABEL = { comment: 'Comment', decision: 'Decision', question: 'Question', action: 'Action', status_change: 'Status' };
   // The stored body is JSON with a `text`; null when it does not parse, '' when it has no text.
   const bodyText = stored => { try { const b = JSON.parse(stored || '{}'); return b && typeof b === 'object' && !Array.isArray(b) ? String(b.text ?? '') : ''; } catch { return null; } };
-  const note = n => html`<li><span class="meta"><b>${LABEL[n.kind] || n.kind}</b>${n.kind === 'followup' ? (n.resolved ? ' · resolved' : ' · open') : ''}
+  const note = n => html`<li><span class="meta"><b>${LABEL[n.kind] || n.kind}</b>${n.kind === 'action' ? (n.resolved ? ' · resolved' : ' · open') : ''}
     · <time class="rel" datetime="${n.at}"></time>${n.session ? ` · ${n.session}` : ''}</span><p class="prose">${n.body}</p></li>`;
   // A brief is Markdown under frontmatter (sd:11229). markdown() is markup.py's `markdown`, ported whole, so a brief
   // draws here as the server's page drew it: fences, headings (never above h3), quotes, bullet and numbered lists,

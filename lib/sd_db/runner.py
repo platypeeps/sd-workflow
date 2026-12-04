@@ -855,7 +855,7 @@ def request_resume(connection, build: int, *, expected_revision: str, who) -> di
 #: `status_change` are the runner's and the transition's own; `comment` is a
 #: person's and the library's audit line (sd:3008). Item B's requirement 7
 #: names these four as what a session records.
-SESSION_NOTE_KINDS = ("followup", "decision", "proposal", "question")
+SESSION_NOTE_KINDS = ("action", "decision", "proposal", "question")
 
 #: The three hard stops item A names, in the words the row and the note carry.
 HARD_STOPS = ("failing test", "blocking review finding open past the cap", "write outside the repository")
@@ -940,7 +940,7 @@ def record_hard_stop(connection, ident: str, *, kind: str, evidence: str) -> int
         if build["item"] is None or build["role"] == "exec":
             return None
         body = f"hard stop: {kind}: {evidence}".strip()
-        return add_note(connection, build["item"], "followup", body[:8000], session=ident)
+        return add_note(connection, build["item"], "action", body[:8000], session=ident)
 
 
 def ship_receipt(connection, ident: str) -> dict:

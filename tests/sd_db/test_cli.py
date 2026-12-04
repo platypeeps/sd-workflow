@@ -946,10 +946,10 @@ class TheRemoveVerbs(RemoveCase):
     def test_a_preview_with_a_refusal_exits_3_and_removes_nothing(self):
         from sd_db.writes import add_note
 
-        note = add_note(self.db, self.probe, "followup", "still open", session="alex")
+        note = add_note(self.db, self.probe, "action", "still open", session="alex")
         before = self.counts()
         completed = self.sd_db("item", "remove", str(self.probe), "--who", "alex", "--reason", "r", expect=3)
-        self.assertIn(f"I7 note {note}: note {note} is an unresolved followup", completed.stdout)
+        self.assertIn(f"I7 note {note}: note {note} is an unresolved action", completed.stdout)
         self.assertIsNotNone(self.fingerprint_of(completed.stdout))
         self.assertEqual(self.counts(), before)
         self.assertEqual(self.snapshots(), [])

@@ -181,18 +181,18 @@ def _report_check(connection: sqlite3.Connection, item: int) -> tuple[str | None
 def _foreign_followups(connection: sqlite3.Connection, row) -> bool:
     ingests = reporting._ingest_followup_for(row["fields"])
     return any(note["session"] != reporting.INGEST_SESSION or note["body"] != ingests
-               for note in connection.execute("SELECT session, body FROM note WHERE item = ? AND kind = 'followup'"
+               for note in connection.execute("SELECT session, body FROM note WHERE item = ? AND kind = 'action'"
                                               " AND resolved_at IS NULL", (row["id"],)))
 
 
 def _close_report(connection: sqlite3.Connection, item: int, why: str, who: str) -> None:
     """Close one report as the report flows do: resolve the ingest's own followup, then move it to done."""
-    own = [note["id"] for note in connection.execute("SELECT id FROM note WHERE item = ? AND kind = 'followup'"
+    own = [note["id"] for note in connection.execute("SELECT id FROM note WHERE item = ? AND kind = 'action'"
                                                      " AND resolved_at IS NULL", (item,))]
     for note in own:
         resolve_note(connection, note)
     transition(connection, item, "done", who=who, reason=f"{why}; {SWEEP}"
-               + (f"; resolved the ingest's followup {', '.join(map(str, own))}" if own else ""))
+               + (f"; resolved the ingest's action {', '.join(map(str, own))}" if own else ""))
 
 
 def _question_check(connection: sqlite3.Connection, note: int) -> tuple[str | None, str]:

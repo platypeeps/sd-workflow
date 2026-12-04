@@ -27,7 +27,7 @@ Copy rows from `sd today`; do not rewrite them as prose. Give five sections, in 
 1. **Done recently**: the `Delivered` table and its `+N closed by hand` line. Its When column is the local time each change landed.
 2. **Landing soon**: the `Landing now` table, with the running builders added as rows.
    For what is ready, building or landing, copy the `Queues` table. Position and the time each entry started or was queued come from the table. The lane records no ETA; do not invent one.
-3. **Open items and followups**: the `Attention`, `Operations, this machine`, `Decisions`, `Blocked` and `Followups` tables, with the gate line under `Operations, this machine` and the `+N review questions wait` line under `Decisions` when `sd today` prints one.
+3. **Open items and followups**: the `Attention`, `Operations, this machine`, `Decisions`, `Blocked` and `Actions` tables, with the gate line under `Operations, this machine` and the `+N review questions wait` line under `Decisions` when `sd today` prints one.
 4. **This session**: one table of the threads from step 2, with the columns ID (the item, or `-`), Repo, State (`unfiled`, `filed`, `unlanded` or `running`), Title and When.
 5. **Next steps**: a numbered list the operator picks from by number. Put the recommended step first and mark it. Each step names its item with its repo (`widget sd:5103`, not a bare `sd:5103`; `fleet sd:5103` for an item in no repository) and one action, and a duration ("about 20 minutes") or a delivery time in the local zone ("by 15:00"). Draw the steps from decisions waiting, failed lane entries, this machine's findings (`Operations, this machine`), `Planned` (soonest first), `Unscheduled` (highest priority first) and this session's threads.
    For work to pick up, offer `ready` items first, ranked by value per hour.
@@ -51,6 +51,7 @@ In a run with no operator present, skip this walk; the questions wait on the das
 ## Grill
 
 The weekly KISS audit files about ten seed questions on one item, filed under the ref `grill:<date>`: new mechanisms, drift, slow lanes and stale rulings.
+A weekly scheduled run follows `references/kiss-audit.md` to file them; the pack ships that file, and the machine's scheduler runs it.
 `sd today` then prints `Grill ready: N questions on sd:X; say 'grill' in a fresh session`, and the dashboard's Today shows the same row.
 When the operator says "grill":
 
@@ -58,7 +59,8 @@ When the operator says "grill":
 2. Run `sd task show N` for each item the line names, and read its open questions, oldest first.
 3. Walk them as the waiting questions above: one per `AskUserQuestion` call, or a numbered text question without it, the recommended option first, and each answer recorded at once with `--answers`.
 4. Stop when the operator says stop, or when no question waits. A question left open stays on the item for the next grill.
-5. Once every question on an item has a ruling, close it: `sd task status N done --reason 'grill answered'`.
+5. Once every question on an item has a ruling and the item holds the `grill seeded` note, close it: `sd task status N done --reason 'grill answered'`.
+   Without that note a run is still seeding it: leave it open, and the next audit run files the rest.
 
 ## Operator runs
 

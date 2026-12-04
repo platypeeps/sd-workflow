@@ -2,7 +2,7 @@
 
 - "what next", "what do you need from me" or "status across all repos": the status in five tables, then the waiting questions one at a time. Reports only; it records your answers.
 - "next here": the same, for the repository the session stands in.
-- "grill": the weekly grill questions, one at a time, when Today shows a Grill ready row.
+- "grill": the weekly grill questions, one at a time, when Today shows a Grill ready row; a weekly scheduled run of sd-next's `references/kiss-audit.md` files them.
 - `/sd-next <phrase>` runs any phrase in the table above as the skill, by name.
 - `! <cmd>` runs a command yourself, in the session's shell; the session sees its output.
 
@@ -42,6 +42,10 @@
   A step only the operator can do (a login, a password, a TTY) is a followup: no build takes one,
   and the Ready queue leaves it out (`sd task edit N --kind followup`).
 - `report`: a run report a scheduled job wrote. Open now: {count:report}.
+
+Work still owed on an item is an `action` note, not an item: `sd task note N TEXT --kind action` adds one,
+`sd note resolve NOTE` closes it, and a report's open action holds its Acknowledge until it is resolved.
+Resolve the one that holds it on the Reports page; `--resolve-actions` closes every open action. Migration 056 (sd:11276) renamed it from the `followup` note kind.
 
 ## How work flows
 
@@ -109,6 +113,7 @@
 - No new builder starts while raw load1 or load5 is above {live:load_cap} (sd:11491). load5 now: {live:load5}.
 - Gate slots (`sd gate status`): {live:gate_slots}.
 - The usual heavy hitters: gates, builds, and the Docker VM (an end-to-end test database). See [Health](/health).
+- Pause one repository's builds with Pause builds on its Queue row, or `sd builds pickup off --belongs-to PATH` (sd:11820). Its queued builds wait unclaimed and auto-pickup skips its ready items; Resume builds, or `on --belongs-to`, claims them. Bare `sd builds pickup` lists the paused repositories.
 
 ## Hub and satellites
 
