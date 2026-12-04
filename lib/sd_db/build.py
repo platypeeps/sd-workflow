@@ -1773,8 +1773,11 @@ def _part(connection, lead: int, status: str, selected: Collection[int]) -> set[
     `_retry_takes` reads it and `queue_again` writes it, with the same inputs, so the press runs the Retry its
     read chose (lane cases 1 to 3, review of build/sd-1654). A done member counts as named: `retry` skips it, but
     the press named a part, so an unnamed open member must not ride along (review of build/sd-1654, build.py:1209)."""
+    # A member marked design since names no part: Retry leaves it out, and its design run is its own fresh Build
+    # (review round 3 of build/sd-2933).
     named = {member["item"] for member in _members(connection, lead, status)
-             if member["item"] in set(selected) and _reads(connection, member)}
+             if member["item"] in set(selected) and _reads(connection, member)
+             and not _undesigned(connection, member["item"])}
     return named if len(named) > 1 else None
 
 
@@ -3313,10 +3316,13 @@ def _open_run(connection, lead: int, *, repo: str, owner: str, step: str, model:
 
 def _open_members(connection, lead: int, status: str) -> list[dict]:
     """`_members` but a done item's: Retry skips a delivered member, so no resume selector reads it (review of
-    sd:9788)."""
+    sd:9788). Nor a member marked design since, which Retry leaves out (`_undesigned`): a press that planned it
+    into the Retry dropped it from its fresh Builds, then refused itself (review round 3 of build/sd-2933). The
+    lead stays: Retry refuses under a design lead and says why."""
     members = _members(connection, lead, status)
     items = reads.items_by_ids(connection, [member["item"] for member in members])
-    return [member for member in members if not _done(items, member["item"])]
+    return [member for member in members if not _done(items, member["item"])
+            and (member["id"] == lead or not _undesigned(connection, member["item"]))]
 
 
 def _members(connection, lead: int, status: str = "running") -> list[dict]:

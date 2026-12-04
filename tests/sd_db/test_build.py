@@ -2447,6 +2447,35 @@ class Reap(Case):
             build.queue_again(self.db, [self.items[1]], who="operator")
         self.assertEqual(self.code_runs(self.items[1]), 0, "a refusal writes nothing")
 
+    def test_a_bulk_build_of_a_lead_and_its_member_marked_design_builds_both(self):
+        """Review round 3 of build/sd-2933 (sd:12044): the press planned the member into the lead's Retry, which
+        leaves a design item out, then refused the whole press as leaving it unbuilt. The plan now reads what
+        Retry takes: the lead's code bundle resumes and the member's design run starts, in either order."""
+        for order in (slice(None), slice(None, None, -1)):
+            with self.subTest(order=order):
+                self.setUp()
+                self.block_the_bundle()
+                workflow.edit_item(self.db, self.items[1], {"work_kind": "design"}, who="operator")
+                lead = self.db.execute("SELECT id FROM build WHERE item = ? ORDER BY id DESC LIMIT 1",
+                                       (self.items[0],)).fetchone()["id"]
+                part = build._part(self.db, lead, "blocked", self.items)
+                build.queue_again(self.db, self.items[order], who="operator")
+                self.assertIsNone(part, "a member marked design is in no part of the Retry")
+                self.assertEqual((self.code_runs(self.items[0]), self.code_runs(self.items[1])), (1, 0))
+                self.assertEqual(self.design_runs(self.items[1]), 1)
+
+    def test_a_bulk_build_of_a_lead_marked_design_and_its_member_refuses_whole(self):
+        """Class pass, round 3 of build/sd-2933 (sd:12044): the lead's design run comes first and its member
+        cannot resume the bundle under it, so the press says so and writes nothing, as the member's own does."""
+        self.block_the_bundle()
+        workflow.edit_item(self.db, self.items[0], {"work_kind": "design"}, who="operator")
+        for order in (slice(None), slice(None, None, -1)):
+            with self.subTest(order=order), self.assertRaisesRegex(
+                    build.BuildRefused, f"lead sd:{self.items[0]} is a design item"):
+                build.queue_again(self.db, self.items[order], who="operator")
+            self.assertEqual((self.design_runs(self.items[0]), self.code_runs(self.items[1])), (0, 0))
+            self.assertEqual(self.statuses(self.items), ["blocked", "blocked"], "a refusal writes nothing")
+
     def test_a_finding_on_a_fresh_design_item_refuses(self):
         """Lane review of build/sd-1782: a design item with no design builds a design run first, which reads
         no Send to builder note, and its code build's window opens later: the finding was lost unsaid."""
