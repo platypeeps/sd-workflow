@@ -31,7 +31,7 @@ BULK_FLAGS = ("before", "apply", "if_plan", "who")
 #: same reason in the other direction: the bulk verb checks a plan, not a
 #: revision, and never resolves a followup, so a flag it read and ignored
 #: would let the caller believe it did.
-ITEM_FLAGS = ("if_revision", "resolve_followups")
+ITEM_FLAGS = ("if_revision", "resolve_actions")
 
 
 def bulk_cutoff(args: argparse.Namespace, reporting: Any) -> str | None:
@@ -105,11 +105,11 @@ def acknowledge_reports(args: argparse.Namespace, connection: Any, reporting: An
     # call; the signature is read first so the refusal names the
     # remedy instead.
     keywords: dict[str, bool] = {}
-    if args.resolve_followups:
-        if "resolve_followups" not in inspect.signature(reporting.acknowledge).parameters:
-            raise WorkRefusal("this sd_db takes no --resolve-followups; "
+    if args.resolve_actions:
+        if "resolve_actions" not in inspect.signature(reporting.acknowledge).parameters:
+            raise WorkRefusal("this sd_db takes no --resolve-actions; "
                               "run bin/ and lib/ from one pack checkout")
-        keywords["resolve_followups"] = True
+        keywords["resolve_actions"] = True
     return reporting.acknowledge(connection, args.item, expected_revision=revision, who=getpass.getuser(),
                                  **keywords)
 
@@ -460,10 +460,13 @@ def register(groups: Any) -> None:
                 command.add_argument("--if-plan", metavar="TOKEN", help="the plan the dry run printed")
                 command.add_argument("--who", metavar="NAME",
                                      help="the name recorded as acting, beside the login and this program")
-                command.add_argument("--resolve-followups", action="store_true",
-                                     help="also resolve every open followup this report owns, in the same "
-                                          "transaction; without it the refusal names each followup, which "
+                command.add_argument("--resolve-actions", action="store_true",
+                                     help="also resolve every open action note this report owns, in the same "
+                                          "transaction; without it the refusal names each action, which "
                                           "`sd note resolve <id>` closes")
+                # The old spelling, kept for standing operator and job text (sd:11276).
+                command.add_argument("--resolve-followups", dest="resolve_actions", action="store_true",
+                                     help=argparse.SUPPRESS)
             if action == "sweep":
                 command.help = ("close what Needs you lists but no longer needs you, each with a note naming why "
                                 "(sd:9759); a row it cannot prove stays open")

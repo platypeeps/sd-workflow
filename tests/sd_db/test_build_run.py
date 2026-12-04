@@ -17,6 +17,7 @@ import json
 import math
 import os
 import re
+import shlex
 import shutil
 import signal
 import sqlite3
@@ -969,7 +970,7 @@ class Supervise(Case):
         self.assertEqual(self.statuses(), ["blocked", "ready"])
         self.assertEqual([m["status"] for m in build.run(self.db, self.bundle["id"])["members"]], ["blocked"])
         followups = [row["body"] for row in self.db.execute(
-            "SELECT body FROM note WHERE item = ? AND kind = 'followup'", (self.items[1],))]
+            "SELECT body FROM note WHERE item = ? AND kind = 'action'", (self.items[1],))]
         self.assertEqual(followups, [])
         moved = self.db.execute("SELECT body FROM note WHERE item = ? AND kind = 'status_change' ORDER BY id DESC",
                                 (self.items[1],)).fetchone()["body"]
@@ -1109,7 +1110,7 @@ class Supervise(Case):
         self.assertNotIn("left no commit", ended["blocked"])
         self.assertIn(f"every item has an open question: sd:{self.items[0]}, sd:{self.items[1]}", ended["blocked"])
         marks = ", ".join("?" for _ in self.items)
-        followups = f"SELECT COUNT(*) FROM note WHERE item IN ({marks}) AND kind = 'followup'"
+        followups = f"SELECT COUNT(*) FROM note WHERE item IN ({marks}) AND kind = 'action'"
         self.assertEqual(self.db.execute(followups, self.items).fetchone()[0], 0)
         build.reap(self.db, probe=GoneProbe(alive=False, group=False))
         self.assertIsNotNone(build.run(self.db, self.bundle["id"])["released_at"])
@@ -1123,7 +1124,7 @@ class Supervise(Case):
         for item in self.items:
             resolve_note(self.db, add_note(self.db, item, "question", "Which?\nOption: Yes (Recommended)\nOption: No"))
         self.assertIn("left no commit", self.supervisor().run()["blocked"])
-        counts = [self.db.execute("SELECT COUNT(*) FROM note WHERE item = ? AND kind = 'followup'",
+        counts = [self.db.execute("SELECT COUNT(*) FROM note WHERE item = ? AND kind = 'action'",
                                   (item,)).fetchone()[0] for item in self.items]
         self.assertEqual(counts, [1, 1])
 
@@ -1135,7 +1136,7 @@ class Supervise(Case):
         for item in self.items:
             add_note(self.db, item, "question", "Which option?\nOption: Yes (Recommended)\nOption: No")
         self.assertIn("dirty", self.supervisor().run()["blocked"])
-        counts = [self.db.execute("SELECT COUNT(*) FROM note WHERE item = ? AND kind = 'followup'",
+        counts = [self.db.execute("SELECT COUNT(*) FROM note WHERE item = ? AND kind = 'action'",
                                   (item,)).fetchone()[0] for item in self.items]
         self.assertEqual(counts, [1, 1])
         build.reap(self.db, probe=GoneProbe(alive=False, group=False))
@@ -1149,7 +1150,7 @@ class Supervise(Case):
         self.plan(claude=["asked"], sd_review=["clean"])
         add_note(self.db, self.items[0], "question", "Which option?\nOption: Yes (Recommended)\nOption: No")
         self.assertIn("left no commit", self.supervisor().run()["blocked"])
-        counts = [self.db.execute("SELECT COUNT(*) FROM note WHERE item = ? AND kind = 'followup'",
+        counts = [self.db.execute("SELECT COUNT(*) FROM note WHERE item = ? AND kind = 'action'",
                                   (item,)).fetchone()[0] for item in self.items]
         self.assertEqual(counts, [1, 1])
         build.reap(self.db, probe=GoneProbe(alive=False, group=False))
@@ -1283,6 +1284,19 @@ class Supervise(Case):
         self.assertIn("never amend", prompt)
         self.assertIn("Bash(git commit -F:*)", argv[argv.index("--allowedTools"):argv.index("--permission-mode")])
 
+    def test_the_brief_runs_the_body_lint_before_the_report(self):
+        """sd:11664: four research builds parked at enqueue: their bodies cited a pin as `<org>/<repo> @ <sha>`,
+        which the body lint's privacy patterns refuse. The brief names a pin by its role and has the builder run
+        the supervisor's own lint line on its body before the report, so a hit is fixed in the build."""
+        self.press()
+        self.plan(claude=["pass"])
+        supervisor = self.supervisor()
+        supervisor.run()
+        argv = self.calls("claude")[0]["argv"]
+        prompt = argv[argv.index("-p") + 1]
+        self.assertIn("by its role", prompt)
+        self.assertIn(shlex.join([*supervisor.tools.lint, "--pr-body", str(supervisor.body)]), prompt)
+
     def test_a_builders_child_runs_its_tests_on_capped_threads(self):
         """sd:10393: a builder's cargo, pytest and Unity runs took every core; its child now starts with the cap,
         and a lower count the dispatcher's own environment set wins, as it does for a gate holder."""
@@ -1412,7 +1426,7 @@ class Supervise(Case):
         self.assertEqual([item_state(self.db, item)["item"]["parked_at"] for item in self.items], [None, None])
         kinds = {row["kind"] for row in self.db.execute(
             f"SELECT kind FROM note WHERE item IN ({', '.join('?' for _ in self.items)})", self.items)}
-        self.assertNotIn("followup", kinds)
+        self.assertNotIn("action", kinds)
         self.assertIsNotNone(build.run(self.db, self.bundle["id"])["released_at"])
         reset = datetime.fromtimestamp(int((self.plans / "reset.txt").read_text()), UTC)
         until = reset.isoformat(timespec="seconds")
@@ -6779,6 +6793,18 @@ class Tick(Case):
         self.assertEqual(self.spawned, [])
         self.assertEqual(self.statuses(), ["in_progress"], "only a catch-up conflict goes back to a builder")
 
+    def test_a_cancelled_entry_frees_the_branch_at_the_next_tick(self):
+        """sd:11628: the branch edit said "reconcile it", which refuses an enqueued run with no PR receipt. It
+        names the lane entry that holds the run; once that is cancelled, the next tick frees the branch."""
+        run = self.enqueued()
+        with self.assertRaisesRegex(workflow.WorkflowError, rf"build run {run['id']} waits on its lane entry; "
+                                    rf"`sd-ship lane cancel {self.items[0]}`"):
+            workflow.edit_item(self.db, self.items[0], {"branch": "build/sd-split"}, who="operator")
+        self.entries[self.items[0]] = {"id": "e1", "status": "cancelled", "reason": "cancelled by the operator"}
+        self.tick()
+        workflow.edit_item(self.db, self.items[0], {"branch": "build/sd-split"}, who="operator")
+        self.assertEqual(item_state(self.db, self.items[0])["item"]["branch"], "build/sd-split")
+
     def test_build_again_on_a_failed_lane_entry_is_fix(self):
         """pack sd:8791: `sd builds build N` on a lane_failed run is the panel's Fix: the entry handed back,
         the bundle queued again under its lead with the lane's reason as the finding. It refused before."""
@@ -8248,7 +8274,7 @@ class Archive(Case):
         """sd:8275: the move rewrote only `log_path`; a note or end message still named the local file it removed."""
         path, target = self.ended("{run}.jsonl")
         item = self.items[0]
-        add_note(self.db, item, "followup", f"Build blocked: refused; log {path}. Look at the log.")
+        add_note(self.db, item, "action", f"Build blocked: refused; log {path}. Look at the log.")
         self.db.execute("UPDATE build SET result = ? WHERE id = ?", (f"refused; log {path}",
                                                                            self.bundle["build"]))
         self.db.commit()
@@ -8607,7 +8633,7 @@ class Drafts(Case):
         ended = self.drafter(run["id"]).run()
         self.assertEqual((ended["outcome"], ended["retry"]), ("rate_limited", None))
         self.assertEqual((self.build_status(), self.statuses()), ("queued", ["planning"]))
-        self.assertNotIn("followup", [note["kind"] for note in self.notes()])
+        self.assertNotIn("action", [note["kind"] for note in self.notes()])
         self.assertIsNotNone(build.run(self.db, run["id"])["released_at"])
         reset = datetime.fromtimestamp(int((self.plans / "reset.txt").read_text()), UTC)
         until = reset.isoformat(timespec="seconds")
@@ -8633,7 +8659,7 @@ class Drafts(Case):
         again = self.drafter(retry["id"], timeout=1.5).run()
         self.assertEqual((again["outcome"], again["retry"]), ("timed_out", None))
         self.assertEqual((self.build_status(), self.statuses()), ("blocked", ["planning"]))
-        followups = [note["body"] for note in self.notes() if note["kind"] == "followup"]
+        followups = [note["body"] for note in self.notes() if note["kind"] == "action"]
         self.assertEqual(len(followups), 1)
         self.assertIn("Draft blocked:", followups[0])
         self.assertEqual(draft.open_runs(self.db), [])

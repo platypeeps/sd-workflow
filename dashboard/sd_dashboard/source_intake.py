@@ -32,6 +32,7 @@ import shlex
 import shutil
 import subprocess
 import tempfile
+import textwrap
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -61,6 +62,16 @@ NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,119}")
 SHA = re.compile(r"[0-9a-f]{64}")
 GIT_SECONDS = 60
 ENQUEUE_SECONDS = 180
+#: The lane's bounds (`sd_ship_body.LINE_LIMIT`, `TITLE_LIMIT`): `lane enqueue` refuses a longer line (sd:11631).
+LINE_LIMIT = 72
+TITLE_LIMIT = 63
+
+
+def _wrap(text: str) -> str:
+    """`text` with each paragraph and `- ` list entry wrapped at `LINE_LIMIT`; a long word is broken."""
+    return "\n".join(textwrap.fill(line, LINE_LIMIT, subsequent_indent="  " if line.startswith("- ") else "",
+                                    break_on_hyphens=False) if line else ""
+                     for line in text.split("\n"))
 
 
 def _state() -> Path:
@@ -255,6 +266,7 @@ def add(connection, *, target: str, urls: list, files: list, who: str) -> dict:
     work.parent.mkdir(parents=True, exist_ok=True)
     _git(checkout, "worktree", "add", "-q", "-b", branch, str(work), base)
     copied: list[Path] = []
+    filed = None
     try:
         ledger, heads, end, lines = _table(work)
         # Every ledger of the checkout, not just the one the rows go in: the claim map reads an S-ID checkout-wide.
@@ -328,13 +340,18 @@ def add(connection, *, target: str, urls: list, files: list, who: str) -> dict:
         ledger.write_text("\n".join(lines[:end] + new + lines[end:]) + "\n", encoding="utf-8")
         _git(work, "add", "-A")
         summary = f"Add {len(added)} source{'s' if len(added) > 1 else ''} to {target}'s ledger"
+        # The lane's title: a Conventional Commit within its bound (sd:11631).
+        subject = textwrap.shorten(f"docs(sources): add {len(added)} source{'s' if len(added) > 1 else ''} "
+                                   f"to {target}", TITLE_LIMIT, placeholder="...")
         listed = "\n".join(f"- {one['title']}" for one in added)
-        _git(work, "commit", "-q", "-m", summary, "-m",
-             f"Added from the Research page's Sources tab as grade U, not yet read (source-intake:{stamp}):\n\n{listed}",
-             "-m", "Authored-with: script")
-        head = _git(work, "rev-parse", "HEAD")
+        # Filed before the commit, so the commit's trailer closes it.
         filed = server.capture_ref(connection, ref=f"source-intake:{stamp}", who=who, title=summary,
                                    body=f"{listed}\n\nWorktree: {work}", repo=home["path"])
+        item = filed["item"]["id"]
+        _git(work, "commit", "-q", "-m", subject, "-m", _wrap(
+             f"Added from the Research page's Sources tab as grade U, not yet read (source-intake:{stamp}):"
+             f"\n\n{listed}"), "-m", f"Authored-with: script\nCloses: sd:{item}")
+        head = _git(work, "rev-parse", "HEAD")
     except BaseException:
         for place in copied:
             place.unlink(missing_ok=True)
@@ -342,17 +359,21 @@ def add(connection, *, target: str, urls: list, files: list, who: str) -> dict:
                        timeout=GIT_SECONDS, check=False)
         subprocess.run(["git", "-C", str(checkout), "branch", "-D", branch], capture_output=True, timeout=GIT_SECONDS,
                        check=False)
+        if filed is not None:  # its commit failed: the item says so, for the operator to close
+            writes.add_note(connection, filed["item"]["id"], "comment",
+                            f"Not committed: the intake stopped after filing this item; {work} and {branch} "
+                            f"are removed, so add the sources again and close this item with a reason")
+            connection.commit()
         raise
-    item = filed["item"]["id"]
     for one in files:
         (staged / one["sha256"]).unlink(missing_ok=True)
     body = _state() / f"{stamp}.md"
     body.parent.mkdir(parents=True, exist_ok=True)
-    body.write_text(f"## Summary\n\nsd:{item}: {summary}, as grade U rows, not yet read. The source review on the "
-                    f"Research page grades each one.\n\n{listed}\n\n## Test plan\n\nLedger rows and source files only; "
-                    f"the gate runs the repository's check.\n", encoding="utf-8")
+    body.write_text(_wrap(f"## Summary\n\nsd:{item}: {summary}, as grade U rows, not yet read. The source review "
+                          f"on the Research page grades each one.\n\n{listed}\n\n## Test plan\n\nLedger rows and "
+                          f"source files only; the gate runs the repository's check.") + "\n", encoding="utf-8")
     argv = [command("sd-ship"), "-C", str(work), "lane", "enqueue", "--item", str(item), "--title",
-            conventional(summary, "docs"), "--body-file", str(body), "--deliver"]
+            conventional(subject, "docs"), "--body-file", str(body), "--deliver"]
     answer = _run(argv, ENQUEUE_SECONDS)
     enqueued = answer.get("exit") == 0 and answer.get("ok") is not False
     if not enqueued:

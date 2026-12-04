@@ -164,7 +164,7 @@ class WorkCompletion(ProgressCase):
         deliver here."""
         from sd_db import reads
         from sd_db.writes import add_note
-        waiting = add_note(self.db, self.item, "followup", "Waits on an outside reply")
+        waiting = add_note(self.db, self.item, "action", "Waits on an outside reply")
         self.remote()
         commit = self.commit(f"Delivers: sd:{self.item}")
         self.git("push", "origin", "main")
@@ -176,11 +176,11 @@ class WorkCompletion(ProgressCase):
         followups sat on done items. The machine's own the delivery answers; a person's stays."""
         from sd_db import reads
         from sd_db.writes import add_note
-        waiting = add_note(self.db, self.item, "followup", "Waits on an outside reply")
-        blocked = add_note(self.db, self.item, "followup", "Build blocked: gate red. Look at the log")
-        pasted = add_note(self.db, self.item, "followup", "Build blocked: the vendor must answer", session="operator")
+        waiting = add_note(self.db, self.item, "action", "Waits on an outside reply")
+        blocked = add_note(self.db, self.item, "action", "Build blocked: gate red. Look at the log")
+        pasted = add_note(self.db, self.item, "action", "Build blocked: the vendor must answer", session="operator")
         # B2: only a covering post-merge pass answers the lane's `Post-merge: ` (`resolve_post_merge`).
-        refresh = add_note(self.db, self.item, "followup", "Post-merge: make post-merge failed (exit 2)",
+        refresh = add_note(self.db, self.item, "action", "Post-merge: make post-merge failed (exit 2)",
                            session="sd-lane")
         self.remote()
         commit = self.commit(f"Delivers: sd:{self.item}")
@@ -452,9 +452,9 @@ class TaskCancellation(ProgressCase):
         from sd_db import reads
         from sd_db.writes import add_note
         item = self.task()
-        blocked = add_note(self.db, item, "followup", "Build blocked: gate red. Look at the log")
-        waiting = add_note(self.db, item, "followup", "Waits on an outside reply", session="operator")
-        refresh = add_note(self.db, item, "followup", "Post-merge: make post-merge failed (exit 2)",
+        blocked = add_note(self.db, item, "action", "Build blocked: gate red. Look at the log")
+        waiting = add_note(self.db, item, "action", "Waits on an outside reply", session="operator")
+        refresh = add_note(self.db, item, "action", "Post-merge: make post-merge failed (exit 2)",
                            session="sd-lane")
         result = cancel_work(self.db, item, reason="Not needed", who="operator", guard=task_guard)
         resolved = {row["id"]: row["resolved_at"] for row in result["notes"]}

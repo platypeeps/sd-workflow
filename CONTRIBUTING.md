@@ -80,7 +80,8 @@ A change to `lib/`, `bin/sd_lib.py`, `bin/sd-check`, the Makefile or `.github/` 
 The gate narrows only behind a nightly pass from the last 48 h; otherwise it runs the full suite.
 
 `.github/scripts/run-tests.sh` runs the shards at `nice -n 10` locally.
-Its local workers are `sd.gate_workers` when set, else the CPUs over the gate cap, so the gates together hold the CPUs.
+Its local workers are `sd.gate_workers` when set, else five eighths of the CPUs over the gate cap, rounded up (sd:11819).
+No cap reads as a cap of two.
 It uses every CPU when `CI` or `GITHUB_ACTIONS` has a non-empty value.
 Set `TEST_WORKERS` to override either default.
 Each shard reports its name, elapsed seconds, and exit status.
