@@ -4260,6 +4260,8 @@ class DraftSupervisor(Supervisor):
             self.once("cost", lambda: self.cost(final))
         if verdict["state"] == "rate_limited":  # queued again, and this host held (sd:9938)
             return self.finish(build.RATE_LIMITED, f"{verdict['why']}; nothing was written; log {self.log}")
+        if verdict["state"] == "denied" and set(verdict["tools"]) <= set(draft.TOOLS):
+            verdict["state"] = "pass"  # the child holds read tools only: a refused read voids no reply (sd:12173)
         if verdict["state"] != "pass":
             # A turn limit is no loss here: a fresh run has no session to resume, so it blocks as any other end.
             return self.finish("blocked", f"{verdict['why']}; nothing was written; log {self.log}")

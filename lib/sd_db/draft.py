@@ -211,7 +211,7 @@ def _open(connection, build_id: int, *, owner: str, stamp: str) -> str:
 def parse(result: object) -> tuple[str, list[str]] | None:
     """The spec and the question notes of a draft's reply, or None for anything else (it writes no note).
 
-    The reply starts with `## Spec`, which holds text; an optional
+    The reply's first heading is `## Spec`, which holds text (any line before it is dropped); an optional
     `## Questions` follows with at most `QUESTIONS_MAX` questions, each its
     text and then two or more `Option:` lines, one recommended (pack
     sd:6708). A Questions section that says
@@ -230,7 +230,7 @@ def parse(result: object) -> tuple[str, list[str]] | None:
                 return None
             sections[current] = []
         elif current is None:
-            return None
+            continue  # narration before the first heading is no part of the reply (sd:12173)
         else:
             sections[current].append(line.rstrip())
     if list(sections)[:1] != ["spec"]:

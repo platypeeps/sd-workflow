@@ -131,6 +131,8 @@ FAKE = textwrap.dedent('''
                      "usage": {"input_tokens": 5, "output_tokens": 7}}
             if mode == "draft-deny":
                 final["permission_denials"] = [{"tool_name": "Write", "tool_input": {"file_path": "x"}}]
+            if mode == "draft-read-deny":  # sd:12173: a Grep outside the repository, which dontAsk refused
+                final["permission_denials"] = [{"tool_name": "Grep", "tool_input": {"pattern": "x", "path": "/"}}]
             line(final)
             sys.exit(0)
         if mode == "slow":
@@ -8564,6 +8566,13 @@ class Drafts(Case):
         self.assertEqual(ended["outcome"], "blocked")
         self.assertIn("permission denied: Write", build.run(self.db, run["id"])["detail"])
         self.assertEqual((self.notes(), self.build_status(), self.statuses()), (before, "blocked", ["planning"]))
+
+    def test_a_denied_read_keeps_the_drafts_reply(self):
+        """sd:12173: the child holds read tools only, so a refused read voids nothing; the spec is written."""
+        run = self.claimed()
+        self.plan(claude=["draft-read-deny"])
+        self.assertEqual(self.drafter(run["id"]).run(), {"run": run["id"], "outcome": "done", "questions": 1})
+        self.assertEqual(self.build_status(), "done")
 
     def test_an_unparsed_reply_writes_no_note(self):
         """Failure table, Write: a reply with no `## Spec` is no draft; the run ends blocked with its log."""
