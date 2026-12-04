@@ -33,7 +33,7 @@ from .reads import (
     today_items,
 )
 from .reporting import _current_basis
-from .runner import OWNING
+from .runner import OWNING, RUNNABLE_KINDS
 from .ship import this_host
 from .workflow import BUILD_FOLLOWUP, is_item_id
 
@@ -529,7 +529,8 @@ def queues(connection: sqlite3.Connection, *, repos: Iterable[str | None] | None
     `queue` is `ready`, `build` or `lane`, with `status`, `detail` and `since`.
 
     Ready is each ready item in the backlog's order (priority first) that no
-    build holds. Build is each queued, running or blocked build:
+    build holds and a build takes (`RUNNABLE_KINDS`): a followup is the
+    operator's step, which Suggested offers instead (sd:12010). Build is each queued, running or blocked build:
     `detail` is its newest run's step, or the reason the run ended. Lane is
     `landing`'s entries (`lane`, when the caller read it already), with the
     step a stopped entry stopped at and `place` for a queued one.
@@ -543,7 +544,8 @@ def queues(connection: sqlite3.Connection, *, repos: Iterable[str | None] | None
                                                      waiting_on(connection, row)) if part),
               "since": row["status_since"]}
              for row in backlog_items(connection, status="ready", now=now)
-             if (keep is None or row["repo"] in keep) and row["id"] not in building and not row["scheduled"]]
+             if (keep is None or row["repo"] in keep) and row["id"] not in building and not row["scheduled"]
+             and row["kind"] in RUNNABLE_KINDS]
     found += [{"queue": "build", "id": row["item"], "repo": row["repo"], "title": row["title"], "status": row["status"],
                "detail": row["why"] if row["status"] == "blocked" and row["why"] else row["step"] or "-",
                "since": row["since"]} for row in built]
