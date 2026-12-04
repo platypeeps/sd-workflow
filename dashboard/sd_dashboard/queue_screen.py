@@ -724,12 +724,16 @@ def pr_rows(connection, lanes: list[dict], clock: float) -> dict:
         # sd:9258: an unlinked pull names its GitHub `owner/name`; its row carries the key of the one checkout of
         # that remote, and keeps the slug where none or several are registered: nothing says which one it is for.
         keys = {slug: found[0] for slug, found in today.repo_paths(connection).items() if len(found) == 1}
+        # sd:12237: the review decision the shadow sync stored per pull request; one not read is not approved.
+        approved = {str(row[0]).lower() for row in connection.execute(
+            "SELECT url FROM shadow WHERE tracker = 'github' AND kind = 'pull' AND review_decision = 'approved'")}
     except READ_FAILURES as error:
         return {"rows": [], "error": f"pull-request waits were not read: {type(error).__name__}: {error}"}
-    return {"rows": [{key: wait[key] for key in PR_FIELDS} for wait in waits
+    return {"rows": [{**{key: wait[key] for key in PR_FIELDS}, "approved": str(wait["url"]).lower() in approved}
+                     for wait in waits
                      if (wait["open"] or wait["stale"]) and wait["status"] != "done" and wait["item"] not in laned]
                     + [{**{key: wait[key] for key in PR_FIELDS}, "repo": keys.get(str(wait["repo"]).lower(), wait["repo"]),
-                        "slug": wait["repo"]} for wait in loose],
+                        "slug": wait["repo"], "approved": str(wait["url"]).lower() in approved} for wait in loose],
             "error": f"pull-request waits skipped {'; '.join(skipped)}" if skipped else ""}
 
 
