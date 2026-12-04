@@ -35,7 +35,18 @@ Reuse the existing rule; add no new mechanism.
 2. In `retry_state`, add one `elif` after the status check. If `_work_repo(lead row)` is not None and is not `paths.same` as the lead item's `repo`, set the reason: `its item moved to {repo}, away from its work in {home}; Build it there`. This matches the claim's text at line 2735. `retry`, `drop_plan` and both dashboard readers (`builds.py:475`, `queue_screen.py:686`) pick it up through this one function.
 3. Do not change `_retry_row`'s fallback. It also feeds the `lane_failed` Fix branch, which must still find the row.
 
-The press runs in one transaction, and a refusal there writes nothing. No step-wise state move happens, so no failure table is needed.
+The press runs in one transaction, and a refusal there writes nothing. The table below covers each step of a press and a panel Retry.
+
+## Failure table
+
+| Step | State moved | Failure | Recovery | Test |
+| --- | --- | --- | --- | --- |
+| 1 Press picks Retry or fresh (`queue_again`) | none; read only | The lead's item moved, and the press re-queues the old build, which the claim blocks again | `_in_work_repo(..., retry=item)` is false, so the press goes fresh | Criterion 1 (fail-first): the returned id differs from the old id |
+| 2 Fresh build queued (`queue`) | new build row in the item's current repo, in one transaction | The item's status is neither `ready` nor an accepted `blocked`, so `queue` refuses | The refusal writes nothing and names the status (A1); the operator acts on it | Criterion 2: a new id or a refusal that is not a Retry |
+| 3 Old build left as it ended | none: the row stays `cancelled` or `blocked`; branch and worktree stay | A Retry note or status write lands on the old row | The fresh path never calls `retry`, so no "queued again by" note is written | Criterion 1: the old row stays `cancelled`, with no "queued again by" note |
+| 4 Panel Retry (`retry_state`, `retry`, `drop_plan`) | none on refusal | The panel offers Retry for a moved lead, and the claim refuses it in a loop | `retry_state` refuses with "moved to {repo} ... Build it there"; `retry` raises `BuildRefused` | Criterion 3: `allowed` is False; `retry` raises |
+| 5 Claim of a bundle whose items did not move | as today | A new clause turns an unmoved Retry fresh | The clause is false only when the work's repo differs | Criterion 4: existing moved-repo and unmoved Retry cases pass |
+| 6 `lane_failed` Fix (`_retry_row` fallback) | as today | Changing the fallback hides the row Fix needs | `_retry_row` stays unchanged | Criterion 4: `make test SUITE=sd_db` |
 
 Help (`dashboard/sd_dashboard/v2/help.md`): no page, run, kind, gate or lane step changes, so no update.
 
