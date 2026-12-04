@@ -46,6 +46,7 @@ All park and unpark moves go through `writes._transition`, the single writer of 
   - Auto-pickup and the beat select `status = 'ready'` only, so they skip parked items by construction.
   - The parked-specific part of the sd:11231 guard is deleted.
 - **Done.** A done item does not park; the transition refuses it.
+  - A published writing piece set aside keeps `done` and marks its park in `fields.piece_park`, which `writing.piece_parked` reads. Every reader of "is it done" reads the status, so none sees it as open.
 - **Status menu.** `parked` is not added to the task status menu (`TASK_STATUSES`, `IDEA_STATUSES`). Park and Unpark stay the one dashboard control. `sd task status N parked` works because it uses the same transition.
 - **Readers.** `reads._unparked_clause` becomes `item.status != 'parked'` and its `_has_parked_at` fallback goes. Each listed reader swaps the column test for the status test. `writes.py:514`'s column list drops `parked_at`.
 - **Help.** `dashboard/sd_dashboard/v2/help.md` and the work-lifecycle diagram gain the `parked` status, per the AGENTS.md rule.

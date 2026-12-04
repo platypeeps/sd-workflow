@@ -442,7 +442,7 @@ def _transition(
     stamp = now()
     with transaction(connection):
         row = connection.execute(
-            "SELECT status, kind, fields, piece FROM item WHERE id = ?", (item,)
+            "SELECT status, kind, fields FROM item WHERE id = ?", (item,)
         ).fetchone()
         if row is None:
             raise TransitionRefused(f"no item {item}")
@@ -502,13 +502,15 @@ def _move_under_park(connection: sqlite3.Connection, item: int, row: Any, target
 def _parked_fields(item: int, row: Any, target: str, stamp: str, hand: str | None) -> str | None:
     """The `fields` text a move of `row` to `target` writes: `PARK` set on a park, dropped on a move out of one.
 
-    A done item does not park, but for a published writing piece, which parks to leave the piece lists and revives
-    to done (sd:11392). A park refuses fields that do not read as an object, which it would lose; a move out of a
-    park leaves such fields as they are, since they hold no key to drop."""
+    A done item does not park: every reader that asks whether an item is done (a cancel's guard, a wait, a bundle,
+    the runner) reads the status, so a set-aside published piece keeps `done` and marks its park in
+    `writing.PIECE_PARK` (lead review round 2 of build/sd-3003). A park refuses fields that do not read as an
+    object, which it would lose; a move out of a park leaves such fields as they are, since they hold no key to
+    drop."""
     held = row["fields"]
     if target != PARKED and row["status"] != PARKED:
         return held
-    if target == PARKED and row["status"] == "done" and row["piece"] is None:
+    if target == PARKED and row["status"] == "done":
         raise TransitionRefused(f"item {item} is done; only an open item parks")
     try:
         fields = json.loads(held or "{}")

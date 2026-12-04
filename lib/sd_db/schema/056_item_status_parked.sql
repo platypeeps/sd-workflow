@@ -9,13 +9,16 @@
 -- and drops it on any move out of `parked`.
 --
 -- Each open row with `parked_at` set becomes `parked`, its old status,
--- stamp and `fields.hand_park` line moved into `fields.park`. So does a
--- done writing piece, from done: a published piece set aside stays off
--- the piece lists, and revive returns it (sd:11392). Any other done row
--- with `parked_at` set (an item closed while parked, or a cancelled
--- writing piece) stays done: a park of a closed row holds nothing, and
--- reopening it would put closed work back on every list. It loses the
--- stamp. Every row drops `fields.hand_park`, which no reader reads now.
+-- stamp and `fields.hand_park` line moved into `fields.park`. A done row
+-- never parks: every reader of "is it done" (a cancel's guard, a wait, a
+-- bundle, the runner) reads the status. A done writing piece, not
+-- cancelled, keeps done and its stamp in `fields.piece_park`: a
+-- published piece set aside stays off the piece lists, and revive returns
+-- it (sd:11392, `writing.PIECE_PARK`). Any other done row with `parked_at`
+-- set (an item closed while parked, or a cancelled writing piece) stays
+-- done: a park of a closed row holds nothing, and reopening it would put
+-- closed work back on every list. It loses the stamp. Every row drops
+-- `fields.hand_park`, which no reader reads now.
 -- Nothing else on a row moves -- not `updated_at`, not a note -- and no row
 -- is added, since a restore refuses a replay that changes a table's row
 -- count (`backup.py`).
@@ -75,12 +78,16 @@
 --   SELECT id, kind, repo, branch, path, title,
 --          CASE WHEN status = 'parked' THEN json_extract(fields, '$.park.from') ELSE status END,
 --          stage, priority, due, source, external_id, shipped_at,
---          CASE WHEN status != 'parked' THEN fields
---               WHEN json_type(fields, '$.park.hand') = 'text'
+--          CASE WHEN status = 'parked' AND json_type(fields, '$.park.hand') = 'text'
 --               THEN json_set(json_remove(fields, '$.park'), '$.hand_park', json_extract(fields, '$.park.hand'))
---               ELSE NULLIF(json_remove(fields, '$.park'), '{}') END,
+--               WHEN status = 'parked' THEN NULLIF(json_remove(fields, '$.park'), '{}')
+--               WHEN CASE WHEN json_valid(fields) THEN json_type(fields, '$.piece_park') END IS NOT NULL
+--               THEN NULLIF(json_remove(fields, '$.piece_park'), '{}')
+--               ELSE fields END,
 --          body, created_at, updated_at, source_commit, piece,
---          CASE WHEN status = 'parked' THEN json_extract(fields, '$.park.at') END,
+--          CASE WHEN status = 'parked' THEN json_extract(fields, '$.park.at')
+--               WHEN CASE WHEN json_valid(fields) THEN json_type(fields, '$.piece_park') END IS NOT NULL
+--               THEN json_extract(fields, '$.piece_park.at') END,
 --          gate_generation, ready_digest, recurrence, recurrence_anchor, recurrence_lead
 --     FROM item_056;
 --   DROP TABLE item_056;
@@ -130,12 +137,16 @@ UPDATE item
                                                'hand', json_extract(fields, '$.hand_park'))
                               ELSE json_object('from', status, 'at', parked_at) END),
        status = 'parked'
- WHERE parked_at IS NOT NULL
-   AND (status != 'done'
-        -- A done writing piece parks from done, so revive returns it (sd:11392); a
-        -- cancelled one stays done, closed for good, as `writing.piece_parked` reads it.
-        OR (piece IS NOT NULL
-            AND COALESCE(json_extract(fields, '$.completion.outcome'), '') != 'cancelled'));
+ WHERE parked_at IS NOT NULL AND status != 'done';
+
+-- A done writing piece keeps done, its park in `fields.piece_park`, so revive
+-- returns it (sd:11392); a cancelled one stays done, closed for good, as
+-- `writing.piece_parked` reads it. The first guard read these fields as objects.
+UPDATE item
+   SET fields = json_set(json_remove(COALESCE(fields, '{}'), '$.hand_park'), '$.piece_park',
+                         json_object('at', parked_at))
+ WHERE parked_at IS NOT NULL AND status = 'done' AND piece IS NOT NULL
+   AND COALESCE(json_extract(fields, '$.completion.outcome'), '') != 'cancelled';
 
 UPDATE item
    SET fields = NULLIF(json_remove(fields, '$.hand_park'), '{}')

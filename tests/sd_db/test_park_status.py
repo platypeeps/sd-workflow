@@ -4,14 +4,14 @@ import json
 import sqlite3
 from unittest import mock
 
-from sd_db import build, writes
+from sd_db import build, writes, writing
 from sd_db import schema as schema_module
 from sd_db.database import connect, schema_version
 from sd_db.migrate import migrate
 from sd_db.workflow import WorkflowError, change_status, edit_item
 from sd_db.writes import TransitionRefused, create_item, upsert_repo
 
-from .test_build import IDLE, Case, later
+from .test_build import IDLE, A, Case, later
 from .test_schema import SchemaCase
 
 
@@ -279,6 +279,51 @@ class ReadsUnderAPark(Case):
             edit_item(self.db, item, {"branch": None}, who="operator")
 
 
+class APublishedPieceSetAsideStaysDone(Case):
+    """Lead review round 2 of build/sd-3003: a park moved a published piece's status from done to parked, so every
+    reader that asks "is it done" (a cancel's guard, a wait, a bundle, the runner) read it as open work again. A
+    done row keeps its status; the piece's park is its own mark, which the piece lists read."""
+
+    def published(self):
+        from sd_db.writes import set_item_fields
+
+        upsert_repo(self.db, A, remote="/fixture/remoteA", managed=1, pieces_source="row")
+        piece = create_item(self.db, kind="idea", title="Out", repo=A, stage="published", status="done")
+        set_item_fields(self.db, piece, piece="2026/out")
+        self.db.commit()
+        writing.park_piece(self.db, piece, require_row=True, who="operator")
+        return piece
+
+    def test_a_cancel_of_a_parked_published_piece_refuses_as_on_any_done_item(self):
+        from sd_db.progress import cancel_work
+
+        piece = self.published()
+        self.assertTrue(writing.piece_state(self.db, piece)["writing"]["parked"])
+        with self.assertRaisesRegex(WorkflowError, "completed idea cannot be reclassified as cancelled"):
+            cancel_work(self.db, piece, reason="Duplicate", who="operator")
+        writing.park_piece(self.db, piece, parked=False, require_row=True, who="operator")
+        self.assertEqual(self.db.execute("SELECT status FROM item WHERE id = ?", (piece,)).fetchone()[0], "done")
+        self.assertFalse(writing.piece_state(self.db, piece)["writing"]["parked"])
+
+    def test_a_wait_on_a_parked_published_piece_stays_met(self):
+        piece = self.published()
+        task = self.item()
+        edit_item(self.db, task, {"blocked_by": [piece]}, who="operator")
+        row = self.db.execute("SELECT * FROM item WHERE id = ?", (task,)).fetchone()
+        self.assertEqual(build.waiting_on(self.db, row), "")
+        self.assertEqual(self.db.execute("SELECT status FROM item WHERE id = ?", (piece,)).fetchone()[0], "done")
+        self.assertNotIn(piece, [row["id"] for row in writing.list_pieces(self.db, A)])
+        self.assertIn(piece, [row["id"] for row in writing.list_pieces(self.db, A, include_parked=True)])
+
+    def test_no_status_route_parks_a_done_item(self):
+        item = self.item(status="done")
+        with self.assertRaisesRegex(TransitionRefused, "only an open item parks"):
+            writes.park(self.db, item, who="operator")
+        piece = self.published()
+        with self.assertRaisesRegex(TransitionRefused, "only an open item parks"):
+            writes.park(self.db, piece, who="operator")
+
+
 class TheParkedStatusMigration(SchemaCase):
     """Migration 56 (sd:11275): each open row with `parked_at` becomes `parked`, its old status, stamp and hand
     line in `fields.park`; a done row stays done; the column goes."""
@@ -296,9 +341,10 @@ class TheParkedStatusMigration(SchemaCase):
         raw.commit()
         raw.close()
 
-    def test_a_parked_done_piece_stays_parked_and_a_cancelled_one_stays_closed(self):
+    def test_a_parked_done_piece_stays_done_and_set_aside_and_a_cancelled_one_stays_closed(self):
         """Review of build/sd-3003: 56 left a done piece with `parked_at` done, which revived it in the piece
-        lists and dropped its hand line. A piece parks from done; a cancelled one stays done, closed for good."""
+        lists. Lead review round 2: moving it to `parked` hid that it is done from every done reader. A done piece
+        keeps done and its park in `fields.piece_park`; a cancelled one stays done, closed for good."""
         self.migrate_through(self.VERSION - 1)
         raw = sqlite3.connect(self.path)
         for fields in ('{"hand_park": "Parked by operator"}', '{"completion": {"outcome": "cancelled"}}'):
@@ -312,8 +358,9 @@ class TheParkedStatusMigration(SchemaCase):
         rows = [(row["status"], json.loads(row["fields"]) if row["fields"] else None)
                 for row in connection.execute("SELECT * FROM item ORDER BY id")]
         self.assertEqual(rows, [
-            ("parked", {"park": {"from": "done", "at": self.P, "hand": "Parked by operator"}}),
+            ("done", {"piece_park": {"at": self.P}}),
             ("done", {"completion": {"outcome": "cancelled"}})])
+        self.assertTrue(writing.piece_parked(connection.execute("SELECT * FROM item WHERE id = 1").fetchone()))
 
     def test_parked_rows_move_to_the_status_and_keep_what_they_left(self):
         self._at_fifty_five(
@@ -380,6 +427,13 @@ class TheParkedStatusMigration(SchemaCase):
 
     def test_the_reverse_returns_to_fifty_five(self):
         self._at_fifty_five(("ready", self.P, '{"hand_park": "Parked by operator"}'), ("blocked", self.P, None))
+        raw = sqlite3.connect(self.path)
+        raw.execute("INSERT INTO item (kind, title, status, fields, piece, parked_at, created_at, updated_at) "
+                    "VALUES ('idea', 't', 'done', '{\"area\": \"home\"}', '2026/p', ?, 't1', 't2')", (self.P,))
+        raw.execute("INSERT INTO item (kind, title, status, fields, created_at, updated_at) "
+                    "VALUES ('task', 't', 'done', 'not json', 't1', 't2')")
+        raw.commit()
+        raw.close()
         self.migrate_through(self.VERSION)
         text = dict(schema_module.migrations())[self.VERSION].read_text(encoding="utf-8")
         raw = sqlite3.connect(self.path, isolation_level=None)
@@ -387,4 +441,5 @@ class TheParkedStatusMigration(SchemaCase):
         raw.executescript("\n".join(line[4:] for line in text.splitlines() if line.startswith("--   ")))
         self.assertEqual(schema_version(raw), self.VERSION - 1)
         self.assertEqual(raw.execute("SELECT status, fields, parked_at FROM item ORDER BY id").fetchall(),
-                         [("ready", '{"hand_park":"Parked by operator"}', self.P), ("blocked", None, self.P)])
+                         [("ready", '{"hand_park":"Parked by operator"}', self.P), ("blocked", None, self.P),
+                          ("done", '{"area":"home"}', self.P), ("done", "not json", None)])
