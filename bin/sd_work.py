@@ -1786,7 +1786,7 @@ def _register_contributions(verbs: Any) -> None:
 def register(groups: Any, store: Any) -> None:
     """Extend the existing parser, preserving the plugin note-store verbs."""
     today = groups.add_parser(
-        "today", help="reports needing attention, decisions, open followups, then due and active work")
+        "today", help="attention, decisions, followups, due and active work")
     _output(today, "today")
     scope = today.add_mutually_exclusive_group()
     scope.add_argument("--only", action="append", metavar="NAME",
