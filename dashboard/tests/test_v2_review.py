@@ -1047,7 +1047,7 @@ def fallback_registry(*names, model="fixture-model"):
     return Registry(path=Path("providers.yaml"), bills={name: Bill(name, "plan") for name in names}, providers=entries)
 
 
-def reply(content, status=200, down=(), by_host=None):
+def reply(content, status=200, down=(), by_host=None, cut=()):
     """A transport that answers `content` as the model's message (`by_host[name]` for that host), `status` for its HTTP
     status and 500 for a host in `down`, and records each request as (host, body)."""
     sent = []
@@ -1055,6 +1055,9 @@ def reply(content, status=200, down=(), by_host=None):
     def transport(request, timeout):
         host = request.full_url.split("/")[2]
         sent.append((host, json.loads(request.data)))
+        if host.split(".")[0] in cut:
+            import http.client
+            raise http.client.IncompleteRead(b"{", 100)  # the connection closed mid-chunk
         said = (by_host or {}).get(host.split(".")[0], content)
         body = {"choices": [{"message": {"content": said}, "finish_reason": "stop"}],
                 "usage": {"prompt_tokens": 100, "completion_tokens": 20}}
@@ -1351,6 +1354,15 @@ class TheSuggestion(ScreenCase):
         self.assertEqual((found["provider"], found["option"]), ("second", "yes"))
         self.assertEqual(len(sent), 2)
         self.assertEqual([row[3] for row in self.judgments()], ["invalid", "ok"])
+
+    def test_a_truncated_reply_asks_the_next_fallback_provider(self):
+        """Round 7 on build/sd-3023: a reply cut mid-chunk is a failed call, not a 500 for the page."""
+        ids = seed(self)
+        note = questions_of(self.connection, ids["open"])[0]
+        found, sent = self.suggest(ids["open"], note, '{"option": 1, "reason": "fine"}', names=("first", "second"),
+                                   cut=("first",))
+        self.assertEqual((found["provider"], found["option"]), ("second", "yes"))
+        self.assertEqual([row[3] for row in self.judgments()], ["unavailable", "ok"])
 
     def test_every_answer_unreadable_says_why_for_each_and_is_no_label(self):
         ids = seed(self)

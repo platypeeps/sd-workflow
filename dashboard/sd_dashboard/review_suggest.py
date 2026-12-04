@@ -24,6 +24,7 @@ pipe: the dashboard under launchd has no key of its own.
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import re
@@ -320,7 +321,7 @@ def suggest(connection, item: int, note: int, *, environ=None, transport=None):
                 result = sd_db.call(connection, entry=entry, prompt=prompt,
                                     environ=_environ(entry.env) if environ is None else environ,
                                     timeout=TIMEOUT, registry=registry, transport=transport)
-            except (sd_db.CallRefused, sd_db.LedgerRefused) as problem:
+            except (sd_db.CallRefused, sd_db.LedgerRefused, http.client.HTTPException) as problem:
                 unmetered.append(_meter(connection, entry, outcome="unavailable", cause="unavailable", started=started,
                                         error=type(problem).__name__))
                 failed.append(f"{entry.name}: {problem}")
