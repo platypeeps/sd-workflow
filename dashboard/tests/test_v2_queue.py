@@ -3020,6 +3020,24 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         self.assertIn("working", out["R"]["after"])
         self.assertIn("parked", out["R"]["after"])
 
+    def test_a_press_on_suggesteds_count_turns_all_items_off(self):
+        """sd:12211 (operator 2026-12-04): with All items on, a press on Suggested's count shows suggested rows
+        alone; All items and Parked go off, so no other item shows."""
+        made, answers = self.parked_answers(self.checkout)
+        self.doc["queues"]["suggested"] = [{"id": 61, "repo": "~/repos/example/system", "title": "Next 61",
+                                            "status": "ready", "why": "ready", "due": None, "priority": None}]
+        count = ("const count = v => ELS['queue-filters'].listeners.click[0]({ target: { closest: s =>"
+                 " s === 'button[data-f=\"qshow\"]' ? { dataset: { v } } : s === '.n' ? {} : null } });")
+        out = self.run_view("open('system'); R.before = kids(); " + count + " count('suggested');"
+                            " R.only = kids(); R.filters = ELS['queue-filters'].html;",
+                            search="?show=suggested,open,parked", answers=answers)
+        self.assertIn("parked", out["R"]["before"])
+        self.assertEqual(set(out["R"]["only"]), {"suggested"})
+        for v in ("open", "parked", "advisory"):
+            self.assertIn(f'data-v="{v}" aria-pressed="false"', out["R"]["filters"])
+        self.assertIn('data-v="suggested" aria-pressed="true"', out["R"]["filters"])
+        self.assertEqual(out["urls"][-1], {"show": "suggested"})
+
     def test_a_parked_item_is_its_parked_row_alone_and_says_why_it_waits(self):
         """pack sd:9425: a parked item with a blocked build showed under Blocked and under Parked (aura-research
         sd:6242). Neither its blocked build nor its failed lane entry is a row, Blocked counts neither, and the
