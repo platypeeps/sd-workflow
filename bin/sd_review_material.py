@@ -118,10 +118,14 @@ def file_material(root: pathlib.Path, name: str, change: str) -> tuple[str, bool
 
 def split_patch(patch: str) -> list[str]:
     """One piece per path: a type change (symlink to file) gives git two consecutive pieces
-    under one `diff --git` header, the deletion then the addition; join them (sd:12243)."""
+    under one `diff --git` header, the deletion then the addition; join text ones and refuse
+    a binary one, whose two sides the binary reader cannot both send (sd:12243)."""
     pieces: list[str] = []
     for piece in filter(None, re.split(r"(?m)(?=^diff --git )", patch)):
         if pieces and piece.partition("\n")[0] == pieces[-1].partition("\n")[0]:
+            if BINARY_MARKER.search(pieces[-1]) or BINARY_MARKER.search(piece):
+                # The binary path reads one index pair, so half the change would go as if whole.
+                raise ValueError("a binary type change cannot be sent whole; no partial subject sent")
             pieces[-1] += piece
         else:
             pieces.append(piece)

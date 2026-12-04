@@ -224,6 +224,19 @@ class OversizeTests(ReviewFixture):
                 self.assertIn("-rules.md", material)
                 self.assertIn("+the rules, now here", material)
 
+    def test_a_symlink_that_becomes_binary_is_refused_not_sent_in_part(self):
+        """sd:12243 review: a binary type change carries one side's index only; refuse it, as before, not half of it."""
+        root = self.make_repo("branch")
+        os.symlink("target.txt", root / "AGENTS.md")
+        for args in (["add", "-A"], ["commit", "--quiet", "-m", "link"], ["checkout", "--quiet", "-b", "binary"]):
+            subprocess.run(["git", *args], cwd=root, check=True, capture_output=True, env=clean_environment())
+        (root / "AGENTS.md").unlink()
+        (root / "AGENTS.md").write_bytes(b"\xff\xfe\x00r\x00u\x00l\x00e\x00")
+        subprocess.run(["git", "commit", "--quiet", "-am", "binary"], cwd=root, check=True, capture_output=True, env=clean_environment())
+        subject = sd_review.resolve_subject(root, "branch")
+        with self.assertRaisesRegex(ValueError, "no partial subject sent"):
+            sd_review.sd_review_material.collect_review_material(root, subject)
+
     def test_folder_rename_is_sent_as_rename_records_with_both_paths(self):
         """sd:2400: a moved file costs a rename record, not a full delete and a full add."""
         for scope in ("worktree", "branch"):
