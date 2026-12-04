@@ -585,12 +585,22 @@ def base_commit(gated: Worktree) -> str | None:
     return sd_lib.git_output(["rev-parse", "--verify", "--quiet", f"{gated.base}^{{commit}}"], gated.root) if gated.base else None
 
 
+def reusable(reading: Mapping[str, Any]) -> bool:
+    """Whether `reading` is a pass its receipt would stand for: a success no moved binding skipped.
+
+    `record_unless_moved` sets `receipt_skipped` when the binding, scope mode or scope command moved
+    during the run; such a pass is handed over no more than recorded (review of sd:11885). A failed
+    receipt write (`receipt_error`) does not stop it: that is the build fault the hand-over is for.
+    """
+    return reading.get("status") == "success" and "receipt_skipped" not in reading
+
+
 def hold(folder: pathlib.Path | None, gated: Worktree, identity: Mapping[str, Any] | None,
          reading: Mapping[str, Any]) -> None:
     """Keep a pass for `hand_over`; a gate with no folder, no binding or no base keeps none."""
     global _held
     base = base_commit(gated) if folder is not None and identity is not None else None
-    if base and identity is not None and folder is not None and reading.get("status") == "success" and commit_name(gated.head):
+    if base and identity is not None and folder is not None and reusable(reading) and commit_name(gated.head):
         _held = {"folder": str(folder), "head": gated.head, "base_commit": base,
                  "binding": handover_binding(gated, identity),
                  "reading": {key: value for key, value in reading.items() if key not in ("reused", "reuse_miss")}}
@@ -668,7 +678,7 @@ def _answer(record: Any, gated: Worktree, identity: Mapping[str, Any] | None,
     if not isinstance(record, dict) or not isinstance(record.get("reading"), dict):
         return None, "the hand-over is not a gate pass"
     reading, recorded = record["reading"], record.get("recorded_at")
-    if reading.get("status") != "success" or record.get("head") != gated.head:
+    if not reusable(reading) or record.get("head") != gated.head:
         return None, "the hand-over is not a pass at this head"
     if record.get("base_commit") != base_commit(gated):
         return None, "main moved since the hand-over"

@@ -1341,6 +1341,28 @@ class BuildFaultHandover(ReceiptFixture):
                 self.assertEqual(list(self.folder.iterdir()), [])
                 self.assertEqual(target.read_text(encoding="utf-8"), "{}")
 
+    def test_a_pass_whose_binding_moved_during_the_run_is_not_held(self) -> None:
+        """Review of sd:11885: the receipt refuses a pass whose inputs or scope moved during the run;
+        the hand-over must refuse it too, or the next prepare reuses what the receipt would not."""
+        block = f"{BLOCK_START}\nnote: an edit during the run\n{BLOCK_END}\n"
+        edit = lambda: (self.root / "CLAUDE.local.md").write_text(block, encoding="utf-8")  # noqa: E731
+        for name, run in (("scope mode", self.passing(mode="docs-only")), ("inputs", self.passing(edit))):
+            with self.subTest(name):
+                result = self.prepare(run=run)
+                self.assertIn(name, result["receipt_skipped"])
+                self.assertIsNone(sd_gate_receipts.hand_over())
+
+    def test_a_hand_over_whose_reading_skipped_its_receipt_is_refused(self) -> None:
+        self.prepare()
+        path = sd_gate_receipts.hand_over()
+        record = json.loads(path.read_text(encoding="utf-8"))
+        record["reading"]["receipt_skipped"] = "moved during the run: inputs"
+        path.write_text(json.dumps(record), encoding="utf-8")
+        self.follow()
+        result = self.prepare()
+        self.assertNotIn("reused", result)
+        self.assertIn("not a pass", result["handover_refused"])
+
     def test_only_a_full_commit_id_names_a_hand_over_file(self) -> None:
         self.assertTrue(sd_gate_receipts.commit_name(self.head))
         for name in ("../" + self.head, self.head[:12], "HEAD", self.head + "/x", self.head.upper()):
