@@ -30,6 +30,7 @@ The audit's window is those 7 days, so every run this week reads the same commit
 ## 1. New mechanisms
 
 Run `sd-db repo list` and take the rows whose third field is `yes`: the managed repositories.
+`<path>` below is that row's path with a leading `~/` written out as the home folder's absolute path: inside single quotes a `~` stays a literal character.
 For each, read `git -C '<path>' log origin/HEAD --since='<from> 00:00' --until='<YYYY-MM-DD> 00:00'` and its diffs.
 List each new command or subcommand, flag, config key, state store, gate or check, file kind and document, with its commit.
 A command is an executable a user runs, such as an extensionless `bin/` file; a library module is not one.
