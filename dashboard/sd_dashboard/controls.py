@@ -190,14 +190,14 @@ def note_capture(connection, item_id):
     return form(f"/api/items/{item_id}/notes",
         textarea("Add a note", "body", id="note-body", rows=3, required=True),
         select("Kind", "kind", [(value, value.capitalize()) for value in
-            ("comment", "followup", "question", "decision", "proposal")], "comment"),
+            ("comment", "action", "question", "decision", "proposal")], "comment"),
         label="Add note", command=f"sd task note {item_id} TEXT --kind comment", revision=revision)
 
 
 def note_resolution(note, revision):
     if note["resolved_at"]:
         return tag("span", "Resolved", class_="status status-done")
-    if note["kind"] not in ("comment", "followup", "question", "decision", "proposal"):
+    if note["kind"] not in ("comment", "action", "question", "decision", "proposal"):
         return tag("span", "Recorded", class_="hint")
     return form(f"/api/notes/{note['id']}/resolve", label="Resolve",
                 command=f"sd note resolve {note['id']}", revision=revision, compact=True)

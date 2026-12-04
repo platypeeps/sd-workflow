@@ -125,7 +125,7 @@ class ItemRefs(unittest.TestCase):
         asked = item("asked", "Pick a store", repo=APP)
         add_note(connection, asked, "question", "Which store holds the rows?\nOption: Pack (Recommended)\nOption: Database")
         owed = item("owed", "Owed work", repo=LIB, priority=2)
-        add_note(connection, owed, "followup", "Chase the vendor")
+        add_note(connection, owed, "action", "Chase the vendor")
         stuck = item("stuck", "Wire the webhook", repo=LIB)
         transition(connection, stuck, "blocked", who="operator", reason="Waits on the vendor's API key")
         item("planned", "Renew the certificate", repo=LIB, due="2026-09-09")

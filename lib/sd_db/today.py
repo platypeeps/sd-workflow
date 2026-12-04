@@ -42,7 +42,7 @@ LANE_KEY_PREFIX = "lane:v1:"
 #: Lane states in the order `landing` lists them; the queue holds the first two.
 LANE_ORDER = ("running", "pending", "prepared", "handed_back", "failed", "skipped")
 #: The section keys of `sections`, in the order every renderer prints them.
-ORDER = ("attention", "operations", "decisions", "landing", "queues", "delivered", "planned", "blocked", "unscheduled", "followups", "work")
+ORDER = ("attention", "operations", "decisions", "landing", "queues", "delivered", "planned", "blocked", "unscheduled", "actions", "work")
 #: A choice line of a decision, as the dashboard's Decisions reads one (sd:3012).
 OPTION_LINE = re.compile(r"^[ \t]*Option:[ \t]*\S", re.MULTILINE)
 #: Kinds that are not work to schedule: ideas wait for promotion, reports for acknowledgement.
@@ -323,13 +323,13 @@ FOLLOWUPS_SHOWN = 200
 
 
 def followups(connection: sqlite3.Connection, *, repos: Iterable[str | None] | None = None) -> list[dict]:
-    """Open followups, oldest first, except a report's own, which is the report's attention row, and a build's
+    """Open action notes, oldest first, except a report's own, which is the report's attention row, and a build's
     own `Build blocked: ` one on an item a live lane entry holds, which the lane answers (sd:11085):
     `note`, `title` (the followup's first line), `item_title`, `at`."""
     keep = _keep(repos)
     reports = {row["id"] for row, _ in _attention_rows(connection, keep)}
     # The cap applies after the laned build followups go, so a hidden one takes no shown one's place.
-    notes = open_notes(connection, "followup", repos=keep, without=reports, limit=None)
+    notes = open_notes(connection, "action", repos=keep, without=reports, limit=None)
     laned = _laned(connection) if any(_build_followup(note) for note in notes) else set()
     return shown(connection, [_note_row(note) for note in notes
                               if not (_build_followup(note) and note["item"] in laned)][:FOLLOWUPS_SHOWN])
@@ -801,7 +801,7 @@ def sections(connection: sqlite3.Connection, *, repos: Iterable[str | None] | No
         "planned": planned(connection, repos=keep, now=now),
         "blocked": blocked(connection, repos=keep),
         "unscheduled": unscheduled(connection, repos=keep),
-        "followups": followups(connection, repos=keep),
+        "actions": followups(connection, repos=keep),
         "work": work(connection, repos=keep, now=now),
     }
     found["queues"] = queues(connection, repos=keep, now=now, lane=found["landing"])

@@ -27,7 +27,7 @@ from typing import Any
 import sd_handoff_rows
 import sd_jev_shadow
 import sd_lib
-from sd_notes import ITEM_HELP, item_id, note_id
+from sd_notes import ITEM_HELP, item_id, note_id, note_kind
 
 
 class WorkRefusal(Exception):
@@ -820,14 +820,14 @@ def _change_status(workflow: Any, connection: Any, args: argparse.Namespace,
     (sd:5065), after `--delivered-by` is refused with its own reason; the
     library's refusal names the action, never a verb (sd:3503).
     """
-    if getattr(args, "resolve_followups", False) and args.status != "done":
-        raise WorkRefusal("--resolve-followups closes followups with done; give it only with done")
+    if getattr(args, "resolve_actions", False) and args.status != "done":
+        raise WorkRefusal("--resolve-actions resolves actions with done; give it only with done")
     reason = _status_reason(workflow, connection, args)
     if args.status == "done" and workflow.item_state(connection, args.item)["item"]["kind"] == "report":
         raise WorkRefusal(
             f"item {args.item} is a report, and a report closes by acknowledgement: "
-            f"`sd reports acknowledge {args.item} --resolve-followups` also resolves its open followups")
-    resolve = bool(getattr(args, "resolve_followups", False))
+            f"`sd reports acknowledge {args.item} --resolve-actions` also resolves its open actions")
+    resolve = bool(getattr(args, "resolve_actions", False))
     # sd:10430: a `--delivered-by` close is a delivery, so it keeps a person's followup open
     # and owed (`kept_followups`), as `sd work deliver` does, instead of refusing until all go.
     delivered = args.status == "done" and bool(getattr(args, "delivered_by", None)) and not resolve
@@ -835,9 +835,9 @@ def _change_status(workflow: Any, connection: Any, args: argparse.Namespace,
         result = workflow.change_status(
             connection, args.item, args.status, who=who, session=_session(who),
             expected_revision=getattr(args, "if_revision", None), reason=reason,
-            followups=() if delivered else None, resolve_followups=resolve)
+            followups=() if delivered else None, resolve_actions=resolve)
     except workflow.TransitionRefused as refused:
-        if not str(refused).startswith(f"item {args.item} has open followups; "):
+        if not str(refused).startswith(f"item {args.item} has open actions; "):
             raise
         raise WorkRefusal(f"{refused}; or close with `{_retry_with_resolve(args)}`, "
                           f"which resolves them too") from None
@@ -847,7 +847,7 @@ def _change_status(workflow: Any, connection: Any, args: argparse.Namespace,
 
 
 def _retry_with_resolve(args: argparse.Namespace) -> str:
-    """The caller's own `sd task status N done`, every option it gave kept, plus `--resolve-followups`.
+    """The caller's own `sd task status N done`, every option it gave kept, plus `--resolve-actions`.
 
     A bare retry dropped the delivery evidence and the revision guard (sd:10407)."""
     words = ["sd", "task", "status", str(args.item), "done"]
@@ -855,7 +855,7 @@ def _retry_with_resolve(args: argparse.Namespace) -> str:
                         ("--delivered-in", args.delivered_in), ("--if-revision", args.if_revision)):
         if value is not None:
             words += [flag, value]
-    return shlex.join([*words, "--resolve-followups"])
+    return shlex.join([*words, "--resolve-actions"])
 
 
 def _refuse_task_delivery(workflow: Any, connection: Any, args: argparse.Namespace) -> None:
@@ -953,7 +953,7 @@ def _deliver(progress: Any, workflow: Any, connection: Any, args: argparse.Names
             return _delivered_again(state, args.commit)
         sentence = _delivery_reason(row, args.commit, trailer="Item")
         return workflow.change_status(
-            connection, args.item, "done", who=who, expected_revision=args.if_revision, resolve_followups=True,
+            connection, args.item, "done", who=who, expected_revision=args.if_revision, resolve_actions=True,
             reason=f"{sentence} (after the fact: {args.reason.strip()})")
     deliver = getattr(progress, "deliver_associated_work", None)
     if deliver is None:
@@ -1789,7 +1789,7 @@ def _register_contributions(verbs: Any) -> None:
 def register(groups: Any, store: Any) -> None:
     """Extend the existing parser, preserving the plugin note-store verbs."""
     today = groups.add_parser(
-        "today", help="attention, decisions, followups, due and active work")
+        "today", help="attention, decisions, actions, due and active work")
     _output(today, "today")
     scope = today.add_mutually_exclusive_group()
     scope.add_argument("--only", action="append", metavar="NAME",
@@ -1950,10 +1950,13 @@ def register(groups: Any, store: Any) -> None:
     status.add_argument("--delivered-in", metavar="PATH",
                         help="registered checkout the --delivered-by commit landed in, "
                              "when it is not the item's own; the item keeps its checkout")
-    status.add_argument("--resolve-followups", action="store_true",
-                        help="with done: resolve every open followup too; without it, done refuses "
-                             "while a followup the machine did not write is open (sd:10407), and "
+    status.add_argument("--resolve-actions", action="store_true",
+                        help="with done: resolve every open action note too; without it, done refuses "
+                             "while an action the machine did not write is open (sd:10407), and "
                              "--delivered-by keeps it open and owed (sd:10430)")
+    # The old spelling, kept for standing operator and job text (sd:11276).
+    status.add_argument("--resolve-followups", dest="resolve_actions", action="store_true",
+                        help=argparse.SUPPRESS)
     _output(status, "status", revision=True)
 
     cancel = verbs.add_parser(
@@ -1962,15 +1965,15 @@ def register(groups: Any, store: Any) -> None:
     cancel.add_argument("--reason", required=True)
     _output(cancel, "cancel-task", revision=True)
 
-    note = verbs.add_parser("note", help="add an item note or follow-up")
+    note = verbs.add_parser("note", help="add an item note: a comment, an action still owed, a question")
     note.add_argument("item", type=item_id, help=ITEM_HELP)
     # sd:3500: positional id, then positional value. `--body` is the old
     # spelling, kept for one release; `_note_text` takes exactly one of the two.
     note.add_argument("text", nargs="?", help="the note text")
     note.add_argument("--body", help="the note text, the old spelling of TEXT")
-    note.add_argument("--kind", default="comment",
-                      choices=("comment", "followup", "question", "decision", "proposal"),
-                      help="note kind (default: comment): comment (a remark), followup (work still owed; "
+    note.add_argument("--kind", default="comment", type=note_kind,
+                      choices=("comment", "action", "question", "decision", "proposal"),
+                      help="note kind (default: comment): comment (a remark), action (work still owed; "
                            "`sd note resolve` closes it), question (an operator decision the dashboard "
                            "shows), decision (a ruling; --answers resolves its question), proposal (a "
                            "suggested change)")
