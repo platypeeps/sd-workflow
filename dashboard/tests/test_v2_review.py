@@ -13,6 +13,7 @@ unknown and never an empty queue. The browser half (the widths, the themes) is r
 from __future__ import annotations
 
 import json
+import os
 import re
 import sqlite3
 import subprocess
@@ -1065,10 +1066,17 @@ def reply(content, status=200, down=(), by_host=None):
 class TheSuggestion(ScreenCase):
     """sd:12212: Suggest labels asks the fallback provider role about one open row; it never labels."""
 
-    def suggest(self, item, note, content, names=("first",), model="fixture-model", **changes):
+    def authorize(self, policy="configured"):
+        """`sd.external_reviews` in this test's machine config (ScreenCase points XDG_CONFIG_HOME at its folder)."""
+        path = Path(os.environ["XDG_CONFIG_HOME"]) / "sd-ai-command-pack" / "config.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"config": {"sd": {"external_reviews": policy}}}) if policy else "{}")
+
+    def suggest(self, item, note, content, names=("first",), model="fixture-model", policy="configured", **changes):
         from sd_dashboard import review_suggest
         from sd_db import registry as registry_module
 
+        self.authorize(policy)
         transport, sent = reply(content, **changes)
         registry_module.seed(self.connection, fallback_registry(*names))  # the bill and provider rows the ledger names
         self.connection.commit()
@@ -1107,6 +1115,39 @@ class TheSuggestion(ScreenCase):
         self.assertEqual((found["provider"], found["option"]), ("second", "yes"))
         self.assertEqual([host for host, _ in sent], ["first.example.test", "second.example.test"])
         self.assertEqual([row[3] for row in self.judgments()], ["unavailable", "ok"])
+
+    def test_no_external_review_consent_sends_nothing(self):
+        """sd:12212 review: a row's evidence is private; with the machine's consent denied or never given, and no
+        repository line, no provider is sent the row, and no call is metered."""
+        ids = seed(self)
+        note = questions_of(self.connection, ids["open"])[0]
+        for policy in ("deny", None):
+            with self.subTest(policy=policy):
+                found, sent = self.suggest(ids["open"], note, '{"option": 1}', names=("first", "second"), policy=policy)
+                self.assertEqual(found[0], 403, found)
+                self.assertIn("Nothing was sent", found[1]["error"])
+                self.assertEqual(sent, [])
+        self.assertEqual(self.judgments(), [])
+
+    def test_the_repositorys_reviewers_line_names_the_entries_a_row_may_reach(self):
+        """sd:12212 review: the batch repository's `reviewers` line wins, as for sd-review: only its entry is asked."""
+        ids = seed(self)
+        note = questions_of(self.connection, ids["open"])[0]
+        root = Path(self.tmp.name) / "repo"
+        root.mkdir()
+        (root / "CLAUDE.local.md").write_text("<!-- SD-AI-COMMAND-PACK:LOCAL:START -->\n"
+                                              "reviewers: second@second.example.test\n"
+                                              "<!-- SD-AI-COMMAND-PACK:LOCAL:END -->\n")
+        from sd_db.writes import upsert_repo
+
+        upsert_repo(self.connection, str(root))
+        self.connection.execute("UPDATE item SET repo = ? WHERE id = ?", (str(root), ids["open"]))
+        self.connection.commit()
+        found, sent = self.suggest(ids["open"], note, '{"option": 1, "reason": "r"}', names=("first", "second"),
+                                   policy=None)
+        self.assertEqual([host for host, _ in sent], ["second.example.test"])
+        self.assertEqual(found["provider"], "second")
+        self.assertEqual([row[0] for row in self.judgments()], ["second"])
 
     def test_every_provider_failing_is_an_error_never_a_suggestion(self):
         ids = seed(self)

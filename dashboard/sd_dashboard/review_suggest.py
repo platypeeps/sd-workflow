@@ -10,6 +10,11 @@ its rows one at a time. `request` checks the body before the server opens a conn
    `url` entry, and the next entry when a call fails; each call is one row of the judgment ledger;
 4. reads the answer defensively: a provider may ignore `response_format` (MiniMax-M3 does, sd:1827).
 
+Before step 3 sends anything, each entry must pass the consent `sd-review` applies to a diff (`allowances`): the
+machine's `sd.external_reviews` and the batch repository's `reviewers` line, through `sd_registry.resolve_consent`
+and `refuse_allowance`. A row's evidence is private review material; an entry they do not allow is passed over
+unasked, and with none allowed nothing is sent.
+
 It writes no label and no note: the operator's ruling of 2026-12-04 is "suggest, never answer". The prompt carries only
 what the row shows: the question, its subject, its evidence lines and its options. No vendor is named here: the order is
 `sd providers configure`'s. The key comes from the server's environment, else from `~/.config/shell/env.sh` by name on a
@@ -86,6 +91,25 @@ def _prompt(question: dict) -> str:
     asked = {"question": _cut(question["text"]), "subject": _cut(question.get("subject")), "evidence": evidence,
              "options": {str(number): option for number, option in enumerate(question["options"], 1)}}
     return "\n\n".join([PROMPT, json.dumps(asked, ensure_ascii=False, indent=1)])
+
+
+def allowances(registry, repo, environ=None) -> tuple[dict, str]:
+    """`({name: Allowance}, '')` the effective external-review authorization grants for batch repository `repo`, or
+    `({}, why)` when it grants none: the same reading `sd-review` makes, so Suggest sends a row only where a review
+    could send the diff. `environ` names the machine config (`XDG_CONFIG_HOME`, `HOME`); the server's by default."""
+    from pathlib import Path
+
+    from . import pack_module
+
+    try:
+        lib, consent = pack_module("sd_lib"), pack_module("sd_registry")
+    except ImportError as problem:
+        return {}, f"the review consent could not be read: {problem}"
+    try:
+        line = lib.local_block(Path(repo).expanduser()).get(lib.CONSENT_KEY) if repo else None
+        return consent.resolve_consent(registry, line, lib.core_setting("external_reviews", environ))[0], ""
+    except (consent.ConsentRefusal, lib.ConfigError, OSError) as problem:
+        return {}, str(problem)
 
 
 def _environ(names) -> dict:
@@ -199,11 +223,24 @@ def suggest(connection, item: int, note: int, *, environ=None, transport=None):
             return 503, {"error": f"The provider registry did not read: {problem}. Nothing was sent."}
         if not order:
             return 503, {"error": f"No suggestion: {NO_PROVIDER}. Nothing was sent."}
+        from . import pack_module
+
+        allowed, refused = allowances(registry, found["header"].get("repo") or found["item"]["repo"])
+        try:
+            refuse = pack_module("sd_registry").refuse_allowance
+        except ImportError as problem:
+            return 503, {"error": f"The review consent could not be read: {problem}. Nothing was sent."}
         # Every way a call ends goes on: a failed call or an unreadable answer asks the next entry, and each is metered
         # before it does; only a readable pick ends the chain early (review of build/sd-3015, round 1).
         # `failed` is each call that ended without a pick, in order; `last` the provider of the last answer that came.
-        prompt, failed, unmetered, last, said = _prompt(question), [], [], None, ""
+        prompt, failed, unmetered, last, said, asked = _prompt(question), [], [], None, "", 0
         for entry in order:
+            # Consent first: an entry it does not allow is never sent the row, so no call and no meter (sd:12212).
+            why = refused or refuse(entry, allowed.get(entry.name))
+            if why:
+                failed.append(f"{entry.name}: {why}")
+                continue
+            asked += 1
             started = time.monotonic()
             try:
                 result = sd_db.call(connection, entry=entry, prompt=prompt,
@@ -237,6 +274,9 @@ def suggest(connection, item: int, note: int, *, environ=None, transport=None):
             # An answer came and none read: the row says why, never a label; with one provider, in its words alone.
             why = said if len(failed) == 1 else "; ".join(failed)
             return _unmetered({"item": item, "note": note, "provider": last, "why": why}, unmetered)
+        if not asked:
+            return 403, {"error": "No fallback provider may receive this batch's rows: " + "; ".join(failed)
+                         + ". Nothing was sent."}
         return 502, {"error": "No fallback provider answered: " + "; ".join(failed)}
     finally:
         ASKING.release()
