@@ -133,6 +133,9 @@ FAKE = textwrap.dedent('''
                 final["permission_denials"] = [{"tool_name": "Write", "tool_input": {"file_path": "x"}}]
             if mode == "draft-read-deny":  # sd:12173: a Grep outside the repository, which dontAsk refused
                 final["permission_denials"] = [{"tool_name": "Grep", "tool_input": {"pattern": "x", "path": "/"}}]
+            if mode == "draft-read-deny-error":  # and a run that failed besides: still no draft
+                final["permission_denials"] = [{"tool_name": "Grep", "tool_input": {"pattern": "x", "path": "/"}}]
+                final.update(subtype="error_during_execution", is_error=True)
             line(final)
             sys.exit(0)
         if mode == "slow":
@@ -8573,6 +8576,14 @@ class Drafts(Case):
         self.plan(claude=["draft-read-deny"])
         self.assertEqual(self.drafter(run["id"]).run(), {"run": run["id"], "outcome": "done", "questions": 1})
         self.assertEqual(self.build_status(), "done")
+
+    def test_a_denied_read_in_a_failed_run_writes_nothing(self):
+        """Lead review of sd:12173: the denial is forgiven only in a run that ended in success."""
+        run = self.claimed()
+        self.plan(claude=["draft-read-deny-error"])
+        before = self.notes()
+        self.assertEqual(self.drafter(run["id"]).run()["outcome"], "blocked")
+        self.assertEqual((self.notes(), self.build_status()), (before, "blocked"))
 
     def test_an_unparsed_reply_writes_no_note(self):
         """Failure table, Write: a reply with no `## Spec` is no draft; the run ends blocked with its log."""
