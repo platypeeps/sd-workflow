@@ -12,7 +12,7 @@ Budget: about 45 minutes. Follow `references/decide-ask-record.md` to decide, as
    - every suggested item, the dashboard Queue's Suggested rows: in `sd today --here --all`, the `Queues` rows whose Queue is `ready`, the items due today or before, `Planned` and `Unscheduled`;
    - every parked item, with its open question notes: `sd store items --parked --belongs-to <repo>` for each repo, plus blocked items whose reason says Parked;
    - every build in `sd builds list` for these repos that is blocked, cancelled, or running with no recent beat;
-     a block that reads "enqueued no commit with a `Closes: sd:N` trailer" means the item left its bundle: read its builder's report note and its last decision note, which often say it is already fixed, waits on another item, or holds an operator ruling;
+     a blocked or cancelled build whose reason says no commit carries the item's `Closes: sd:N` trailer means the item left its bundle, and a cancelled one sets the item ready again: read its builder's report note and its last decision note, which often say it is already fixed, waits on another item, or holds an operator ruling;
    - every failed lane entry: in `sd today --here --all`, each `Queues` row with Queue `lane` and State `failed` or `skipped`, with its reason, code and step from `sd-ship -C <checkout> lane list` in that repo's checkout.
      Read the Queues table and the lane, not each item's last note: the lane notes a stopped entry as a comment on a hub-hosted lane and as an open followup on any other, and either can sit behind a later note;
    - every open review advisory: the weekly "Open review advisories" items and any advisory finding a review report names but no item holds yet;
@@ -48,7 +48,7 @@ Budget: about 45 minutes. Follow `references/decide-ask-record.md` to decide, as
      A member cancelled on its own out of the bundle stays in `closes`, but the lane refuses it with code `member_cancelled_alone`, its reason "sd:N was cancelled on its own out of the build bundle":
      leave it out, and never `lane retry` such an entry, as retry checks the saved `closes` again; build that member again to deliver it on its own branch.
      enqueue refuses a command with no delivery claim, and an earlier pull request of the item takes `--associate-only` in place of `--deliver`.
-     After a lead fix commit, pass `sd-review` at the new head first: `--build` then queues that head. Use the long form only when `--build` still refuses it; give it the build's body, `sd-<build id>.body.md` in the build's log folder, plus a line naming each fix's failing test, and no `Closes:` lines.
+     After a lead fix commit, pass `sd-review` at the new head first: `--build` then queues that head. When `--build` still refuses, fix what its refusal names: the long form is for hand branches only, and skips a build's delivery holds.
    - A skipped lane entry, State `skipped`, stopped before any review, so it has no lane blocker to rule or adjudicate: read its code and reason in `lane list`.
      For `head_moved`, the worktree moved past the queued head: pass `sd-review` at the worktree's head, then queue it again with `sd-ship lane enqueue --build <build>`, or the long form for a hand branch.
      For any other code, do the fix its reason names.
@@ -75,6 +75,7 @@ Budget: about 45 minutes. Follow `references/decide-ask-record.md` to decide, as
 
 3. Build
    Run `sd builds build N` for every ready item, including items that were ready before this run.
+   A ready item whose last build left it out of its bundle is decided by step 2 first: its builder may have found it fixed.
    Press nothing in a repository that step 0 holds: step 4 asks first, then builds there.
    Filter on no list of builds first: the press refuses an item it cannot build, such as one already building, and writes nothing.
    Press each item alone, one `sd builds build N` per item: a press that names several refuses them all when one waits, and builds none.

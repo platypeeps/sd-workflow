@@ -31,4 +31,4 @@ Budget: about 20 minutes. Record in the workflow database only: no handoff file.
 1. Run the machine's service health check and setup status; restart any service still down or on an old build.
 2. Run `sd gate status --json` and `sd-ship lane list` per lane; retry each lane entry the reboot stopped.
 3. Retry each build the reboot stopped (`sd builds build N`).
-4. Restart each lane watch and build watch the table listed.
+4. Restart a lane watch for each entry `sd-ship lane list` shows pending or running, and a build watch for each running build in `sd builds list`: the database holds them, not the reply.
