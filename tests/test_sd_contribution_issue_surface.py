@@ -2,7 +2,7 @@
 
 This module imports no `sd_db` on purpose, and that is the point of it rather
 than a convenience. The library half of this work -- the `issue_url` field, the
-three draft fields, the `closed` lane -- lives in `platypeeps/system` and landed
+three draft fields, the `closed` lane -- lives in `example-org/system` and landed
 there at `f18295d` (#308). What this file tests is the other half: this pack's
 two renderers, which take plain dictionaries and never call the library. A stub
 row hands them exactly what a projection hands them, so a failure here is a

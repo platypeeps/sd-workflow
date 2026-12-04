@@ -25,7 +25,7 @@ After exit 127, command not found, Retry asks first and names the exit (sd:3392)
 A blocked lane entry's Retry and Approve post `/api/queue/move` as Queue's do. A refused or unanswered one reads
 Today again, then a line above Needs you says why until the next press: for a 409, that the queue changed, when it
 was read again, and that a press now acts on that read (pack sd:7315). Nothing retries by itself.
-A job row also has Show log, which opens the job on Management > Schedules, and Print, the `launchctl print` line to
+A job row also has Show log, which prints the job's log in Details, and Print, the `launchctl print` line to
 copy; Print is the row's act after exit 127. Both are the declarations Management and Activity use (sd:3449).
 A flaky head is a look row on the Lane lamp (pack sd:7663; Metrics' Flaky tests until then): a head the
 gate failed at, then passed at, in the last 7 days (`metrics_screen.flaky`). Two or more fold into one group

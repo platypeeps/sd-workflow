@@ -527,7 +527,7 @@ def log_tail(path: Path, limit: int) -> tuple[bytes, bytes, int]:
     return first, raw, start
 
 
-def _jobs(connection, backend) -> list[dict]:
+def scheduled_jobs(connection, backend) -> list[dict]:
     keep = ("name", "label", "service", "schedule", "state", "pid", "last_exit", "last_signal", "revision", "capabilities",
             "last_request")
     # `cron_root` places the logs folder, as Activity and Now read it; a backend without one still lists its jobs.
@@ -578,7 +578,7 @@ def document(connection: sqlite3.Connection, *, now: str, fleet=None, jobs=None,
                             ("sessions", lambda: _sessions(read)),
                             ("claude", lambda: _claude(read, connection, now, claude)),
                             ("services", lambda: _services(connection, services)),
-                            ("jobs", lambda: _jobs(connection, jobs or operations.LaunchdBackend())),
+                            ("jobs", lambda: scheduled_jobs(connection, jobs or operations.LaunchdBackend())),
                             ("satellites", lambda: _satellite_refresh().document(connection)),
                             ("upload", lambda: upload_link.document(connection, now=now))):
         try:
