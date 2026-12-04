@@ -484,6 +484,50 @@ class BranchItemClose(WorkflowCase):
             change_status(self.db, item, "done", who="dashboard")
         self.assertEqual(item_state(self.db, item), before)
 
+    def in_checkout(self, branch, *, keep, owner="build-dispatch"):
+        """An item worked on `branch` in a real checkout that holds it only when `keep`, by a build run `owner`
+        dispatched; None for a branch no build made (sd:11623)."""
+        import subprocess
+        checkout = Path(tempfile.mkdtemp()) / "repo"
+        git = ["git", "-C", str(checkout), "-c", "user.name=operator", "-c", "user.email=operator@example.test"]
+        subprocess.run(["git", "init", "-q", str(checkout)], check=True)
+        subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "root"], check=True)
+        if keep:
+            subprocess.run([*git, "branch", branch], check=True)
+        upsert_repo(self.db, str(checkout))
+        item = create_item(self.db, kind="task", title="Chore", repo=str(checkout))
+        self.db.execute("UPDATE item SET branch = ? WHERE id = ?", (branch, item))
+        if owner is not None:
+            build = create_build(self.db, item=item, role="author", status="cancelled")
+            self.db.execute(
+                "INSERT INTO runner_run (id, build, run, repo, branch, owner, work_path, retained_path,"
+                " created_at, updated_at, released_at) VALUES ('r947', ?, 1, ?, ?, ?, '/w', '/r', 'now', 'now',"
+                " 'now')", (build, str(checkout), branch, owner))
+        self.db.commit()
+        return item
+
+    def test_a_branch_built_on_another_machine_is_refused(self):
+        # Review of build/sd-2887: a satellite's build branch is on the satellite, never on this checkout.
+        item = self.in_checkout("build/sd-947", keep=False, owner="build-dispatch@satellite-a")
+        with self.assertRaisesRegex(TransitionRefused, "worked on branch build/sd-947"):
+            change_status(self.db, item, "done", who="dashboard")
+
+    def test_a_branch_no_build_made_is_refused(self):
+        # A hand branch may live on any machine, so this checkout's git proves nothing about it.
+        item = self.in_checkout("feat/by-hand", keep=False, owner=None)
+        with self.assertRaisesRegex(TransitionRefused, "worked on branch feat/by-hand"):
+            change_status(self.db, item, "done", who="dashboard")
+
+    def test_a_branch_git_cannot_find_closes_plainly(self):
+        # sd:11623: a cancelled build removed build/sd-947, and Done still refused over it.
+        item = self.in_checkout("build/sd-947", keep=False)
+        self.assertEqual(change_status(self.db, item, "done", who="dashboard")["item"]["status"], "done")
+
+    def test_a_branch_the_checkout_still_holds_is_refused(self):
+        item = self.in_checkout("build/sd-947", keep=True)
+        with self.assertRaisesRegex(TransitionRefused, "worked on branch build/sd-947"):
+            change_status(self.db, item, "done", who="dashboard")
+
     def test_a_reason_closes_it_and_the_transition_records_it(self):
         item = self.on_branch("fleet/fixture-sd1")
         finished = change_status(self.db, item, "done", who="dashboard", reason="superseded by another merge")
