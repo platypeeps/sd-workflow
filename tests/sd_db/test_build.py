@@ -3456,6 +3456,41 @@ class CancelParks(Case):
         workflow.edit_item(self.db, item, {"parked_at": None}, who="operator")
         self.assertEqual(self.pickup(), [item], "Unpark makes it eligible again")
 
+    def in_review(self, item, url="https://github.com/example/repo/pull/9", state="open"):
+        """Link `item` to the pull request `url` and observe it `state`."""
+        fields = json.loads(item_state(self.db, item)["item"]["fields"] or "{}")
+        with self.db:
+            self.db.execute("UPDATE item SET fields = ? WHERE id = ?",
+                            (json.dumps({**fields, "contribution": {"pull_url": url}}), item))
+            self.db.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
+                            (f"contribution:github:{url}", build.clock(),
+                             json.dumps({"observation": {"state": state}})))
+
+    def test_a_cancel_parks_an_item_in_review_so_a_closed_pull_request_is_not_picked(self):
+        """Review of sd:12225: only a blocked run's park skips an item in review. A cancel's park holds
+        auto-pickup, so the pull request closing must not let pickup build it again without Unpark."""
+        queued, running = self.item(priority=1), self.item(priority=1)
+        for item in (queued, running):
+            self.in_review(item)
+        build_id = build.queue(self.db, [queued], who="operator")[0]["id"]
+        self.cancel(build_id)
+        build.queue(self.db, [running], who="operator")
+        bundle = self.claim()
+        self.cancel(bundle["build"])
+        build.reap(self.db, now=later(bundle["created_at"], build.STALE_SECONDS + 1))
+        self.assertEqual(self.parked([queued, running]), [True, True])
+        for item in (queued, running):
+            self.in_review(item, state="closed")
+        self.assertEqual(self.pickup(), [], "a cancelled build is not picked up again")
+
+    def test_a_ready_park_holds_an_item_in_review(self):
+        """Class pass of sd:12225: a Retry's left-out member, a bundle wait and `_leave` park a ready item
+        through `park(..., ("ready",))` to hold pickup; an open pull request skips none of them."""
+        item = self.item()
+        self.in_review(item)
+        self.assertTrue(build.parks(self.db, item, ("ready",)))
+        self.assertTrue(build.park(self.db, item, ("ready",), build.clock(), "held"))
+
     def test_a_queued_bundle_cancel_cancels_and_parks_every_member(self):
         """A cancelled bundle queued again by Retry leads its members: cancelling the lead cancels the whole
         queued bundle and parks each item, so no member builds on alone while its item hides parked."""

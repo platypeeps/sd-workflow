@@ -4653,22 +4653,24 @@ def _block(connection, members: list[dict], reason: str, stamp: str, *, followup
 def _park(connection, ident: str, lead: int, stamp: str) -> None:
     """Park each item of a blocked run, once the run and its lease are released, as the nightly prune parks an idle
     one (pack sd:6132, sd:6008). A run blocked by its questions (`ASKED`) parks none: its items wait on the
-    operator's answers, and a park would hide them (sd:9219)."""
+    operator's answers, and a park would hide them (sd:9219). Nor does it park an item whose own pull request
+    waits (`_pull_waits`): it is in review, and a park hid it (sd:12225). Only this park skips one: a cancel's or
+    a wait's park holds auto-pickup, which must not take the item once its pull request closes (review of
+    sd:12225)."""
     row = connection.execute("SELECT * FROM runner_run WHERE id = ?", (ident,)).fetchone()
     if asked(row, row["detail"] or ""):
         return
     for member in _members(connection, lead, "blocked"):
+        if _pull_waits(connection, member["item"]):
+            continue
         park(connection, member["item"], ("blocked",), stamp, PARKED.format(run=ident))
 
 
 def parks(connection, item: int, statuses: tuple[str, ...], ending: tuple[int, ...] = ()) -> bool:
     """Whether `park` parks `item` once the builds `ending` have ended: the one rule `park` reads, and what a
-    cancel's confirm reads to name the items it parks (pack sd:9290). An item whose own pull request waits
-    (`_pull_waits`) stays unparked: it is in review, and a park hid it (sd:12225)."""
+    cancel's confirm reads to name the items it parks (pack sd:9290)."""
     row = connection.execute("SELECT status, parked_at FROM item WHERE id = ?", (item,)).fetchone()
     if row is None or row["status"] not in statuses or row["parked_at"] is not None:
-        return False
-    if _pull_waits(connection, item):
         return False
     marks = ", ".join("?" for _ in ending)
     return connection.execute(f"SELECT 1 FROM build WHERE item = ? AND status IN {OWNING}"
