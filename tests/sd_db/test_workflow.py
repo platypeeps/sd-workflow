@@ -1099,6 +1099,23 @@ class KindEditing(WorkflowCase):
         set_item_fields(self.db, item, piece="pieces/draft")
         self.refused(item, {"repo": "/repos/two"}, "writing piece")
 
+    def test_a_folder_task_keeps_the_repository_its_folder_is_in(self):
+        """sd:11977: a converted work row's path is relative to its
+        repository, so every edit that moves it is refused: a repo edit, a
+        repo clear, and a reclassify that clears it. A plain task moves."""
+        upsert_repo(self.db, "/repos/one")
+        upsert_repo(self.db, "/repos/two")
+        item = create_item(self.db, kind="task", title="Port", repo="/repos/one",
+                           source="docs/work", path="docs/work/port/design.md")
+        for changes in ({"repo": "/repos/two"}, {"repo": None}, {"kind": "idea", "repo": None}):
+            with self.subTest(changes=changes):
+                self.refused(item, changes, "docs/work folder")
+        self.assertEqual(edit_item(self.db, item, {"repo": "/repos/one", "priority": 2},
+                                   who="alex")["item"]["repo"], "/repos/one")
+        plain = create_item(self.db, kind="task", title="Plain", repo="/repos/one")
+        self.assertEqual(edit_item(self.db, plain, {"repo": "/repos/two"}, who="alex")["item"]["repo"],
+                         "/repos/two")
+
     def test_who_is_required_and_has_no_default(self):
         item = self.capture()["item"]["id"]
         before = item_state(self.db, item)

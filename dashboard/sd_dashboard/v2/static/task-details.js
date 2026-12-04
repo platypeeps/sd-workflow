@@ -45,7 +45,7 @@
   // /api/tasks rows become the reference's task shape: p is priority, repo the short label v1 shows, key the id.
   const shape = r => ({ id: r.id, key: String(r.id), title: r.title, repo: r.repo || 'no repo', repo_path: r.repo_path, p: r.priority, due: r.due,
     status: r.status, since: r.status_since, kind: r.kind, urgent: !!r.urgent, urgentOtherwise: !!r.urgent_otherwise, build: r.build, landing: !!r.landing, age: r.age, recurrence: r.recurrence, anchor: r.recurrence_anchor ?? null, lead: r.recurrence_lead ?? null, opensOn: r.opens_on ?? null, scheduled: !!r.scheduled, nextDue: r.next_due ?? null, revision: r.revision, allowed: r.allowed, edit: r.edit, run: r.run, parked: r.parked ?? null, split_held: !!r.split_held,
-    base: r.base ?? null, stage: r.stage ?? null, score: r.score ?? null, area: r.area ?? null, area_set: !!r.area_set, realm: r.realm ?? null, issueTargets: r.issue_targets ?? null, issueLink: r.issue_link ?? null, advisory: !!r.advisory, real: true });
+    base: r.base ?? null, stage: r.stage ?? null, score: r.score ?? null, area: r.area ?? null, area_set: !!r.area_set, realm: r.realm ?? null, issueTargets: r.issue_targets ?? null, issueLink: r.issue_link ?? null, advisory: !!r.advisory, repo_locked: !!r.repo_locked, real: true });
   const label = t => `#${t.id}`;
 
   function attach(host) {
@@ -617,7 +617,7 @@
           <dt><label for="det-p">Priority</label>${hint('Priority', 'P1 is the most important and P4 the least; P1 and P2 count as important.')}</dt><dd><select id="det-p" class="fld"${dis}>${t.p ? '' : html`<option value="" selected>not recorded</option>`}${[1, 2, 3, 4].map(n => html`<option value="${n}"${t.p === n ? html` selected` : ''}>P${n}</option>`)}</select></dd>
           <dt><label for="det-due">Due</label>${hint('Due', 'The date the work is due; a date within 7 days makes the item urgent.')}</dt><dd><input id="det-due" class="fld" type="date" value="${String(t.due || '')}"${dis}>${t.due || t.overdue ? html` <span class="why">${t.due ? dt : 'overdue · date not recorded'}</span>` : ''}</dd>
           ${repeatFields(t, off)}
-          <dt><label for="det-repo">Repo</label>${hint('Repo', 'The checkout this item belongs to.')}</dt><dd><select id="det-repo" class="fld"${dis}>${repoOptions(t, null)}</select></dd>
+          <dt><label for="det-repo">Repo</label>${hint('Repo', 'The checkout this item belongs to.')}</dt><dd><select id="det-repo" class="fld"${t.repo_locked && !off ? html` disabled title="This item belongs to the checkout its folder is in."` : dis}>${repoOptions(t, null)}</select></dd>
           ${areaField(t, dis)}
           <dt>Urgent${hint('Urgent', 'Set by the dashboard from the due date and the item\'s state, not by hand.')}</dt><dd>${urgent(t) ? 'yes' : 'no'} <span class="why">(derived)</span></dd>
           <dt><label for="det-q">Quadrant</label>${hint('Quadrant', 'Where urgency and importance place the item; a move sets its priority or due date.')}</dt><dd>${t.status === 'done' ? 'not placed' : html`<select id="det-q" class="fld"${dis}>${QUADS.map(q => html`<option value="${q[0]}"${q[0] === quadOf(t) ? html` selected` : ''}>${q[1]}</option>`)}</select>`}</dd>

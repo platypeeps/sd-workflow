@@ -590,6 +590,12 @@ def capture_task(
         return item_state(connection, item)
 
 
+def folder_row(row) -> bool:
+    """A converted work row: its `docs/work` path is relative to its repository,
+    so the repository stays (sd:11977)."""
+    return row["source"] == "docs/work" and bool(row["path"])
+
+
 def edit_item(
     connection: sqlite3.Connection, item: int, changes: dict, *,
     who: str, expected_revision: str | None = None, park_reason: str | None = None,
@@ -608,7 +614,7 @@ def edit_item(
     row means. An `idea` may have `repo` edited alone (sd:5142): the row keeps
     its kind, so a base row stays in its base and page, which `records` lists
     by kind and never by repository. A writing piece keeps its repository,
-    which holds its file.
+    which holds its file, and a `docs/work` row the one its folder is in.
     """
     who = _text(who, "who")
     if park_reason is not None:
@@ -633,6 +639,9 @@ def edit_item(
             raise WorkflowError(f"item {item} is writing piece {row['piece']!r}; its repository holds its file, "
                                 f"so the repository stays")
         values = _fields(connection, changes)
+        if "repo" in values and values["repo"] != row["repo"] and folder_row(row):
+            raise WorkflowError(f"item {item} keeps the repository its docs/work folder is in: "
+                                f"its path {row['path']!r} is relative to it")
         if "parked_at" in values and row["piece"] is not None:
             raise WorkflowError("a writing piece parks and revives through its own park control, "
                                 "which moves its file")

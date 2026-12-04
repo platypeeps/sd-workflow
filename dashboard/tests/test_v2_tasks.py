@@ -136,6 +136,12 @@ class TheDocuments(ScreenCase):
         self.assertIsNone(plan["build"])
         port = rows[self.ids["port"]]
         self.assertEqual((port["build"], port["allowed"]), ("running", []))
+        # sd:11977: a converted work row's repo stays, as edit_item says.
+        self.assertFalse(port["repo_locked"])
+        set_item_fields(self.connection, self.ids["port"], source="docs/work")
+        rows = {row["id"]: row for row in tasks_screen.document(self.connection, now=NOW)["rows"]}
+        self.assertTrue(rows[self.ids["port"]]["repo_locked"])
+        self.assertFalse(rows[self.ids["plan"]]["repo_locked"])
 
     def test_every_row_is_a_task_table_row_with_its_id(self):
         # sd:3289: the page lists the task table and nothing else, so every row carries the id of an item it names.
@@ -1229,6 +1235,15 @@ open({port}); await flush(); R.port = ELS.details.html;""")
         self.assertIn('<p class="why" id="det-off">The fields are off: message items use their own editing workflow.</p>', out["R"]["port"])
         self.assertRegex(out["R"]["port"], r'<select id="det-repo" class="fld" disabled')
         self.assertNotRegex(html, r'<select id="det-[a-z]+" class="fld" disabled')
+
+    def test_a_folder_rows_repo_select_is_off_and_says_why(self):
+        # sd:11977: a converted work row keeps the checkout its folder is in; edit_item refuses the move.
+        plan = self.ids["plan"]
+        self.row("plan")["repo_locked"] = True
+        html = self.run_page(f"open({plan}); await flush(); R.html = ELS.details.html;")["R"]["html"]
+        self.assertIn('<select id="det-repo" class="fld" disabled title="This item belongs to the checkout its folder '
+                      'is in.">', html)
+        self.assertRegex(html, r'<select id="det-p" class="fld">')
 
     def test_every_details_field_label_carries_help(self):
         # sd:5903: each field in the Details lists carries the shared help icon, as each section heading does.
