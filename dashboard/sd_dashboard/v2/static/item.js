@@ -22,7 +22,8 @@ addEventListener('DOMContentLoaded', () => {
         : TD.DET.failed[ID] ? `#${ID} was not read: ${TD.DET.failed[ID]}. Read again tries again.` : `Reading #${ID}…`}</p>`);
       return;
     }
-    const it = DOC.item, t = T[0], text = TD.DET.body[ID]?.text;
+    // A failed read after a mark clears T (Details leaves the row); the header keeps the last row read (sd:11216).
+    const it = DOC.item, t = T[0] || TD.shape(DOC.row), text = TD.DET.body[ID]?.text;
     document.title = `#${it.id} ${it.title} · system`;
     $('title').textContent = `#${it.id} ${it.title}`;
     $('sub').textContent = [it.kind, TD.slabel(t.status), t.p ? `P${t.p}` : '', t.repo, t.due ? `due ${t.due}` : ''].filter(Boolean).join(' · ');

@@ -3932,8 +3932,14 @@ class TheItemPage(ScreenCase):
         before = tasks_screen.details(self.connection, item, now=NOW)
         detail = f"(MARKED = false, id => MARKED ? [500, {{ error: 'down' }}] : [200, {json.dumps(before)}])"
         write = "(path, body) => { if (path === '/api/briefs/read') MARKED = true; return [200, {}]; }"
-        out = self.run_item(f"/items/{item}", "change('det-p', '1'); await flush();", detail=detail, write=write)
+        out = self.run_item(f"/items/{item}", "change('det-p', '1'); await flush(); R.toasts = OUT.toasts.slice();",
+                            detail=detail, write=write)
         self.assertEqual([p for p in out["posts"] if p[0] == f"/api/items/{item}"], [])
+        # Lead review of sd:11216: the mark landed; only the read failed, so the page says that, never "not marked".
+        said = " | ".join(map(str, out["R"]["toasts"]))
+        self.assertIn("was not read again", said)
+        self.assertNotIn("was not marked read", said)
+        self.assertIn("<p>Text.</p>", out["R"]["item"])
 
     def test_a_brief_that_grew_since_the_page_read_it_stays_new_and_says_so(self):
         """Review of sd:11229: the mark took the text's sha256 at write time, so findings added after the page read the
