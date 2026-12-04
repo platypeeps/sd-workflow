@@ -527,6 +527,25 @@ class DropRound8(Repo):
         self.assertNotIn(f"sd:{items[2]}", self.closes(work))
 
 
+class DropUnderAHandPark(Repo):
+    """Review of build/sd-3003: the drop sets aside a member that left the bundle; under a park by hand it read
+    `parked`, kept the status the build held and cleared the branch, so Unpark returned a blocked item no build
+    owns. It moves to ready under the park."""
+
+    def test_a_member_set_aside_under_a_hand_park_is_ready_under_it(self):
+        items, ids, run = self.bundle()
+        aside = items[2]
+        self.db.execute("UPDATE build SET status = 'cancelled', result = ? WHERE item = ?",
+                        (f"{build.ALONE}operator: {build.LEFT_OUT}{run['id']}", aside))
+        self.db.execute("UPDATE item SET status = 'parked', fields = json_set(COALESCE(fields, '{}'), '$.park', "
+                        "json_object('from', 'blocked', 'at', '2026-12-04T00:00:00+00:00', 'hand', "
+                        "'Parked by operator')) WHERE id = ?", (aside,))
+        self.drop(run, items[1])
+        row = self.db.execute("SELECT status, json_extract(fields, '$.park.from'), "
+                              "json_extract(fields, '$.park.hand') FROM item WHERE id = ?", (aside,)).fetchone()
+        self.assertEqual(tuple(row), ("parked", "ready", "Parked by operator"))
+
+
 class DropRound9(Repo):
     """Review round 9 of pack sd:9709: a cherry-picked revert still names the original sha, so on the new branch
     the lane no longer pairs it with the replayed commit, whose `Closes:` then closes an item the revert undid.

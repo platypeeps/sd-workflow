@@ -160,6 +160,28 @@ class ReadsUnderAPark(Case):
         self.assertEqual([member["item"] for member in sent], self.items)
         self.assertIn(f"item {self.items[1]} is parked: Parked by operator: hold", build._waiting(self.db, sent))
 
+    def test_a_member_whose_park_record_does_not_read_stays_in_the_send_back(self):
+        """Fails closed: a parked member with no readable record was left out of the send-back with no word."""
+        edit_item(self.db, self.items[1], {"parked": True}, who="operator")
+        self.db.execute("UPDATE item SET fields = NULL WHERE id = ?", (self.items[1],))
+        self.done_bundle()
+        sent = build._sent_back(self.db, {"build": self.bundle["build"]})
+        self.assertEqual([member["item"] for member in sent], self.items)
+        self.assertIn(f"item {self.items[1]} is parked: Parked, and its park record does not read",
+                      build._waiting(self.db, sent))
+
+    def test_a_member_that_leaves_its_bundle_under_a_hand_park_is_ready_under_it(self):
+        """`_leave` cancels the member's build; under a park by hand it read `parked` and left the status the
+        build held, so Unpark returned an in_progress item no build owns. It moves to ready under the park."""
+        item = self.items[1]
+        edit_item(self.db, item, {"parked": True}, who="operator", park_reason="hold")
+        member = dict(self.db.execute("SELECT id, item FROM build WHERE item = ?", (item,)).fetchone())
+        build._leave(self.db, [member], who="operator", run=self.bundle["id"], note="left its bundle", parked=True)
+        park = park_of(self.db, item)
+        self.assertEqual((self.raw(item), park["from"], park["hand"]), ("parked", "ready", "Parked by operator: hold"))
+        edit_item(self.db, item, {"parked": False}, who="operator")
+        self.assertEqual(self.raw(item), "ready")
+
     def test_a_hand_park_and_unpark_leave_the_builds_block_its_own(self):
         self.block()
         item = self.items[1]

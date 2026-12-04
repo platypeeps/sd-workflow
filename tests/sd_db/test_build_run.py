@@ -7235,6 +7235,36 @@ class Tick(Case):
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM build WHERE item = ? AND status = 'cancelled'",
                                          (self.items[1],)).fetchone()[0], 0)
 
+    def cancelled_builds(self, item):
+        return self.db.execute("SELECT COUNT(*) FROM build WHERE item = ? AND status = 'cancelled'",
+                               (item,)).fetchone()[0]
+
+    def test_fix_keeps_a_member_parked_by_hand_that_waits_on_its_lead(self):
+        """Review of build/sd-3003, the sd:11402 class: Fix's check read the pause of the members it sends back
+        only, so a member that waits on its lead (`behind`) left the bundle, cancelled, under a park by hand
+        the Fix cannot lift. It refuses, names the park, and the member keeps its place."""
+        run = self.lane_failed_bundle(1, 0)
+        workflow.edit_item(self.db, self.items[1], {"parked": True}, who="operator", park_reason="hold")
+        with self.assertRaisesRegex(build.BuildRefused, f"item {self.items[1]} is parked: Parked by operator: hold"):
+            build.lane_fix_check(self.db, run["id"])
+        with self.assertRaisesRegex(build.BuildRefused, "Parked by operator: hold"):
+            build.queue_again(self.db, [self.items[0]], who="operator")
+        self.assertEqual((self.cancelled_builds(self.items[1]), self.queued_builds(self.items[0])), (0, 0))
+        self.assertNotIn("handed_back", self.stored("e1"))
+
+    def test_a_conflict_rebuild_keeps_a_member_parked_by_hand_that_waits_on_its_lead(self):
+        """The same class at the conflict rebuild: no rebuild, a note on the lead, the member in its bundle."""
+        self.enqueued(2)
+        with self.db:
+            self.db.execute("UPDATE item SET fields = ? WHERE id = ?",
+                            (json.dumps({"blocked_by": [self.items[0]]}), self.items[1]))
+        workflow.edit_item(self.db, self.items[1], {"parked": True}, who="operator", park_reason="hold")
+        self.entries[self.items[0]] = {"id": "e1", "status": "failed", "reason": self.CONFLICT}
+        self.tick()
+        self.assertEqual((self.cancelled_builds(self.items[1]), self.queued_builds(self.items[0])), (0, 0))
+        notes = [row[0] for row in self.db.execute("SELECT body FROM note WHERE item = ?", (self.items[0],))]
+        self.assertTrue(any("no rebuild" in body and "Parked by operator: hold" in body for body in notes), notes)
+
     def test_a_build_of_the_lead_and_its_member_frees_the_member_in_either_order(self):
         """Review of build/sd-1306: selecting B then A freed B, then refused A as it waits on B, and rolled
         both back. The lead's run freed once stays lane_failed for Fix, whatever the order."""

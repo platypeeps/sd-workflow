@@ -1410,7 +1410,9 @@ def drop_writes(connection, plan: dict, *, who: str, note: str, left: str) -> li
                 continue
             # A run's park is lifted to read the status it left, and set again from ready (sd:11275).
             lifted = unpark(connection, row["id"])
-            status = connection.execute("SELECT status FROM item WHERE id = ?", (row["id"],)).fetchone()["status"]
+            # Under a park by hand, which stays, the move lands under it, as `_leave` moves one.
+            status = writes.status_under_park(connection.execute(
+                "SELECT status, fields FROM item WHERE id = ?", (row["id"],)).fetchone())
             if status in ("in_progress", "blocked"):
                 transition(connection, row["id"], "ready", who=who, reason=how)
             if lifted and row["id"] != plan["item"]:
@@ -3769,7 +3771,7 @@ def _rebuild(connection, read: dict, reason: str, stamp: str, base: str, entry: 
                               (members[0]["item"], REBUILD + "%")).fetchone()[0]
     if done >= CONFLICT_REBUILDS:
         return
-    if waiting := _waiting(connection, members):
+    if waiting := _waiting(connection, members, behind):
         add_note(connection, members[0]["item"], "comment",
                  f"Build run {read['id']}: no rebuild after the lane's merge of {base} conflicted, since {waiting}. "
                  "Fix it on Queue once that is done.")
@@ -3838,7 +3840,10 @@ def _leave(connection, members: list[dict], *, who: str, run: str, note: str, pa
         connection.execute("UPDATE build SET status = 'cancelled', ended = ?, result = ? WHERE id = ?",
                            (stamp, f"{ALONE}{who}: {LEFT_OUT}{run}", member["id"]))
         unpark(connection, member["item"])  # first, so the status read is the one its run's park left (sd:11275)
-        status = connection.execute("SELECT status FROM item WHERE id = ?", (member["item"],)).fetchone()["status"]
+        # Under a park by hand, which stays, the move lands under it (`park.from`): Unpark then returns a ready
+        # item, not one in the status a build no longer holds.
+        status = writes.status_under_park(connection.execute(
+            "SELECT status, fields FROM item WHERE id = ?", (member["item"],)).fetchone())
         if status in ("blocked", "in_progress"):
             transition(connection, member["item"], "ready", who=who, reason=note)
         if parked:
@@ -3875,12 +3880,18 @@ def _sendable(connection, read: dict) -> tuple[list[dict], list[dict]]:
     return [member for member in members if member not in behind], behind
 
 
-def _waiting(connection, members: list[dict]) -> str:
+def _waiting(connection, members: list[dict], behind: Collection[dict] = ()) -> str:
     """What a send-back's members wait on, as Retry's `_item` reads it, or "": dispatch would block and park a
-    bundle sent back while a dependency is open (review of pack sd:9570)."""
+    bundle sent back while a dependency is open (review of pack sd:9570). `behind`, the members the send-back
+    leaves out (`_sendable`): a pause it cannot lift on one of them (`held`: a park by hand, an opening day)
+    holds the send-back too, as `_free` refuses one, since it would leave cancelled under that pause and Unpark
+    brings no member back (sd:11402, sd:11275)."""
     riding = riders(connection, [member["item"] for member in members])
-    return "; ".join(f"item {member['item']} {why}" for member in members
-                     if (why := paused(connection, member["item"], riding=riding)))
+    return "; ".join([
+        *(f"item {member['item']} {why}" for member in members
+          if (why := paused(connection, member["item"], riding=riding))),
+        *(f"item {member['item']} {why}" for member in behind if (why := held(
+            connection, connection.execute("SELECT * FROM item WHERE id = ?", (member["item"],)).fetchone())))])
 
 
 def _sent_back(connection, read: dict) -> list[dict]:
@@ -3890,10 +3901,12 @@ def _sent_back(connection, read: dict) -> list[dict]:
     so Fix, a conflict rebuild and the Build path's split never move or park it (review of build/sd-1306)."""
     lead = read["build"]
     # A member parked by hand is in_progress under its park: it stays in, so `_waiting` names the park and Fix
-    # refuses, rather than leave the member out of its bundle with no word (sd:11275).
+    # refuses, rather than leave the member out of its bundle with no word (sd:11275). So does one whose park
+    # record does not read (`parked`): it fails closed, held as a park by hand.
     members = [member for member in _members(connection, lead, "done")
-               if writes.status_under_park(connection.execute("SELECT status, fields FROM item WHERE id = ?",
-                                                              (member["item"],)).fetchone()) == "in_progress"
+               if writes.status_under_park(connection.execute(
+                   "SELECT status, fields FROM item WHERE id = ?", (member["item"],)).fetchone())
+               in ("in_progress", writes.PARKED)
                and _current(connection, member)]
     return members if members and members[0]["id"] == lead else []
 
@@ -4028,10 +4041,10 @@ def lane_fix_check(connection, run: str) -> tuple[list[dict], str, dict]:
                            "back only a bundle whose lane entry failed")
     if status is None or status[0] != "done":
         raise BuildRefused(f"the bundle is {status[0] if status else 'gone'} again")
-    members = _sendable(connection, dict(read))[0]
+    members, behind = _sendable(connection, dict(read))
     if not members:
         raise BuildRefused("its lead item moved on since the lane failed; build it from Tasks")
-    if waiting := _waiting(connection, members):
+    if waiting := _waiting(connection, members, behind):
         raise BuildRefused(f"{waiting}; Fix sends the bundle back once that is done")
     named = LANE_ENTRY.match(read["detail"] or "")
     return members, *_lane_entry(connection, read["branch"], named.group(1) if named else None)
