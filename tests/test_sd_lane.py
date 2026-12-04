@@ -11961,7 +11961,7 @@ class FailureNotes(SharedQueue):
             sd_lane.run_lane(self.repo, self.environ, ship)
         return [pause for pause in pauses if pause >= 1]  # the run's own polls sleep for less
 
-    GITHUB_500 = {"ok": False, "phase": "merging", "error": "gh: HTTP 500: diff temporarily unavailable",
+    GITHUB_500 = {"ok": False, "phase": "merging", "error": "gh: diff temporarily unavailable (HTTP 500)",
                   "workflow": {"blocker": {"code": "command_failed", "retryable": True}}}
 
     def test_a_transient_github_merge_error_retries_in_place_and_lands(self) -> None:
@@ -11983,7 +11983,7 @@ class FailureNotes(SharedQueue):
         self.assertEqual(([c[2] for c in self.calls].count("merge"), pauses), (tries, list(sd_lane.MERGE_RETRY_PAUSES)))
 
     def test_a_merge_error_that_is_not_transient_fails_at_once(self) -> None:
-        for answer in ({**self.GITHUB_500, "error": "gh: HTTP 422: Required status check is expected"},
+        for answer in ({**self.GITHUB_500, "error": "gh: Required status check is expected (HTTP 422)"},
                        {**self.GITHUB_500, "workflow": {"blocker": {"code": "base_moved", "retryable": True}}},
                        {**self.GITHUB_500, "workflow": {"blocker": {"code": "command_failed", "retryable": False}}}):
             with self.subTest(answer=answer):
@@ -11992,6 +11992,42 @@ class FailureNotes(SharedQueue):
                 entry = self.entries()[-1]
                 self.assertEqual((entry["status"], [c[2] for c in self.calls].count("merge"), pauses),
                                  ("failed", 1, []))
+
+    def test_the_transient_test_reads_each_shape_sd_ship_answers(self) -> None:
+        """Class pass of sd:12215: the lane read one synthetic shape. Each row is a text `sd-ship merge` answers
+        with, from gh, git or its own wrappers, and whether a rerun in place may pass."""
+        def answer(code: str, error: str, retryable: bool = True) -> dict:
+            return {"ok": False, "error": error, "workflow": {"blocker": {"code": code, "retryable": retryable}}}
+        for case, wanted in (
+                (answer("command_failed", "gh: diff temporarily unavailable (HTTP 500)"), True),
+                (answer("command_failed", "gh: Bad Gateway (HTTP 502)"), True),
+                (answer("command_failed", "Service Unavailable (HTTP 503)"), True),
+                (answer("command_failed", "fatal: unable to access 'https://example.test/pack.git/': "
+                                          "The requested URL returned error: 503"), True),
+                (answer("command_failed", "gh: API rate limit exceeded for installation (HTTP 403)"), True),
+                (answer("command_unavailable", "gh could not finish: Command '['gh', 'api']' timed out after 60 seconds"),
+                 True),
+                (answer("review_threads_unread", "the review threads on #7 could not be read: gh: Bad Gateway (HTTP 502)"),
+                 True),
+                # A pull request numbered like a status is no fault of GitHub's.
+                (answer("review_threads_unread", "the review threads on #502 could not be read: GitHub answered "
+                                                 "without them"), False),
+                (answer("command_failed", "gh: Pull Request is not mergeable (HTTP 405)"), False),
+                (answer("command_failed", "pull request #500 has 503 changed lines"), False),
+                # A gate that timed out ran: its rerun is the operator's call (`NOT_PUT_BACK`).
+                (answer("gate_failed", "the gate timed out after 3600 seconds"), False),
+                (answer("base_moved", "the default branch advanced; timeout waiting"), False),
+                (answer("prerequisite_failed", "Service Unavailable (HTTP 503)", retryable=False), False),
+                ({"ok": True, "phase": "merged", "error": "HTTP 500"}, False)):
+            with self.subTest(case=case):
+                self.assertEqual(sd_lane.transient_github(case), wanted)
+
+    def test_a_review_thread_read_github_failed_retries_in_place(self) -> None:
+        pauses = self.merge_answers({"ok": False, "phase": "merging", "error": "the review threads on #1 could not be "
+                                     "read: gh: Bad Gateway (HTTP 502)",
+                                     "workflow": {"blocker": {"code": "review_threads_unread", "retryable": True}}})
+        [entry] = self.entries()
+        self.assertEqual((entry["status"], pauses), ("merged", [sd_lane.MERGE_RETRY_PAUSES[0]]))
 
     def test_a_retry_that_would_end_past_the_deadline_is_not_taken(self) -> None:
         merged = sd_lane.merge_step({"item": 1}, self.repo, lambda argv, log: self.GITHUB_500, "h" * 40, None,

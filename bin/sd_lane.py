@@ -297,8 +297,6 @@ MERGE_WAIT_SECONDS = 2100
 #: The pauses before each in-place retry of a merge GitHub failed transiently (sd:12215):
 #: a merge sent to the queue's back for an HTTP 500 waited hours behind eight entries.
 MERGE_RETRY_PAUSES = (30, 90, 180)
-#: A GitHub answer worth a retry: a 5xx, a timeout or a rate limit; `sd-ship` passes gh's text through.
-TRANSIENT_GITHUB = re.compile(r"HTTP 5\d\d|\b50[0234]\b|timed out|timeout|rate limit", re.IGNORECASE)
 #: The lane-run cron job's JOB_TIMEOUT, at which it TERMs the runner (sd:3287).
 JOB_SECONDS = 120 * 60
 #: The longest entry seen, claim to end: a gate that timed out at one hour took 61 to 64 minutes (sd:3481).
@@ -3140,16 +3138,8 @@ def process(entry: dict[str, Any], queue: Queue, ship: Ship, advance: Callable[.
                                    logs / f"merge-{item}-{stamp}.log", renewed, deadline)}
 
 
-def transient_github(answer: dict[str, Any]) -> bool:
-    """Whether `sd-ship merge` failed on a GitHub error that a retry in place may pass (sd:12215).
-
-    Only a retryable command failure whose text names a 5xx, a timeout or a
-    rate limit counts; any other refusal, such as main having moved, fails as before.
-    """
-    blocker = (answer.get("workflow") or {}).get("blocker") or {}
-    return (not answer.get("ok") and blocker.get("retryable") is True
-            and blocker.get("code") in ("command_failed", "command_unavailable")
-            and bool(TRANSIENT_GITHUB.search(str(answer.get("error") or ""))))
+#: Whether `sd-ship merge` failed on a GitHub fault a retry in place may pass; `sd-ship` owns the test (sd:12215).
+transient_github = sd_ship_workflow.transient_github
 
 
 def merge_step(entry: dict[str, Any], worktree: pathlib.Path, ship: Ship, head: str,
