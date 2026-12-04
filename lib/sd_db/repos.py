@@ -1421,7 +1421,7 @@ def owner_preset(connection: sqlite3.Connection, path: Path | str) -> dict[str, 
     except (TypeError, ValueError, RecursionError):
         value = None
     if not isinstance(value, dict):
-        raise SdDbError(f"{key} does not read as a JSON object; set it again with `sd-db repo declare`")
+        raise SdDbError(f"the setting row {key} does not read as a JSON object; correct that row")
     return value
 
 

@@ -2022,6 +2022,9 @@ class TheOwnerPreset(RepoCase):
                 with self.assertRaises(SdDbError) as refused:
                     repos.issues_policy(self.connection, self.path)
                 self.assertIn("policy.owner.example_org", str(refused.exception))
+                # sd:12018 review: `repo declare` writes a row's declaration, never this setting row,
+                # so the refusal names no command that cannot mend the preset.
+                self.assertNotIn("repo declare", str(refused.exception))
 
     def test_the_key_is_spelled_as_the_policy_module_spells_it(self):
         from sd_db import repos
