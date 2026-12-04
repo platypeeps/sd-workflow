@@ -83,8 +83,8 @@ class OpenFollowups(unittest.TestCase):
             self.addCleanup(connection.close)
             live = create_item(connection, kind="task", title="Live", status="planning")
             done = create_item(connection, kind="task", title="Done", status="done")
-            owed = add_note(connection, live, "followup", "Still owed")
-            add_note(connection, done, "followup", "Left behind")
+            owed = add_note(connection, live, "action", "Still owed")
+            add_note(connection, done, "action", "Left behind")
             self.assertEqual([row["id"] for row in reads.open_followups(connection)], [owed])
 
     def test_a_followup_a_delivery_kept_open_is_still_owed(self):
@@ -96,13 +96,13 @@ class OpenFollowups(unittest.TestCase):
             connection = connect(path)
             self.addCleanup(connection.close)
             item = create_item(connection, kind="task", title="Delivered", status="in_progress")
-            waiting = add_note(connection, item, "followup", "Waits on an outside reply")
-            settled = add_note(connection, item, "followup", "Rename the flag")
+            waiting = add_note(connection, item, "action", "Waits on an outside reply")
+            settled = add_note(connection, item, "action", "Rename the flag")
             workflow.change_status(connection, item, "done", who="sd-ship", reason="delivered", followups={settled})
             closed = create_item(connection, kind="task", title="Closed by hand", status="in_progress")
-            add_note(connection, closed, "followup", "Not owed after a hand close")
+            add_note(connection, closed, "action", "Not owed after a hand close")
             workflow.change_status(connection, closed, "done", who="operator", reason="test",
-                                   resolve_followups=True)
+                                   resolve_actions=True)
             self.assertEqual([row["id"] for row in reads.open_followups(connection)], [waiting])
 
     def test_a_close_reason_that_names_a_followup_does_not_keep_it_owed(self):
@@ -116,7 +116,7 @@ class OpenFollowups(unittest.TestCase):
             item = create_item(connection, kind="task", title="Closed by hand", status="in_progress")
             named = ", ".join(str(note) for note in range(1, 50))
             workflow.change_status(connection, item, "done", who="operator", reason=f"kept open notes {named}")
-            self.assertLess(add_note(connection, item, "followup", "Left behind"), 50)
+            self.assertLess(add_note(connection, item, "action", "Left behind"), 50)
             self.assertEqual(reads.open_followups(connection), [])
 
 
@@ -146,7 +146,7 @@ class ParkedWritingReads(unittest.TestCase):
             self.addCleanup(connection.close)
             upsert_repo(connection, str(repo))
             piece = import_piece(connection, str(repo), "2026/a-piece", who="operator")["item"]["id"]
-            followup = add_note(connection, piece, "followup", "Resume the parked piece only when revived")
+            followup = add_note(connection, piece, "action", "Resume the parked piece only when revived")
             preview = cutover_preview(connection, str(repo))
             cutover_pieces(connection, str(repo), expected_fingerprint=preview["fingerprint"], who="operator")
             task = create_item(connection, kind="task", title="Due ordinary task", status="planning", due="2026-09-01")
@@ -664,7 +664,7 @@ class TheSessionReads(unittest.TestCase):
         report = create_item(self.connection, kind="report", title="A run report", status="planning")
         done = create_item(self.connection, kind="task", title="Finished", status="done")
         first = add_note(self.connection, task, "comment", "Fix: started a builder session in pane w1:p1")
-        add_note(self.connection, task, "followup", "Fix: started a builder session in pane w1:p2")
+        add_note(self.connection, task, "action", "Fix: started a builder session in pane w1:p2")
         add_note(self.connection, task, "comment", "Unrelated: Fix: started")
         resolved = add_note(self.connection, report, "comment", "Fix: started a fix session in pane w2:p1")
         self.connection.execute("UPDATE note SET resolved_at = ? WHERE id = ?", (NOW, resolved))
@@ -691,7 +691,7 @@ class BatchedRevisions(unittest.TestCase):
         bare = create_item(self.connection, kind="task", title="No notes")
         noted = create_item(self.connection, kind="task", title="Two notes", status="planning")
         add_note(self.connection, noted, "comment", "first")
-        add_note(self.connection, noted, "followup", "second")
+        add_note(self.connection, noted, "action", "second")
         moved = create_item(self.connection, kind="task", title="Moved", status="planning")
         transition(self.connection, moved, "in_progress", who="operator")
         resolved = add_note(self.connection, moved, "question", "which?\nOption: Yes (Recommended)\nOption: No")

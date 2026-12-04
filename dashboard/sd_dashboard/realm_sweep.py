@@ -173,7 +173,7 @@ The sweep's settings:
 {steps}
 Followups. For each action the operator owns, keep one sd item:
 - Read the open items once: `sd store items --open --json`.
-- An open item that covers the action gets a note: `sd task note <id> "<what changed>" --kind followup`.
+- An open item that covers the action gets a note: `sd task note <id> "<what changed>" --kind action`.
 - Otherwise file one: `{add} --priority <1-4> --ref {realm}-sweep:<source>-<id> "<title>"`, 3 unless it is due within
   two weeks (2) or urgent (1): sd refuses an item without a priority (sd:6726). <source> is gmail, drive, notion, jira or
   github. <id> names the one message or comment that asks, never its whole thread, file, page, issue or pull request,

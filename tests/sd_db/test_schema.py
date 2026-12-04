@@ -6,6 +6,7 @@ import sqlite3
 import subprocess
 import tempfile
 import unittest
+from datetime import UTC, datetime
 from pathlib import Path
 from unittest import mock
 
@@ -595,7 +596,7 @@ class TheHandParkField(SchemaCase):
         notes = [tuple(row) for row in raw.execute("SELECT * FROM note ORDER BY id")]
         raw.close()
         self.assertEqual(self.migrate_through(self.VERSION).applied, [self.VERSION])
-        connection = sqlite3.connect(self.path)  # 55: `connect` wants 56
+        connection = sqlite3.connect(self.path)  # 55: `connect` wants 57, which moves the hand park
         self.addCleanup(connection.close)
         held = self.HELD
         self.assertEqual(self._hand_parks(connection), [
@@ -629,7 +630,7 @@ class TheHandParkField(SchemaCase):
             (self.P, None, None, [(None, self.BLOCKED), ("retention", "Parked: planning, never run, untouched for 60 days")]))
         comments += ["retention", "retention"]
         self.migrate_through(self.VERSION)
-        connection = sqlite3.connect(self.path)  # 55: `connect` wants 56
+        connection = sqlite3.connect(self.path)  # 55: `connect` wants 57, which moves the hand park
         self.addCleanup(connection.close)
         self.assertEqual(self._hand_parks(connection), [None] * len(comments))
 
@@ -638,7 +639,8 @@ class TheHandParkField(SchemaCase):
 
         self._at_fifty_four((self.P, None, None, [(None, self.BLOCKED)]),
                             (self.P, None, None, [("operator", "Parked by operator")]))
-        self.migrate_through(self.VERSION + 1)  # 56 carries both into the status (sd:11275)
+        self.migrate_through(self.VERSION)
+        migrate(self.path)  # the library opens only the latest schema
         connection = connect(self.path, write=True)
         self.addCleanup(connection.close)
         self.assertEqual((build.hand_park(connection, 1), build.hand_park(connection, 2)), ("", self.HELD))
@@ -667,6 +669,107 @@ class TheHandParkField(SchemaCase):
         self.addCleanup(raw.close)
         self.assertEqual((schema_version(raw), raw.execute("SELECT fields FROM item").fetchall()),
                          (self.VERSION - 1, [("[1]",)]))
+
+
+class TheNoteKindAction(SchemaCase):
+    """Migration 56 (sd:11276): the note kind `followup` becomes `action`, with
+    no alias. Every followup note moves and nothing else on it; the item kind
+    `followup` stays; the CHECK refuses the old word; a replay changes nothing."""
+
+    VERSION = 56
+
+    def _at_fifty_five(self):
+        self.migrate_through(self.VERSION - 1)
+        raw = sqlite3.connect(self.path)
+        item = raw.execute("INSERT INTO item (kind, title, status, created_at, updated_at) "
+                           "VALUES ('followup', 't', 'ready', 't1', 't2')").lastrowid
+        raw.executemany("INSERT INTO note (item, timestamp, kind, body, session, resolved_at) "
+                        "VALUES (?, 't', ?, ?, ?, ?)",
+                        [(item, "followup", "open one", "cron", None), (item, "followup", "done one", None, "t3"),
+                         (item, "comment", "a remark", "operator", None)])
+        raw.commit()
+        raw.close()
+
+    def test_every_followup_note_becomes_an_action_and_nothing_else_moves(self):
+        self._at_fifty_five()
+        self.assertEqual(self.migrate_through(self.VERSION).applied, [self.VERSION])
+        migrate(self.path)  # the library opens only the latest schema
+        connection = connect(self.path, write=True)
+        self.addCleanup(connection.close)
+        self.assertEqual([tuple(row) for row in connection.execute(
+            "SELECT kind, body, session, resolved_at FROM note ORDER BY id")],
+            [("action", "open one", "cron", None), ("action", "done one", None, "t3"),
+             ("comment", "a remark", "operator", None)])
+        self.assertEqual(connection.execute("SELECT kind FROM item").fetchone()[0], "followup")
+        with self.assertRaises(sqlite3.IntegrityError):
+            connection.execute("INSERT INTO note (item, timestamp, kind, body) VALUES (1, 't', 'followup', 'x')")
+        before = [tuple(row) for row in connection.execute("SELECT * FROM note ORDER BY id")]
+        body = dict(schema_module.migrations())[self.VERSION].read_text(encoding="utf-8")
+        connection.executescript("BEGIN;\n" + body + "\nCOMMIT;")
+        self.assertEqual([tuple(row) for row in connection.execute("SELECT * FROM note ORDER BY id")], before)
+
+    def test_the_reverse_returns_the_old_word_and_fifty_five(self):
+        self._at_fifty_five()
+        self.migrate_through(self.VERSION)
+        text = dict(schema_module.migrations())[self.VERSION].read_text(encoding="utf-8")
+        raw = sqlite3.connect(self.path, isolation_level=None)
+        self.addCleanup(raw.close)
+        raw.executescript("\n".join(line[4:] for line in text.splitlines() if line.startswith("--   ")))
+        self.assertEqual(schema_version(raw), self.VERSION - 1)
+        self.assertEqual([row[0] for row in raw.execute("SELECT kind FROM note ORDER BY id")],
+                         ["followup", "followup", "comment"])
+
+    def test_a_read_of_a_store_at_fifty_five_shows_its_followup_notes_as_actions(self):
+        """Review of build/sd-2993: a read-only open of a store not yet migrated filtered on `action`
+        and hid every open followup note. `open_local` shows them as `action` through the
+        connection's temp view (`current_names`), so each reader below, the library's and the
+        dashboard's, reads one word; the file stays unwritten."""
+        from sd_db import reads, reporting, today, workflow  # noqa: PLC0415
+
+        self.migrate_through(self.VERSION - 1)
+        raw = sqlite3.connect(self.path)
+        task = int(raw.execute("INSERT INTO item (kind, title, status, created_at, updated_at) "
+                               "VALUES ('task', 't', 'ready', 't1', 't2')").lastrowid or 0)
+        report = raw.execute("INSERT INTO item (kind, title, status, source, fields, created_at, updated_at) "
+                             "VALUES ('report', 'r', 'planning', 'cron-report', '{\"attention\": false}', "
+                             "'2026-12-01T00:00:00+00:00', 't2')").lastrowid
+        raw.executemany("INSERT INTO note (item, timestamp, kind, body, session) "
+                        "VALUES (?, '2026-12-01T00:00:00+00:00', ?, ?, 'operator')",
+                        [(task, "followup", "still owed"), (task, "comment", "a remark"),
+                         (report, "followup", "check the disk")])
+        raw.commit()
+        raw.close()
+        before = self.path.read_bytes()
+        connection = connect(self.path, write=False)
+        self.addCleanup(connection.close)
+        self.assertEqual([row["body"] for row in reads.open_followups(connection)], ["still owed", "check the disk"])
+        self.assertEqual([row["kind"] for row in reads.brief_notes(connection, [task])], ["action"])
+        self.assertEqual([row["note"] for row in today.followups(connection)], [1, 3])
+        self.assertEqual([note["kind"] for note in workflow.item_state(connection, task)["notes"]],
+                         ["action", "comment"])
+        cutoff = reporting.cutoff("2026-12-02")
+        declined = reporting.clean_reports(connection, before=cutoff, now=datetime(2026, 12, 3, tzinfo=UTC))["declined"]
+        self.assertEqual(declined, [{"id": report, "why": "it has an unresolved action"}])
+        self.assertEqual(connection.execute("SELECT count(*) FROM note WHERE kind = 'followup'").fetchone()[0], 0)
+        connection.close()
+        self.assertEqual(self.path.read_bytes(), before)
+        self.assertEqual(schema_version(sqlite3.connect(self.path)), self.VERSION - 1)
+
+    def test_an_unknown_note_shape_is_refused_and_left_at_fifty_five(self):
+        self._at_fifty_five()
+        old = "'followup', 'decision', 'proposal',"
+        raw = sqlite3.connect(self.path, isolation_level=None)
+        raw.execute("PRAGMA writable_schema = ON")
+        raw.execute("UPDATE sqlite_master SET sql = replace(sql, ?, ?) WHERE name = 'note'",
+                    (old, "'followup', 'other', 'decision', 'proposal',"))
+        raw.execute("PRAGMA writable_schema = RESET")
+        raw.close()
+        with self.assertRaisesRegex(sqlite3.IntegrityError, "migration_056_refuses"):
+            migrate(self.path)
+        raw = sqlite3.connect(self.path)
+        self.addCleanup(raw.close)
+        self.assertEqual((schema_version(raw), raw.execute(
+            "SELECT count(*) FROM note WHERE kind = 'followup'").fetchone()[0]), (self.VERSION - 1, 2))
 
 
 class TheConnection(SchemaCase):

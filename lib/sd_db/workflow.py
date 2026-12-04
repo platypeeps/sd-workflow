@@ -199,7 +199,7 @@ PRODUCED_FIELDS = ("contribution", "skill_review")
 #: constant names the set; `runner.py` spells it inline.
 ACTIVE_BUILDS = ("queued", "running", "ending")
 
-NOTE_KINDS = ("comment", "followup", "question", "decision", "proposal")
+NOTE_KINDS = ("comment", "action", "question", "decision", "proposal")
 TASK_STATUSES = ("planning", "ready", "in_progress", "blocked", "done")
 
 #: The kinds whose status a person moves with the task controls, through the
@@ -1020,7 +1020,7 @@ BUILD_FOLLOWUP = "Build blocked: "
 def machine_followup(note: Mapping[str, Any]) -> bool:
     """Whether `note` is a followup the machine wrote: its writer's session and its exact opening (sd:10407)."""
     body, session = str(note["body"] or ""), note["session"]
-    return note["kind"] == "followup" and (
+    return note["kind"] == "action" and (
         (session == LANE_SESSION and body.startswith(LANE_FOLLOWUPS))
         or (session is None and body.startswith(BUILD_FOLLOWUP)))
 
@@ -1038,7 +1038,7 @@ def stamped_merge(body: object) -> str | None:
 def lane_post_merge(note: Mapping[str, Any]) -> bool:
     """Whether `note` is the lane's `Post-merge: ` followup: a failed target only a covering pass answers.
 
-    No close resolves it, asked (`resolve_followups`, a named followup) or not: a close comes
+    No close resolves it, asked (`resolve_actions`, a named followup) or not: a close comes
     before the target that checks it (sd:10407). It blocks no close and stays owed."""
     return machine_followup(note) and str(note["body"]).startswith(POST_MERGE_FOLLOWUP)
 
@@ -1059,7 +1059,7 @@ def post_merge_owed(connection: sqlite3.Connection, items: Collection[int]) -> l
     marks = ", ".join("?" for _ in numbers)
     found = connection.execute(
         "SELECT note.id, note.body FROM note JOIN item ON item.id = note.item "
-        "WHERE note.kind = 'followup' AND note.resolved_at IS NULL "
+        "WHERE note.kind = 'action' AND note.resolved_at IS NULL "
         "AND note.session = ? AND substr(note.body, 1, ?) = ? AND item.repo IN "
         f"(SELECT repo FROM item WHERE id IN ({marks}) AND repo IS NOT NULL) ORDER BY note.id",
         [LANE_SESSION, len(POST_MERGE_FOLLOWUP), POST_MERGE_FOLLOWUP, *numbers]).fetchall()
@@ -1088,7 +1088,7 @@ def resolve_post_merge(connection: sqlite3.Connection, items: Collection[int],
 def change_status(
     connection: sqlite3.Connection, item: int, target: str, *, who: str,
     reason: str | None = None, expected_revision: str | None = None, session: str | None = None,
-    followups: Collection[int] | None = None, resolve_followups: bool = False,
+    followups: Collection[int] | None = None, resolve_actions: bool = False,
 ) -> dict:
     """Move a task, followup, hand idea or active work item without bypassing delivery authority.
 
@@ -1096,12 +1096,12 @@ def change_status(
     A move to done always resolves the machine's followups, and never the
     lane's post-merge one (`lane_post_merge`, sd:10407). `followups` names the others a delivery settles; the rest stay
     open and owed (sd:9869). A hand close (`followups` None) refuses while any
-    other followup is open, naming each as `resolve followup N`, unless
-    `resolve_followups` is True, as `reporting.acknowledge` does.
+    other followup is open, naming each as `resolve action N`, unless
+    `resolve_actions` is True, as `reporting.acknowledge` does.
     """
     who = _text(who, "who")
-    if type(resolve_followups) is not bool:
-        raise WorkflowError("resolve_followups must be exactly True or False")
+    if type(resolve_actions) is not bool:
+        raise WorkflowError("resolve_actions must be exactly True or False")
     if reason is not None:
         reason = _text(reason, "reason")
     if not isinstance(target, str) or target not in STATUSES:
@@ -1161,7 +1161,7 @@ def change_status(
         allowed = allowed_statuses(connection, item)
         if target not in allowed and not (target == PARKED and allowed):
             # sd:5065: a report closes by acknowledgement; name that way out.
-            way_out = (f"; acknowledge report {item} instead, which can resolve its open followups too"
+            way_out = (f"; acknowledge report {item} instead, which can resolve its open actions too"
                        if row["kind"] == "report" and target == "done" else "")
             raise TransitionRefused(f"{row['kind']} item {item} cannot move to {target} through task controls{way_out}")
         if target == "done" and reason is None:
@@ -1185,14 +1185,14 @@ def change_status(
             # question is not owed work: it waits on the operator's answer,
             # which a close does not give (pack sd:6329).
             open_followups = [note for note in state["notes"]
-                              if note["kind"] == "followup" and not note["resolved_at"]]
-            if followups is None and not resolve_followups:
+                              if note["kind"] == "action" and not note["resolved_at"]]
+            if followups is None and not resolve_actions:
                 blocking = [note["id"] for note in open_followups if not machine_followup(note)]
                 if blocking:
                     raise TransitionRefused(
-                        f"item {item} has open followups; resolve each first: " + "; ".join(f"resolve followup {note}" for note in blocking))
+                        f"item {item} has open actions; resolve each first: " + "; ".join(f"resolve action {note}" for note in blocking))
             owed = [note["id"] for note in open_followups if not lane_post_merge(note) and (
-                done_resolves(note) or (followups is None and resolve_followups)
+                done_resolves(note) or (followups is None and resolve_actions)
                 or note["id"] in (followups or ()))]
             for note in owed:
                 resolve_note(connection, note)
@@ -1203,7 +1203,7 @@ def change_status(
             # sd:9869: Today lists a done item's followup only when its close keeps it, in
             # `fields`, not in the close note's text, which a hand-written reason can forge.
             kept = [note["id"] for note in state["notes"]
-                    if note["kind"] == "followup" and not note["resolved_at"] and note["id"] not in owed]
+                    if note["kind"] == "action" and not note["resolved_at"] and note["id"] not in owed]
             _record_kept(connection, item, row["fields"], kept)
             if kept:
                 held = "kept open notes " + ", ".join(str(note) for note in kept)

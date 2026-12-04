@@ -67,8 +67,16 @@ class TheList(unittest.TestCase):
                          ["line 1: option color is not groups or stale", "line 2: option stale given twice",
                           "line 3: stale is not a whole number of days above 0",
                           "line 4: stale is not a whole number of days above 0",
-                          "line 5: groups is not lower-case group names", "line 6: options need kind statuspage",
+                          "line 5: groups is not lower-case group or component names", "line 6: options need kind statuspage",
                           "line 7: want <name> <kind> <url> [provider] [key=value ...]"])
+
+    def test_groups_names_single_components_as_the_job_reads_them(self):
+        """pack sd:11199: system sd:11438 lets groups= name a leaf component by its slug; Settings says so."""
+        check = settings_screen._list("dashboard.status_services")
+        self.assertEqual(check("cloudflare statuspage https://status.example.test groups=denver-united-states-den,"
+                               "cdn-cache,authoritative-dns,turnstile stale=3\n"), [])
+        self.assertIn("groups=", setting_rows.LISTS["dashboard.status_services"])
+        self.assertIn("component", setting_rows.LISTS["dashboard.status_services"])
 
     def test_a_long_stale_or_a_mistyped_kind_is_its_own_problem(self):
         """pack sd:9756: 5000 digits made int() raise and abort the parse; a mistyped kind blamed the options."""

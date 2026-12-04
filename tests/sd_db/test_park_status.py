@@ -366,13 +366,13 @@ class APublishedPieceSetAsideStaysDone(Case):
 
 
 class TheParkedStatusMigration(SchemaCase):
-    """Migration 56 (sd:11275): each open row with `parked_at` becomes `parked`, its old status, stamp and hand
+    """Migration 57 (sd:11275): each open row with `parked_at` becomes `parked`, its old status, stamp and hand
     line in `fields.park`; a done row stays done, its park closed (`writes.closed_park`); the column goes."""
 
-    VERSION = 56
+    VERSION = 57
     P = "2026-11-20T10:00:00+00:00"
 
-    def _at_fifty_five(self, *rows):
+    def _at_fifty_six(self, *rows):
         """`rows`: (status, parked_at, fields) per item."""
         self.migrate_through(self.VERSION - 1)
         raw = sqlite3.connect(self.path)
@@ -383,7 +383,7 @@ class TheParkedStatusMigration(SchemaCase):
         raw.close()
 
     def test_a_parked_done_piece_stays_done_and_set_aside_and_a_cancelled_one_stays_closed(self):
-        """Review of build/sd-3003: 56 left a done piece with `parked_at` done, which revived it in the piece
+        """Review of build/sd-3003: 57 left a done piece with `parked_at` done, which revived it in the piece
         lists. Lead review round 2: moving it to `parked` hid that it is done from every done reader. A done piece
         keeps done and its park in `fields.piece_park`; a cancelled one stays done, closed for good."""
         self.migrate_through(self.VERSION - 1)
@@ -403,9 +403,9 @@ class TheParkedStatusMigration(SchemaCase):
             ("done", {"completion": {"outcome": "cancelled"}})])
         self.assertTrue(writing.piece_parked(connection.execute("SELECT * FROM item WHERE id = 1").fetchone()))
 
-    def test_a_report_parked_then_acknowledged_on_fifty_five_reopens_into_its_park(self):
-        """Lead review round 4 of build/sd-3003: 56 dropped the park of a done row, so the Undo of a report
-        parked by hand and acknowledged on 55 reopened it active. A done row keeps the closed park acknowledge
+    def test_a_report_parked_then_acknowledged_on_fifty_six_reopens_into_its_park(self):
+        """Lead review round 4 of build/sd-3003: 57 dropped the park of a done row, so the Undo of a report
+        parked by hand and acknowledged on 56 reopened it active. A done row keeps the closed park acknowledge
         now keeps, its `from` the status the newest `-> done` note names, and reopen restores it; the reverse
         returns `parked_at` and the hand line."""
         self.migrate_through(self.VERSION - 1)
@@ -446,7 +446,7 @@ class TheParkedStatusMigration(SchemaCase):
         self.assertEqual(connection.execute("SELECT status FROM item WHERE id = 1").fetchone()[0], "in_progress")
 
     def test_parked_rows_move_to_the_status_and_keep_what_they_left(self):
-        self._at_fifty_five(
+        self._at_fifty_six(
             ("ready", self.P, '{"hand_park": "Parked by operator: hold", "area": "work"}'),
             ("blocked", self.P, None),
             ("planning", self.P, "{}"),
@@ -477,9 +477,9 @@ class TheParkedStatusMigration(SchemaCase):
         with self.assertRaises(sqlite3.IntegrityError):
             connection.execute("UPDATE item SET status = 'paused' WHERE id = 5")
 
-    def test_a_parked_row_whose_fields_are_no_object_refuses_and_stays_at_fifty_five(self):
-        self._at_fifty_five(("ready", self.P, "[1]"))
-        with self.assertRaisesRegex(sqlite3.IntegrityError, "migration_056_refuses"):
+    def test_a_parked_row_whose_fields_are_no_object_refuses_and_stays_at_fifty_six(self):
+        self._at_fifty_six(("ready", self.P, "[1]"))
+        with self.assertRaisesRegex(sqlite3.IntegrityError, "migration_057_refuses"):
             migrate(self.path)
         raw = sqlite3.connect(self.path)
         self.addCleanup(raw.close)
@@ -494,11 +494,11 @@ class TheParkedStatusMigration(SchemaCase):
                           "'''blocked'', ''done''))', '''blocked'',''done''))') WHERE name = 'item'; "
                           "PRAGMA writable_schema = RESET;")
         raw.close()
-        with self.assertRaisesRegex(sqlite3.IntegrityError, "migration_056_refuses"):
+        with self.assertRaisesRegex(sqlite3.IntegrityError, "migration_057_refuses"):
             migrate(self.path)
 
     def test_a_failure_after_the_update_leaves_every_row(self):
-        self._at_fifty_five(("ready", self.P, None))
+        self._at_fifty_six(("ready", self.P, None))
         body = dict(schema_module.migrations())[self.VERSION].read_text(encoding="utf-8")
         broken = body.replace("ALTER TABLE item DROP COLUMN parked_at;", "SELECT no_such_function();")
         raw = sqlite3.connect(self.path, isolation_level=None)
@@ -508,8 +508,8 @@ class TheParkedStatusMigration(SchemaCase):
         raw.execute("ROLLBACK")
         self.assertEqual(raw.execute("SELECT status, parked_at FROM item").fetchall(), [("ready", self.P)])
 
-    def test_the_reverse_returns_to_fifty_five(self):
-        self._at_fifty_five(("ready", self.P, '{"hand_park": "Parked by operator"}'), ("blocked", self.P, None))
+    def test_the_reverse_returns_to_fifty_six(self):
+        self._at_fifty_six(("ready", self.P, '{"hand_park": "Parked by operator"}'), ("blocked", self.P, None))
         raw = sqlite3.connect(self.path)
         raw.execute("INSERT INTO item (kind, title, status, fields, piece, parked_at, created_at, updated_at) "
                     "VALUES ('idea', 't', 'done', '{\"area\": \"home\"}', '2026/p', ?, 't1', 't2')", (self.P,))

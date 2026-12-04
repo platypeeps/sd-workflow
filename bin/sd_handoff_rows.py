@@ -7,7 +7,7 @@ leaves no packet, so the next one starts from nothing. That is the gap item A's
 criterion 29 names: a session killed mid-task and restarted in the same
 directory should begin from the followups it had named, with none lost.
 
-A followup is already a durable row. `sd_db.add_note(kind='followup')` writes
+A followup is already a durable row. `sd_db.add_note(kind='action')` writes
 one, `resolve_note` closes it, and the vocabulary is the `CHECK` on `note.kind`
 rather than anything this pack declares. Nothing here has ever called either,
 which is why the row is a continuity source in name only until this module
@@ -59,7 +59,7 @@ NOT_INSTALLED = (
 #: The kind `sd-note add` writes by default. `add_note` accepts six more and
 #: `transition` owns the seventh; which kinds a resuming session is handed is
 #: `sd_db.note_brief`'s decision (`followup` and `question`), not this one's.
-FOLLOWUP = "followup"
+FOLLOWUP = "action"
 
 
 class RowsRefusal(Exception):

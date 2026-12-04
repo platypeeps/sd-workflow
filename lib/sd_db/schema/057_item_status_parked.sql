@@ -1,4 +1,4 @@
--- A park becomes a status (sd:11275). Up to 55 a park was the
+-- A park becomes a status (sd:11275). Up to 56 a park was the
 -- `item.parked_at` column beside `item.status`, so a row could be "ready,
 -- parked", and each reader of `status = 'ready'` had to test the column
 -- too; the press and auto-pickup built a parked item when one did not
@@ -34,7 +34,7 @@
 -- `parked_at`; no index, trigger or view names it.
 --
 -- Two guards, as in 051. The first, before any write, accepts `item` only
--- with 55's status CHECK, read with its white space dropped (the hand
+-- with 56's status CHECK, read with its white space dropped (the hand
 -- reverse below indents it), and a `parked_at` column, and no row with
 -- `parked_at` set or a `hand_park` key whose `fields` is not a JSON object:
 -- `json_set` would fail on one or drop the park. The second, after the
@@ -42,11 +42,11 @@
 -- `parked_at` in the table, and no parked row without `fields.park.from`.
 -- A refusal fails the guard's own CHECK, in a temporary table, which
 -- aborts the transaction `migrate` wraps the file in and leaves the file
--- at 55 with every row as it was.
+-- at 56 with every row as it was.
 --
 -- The reverse, run by hand with the runner, the dashboard and the serve
--- agent stopped, after `bin/sd-db backup`. It rebuilds `item` in 55's
--- shape, `parked_at` where 55 had it, as a restore check compares column
+-- agent stopped, after `bin/sd-db backup`. It rebuilds `item` in 56's
+-- shape, `parked_at` where 56 had it, as a restore check compares column
 -- order; `legacy_alter_table` keeps the four foreign keys onto `item(id)`
 -- naming `item`, and the indexes come back with the table. A done row's
 -- closed park returns to `parked_at` and `fields.hand_park`; a cancelled
@@ -55,7 +55,7 @@
 --   PRAGMA foreign_keys = OFF;
 --   BEGIN;
 --   PRAGMA legacy_alter_table = ON;
---   ALTER TABLE item RENAME TO item_056;
+--   ALTER TABLE item RENAME TO item_057;
 --   CREATE TABLE item (
 --       id              INTEGER PRIMARY KEY,
 --       kind            TEXT NOT NULL
@@ -100,22 +100,22 @@
 --               WHEN CASE WHEN json_valid(fields) THEN json_type(fields, '$.piece_park') END IS NOT NULL
 --               THEN json_extract(fields, '$.piece_park.at') END,
 --          gate_generation, ready_digest, recurrence, recurrence_anchor, recurrence_lead
---     FROM item_056;
---   DROP TABLE item_056;
+--     FROM item_057;
+--   DROP TABLE item_057;
 --   CREATE INDEX item_by_status ON item (status, kind);
 --   CREATE INDEX item_by_repo ON item (repo, kind);
 --   CREATE UNIQUE INDEX item_by_external ON item (source, external_id)
 --       WHERE external_id IS NOT NULL;
 --   CREATE UNIQUE INDEX item_by_piece ON item(repo, piece) WHERE piece IS NOT NULL;
 --   PRAGMA legacy_alter_table = OFF;
---   PRAGMA user_version = 55;
+--   PRAGMA user_version = 56;
 --   COMMIT;
 --   PRAGMA foreign_keys = ON;
 
-CREATE TEMP TABLE migration_056_guard (
-    refused TEXT CONSTRAINT migration_056_refuses_an_unknown_item_shape CHECK (refused IS NULL)
+CREATE TEMP TABLE migration_057_guard (
+    refused TEXT CONSTRAINT migration_057_refuses_an_unknown_item_shape CHECK (refused IS NULL)
 );
-INSERT INTO migration_056_guard
+INSERT INTO migration_057_guard
 SELECT 'item'
  WHERE NOT EXISTS (
      SELECT 1 FROM sqlite_master
@@ -124,7 +124,7 @@ SELECT 'item'
                   'CHECK(statusIN(''planning'',''ready'',''in_progress'',''ready_to_send'',''blocked'',''done''))')
         AND instr(sql, '''blocked'', ''done''))')
         AND instr(sql, 'parked_at TEXT'));
-INSERT INTO migration_056_guard
+INSERT INTO migration_057_guard
 SELECT 'item ' || id
   FROM item
  WHERE (parked_at IS NOT NULL
@@ -185,7 +185,7 @@ UPDATE item
 
 ALTER TABLE item DROP COLUMN parked_at;
 
-INSERT INTO migration_056_guard
+INSERT INTO migration_057_guard
 SELECT 'item'
  WHERE NOT EXISTS (
      SELECT 1 FROM sqlite_master
@@ -198,9 +198,9 @@ SELECT 'item'
      SELECT 1 FROM item
       WHERE status = 'parked'
         AND json_extract(fields, '$.park.from') IS NULL);
-DROP TABLE migration_056_guard;
+DROP TABLE migration_057_guard;
 
 -- `writable_schema` leaves the schema cookie untouched, so a connection that is
 -- already open would keep the old CHECK; this pair bumps it, as 051's does.
-CREATE TABLE migration_056_cookie (x INTEGER);
-DROP TABLE migration_056_cookie;
+CREATE TABLE migration_057_cookie (x INTEGER);
+DROP TABLE migration_057_cookie;

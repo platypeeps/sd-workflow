@@ -326,9 +326,9 @@ class TheSections(TodayCase):
         # A plain question from before pack sd:6708, which `add_note` now refuses.
         self.connection.execute("INSERT INTO note (item, timestamp, kind, body) VALUES (?, ?, 'question', ?)",
                                 (asked, "2026-10-01T00:00:00+00:00", "A plain question"))
-        chase = add_note(self.connection, asked, "followup", "Chase the vendor")
+        chase = add_note(self.connection, asked, "action", "Chase the vendor")
         report = self.item("Report", kind="report", fields={"attention": "two stale rows"})
-        add_note(self.connection, report, "followup", "The report's own")
+        add_note(self.connection, report, "action", "The report's own")
         self.assertEqual([(row["id"], row["note"], row["title"]) for row in today.decisions(self.connection)],
                          [(asked, decision, "Which store?")])
         self.assertEqual([(row["id"], row["note"]) for row in today.followups(self.connection)], [(asked, chase)])
@@ -339,9 +339,9 @@ class TheSections(TodayCase):
         """Pack sd:6329: a close answers no question; the followups it owed go."""
         asked = self.item("Asked")
         decision = add_note(self.connection, asked, "question", "Move all 45?\nOption: Approve all (Recommended)\nOption: Videos only")
-        add_note(self.connection, asked, "followup", "Chase the vendor")
+        add_note(self.connection, asked, "action", "Chase the vendor")
         workflow.change_status(self.connection, asked, "done", who="operator", reason="landed",
-                               resolve_followups=True)
+                               resolve_actions=True)
         self.assertEqual([(row["id"], row["note"], row["status"]) for row in today.decisions(self.connection)],
                          [(asked, decision, "done")])
         self.assertEqual(today.followups(self.connection), [])
@@ -514,15 +514,15 @@ class TheLanedBlockedBuild(TodayCase):
         number = self.item(title, repo=APP, status="blocked")
         ident = create_build(self.connection, item=number, role="author", status="blocked")
         self.connection.execute("UPDATE build SET scope = 'build', queued_at = ? WHERE id = ?", (WHEN, ident))
-        build = add_note(self.connection, number, "followup", f"{workflow.BUILD_FOLLOWUP}review blocked.")
-        person = add_note(self.connection, number, "followup", f"{workflow.BUILD_FOLLOWUP}typed by a person",
+        build = add_note(self.connection, number, "action", f"{workflow.BUILD_FOLLOWUP}review blocked.")
+        person = add_note(self.connection, number, "action", f"{workflow.BUILD_FOLLOWUP}typed by a person",
                           session="operator-session")
         return number, build, person
 
     def shown(self):
         found = today.sections(self.connection, now=NOW)
         return ({row["id"] for row in found["queues"] if row["queue"] == "build"},
-                {row["id"] for row in found["blocked"]}, {row["note"] for row in found["followups"]})
+                {row["id"] for row in found["blocked"]}, {row["note"] for row in found["actions"]})
 
     def test_a_live_lane_entry_hides_its_items_blocked_build_rows(self):
         lead, lead_build, lead_person = self.blocked_build("Bundle lead")
@@ -561,7 +561,7 @@ class TheLanedBlockedBuild(TodayCase):
         number, build, _ = self.blocked_build("Laned")
         self.lane("example-owner/app", "e1", item=number, status="pending")
         other = self.item("Chased", repo=APP)
-        notes = [add_note(self.connection, other, "followup", f"Chase {index}", session="operator-session")
+        notes = [add_note(self.connection, other, "action", f"Chase {index}", session="operator-session")
                  for index in range(199)]  # with the person's, 200 to show
         shown = [row["note"] for row in today.followups(self.connection)]
         self.assertNotIn(build, shown)
@@ -587,11 +587,11 @@ class TheLandingProjection(TodayCase):
     def readers(self):
         found = today.sections(self.connection, now=NOW)
         return {name: {row["id"]: row["status"] for row in found[name]}
-                for name in ("work", "planned", "followups", "decisions")}
+                for name in ("work", "planned", "actions", "decisions")}
 
     def blocked(self, title, due):
         number = self.item(title, repo=APP, status="blocked", due=due)
-        add_note(self.connection, number, "followup", f"Chase {title}", session="operator-session")
+        add_note(self.connection, number, "action", f"Chase {title}", session="operator-session")
         add_note(self.connection, number, "question", "Which?\nOption: a (Recommended)\nOption: b")
         return number
 
@@ -604,7 +604,7 @@ class TheLandingProjection(TodayCase):
                 shown = self.readers()
                 self.assertEqual(shown["work"][lead], "landing")
                 self.assertEqual(shown["planned"][member], "landing")
-                for name in ("followups", "decisions"):
+                for name in ("actions", "decisions"):
                     self.assertEqual((shown[name][lead], shown[name][member]), ("landing", "landing"), name)
                 stored = [row["status"] for row in reads.items_by_ids(self.connection, [lead, member]).values()]
                 self.assertEqual(stored, ["blocked", "blocked"], "the projection writes no status")
@@ -783,7 +783,7 @@ class TheHubRequests(TodayCase):
     def test_a_followup_note_on_a_request_stays_a_followup(self):
         """Followups leaves out a report's own followups only; a request is no report."""
         asked = self.request()
-        add_note(self.connection, asked, "followup", "Ask the hub again on Friday")
+        add_note(self.connection, asked, "action", "Ask the hub again on Friday")
         self.assertEqual([row["id"] for row in today.followups(self.connection)], [asked])
 
 
@@ -793,7 +793,7 @@ class TheRepositoryFilter(TodayCase):
     def test_every_section_keeps_only_the_named_repositories(self):
         mine, theirs, loose = self.item("Mine", repo=APP), self.item("Theirs", repo=LIB), self.item("Loose")
         for item in (mine, theirs, loose):
-            add_note(self.connection, item, "followup", f"Chase {item}")
+            add_note(self.connection, item, "action", f"Chase {item}")
             add_note(self.connection, item, "question", f"Pick {item}\nOption: A (Recommended)\nOption: B")
         self.lane("example-owner/app", "a", item=mine, status="pending", position=1)
         self.lane("example-owner/lib", "b", item=theirs, status="pending", position=2)
@@ -801,7 +801,7 @@ class TheRepositoryFilter(TodayCase):
         stuck = [self.item(f"Stuck {repo}", repo=repo, status="blocked") for repo in (APP, LIB)]
         free = [self.item(f"Free {repo}", repo=repo) for repo in (APP, LIB)]
         found = today.sections(self.connection, repos=[APP], now=NOW)
-        self.assertEqual([row["id"] for row in found["followups"]], [mine])
+        self.assertEqual([row["id"] for row in found["actions"]], [mine])
         self.assertEqual([row["id"] for row in found["decisions"]], [mine])
         self.assertEqual([(row["id"], row["repo"]) for row in found["landing"]["entries"]], [(mine, APP)])
         self.assertEqual([row["id"] for row in found["planned"]], [planned[0]])
@@ -809,16 +809,16 @@ class TheRepositoryFilter(TodayCase):
         self.assertEqual([row["id"] for row in found["unscheduled"]], [free[0]])
         both = today.sections(self.connection, repos=[APP, LIB], now=NOW)
         self.assertEqual({row["repo"] for row in both["unscheduled"]}, {APP, LIB})
-        self.assertEqual(len(today.sections(self.connection, now=NOW)["followups"]), 3)
+        self.assertEqual(len(today.sections(self.connection, now=NOW)["actions"]), 3)
 
     def test_a_repositorys_rows_list_past_the_fleets_note_cap(self):
         """pack sd:7400: the filter runs before `open_notes`' 200-row cap, so 200 older rows elsewhere hide none."""
         busy = self.item("Busy", repo=APP)
         for n in range(200):
-            add_note(self.connection, busy, "followup", f"Chase {n}")
+            add_note(self.connection, busy, "action", f"Chase {n}")
             add_note(self.connection, busy, "question", f"Pick {n}\nOption: A (Recommended)\nOption: B")
         mine = self.item("Mine", repo=LIB)
-        chase = add_note(self.connection, mine, "followup", "Chase the vendor")
+        chase = add_note(self.connection, mine, "action", "Chase the vendor")
         decision = add_note(self.connection, mine, "question", "Which store?\nOption: Pack (Recommended)\nOption: Rows")
         self.assertEqual([row["note"] for row in today.followups(self.connection, repos=[LIB])], [chase])
         self.assertEqual([row["note"] for row in today.decisions(self.connection, repos=[LIB])], [decision])
@@ -828,9 +828,9 @@ class TheRepositoryFilter(TodayCase):
         """pack sd:7415: a report's own followups are no rows, so 200 of them fill no cap that hides one."""
         report = self.item("Failing job", repo=APP, kind="report", fields={"attention": "look"})
         for n in range(200):
-            add_note(self.connection, report, "followup", f"Chase {n}")
+            add_note(self.connection, report, "action", f"Chase {n}")
         mine = self.item("Mine", repo=APP)
-        chase = add_note(self.connection, mine, "followup", "Chase the vendor")
+        chase = add_note(self.connection, mine, "action", "Chase the vendor")
         self.assertEqual([row["note"] for row in today.followups(self.connection)], [chase])
         self.assertEqual([row["note"] for row in today.followups(self.connection, repos=[APP])], [chase])
 
@@ -855,7 +855,7 @@ class TheRepositoryFilter(TodayCase):
         """pack sd:6488: `sd today --only fleet` passes None, the key of an item in no repository."""
         for repo in (APP, None):
             item = self.item(f"Open {repo}", repo=repo)
-            add_note(self.connection, item, "followup", f"Chase {item}")
+            add_note(self.connection, item, "action", f"Chase {item}")
             add_note(self.connection, item, "question", f"Pick {item}\nOption: A (Recommended)\nOption: B")
             self.item(f"Report {repo}", repo=repo, kind="report", fields={"attention": "look"})
             self.item(f"Due {repo}", repo=repo, due="2026-09-09")
@@ -863,14 +863,14 @@ class TheRepositoryFilter(TodayCase):
             # A lane entry of a repository no row registers has no key: it is no fleet row.
             self.lane("example-owner/unregistered", f"e{item}", item=item, status="pending", position=item)
         found = today.sections(self.connection, repos=[None], now=NOW)
-        for key in ("attention", "decisions", "followups", "planned", "blocked", "unscheduled"):
+        for key in ("attention", "decisions", "actions", "planned", "blocked", "unscheduled"):
             with self.subTest(section=key):
                 self.assertTrue(found[key])
                 self.assertEqual({row["repo"] for row in found[key]}, {None})
         self.assertEqual(found["landing"]["entries"], [])
         both = today.sections(self.connection, repos=[APP, None], now=NOW)
-        self.assertEqual({row["repo"] for row in both["followups"]}, {APP, None})
-        self.assertEqual(both["summary"]["followups"], 2)
+        self.assertEqual({row["repo"] for row in both["actions"]}, {APP, None})
+        self.assertEqual(both["summary"]["actions"], 2)
 
 
 class TheSatellite(unittest.TestCase):
@@ -888,20 +888,20 @@ class TheSatellite(unittest.TestCase):
             hub.execute("UPDATE repo SET lane_host = 'build-2' WHERE path = ?", (APP,))
             mine = create_item(hub, kind="task", title="Mine", repo=APP)
             theirs = create_item(hub, kind="task", title="Hub's", repo=LIB)
-            failed = add_note(hub, mine, "followup", "Lane failed in prepare at aaaaaaaaaaaa: a blocking finding")
-            add_note(hub, theirs, "followup", "Lane failed in merge at bbbbbbbbbbbb: refused")
-            closed = add_note(hub, mine, "followup", "Lane failed in prepare at cccccccccccc: an older failure")
+            failed = add_note(hub, mine, "action", "Lane failed in prepare at aaaaaaaaaaaa: a blocking finding")
+            add_note(hub, theirs, "action", "Lane failed in merge at bbbbbbbbbbbb: refused")
+            closed = add_note(hub, mine, "action", "Lane failed in prepare at cccccccccccc: an older failure")
             hub.execute("UPDATE note SET resolved_at = ? WHERE id = ?", (WHEN, closed))
         finally:
             hub.close()
         satellite: Any = served.connect()  # `sd today` takes either kind of connection
         self.addCleanup(satellite.close)
         own = today.sections(satellite, repos=[APP], now=NOW)
-        self.assertEqual([(row["id"], row["note"], row["title"]) for row in own["followups"]],
+        self.assertEqual([(row["id"], row["note"], row["title"]) for row in own["actions"]],
                          [(mine, failed, "Lane failed in prepare at aaaaaaaaaaaa: a blocking finding")])
-        self.assertEqual(own["summary"]["followups"], 1)
+        self.assertEqual(own["summary"]["actions"], 1)
         # `sd today` with no `--only` reads every repository: the hub's lane and the satellite's alike.
-        self.assertEqual({row["id"] for row in today.sections(satellite, now=NOW)["followups"]}, {mine, theirs})
+        self.assertEqual({row["id"] for row in today.sections(satellite, now=NOW)["actions"]}, {mine, theirs})
 
 
 if __name__ == "__main__":

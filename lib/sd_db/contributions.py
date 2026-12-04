@@ -574,7 +574,7 @@ def _publish_attention(connection, state, attention, item=None) -> None:
             continue
         notice = {"status": "pending", "event": event, "created_at": now()}
         if item is not None:
-            notice["note_id"] = add_note(connection, item, "followup", event["reason"] +
+            notice["note_id"] = add_note(connection, item, "action", event["reason"] +
                                         ("\n" + event["url"] if event.get("url") else ""), session=OBSERVER)
         state["notifications"][event["id"]] = notice
 
@@ -679,7 +679,7 @@ def _close_merged(connection, row: dict, metadata: dict, value: dict, merged: st
     try:
         why = _merge_close_refusal(connection, row, metadata, metadata["pull_url"], value.get("opened_at"))
         if why is None:
-            change_status(connection, item, "done", who=OBSERVER, resolve_followups=True,
+            change_status(connection, item, "done", who=OBSERVER, resolve_actions=True,
                           reason=f"{merged}; its commit says Closes: sd:{item}")
             return
     except (WorkflowError, TransitionRefused) as error:
@@ -700,7 +700,7 @@ def _merge_close_refusal(connection, row: dict, metadata: dict, url: str, opened
         return f"its status is {status}"
     if (metadata.get("blocked_on") or "").strip():
         return f"it is blocked on: {metadata['blocked_on'].strip()}"
-    followup = connection.execute("SELECT id FROM note WHERE item = ? AND kind = 'followup' AND resolved_at IS NULL "
+    followup = connection.execute("SELECT id FROM note WHERE item = ? AND kind = 'action' AND resolved_at IS NULL "
                                   "ORDER BY id LIMIT 1", (item,)).fetchone()
     if followup is not None:
         return f"open followup #{followup['id']}"
@@ -1058,7 +1058,7 @@ def _history(connection, item, url, state) -> tuple[list[tuple[str, str, str]], 
         events.append((created, 0))
     raised = {notice.get("note_id") for notice in snapshot(connection, "github:" + url)["notifications"].values()
               if isinstance(notice, dict)}
-    for note in connection.execute("SELECT id, timestamp, resolved_at FROM note WHERE item = ? AND kind = 'followup' "
+    for note in connection.execute("SELECT id, timestamp, resolved_at FROM note WHERE item = ? AND kind = 'action' "
                                    "AND session = ? ORDER BY id", (item, OBSERVER)):
         if note["id"] not in raised or not instant(note["timestamp"]):
             continue

@@ -127,7 +127,7 @@ class BrowserActions(BrowserSession):
             self.assertEqual(status, 200)
             self.assertIn(item, [row["id"] for row in reads.today_items(self.connection, now=self.now)])
             status, _, state = self.post(f"/api/items/{item}/notes", {
-                "revision": state["revision"], "body": "Bring results", "kind": "followup"})
+                "revision": state["revision"], "body": "Bring results", "kind": "action"})
             self.assertEqual(status, 200)
             note = state["note"]["id"]
             status, _, state = self.post(f"/api/notes/{note}/resolve", {"revision": state["revision"]})

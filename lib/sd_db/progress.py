@@ -279,7 +279,7 @@ def cancel_work(
         asked = [note["id"] for note in state["notes"] if note["kind"] == "question" and not note["resolved_at"]]
         # sd:11086: a cancel settles the machine's followups as a done move does (`done_resolves`);
         # a person's and the lane's `Post-merge: ` stay open, kept for Today (sd:9869).
-        followups = [note for note in state["notes"] if note["kind"] == "followup" and not note["resolved_at"]]
+        followups = [note for note in state["notes"] if note["kind"] == "action" and not note["resolved_at"]]
         owed = [note["id"] for note in followups if done_resolves(note)]
         kept = [note["id"] for note in followups if not done_resolves(note)]
         if kept:
@@ -474,7 +474,7 @@ def _complete_delivery(connection: sqlite3.Connection, item: int, revision: str,
         # sd:9869: a delivery answers none of a person's followups, so Today keeps each open one,
         # read from `fields` as `workflow.change_status` writes it for a task. The machine's own
         # (a build's block, a lane failure) the delivery settles; a post-merge one waits on a pass (sd:10407).
-        open_followups = [note for note in state["notes"] if note["kind"] == "followup" and not note["resolved_at"]]
+        open_followups = [note for note in state["notes"] if note["kind"] == "action" and not note["resolved_at"]]
         for note in open_followups:
             if done_resolves(note):
                 resolve_note(connection, note["id"])

@@ -138,18 +138,22 @@ def claim(connection, *, owner: str, available: dict) -> dict | None:
     unreleased (one at a time) or the machine has no room. A queued draft
     whose item left `planning`, or whose repository turned ineligible, ends
     `cancelled` with a note, and the claim goes on to the next; so does a
-    queued design run its item's pause now holds (`build.paused`).
+    queued design run its item's pause now holds (`build.paused`). A queued
+    run of a paused repository (`build.paused_repos`) stays queued, skipped.
     """
     with transaction(connection):
         if restoration_pending(connection) or available.get("why") or available.get("machine", 0) <= 0:
             return None
         if running(connection):
             return None
+        # A paused repository's drafts and design runs stay queued, unclaimed, until Resume (sd:11820).
+        halted = build.paused_repos(connection)["paused"]
         while True:
-            row = connection.execute(
-                "SELECT build.id, build.item, item.status FROM build JOIN item ON item.id = build.item "
+            row = next((found for found in connection.execute(
+                "SELECT build.id, build.item, item.status, item.repo FROM build JOIN item ON item.id = build.item "
                 "WHERE build.status = 'queued' AND build.scope = ? "
-                "ORDER BY build.queued_at, build.id LIMIT 1", (SCOPE,)).fetchone()
+                "ORDER BY build.queued_at, build.id", (SCOPE,)).fetchall()
+                if not build.is_paused(halted, found["repo"])), None)
             if row is None:
                 return None
             refused = _refusal(connection, row)
@@ -213,7 +217,7 @@ def _open(connection, build_id: int, *, owner: str, stamp: str) -> str:
 def parse(result: object) -> tuple[str, list[str]] | None:
     """The spec and the question notes of a draft's reply, or None for anything else (it writes no note).
 
-    The reply starts with `## Spec`, which holds text; an optional
+    The reply's first heading is `## Spec`, which holds text (any line before it is dropped); an optional
     `## Questions` follows with at most `QUESTIONS_MAX` questions, each its
     text and then two or more `Option:` lines, one recommended (pack
     sd:6708). A Questions section that says
@@ -232,7 +236,9 @@ def parse(result: object) -> tuple[str, list[str]] | None:
                 return None
             sections[current] = []
         elif current is None:
-            return None
+            if line.lstrip().startswith(("```", "~~~")):
+                return None  # a fenced example: its heading is no reply heading
+            continue  # narration before the first heading is no part of the reply (sd:12173)
         else:
             sections[current].append(line.rstrip())
     if list(sections)[:1] != ["spec"]:
@@ -404,7 +410,7 @@ def _block(connection, build, reason: str, stamp: str, *, note: bool) -> None:
     connection.execute("UPDATE build SET status = 'blocked', ended = ?, result = ? WHERE id = ?",
                        (stamp, reason, build["id"]))
     if note:
-        add_note(connection, build["item"], "followup",
+        add_note(connection, build["item"], "action",
                  f"{BLOCKED} {reason}. Read the log, then write the spec by hand or capture the item again.")
 
 

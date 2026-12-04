@@ -24,6 +24,7 @@ from sd_db.errors import BackupError, SdDbError
 from sd_db.migrate import initialise
 from sd_db.workflow import WorkflowError, item_state
 from sd_db.writes import (
+    SettingStale,
     add_note,
     create_build,
     create_item,
@@ -996,6 +997,54 @@ class Claim(Case):
         with mock.patch.object(build, "descendant_groups", return_value=None):
             self.assertTrue(build.kill_group(gone.pid))
 
+    def test_a_paused_repository_keeps_its_build_queued_while_another_claims(self):
+        """sd:11820: a paused repository's queued build is not claimed while another's is; Resume claims it."""
+        held, other = self.item(), self.item(repo=B)
+        build.queue(self.db, [held], who="operator")
+        build.queue(self.db, [other], who="operator")
+        state = build.set_paused(self.db, A, True, by="operator")
+        self.assertEqual(list(state["paused"]), [A])
+        self.assertEqual(state["paused"][A]["by"], "operator")
+        self.assertEqual([m["item"] for m in self.claim()["members"]], [other])
+        self.assertIsNone(self.claim(), "the paused repository's build waits")
+        self.assertEqual(self.count("SELECT COUNT(*) FROM build WHERE item = ? AND status = 'queued'", held), 1)
+        self.assertEqual(build.set_paused(self.db, A, False, by="operator")["paused"], {})
+        self.assertEqual([m["item"] for m in self.claim()["members"]], [held])
+
+    def test_a_design_pressed_in_a_paused_repository_queues_and_its_design_run_waits(self):
+        """sd:11820 review: a design item's press queues a design run (`draft.queue_design`), which the
+        draft claim started whatever the pause; it waits queued until Resume."""
+        build.set_paused(self.db, A, True, by="operator")
+        item = self.item(fields={"work_kind": "design"})
+        [run] = build.queue(self.db, [item], who="operator")
+        self.assertEqual(run["scope"], build.DRAFT)
+        self.assertIsNone(draft.claim(self.db, owner="fixture", available=build.room(self.db, **IDLE)))
+        self.assertEqual(self.db.execute("SELECT status FROM build WHERE id = ?", (run["id"],)).fetchone()[0],
+                         "queued")
+        build.set_paused(self.db, A, False, by="operator")
+        claimed = draft.claim(self.db, owner="fixture", available=build.room(self.db, **IDLE))
+        assert claimed is not None
+        self.assertEqual(claimed["build"], run["id"])
+
+    def test_pickup_skips_a_paused_repository_and_its_press_holds_no_other(self):
+        """sd:11820: pickup takes no ready item of a paused repository, and its queued press, which the claim
+        leaves, holds no pickup of another repository."""
+        held, other = self.item(), self.item(repo=B)
+        build.queue(self.db, [self.item()], who="operator")
+        build.set_paused(self.db, A, True, by="operator")
+        build.set_pickup(self.db, True)
+        self.assertEqual(build.pickup(self.db, build.room(self.db, **IDLE)), [other])
+        self.assertNotIn(held, [row["id"] for row in build.eligible(self.db)])
+
+    def test_a_pause_names_a_registered_repository_and_binds_to_the_value_read(self):
+        """sd:11820: an unknown path refuses; a write bound to a value that moved since writes nothing."""
+        with self.assertRaises(build.BuildRefused):
+            build.set_paused(self.db, "/fixture/unknown", True, by="operator")
+        build.set_paused(self.db, A, True, by="operator")
+        with self.assertRaises(SettingStale):
+            build.set_paused(self.db, B, True, by="operator", before=None)
+        self.assertEqual(list(build.paused_repos(self.db)["paused"]), [A])
+
     def test_pickup_queues_an_unmanaged_task(self):
         """Pack sd:7868: auto-pickup, once on, picks what a press takes."""
         upsert_repo(self.db, "/fixture/gh", remote="https://github.com/owner/third-party", managed=0)
@@ -1401,7 +1450,7 @@ class Writes(Case):
         """sd:11248: the skipped member gets no `Build blocked` followup, and a report that names it not at all
         still says it was skipped."""
         self.skip(self.items[1])
-        followups = self.db.execute("SELECT body FROM note WHERE item = ? AND kind = 'followup'",
+        followups = self.db.execute("SELECT body FROM note WHERE item = ? AND kind = 'action'",
                                     (self.items[1],)).fetchall()
         self.assertEqual(followups, [])
         reason = self.db.execute("SELECT body FROM note WHERE item = ? AND kind = 'status_change' ORDER BY id DESC",
@@ -1942,7 +1991,7 @@ class Reap(Case):
         self.assertEqual(settled[0]["retry"], None)
         self.assertEqual([m["status"] for m in build.run(self.db, retry)["members"]], ["blocked", "blocked"])
         self.assertEqual(self.statuses(self.items), ["blocked", "blocked"])
-        note = self.db.execute("SELECT body FROM note WHERE item = ? AND kind = 'followup'", (self.items[0],)).fetchone()
+        note = self.db.execute("SELECT body FROM note WHERE item = ? AND kind = 'action'", (self.items[0],)).fetchone()
         self.assertIn("lost at step building", note["body"])
         self.assertIn(row["work_path"], note["body"])
         self.assertEqual(self.count("SELECT COUNT(*) FROM runner_lease WHERE released_at IS NULL"), 0)
@@ -2809,7 +2858,7 @@ class Reap(Case):
         self.ended(builder_pgid=777, builder_start=START, supervisor_pid=4242, supervisor_pgid=4242,
                    supervisor_start=START)
         build.reap(self.db, probe=Probe(group=True), kill=Kill(self.db, gone=False))
-        notes = self.count("SELECT COUNT(*) FROM note WHERE kind = 'followup'")
+        notes = self.count("SELECT COUNT(*) FROM note WHERE kind = 'action'")
         for probe in (Probe(group=True), Probe(alive=None, group=None)):
             kill = Kill(self.db)
             self.assertEqual(build.reap(self.db, probe=probe, kill=kill), [])
@@ -2821,7 +2870,7 @@ class Reap(Case):
         self.assertEqual((row["outcome"], row["released_at"] is not None, kill.calls), ("blocked", True, []))
         self.assertEqual(self.count("SELECT COUNT(*) FROM runner_lease WHERE released_at IS NULL"), 0)
         self.assertEqual(self.count("SELECT COUNT(*) FROM runner_run"), 1, "no retry")
-        self.assertEqual(self.count("SELECT COUNT(*) FROM note WHERE kind = 'followup'"), notes, "no new followup")
+        self.assertEqual(self.count("SELECT COUNT(*) FROM note WHERE kind = 'action'"), notes, "no new followup")
 
     def held(self):
         """The bundle's run held (a survivor of SIGKILL), and both items moved back to ready by the operator."""
@@ -2940,7 +2989,7 @@ class Reap(Case):
         self.assertEqual([row["retry"] for row in settled], [None])
         self.assertEqual(self.count("SELECT COUNT(*) FROM runner_run"), 1)
         self.assertEqual(self.statuses(self.items), ["blocked", "blocked"])
-        note = self.db.execute("SELECT body FROM note WHERE item = ? AND kind = 'followup'", (self.items[0],)).fetchone()
+        note = self.db.execute("SELECT body FROM note WHERE item = ? AND kind = 'action'", (self.items[0],)).fetchone()
         self.assertIn("builder group 777", note["body"])
 
     def test_an_empty_group_and_a_gone_supervisor_are_gone(self):
@@ -3208,7 +3257,7 @@ class Park(Case):
                     builder_pgid=777, builder_start=START)
         quoted = ", ".join(f"sd:{item}" for item in self.items)
         build.end(self.db, self.bundle["id"], "blocked", f"local review blocking: it says '{build.ASKED}{quoted}'")
-        followups = [self.count("SELECT COUNT(*) FROM note WHERE item = ? AND kind = 'followup'", item)
+        followups = [self.count("SELECT COUNT(*) FROM note WHERE item = ? AND kind = 'action'", item)
                      for item in self.items]
         self.assertEqual(followups, [1, 1])
         build.reap(self.db, probe=Probe(alive=False, group=False), kill=Kill(self.db))
@@ -3221,7 +3270,7 @@ class Park(Case):
         build.end(self.db, self.bundle["id"], "blocked", build.ASKED + ", ".join(f"sd:{i}" for i in self.items))
 
     def followups(self):
-        return [self.count("SELECT COUNT(*) FROM note WHERE item = ? AND kind = 'followup'", item)
+        return [self.count("SELECT COUNT(*) FROM note WHERE item = ? AND kind = 'action'", item)
                 for item in self.items]
 
     def test_a_question_block_parks_none_after_a_member_moves_to_planning(self):

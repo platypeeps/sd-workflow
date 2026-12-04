@@ -412,7 +412,7 @@ class TheCleanReport(PruneCase):
 
     def test_a_clean_report_with_an_open_followup_waits_for_the_person(self):
         item = self.report(days=30)
-        followup = add_note(self.db, item, "followup", "look at this", session="user")
+        followup = add_note(self.db, item, "action", "look at this", session="user")
         self.assertEqual(settle_clean_reports(self.db, now=NOW), 0)
         self.assertEqual(self.status_of(item), "planning")
         # Resolved, the followup no longer holds it.
@@ -452,7 +452,7 @@ class TheCleanReport(PruneCase):
         @contextmanager
         def followup_lands_first(connection):
             if not connection.in_transaction:
-                add_note(other, item, "followup", "one more thing", session="user")
+                add_note(other, item, "action", "one more thing", session="user")
             with real(connection) as inner:
                 yield inner
 
@@ -530,7 +530,7 @@ class AnUnreadableReport(PruneCase):
         self.assertEqual((self.status_of(broken), self.status_of(clean)), ("planning", "done"))
         self.assertIs(fields["attention"], True)
         followups = [note for note in workflow.item_state(self.db, row["id"])["notes"]
-                     if note["kind"] == "followup" and not note["resolved_at"]]
+                     if note["kind"] == "action" and not note["resolved_at"]]
         self.assertEqual(len(followups), 1)
         line = f"1 report(s) in planning have unreadable fields: fleet sd:{broken}"
         self.assertIn(line + "\n", text)
