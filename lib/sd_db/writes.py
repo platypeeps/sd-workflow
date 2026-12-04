@@ -468,7 +468,14 @@ def _transition(
         if target == "done":
             cancel_done_lane(connection, item, stamp, f"item {item} moved to done by {who}")
         note = f"{current} -> {target} by {who}"
-        if reason:
+        if reason and target == PARKED:
+            # A park's reason is typed text, and readers match phrases in status notes (`delivered at <commit>`,
+            # `-> done`): it goes in a comment, which none of them read, never in the status note (sd:11275).
+            if hand is None:
+                connection.execute(
+                    "INSERT INTO note (item, timestamp, kind, body, session) VALUES (?, ?, 'comment', ?, ?)",
+                    (item, stamp, f"Parked by {who}: {reason}", session or who))
+        elif reason:
             note += f": {reason}"
         if current == "done":
             # Read when the rule runs: `workflow` imports this module.

@@ -191,6 +191,34 @@ class ParkStatus(Case):
             change_status(self.db, item, "planning", who="operator", restore={"from": "ready", "at": at})
         self.assertEqual((self.raw([item]), park_of(self.db, item)), (["ready"], None))
 
+    def test_a_park_reason_is_no_text_a_status_reader_matches(self):
+        """Lead re-review of build/sd-3003: a park reason is typed, and readers match phrases in status-change
+        notes (`delivered at <sha>` in the close guard, the lane's owed close and Today's delivered list; `-> done`
+        in Today's closed list). The reason rides in a comment; the status note names the move and who made it."""
+        from sd_db import today
+
+        sha = "b" * 40
+        reason = f"Waiting for dependency delivered at {sha}; ready -> done"
+        for how in ("status", "edit", "writes"):
+            with self.subTest(how=how):
+                item = self.item(kind="task")
+                self.db.execute("UPDATE item SET branch = 'fleet/fixture-sd1' WHERE id = ?", (item,))
+                if how == "status":
+                    change_status(self.db, item, "parked", who="operator", reason=reason)
+                elif how == "edit":
+                    edit_item(self.db, item, {"parked": True}, who="operator", park_reason=reason)
+                else:
+                    writes.park(self.db, item, who="operator", reason=reason)
+                notes = self.db.execute("SELECT kind, body FROM note WHERE item = ? ORDER BY id", (item,)).fetchall()
+                self.assertEqual([body for kind, body in notes if kind == "status_change"][1:],
+                                 ["ready -> parked by operator"])
+                self.assertEqual([body for kind, body in notes if reason in body],
+                                 [f"Parked by operator: {reason}"])
+                with self.assertRaisesRegex(TransitionRefused, "no merge of it is recorded"):
+                    change_status(self.db, item, "done", who="operator")
+                self.assertEqual(self.raw([item]), ["parked"])
+        self.assertEqual((today.delivered(self.db), today.closed_by_hand(self.db)), ([], []))
+
     def test_unpark_without_a_record_refuses_and_a_status_move_still_works(self):
         item = self.item(kind="task")
         edit_item(self.db, item, {"parked": True}, who="operator")

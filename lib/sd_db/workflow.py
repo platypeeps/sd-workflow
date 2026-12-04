@@ -1220,7 +1220,9 @@ def change_status(
             # Every caller of this route is a person's (`sd task status`, the dashboard's status route), so its park
             # is a park by hand, which only Unpark ends, as `edit_item`'s (review of build/sd-3003).
             line = f"Parked by {who}" + (f": {reason}" if reason else "")
-            park(connection, item, who=who, reason=reason, hand=line, session=session, restore=restore)
+            if park(connection, item, who=who, reason=reason, hand=line, session=session, restore=restore) and reason:
+                # The reason is no part of the status note, which readers scan for phrases; the history keeps it here.
+                add_note(connection, item, "comment", line, session=session or who)
         else:
             transition(connection, item, target, who=who, reason=reason, session=session, unpark=True)
         left = {"left_park": left_park} if left_park is not None else {}
