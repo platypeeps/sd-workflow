@@ -1994,6 +1994,7 @@ R.start = off('service.start', 'sat-a:svc:com.example.beta');""", doc, view="mac
             ["jobs.cancel", "job", "confirm", "x", None, False],
             ["jobs.log", "job", "safe", "l", False, False],
             ["jobs.print", "job", "safe", "p", True, False],
+            ["routine.edit", "job", "confirm", "e", True, False],
             ["port.inspect", "port", "safe", "i", True, False],
             ["credential.probe", "credential", "safe", "r", True, False],
             ["credential.signin", "credential", "safe", "i", True, False],
