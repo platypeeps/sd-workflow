@@ -233,6 +233,7 @@
       does: 'Queues an unattended build for each item, grouped by repo.',
       when: o => { const t = row(o); return !t ? 'the task is no longer listed' : t.status !== 'ready' && !t.split_held ? `a build takes a ready task; this one is ${String(t.status || '').replace(/_/g, ' ').toLowerCase()}`
         : !t.repo_path ? 'a build needs a repository'
+        : t.kind === 'followup' ? 'a followup is the operator\'s step: no build takes it' // sd:12010
         : t.kind && !BUILD_KINDS.includes(t.kind) ? `a build takes a ${buildKinds} item; this one's kind is ${t.kind}. Make it a task first: sd task edit ${t.id} --kind task`
         : t.build === 'running' || t.build === 'queued' ? `an agent run is ${t.build} for it` : true; },
       cli: o => `sd builds build ${row(o)?.id ?? o.id}`,

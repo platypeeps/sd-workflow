@@ -646,7 +646,8 @@ def codex_skill_probe_argv(start: str) -> list[str]:
 def rendered_prompt_text(stdout: str) -> str | None:
     """The text of a `debug prompt-input` render, or None when stdout is not
     one. Measured on 0.155.1: a JSON list of `message` items, each with a
-    `content` list whose parts hold `text`, and the block sits in one part."""
+    `content` list whose parts hold `text`, and the block sits in one part.
+    0.173.0 adds items of other types, which carry no block and are skipped."""
 
     try:
         items = json.loads(stdout)
@@ -656,7 +657,12 @@ def rendered_prompt_text(stdout: str) -> str | None:
         return None
     texts: list[str] = []
     for item in items:
-        if not isinstance(item, dict) or item.get("type") != "message" or not isinstance(item.get("content"), list):
+        if not isinstance(item, dict):
+            return None
+        # 0.173 adds an `additional_tools` item; the messages decide (sd:12052).
+        if item.get("type") != "message":
+            continue
+        if not isinstance(item.get("content"), list):
             return None
         texts.extend(part["text"] for part in item["content"]
                      if isinstance(part, dict) and isinstance(part.get("text"), str))

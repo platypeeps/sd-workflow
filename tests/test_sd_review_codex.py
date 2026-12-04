@@ -362,6 +362,19 @@ class SkillSuppressionProbeTests(ReviewFixture):
                 state, _ = self.probe(sd_review.Completed(0, stdout, ""))
                 self.assertEqual(state["state"], sd_review.SKILLS_UNKNOWN)
 
+    def test_a_render_with_a_tools_item_is_still_read(self) -> None:
+        """sd:12052. codex-cli 0.173 renders an `additional_tools` item before
+        the messages, and the parser read the whole render as unknown, so
+        every run warned. Other item types are skipped; the messages decide."""
+
+        tools = {"type": "additional_tools", "role": "developer", "tools": []}
+        for stdout, expected in ((PROMPT_INPUT_SUPPRESSED, sd_review.SKILLS_SUPPRESSED),
+                                 (PROMPT_INPUT_LOADED, sd_review.SKILLS_UNSUPPRESSED)):
+            with self.subTest(expected=expected):
+                render = json.dumps([tools, *json.loads(stdout)])
+                state, _ = self.probe(sd_review.Completed(0, render, ""))
+                self.assertEqual(state["state"], expected)
+
     def test_the_marker_is_read_from_the_render_text_and_not_the_bytes(self) -> None:
         """A block inside any message's text part counts, wherever it sits."""
 
