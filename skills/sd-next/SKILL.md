@@ -1,6 +1,6 @@
 ---
 name: sd-next
-description: 'Use when the operator asks for "status across all repos", "what next", recommendations, followups or "what do you need from me": done recently, landing soon, open items, numbered next steps, then the waiting questions one at a time; when the operator says "grill", to walk the weekly grill questions; and for the runs "triage", "park review", "machine health", "open threads", "collect followups" or "check open PRs". Not for the status of the one repository you stand in (sd-status) or for running its checks (sd-check).'
+description: 'Use when the operator asks for "status across all repos", "what next", recommendations, followups or "what do you need from me": done recently, landing soon, open items, numbered next steps, then the waiting questions one at a time; when the operator says "grill", to walk the weekly grill questions; and for the runs "triage", "park review", "machine health", "open threads", "collect followups", "check open PRs", "exit check" or "reboot check". Not for the status of the one repository you stand in (sd-status) or for running its checks (sd-check).'
 ---
 
 # sd-next
@@ -51,6 +51,7 @@ In a run with no operator present, skip this walk; the questions wait on the das
 ## Grill
 
 The weekly KISS audit files about ten seed questions on one item, filed under the ref `grill:<date>`: new mechanisms, drift, slow lanes and stale rulings.
+A weekly scheduled run follows `references/kiss-audit.md` to file them; the pack ships that file, and the machine's scheduler runs it.
 `sd today` then prints `Grill ready: N questions on sd:X; say 'grill' in a fresh session`, and the dashboard's Today shows the same row.
 When the operator says "grill":
 
@@ -58,7 +59,8 @@ When the operator says "grill":
 2. Run `sd task show N` for each item the line names, and read its open questions, oldest first.
 3. Walk them as the waiting questions above: one per `AskUserQuestion` call, or a numbered text question without it, the recommended option first, and each answer recorded at once with `--answers`.
 4. Stop when the operator says stop, or when no question waits. A question left open stays on the item for the next grill.
-5. Once every question on an item has a ruling, close it: `sd task status N done --reason 'grill answered'`.
+5. Once every question on an item has a ruling and the item holds the `grill seeded` note, close it: `sd task status N done --reason 'grill answered'`.
+   Without that note a run is still seeding it: leave it open, and the next audit run files the rest.
 
 ## Operator runs
 
@@ -69,6 +71,8 @@ Every run decides, asks, records and reports as `references/decide-ask-record.md
 - `references/health.md`: "machine health" (this machine's health and open findings).
 - `skills/sd-ship/references/open-prs.md` in the sd-workflow checkout: "check open PRs" (every open pull request, what holds it and its next step); sd-ship is operator-invoked only, so this skill routes the plain ask.
 - `references/open-threads.md`: "open threads" or "collect followups" (this session's unfiled threads, filed and ruled).
+- `references/exit-check.md`: "exit check" (whether this session can end; each thread it owns made safe).
+- `references/reboot-check.md`: "reboot check" (whether this machine can reboot; every session and job on it made safe, then the restart).
 
 ## Never
 

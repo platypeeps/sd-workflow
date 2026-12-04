@@ -1075,6 +1075,43 @@ class InitClaudeMdTests(unittest.TestCase):
         self.assertEqual(again.returncode, 1)
         self.assertIn("AGENTS.md already exists", again.stderr)
 
+    def test_an_ignored_agents_md_is_no_import_target(self) -> None:
+        """sd:11731 lead review at 2553e031a: the template went into an ignored AGENTS.md the commit omits.
+
+        With no CLAUDE.md, the template goes into CLAUDE.md as before; with CLAUDE.md the import, it refuses."""
+        with tempfile.TemporaryDirectory() as raw:
+            repo = Path(raw)
+            subprocess.run(["git", "init", "-q"], cwd=repo, check=True, env=clean_environment())
+            (repo / ".gitignore").write_text("AGENTS.md\n")
+            (repo / "research.conf.py").write_text('PROJECT = "probe"\nDOCS = []\n')
+            (repo / "AGENTS.md").write_text("local notes\n")
+            result = run("init-claude-md", cwd=repo)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual((repo / "CLAUDE.md").read_text(encoding="utf-8"), self.template)
+            self.assertEqual((repo / "AGENTS.md").read_text(encoding="utf-8"), "local notes\n")
+        with tempfile.TemporaryDirectory() as raw:
+            repo = Path(raw)
+            subprocess.run(["git", "init", "-q"], cwd=repo, check=True, env=clean_environment())
+            (repo / ".gitignore").write_text("AGENTS.md\n")
+            (repo / "research.conf.py").write_text('PROJECT = "probe"\nDOCS = []\n')
+            (repo / "CLAUDE.md").write_text("@AGENTS.md\n")
+            result = run("init-claude-md", cwd=repo)
+            self.assertFalse((repo / "AGENTS.md").exists())
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertIn("AGENTS.md is ignored by git", result.stderr)
+
+    def test_no_import_onto_an_untracked_agents_md_it_did_not_write(self) -> None:
+        """sd:11731 lane review at 92928b1d9: CLAUDE.md imported an untracked AGENTS.md, dangling once committed."""
+        with tempfile.TemporaryDirectory() as raw:
+            repo = Path(raw)
+            subprocess.run(["git", "init", "-q"], cwd=repo, check=True, env=clean_environment())
+            (repo / "research.conf.py").write_text('PROJECT = "probe"\nDOCS = []\n')
+            (repo / "AGENTS.md").write_text(self.template)
+            result = run("init-claude-md", cwd=repo)
+            self.assertFalse((repo / "CLAUDE.md").exists())
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertIn("AGENTS.md is not tracked by git", result.stderr)
+
     def test_what_it_writes_passes_the_drift_check_it_ships_with(self) -> None:
         """A laid copy the checker then calls drifted would be worse than none."""
 
@@ -1160,6 +1197,10 @@ class InitClaudeMdTests(unittest.TestCase):
         self.assertGreater(count, 0)
         self.assertIn("FAIL CLAUDE.md `## Layout`: section is missing", out.getvalue())
 
+    def placeholder(self, repo: Path) -> str:
+        """The fleet stamp's AGENTS.md for `repo`, which has no remote: its title is the folder name."""
+        return f"# {repo.name}\n\nInstructions for AI assistants working in this repository.\n"
+
     def init_in(self, repo: Path) -> tuple[int, str]:
         """`init_main` run in `repo`, in process: its exit code and what it printed to stderr."""
         load_publish()  # puts `bin/` on the path, so the test runs on its own
@@ -1212,6 +1253,211 @@ class InitClaudeMdTests(unittest.TestCase):
                 self.assertEqual(leftovers, [])
                 self.assertEqual(self.init_in(repo)[0], 0, "the retry refused")
                 self.assertEqual((repo / "CLAUDE.md").read_text(encoding="utf-8"), self.template)
+
+    def test_a_stamped_repo_is_compared_through_its_agents_md(self) -> None:
+        """sd:11731 review: the fleet stamp leaves CLAUDE.md as `@AGENTS.md`; the text is in AGENTS.md."""
+
+        load_publish()  # puts `bin/` on the path, so the test runs on its own
+        module = load_kit().load("sd_research_review")
+        with tempfile.TemporaryDirectory() as raw:
+            repo = Path(raw)
+            (repo / "AGENTS.md").write_text(self.template, encoding="utf-8")
+            (repo / "CLAUDE.md").write_text("@AGENTS.md\n", encoding="utf-8")
+            for name in RULES.glob("*.md"):
+                (repo / ".claude" / "rules").mkdir(parents=True, exist_ok=True)
+                (repo / ".claude" / "rules" / name.name).write_text(name.read_text(encoding="utf-8"))
+            with unittest.mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+                count = module.template_drift(raw)
+            self.assertEqual(count, 0, out.getvalue())
+            self.assertIn("in sync with the template", out.getvalue())
+            (repo / "AGENTS.md").unlink()
+            with unittest.mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+                count = module.template_drift(raw)
+            self.assertEqual(count, 1, out.getvalue())
+            self.assertIn("FAIL AGENTS.md: missing", out.getvalue())
+
+    def test_init_refuses_an_agents_md_with_text_of_its_own(self) -> None:
+        """sd:11731 lead review at d6094da47: text this run did not write is never added to.
+
+        With or without the CLAUDE.md import, AGENTS.md's own text is a copy: refused, as base refused an
+        existing CLAUDE.md, and neither file changes."""
+
+        for claude in (None, "@AGENTS.md\n"):
+            with self.subTest(claude=claude), tempfile.TemporaryDirectory() as raw:
+                repo = Path(raw)
+                (repo / "research.conf.py").write_text('PROJECT = "probe"\nDOCS = []\n')
+                (repo / "AGENTS.md").write_text("# probe\n\nproject rules\n", encoding="utf-8")
+                if claude is not None:
+                    (repo / "CLAUDE.md").write_text(claude, encoding="utf-8")
+                code, err = self.init_in(repo)
+                self.assertEqual(code, 1)
+                self.assertIn("AGENTS.md already exists", err)
+                self.assertIn("Local overrides of the shared template", err)
+                self.assertEqual((repo / "AGENTS.md").read_text(encoding="utf-8"), "# probe\n\nproject rules\n")
+                self.assertEqual((repo / "CLAUDE.md").exists(), claude is not None)
+
+    def test_init_replaces_only_this_repos_exact_placeholder(self) -> None:
+        """sd:11731 lane review at 5bde3cebe: any title above the stock sentence read as the stamp's
+        placeholder, so a custom title was replaced whole. Only the stamp's bytes for this repo are."""
+
+        custom = "# Never publish the raw captures\n\nInstructions for AI assistants working in this repository.\n"
+        with tempfile.TemporaryDirectory() as raw:
+            repo = Path(raw)
+            (repo / "research.conf.py").write_text('PROJECT = "probe"\nDOCS = []\n')
+            (repo / "AGENTS.md").write_text(custom, encoding="utf-8")
+            (repo / "CLAUDE.md").write_text("@AGENTS.md\n", encoding="utf-8")
+            code, err = self.init_in(repo)
+            self.assertEqual((repo / "AGENTS.md").read_text(encoding="utf-8"), custom)
+            self.assertEqual(code, 1)
+            self.assertIn("AGENTS.md already exists", err)
+        with tempfile.TemporaryDirectory() as raw:  # with a GitHub origin, the title is the repository's name
+            repo = Path(raw)
+            subprocess.run(["git", "init", "-q"], cwd=repo, check=True, env=clean_environment())
+            subprocess.run(["git", "remote", "add", "origin", "https://github.com/example-org/probe-repo.git"],
+                           cwd=repo, check=True, env=clean_environment())
+            (repo / "research.conf.py").write_text('PROJECT = "probe"\nDOCS = []\n')
+            (repo / "AGENTS.md").write_text("# probe-repo\n\nInstructions for AI assistants working in this "
+                                            "repository.\n", encoding="utf-8")
+            (repo / "CLAUDE.md").write_text("@AGENTS.md\n", encoding="utf-8")
+            code, err = self.init_in(repo)
+            self.assertEqual(code, 0, err)
+            self.assertEqual((repo / "AGENTS.md").read_text(encoding="utf-8"), self.template)
+
+    def test_init_writes_through_no_agents_md_link(self) -> None:
+        """sd:11731 lane review: a linked AGENTS.md may be a shared file, so the template never goes into it."""
+
+        with tempfile.TemporaryDirectory() as raw:
+            repo = Path(raw)
+            (repo / "research.conf.py").write_text('PROJECT = "probe"\nDOCS = []\n')
+            (repo / "shared.md").write_text("shared\n", encoding="utf-8")
+            (repo / "AGENTS.md").symlink_to("shared.md")
+            code, err = self.init_in(repo)
+            self.assertEqual(code, 1)
+            self.assertIn("symbolic link", err)
+            self.assertEqual((repo / "shared.md").read_text(encoding="utf-8"), "shared\n")
+            self.assertFalse((repo / "CLAUDE.md").exists())
+
+    def test_init_never_adds_a_second_template_to_a_renamed_copy(self) -> None:
+        """sd:11731 lead review at d6094da47: a copy with `## Style` renamed read as no template, and init laid
+        a second whole template ahead of it, the default rules back beside the local ones. It refuses now."""
+
+        with tempfile.TemporaryDirectory() as raw:
+            repo = Path(raw)
+            (repo / "research.conf.py").write_text('PROJECT = "probe"\nDOCS = []\n')
+            renamed = self.template.replace("\n## Style\n", "\n## Local style\n")
+            self.assertNotEqual(renamed, self.template)
+            (repo / "AGENTS.md").write_text(renamed, encoding="utf-8")
+            (repo / "CLAUDE.md").write_text("@AGENTS.md\n", encoding="utf-8")
+            code, err = self.init_in(repo)
+            self.assertEqual((repo / "AGENTS.md").read_text(encoding="utf-8"), renamed)
+            self.assertEqual(code, 1)
+            self.assertIn("AGENTS.md already exists", err)
+
+    def test_init_keeps_agents_md_bytes_or_refuses(self) -> None:
+        """sd:11731 lead review: CRLF lines stay byte for byte; a file that is not UTF-8 is refused untouched."""
+
+        with tempfile.TemporaryDirectory() as raw:
+            repo = Path(raw)
+            (repo / "research.conf.py").write_text('PROJECT = "probe"\nDOCS = []\n')
+            (repo / "AGENTS.md").write_bytes(b"# caf\xe9 rules\n")
+            code, err = self.init_in(repo)
+            self.assertEqual(code, 1)
+            self.assertIn("not UTF-8", err)
+            self.assertEqual((repo / "AGENTS.md").read_bytes(), b"# caf\xe9 rules\n")
+            self.assertFalse((repo / "CLAUDE.md").exists())
+        with tempfile.TemporaryDirectory() as raw:
+            repo = Path(raw)
+            (repo / "research.conf.py").write_text('PROJECT = "probe"\nDOCS = []\n')
+            (repo / "AGENTS.md").write_bytes(b"# probe\r\n\r\nrules\r\n")
+            code, err = self.init_in(repo)
+            self.assertEqual(code, 1, err)
+            self.assertEqual((repo / "AGENTS.md").read_bytes(), b"# probe\r\n\r\nrules\r\n")
+
+    def test_init_lays_new_files_under_the_umask(self) -> None:
+        """sd:11731 lead review: a new file takes the process umask, never a fixed 0644."""
+
+        with tempfile.TemporaryDirectory() as raw:
+            repo = Path(raw)
+            (repo / "research.conf.py").write_text('PROJECT = "probe"\nDOCS = []\n')
+            old = os.umask(0o077)
+            try:
+                code, err = self.init_in(repo)
+            finally:
+                os.umask(old)
+            self.assertEqual(code, 0, err)
+            for path in [repo / "CLAUDE.md", *(repo / ".claude" / "rules").glob("*.md")]:
+                self.assertEqual(oct(path.stat().st_mode & 0o777), oct(0o600), path.name)
+
+    def test_init_advice_names_the_file_that_holds_the_template(self) -> None:
+        """sd:11731 lead review: with the template in AGENTS.md, the advice said to edit CLAUDE.md, the shim.
+
+        A line appended to the shim must still leave review reading AGENTS.md."""
+
+        for files in ({"CLAUDE.md": "@AGENTS.md\n"},
+                      {"AGENTS.md": None}):  # None: the stamp's placeholder for this repo
+            with self.subTest(files=sorted(files)), tempfile.TemporaryDirectory() as raw:
+                repo = Path(raw)
+                (repo / "research.conf.py").write_text('PROJECT = "probe"\nDOCS = []\n')
+                for name, text in files.items():
+                    (repo / name).write_text(text or self.placeholder(repo), encoding="utf-8")
+                result = run("init-claude-md", cwd=repo)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn("mirror folder URL in AGENTS.md", result.stdout)
+                self.assertNotIn("in CLAUDE.md", result.stdout)
+                with (repo / "CLAUDE.md").open("a", encoding="utf-8") as out:
+                    out.write("Mirror: https://example.test/folder\n")
+                review = run("review", cwd=repo)
+                self.assertEqual(review.returncode, 0, review.stdout + review.stderr)
+                self.assertIn("in sync with the template", review.stdout)
+
+    def test_setup_after_the_fleet_stamp_lays_the_template(self) -> None:
+        """sd:11731 lead review: the stamp leaves a placeholder AGENTS.md and the import, so the skill must not
+        skip setup because CLAUDE.md exists; init then replaces the placeholder with the template."""
+
+        skill = (REPO_ROOT / "skills" / "sd-research-repo" / "SKILL.md").read_text(encoding="utf-8")
+        self.assertNotIn("if the checkout has no `CLAUDE.md`, lay one", skill)
+        self.assertIn("unless `sd-research-kit review` finds the template", skill)
+        with tempfile.TemporaryDirectory() as raw:
+            repo = Path(raw)
+            (repo / "research.conf.py").write_text('PROJECT = "probe"\nDOCS = []\n')
+            (repo / "AGENTS.md").write_text(self.placeholder(repo), encoding="utf-8")
+            (repo / "CLAUDE.md").write_text("@AGENTS.md\n", encoding="utf-8")
+            self.assertNotEqual(run("review", cwd=repo).returncode, 0, "the stamped repo lacks the template")
+            self.assertEqual(self.init_in(repo)[0], 0)
+            review = run("review", cwd=repo)
+            self.assertEqual(review.returncode, 0, review.stdout + review.stderr)
+
+    def test_init_cut_short_after_agents_md_finishes_with_the_import(self) -> None:
+        """sd:11731 lane review: AGENTS.md lands before CLAUDE.md, so the retry finds exactly the template and
+        writes only the import."""
+
+        with tempfile.TemporaryDirectory() as raw:
+            repo = Path(raw)
+            (repo / "research.conf.py").write_text('PROJECT = "probe"\nDOCS = []\n')
+            (repo / "AGENTS.md").write_text(self.template, encoding="utf-8")
+            code, err = self.init_in(repo)
+            self.assertEqual(code, 0, err)
+            self.assertEqual((repo / "AGENTS.md").read_text(encoding="utf-8"), self.template)
+            self.assertEqual((repo / "CLAUDE.md").read_text(encoding="utf-8"), "@AGENTS.md\n")
+
+    def test_init_beside_an_agents_md_never_says_replace_claude_md_first(self) -> None:
+        """sd:11731 review: CLAUDE.md's own text is merged into AGENTS.md before it becomes the import."""
+
+        for claude, want, never in (
+                ("local rules\n", "merge its text into AGENTS.md first", "then run"),):
+            with self.subTest(claude=claude), tempfile.TemporaryDirectory() as raw:
+                repo = Path(raw)
+                (repo / "research.conf.py").write_text('PROJECT = "probe"\nDOCS = []\n')
+                (repo / "AGENTS.md").write_text("shared rules\n", encoding="utf-8")
+                if claude is not None:
+                    (repo / "CLAUDE.md").write_text(claude, encoding="utf-8")
+                code, err = self.init_in(repo)
+                self.assertEqual(code, 1)
+                self.assertIn(want, err)
+                self.assertNotIn(never, err.split(want)[0])
+                self.assertEqual((repo / "AGENTS.md").read_text(encoding="utf-8"), "shared rules\n")
+                if claude is not None:
+                    self.assertEqual((repo / "CLAUDE.md").read_text(encoding="utf-8"), claude)
 
     def test_it_refuses_to_overwrite_an_existing_copy(self) -> None:
         with tempfile.TemporaryDirectory() as raw:

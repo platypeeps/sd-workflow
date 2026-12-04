@@ -12,6 +12,7 @@ Budget: about 45 minutes. Follow `references/decide-ask-record.md` to decide, as
    - every suggested item, the dashboard Queue's Suggested rows: in `sd today --here --all`, the `Queues` rows whose Queue is `ready`, the items due today or before, `Planned` and `Unscheduled`;
    - every parked item, with its open question notes: `sd store items --parked --belongs-to <repo>` for each repo, plus blocked items whose reason says Parked;
    - every build in `sd builds list` for these repos that is blocked, cancelled, or running with no recent beat;
+     a build whose reason says `enqueued no commit with a` or `no commit carries` the item's `Closes: sd:N` trailer means the item left its bundle; a blocked one may ride an uncited commit, so rule it once that lane entry lands, and a cancelled one sets the item ready again: read its builder's report note and its last decision note, which often say it is already fixed, waits on another item, or holds an operator ruling;
    - every failed lane entry: in `sd today --here --all`, each `Queues` row with Queue `lane` and State `failed` or `skipped`, with its reason, code and step from `sd-ship -C <checkout> lane list` in that repo's checkout.
      Read the Queues table and the lane, not each item's last note: the lane notes a stopped entry as a comment on a hub-hosted lane and as an open action note on any other, and either can sit behind a later note;
    - every open review advisory: the weekly "Open review advisories" items and any advisory finding a review report names but no item holds yet;
@@ -24,7 +25,7 @@ Budget: about 45 minutes. Follow `references/decide-ask-record.md` to decide, as
 2. Decide, for each one. Read why it stopped and what it waits on.
    A repository with an open question waits for step 4: queue no build in it until the operator answers,
    then decide its items here as below: an answered item that failed review or a build is still retried, never set ready.
-   - Nothing it needs is missing (the item it waits on is done, the date has passed, the measurement now passes), and no operator keep-parked ruling in its notes and no operator pause of its repository holds it: unpark it if parked (`sd task edit N --unpark`), and set it ready (`sd task status N ready`).
+   - Nothing it needs is missing (the item it waits on is done, the date has passed, the measurement now passes), and no operator keep-parked ruling in its notes and no operator pause of its repository (`sd builds pickup` lists them) holds it: unpark it if parked (`sd task edit N --unpark`), and set it ready (`sd task status N ready`).
      Add `--if-revision <revision>` to the item's first write, the `revision:` line of the `sd task show N` you decided from:
      a refusal means the item changed since, so read it again and decide again.
    - A suggested planning item that waits on nothing (no unfinished waits-on item, no future date, no failed review or build) and that a build can finish unattended: set it ready (`sd task status N ready`), with `--if-revision` as above, so step 3 builds it.
@@ -38,11 +39,16 @@ Budget: about 45 minutes. Follow `references/decide-ask-record.md` to decide, as
      A lane blocker, found by the lane's prepare review, is yours to fix or reject: never file it or retry the build, as the next prepare finds it again.
      Reject it with `sd-ship adjudicate` at the head the lane reviewed, as `skills/sd-ship/references/adjudication.md` in the sd-workflow checkout says, then run `sd-ship lane retry N`:
      the lane reads that record, not a note, and refuses `unruled_blockers` until each blocker has one.
+     `sd-ship -C <worktree> adjudicate --item N --json`, with no flag, returns the open blockers with their digests, for a lead review and a lane review alike.
+     A lead review's blocker is rejected the same way, at that review's head, before the branch is queued: `lane enqueue --build` refuses a build with no passing lead review.
+     A lane retry merges main first, so the head moves and the same finding returns with a new digest: reject it again at the new head, citing the first rejection.
+     Before you fix or reject a blocker, write its failing test: a test that passes with no fix is the evidence for a reject.
      Fix it as a commit on a new head, pass `sd-review` there, then queue it again with `sd-ship lane enqueue --build <build>` for a build, which reads its items, worktree, title, body and lead-pass head and refuses `head_moved` past that pass, or `sd-ship lane enqueue --item N --item M ... --title "<title>" --body-file <file> --expected-head <sha> --deliver` for a hand branch.
      In the long form, give one `--item` per member the lane still delivers: the entry's `item` first, then each of its `closes`, as `lane list` shows the entry; a missing one refuses `closing_set_incomplete`.
      A member cancelled on its own out of the bundle stays in `closes`, but the lane refuses it with code `member_cancelled_alone`, its reason "sd:N was cancelled on its own out of the build bundle":
      leave it out, and never `lane retry` such an entry, as retry checks the saved `closes` again; build that member again to deliver it on its own branch.
      enqueue refuses a command with no delivery claim, and an earlier pull request of the item takes `--associate-only` in place of `--deliver`.
+     After a lead fix commit, pass `sd-review` at the new head first: `--build` then queues that head. When `--build` still refuses, fix what its refusal names: the long form is for hand branches only, and skips a build's delivery holds.
    - A skipped lane entry, State `skipped`, stopped before any review, so it has no lane blocker to rule or adjudicate: read its code and reason in `lane list`.
      For `head_moved`, the worktree moved past the queued head: pass `sd-review` at the worktree's head, then queue it again with `sd-ship lane enqueue --build <build>`, or the long form for a hand branch.
      For any other code, do the fix its reason names.
@@ -50,6 +56,10 @@ Budget: about 45 minutes. Follow `references/decide-ask-record.md` to decide, as
      A gate or merge failure with no review blocker: fix it as a commit on a new head and queue it again as above, or run `sd-ship lane retry N` when nothing in the branch needs to change.
      A failure with code `member_cancelled_alone` is the exception: never `sd-ship lane retry N`, which checks the saved `closes` again and refuses.
      Queue it again with `sd-ship lane enqueue --build <build>`, which leaves that member out, or the long form without it.
+   - A build whose item left its bundle: act on what its notes say. Close an item a builder found fixed, citing the fix (`sd task status N done --reason "<fix and where it landed>"`);
+     add a wait with `--blocked-by`, naming every item `sd task show N` lists under `waits on:` plus the new one, as `--blocked-by` replaces the set; press it again once its ruling allows a build; cancel the build once its item is closed or rides another bundle.
+   - An item that waits on an unfinished item with no `waits on:` line: add it with `--blocked-by`, so no press builds it early.
+     An item whose `waits on:` items are all done builds as it is: no edit needed.
    - A stale build: retry it with `sd builds build N` if its item is still wanted; if the item is done or superseded, cancel it with `sd builds cancel <build> --if-revision <revision>` and put the reason in `sd task note N "<reason>"`.
      `<revision>` is the build's `revision` in the `sd builds list --json` you decided from: a refusal means it changed since, so read it again.
      Cancel only a build whose run has ended or lost its beat: cancelling one member of a running bundle stops and parks the whole run.
@@ -65,10 +75,12 @@ Budget: about 45 minutes. Follow `references/decide-ask-record.md` to decide, as
 
 3. Build
    Run `sd builds build N` for every ready item, including items that were ready before this run.
+   A ready item whose last build left it out of its bundle is decided by step 2 first: its builder may have found it fixed.
    Press nothing in a repository that step 0 holds: step 4 asks first, then builds there.
    Filter on no list of builds first: the press refuses an item it cannot build, such as one already building, and writes nothing.
    Press each item alone, one `sd builds build N` per item: a press that names several refuses them all when one waits, and builds none.
    Report a refusal as that item's state.
+   A load over the limit does not stop a press: the build queues and starts when the load drops.
 
 4. Ask
    Ask the open question notes and Decisions rows, oldest first, as that file says; the review questions stay on the dashboard's Review page.
@@ -79,6 +91,8 @@ Budget: about 45 minutes. Follow `references/decide-ask-record.md` to decide, as
 5. Report
    Open with one summary line before the table: `Advisories: <n> open; scheduled <n> (built or ready: sd:A, sd:B); waiting <n> (sd:C on sd:D); left <n>`.
    Then one table: item, kind (item, parked, build, lane entry, advisory, question), old state, park reason, new state, build, reason.
+   Then an unstick table for every item of these repos that will not build tonight: item, holds on (a lane entry, an item, a round cap, a ruling, the load, the operator), the next action, who does it (lane, auto-pickup, this session, operator) and when, in the local zone.
+   Order it so the lane entries that free the most waiting items come first.
    Under it, put the veto table, naming each advisory item left planning and why, and the line `RESULT: filed <n>, built <n>, asked <n>`.
 
 ## Park review
@@ -88,7 +102,7 @@ List them with `sd store items --parked --belongs-to <repo>` for each repo, plus
 Before any press, read the open question notes of every planning, ready, blocked or parked item of each repository, as step 1 does: step 0's hold needs them, parked or not.
 For each, read why it was parked and what it waits on.
 
-- If that item is done, that date has passed, or that measurement now passes, and no operator keep-parked ruling in its notes and no operator pause of its repository holds it: unpark it (`sd task edit N --unpark`), set it ready (`sd task status N ready`), and run `sd builds build N`; the press refuses an item already building, as in step 3.
+- If that item is done, that date has passed, or that measurement now passes, and no operator keep-parked ruling in its notes and no operator pause of its repository (`sd builds pickup` lists them) holds it: unpark it (`sd task edit N --unpark`), set it ready (`sd task status N ready`), and run `sd builds build N`; the press refuses an item already building, as in step 3.
   Bind the first write with `--if-revision <revision>`, as in step 2.
 - If it was parked by a failed review or build: fix or split it, then retry its build with `sd builds build N`, the dashboard's Retry.
   Parked by the round cap: record each build or review blocker and name the blockers' class as step 2 says, then retry it so its builder runs that class pass.
