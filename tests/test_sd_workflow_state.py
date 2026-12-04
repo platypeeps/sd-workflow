@@ -335,6 +335,12 @@ class PolicyReferenceBinding(unittest.TestCase):
         self.assertTrue({"sd_check_receipts.py", "sd_review_material.py", "sd_review_readiness.py"}
                         .issubset(bindings.REVIEW_TOOL_FILES))
 
+    def test_policy_split_out_of_a_skill_page_still_binds(self):
+        """sd:11302: the flags, results and interface moved from the SKILL.md pages into these references."""
+        self.assertTrue({"skills/sd-check/references/reading-output.md",
+                         "skills/sd-review/references/flags-and-providers.md",
+                         "skills/sd-ship/references/interface.md"}.issubset(bindings.ADJUDICATOR_POLICY_FILES))
+
 
 if __name__ == "__main__":
     unittest.main()

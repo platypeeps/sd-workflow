@@ -57,9 +57,18 @@ _NUMBER_WORDS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6,
                  "seven": 7, "eight": 8, "nine": 9, "ten": 10}
 
 
+def _skill_lines() -> list[str]:
+    """SKILL.md's lines, then each of its references', a blank line apart: the page's detail moved to its
+    references (sd:11302), and a claim there binds as it did on the page."""
+    lines: list[str] = []
+    for page in [SKILL_MD, *sorted((SKILL_MD.parent / "references").glob("*.md"))]:
+        lines += [*page.read_text(encoding="utf-8").splitlines(), ""]
+    return lines
+
+
 def _skill_prose() -> str:
-    """SKILL.md as one line, so a line break cannot split a claim from its number."""
-    return " ".join(SKILL_MD.read_text(encoding="utf-8").split())
+    """SKILL.md and its references as one line, so a line break cannot split a claim from its number."""
+    return " ".join(" ".join(_skill_lines()).split())
 
 
 def _skill_says(*sentences: str) -> str:
@@ -103,7 +112,7 @@ def _skill_starts() -> set[int]:
     the word after it), and every word after a sentence's stop.
     """
     starts, offset, previous, block = set(), 0, None, True
-    for line in SKILL_MD.read_text(encoding="utf-8").splitlines():
+    for line in _skill_lines():
         words = line.split()
         if not words:
             block = True
@@ -307,7 +316,7 @@ class WorkflowCheckNameTests(unittest.TestCase):
         self.assertTrue(any("expression" in note for note in notes))
 
     def test_a_name_reading_only_the_matrix_resolves_per_combination(self) -> None:
-        """sd:1420: platypeeps/system's `system-native.yml`, as it stands.
+        """sd:1420: example-org/system's `system-native.yml`, as it stands.
 
         GitHub reports `system-native (shared)` and three more for this job,
         and appends no suffix of its own to a name that interpolates the
@@ -5213,7 +5222,7 @@ class SkillPageClaimTests(StatusFixture):
         limit = status.PENDING_LIMIT
         fields = {"n": limit, "w": _word(limit), "W": _word(limit).capitalize()}
         lines = [re.sub(r"\|\s*\d+\s*(?=\|)", "|", line)
-                 for line in SKILL_MD.read_text(encoding="utf-8").splitlines()]
+                 for line in _skill_lines()]
         prose = " ".join(" ".join(lines).split())
         ten = rf"(?<![\w#-])(?:{_word(limit)}|{limit})(?![\w-])"
 
@@ -5862,7 +5871,7 @@ class BaselineFlagCase(unittest.TestCase):
     owners carries neither.
     """
 
-    SLUG = "platypeeps/widget"
+    SLUG = "example-org/widget"
     GH = {"available": True, "slug": SLUG, "reason": ""}
     REPO = RulesetProtectionCase.REPO
     CLASSIC = {"enforce_admins": {"enabled": True},
@@ -5877,7 +5886,7 @@ class BaselineFlagCase(unittest.TestCase):
                                 "required_status_checks": [{"context": context}]}}]
 
     def flags(self, classic: dict[str, Any] | str | None, rules: list[dict[str, Any]] | str, *, ci: str = "github",
-              owners: tuple[str, ...] = ("platypeeps",), admin: bool = True) -> dict[str, dict[str, Any]]:
+              owners: tuple[str, ...] = ("example-org",), admin: bool = True) -> dict[str, dict[str, Any]]:
         repo = dict(self.REPO, permissions={"admin": admin})
 
         def answer(args: list[str], root: pathlib.Path) -> tuple[Any, str]:

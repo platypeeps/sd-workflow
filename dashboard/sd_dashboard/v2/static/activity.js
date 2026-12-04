@@ -348,7 +348,7 @@ addEventListener('DOMContentLoaded', () => {
     // Retry (commands.js): it posts /api/jobs/<job>/retry with the job's revision, as Operations > Jobs does; launchd starts
     // the run.
     window.commands.retry({ job: o => ({ name: o.job, service: o.service, failed: ev(o).failed, exit: ev(o).exit, capability: ev(o).retry }), run: retry }),
-    // Show log (commands.js) opens the job's row on Management > Schedules, as ruled (sd:2392).
+    // Show log (commands.js) prints the job's log in Details (sd:5886).
     window.commands.showLog({ job: o => ({ name: o.job }) }),
     // build (sd:3391): Reconcile outcome, from v1 Operations > Commands, which this page replaces. It posts
     // /api/palette/<note>/reconcile, which observes the target and never replays the command; no sd verb does it, so it has no

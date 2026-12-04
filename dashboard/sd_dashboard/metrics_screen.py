@@ -912,6 +912,21 @@ def _merge(entry: dict) -> tuple:
     return entry.get("repository"), entry.get("branch"), entry.get("merge_commit")
 
 
+def _pull(entry: dict) -> tuple | None:
+    """What names one merged pull request across a train (sd:11387): the train's pull request number, which the
+    claimed entry keeps in `train_landing` and each joined member in `train`; each member's merge commit is its
+    own join commit, so the commit names only an entry that merged alone. None when the entry holds neither."""
+    for train in (entry.get("train_landing"), entry.get("train")):
+        if (isinstance(train, dict) and train.get("status") in ("merged", "landed")
+                and type(train.get("pull")) is int and train["pull"] > 0):
+            return entry.get("repository"), "pull", train["pull"]
+    # A runner stop after GitHub merged the train leaves each member only the train's branch (`sd_lane.TRAIN_LANDED`).
+    if isinstance(branch := entry.get("train_landed"), str) and branch:
+        return entry.get("repository"), "train", branch
+    commit = entry.get("merge_commit")
+    return (entry.get("repository"), commit) if isinstance(commit, str) and commit else None
+
+
 def _bundle(connection, bundle, landed, lanes, reviews: dict[str, int], costs: dict[tuple, dict]) -> dict | None:
     """One delivered bundle's phases (sd:11155), from what is stored: the lead build's `queued_at` and queue notes,
     its build runs' `created_at`, `released_at` and report notes (`_built`), its items' lane entries with their history rows, and the landed note.
@@ -997,6 +1012,7 @@ def _bundle(connection, bundle, landed, lanes, reviews: dict[str, int], costs: d
                            landed_at),
             "rounds": counted,
             "cost": _cost(connection, runs, reports, costs.get(_merge(entries[merged])) if merged else None),
+            "pull": _pull(entries[merged]) if merged else None,
             "prepares": prepares}
 
 
@@ -1036,7 +1052,7 @@ def phases(connection, *, now: str, window: str = "today", zone=None) -> dict:
             unbuilt += not landed["pending"] or _delivery(entries, landed) is not None
             if (delivered := _delivery(entries, landed)) is not None:
                 hand.setdefault(delivered, {"item": landed["item"], "merge": _merge(entries[delivered]),
-                                            "landed": landed["timestamp"]})
+                                            "pull": _pull(entries[delivered]), "landed": landed["timestamp"]})
             continue
         leads.setdefault(found["parent"] or found["id"], []).append(landed)
     rows, pending = [], 0
@@ -1140,11 +1156,31 @@ def delivery_costs(connection, *, now: str, zone=None, delivered: dict | None = 
     bundles `phases` reads over `30d` (or `delivered`, that read already made), one per pull request. `median` and
     `p90` of each one's USD, its tokens, and per phase (`COST_PHASES`) the sum, which adds up to `usd`, and the
     median; `review` is None until the builder's review records a cost. A pull request no build run made (`hand`,
-    counted in `hand`) costs its lane review alone, its build and fix None."""
+    counted in `hand`) costs its lane review alone, its build and fix None. A train lands several bundles as one
+    pull request (sd:11387): their costs add up to one sample, keyed by the merged pull request (`_pull`)."""
     found = delivered if delivered is not None else phases(connection, now=now, window=f"{COST_DAYS}d", zone=zone)
     by_repo: dict[str, list[dict]] = {}
+    pulls: dict[tuple, dict] = {}
+
+    def add(repo: str, pull, cost: dict) -> None:
+        held = pulls.get(pull) if pull is not None else None
+        if held is None:
+            cost = {**cost, "phases": dict(cost["phases"])}
+            by_repo.setdefault(repo, []).append(cost)
+            if pull is not None:
+                pulls[pull] = cost
+            return
+        for name in ("tokens_in", "tokens_out", "usd"):
+            held[name] += cost[name]
+        for phase, spent in cost["phases"].items():
+            if spent is not None:
+                was = held["phases"].get(phase)
+                held["phases"][phase] = dict(spent) if was is None else {
+                    name: was[name] + spent[name] for name in ("tokens_in", "tokens_out", "usd")}
+        held["hand"] = bool(held.get("hand")) and bool(cost.get("hand"))  # hand only when no member was built
+
     for row in found["rows"]:
-        by_repo.setdefault(row["repo"] or "(no repo)", []).append(row["cost"])
+        add(row["repo"] or "(no repo)", row.get("pull"), row["cost"])
     # A pull request no build run made (hand-built) still delivered: its lane review is the one cost on record, and
     # its build and fix are None, not zero.
     lane = reads.lane_costs_by_merge(connection) if found["hand"] else {}
@@ -1152,7 +1188,7 @@ def delivery_costs(connection, *, now: str, zone=None, delivered: dict | None = 
     for row in found["hand"]:
         spent = lane.get(row["merge"]) or {"tokens_in": 0, "tokens_out": 0, "usd": 0.0}
         repo = os.path.basename((known[row["item"]]["repo"] or "").rstrip("/")) if row["item"] in known else ""
-        by_repo.setdefault(repo or "(no repo)", []).append(
+        add(repo or "(no repo)", row.get("pull"),
             {"phases": {"build": None, "review": None, "fix": None, "lane": dict(spent)}, "hand": True, **spent})
 
     def summed(costs: list[dict], phase: str, total) -> float | None:

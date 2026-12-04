@@ -1007,7 +1007,8 @@ def register(groups: Any) -> None:
             parser.set_defaults(handler=queue_builds)
             parser.add_argument("items", nargs="+", type=item_id, help=ITEM_HELP)
             parser.add_argument("--finding", default="", metavar="TEXT",
-                                help="Send to builder: the note the build's builder reads")
+                                help="Send to builder: the note the build's builder reads; an in_progress "
+                                     "item no build holds is set ready and built with it (sd:12051)")
             parser.add_argument("--expected-branch", metavar="BRANCH",
                                 help="refuse, writing nothing, unless each item retries or fixes a bundle on this "
                                      "branch, the one you read (sd:10897)")

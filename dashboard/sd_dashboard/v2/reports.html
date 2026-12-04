@@ -7,8 +7,8 @@
   read through shell.read (read.js, sd:2487) when the page opens and after a write. Writes: report acknowledge and job
   retry, each through the route v1 posts, and Acknowledge's Undo through /api/reports/<n>/reopen (sd:2395). Nothing here
   is sample data.
-  Views: the shell's view switch (shell.js, view block) shows one panel, #view-reports (the list, first) or #view-cadence
-  (the run table), under the lamps; reports.js declares them in window.PAGE_VIEWS.
+  Views: #view-reports, the list, under the lamps. The run cadence table moved to Health > Jobs (sd:11304), which the
+  list's head links; the cadence still feeds the family lamps.
 -->
 <html lang="en">
 <head>
@@ -45,6 +45,7 @@
       <div class="sec-head">
         <h2 id="led-h">Reports <button class="help" type="button" aria-label="Help: Reports" data-help="<b>Newest first.</b> One database report per failed or reporting run; a repeated failure folds into one row with a count. Acknowledge closes a database report, and its Undo reopens it. Neither touches the job.">
           <svg class="i" aria-hidden="true"><use href="#i-circle-help"/></svg></button></h2>
+        <p class="tally"><a href="/health#view=jobs">Each job's last 7 days and schedule: Health &gt; Jobs</a></p>
       </div>
       <div class="filters toolbar-2" id="filters"></div>
       <table class="ledger" aria-labelledby="led-h" data-tfilter="page" data-toolbar="toolbar">
@@ -52,21 +53,6 @@
         <tbody id="rows"></tbody>
       </table>
       <div id="pager"></div>
-    </section>
-
-    <section id="view-cadence" aria-labelledby="cad-h">
-      <div class="sec-head">
-        <h2 id="cad-h">Run cadence <button class="help" type="button" aria-label="Help: Run cadence" data-help="<b>One mark per local day.</b> Read from each job's log. A quiet day, when a job ran but mailed nothing, is a gap, not a fault. A day the job's calendar leaves out is not scheduled. Tap a job to see its reports in the Reports view.">
-          <svg class="i" aria-hidden="true"><use href="#i-circle-help"/></svg></button></h2>
-        <p class="tally" id="cad-tally"></p>
-      </div>
-      <table class="cad" id="cad">
-        <caption id="cad-caption">Local time.</caption>
-        <thead id="cad-head"></thead>
-        <tbody id="cad-body"></tbody>
-      </table>
-      <button class="linkbtn more" type="button" id="cad-more" aria-expanded="false">Show all jobs</button>
-      <p class="list-help"><span class="key"><span class="g-ok">●</span> ran clean</span><span class="key"><span class="g-caution">▲</span> some runs failed, or none ran</span><span class="key"><span class="g-warning">■</span> every run failed</span><span class="key"><span class="g-unknown">▨</span> no log yet</span><span class="key">· not scheduled, or not yet today</span><span>Tap a job to see its reports.</span></p>
     </section>
 
   </main>

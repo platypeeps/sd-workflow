@@ -3028,15 +3028,7 @@ class ExperimentDeclarationTests(unittest.TestCase):
 
 
 class NeutralPathTests(unittest.TestCase):
-    """sd:11263: nothing the pack runs assumes one operator's volumes or checkout layout."""
-
-    def test_no_shipped_code_names_an_operator_volume_or_the_ui_design_checkout(self) -> None:
-        from tests.clean_env import clean_environment
-        found = subprocess.run(
-            ["git", "grep", "-nE", r"/Volumes/(local|sd-tmp|sd-work)|platypeeps/ui-design",
-             "--", "bin", "lib", "dashboard"],
-            cwd=REPO_ROOT, capture_output=True, text=True, check=False, env=clean_environment())
-        self.assertEqual(found.returncode, 1, found.stdout or found.stderr)
+    """sd:11263: nothing the pack runs assumes one operator's volumes; tests/test_operator_neutral.py scans."""
 
     def test_the_tmp_disk_setting_takes_an_absolute_path_only(self) -> None:
         self.assertIsNotNone(sd_lib.CORE_CONFIG.get("tmp_disk"))

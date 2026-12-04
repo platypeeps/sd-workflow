@@ -1,10 +1,11 @@
 # Reports
 
-Reports is at `/reports` (sd:2121): job-family lamps, a seven-day run cadence
-per job, the report ledger with filters and saved views, and Details with a
-line diff against the job's previous report. The shell's view switch, under
-the lamps, shows the Reports view (the ledger, the default) or the Cadence view
-(`#view=cadence`); a family lamp or a cadence row shows the Reports view.
+Reports is at `/reports` (sd:2121): job-family lamps, the report ledger with
+filters and saved views, and Details with a line diff against the job's
+previous report. The seven-day cadence feeds the lamps and a report's Last 7
+days; its table moved to Health > Jobs (sd:11304), which the ledger's head
+links, and an old `#view=cadence` link opens there. A family lamp filters the
+ledger.
 `GET /api/reports`
 (`reports_screen.document`) gives the newest 200 reports v1 lists, the launchd
 jobs, and each job's runs per local day, read from its `cron-jobs.sh` log. A

@@ -93,6 +93,16 @@ function run() { OUT.R = R; return JSON.stringify(OUT); }
         self.assertEqual(groups.count('class="msg new"') + groups.count('class="msg own new"'), 4)
         self.assertIn("The watcher has kept no summary.", groups)
 
+    def test_each_group_counts_its_new_messages_and_none_at_zero(self):
+        """sd:12066. The count of a group's new messages is a chip beside its name; a group at zero shows none."""
+        file_run(self.connection)
+        out = self.run_page(messages.read(self.connection))
+        heads = re.findall(r"<summary>(.*?)</summary>", out["groups"], re.S)
+        self.assertEqual(len(heads), 2, out["groups"])
+        self.assertRegex(heads[0], r'^proj-example-watch <span class="count" title="4 new messages">4 new</span> ')
+        self.assertNotIn('class="count"', heads[1])
+        self.assertNotIn(" new", heads[1])
+
     def test_new_is_the_reads_flag_not_the_sent_time(self):
         """Review of build/sd-2560: a message filed after the mark, sent before it, drew as read."""
         file_run(self.connection)

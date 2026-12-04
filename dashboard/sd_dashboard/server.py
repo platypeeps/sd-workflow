@@ -206,6 +206,13 @@ def route(connection: sqlite3.Connection, path: str, parameters, *, now: str) ->
     raise NotFound(path)
 
 
+def wants_page(accept: str | None) -> bool:
+    """True when an Accept header names text/html first, as a browser's navigation does (sd:11304); None, `*/*` or
+    `application/json` first is a client of the service's JSON check."""
+    first = (accept or "").split(",", 1)[0].split(";", 1)[0].strip().lower()
+    return first == "text/html"
+
+
 #: The one ref the dashboard files under (sd:4840): Today's issue intake names a GitHub issue, `github:<owner>/<repo>#N`.
 GITHUB_REF = re.compile(r"github:[A-Za-z0-9._-]+/[A-Za-z0-9._-]+#[1-9][0-9]{0,9}")
 #: Health's Fix on a Dependabot row (sd:6685): one open item per repository, reused while it is open.
@@ -954,7 +961,9 @@ class Dashboard(BaseHTTPRequestHandler):
         # is withheld by SameSite, and this refusal holds if a browser ever sends one anyway.
         if path.startswith("/api/") and self.headers.get_all("Origin", [context.origin]) != [context.origin]:
             return self._json(403, {"error": "A dashboard read must come from the dashboard's own origin."})
-        if path == "/health":
+        # sd:11304: /health is the Health page for a browser's navigation, whose Accept names text/html first; every other
+        # client (runtime.py, machine-setup, curl) gets the service's own JSON check.
+        if path == "/health" and not wants_page(self.headers.get("Accept")):
             return self._health()
         if path == "/favicon.ico":
             return self._static("favicon.ico")

@@ -1386,16 +1386,9 @@ class TheScript(PageScript):
             ["sddb.withdraw", "sd-db change", "safe", None, False, False],
             ["declaration.withdraw", "declaration change", "safe", None, False, False],
             ["wt.prune", "worktrees", "confirm", "p", None, False],
-            ["svc.restart", "service", "confirm", "t", None, False],
-            ["svc.stop", "service", "confirm", "s", None, False],
-            ["svc.start", "service", "safe", "a", None, False],
             ["repos.refresh", "git state", "safe", None, True, False],
             ["sats.refresh", "satellite refresh", "confirm", None, True, False],
             ["upload.regenerate", "upload link", "confirm", None, True, False],
-            ["jobs.retry", "job", "safe", "t", None, False],
-            ["jobs.cancel", "job", "confirm", "x", None, False],
-            ["jobs.log", "job", "safe", "l", False, False],
-            ["jobs.print", "job", "safe", "p", True, False],
             ["cs.end", "claude session", "confirm", "e", True, False],
         ])
 
@@ -1489,7 +1482,7 @@ R.got = await cmd('repo.standard').run(C.get('repo:{path}'));""", doc=doc, searc
         self.assertEqual(out["R"]["got"]["text"], f"Standard holds · {path}: 1 ok, 1 skip")
 
     def test_the_page_reads_the_document_and_draws_repos_with_git_state(self):
-        out = self.run_page("R.repos = ELS['view-repos'].html; R.sched = ELS['view-schedules'].html;")
+        out = self.run_page("R.repos = ELS['view-repos'].html;")
         self.assertEqual(out["gets"], ["/api/management"])
         self.assertEqual(out["states"][0]["kind"], "loading")
         self.assertIsNone(out["states"][-1])
@@ -1498,7 +1491,7 @@ R.got = await cmd('repo.standard').run(C.get('repo:{path}'));""", doc=doc, searc
         self.assertIn("+0/−2", repos)
         self.assertIn("busy", repos)  # a checkout sd-db does not list joins the list
         self.assertIn("not registered", repos)
-        self.assertIn("nightly-sync", out["R"]["sched"])
+        # The badge still counts failed scheduled jobs, which Health > Jobs lists (sd:11304).
         self.assertEqual(out["attention"][-1], {"state": "warning", "n": 1, "what": "scheduled jobs failed"})
 
     def test_the_repos_table_has_a_refresh_git_state_command_and_no_hint_line(self):
@@ -1527,25 +1520,26 @@ R.label = c.label; R.does = c.does; R.got = await c.run(C.get('repos:git')); awa
             self.assertEqual(re.findall(sorted_, out["R"][key]), want, key)
             self.assertEqual(out["R"][key].count("aria-sort"), 1, key)
 
-    def jobs(self, n):
-        """The document with n more launchd jobs, idle, named job-00 onward."""
-        quiet = next(j for j in self.doc["jobs"] if j["name"] == "quiet")
-        return dict(self.doc, jobs=self.doc["jobs"] + [dict(quiet, name=f"job-{i:02d}") for i in range(n)])
+    def repos(self, n):
+        """The document with n more registered repos, named ~/repos/extra-00 onward."""
+        first = self.doc["repos"][0]
+        return dict(self.doc, repos=self.doc["repos"] + [dict(first, path=f"~/repos/extra-{i:02d}") for i in range(n)])
 
     def test_the_pager_is_the_shells_and_keeps_page_and_size_in_the_url(self):
         """sd:2682: shell.list's pager, with sizes 25 to 200; ?page= and ?size= in the URL, and an older ?p=/?n= link still opens."""
-        click = "ELS['view-schedules'].listeners.click[0]({ target: { closest: s => s === %s ? { dataset: %s } : null } });"
-        out = self.run_page("R.a = ELS['view-schedules'].html;" + click % ("'.list-pager [data-page]'", "{ page: '2' }")
-                            + " R.b = ELS['view-schedules'].html;" + click % ("'.list-pager [data-size]'", "{ size: '50' }")
-                            + " R.c = ELS['view-schedules'].html;", doc=self.jobs(30), search="?view=schedules")
-        self.assertIn('<span class="range">1–25 of 32</span>', out["R"]["a"])
+        click = "ELS['view-repos'].listeners.click[0]({ target: { closest: s => s === %s ? { dataset: %s } : null } });"
+        out = self.run_page("R.a = ELS['view-repos'].html;" + click % ("'.list-pager [data-page]'", "{ page: '2' }")
+                            + " R.b = ELS['view-repos'].html;" + click % ("'.list-pager [data-size]'", "{ size: '50' }")
+                            + " R.c = ELS['view-repos'].html;", doc=self.repos(30), search="?view=repos")
+        total = re.search(r'<span class="range">1–25 of (\d+)</span>', out["R"]["a"]).group(1)
+        self.assertGreater(int(total), 25)
         self.assertEqual(re.findall(r'data-size="(\d+)"', out["R"]["a"]), ["25", "50", "100", "200"])
-        self.assertIn('<span class="range">26–32 of 32</span>', out["R"]["b"])
+        self.assertIn(f'<span class="range">26–{total} of {total}</span>', out["R"]["b"])
         self.assertIn("page=2", out["qs"])
-        self.assertIn('<span class="range">1–32 of 32</span>', out["R"]["c"])
+        self.assertIn(f'<span class="range">1–{total} of {total}</span>', out["R"]["c"])
         self.assertEqual(out["qs"][-1], "size=50")
-        out = self.run_page("R.a = ELS['view-schedules'].html;", doc=self.jobs(30), search="?view=schedules&p=2&n=50")
-        self.assertIn('<span class="range">1–32 of 32</span>', out["R"]["a"])
+        out = self.run_page("R.a = ELS['view-repos'].html;", doc=self.repos(30), search="?view=repos&p=2&n=50")
+        self.assertIn(f'<span class="range">1–{total} of {total}</span>', out["R"]["a"])
         self.assertEqual(out["qs"][-1], "size=50")
 
     def test_the_filters_are_activitys_bar_whose_token_removes_the_text_and_clear_all_every_filter(self):
@@ -2140,90 +2134,13 @@ C.run(cmd('sddb.run'), pending[0]); await flush(); R.toast = lastToast().msg; aw
         self.assertEqual(out["toasts"][-1], [f"{path} not changed: managed is no now, not yes", False])
         self.assertEqual(out["gets"], ["/api/management", "/api/management"])
 
-    def test_a_failed_job_and_an_idle_one_run_through_their_routes(self):
-        # An idle job may run now (sd:4982), so Run now is on for both.
-        revision = {j["name"]: j["revision"] for j in self.doc["jobs"]}
-        out = self.run_page("""C.run(cmd('jobs.retry'), C.get('cron:nightly-sync')); await flush();
-C.run(cmd('jobs.retry'), C.get('cron:quiet')); await flush();""",
-                            answer="(p, b) => [200, {request: {status: 'accepted', message: 'launchctl accepted the request'}}]")
-        self.assertEqual([(p, b) for p, b, _ in out["posts"]], [("/api/jobs/nightly-sync/retry", {"revision": revision["nightly-sync"]}),
-                                                               ("/api/jobs/quiet/retry", {"revision": revision["quiet"]})])
-        self.assertEqual(out["toasts"], [["Run started · nightly-sync", False], ["Run started · quiet", False]])
-
-
-    def test_after_exit_127_retry_asks_first_naming_the_exit_and_print_is_the_rows_act(self):
-        """sd:3392, ruled 2026-09-30: the exit is the last run's, and a path fixed outside the dashboard needs Retry to test it."""
-        doc = json.loads(json.dumps(self.doc))
-        next(j for j in doc["jobs"] if j["name"] == "nightly-sync")["last_exit"] = 127
-        out = self.run_page("""const c = cmd('jobs.retry'), o = C.get('cron:nightly-sync');
-R.on = c.when(o); R.primary = !!c.primary(o); R.print = !!cmd('jobs.print').primary(o); R.ask = !!c.askFirst(o); R.says = c.consequence(o);
-C.run(c, o); await flush();""", answer="(p, b) => [200, {request: {status: 'accepted', message: 'launchctl accepted the request'}}]", doc=doc)
-        self.assertEqual((out["R"]["on"], out["R"]["primary"], out["R"]["print"], out["R"]["ask"]), (True, False, True, True))
-        self.assertIn("exit 127", out["R"]["says"])
-        self.assertEqual(out["confirms"], ["jobs.retry"])
-        self.assertEqual([p for p, _, _ in out["posts"]], ["/api/jobs/nightly-sync/retry"])
-        self.assertEqual(out["toasts"], [["Run started · nightly-sync", False]])
-
-    def test_after_another_exit_retry_is_the_rows_act_and_does_not_ask(self):
-        out = self.run_page("""const c = cmd('jobs.retry'), o = C.get('cron:nightly-sync');
-R.got = [!!c.primary(o), !!cmd('jobs.print').primary(o), !!c.askFirst(o)];""")
-        self.assertEqual(out["R"]["got"], [True, False, False])
-
-    def test_a_retry_shows_launchctls_answer_when_it_did_not_accept(self):
-        """sd:3388: a 200 carries launchctl's answer; only `accepted` started a retry."""
-        cases = {
-            "(p, b) => [200, {request: {status: 'accepted', message: 'launchctl accepted the request'}}]": "Run started · nightly-sync",
-            "(p, b) => [200, {request: {status: 'failed', message: 'launchctl refused the request (exit 3)'}}]":
-                "nightly-sync not retried: launchctl refused the request (exit 3)",
-            "(p, b) => [200, {request: {status: 'unknown', message: 'launchctl timed out; the request outcome is unknown'}}]":
-                "Not known whether nightly-sync was retried: launchctl timed out; the request outcome is unknown",
-        }
-        for answer, said in cases.items():
-            with self.subTest(said=said):
-                out = self.run_page("C.run(cmd('jobs.retry'), C.get('cron:nightly-sync')); await flush();", answer=answer)
-                self.assertEqual(out["toasts"], [[said, False]])
-
 class TheFindings(PageScript):
     """The Copilot and CodeQL findings on PR #50, one test each."""
 
-    def test_a_monthly_or_yearly_calendar_has_a_next_run(self):
-        out = self.run_page("""const at = (...a) => new Date(...a).toISOString().replace('.000', '');
-const now = new Date(2026, 8, 30, 12, 0).getTime();
-R.got = [nextRun([{ Day: 15, Hour: 3, Minute: 0 }], now), nextRun([{ Month: 1, Day: 1, Hour: 0, Minute: 5 }], now),
-  nextRun([{ Month: 2, Day: 29, Hour: 0, Minute: 0 }], now), nextRun([{ Minute: 30 }], now), nextRun([{ Weekday: 7, Hour: 2, Minute: 0 }], now)];
-R.want = [at(2026, 9, 15, 3, 0), at(2027, 0, 1, 0, 5), at(2028, 1, 29, 0, 0), at(2026, 8, 30, 12, 30), at(2026, 9, 4, 2, 0)];""")
-        self.assertEqual(out["R"]["got"], out["R"]["want"])
-
     def test_a_page_past_the_last_is_clamped_before_the_slice_and_the_url_follows(self):
-        out = self.run_page("R.sched = ELS['view-schedules'].html;", search="?view=schedules&p=5")
-        self.assertIn("nightly-sync", out["R"]["sched"])
-        self.assertTrue(out["urls"], "the clamp wrote no URL, so ?p=5 stays in the address bar")
-        self.assertEqual(out["urls"][-1], {"view": "schedules", "p": None, "q": None})
         out = self.run_page("R.repos = ELS['view-repos'].html;", search="?view=repos&p=3")
         self.assertIn("busy", out["R"]["repos"])
         self.assertEqual(out["urls"][-1]["p"], None)
-
-    def test_the_failed_state_chip_writes_the_url(self):
-        out = self.run_page("""shell.view.show('schedules');
-const chip = { dataset: { f: 'state', v: 'failed' } };
-const target = { closest: sel => sel === '[data-f="state"]' ? chip : null };
-ELS['view-schedules'].listeners.click.forEach(f => f({ target }));
-R.sched = ELS['view-schedules'].html;""")
-        self.assertEqual(out["urls"][-1], {"view": "schedules", "p": None, "q": "state:failed"})
-        self.assertNotIn(">quiet<", out["R"]["sched"])
-
-    def test_the_text_token_holds_the_free_words_and_its_removal_keeps_the_pressed_state(self):
-        """sd:5504: the pressed failed segment already shows state:failed, so the token is the free words alone; removing it
-        keeps the segment's word, and each segment keeps its visible label."""
-        click = "document.querySelector('main').listeners.click.forEach(f => f({ target: { closest: s => s === '[data-f=\"q\"]' ? { dataset: { f: 'q', v: '' } } : null } }));"
-        out = self.run_page("R.a = ELS['view-schedules'].html;" + click + " R.b = ELS['view-schedules'].html; R.box = (OUT.shift ?? null);",
-                            search="?view=schedules&q=state:failed nightly")
-        self.assertIn('<div class="fgroup"><span class="label" aria-hidden="true">State</span><div class="fseg" role="group" aria-label="State">', out["R"]["a"])
-        self.assertIn('data-f="state" data-v="failed" aria-pressed="true"', out["R"]["a"])
-        self.assertEqual(re.findall(r'class="tok" data-f="q" data-v="" aria-label="Remove filter: ([^"]+)"', out["R"]["a"]), ["“nightly”"])
-        self.assertEqual(out["R"]["box"], "state:failed")
-        self.assertIn('data-f="state" data-v="failed" aria-pressed="true"', out["R"]["b"])
-        self.assertNotIn('class="tok"', out["R"]["b"])
 
     def test_a_view_name_from_the_url_is_one_of_five_or_repos(self):
         for name in ("constructor", "toString", "__proto__", "nope"):
@@ -2251,7 +2168,7 @@ await flush(); R.group = OUT.toasts.map(t => t.msg); await lastUndo().undo(); aw
 
 
 class TheSecondRound(PageScript):
-    """Copilot's review of f06cbf5 on PR #50: the review-declaration proposal and the schedule's words."""
+    """Copilot's review of f06cbf5 on PR #50: the review-declaration proposal. The schedule's words moved to Health (sd:11304)."""
 
     LAST = '{\n  "copilot_review": {\n    "automatic_deep": false\n  },\n  "severity_floor": "high"\n}\n'
 
@@ -2421,14 +2338,6 @@ R.line = JSON.parse(cmd('declaration.write').cli(pending[0]).split(' review ')[1
         self.assertIn("not read: the database is locked", out["R"]["html"])
         self.assertNotIn("Add declaration", out["R"]["html"])
 
-    def test_a_date_pinned_calendar_names_its_date(self):
-        out = self.run_page("""R.got = [human([{ Day: 15, Hour: 3, Minute: 0 }]), human([{ Month: 1, Day: 1, Hour: 0, Minute: 5 }]),
-  human([{ Day: 1, Minute: 30 }]), human([{ Hour: 3, Minute: 0 }]), human([{ Minute: 30 }]), human([{ Weekday: 1, Hour: 9, Minute: 0 }]),
-  human([{ Minute: 0 }, { Minute: 30 }])];""")
-        self.assertEqual(out["R"]["got"], ["day 15 03:00", "Jan 1 00:05", "day 1 *:30", "daily 03:00", "hourly at :30", "Mon 09:00",
-                                           "every 30 min"])
-
-
 # A view's rows as the browser finds them: `#view-<v> tr[data-id]` and `#view-<v> tr[data-id="<id>"]` read the view's drawn
 # markup, so the page's first-row and row-still-drawn checks run as they do in a browser.
 ROWS_QUERY = r"""
@@ -2448,46 +2357,55 @@ const answerNewestFirst = async () => { while (held.length) { held.pop()(); awai
 
 
 class TheSharedReader(PageScript):
-    """sd:2485: the page reads through shell.read (read.js, sd:2418), so it gets the reader's guards."""
+    """sd:2485: the page reads through shell.read (read.js, sd:2418), so it gets the reader's guards. Its rows here are
+    Deploys' satellites: the schedule rows these guards first used moved to Health (sd:11304)."""
 
     WHAT = "repos, sessions, services and jobs"
 
+    def setUp(self):
+        super().setUp()
+        sats = [{"host": host, "state": "unread", "reason": "not answered", "result": None}
+                for host in ("sat-a", "sat-b")]
+        self.doc = dict(self.doc, satellites={"request": None, "satellites": sats})
+
+    DROP = "satellites.satellites = {0}.satellites.satellites.filter(x => x.host !== 'sat-b');"
+
     def test_only_the_newest_read_draws(self):
-        out = self.run_page(HELD + """after.jobs = after.jobs.filter(j => j.name !== 'quiet'); wrote = true;
+        out = self.run_page(HELD + "after." + self.DROP.format("after") + """ wrote = true;
 load(); await flush(); wrote = false; load(); await flush();
 held[0](); await flush(); held[1](); await flush();
-R.sched = ELS['view-schedules'].html; R.type = C.get('cron:quiet').type;""")
-        self.assertIn(">quiet<", out["R"]["sched"], "the newest read lists quiet")
-        self.assertEqual(out["R"]["type"], "job")
-        out = self.run_page(HELD + """after.jobs = after.jobs.filter(j => j.name !== 'quiet');
+R.dep = ELS['view-deploys'].html; R.type = C.get('sat:sat-b').type;""")
+        self.assertIn(">sat-b<", out["R"]["dep"], "the newest read lists sat-b")
+        self.assertEqual(out["R"]["type"], "satellite")
+        out = self.run_page(HELD + "after." + self.DROP.format("after") + """
 load(); await flush(); wrote = true; load(); await flush();
 held[1](); await flush(); held[0](); await flush();
-R.sched = ELS['view-schedules'].html; R.type = C.get('cron:quiet').type;""")
-        self.assertNotIn(">quiet<", out["R"]["sched"], "an older read answered last and drew over the newest")
+R.dep = ELS['view-deploys'].html; R.type = C.get('sat:sat-b').type;""")
+        self.assertNotIn(">sat-b<", out["R"]["dep"], "an older read answered last and drew over the newest")
         self.assertEqual(out["R"]["type"], "not listed")
 
     def test_a_row_the_read_no_longer_lists_runs_no_command(self):
-        out = self.run_page("""DOC0.jobs = DOC0.jobs.filter(j => j.name !== 'quiet'); await load(); await flush();
-R.obj = [C.get('cron:quiet').type, C.get('cron:quiet').label]; R.kept = C.get('cron:nightly-sync').type;""")
-        self.assertEqual(out["R"]["obj"], ["not listed", "quiet (no longer listed)"])
-        self.assertEqual(out["R"]["kept"], "job")
+        out = self.run_page("DOC0." + self.DROP.format("DOC0") + """ await load(); await flush();
+R.obj = [C.get('sat:sat-b').type, C.get('sat:sat-b').label]; R.kept = C.get('sat:sat-a').type;""")
+        self.assertEqual(out["R"]["obj"], ["not listed", "sat-b (no longer listed)"])
+        self.assertEqual(out["R"]["kept"], "satellite")
 
     def test_a_selection_whose_row_is_gone_moves_to_the_first_row(self):
-        out = self.run_page("""selectRow('cron:quiet', false); R.before = ELS.details.html.includes('<h2>quiet</h2>');
-DOC0.jobs = DOC0.jobs.filter(j => j.name !== 'quiet'); await load(); await flush();
-R.details = ELS.details.html; R.row = ROW;""", search="?view=schedules", extra=ROWS_QUERY)
+        out = self.run_page("""selectRow('sat:sat-b', false); R.before = ELS.details.html.includes('<h2>sat-b</h2>');
+DOC0.""" + self.DROP.format("DOC0") + """ await load(); await flush();
+R.details = ELS.details.html; R.row = ROW;""", search="?view=deploys", extra=ROWS_QUERY)
         self.assertTrue(out["R"]["before"])
-        self.assertIn("<h2>nightly-sync</h2>", out["R"]["details"], "Details still shows a job the read no longer lists")
-        self.assertEqual(out["R"]["row"], "cron:nightly-sync")
+        self.assertIn("Refresh satellites", out["R"]["details"], "Details still shows a satellite the read no longer lists")
+        self.assertEqual(out["R"]["row"], "sats:request")
 
     def test_the_first_read_selects_the_linked_row_in_its_view_only(self):
         """A guard: the link's row is the reader's first-read ask; a row of another view is not selected."""
-        out = self.run_page("R.details = ELS.details.html;", search="?view=schedules&row=cron:quiet",
-                            extra=ROWS_QUERY + "\nROW = 'cron:quiet';\n")
-        self.assertIn("<h2>quiet</h2>", out["R"]["details"])
-        out = self.run_page("R.details = ELS.details.html;", search="?view=schedules&row=wt:abandoned",
+        out = self.run_page("R.details = ELS.details.html;", search="?view=deploys&row=sat:sat-b",
+                            extra=ROWS_QUERY + "\nROW = 'sat:sat-b';\n")
+        self.assertIn("<h2>sat-b</h2>", out["R"]["details"])
+        out = self.run_page("R.details = ELS.details.html;", search="?view=deploys&row=wt:abandoned",
                             extra=ROWS_QUERY + "\nROW = 'wt:abandoned';\n")
-        self.assertIn("<h2>nightly-sync</h2>", out["R"]["details"])
+        self.assertIn("<h2>Refresh satellites</h2>", out["R"]["details"])
 
     def test_a_reread_waits_for_the_read_its_write_overtook(self):
         """The write barrier: a read in flight when the write lands answers with the old row, so it must not be the last."""
@@ -2504,22 +2422,22 @@ R.merge = C.get('repo:{path}').row.merge; R.toasts = OUT.toasts.map(t => t.msg);
         path = self.ids["checkout"]
         out = self.run_page(f"""ANSWER = p => p === '/api/management' ? [500, {{error: 'database is busy'}}] : [200, {{}}];
 C.run(cmd('repo.runner-merge'), C.get('repo:{path}')); await flush();
-R.sched = ELS['view-schedules'].html; R.type = C.get('cron:quiet').type;""")
+R.dep = ELS['view-deploys'].html; R.type = C.get('sat:sat-b').type;""")
         self.assertEqual(out["states"][-1]["kind"], "partial")
         self.assertEqual(out["states"][-1]["text"],
                          f"The change landed; {self.WHAT} were not read again: database is busy. Reload reads them.")
-        self.assertIn("nightly-sync", out["R"]["sched"])
+        self.assertIn("sat-b", out["R"]["dep"])
         self.assertEqual(out["R"]["type"], "not listed")
         self.assertEqual(out["toasts"][-1], [f"runner_merge auto · {path}", True])
 
     def test_a_failed_load_clears_the_rows_and_their_commands(self):
         out = self.run_page("""ANSWER = () => [500, {error: 'database is busy'}]; await load(); await flush();
-R.sched = ELS['view-schedules'].html; R.repos = ELS['view-repos'].html; R.type = C.get('cron:quiet').type;
-R.lamps = ['repos', 'sessions', 'schedules'].map(v => new RegExp(`data-view="${v}" data-state="([a-z]+)"`).exec(ELS.annunciator.html)[1]);""")
+R.dep = ELS['view-deploys'].html; R.repos = ELS['view-repos'].html; R.type = C.get('sat:sat-b').type;
+R.lamps = ['repos', 'sessions', 'deploys'].map(v => new RegExp(`data-view="${v}" data-state="([a-z]+)"`).exec(ELS.annunciator.html)[1]);""")
         self.assertEqual(out["states"][-1], {"kind": "error", "source": "/api/management",
                                              "text": "Repos, sessions, services and jobs were not read: database is busy. Reload retries it."})
-        self.assertNotIn("nightly-sync", out["R"]["sched"])
-        self.assertIn("database is busy", out["R"]["sched"])
+        self.assertNotIn("sat-b", out["R"]["dep"])
+        self.assertIn("database is busy", out["R"]["dep"])
         self.assertNotIn("busy</button>", out["R"]["repos"])
         self.assertEqual(out["R"]["type"], "not listed")
         self.assertEqual(out["R"]["lamps"], ["unknown"] * 3)
@@ -2534,21 +2452,21 @@ class TheViews(PageScript):
         self.assertNotRegex(page, r'role="tab|class="subviews|class="sv"')
         out = self.run_page("R.views = window.PAGE_VIEWS.map(v => [v.id, v.label, v.key || null]);")
         # pack sd:7115: the Ship lane view folded into Queue (its Overview since pack sd:7217).
-        self.assertEqual(out["R"]["views"], [["repos", "Repos", None], ["sessions", "Sessions", None],
-                                             ["deploys", "Deploys", None], ["schedules", "Schedules", "c"]])
+        # sd:11304 moved Schedules to Health > Jobs.
+        self.assertEqual(out["R"]["views"], [["repos", "Repos", None], ["sessions", "Sessions", None], ["deploys", "Deploys", None]])
         # sd:11202 moved Machine to Health.
         self.assertNotIn('id="view-lane"', page)
 
     def test_a_lamp_shows_its_view_and_says_its_state(self):
         out = self.run_page("""R.before = ELS.annunciator.html;
-ELS.annunciator.listeners.click.forEach(f => f({ target: { closest: s => s === 'button.cell' ? { id: '', dataset: { view: 'schedules' } } : null } }));
+ELS.annunciator.listeners.click.forEach(f => f({ target: { closest: s => s === 'button.cell' ? { id: '', dataset: { view: 'sessions' } } : null } }));
 await flush(); R.shown = OUT.shown.slice(); R.view = view; R.after = ELS.annunciator.html;""")
         self.assertEqual(re.findall(r'data-view="(\w+)" data-state="(\w+)" aria-pressed="(\w+)"', out["R"]["before"]),
                          [("repos", "ok", "true"), ("sessions", "caution", "false"),
-                          ("deploys", "ok", "false"), ("schedules", "warning", "false")])
+                          ("deploys", "ok", "false")])
         self.assertNotIn('id="refresh"', out["R"]["before"])
-        self.assertEqual((out["R"]["shown"], out["R"]["view"]), (["schedules"], "schedules"))
-        self.assertIn('data-view="schedules" data-state="warning" aria-pressed="true"', out["R"]["after"])
+        self.assertEqual((out["R"]["shown"], out["R"]["view"]), (["sessions"], "sessions"))
+        self.assertIn('data-view="sessions" data-state="caution" aria-pressed="true"', out["R"]["after"])
 
     def test_an_older_view_query_opens_its_view_and_the_address_drops_it(self):
         out = self.run_page("R.view = view;", search="?view=deploys")
@@ -2563,14 +2481,35 @@ class TheMachineMove(PageScript):
 
     def test_management_has_no_machine_tab_and_an_old_machine_link_opens_health(self):
         out = self.run_page("R.views = PAGE_VIEWS.map(v => v.id); R.lamps = ELS.annunciator.html;")
-        self.assertEqual(out["R"]["views"], ["repos", "sessions", "deploys", "schedules"])
+        self.assertEqual(out["R"]["views"], ["repos", "sessions", "deploys"])
         self.assertNotIn('data-view="machine"', out["R"]["lamps"])
         self.assertNotIn("replaced", out)
         for search, hash in (("", "#view=machine"), ("?view=machine", "")):
             moved = self.run_page("", search=search, hash=hash, extra="location.pathname = '/management';\n")
-            self.assertEqual(moved.get("replaced"), "/fleet-health#view=machine", (search, hash))
+            self.assertEqual(moved.get("replaced"), "/health#view=machine", (search, hash))
         page = next(entry for entry in v2.registry.PAGES if entry.section == "Management")
         self.assertNotIn("/api/management/machine", [api.path for api in page.api])
+
+
+class TheHealthMove(PageScript):
+    """sd:11304: Health is the one machine and jobs view. Management's Schedules view and Deploys' services table moved
+    there; Management links to Health instead, and an old Schedules link lands on Health > Jobs."""
+
+    def test_management_draws_links_to_health_not_its_own_services_or_schedules(self):
+        out = self.run_page("R.views = PAGE_VIEWS.map(v => v.id); window.shell.view.show('deploys'); await flush();"
+                            " R.deploys = ELS['view-deploys'].html; R.lamps = ELS.annunciator.html;")
+        self.assertEqual(out["R"]["views"], ["repos", "sessions", "deploys"])
+        self.assertNotIn('data-view="schedules"', out["R"]["lamps"])
+        deploys = out["R"]["deploys"]
+        self.assertIn('href="/health#view=machine"', deploys)
+        self.assertIn('href="/health#view=jobs"', deploys)
+        self.assertNotIn('data-id="svc:', deploys)
+        self.assertNotIn('id="svc-h"', deploys)
+
+    def test_an_old_schedules_link_opens_health_jobs(self):
+        for search, hash in (("", "#view=schedules"), ("?view=schedules", "")):
+            moved = self.run_page("", search=search, hash=hash, extra="location.pathname = '/management';\n")
+            self.assertEqual(moved.get("replaced"), "/health#view=jobs", (search, hash))
 
 
 class TheResearchFilter(PageScript):
@@ -2634,51 +2573,8 @@ class TheResearchFilter(PageScript):
         collect.assert_called_once_with("research")
 
 
-class TheMinuteMarks(PageScript):
-    """sd:2385 (Copilot 65f0869637eb on PR 50): 'every N min' only when the marks are evenly spaced around the hour."""
-
-    def test_an_uneven_minute_list_names_its_marks(self):
-        out = self.run_page("""R.got = [human([{ Minute: 5 }, { Minute: 30 }]), human([{ Minute: 0 }, { Minute: 15 }, { Minute: 45 }]),
-  human([{ Minute: 30 }, { Minute: 0 }]), human([{ Minute: 0 }, { Minute: 20 }, { Minute: 40 }]), human([{ Minute: 10 }, { Minute: 10 }])];""")
-        self.assertEqual(out["R"]["got"], ["hourly at :05, :30", "hourly at :00, :15, :45", "every 30 min", "every 20 min", "hourly at :10"])
-
-    def test_a_job_with_no_calendar_is_manual(self):
-        """sd:4965: `JOB_SCHEDULE="manual"` installs a plist with no StartCalendarInterval; it runs only when started."""
-        out = self.run_page("R.got = [human([]), nextRun([])];")
-        self.assertEqual(out["R"]["got"], ["manual", ""])
-
-
 class TheLastRun(PageScript):
-    """sd:2210 and sd:2209: Schedules shows each job's stamped last run; the lane strip shows the archive refresh."""
-
-    def test_each_schedule_row_shows_its_stamped_last_run_or_why_not(self):
-        out = self.run_page("R.sched = ELS['view-schedules'].html;", search="?view=schedules")
-        sched = out["R"]["sched"]
-        self.assertIn(">Last run<", sched)
-        self.assertIn('data-k="last"><time class="rel" datetime="2026-09-06T02:16:30Z"', sched)
-        self.assertIn("exit 7", sched)
-        self.assertIn('<span class="g-unknown" aria-hidden="true">▨</span> not stamped', sched)
-
-    def test_a_run_with_no_end_says_so_and_a_running_one_says_since(self):
-        doc = json.loads(json.dumps(self.doc))
-        for job in doc["jobs"]:
-            job["last_run"] = {"state": "open", "started": "2026-09-06T02:15:00Z", "ended": None, "exit": None, "reason": ""}
-            if job["name"] == "quiet":
-                job["state"] = "running"
-        out = self.run_page("R.sched = ELS['view-schedules'].html;", doc=doc, search="?view=schedules")
-        sched = out["R"]["sched"]
-        self.assertIn('<span class="g-caution" aria-hidden="true">▲</span> no end', sched)
-        self.assertIn('<span class="g-queued" aria-hidden="true">◌</span> since', sched)
-
-    def test_the_details_name_the_stamp_or_the_reason_there_is_none(self):
-        out = self.run_page("selectRow('cron:nightly-sync', false); R.failed = ELS.details.html; selectRow('cron:quiet', false); R.quiet = ELS.details.html;",
-                            search="?view=schedules")
-        self.assertIn("<dt>Last run</dt>", out["R"]["failed"])
-        self.assertIn('datetime="2026-09-06T02:15:00Z"', out["R"]["failed"])
-        self.assertIn('datetime="2026-09-06T02:16:30Z"', out["R"]["failed"])
-        self.assertIn("exit 7", out["R"]["failed"])
-        self.assertIn("logs/.nightly-sync.stamp", out["R"]["failed"])
-        self.assertIn("no run stamp", out["R"]["quiet"])
+    """sd:5472: Sessions and the lane-merge label. Schedules' last-run cases moved with the table to Health (sd:11304)."""
 
     def test_sessions_draw_no_runner_builds(self):
         """sd:5472: Sessions read build rows the idle author runner wrote; pack sd:7115 moved the live ones to Queue."""
@@ -2702,98 +2598,6 @@ selectRow('repo:' + DOC0.repos[0].path, false); R.details = ELS.details.html;"""
         for key in ("repos", "details"):
             self.assertNotIn("Runner merge", out["R"][key])
             self.assertNotIn("runner merge", out["R"][key])
-
-
-class TheJobLogAndCancel(PageScript):
-    """sd:3388: Management reads a job's log, cancels a running job, and filters and pages services."""
-
-    def running_doc(self):
-        jobs = JobsBackend(self.tmp.name, jobs=[("busy", "running", None, None), ("quiet", "idle", 0, None)])
-        (jobs.cron_root / "logs" / "busy.log").write_text("[busy] started\nstep 2 <of> 3\n")
-        return management_screen.document(self.connection, now=NOW, fleet=fleet, jobs=jobs, services=NoServices())
-
-    CANCEL = "C.run(cmd('jobs.cancel'), C.get('cron:busy')); await flush();"
-
-    def test_a_running_job_cancels_through_its_route_with_its_revision_after_a_confirm_that_names_it(self):
-        doc = self.running_doc()
-        revision = next(j for j in doc["jobs"] if j["name"] == "busy")["revision"]
-        out = self.run_page("R.why = cmd('jobs.cancel').consequence(C.get('cron:busy')); R.cli = cmd('jobs.cancel').cli(C.get('cron:busy'));"
-                            + self.CANCEL + " C.run(cmd('jobs.cancel'), C.get('cron:quiet')); await flush();",
-                            doc=doc, answer="(p, b) => [200, {request: {status: 'accepted', message: 'launchctl accepted the request'}}]")
-        self.assertEqual(out["confirms"], ["jobs.cancel"])
-        self.assertIn("busy (PID 7)", out["R"]["why"])
-        self.assertEqual(out["R"]["cli"], "sd jobs cancel busy")
-        self.assertEqual([(p, b) for p, b, _ in out["posts"]], [("/api/jobs/busy/cancel", {"revision": revision})])
-        self.assertEqual(out["toasts"][0], ["Cancel sent · busy", False])
-        self.assertEqual(out["toasts"][1], ["off: only a currently running job can cancel", False])
-        self.assertEqual(out["gets"], ["/api/management", "/api/management"])
-
-    def test_a_refusal_says_not_changed_and_any_other_failure_says_the_outcome_is_not_known(self):
-        doc = self.running_doc()
-        cases = {
-            "(p, b) => [409, {error: 'state changed; refresh before trying again'}]": "busy not changed: state changed; refresh before trying again",
-            "(p, b) => [400, {error: 'only a currently running job can cancel'}]": "busy not changed: only a currently running job can cancel",
-            "(p, b) => [502, {error: 'the hub did not answer'}]": "Not known whether busy was cancelled: the hub did not answer.",
-            "(p, b) => Promise.reject(new TypeError('Load failed'))": "Not known whether busy was cancelled: Load failed.",
-            "(p, b) => [200, {request: {status: 'failed', message: 'launchctl refused the request (exit 3)'}}]":
-                "busy not cancelled: launchctl refused the request (exit 3)",
-            "(p, b) => [200, {request: {status: 'unknown', message: 'launchctl timed out; the request outcome is unknown'}}]":
-                "Not known whether busy was cancelled: launchctl timed out; the request outcome is unknown",
-        }
-        for answer, said in cases.items():
-            with self.subTest(said=said):
-                out = self.run_page(self.CANCEL, doc=doc, answer=answer)
-                self.assertTrue(out["toasts"][0][0].startswith(said), out["toasts"])
-                # A 400 wrote nothing and reads nothing; every other answer reads the jobs again.
-                self.assertEqual(len(out["gets"]), 1 if said.endswith("can cancel") else 2, out["gets"])
-
-    def test_the_details_show_the_end_of_the_log_and_the_last_request(self):
-        doc = self.running_doc()
-        busy = next(j for j in doc["jobs"] if j["name"] == "busy")
-        busy["last_request"] = {"action": "cancel", "status": "accepted", "at": "2026-09-06T02:20:00Z", "who": "dashboard",
-                                "message": "launchctl accepted the request"}
-        quiet = next(j for j in doc["jobs"] if j["name"] == "quiet")
-        quiet["log"] = {"state": "unread", "text": "", "cut": False, "reason": "the log is not a regular file"}
-        out = self.run_page("selectRow('cron:busy', false); R.busy = ELS.details.html; selectRow('cron:quiet', false); R.quiet = ELS.details.html;"
-                            " R.shown = cmd('jobs.log').run(C.get('cron:busy')); R.after = ELS.details.html;", doc=doc, search="?view=schedules")
-        self.assertIn('<pre class="code" tabindex="0" aria-label="busy log">[busy] started\nstep 2 &lt;of&gt; 3\n</pre>', out["R"]["busy"])
-        self.assertIn("local-cron-jobs/logs/busy.log", out["R"]["busy"])
-        self.assertIn("<dt>Last request</dt><dd>cancel · accepted · dashboard · 2026-09-06T02:20:00Z · launchctl accepted the request</dd>",
-                      out["R"]["busy"])
-        self.assertIn("The log was not read", out["R"]["quiet"])
-        self.assertIn("the log is not a regular file", out["R"]["quiet"])
-        self.assertIn("<dt>Last request</dt><dd>none recorded</dd>", out["R"]["quiet"])
-        self.assertEqual(out["R"]["shown"], "busy's log is in Details")
-        self.assertIn("busy log", out["R"]["after"])
-
-    def services(self, n):
-        """The document with n services: every third one failed, the rest running."""
-        rows = [{"name": f"svc-{i:02d}", "label": f"local.example.svc-{i:02d}", "scope": "user", "domain": "gui/501",
-                 "category": "tool", "state": "failed" if i % 3 == 0 else "running", "pid": None, "last_exit": None,
-                 "last_signal": None, "revision": "0" * 64, "capabilities": {}} for i in range(n)]
-        return dict(self.doc, services=rows)
-
-    def test_services_page_through_the_shells_pager_and_keep_the_page_in_the_url(self):
-        click = "ELS['view-deploys'].listeners.click[0]({ target: { closest: s => s === %s ? { dataset: %s } : null } });"
-        out = self.run_page("R.a = ELS['view-deploys'].html;" + click % ("'.list-pager [data-page]'", "{ page: '2' }")
-                            + " R.b = ELS['view-deploys'].html;", doc=self.services(30), search="?view=deploys")
-        self.assertIn('<span class="range">1–25 of 30</span>', out["R"]["a"])
-        self.assertIn('<span class="range">26–30 of 30</span>', out["R"]["b"])
-        self.assertIn("svc-29", out["R"]["b"])
-        self.assertNotIn("svc-00", out["R"]["b"])
-        self.assertIn("page=2", out["qs"])
-
-    def test_services_filter_by_a_state_chip_and_by_any_column(self):
-        click = "ELS['view-deploys'].listeners.click[0]({ target: { closest: s => s === '[data-f=\"state\"]' ? { dataset: { f: 'state', v: 'failed' } } : null } });"
-        out = self.run_page("R.a = ELS['view-deploys'].html;" + click + " R.b = ELS['view-deploys'].html; R.box = (OUT.shift ?? null);",
-                            doc=self.services(30), search="?view=deploys")
-        self.assertEqual(re.findall(r'data-f="state" data-v="(\w+)"', out["R"]["a"]), ["failed", "running"])
-        self.assertIn("10 of 30", out["R"]["b"])
-        self.assertEqual(out["R"]["box"], "state:failed")
-        self.assertEqual(out["qs"][-1], "q=state%3Afailed")
-        out = self.run_page("R.a = ELS['view-deploys'].html;", doc=self.services(30), search="?view=deploys&q=gui/501 svc-1")
-        self.assertIn("10 of 30", out["R"]["a"])
-        self.assertIn("svc-19", out["R"]["a"])
 
 
 class TheOperationsRows(PageScript):
@@ -2847,19 +2651,6 @@ class TheOperationsRows(PageScript):
         out = self.run_page("R.sess = ELS['view-sessions'].html;", doc=doc, search="?view=sessions")
         self.assertIn("(unreadable registration)", out["R"]["sess"])
 
-    def test_a_services_details_show_its_last_request(self):
-        doc = dict(self.doc, services=[{
-            "name": "svc", "label": "local.example.svc", "scope": "user", "domain": "gui/501", "category": "tool",
-            "state": "running", "pid": 1, "last_exit": 0, "last_signal": None, "revision": "0" * 64, "capabilities": {},
-            "last_request": {"action": "restart", "status": "accepted", "at": "2026-09-06T02:20:00Z", "who": "dashboard",
-                             "message": "launchctl accepted the request"}}])
-        out = self.run_page("selectRow('svc:local.example.svc', false); R.det = ELS.details.html;", doc=doc,
-                            search="?view=deploys")
-        self.assertIn("<dt>Last request</dt><dd>restart · accepted · dashboard · 2026-09-06T02:20:00Z"
-                      " · launchctl accepted the request</dd>", out["R"]["det"])
-
-
-
 class TheSatellites(PageScript):
     """sd:5108: Deploys lists each satellite's last refresh result and sends Refresh satellites."""
 
@@ -2899,8 +2690,9 @@ class TheSatellites(PageScript):
         self.assertIn("Satellites were not read", out["R"]["dep"])
         self.assertIn("the hub did not answer", out["R"]["dep"])
 
-    def test_with_no_satellite_deploys_shows_services_only(self):
-        """sd:11303: no satellite listed: no Refresh satellites, no history panel, the lamp counts services."""
+    def test_with_no_satellite_deploys_links_to_health_only(self):
+        """sd:11303: no satellite listed: no Refresh satellites and no history panel; sd:11304: the services are
+        Health's, which Deploys links, and the lamp says so."""
         out = self.run_page("R.dep = ELS['view-deploys'].html; R.lamps = ELS.annunciator.html;"
                             " R.ids = [...OBJ.keys()].filter(k => k.startsWith('sat'));",
                             doc=self.doc_with(), search="?view=deploys")
@@ -2909,7 +2701,7 @@ class TheSatellites(PageScript):
         self.assertNotIn("sats:request", dep)
         self.assertNotIn("deploy history", dep.lower())
         self.assertNotIn('id="sat-h"', dep)
-        self.assertIn("Services on this Mac", dep)
+        self.assertIn('href="/health#view=machine"', dep)
         self.assertEqual(out["R"]["ids"], [])
         self.assertNotIn("no deploy source", out["R"]["lamps"])
 

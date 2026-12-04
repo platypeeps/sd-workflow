@@ -185,20 +185,20 @@ class SeedingTheCommonConf(RepoCase):
     """`repo-sync` reads `repos.common.conf` plus the profile conf on personal.
 
     The seed read `repos.personal.conf` alone, so a checkout listed only in
-    common -- `platypeeps/writing-pack`, `acme/web-supporting-files`
+    common -- `example-org/writing-pack`, `acme/web-supporting-files`
     -- was cloned every night and never registered.
     """
 
     def setUp(self):
         super().setUp()
-        (self.checkouts / "platypeeps").mkdir()
+        (self.checkouts / "example-org").mkdir()
         (self.checkouts / "acme").mkdir()
-        support.repository(self.checkouts / "platypeeps" / "shared")
+        support.repository(self.checkouts / "example-org" / "shared")
         support.repository(self.checkouts / "acme" / "anvil")
         self.personal = self.conf("acme  example-org/anvil\n")
         self.common = self.root / "repos.common.conf"
         self.common.write_text(
-            "platypeeps  platypeeps/shared\nacme  example-org/anvil\n", encoding="utf-8"
+            "example-org  example-org/shared\nacme  example-org/anvil\n", encoding="utf-8"
         )
 
     def seed_default(self):
@@ -214,7 +214,7 @@ class SeedingTheCommonConf(RepoCase):
     def test_an_entry_in_both_files_is_one_checkout(self):
         with mock.patch("sd_db.repos.conf_path", return_value=self.personal):
             slugs = [checkout.slug for checkout in checkouts(root=self.checkouts)]
-        self.assertEqual(slugs, ["platypeeps/shared", "example-org/anvil"])
+        self.assertEqual(slugs, ["example-org/shared", "example-org/anvil"])
 
     def test_a_missing_common_conf_leaves_the_personal_one(self):
         self.common.unlink()
@@ -243,7 +243,7 @@ class TheConfigDirectory(RepoCase):
         self.lists = self.config / "repo-sync"
         self.lists.mkdir(parents=True)
         support.repository(self.checkouts / "acme" / "anvil")
-        support.repository(self.checkouts / "platypeeps" / "shared")
+        support.repository(self.checkouts / "example-org" / "shared")
         patcher = mock.patch.dict(os.environ, {"SYSTEM_TOOLS_CONFIG": str(self.config)})
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -252,7 +252,7 @@ class TheConfigDirectory(RepoCase):
     def test_the_default_pair_is_read_from_the_config_directory(self):
         self.assertEqual(conf_paths(), [self.lists / "repos.common.conf",
                                         self.lists / "repos.personal.conf"])
-        (self.lists / "repos.common.conf").write_text("platypeeps  platypeeps/shared\n")
+        (self.lists / "repos.common.conf").write_text("example-org  example-org/shared\n")
         (self.lists / "repos.personal.conf").write_text("acme  example-org/anvil\n")
         result = seed(self.connection, None, root=self.checkouts, home=self.home)
         self.assertEqual(result.counts, {"registered": 2, "absent": 0})
@@ -1590,25 +1590,25 @@ class TheCloneLines(RepoCase):
         return path
 
     def test_each_row_on_the_profile_is_one_line_in_path_order(self):
-        self.row("system", "git@github.com:platypeeps/system.git", "personal,work")
+        self.row("system", "git@github.com:example-org/system.git", "personal,work")
         self.row("ai/llama.cpp", "https://github.com/example-org/llama.cpp", "personal")
-        self.row("platypeeps/pack", "ssh://git@github.com/platypeeps/pack", "work")
-        self.row("other", "https://github.com/platypeeps/other", None)
+        self.row("example-org/pack", "ssh://git@github.com/example-org/pack", "work")
+        self.row("other", "https://github.com/example-org/other", None)
         self.assertEqual(clone_lines(self.connection, "personal", root=self.checkouts),
-                         ["ai example-org/llama.cpp", ". platypeeps/system"])
+                         ["ai example-org/llama.cpp", ". example-org/system"])
         self.assertEqual(clone_lines(self.connection, "work", root=self.checkouts),
-                         ["platypeeps platypeeps/pack", ". platypeeps/system"])
+                         ["example-org example-org/pack", ". example-org/system"])
         self.assertEqual(clone_lines(self.connection, "terra", root=self.checkouts), [])
 
     def test_a_row_that_is_not_a_conf_line_refuses_the_whole_list_naming_every_one(self):
         """Failure table, row "`list --clones P`: a row that is not a conf line"."""
-        self.row("system", "git@github.com:platypeeps/system.git", "personal")
-        bad = [self.row("a/b/deep", "https://github.com/platypeeps/deep", "personal"),
+        self.row("system", "git@github.com:example-org/system.git", "personal")
+        bad = [self.row("a/b/deep", "https://github.com/example-org/deep", "personal"),
                self.row("local", "/srv/git/local.git", "personal"),
                self.row("none", None, "personal"),
-               self.row("tools/renamed", "https://github.com/platypeeps/original", "personal")]
+               self.row("tools/renamed", "https://github.com/example-org/original", "personal")]
         outside = str(self.root / "elsewhere" / "x")
-        upsert_repo(self.connection, outside, remote="https://github.com/platypeeps/x")
+        upsert_repo(self.connection, outside, remote="https://github.com/example-org/x")
         self.connection.execute("UPDATE repo SET clone_profiles = 'personal' WHERE path = ?", (outside,))
         with self.assertRaises(RepoRefusal) as caught:
             clone_lines(self.connection, "personal", root=self.checkouts)
@@ -1630,21 +1630,21 @@ class TheCloneSeed(RepoCase):
         self.config = self.root / "cfg"
         (self.config / "repo-sync").mkdir(parents=True)
         self.environ = {"SYSTEM_TOOLS_CONFIG": str(self.config), "REPO_SYNC_PROFILE": "personal"}
-        for folder, origin in (("platypeeps/present", "https://github.com/platypeeps/present"),
-                               ("platypeeps/listed", "git@github.com:platypeeps/listed.git"),
-                               ("shared", "https://github.com/platypeeps/shared")):
+        for folder, origin in (("example-org/present", "https://github.com/example-org/present"),
+                               ("example-org/listed", "git@github.com:example-org/listed.git"),
+                               ("shared", "https://github.com/example-org/shared")):
             support.git(support.repository(self.checkouts / folder), "remote", "add", "origin", origin)
         # A row for a checkout this machine does not hold: another machine registered it.
-        upsert_repo(self.connection, str((self.checkouts / "platypeeps" / "elsewhere").resolve()),
-                    remote="https://github.com/platypeeps/elsewhere")
-        self.listed = add(self.connection, self.checkouts / "platypeeps" / "listed",
-                          remote="git@github.com:platypeeps/listed.git", home=self.home)
+        upsert_repo(self.connection, str((self.checkouts / "example-org" / "elsewhere").resolve()),
+                    remote="https://github.com/example-org/elsewhere")
+        self.listed = add(self.connection, self.checkouts / "example-org" / "listed",
+                          remote="git@github.com:example-org/listed.git", home=self.home)
         self.connection.execute("UPDATE repo SET clone_profiles = 'terra' WHERE path = ?", (self.listed,))
-        self.lists("repos.common.conf", ". platypeeps/shared\n")
-        self.lists("repos.work.conf", "# work\nplatypeeps platypeeps/present\nplatypeeps platypeeps/listed\n"
-                   "platypeeps platypeeps/elsewhere\nplatypeeps platypeeps/missing\n")
-        self.lists("repos.personal.conf", "platypeeps platypeeps/listed\n")
-        self.lists("repos.terra.conf", ". platypeeps/shared\n")
+        self.lists("repos.common.conf", ". example-org/shared\n")
+        self.lists("repos.work.conf", "# work\nexample-org example-org/present\nexample-org example-org/listed\n"
+                   "example-org example-org/elsewhere\nexample-org example-org/missing\n")
+        self.lists("repos.personal.conf", "example-org example-org/listed\n")
+        self.lists("repos.terra.conf", ". example-org/shared\n")
 
     def lists(self, name: str, text: str) -> None:
         (self.config / "repo-sync" / name).write_text(text, encoding="utf-8")
@@ -1662,7 +1662,7 @@ class TheCloneSeed(RepoCase):
         self.assertEqual(sorted(Path(path).name for path in result.registered), ["present", "shared"])
         self.assertEqual(sorted(Path(path).name for path in result.added), ["elsewhere", "listed", "present",
                                                                             "shared"])
-        self.assertEqual(result.unplaced, ["platypeeps/missing"])
+        self.assertEqual(result.unplaced, ["example-org/missing"])
         # It only adds: the terra a row held stays beside work.
         self.assertEqual(self.state(), [("elsewhere", "work"), ("listed", "work,terra"), ("present", "work"),
                                         ("shared", "work")])
@@ -1671,7 +1671,7 @@ class TheCloneSeed(RepoCase):
         self.seed()
         before = self.state()
         result = self.seed()
-        self.assertEqual((result.registered, result.added, result.unplaced), ([], [], ["platypeeps/missing"]))
+        self.assertEqual((result.registered, result.added, result.unplaced), ([], [], ["example-org/missing"]))
         self.assertEqual(len(result.held), 4)
         self.assertEqual(self.state(), before)
 
@@ -1681,7 +1681,7 @@ class TheCloneSeed(RepoCase):
         self.assertEqual(self.state(), [("elsewhere", None), ("listed", "terra"), ("shared", "terra")])
 
     def origin(self, folder: str, url: str | None) -> None:
-        checkout = self.checkouts / "platypeeps" / folder
+        checkout = self.checkouts / "example-org" / folder
         support.git(checkout, "remote", "remove", "origin")
         if url is not None:
             support.git(checkout, "remote", "add", "origin", url)
@@ -1699,20 +1699,20 @@ class TheCloneSeed(RepoCase):
         self.origin("listed", "https://github.com/new-owner/listed")
         result = self.seed()
         self.assertEqual(len(result.mismatched), 3, result.mismatched)
-        for slug, held in (("platypeeps/elsewhere", "https://github.com/new-owner/elsewhere"),
-                           ("platypeeps/present", "git@github.com:new-owner/present.git"),
-                           ("platypeeps/listed", "https://github.com/new-owner/listed")):
+        for slug, held in (("example-org/elsewhere", "https://github.com/new-owner/elsewhere"),
+                           ("example-org/present", "git@github.com:new-owner/present.git"),
+                           ("example-org/listed", "https://github.com/new-owner/listed")):
             named = next(line for line in result.mismatched if line.startswith(slug))
             self.assertIn(held, named)
         # The row the conf names by path keeps what it held; the new checkout gets no row; the line that agrees lands.
         self.assertEqual(self.state(), [("elsewhere", None), ("listed", "terra"), ("shared", "work")])
-        self.assertEqual(result.unplaced, ["platypeeps/missing"])
+        self.assertEqual(result.unplaced, ["example-org/missing"])
 
     def test_a_checkout_with_no_origin_is_unknown_and_writes_nothing(self):
         """A probe that finds no origin cannot say which repository the path holds."""
         self.origin("present", None)
         result = self.seed()
-        self.assertEqual([line.split(" ", 1)[0] for line in result.mismatched], ["platypeeps/present"])
+        self.assertEqual([line.split(" ", 1)[0] for line in result.mismatched], ["example-org/present"])
         self.assertIn("no origin", result.mismatched[0])
         self.assertNotIn("present", [name for name, _ in self.state()])
 
@@ -1720,7 +1720,7 @@ class TheCloneSeed(RepoCase):
         """A plain `repo seed` can leave the conf's slug on a row; the checkout still decides."""
         self.origin("listed", "https://github.com/new-owner/listed")
         result = self.seed()
-        self.assertEqual([line.split(" ", 1)[0] for line in result.mismatched], ["platypeeps/listed"])
+        self.assertEqual([line.split(" ", 1)[0] for line in result.mismatched], ["example-org/listed"])
         self.assertIn(("listed", "terra"), self.state())
 
     def test_a_run_stopped_at_any_line_is_finished_by_a_rerun(self):
@@ -1781,22 +1781,22 @@ class TheCloneVerbs(TheCloneSeed):
         rc, out, err = self.run_verb("seed", "--clones", "work")
         self.assertEqual(rc, 1)
         self.assertIn("sd-db: work: registered 2, added to 4, already held by 0", out)
-        self.assertIn("platypeeps/missing is not cloned here and has no row", err)
+        self.assertIn("example-org/missing is not cloned here and has no row", err)
         rc, out, err = self.run_verb("list", "--clones", "work")
         self.assertEqual((rc, err), (0, ""))
-        self.assertEqual(out.splitlines(), ["platypeeps platypeeps/elsewhere", "platypeeps platypeeps/listed",
-                                            "platypeeps platypeeps/present", ". platypeeps/shared"])
-        self.lists("repos.work.conf", "platypeeps platypeeps/present\n")
+        self.assertEqual(out.splitlines(), ["example-org example-org/elsewhere", "example-org example-org/listed",
+                                            "example-org example-org/present", ". example-org/shared"])
+        self.lists("repos.work.conf", "example-org example-org/present\n")
         self.assertEqual(self.run_verb("seed", "--clones", "work")[0], 0)
 
     def test_both_seeds_exit_1_and_name_a_line_whose_path_holds_another_repository(self):
-        support.git(self.checkouts / "platypeeps" / "listed", "remote", "set-url", "origin",
+        support.git(self.checkouts / "example-org" / "listed", "remote", "set-url", "origin",
                     "https://github.com/new-owner/listed")
         for argv in (("seed", "--clones", "work"), ("seed",)):
             with self.subTest(argv=argv):
                 rc, _, err = self.run_verb(*argv)
                 self.assertEqual(rc, 1)
-                self.assertIn("platypeeps/listed", err)
+                self.assertIn("example-org/listed", err)
                 self.assertIn("https://github.com/new-owner/listed", err)
 
     def test_a_row_that_is_not_a_line_exits_1_and_prints_nothing(self):
