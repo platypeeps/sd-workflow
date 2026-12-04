@@ -111,6 +111,11 @@ class ShipDouble(GitHubDouble):
         # this module's wall clock (sd:1605). Same server, shorter poll.
         self._thread = threading.Thread(target=self._server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
         self.admin = True
+        #: sd:12222: the token's push right, the repository's fork flag, and a
+        #: repository read that carries no permissions at all.
+        self.push = True
+        self.fork = False
+        self.no_permissions = False
         self.moved = False
         self.lose_merge = False
         self.lose_create = False
@@ -171,6 +176,10 @@ class ShipDouble(GitHubDouble):
             code, value = super()._route(method, path, body)
             value.update(allow_squash_merge=True, allow_rebase_merge=True, allow_merge_commit=True)
             value["permissions"]["admin"] = self.admin
+            value["permissions"]["push"] = self.push
+            value["fork"] = self.fork
+            if self.no_permissions:
+                del value["permissions"]
             return code, value
         if method == "GET" and path == f"{prefix}/collaborators":
             page = int(query.get("page", [1])[0])
@@ -3475,6 +3484,46 @@ roles:
         # And the same sentence when a separate process reconciles the receipt.
         self.assertEqual(self.operation("reconcile").reconcile()["row_authorized_merge"], authority)
 
+    def test_push_without_admin_merges_when_the_row_says_auto(self):
+        """sd:12222: GitHub lets a push user merge; a row of `auto` accepts it."""
+        self.prepare()
+        self.double.admin = False
+        result = self.merge()
+        self.assertEqual(result["phase"], "merged")
+        authority = result["row_authorized_merge"]
+        self.assertEqual(authority["runner_merge"], "auto")
+        self.assertIn("administer", authority["remote_said"])
+
+    def test_push_without_admin_and_a_manual_row_needs_manual(self):
+        """sd:12222: a manual row with no --manual refuses on ownership; --manual merges."""
+        self.prepare()
+        self.double.admin = False
+        set_runner_merge(self.connection, str(self.operator), "manual")
+        head = _git(self.root, "rev-parse", "HEAD")
+        with self.assertRaises(ship.Refusal):
+            self.operation("merge", "--expected-head", head).merge()
+        self.assertFalse(any(call.method == "PUT" for call in self.remote.calls))
+        result = self.merge()
+        self.assertEqual(result["phase"], "merged")
+        self.assertEqual(result["row_authorized_merge"]["runner_merge"], "manual, --manual")
+
+    def test_push_without_admin_still_refuses_a_fork_or_no_answer(self):
+        """sd:12222: the fork refusal and the answered=False refusal stand under a row of auto."""
+        self.prepare()
+        self.double.admin = False
+        self.double.fork = True
+        with self.assertRaisesRegex(ship.Refusal, "administer"):
+            self.merge()
+        self.double.fork = False
+        self.double.no_permissions = True
+        with self.assertRaisesRegex(ship.Refusal, "did not say what you may do"):
+            self.merge()
+        self.double.no_permissions = False
+        self.double.push = False
+        with self.assertRaisesRegex(ship.Refusal, "administer"):
+            self.merge()
+        self.assertFalse(any(call.method == "PUT" for call in self.remote.calls))
+
     def test_a_merge_this_account_owns_outright_claims_no_row_authority(self):
         """The regression guard: three yeses consult no row and claim none."""
 
@@ -3564,10 +3613,10 @@ roles:
 
     def test_remote_ownership_protection_and_rules_are_fresh(self):
         self.prepare()
-        self.double.admin = False
+        self.double.admin = self.double.push = False
         with self.assertRaisesRegex(ship.Refusal, "administer"):
             self.merge()
-        self.double.admin = True
+        self.double.admin = self.double.push = True
         # sd:1347 -- co-ownership is the one answer the repository row may
         # override, and this fixture's row says `auto`. `manual` is what makes
         # it a refusal again; the override's own case is

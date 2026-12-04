@@ -239,7 +239,8 @@ In a shared repository:
 - No merge without `runner_merge: auto` on the row or an operator request for that merge;
   see [Standing authorization](#standing-authorization). No permission covers a merge that skips
   the review lane. Ownership and protection gates still decide whether `sd-ship` can execute it;
-  a refusal is a stop.
+  a refusal is a stop. Push permission on a non-fork stands in for admin at merge time
+  (sd:12222): GitHub allows that merge, subject to branch protection.
 - No issue filed. `sd suggest add` writes a row everywhere; `sd suggest publish`
   files it as an sd item when you run it, in the checkout you name with
   `--belongs-to`. No pack surface files a GitHub issue.

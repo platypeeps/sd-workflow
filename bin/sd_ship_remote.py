@@ -255,9 +255,12 @@ class GitHub:
         # caller that catches this refusal can still see a repository these
         # three clauses cleared. The disjunction below is unchanged: the same
         # calls refuse, with the same reason (sd:1347).
+        # sd:12222: push stands in for admin only on the answer `push_only` reads.
+        rights = metadata.get("permissions") if isinstance(metadata.get("permissions"), dict) else {}
         self.metadata = metadata if (str(metadata.get("full_name", "")).lower() == self.repository
                                      and metadata.get("fork") is False
-                                     and metadata.get("permissions", {}).get("admin") is True) else None
+                                     and (rights.get("admin") is True
+                                          or (rights.get("push") is True and sd_lib.push_only(answer)))) else None
         if not answer.full or self.metadata is None:
             raise Refusal(answer.reason or "GitHub ownership did not match origin", code="ownership_refused",
                           next_action="Resolve repository ownership or use the existing authorized manual workflow.")
