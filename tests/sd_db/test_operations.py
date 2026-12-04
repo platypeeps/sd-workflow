@@ -745,6 +745,25 @@ class Operations(unittest.TestCase):
         with self.assertRaisesRegex(WorkflowError, "has no build"):
             newest_build(self.db, lone)
 
+    def test_build_end_reads_a_teammate_report_and_a_design_result(self):
+        """sd:12038: the watch's end JSON had no report for a teammate run, whose lead's end reason is its
+        report, or a design run, whose `Design:` note is its result; a blocked draft gives its reason."""
+        item = capture_task(self.db, title="Task", who="operator")["item"]["id"]
+        upsert_repo(self.db, "/fixture/repo")
+        for n, (scope, result) in enumerate((("teammate", "built sd:1; tests OK"),
+                                             ("draft", "draft run d2 wrote its spec"),
+                                             ("draft", "draft run d3 lost twice"))):
+            ident = create_build(self.db, role="author", status="done", item=item)
+            self.db.execute("UPDATE build SET scope = ?, result = ? WHERE id = ?", (scope, result, ident))
+            self.db.execute(
+                "INSERT INTO runner_run (id, build, run, repo, branch, owner, work_path, retained_path, created_at,"
+                " updated_at) VALUES (?, ?, 1, '/fixture/repo', 'b', 'o', '/w', '/r', 'now', 'now')",
+                (f"d{n + 1}", ident))
+            if n == 1:
+                add_note(self.db, item, "comment", "Design:\n\nDo the thing.", session="draft:d2")
+            expected = {0: result, 1: "Design:\n\nDo the thing.", 2: result}[n]
+            self.assertEqual(build_end(self.db, ident), {"worktree": "/w", "report": expected}, scope)
+
     def test_newest_build_follows_teammate_and_design_runs_too(self):
         """Review of sd:11279: `watch --item` read only headless builds, so an item's live teammate or design
         run was skipped and an older build's end read as the item's. Every scope that builds an item counts."""
