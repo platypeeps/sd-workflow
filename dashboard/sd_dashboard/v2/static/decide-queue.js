@@ -102,7 +102,7 @@ addEventListener('DOMContentLoaded', () => {
     put($('ideas-chips'), kinds.length > 1 ? html`<div class="chips" role="group" aria-label="Idea kinds">${['', ...kinds].map(k =>
       html`<button type="button" class="chip" data-kind="${k}" aria-pressed="${String(PICK === k)}">${k || 'All'}</button>`)}</div>` : html``);
     put($('ideas-tally'), ROWS ? html`<span>${plural(list.length, 'idea')} left</span>${aside
-      ? html` · <a href="/tasks?parked=all">${aside} parked, on Tasks</a>` : ''}` : html``);
+      ? html` · <a href="/tasks?parked=1">${aside} parked, on Tasks</a>` : ''}` : html``);
     if (!ROWS) { put($('idea-card'), html`<p class="why">${FAILED ? `The ideas were not read: ${FAILED}.` : 'Reading the ideas…'}</p>`); return; }
     // No card, no selection: the keys must not act on the idea that just left (lead review of sd:11216).
     if (!t) { CARD = null; if (S.view.current() === 'ideas') C.select(null); put($('idea-card'), html`<p class="filtered">No idea waits${PICK ? ` under ${PICK}` : ''}.</p>`); return; }

@@ -554,7 +554,7 @@ addEventListener('DOMContentLoaded', () => {
     FKEYS.forEach(key => (q.get(key) || '').split(',').filter(Boolean).forEach(v => F[key].add(v)));
     // An age v1 would not accept is dropped, as v1 dropped it; active takes 1 only, as v1's ?active=1 did.
     [...F.age].forEach(v => { if (!AGES.some(a => a.key === v)) F.age.delete(v); });
-    // ?parked=1 or all picks Parked or All (sd:6701); sd:5643's ?active=parked is Parked too.
+    // ?parked=1 picks Parked (sd:6701); sd:5643's ?active=parked is Parked too.
     PARKED = window.shell.aside.mode('parked', q);
     if (F.active.delete('parked')) PARKED = 'aside';
     if (q.get('done') === '1') F.active.add('done');

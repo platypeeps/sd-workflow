@@ -227,7 +227,7 @@ await OUT.toasts[OUT.toasts.length - 1].undo(); await flush();""")
         self.assertIsNone(tasks_screen.on_decide(self.doc_row(self.old)))
         out = self.run_page("R.card = ELS['idea-card'].html; R.tally = ELS['ideas-tally'].html;")
         self.assertNotIn("The oldest idea", out["R"]["card"])
-        self.assertIn('<a href="/tasks?parked=all">1 parked, on Tasks</a>', out["R"]["tally"])
+        self.assertIn('<a href="/tasks?parked=1">1 parked, on Tasks</a>', out["R"]["tally"])
 
     def test_the_last_idea_of_the_picked_kind_leaving_shows_the_rest(self):
         """Class pass of sd:11216: with a kind picked, its last idea leaving hid the chips and kept the pick, so the
