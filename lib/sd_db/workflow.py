@@ -754,8 +754,15 @@ def _work_kind(connection, item: int, row: Any, values: dict) -> tuple[dict, boo
         fields = None
     if not isinstance(fields, dict):
         raise WorkflowError(f"item {item} has unreadable fields; its work kind cannot be set here")
+    # Until a design run starts or writes one, the operator's design mark is theirs to undo: a mark no draft can
+    # run (a satellite lane, an unmanaged repository) would strand the item (lead review of build/sd-2933).
     if fields.get("work_kind") == "design" and kind != "design":
-        raise WorkflowError(f"item {item} is a design item; its design run owns its work kind")
+        from . import build  # noqa: PLC0415 -- build imports this module
+        from .runner import OWNING  # noqa: PLC0415 -- as build reads it
+        drafting = connection.execute(f"SELECT 1 FROM build WHERE item = ? AND scope = ? AND status IN "
+                                      f"({', '.join('?' * len(OWNING))})", (item, build.DRAFT, *OWNING)).fetchone()
+        if drafting or build.draft_design(connection, item) is not None:
+            raise WorkflowError(f"item {item} is a design item; its design run owns its work kind")
     wanted = None if kind == "normal" else kind
     if wanted == "design" and fields.get("work_kind") != "design":
         from . import build  # noqa: PLC0415 -- build imports this module
@@ -777,12 +784,6 @@ def _work_kind(connection, item: int, row: Any, values: dict) -> tuple[dict, boo
         if build.lane_waits(connection, item) or build._pull_waits(connection, item):
             raise WorkflowError(f"item {item}'s lane entry or open pull request holds its work; "
                                 "let it land or cancel it, then mark the item design")
-        # A design item's run owns its kind, and drafts run on the hub only: a satellite task marked design
-        # could neither build nor switch back (lead review of build/sd-2933).
-        lane = connection.execute(build._REPO, (item,)).fetchone()["lane_host"]
-        if build.lane_of(connection, lane) is not None:
-            raise WorkflowError(f"item {item}'s lane runs on {lane}; drafts run on the hub only, so it cannot "
-                                "be marked design")
     if fields.get("work_kind") == wanted:
         return values, False  # no change: no write, no note, the revision holds
     if wanted is None:

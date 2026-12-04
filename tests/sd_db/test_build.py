@@ -552,8 +552,15 @@ class Claim(Case):
         for bad in ("Design", "Mechanical", "", None, 1):
             with self.subTest(bad=bad), self.assertRaises(WorkflowError):
                 workflow.edit_item(self.db, items[1], {"work_kind": bad}, who="operator")
+        # A design item switches back until its design run starts; then the run owns its kind (lead review of
+        # build/sd-2933).
         designed = self.item(fields={"work_kind": "design"})
-        with self.assertRaisesRegex(WorkflowError, "design"):
+        workflow.edit_item(self.db, designed, {"work_kind": "mechanical"}, who="operator")
+        workflow.edit_item(self.db, designed, {"work_kind": "design"}, who="operator")
+        drafting = create_build(self.db, item=designed, role="author", status="running", lane="parallel",
+                                budget_minutes=1)
+        self.db.execute("UPDATE build SET scope = ? WHERE id = ?", (build.DRAFT, drafting))
+        with self.assertRaisesRegex(WorkflowError, "design run owns its work kind"):
             workflow.edit_item(self.db, designed, {"work_kind": "mechanical"}, who="operator")
 
     def test_an_item_edited_urgent_builds_beside_and_not_urgent_clears(self):
@@ -2507,6 +2514,20 @@ class Reap(Case):
         build.queue_row(self.db, member, who="design run")
         build.queue_again(self.db, [lead], who="operator")
         self.assertEqual((self.code_runs(lead), self.code_runs(member)), (1, 1))
+
+    def test_a_retry_parks_a_member_marked_design_whose_question_waits(self):
+        """Lead review of build/sd-2933 (sd:12044): Retry of the lead left a member marked design out before it read
+        the members' questions, so the member went ready and its design run could start over an open question.
+        It is parked, as any member whose question waits."""
+        self.block_the_bundle()
+        lead, member = self.items
+        self.db.execute("UPDATE item SET parked_at = NULL WHERE id = ?", (member,))  # the reaper parked it
+        ran = self.db.execute("SELECT id FROM runner_run ORDER BY run DESC LIMIT 1").fetchone()["id"]
+        add_note(self.db, member, "question", "Which one?\nOption: A (Recommended)\nOption: B",
+                 session=f"build-run:{ran}")
+        workflow.edit_item(self.db, member, {"work_kind": "design"}, who="operator")
+        build.queue_again(self.db, [lead], who="operator")
+        self.assertIsNotNone(item_state(self.db, member)["item"]["parked_at"], "the question still holds it")
 
     def test_a_bulk_build_of_a_lead_marked_design_and_its_member_refuses_whole(self):
         """Class pass, round 3 of build/sd-2933 (sd:12044): the lead's design run comes first and its member
@@ -5077,14 +5098,14 @@ class Hosts(Case):
         self.assertEqual((run["build"], run["work_path"]), (first["build"], first["work_path"]))
         self.assertEqual(sorted(member["item"] for member in run["members"]), sorted(items))
 
-    def test_design_is_refused_on_a_satellite_lane(self):
-        """Lead review of build/sd-2933 (sd:12044): a satellite task marked design could not build (drafts run on
-        the hub only) nor switch back (a design item's run owns its kind). The edit refuses; the task stays
-        buildable."""
+    def test_a_design_mark_no_draft_can_run_switches_back(self):
+        """Lead review of build/sd-2933 (sd:12044): a task marked design where no draft runs (a satellite lane, an
+        unmanaged repository) could neither build nor switch back. Until a design is written, the operator's mark
+        is theirs to undo; the task builds as code again."""
         item = self.item(repo=SAT)
-        with self.assertRaisesRegex(WorkflowError, "drafts run on the hub only"):
-            workflow.edit_item(self.db, item, {"work_kind": "design"}, who="operator")
-        self.assertIsNone(build.work_kind(self.db, item), "a refusal writes nothing")
+        workflow.edit_item(self.db, item, {"work_kind": "design"}, who="operator")
+        workflow.edit_item(self.db, item, {"work_kind": "normal"}, who="operator")
+        self.assertIsNone(build.work_kind(self.db, item))
 
     def test_pickup_leaves_a_beat_blocked_item_to_its_own_build(self):
         """sd:9774: after a hub outage the hub blocked a satellite's queued build on its quiet beat; once the beat

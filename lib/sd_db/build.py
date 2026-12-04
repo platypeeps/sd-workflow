@@ -1157,7 +1157,9 @@ def retry(connection, build: int, *, who: str, finding: str = "", only: Collecti
         if lead_asked := _asked(connection, [{"item": current["item"]}], since):
             raise BuildRefused(f"Retry refused: its lead sd:{current['item']} waits on question note "
                                f"#{lead_asked[current['item']]}; answer it, then Retry")
-        asked = _asked(connection, [member for member in members if member["item"] != current["item"]], since)
+        # Every member's question, the ones this Retry leaves out too: a member marked design leaves before this
+        # read, and its question must still park it (lead review of build/sd-2933).
+        asked = _asked(connection, [member for member in built if member["item"] != current["item"]], since)
         members = [member for member in members if member not in behind and member["item"] not in asked]
         kept = {member["id"] for member in members}
         _refuse_in_lane(connection, build, [member for member in built if member["id"] not in kept])
@@ -1170,7 +1172,7 @@ def retry(connection, build: int, *, who: str, finding: str = "", only: Collecti
             if member["item"] in items and items[member["item"]]["status"] == "blocked":
                 transition(connection, member["item"], "ready", who=who,
                            reason=f"left out of a Retry of build run {ran}")
-            if _undesigned(connection, member["item"]):
+            if _undesigned(connection, member["item"]) and member["item"] not in asked:
                 continue  # ready and unparked: the next press or pickup starts its design run
             why = (f"its question note #{asked[member['item']]} waits on the operator" if member["item"] in asked
                    else "named other items")

@@ -1037,8 +1037,9 @@ class TaskCLI(unittest.TestCase):
         self.assertEqual(json.loads(state["item"]["fields"]), {"work_kind": "design"})
         again = json.loads(self.call("task", "edit", item, "--work-kind", "design", "--json").stdout)
         self.assertEqual(again["revision"], state["revision"], "an equal value writes nothing")
-        refused = self.call("task", "edit", item, "--work-kind", "normal", code=1)
-        self.assertIn("design item", refused.stderr)
+        # Until a design run starts, the mark is the operator's to undo (lead review of build/sd-2933).
+        back = json.loads(self.call("task", "edit", item, "--work-kind", "normal", "--json").stdout)
+        self.assertIsNone(back["item"]["fields"])
 
     def test_edit_urgent_sets_the_flag_and_not_urgent_drops_it(self):
         """sd:11327. `--urgent` sets `fields.urgent`, the second-branch grant; `--not-urgent` drops it."""
