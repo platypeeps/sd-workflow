@@ -90,9 +90,10 @@ def _problem(page, prefix: str, folder: Path, core_routes: set, core_sections: s
             return f"API route {api.path or api.pattern} is outside /api/{prefix}/"
     if page.count and not page.count.startswith(f"/api/{prefix}/"):
         return f"badge read {page.count} is outside /api/{prefix}/"
-    html = (folder / page.html).resolve()
-    if folder not in html.parents or not html.is_file():
-        return f"{page.html} is not a file inside {folder}"
+    for name in (page.html, *(html for _, html in page.more)):
+        html = (folder / name).resolve()
+        if folder not in html.parents or not html.is_file():
+            return f"{name} is not a file inside {folder}"
     return ""
 
 
@@ -149,7 +150,10 @@ def load(entries: list[dict], core, types: dict, core_assets: dict):
             skipped.append({"prefix": prefix, "root": root, "why": problem})
             continue
         if folder is not None:
-            pages.extend(replace(page, html=str((folder / page.html).resolve())) for page in found)
+            # Absolute, so `v2.page` reads each page's HTML, its detail routes' too, from the plugin's folder.
+            pages.extend(replace(page, html=str((folder / page.html).resolve()),
+                                 more=tuple((pattern, str((folder / html).resolve())) for pattern, html in page.more))
+                         for page in found)
         assets.update(files)
         loaded.append({"prefix": prefix, "root": root, "head": entry.get("head"),
                        "routes": [page.routes[0] for page in found]})
@@ -168,7 +172,9 @@ def install(entries: list[dict] | None = None) -> None:
         SKIPPED.append({"prefix": "", "root": "", "why": str(error)})
         v2.extend((), {})
         return
-    pages, assets, loaded, skipped = load(entries, v2.registry.PAGES, v2.TYPES, v2.ASSETS)
+    # Core alone: a second install must not find the plugins the first one added.
+    core_assets = {name: kind for name, kind in v2.ASSETS.items() if name not in v2.PLUGIN_ASSETS}
+    pages, assets, loaded, skipped = load(entries, v2.CORE, v2.TYPES, core_assets)
     v2.extend(pages, assets)
     LOADED.extend(loaded)
     SKIPPED.extend(skipped)

@@ -26,7 +26,7 @@ def _x(read):
 
 
 PAGE = Page(section="{section}", routes=("{route}",), html="{prefix}.html", item="sd:12087",
-            api=(Api("/api/{prefix}/x", _x),))
+            api=(Api("/api/{prefix}/x", _x),), more=(("/{prefix}/[0-9]+", "{more}"),))
 '''
 
 
@@ -41,7 +41,7 @@ class ThePluginPages(BrowserSession):
             root = tmp / prefix
             (root / "pages" / "static").mkdir(parents=True)
             (root / "sd-plugin.json").write_text(json.dumps({"prefix": prefix, "dashboard": {"pages": "pages"}}), encoding="utf-8")
-            (root / "pages" / f"{prefix}.py").write_text(body or PAGE.format(prefix=prefix, section=section, route=route),
+            (root / "pages" / f"{prefix}.py").write_text(body or PAGE.format(prefix=prefix, section=section, route=route, more=f"{prefix}.html"),
                                                          encoding="utf-8")
             (root / "pages" / f"{prefix}.html").write_text(f"<!doctype html><title>{prefix}</title><script src=\"/ui/{prefix}/{prefix}.js\"></script>",
                                                            encoding="utf-8")
@@ -62,6 +62,19 @@ class ThePluginPages(BrowserSession):
         self.assertEqual((status, body), (200, "window.ex = 1;\n"))
         self.assertEqual(v2.SECTIONS["Example"], "/ex")
 
+    def test_a_plugin_detail_route_reads_its_html_from_the_plugin_folder(self):
+        status, _, body = self.request("/ex/7", headers={"Cookie": self.cookie})
+        self.assertEqual(status, 200)
+        self.assertIn("<title>ex</title>", body)
+
+    def test_a_detail_route_whose_html_is_outside_the_folder_is_skipped(self):
+        folder = Path(plugins.LOADED[0]["root"]) / "pages"
+        (folder / "ex.py").write_text(PAGE.format(prefix="ex", section="Example", route="/ex", more="../../today.html"),
+                                      encoding="utf-8")
+        plugins.install()
+        self.assertEqual([p["why"] for p in plugins.SKIPPED if p["prefix"] == "ex"],
+                         [f"../../today.html is not a file inside {folder.resolve()}"])
+
     def test_a_raising_module_and_a_core_route_are_skipped_and_named_on_health(self):
         skipped = {p["prefix"]: p["why"] for p in plugins.SKIPPED}
         self.assertEqual(sorted(skipped), ["bad", "hoa"])
@@ -77,7 +90,7 @@ class ThePluginPages(BrowserSession):
 
     def test_a_route_or_api_outside_the_prefix_is_skipped(self):
         folder = Path(plugins.LOADED[0]["root"]) / "pages"
-        (folder / "ex.py").write_text(PAGE.format(prefix="ex", section="Example", route="/tasks"), encoding="utf-8")
+        (folder / "ex.py").write_text(PAGE.format(prefix="ex", section="Example", route="/tasks", more="ex.html"), encoding="utf-8")
         plugins.install()
         self.assertEqual([p["why"] for p in plugins.SKIPPED if p["prefix"] == "ex"], ["route /tasks is outside /ex"])
         self.assertIsNone(v2.api("/api/ex/x"))

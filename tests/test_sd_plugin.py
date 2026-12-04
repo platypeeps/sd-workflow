@@ -1383,6 +1383,7 @@ class LifecycleTests(PluginFixture):
         self.assertIn("bb: manifest carries key(s) outside the closed vocabulary: configg", updated.stderr)
         self.assertIn(f"back at {old[:12]}", updated.stderr)
         self.assertEqual(self.head(), old)
+        self.assertEqual(self.branch(), "main", "a refused update puts the checkout back on its branch")
 
     def test_a_re_run_after_a_cut_off_update_validates_and_goes_back(self) -> None:
         self.registered()
@@ -1395,6 +1396,57 @@ class LifecycleTests(PluginFixture):
         self.assertEqual(updated.returncode, 1, updated.stdout)
         self.assertIn(f"back at {old[:12]}", updated.stderr)
         self.assertEqual(self.head(), old)
+        self.assertEqual(self.branch(), "main", "the reflog names the branch the cut-off update left")
+
+    def branch(self) -> str:
+        return subprocess.run([*GIT, "symbolic-ref", "--quiet", "--short", "HEAD"], cwd=self.checkout,
+                              capture_output=True, text=True, env=clean_environment()).stdout.strip()
+
+    def test_an_ignored_file_the_new_commit_tracks_is_kept_and_nothing_moves(self) -> None:
+        self.registered()
+        old = self.head()
+        (self.checkout / ".git" / "info" / "exclude").write_text("alpha/local.json\n", encoding="utf-8")
+        (self.alpha / "local.json").write_text("mine\n", encoding="utf-8")
+        (self.work / "alpha" / "local.json").write_text("theirs\n", encoding="utf-8")
+        self.push("alpha tracks local.json")
+        updated = self.run_sd("plugin", "update", "aa")
+        self.assertEqual(updated.returncode, 1, updated.stdout)
+        self.assertIn("nothing moved", updated.stderr)
+        self.assertEqual((self.alpha / "local.json").read_text(encoding="utf-8"), "mine\n")
+        self.assertEqual(self.head(), old)
+
+    def test_a_rollback_over_an_ignored_file_refuses_and_keeps_it(self) -> None:
+        (self.work / "alpha" / "cache.txt").write_text("tracked\n", encoding="utf-8")
+        old = self.push("alpha tracks cache.txt")
+        self.git("pull", "--quiet", cwd=self.checkout)
+        self.registered()
+        (self.work / "alpha" / "cache.txt").unlink()
+        (self.work / ".gitignore").write_text("alpha/cache.txt\n", encoding="utf-8")
+        new = self.break_beta()
+        # The update stopped after its checkout; a file the new commit ignores appeared.
+        self.git("fetch", "--quiet", cwd=self.checkout)
+        self.git("checkout", "--quiet", "--detach", new, cwd=self.checkout)
+        (self.alpha / "cache.txt").write_text("mine\n", encoding="utf-8")
+        updated = self.run_sd("plugin", "update")
+        self.assertEqual(updated.returncode, 1, updated.stdout)
+        self.assertIn(f"Going back to {old} failed", updated.stderr)
+        self.assertEqual((self.alpha / "cache.txt").read_text(encoding="utf-8"), "mine\n")
+
+    def malformed_lock(self, lock: bytes) -> None:
+        self.registered()
+        old = self.head()
+        (self.work / "beta" / "sd-plugin.lock").write_bytes(lock)
+        self.push("beta's lock does not read")
+        updated = self.run_sd("plugin", "update", "aa")
+        self.assertEqual(updated.returncode, 1, updated.stdout + updated.stderr)
+        self.assertIn(f"back at {old[:12]}", updated.stderr)
+        self.assertEqual(self.head(), old)
+
+    def test_a_lock_that_is_not_an_object_puts_the_checkout_back(self) -> None:
+        self.malformed_lock(b"[]")
+
+    def test_a_lock_that_is_not_utf8_puts_the_checkout_back(self) -> None:
+        self.malformed_lock(b"\xff\xfe")
 
     def test_a_dirty_checkout_refuses_before_it_moves(self) -> None:
         self.registered()

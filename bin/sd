@@ -1236,8 +1236,10 @@ def check_lock(manifest_path: pathlib.Path, computed: dict[str, object] | None =
         raise Refusal(f"no {LOCK_NAME} at {manifest_path.parent}; run `sd plugin lock` first")
     try:
         recorded = json.loads(lock_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as error:
+    except (OSError, ValueError) as error:  # ValueError: bad JSON or bytes that are not UTF-8
         raise Refusal(f"cannot read {lock_path}: {error}") from None
+    if not isinstance(recorded, dict):
+        raise Refusal(f"cannot read {lock_path}: it holds {type(recorded).__name__}, not an object")
     if recorded == computed:
         return
     # Named rather than counted. "drifted" sends somebody diffing two hashes by
@@ -1343,19 +1345,34 @@ def validate_root(root: pathlib.Path, *, was: object, others: list[str]) -> None
         check_lock(manifest_path)
 
 
-def earlier_head(checkout: pathlib.Path, head: str) -> str | None:
-    """The commit before `head` when the last move of HEAD was a checkout to `head`, else None.
+def earlier_head(checkout: pathlib.Path, head: str) -> tuple[str | None, str | None]:
+    """The commit before `head` when the last move of HEAD was a checkout to `head`, and its branch.
 
     An update cut off after its checkout leaves no record but git's own: the
     reflog line `checkout: moving from <old> to <head>`. A re-run that finds
-    the manifests bad puts the checkout back there.
+    the manifests bad puts the checkout back there, on `<old>` when that names
+    a branch still at the commit before. `(None, None)` when nothing is known.
     """
 
     code, subject = plugin_git(checkout, "reflog", "-1", "--format=%gs", "HEAD")
-    if code or not re.fullmatch(rf"checkout: moving from \S+ to {re.escape(head)}", subject):
-        return None
+    moved = re.fullmatch(rf"checkout: moving from (\S+) to {re.escape(head)}", subject)
+    if code or not moved:
+        return None, None
     code, before = plugin_git(checkout, "rev-parse", "--verify", "--quiet", "HEAD@{1}")
-    return before if code == 0 and before and before != head else None
+    if code or not before or before == head:
+        return None, None
+    code, tip = plugin_git(checkout, "rev-parse", "--verify", "--quiet", f"refs/heads/{moved.group(1)}")
+    return before, moved.group(1) if code == 0 and tip == before else None
+
+
+def way_back(checkout: pathlib.Path, old: str, target: str) -> tuple[str, str | None]:
+    """Where a refused update puts the checkout: a commit, and the branch HEAD was on there, if any."""
+
+    if target == old:
+        before, branch = earlier_head(checkout, old)
+        return before or old, branch
+    code, branch = plugin_git(checkout, "symbolic-ref", "--quiet", "--short", "HEAD")
+    return old, branch if code == 0 and branch else None
 
 
 def update_checkout(checkout: pathlib.Path, members: list[dict[str, object]], commit: str | None,
@@ -1382,14 +1399,13 @@ def update_checkout(checkout: pathlib.Path, members: list[dict[str, object]], co
     target = update_target(checkout, commit)
     member_roots = [str(e["root"]) for e in members]
     others = [r for r in roots if r not in member_roots]
-    back = old
-    if target == old:
-        back = earlier_head(checkout, old) or old
-    else:
-        code, out = plugin_git(checkout, "checkout", "--quiet", "--detach", target)
+    back, branch = way_back(checkout, old, target)
+    if target != old:
+        # Git overwrites an ignored file the target tracks unless told not to.
+        code, out = plugin_git(checkout, "checkout", "--quiet", "--no-overwrite-ignore", "--detach", target)
         if code:
             raise Refusal(f"git checkout {target[:12]} in {checkout} failed, so nothing moved: {out}")
-    roll_back(checkout, members, others, target, back)
+    roll_back(checkout, members, others, target, (back, branch))
     said = [f"{e.get('prefix') or e['root']}: {old[:12]} -> {target[:12]}" if old != target
             else f"{e.get('prefix') or e['root']}: at {target[:12]}" for e in members]
     if len(members) > 1:
@@ -1408,21 +1424,31 @@ def update_target(checkout: pathlib.Path, commit: str | None) -> str:
                   f"give --commit SHA")
 
 
-def roll_back(checkout: pathlib.Path, members: list[dict], others: list[str], target: str, back: str) -> None:
-    """Validate every plugin in the checkout at `target`; on a refusal, put it back at `back` and refuse."""
+def roll_back(checkout: pathlib.Path, members: list[dict], others: list[str], target: str,
+              way: tuple[str, str | None]) -> None:
+    """Validate every plugin in the checkout at `target`; on a refusal, put it back on `way` and refuse.
+
+    `way` is a commit and the branch HEAD was on there: the checkout goes back
+    to the branch when there was one, so a refused update leaves it as it was.
+    """
+    back, branch = way
     problems: list[str] = []
     for entry in members:
         try:
             validate_root(pathlib.Path(str(entry["root"])), was=entry.get("prefix"), others=others)
         except Refusal as refusal:
             problems.append(f"{entry.get('prefix') or entry['root']}: {refusal}")
+        except Exception as error:  # noqa: BLE001 - any failure to validate refuses, so the checkout goes back
+            problems.append(f"{entry.get('prefix') or entry['root']}: did not validate: "
+                            f"{type(error).__name__}: {error}")
     if problems:
         refused = "; ".join(problems)
         if back == target:
             raise Refusal(f"{checkout} at {target[:12]} is refused and no earlier commit is known to go back to "
                           f"(git reflog names none): {refused}. Move it with: "
                           f"git -C {checkout} checkout --detach <commit>")
-        code, out = plugin_git(checkout, "checkout", "--quiet", "--detach", back)
+        code, out = plugin_git(checkout, "checkout", "--quiet", "--no-overwrite-ignore",
+                               *([branch] if branch else ["--detach", back]))
         if code:
             raise Refusal(f"{checkout} at {target[:12]} is refused: {refused}. Going back to {back} failed: "
                           f"{out}. Run: git -C {checkout} checkout --detach {back}")
