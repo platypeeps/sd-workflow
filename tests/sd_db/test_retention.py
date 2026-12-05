@@ -1103,6 +1103,15 @@ class TheIdlePlanningItem(ParkCase):
         self.db.commit()
         self.assertEqual(retention.park_untouched(self.db, now=NOW), [])
 
+    def test_a_drafted_item_waiting_on_decide_is_never_parked(self):
+        """Lead review of build/sd-3052: Decide's Drafts group lists a planning item whose draft is done, parked or
+        not; Mark ready then left it parked, and pickup skipped it. A done draft waits on the operator."""
+        drafted = self.seed(days=91, priority=2)
+        build = create_build(self.db, role="author", status="done", item=drafted)
+        self.db.execute("UPDATE build SET scope = 'draft' WHERE id = ?", (build,))
+        self.db.commit()
+        self.assertEqual(retention.park_untouched(self.db, now=NOW), [])
+
     def test_only_a_planning_item_idle_past_ninety_days_is_parked(self):
         idle = self.seed(days=91, priority=2)
         unprioritised = self.seed(days=91, priority=None, kind="idea")

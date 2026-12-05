@@ -718,12 +718,15 @@ def settle_clean_reports(connection, *, now: datetime) -> int:
 #: An item's last touch: its own `updated_at` or its newest note, whichever is later. A row in a
 #: Documents view is not work that went stale (pack sd:6262), so it is never parked. An item with an open
 #: question or action waits on someone, and Decisions and Followups (`reads.open_notes`) skip parked items, so it
-#: is never parked either (sd:11319).
+#: is never parked either (sd:11319). Nor is a planning item with a done draft: Decide's Drafts group
+#: (`draft.drafted`) lists it for the operator, parked or not.
 _UNTOUCHED = """
 SELECT id FROM item
  WHERE status != 'done' AND parked_at IS NULL AND piece IS NULL AND due IS NULL AND recurrence IS NULL
    AND NOT EXISTS (SELECT 1 FROM note AS asked
                     WHERE asked.item = item.id AND asked.kind IN ('question', 'action') AND asked.resolved_at IS NULL)
+   AND NOT (status = 'planning' AND EXISTS (SELECT 1 FROM build AS drafted
+             WHERE drafted.item = item.id AND drafted.scope = 'draft' AND drafted.status = 'done'))
    AND max(updated_at, coalesce((SELECT max(timestamp) FROM note WHERE note.item = item.id), '')) < ?
    AND """ + NOT_A_DOCUMENT + """ AND {rule}
  ORDER BY id
