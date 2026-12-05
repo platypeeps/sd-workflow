@@ -4677,11 +4677,16 @@ def _block(connection, members: list[dict], reason: str, stamp: str, *, followup
 def _park(connection, ident: str, lead: int, stamp: str) -> None:
     """Park each item of a blocked run, once the run and its lease are released, as the nightly prune parks an idle
     one (pack sd:6132, sd:6008). A run blocked by its questions (`ASKED`) parks none: its items wait on the
-    operator's answers, and a park would hide them (sd:9219)."""
+    operator's answers, and a park would hide them (sd:9219). Nor does it park an item whose own pull request
+    waits (`_pull_waits`): it is in review, and a park hid it (sd:12225). Only this park skips one: a cancel's or
+    a wait's park holds auto-pickup, which must not take the item once its pull request closes (review of
+    sd:12225)."""
     row = connection.execute("SELECT * FROM runner_run WHERE id = ?", (ident,)).fetchone()
     if asked(row, row["detail"] or ""):
         return
     for member in _members(connection, lead, "blocked"):
+        if _pull_waits(connection, member["item"]):
+            continue
         park(connection, member["item"], ("blocked",), stamp, PARKED.format(run=ident))
 
 
