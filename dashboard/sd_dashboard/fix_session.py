@@ -47,6 +47,9 @@ is written: a Now row has no item, and herdr's workspace `fix-<kind>[-<name>]` i
 
 from __future__ import annotations
 
+import contextlib
+import hashlib
+import os
 import re
 import shlex
 import sqlite3
@@ -90,6 +93,57 @@ APPLY = ("Apply the adversarial review of piece sd:{id}. Read `sd task show {id}
          "its reason, to a note file and record it with `sd writing reconcile --piece <year/slug> --artifact adversarial "
          "--note-file <file>`. Leave the draft edit an uncommitted diff for the operator to read. Commit nothing, stage "
          "nothing and publish nothing.")
+#: Research and Fact-check on a piece (sd:11632): the gate's report and the text its session starts on. Each run leaves
+#: what the lamp reads, not only the skill's answer: research.md stamped with `sd writing reconcile`, and fact-check.md
+#: with its verdict recorded by `sd writing gate`. The piece is checked against `PIECE` first. `{digest}` is the draft's
+#: digest at launch: a session certifies only the draft it read, never one edited during the run (build/sd-2906 review).
+#: The report in the repository may hold the operator's corrections, so no session writes it (lane review of
+#: sd:11506, round 11; build/sd-2906 review, round 3). `start` saves it outside the repository before the launch, on
+#: every path. The session writes `{candidate}` beside it, opened by `{stamp}`: the draft digest and index.md's bytes
+#: at launch, since the digest ignores whitespace and the text above the draft. The recording verb then checks the
+#: candidate against the piece as it is (publication claim, digest, bytes) in its one transaction, commits, then
+#: installs it; a refusal leaves the report as it was. No brief checks and then moves a file: that is two steps.
+#: `--reviewed-digest <digest>:<index.md sha256>:<report sha256>` is what marks the command a refresh run's (round 4):
+#: the verb checks those bytes itself, with or without a draft, and reads the candidate only then; an ordinary
+#: command never does. The last part is the report `start` saved, "" for none: the verb never installs over a report
+#: edited during the run (lane review of sd:11506, round 11).
+REFUSED = ("When it refuses, the piece or the report moved during the run, or a publication owns it: leave {report} "
+           "and {candidate} as they are, say so, and install or record no other way. ")
+STAMPED = ("Make this line the first line of {candidate}, exactly as written: `{stamp}`. It names the draft and the "
+           "index.md bytes this run reads. ")
+REFRESH = {
+    "research": ("research.md", (
+        "{saved}Use the sd-research skill with `piece={piece}` on piece sd:{id}, but have it write its report to "
+        "{candidate}, not to {report}: no step of yours writes {report}. " + STAMPED +
+        "Skip its stage step: leave its stage as it is. Write which claims this run added and where each is sourced "
+        "to a note file outside the repository. Then run `sd writing reconcile --piece {piece} --artifact research "
+        "--note-file <file> --reviewed-digest {digest}:{index}:{held}`: it checks {candidate} against the piece as it is then, "
+        "and installs and stamps it in one step. " + REFUSED + "Commit nothing, stage nothing and publish nothing.")),
+    "factcheck": ("fact-check.md", (
+        "{saved}Use the sd-fact-check skill with `input={folder}/{piece}/index.md` on piece sd:{id}. Save its whole "
+        "claim ledger to {candidate}, not to {report}: no step of yours writes {report}. " + STAMPED +
+        "Write one finding per claim that is not supported, as a JSON list "
+        "`[{{\"id\": \"C1\", \"disposition\": \"open\"}}]`, to a file outside the repository, `[]` for none. The "
+        "gate's flag takes the JSON itself, not a file name; pass only when every claim is supported. Then run "
+        "`sd writing gate --piece {piece} --artifact fact-check --verdict pass|fail "
+        "--findings-json \"$(cat <file>)\" --reason '<one line>' --reviewed-digest {digest}:{index}:{held}`: it checks "
+        "{candidate} against the piece as it is then, records it, and then installs it. " + REFUSED +
+        "Edit nothing else. Commit nothing, stage nothing and publish nothing.")),
+}
+#: Research with no draft yet: there is nothing to stamp, so the verb installs the candidate as it is, and only
+#: while the piece still has no draft and no publication claim.
+UNDRAFTED = ("{saved}Use the sd-research skill with `piece={piece}` on piece sd:{id}, but have it write its report to "
+             "{candidate}, not to {report}: no step of yours writes {report}. Skip its stage step: leave its stage as "
+             "it is. The piece has no draft yet, so nothing is stamped: run `sd writing reconcile --piece {piece} "
+             "--artifact research --note 'no draft yet' --reviewed-digest :{index}:{held}`, which installs {candidate} as it is while index.md is "
+             "byte for byte the one this run read; a "
+             "later Refresh research stamps the report once a draft exists. " + REFUSED +
+             "Commit nothing, stage nothing and publish nothing.")
+#: What a refresh's session is told of the report `start` saved.
+SAVED = "The last {name} is saved at {backup}, a copy for the operator; leave it. "
+PIECE = re.compile(r"[0-9]{4}/[A-Za-z0-9][A-Za-z0-9._-]*")
+#: How long a started refresh counts as running when its report has not landed: a session that died frees the gate.
+RUNNING = 3600
 DEBUG = ("Use the sd-debug skill on report sd:{id}: read `sd task show {id}` and the job's log, find the root cause "
          "and fix it. Acknowledge the report (`sd reports acknowledge {id}`) only after a clean run.")
 
@@ -128,10 +182,35 @@ def row_prompt(kind: str, *, source: str = "") -> str:
     return ROW[kind].format(checkout=CHECKOUT, pack=pack_library().parent, source=source)
 
 
-def prompt(kind: str, item: int, *, grill: str | None = None, apply: bool = False) -> str:
-    """The text the new session starts on: a piece's grill step or Apply review, a debug session for a report, else a builder."""
+def prompt(kind: str, item: int, *, grill: str | None = None, apply: bool = False, refresh: str | None = None,
+           piece: str = "", folder: str = "content", digest: str = "", backup: str = "", stamp: str = "", index: str = "",
+           held: str = "") -> str:
+    """The text the new session starts on: a piece's gate refresh, grill step or Apply review, a debug session for a
+    report, else a builder."""
+    if refresh:
+        name = REFRESH[refresh][0]
+        report, candidate = f"{folder}/{piece}/{name}", f"{folder}/{piece}/.{name}.refresh"
+        values = {"name": name, "report": report, "candidate": candidate, "backup": shlex.quote(backup)}
+        text = REFRESH[refresh][1] if digest else UNDRAFTED
+        return text.format(piece=piece, folder=folder, id=int(item), digest=digest, report=report, candidate=candidate,
+                           stamp=stamp, index=index, held=held, saved=SAVED.format(**values) if backup else "")
     text = {"ask": GRILL, "apply": ANSWERS}.get(grill) or (APPLY if apply else DEBUG if kind == "report" else BUILD)
     return text.format(id=int(item))
+
+
+def refreshing(notes: list[dict], files: dict, gate: str, *, now: datetime | None = None) -> str | None:
+    """When the piece's running `gate` refresh started, or None: its newest start note, under `RUNNING` seconds old and
+    newer than the gate's report. A report that lands after the start ends the run."""
+    head = NOTE.split("{session}", 1)[0] + f"refresh-{gate} "
+    started = max((note["timestamp"] for note in notes if note["kind"] == "comment" and note["body"].startswith(head)),
+                  default=None)
+    if started is None:
+        return None
+    since = datetime.fromisoformat(started.replace("Z", "+00:00"))
+    report = files.get(REFRESH[gate][0])
+    landed = report and datetime.fromisoformat(report["mtime"].replace("Z", "+00:00")) > since
+    fresh = ((now or datetime.now(timezone.utc)) - since).total_seconds() < RUNNING
+    return started if fresh and not landed else None
 
 
 def checkout(row: dict) -> Path:
@@ -147,7 +226,8 @@ def checkout(row: dict) -> Path:
     return directory
 
 
-def start(connection, item: int, *, expected_revision: str, who: str, grill: str | None = None, apply: bool = False):
+def start(connection, item: int, *, expected_revision: str, who: str, grill: str | None = None, apply: bool = False,
+          refresh: str | None = None):
     """Steps 1 to 3 above: the item's state with the note, and `fix`; or `(status, {"error"})` when no session is known."""
     with LAUNCHING:
         state = workflow.item_state(connection, item)
@@ -162,13 +242,19 @@ def start(connection, item: int, *, expected_revision: str, who: str, grill: str
             _grillable(row, state["notes"], grill)
         if apply:
             _reviewed(connection, row)
+        digest, stamp, index = _refreshable(connection, row, state["notes"], refresh) if refresh else ("", "", "")
         directory = checkout(row)
-        session = ({"ask": "grill", "apply": "apply-answers"}.get(grill)
+        session = (f"refresh-{refresh}" if refresh else {"ask": "grill", "apply": "apply-answers"}.get(grill)
                    or ("apply-review" if apply else "debug" if row["kind"] == "report" else "builder"))
         # A builder session builds the item, so it waits as the Build does (pack sd:9570, sd:11231).
         if session == "builder" and (waiting := build.paused(connection, item)):
             raise workflow.WorkflowError(f"item {item} {waiting}; Fix starts no builder until then")
-        pane = _launch(directory, f"sd-{item}", prompt(row["kind"], item, grill=grill, apply=apply))
+        folder = "content-parked" if (row.get("path") or "").startswith("content-parked/") else "content"
+        # Before any session can write: the last report, which may hold the operator's corrections, is kept.
+        backup, held = _save_report(row, refresh) if refresh else ("", "")
+        pane = _launch(directory, f"sd-{item}", prompt(row["kind"], item, grill=grill, apply=apply, refresh=refresh,
+                                                        piece=row.get("piece") or "", folder=folder, digest=digest,
+                                                        backup=backup, stamp=stamp, index=index, held=held))
         if isinstance(pane, tuple):
             return _noted(connection, item, who, *pane)
         where = paths.key(str(directory))
@@ -179,6 +265,8 @@ def start(connection, item: int, *, expected_revision: str, who: str, grill: str
             return 503, {"error": f"claude started in herdr pane {pane}, but the note was not recorded: {problem}. "
                                   f"Record it with: sd task note {item} {shlex.quote(body)}"}
         state["fix"] = {"session": session, "pane": pane, "checkout": where}
+        if backup:
+            state["fix"]["backup"] = backup
         return state
 
 
@@ -206,6 +294,72 @@ def _grillable(row: dict, notes: list[dict], grill: str) -> None:
         raise workflow.WorkflowError(f"{asked} grill question{'s are' if asked > 1 else ' is'} open; answer them first")
     if not any(note["kind"] == "decision" and note["body"].startswith("Ruling on note #") for note in notes):
         raise workflow.WorkflowError("no grill question is answered yet; answer one grill question first")
+
+
+def _refreshable(connection, row: dict, notes: list[dict], gate: str) -> tuple[str, str, str]:
+    """A gate refresh's item: a piece with a well-formed name and no refresh of that gate running; else `WorkflowError`.
+    Returns the draft's digest now, "" when it has no draft, and the stamp line that opens the session's report: that
+    digest and index.md's sha256, from one read. The recording verb refuses a report whose stamp is not the piece's.
+    Last, that sha256 alone: the command names it, so the verb checks the bytes with or without a draft."""
+    from sd_db import writing
+
+    if row["kind"] != "idea" or row.get("piece") is None:
+        raise workflow.WorkflowError(f"item {row['id']} is not a writing piece; {gate} refreshes a piece's report")
+    if not PIECE.fullmatch(row["piece"]):
+        raise workflow.WorkflowError(f"piece name {row['piece']!r} is not year/slug, so no skill line is built for it")
+    from sd_db import publication
+
+    publication.assert_mutable(connection, row["id"])  # a refresh rewrites the reports a publication stands on
+    try:
+        files = writing.piece_files(row)
+    except (OSError, workflow.WorkflowError):
+        files = {}
+    # `sd writing gate` records a verdict only beside research.md, so a fact-check run without it could record none.
+    if gate == "factcheck" and not files.get("research.md"):
+        raise workflow.WorkflowError(f"{row['piece']} research.md is missing; run Refresh research first")
+    if started := refreshing(notes, files, gate):
+        raise workflow.WorkflowError(f"a {gate} refresh is running since {started}; wait for {REFRESH[gate][0]}, "
+                                     f"or {RUNNING // 60} minutes after the start")
+    snapshot = writing._snapshot(row)
+    digest = snapshot["digest"]
+    if gate == "factcheck" and not digest:
+        raise workflow.WorkflowError(f"{row['piece']} has no draft to check; write its '## Draft' first")
+    day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    index = snapshot["hashes"]["index"]
+    return digest, (f"<!-- reconciled-with-draft: {digest} on {day} gen={row['gate_generation']} index={index} -->"
+                    if digest else ""), index
+
+
+def _save_report(row: dict, gate: str) -> tuple[str, str]:
+    """Copy the piece's `gate` report outside its repository before a refresh session starts, written whole and then
+    renamed, so a run that is refused or stops partway loses nothing. Returns the copy's path and the SHA-256 of the
+    bytes saved, both "" when there is no report; a report that cannot be read or saved is `WorkflowError`, and nothing
+    starts."""
+    from sd_db import pack, writing
+
+    name = REFRESH[gate][0]
+    report = writing._path(row["repo"], row["piece"], row.get("path")).with_name(name)
+    try:
+        if not report.resolve(strict=True).is_relative_to(writing._disk(row["repo"])):
+            raise workflow.WorkflowError(f"{row['piece']} {name} points outside its repository; nothing started")
+        data = report.read_bytes()
+    except FileNotFoundError:
+        return "", ""
+    except OSError as problem:
+        raise workflow.WorkflowError(f"{row['piece']} {name} was not read, so it was not saved; nothing started: {problem}") from problem
+    # ponytail: copies are never pruned; they are a few KB each, one per press.
+    folder = pack.state_home(paths.home()) / "sd" / "refresh-backups" / row["piece"]
+    target = folder / f"{name}.{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')}"
+    partial = target.with_name(target.name + ".partial")
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        partial.write_bytes(data)
+        os.replace(partial, target)
+    except OSError as problem:
+        with contextlib.suppress(OSError):
+            partial.unlink()
+        raise workflow.WorkflowError(f"{row['piece']} {name} was not saved to {folder}, so no refresh started: {problem}") from problem
+    return str(target), hashlib.sha256(data).hexdigest()
 
 
 def _reviewed(connection, row: dict) -> None:
@@ -299,7 +453,9 @@ def row_request(values: dict, *, fleet=None, jobs=None):
 
 def request(number: int, values: dict, revision: str):
     """The POST's checks, before the server opens a writer; the write as `action_route` returns one."""
-    if values not in ({}, {"grill": "ask"}, {"grill": "apply"}, {"apply": "adversarial"}):
-        raise ValueError("Fix takes only the item revision, and on a piece grill: ask or apply, or apply: adversarial.")
+    if values not in ({}, {"grill": "ask"}, {"grill": "apply"}, {"apply": "adversarial"}, {"refresh": "research"},
+                      {"refresh": "factcheck"}):
+        raise ValueError("Fix takes only the item revision, and on a piece grill: ask or apply, apply: adversarial, "
+                         "or refresh: research or factcheck.")
     return lambda connection: start(connection, number, expected_revision=revision, who="dashboard", grill=values.get("grill"),
-                                    apply="apply" in values)
+                                    apply="apply" in values, refresh=values.get("refresh"))

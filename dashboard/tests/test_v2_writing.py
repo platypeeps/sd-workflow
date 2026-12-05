@@ -414,6 +414,19 @@ class TheDocument(Pieces):
         grill = {p["id"]: p for p in writing_screen.document(self.connection, now=NOW)["pieces"]}[item]["grill"]
         self.assertEqual(([q["note"] for q in grill["open"]], grill["answered"]), ([asked[1]], 1))
 
+    def test_each_piece_says_when_a_research_or_fact_check_refresh_started_while_it_runs(self):
+        # sd:11632: a start note from Fix marks the gate running until its report lands; the page disables it meanwhile.
+        from sd_dashboard import fix_session
+        from sd_db import workflow
+
+        item = self.ids["fixture"]
+        pieces = lambda: {p["id"]: p for p in writing_screen.document(self.connection, now=NOW)["pieces"]}  # noqa: E731
+        self.assertEqual(pieces()[item]["refreshing"], {"research": None, "factcheck": None})
+        body = fix_session.NOTE.format(session="refresh-factcheck", item=item, pane="w1:p1", where="~/example")
+        note = workflow.add_item_note(self.connection, item, kind="comment", who="dashboard", body=body)
+        started = next(n["timestamp"] for n in note["notes"] if n["body"] == body)
+        self.assertEqual(pieces()[item]["refreshing"], {"research": None, "factcheck": started})
+
     def test_no_field_holds_a_local_path(self):
         text = json.dumps(writing_screen.document(self.connection, now=NOW))
         self.assertNotIn(self.tmp.name, text)
@@ -537,6 +550,8 @@ COMMANDS = [
     ["piece.grill", "Grill", None, "safe", False],
     ["piece.apply-answers", "Apply answers", None, "safe", False],
     ["piece.review", "Refresh review", None, "safe", False],
+    ["piece.research", "Refresh research", None, "safe", False],
+    ["piece.factcheck", "Refresh fact-check", None, "safe", False],
     ["piece.apply-review", "Apply review", None, "safe", False],
     ["queue.decline", "Decline", None, "confirm", False],
     ["queue.restore", "Restore", None, "confirm", False],
@@ -1154,8 +1169,8 @@ DOC.ideas.areas = { Personal: 157, Work: 50 }; window.PAGE_AGAIN.run(); await fl
         self.assertIn("not known: the latest status change is not the move to Ready", out["R"]["bare"])
 
     def test_each_gate_row_has_a_refresh_and_a_view_icon(self):
-        """pack sd:7242: Draft reads again and opens Show draft; Research and Fact-check copy the skill line, since no
-        route runs them; Adversarial runs Refresh review. Each report's view opens it in the editor's evidence pane,
+        """pack sd:7242: Draft reads again and opens Show draft; Research and Fact-check run their skill (sd:11632),
+        with no copy icon left; Adversarial runs Refresh review. Each report's view opens it in the editor's evidence pane,
         read through /api/writing/<id>/<gate>; a missing file's view is off and says missing."""
         report = "[200, { item: 11, name: 'adversarial.md', text: 'Adversarial report body', cut: false }]"
         answer = ("(path) => path === '/api/writing' ? [200, DOC] : path === '/api/writing/11/adversarial' ? " + report
@@ -1170,9 +1185,11 @@ DOC.ideas.areas = { Personal: 157, Work: 50 }; window.PAGE_AGAIN.run(); await fl
         draft, research, fact, adversarial = rows
         self.assertIn('data-gate-again=""', draft)
         self.assertIn('data-cmd="piece.draft" data-obj="11"', draft)
-        self.assertIn('data-copy="claude &quot;/sd-research piece=2026/three-budgets&quot;"', research)
+        self.assertIn('data-cmd="piece.research" data-obj="11" aria-label="Research: Refresh research"', research)
+        self.assertNotIn("data-copy", research + fact)
+        self.assertNotIn('piece.research" data-obj="11" aria-label="Research: Refresh research" title="Research: Refresh research" disabled', research)
         self.assertIn('data-gate-view="research"', research)
-        self.assertIn('data-copy="claude &quot;/sd-fact-check input=content/2026/three-budgets/index.md&quot;"', fact)
+        self.assertIn('data-cmd="piece.factcheck" data-obj="11" aria-label="Fact-check: Refresh fact-check"', fact)
         self.assertIn("disabled", fact)
         self.assertIn("Fact-check: missing", fact)
         self.assertIn('data-cmd="piece.review" data-obj="11"', adversarial)
@@ -1180,6 +1197,30 @@ DOC.ideas.areas = { Personal: 157, Work: 50 }; window.PAGE_AGAIN.run(); await fl
         self.assertIn("Adversarial report body", out["R"]["editor"])
         self.assertIn('aria-pressed="true">Adversarial</button>', out["R"]["editor"])
         self.assertIn("/api/writing/11/adversarial", out["gets"])
+
+    def test_research_and_fact_check_refresh_post_fix_and_are_off_with_a_reason(self):
+        """sd:11632: Refresh research posts Fix with refresh: research after asking; with no repository, or while a
+        run started and its report has not landed, each is off and says why."""
+        out = self.run_page("shellRun(cmd('piece.research'), C.get('11')); await flush();",
+                            answer="(path) => path === '/api/writing' ? [200, DOC] : [200, { fix: { session: 'refresh-research', pane: 'w9:p1' } }]")
+        self.assertEqual(out["confirms"], ["piece.research"])
+        self.assertEqual(out["posts"][0][:2], ["/api/items/11/fix", {"refresh": "research", "revision": f"{11:064x}"}])
+        self.assertEqual(out["toasts"][-1], ["Refresh research started · #11 · herdr pane w9:p1", False])
+        off = self.run_page("open('11'); await flush(); R.details = ELS.details.html;",
+                            prelude="DOC.pieces[0].repo = 'no repository';"
+                                    " DOC.pieces[0].refreshing = { research: '2026-09-20T10:00:00+00:00', factcheck: null };\n")
+        self.assertIn('aria-label="Research: Refresh research: running since 2026-09-20T10:00:00+00:00; the lamp turns '
+                      'when research.md lands"', off["R"]["details"])
+        self.assertIn('aria-label="Fact-check: Refresh fact-check: the piece names no repository to run in"', off["R"]["details"])
+        self.assertEqual(len(re.findall(r'data-cmd="piece\.(?:research|factcheck)"[^>]* disabled', off["R"]["details"])), 2)
+        # Fact-check's gate record needs research.md, so it waits for one; Research does not.
+        out = self.run_page("R.off = [cmd('piece.factcheck').when(C.get('11')), cmd('piece.research').when(C.get('11'))];",
+                            prelude="DOC.pieces[0].files['research.md'] = null;\n")
+        self.assertEqual(out["R"]["off"], ["research.md is missing; run Refresh research first", True])
+        # Review of build/sd-2906: research needs no draft, so Research runs before one; Fact-check checks a draft.
+        out = self.run_page("R.off = [cmd('piece.research').when(C.get('11')), cmd('piece.factcheck').when(C.get('11'))];",
+                            prelude="DOC.pieces[0].words = 0;\n")
+        self.assertEqual(out["R"]["off"], [True, "no draft yet"])
 
     def test_each_gate_row_links_its_drive_copy_or_says_why_not(self):
         """pack sd:7243: each gate row has a Drive icon. A delivered copy is a link that opens in a new tab; a queued

@@ -37,7 +37,8 @@ class FixCase(BrowserSession):
         self.work.mkdir()
         environment = patch.dict(os.environ, {"PATH": f"{DOUBLES}{os.pathsep}{os.environ.get('PATH', '')}",
                                               "HERDR_DOUBLE_FIXTURE": str(self.fixture), "HERDR_DOUBLE_JOURNAL": str(self.journal),
-                                              "HERDR_STATE_DIR": str(root / "state"), "PYTHON": sys.executable})
+                                              "HERDR_STATE_DIR": str(root / "state"), "PYTHON": sys.executable,
+                                              "XDG_STATE_HOME": str(root / "xdg-state")})
         environment.start()
         self.addCleanup(environment.stop)
         os.environ.pop("HERDR_SESSION", None)
@@ -627,3 +628,429 @@ class TheGrill(FixCase):
         self.assertIn("is not a writing piece", answer["error"])
         self.assertEqual(self.fix(task, grill="other")[0], 400)
         self.assertEqual(self.calls(), [])
+
+
+class TheGateRefresh(FixCase):
+    """sd:11632: Research and Fact-check on a piece start claude on the gate's skill line in the piece's repository, one
+    run per piece and gate at a time: a second press while one runs, with no report landed since, is refused."""
+
+    piece = TheGrill.piece
+
+    def test_each_gate_starts_its_skill_line_in_the_pieces_repository(self):
+        self.running()
+        item = self.piece()
+        # Review of build/sd-2906: each session must leave what the lamp reads, not only run the skill. Research
+        # stamps research.md; Fact-check saves its ledger as fact-check.md and records the gate's verdict.
+        wants = {"research": ("refresh-research", ["sd-research", "`piece=2026/fixture`",
+                                                   "sd writing reconcile --piece 2026/fixture --artifact research",
+                                                   "leave its stage as it is",
+                                                   # Lane review of sd:11506: a refused stamp keeps the last report.
+                                                   "leave content/2026/fixture/research.md and"]),
+                 "factcheck": ("refresh-factcheck", ["sd-fact-check", "`input=content/2026/fixture/index.md`",
+                                                     "content/2026/fixture/fact-check.md",
+                                                     "sd writing gate --piece 2026/fixture --artifact fact-check",
+                                                     "--reviewed-digest",
+                                                     # Lane review of sd:11506: a refused gate keeps the last ledger.
+                                                     "leave content/2026/fixture/fact-check.md and"])}
+        for gate, (session, said) in wants.items():
+            with self.subTest(gate=gate):
+                (self.work / "content" / "2026" / "fixture" / "research.md").write_text("Research fixture report\n")
+                (self.work / "content" / "2026" / "fixture" / "fact-check.md").write_text("Fact-check fixture\n")
+                status, _, state = self.fix(item, refresh=gate)
+                self.assertEqual(status, 200, state)
+                sent = self.calls()[-1][3]
+                digest = __import__("sd_db").writing.piece_state(self.connection, item)["writing"]["gates"]["digest"]
+                self.assertEqual(sent, fix_session.prompt("idea", item, refresh=gate, piece="2026/fixture", digest=digest,
+                                                          backup=state["fix"].get("backup", ""),
+                                                          stamp=self.stamp(digest), index=self.index_sha(),
+                                                          held=self.held(gate)))
+                for line in said + ["Commit nothing", "publish nothing"]:
+                    self.assertIn(line, sent)
+                self.assertEqual(state["fix"]["session"], session)
+
+    def commands(self, gate, item, values, digest):
+        """Each `sd writing ...` line the gate's brief names, placeholders filled, parsed by the real verb's parser."""
+        import argparse
+        import re
+        import shlex
+
+        from sd_dashboard import pack_bin
+        if str(pack_bin()) not in sys.path:
+            sys.path.insert(0, str(pack_bin()))
+        sd_writing = __import__("importlib").import_module("sd_writing")  # bin/ is not on mypy's path
+
+        parser = argparse.ArgumentParser(exit_on_error=False)
+        sd_writing.register(parser.add_subparsers(dest="group"))
+        found = []
+        for line in re.findall(r"(?:`|&& )(sd writing (?:reconcile|gate) [^`]+)`", fix_session.prompt(
+                "idea", item, refresh=gate, piece="2026/fixture", digest=digest, index=self.index_sha(),
+                held=self.held(gate))):
+            for name, value in values.items():
+                line = line.replace(name, value)
+            self.assertNotRegex(line, r"<[a-z ]+>", "a placeholder the test does not fill")
+            found.append(parser.parse_args(shlex.split(line)[1:]))
+        return found
+
+    def test_every_command_a_brief_names_is_one_the_real_verb_accepts(self):
+        """Review of build/sd-2906, class pass: a brief that names a flag the verb reads otherwise (a file given to
+        `--findings-json`, which takes JSON) leaves the gate unrecorded. Each line runs here as `sd writing` runs it."""
+        from sd_db import writing
+
+        self.running()
+        item = self.piece()
+        folder = self.work / "content" / "2026" / "fixture"
+        (folder / "research.md").write_text("Research fixture report\n")
+        note = self.work / "note.md"
+        note.write_text("Added one claim, sourced at https://example.test/source.\n")
+        digest = writing.piece_state(self.connection, item)["writing"]["gates"]["digest"]
+        [reconcile] = self.commands("research", item, {"<file>": str(note)}, digest)
+        self.assertEqual((reconcile.verb, reconcile.artifact, reconcile.reviewed_digest), ("reconcile", "research", f"{digest}:{self.index_sha()}:{self.held('research')}"))
+        (folder / ".research.md.refresh").write_text(f"{self.stamp(digest)}\n\nResearch fixture report\n")
+        writing.reconcile_companion(self.connection, item, reconcile.artifact, note=Path(reconcile.note_file).read_text(),
+                                    reviewed_digest=reconcile.reviewed_digest)
+        self.assertNotIn("research.md is missing, unstamped or stale against this draft",
+                         writing.piece_state(self.connection, item)["writing"]["gates"]["problems"])
+        (folder / ".fact-check.md.refresh").write_text(f"{self.stamp(digest)}\n\n| C1 | An argument. | supported |\n")
+        findings = self.work / "findings.json"
+        findings.write_text(json.dumps([{"id": "C1", "disposition": "open"}]))
+        [gate] = self.commands("factcheck", item, {
+            '"$(cat <file>)"': __import__("shlex").quote(findings.read_text()), "pass|fail": "fail",
+            "'<one line>'": "'one claim open'"}, digest)
+        self.assertEqual((gate.verb, gate.reviewed_digest), ("gate", f"{digest}:{self.index_sha()}:{self.held('factcheck')}"))
+        # As `sd_writing.run` calls it: the flag's value is JSON, and the digest is the one the brief names.
+        writing.record_gate(self.connection, item, gate.artifact, verdict=gate.verdict, findings=json.loads(gate.findings_json),
+                            reason=gate.reason, who="operator", reviewed_digest=gate.reviewed_digest)
+        problems = writing.piece_state(self.connection, item)["writing"]["gates"]["problems"]
+        self.assertIn("fact-check finding C1 is unresolved", problems)
+        self.assertNotIn("fact-check has no explicit current gate record; record its verdict and findings", problems)
+        sent = fix_session.prompt("idea", item, refresh="factcheck", piece="2026/fixture", digest=digest)
+        self.assertIn('"id": "C1", "disposition": "open"', sent)
+
+    def test_a_brief_certifies_only_the_draft_read_at_launch(self):
+        """Review of build/sd-2906: a brief that reads the digest when it records certifies a draft edited during the
+        run, one the session never read. Each brief names the launch digest; a changed draft records nothing."""
+        from sd_db import writing
+
+        self.running()
+        item = self.piece()
+        folder = self.work / "content" / "2026" / "fixture"
+        (folder / "research.md").write_text("Research fixture report\n")
+        digest = writing.piece_state(self.connection, item)["writing"]["gates"]["digest"]
+        for gate in ("research", "factcheck"):
+            with self.subTest(gate=gate):
+                self.assertEqual(self.fix(item, refresh=gate)[0], 200)
+                sent = self.calls()[-1][3]
+                self.assertIn(digest, sent)
+                # Bound in the recording command itself, not in a check run before it.
+                self.assertIn(f"--reviewed-digest {digest}:{self.index_sha()}", sent)
+        # The draft moves during the run: the gate line the brief names is refused, so nothing is certified.
+        (folder / "index.md").write_text("---\ntitle: Fixture piece\nstatus: review\n---\n\n## Draft\n\nAnother.\n")
+        (folder / "fact-check.md").write_text("| C1 | An argument. | supported |\n")
+        with self.assertRaisesRegex(Exception, "must match the current draft"):
+            writing.record_gate(self.connection, item, "fact-check", verdict="pass", findings=[], reason="ok",
+                                who="operator", reviewed_digest=digest)
+        with self.assertRaisesRegex(Exception, "nothing was stamped"):
+            writing.reconcile_companion(self.connection, item, "research", note="Sourced.", reviewed_digest=digest)
+        self.assertEqual((folder / "research.md").read_text(), "Research fixture report\n")
+
+    def test_research_runs_before_a_draft_and_stamps_nothing_then(self):
+        """Review of build/sd-2906: research needs no draft, but `sd writing reconcile` does. With no draft the
+        research brief skips the stamp; Fact-check, which checks a draft, is refused."""
+        self.running()
+        item = self.piece()
+        folder = self.work / "content" / "2026" / "fixture"
+        (folder / "index.md").write_text("---\ntitle: Fixture piece\nstatus: review\n---\n\nNotes only.\n")
+        (folder / "research.md").write_text("Research fixture report\n")
+        status, _, said = self.fix(item, refresh="research")
+        self.assertEqual(status, 200, said)
+        sent = self.calls()[-1][3]
+        self.assertIn("sd-research", sent)
+        # Nothing is stamped: the one command installs the report as it is (build/sd-2906 review, round 3).
+        self.assertIn(f"--note 'no draft yet' --reviewed-digest :{self.index_sha()}:{self.held('research')}`", sent)
+        self.assertIn("nothing is stamped", sent)
+        self.assertIn("no draft yet", sent)
+        launched = len(self.calls())
+        status, _, said = self.fix(item, refresh="factcheck")
+        self.assertEqual(status, 400, said)
+        self.assertIn("has no draft to check", said["error"])
+        self.assertEqual(len(self.calls()), launched)
+
+    def test_a_piece_mid_publication_refreshes_nothing(self):
+        # Lead review of sd:11506: a refresh rewrites the reports a publication claim stands on.
+        self.running()
+        item = self.piece()
+        (self.work / "content" / "2026" / "fixture" / "research.md").write_text("Research fixture report\n")
+        self.connection.execute("INSERT INTO publication_claim VALUES (?,?,?,?,?,?,?)",
+                                ("claim-1", item, item, "{}", '{"phase": "publishing"}',
+                                 "2026-12-04T00:00:00Z", "2026-12-04T00:00:00Z"))
+        self.connection.commit()
+        launched = len(self.calls())
+        for gate in ("research", "factcheck"):
+            with self.subTest(gate=gate):
+                status, _, said = self.fix(item, refresh=gate)
+                self.assertEqual(status, 400, said)
+                self.assertIn("publication claim claim-1 owns this piece", said["error"])
+        self.assertEqual(len(self.calls()), launched)
+
+    def test_fact_check_waits_for_research_which_its_gate_record_needs(self):
+        """`sd writing gate` refuses without research.md, so a fact-check session started before it could record nothing."""
+        self.running()
+        item = self.piece()
+        status, _, said = self.fix(item, refresh="factcheck")
+        self.assertEqual(status, 400, said)
+        self.assertIn("research.md is missing; run Refresh research first", said["error"])
+        self.assertEqual(self.calls(), [])
+
+    def test_a_second_press_while_one_runs_is_refused_until_its_report_lands(self):
+        self.running()
+        item = self.piece()
+        report = self.work / "content" / "2026" / "fixture" / "research.md"
+        report.write_text("An older research report\n")  # Fact-check needs one; older than the start, it ends no run
+        os.utime(report, (1, 1))
+        self.assertEqual(self.fix(item, refresh="research")[0], 200)
+        launched = len(self.calls())
+        status, _, said = self.fix(item, refresh="research")
+        self.assertEqual(status, 400, said)
+        self.assertIn("research refresh is running", said["error"])
+        self.assertEqual(len(self.calls()), launched)
+        # The other gate is its own run.
+        self.assertEqual(self.fix(item, refresh="factcheck")[0], 200)
+        # A report written after the start ends the run, and so does the bound.
+        report.write_text("Research fixture report\n")
+        future = __import__("time").time() + 60
+        os.utime(report, (future, future))
+        self.assertEqual(self.fix(item, refresh="research")[0], 200)
+        with patch.object(fix_session, "RUNNING", 0):
+            self.assertEqual(self.fix(item, refresh="factcheck")[0], 200)
+
+    # Lane review of sd:11506, round 11, class: every refresh path that writes the report saves it first and
+    # replaces it only by a rename after acceptance. One test per row of the PR body's failure table.
+
+    def launched_with(self, item, gate):
+        """Fix's answer, with the report's backup as it stood when herdr was asked to launch: before any write."""
+        seen = {}
+        real = fix_session._launch
+
+        def launch(directory, label, text):
+            found = __import__("re").search(r"saved at (\S+),", text)
+            seen["backup"] = Path(found[1]).read_text() if found else None
+            seen["text"] = text
+            return real(directory, label, text)
+
+        with patch.object(fix_session, "_launch", launch):
+            answer = self.fix(item, refresh=gate)
+        return answer, seen
+
+    def test_every_refresh_path_saves_the_report_before_the_launch(self):
+        self.running()
+        item = self.piece()
+        folder = self.work / "content" / "2026" / "fixture"
+        for gate, name in (("research", "research.md"), ("factcheck", "fact-check.md")):
+            with self.subTest(gate=gate):
+                (folder / "research.md").write_text("Operator corrections to research\n")
+                (folder / name).write_text(f"Operator corrections to {name}\n")
+                (status, _, state), seen = self.launched_with(item, gate)
+                self.assertEqual(status, 200, state)
+                self.assertEqual(seen["backup"], f"Operator corrections to {name}\n")
+                self.assertEqual(Path(state["fix"]["backup"]).read_text(), f"Operator corrections to {name}\n")
+                self.assertNotIn(str(self.work), state["fix"]["backup"])
+
+    def test_a_piece_without_a_draft_saves_its_report_too(self):
+        self.running()
+        item = self.piece()
+        folder = self.work / "content" / "2026" / "fixture"
+        (folder / "index.md").write_text("---\ntitle: Fixture piece\nstatus: review\n---\n\nNotes only.\n")
+        (folder / "research.md").write_text("Operator corrections to research\n")
+        (status, _, state), seen = self.launched_with(item, "research")
+        self.assertEqual(status, 200, state)
+        self.assertEqual(seen["backup"], "Operator corrections to research\n")
+        self.assertIn("write its report to content/2026/fixture/.research.md.refresh", seen["text"])
+        self.assertIn(f"--reviewed-digest :{self.index_sha()}:{self.held('research')}`", seen["text"])
+        self.assertNotRegex(seen["text"], r"\b(mv|cp) ")
+
+    def test_no_brief_writes_the_report_or_moves_a_file_onto_it(self):
+        """A run refused or stopped before acceptance leaves the report as it was: the session writes only a
+        candidate, opened by the stamp of the draft and bytes it read, and the recording verb installs it."""
+        from sd_db import writing
+
+        self.running()
+        item = self.piece()
+        folder = self.work / "content" / "2026" / "fixture"
+        (folder / "research.md").write_text("Operator corrections to research\n")
+        digest = writing.piece_state(self.connection, item)["writing"]["gates"]["digest"]
+        for gate, name in (("research", "research.md"), ("factcheck", "fact-check.md")):
+            with self.subTest(gate=gate):
+                (status, _, state), seen = self.launched_with(item, gate)
+                self.assertEqual(status, 200, state)
+                text, report = seen["text"], f"content/2026/fixture/{name}"
+                candidate = f"content/2026/fixture/.{name}.refresh"
+                self.assertIn(f"to {candidate}, not to {report}: no step of yours writes {report}", text)
+                self.assertIn(f"first line of {candidate}, exactly as written: `{self.stamp(digest)}`", text)
+                self.assertIn(f"leave {report} and {candidate} as they are", text)
+                self.assertNotRegex(text, r"\b(mv|cp) ")
+
+    def test_a_correction_saved_during_the_run_is_kept(self):
+        """Lane review of sd:11506, round 11: the operator edits the report while the run works. The brief's command
+        names the report saved at launch, so the verb refuses to put the run's candidate over the edit."""
+        self.running()
+        item = self.piece()
+        folder = self.work / "content" / "2026" / "fixture"
+        (folder / "research.md").write_text("Research fixture report\n")
+        for gate, name in (("research", "research.md"), ("factcheck", "fact-check.md")):
+            with self.subTest(gate=gate):
+                (folder / name).write_text(f"Launch {name}\n")
+                with patch.object(fix_session, "refreshing", lambda *_, **__: None):
+                    (status, _, state), seen = self.launched_with(item, gate)
+                self.assertEqual(status, 200, state)
+                found = __import__("re").search(r"exactly as written: `([^`]+)`", seen["text"])
+                (folder / f".{name}.refresh").write_text(found[1] + "\n\nThe run's new report\n")
+                (folder / name).write_text(f"Operator correction to {name}\n")
+                with self.assertRaisesRegex(Exception, f"{name} changed after the run saved it"):
+                    self.record(item, seen["text"])
+                self.assertEqual((folder / name).read_text(), f"Operator correction to {name}\n")
+                self.assertTrue((folder / f".{name}.refresh").exists())
+                self.assertIn(f"leave {name} and .{name}.refresh as they are", seen["text"].replace("content/2026/fixture/", ""))
+
+    def test_a_refused_or_interrupted_run_leaves_the_report_and_its_copy(self):
+        """herdr gives no answer (the run's outcome is not known) and herdr refuses: the report is as it was, and the
+        copy taken before the launch is still there to restore from."""
+        self.running()
+        item = self.piece()
+        report = self.work / "content" / "2026" / "fixture" / "research.md"
+        report.write_text("Operator corrections to research\n")
+        for case in ("timeout", "refused"):
+            with self.subTest(case=case):
+                def launch(directory, label, text, case=case):
+                    return (504, {"error": "no answer"}) if case == "timeout" else (503, {"error": f"{fix_session.FAILED}no"})
+                with patch.object(fix_session, "_launch", launch):
+                    status, _, said = self.fix(item, refresh="research")
+                self.assertIn(status, (503, 504), said)
+                self.assertEqual(report.read_text(), "Operator corrections to research\n")
+        saved = list((Path(self.tmp.name) / "xdg-state" / "sd" / "refresh-backups" / "2026" / "fixture").iterdir())
+        self.assertEqual({path.read_text() for path in saved}, {"Operator corrections to research\n"})
+        self.assertFalse([path for path in saved if path.name.endswith(".partial")])
+
+    def test_a_report_that_cannot_be_saved_starts_nothing(self):
+        self.running()
+        item = self.piece()
+        (self.work / "content" / "2026" / "fixture" / "research.md").write_text("Operator corrections\n")
+        blocked = Path(self.tmp.name) / "xdg-state"
+        blocked.write_text("a file where the state folder goes\n")
+        status, _, said = self.fix(item, refresh="research")
+        self.assertEqual(status, 400, said)
+        self.assertIn("was not saved", said["error"])
+        self.assertEqual(self.calls(), [])
+        outside = Path(self.tmp.name) / "elsewhere.md"
+        outside.write_text("Not this repository's\n")
+        blocked.unlink()
+        (self.work / "content" / "2026" / "fixture" / "research.md").unlink()
+        (self.work / "content" / "2026" / "fixture" / "research.md").symlink_to(outside)
+        status, _, said = self.fix(item, refresh="research")
+        self.assertEqual(status, 400, said)
+        self.assertRegex(said["error"], "points outside its repository|escapes the registered repository")
+        self.assertEqual(self.calls(), [])
+
+    def index_sha(self):
+        import hashlib
+        return hashlib.sha256((self.work / "content" / "2026" / "fixture" / "index.md").read_bytes()).hexdigest()
+
+    def held(self, gate):
+        """The SHA-256 of the gate's report as it stands, "" for none: what a brief names as saved at launch."""
+        import hashlib
+        report = self.work / "content" / "2026" / "fixture" / fix_session.REFRESH[gate][0]
+        return hashlib.sha256(report.read_bytes()).hexdigest() if report.exists() else ""
+
+    def stamp(self, digest):
+        from datetime import datetime, timezone
+        index = self.index_sha()
+        return f"<!-- reconciled-with-draft: {digest} on {datetime.now(timezone.utc):%Y-%m-%d} gen=0 index={index} -->"
+
+    def record(self, item, text):
+        """Run the one recording command the brief names, as `sd writing` runs it, on the real library."""
+        import argparse
+        import re
+        import shlex
+
+        from sd_dashboard import pack_bin
+        from sd_db import writing
+        if str(pack_bin()) not in sys.path:
+            sys.path.insert(0, str(pack_bin()))
+        parser = argparse.ArgumentParser(exit_on_error=False)
+        __import__("importlib").import_module("sd_writing").register(parser.add_subparsers(dest="group"))
+        [line] = re.findall(r"`(sd writing (?:reconcile|gate) [^`]+)`", text)
+        line = line.replace("--note-file <file>", "--note Sourced.").replace('"$(cat <file>)"', "'[]'")
+        args = parser.parse_args(shlex.split(line.replace("pass|fail", "pass").replace("'<one line>'", "ok"))[1:])
+        if args.verb == "gate":
+            return writing.record_gate(self.connection, item, args.artifact, verdict=args.verdict, findings=[],
+                                       reason=args.reason, who="operator", reviewed_digest=args.reviewed_digest)
+        return writing.reconcile_companion(self.connection, item, args.artifact, note=args.note,
+                                           reviewed_digest=args.reviewed_digest.strip())
+
+    def test_a_piece_that_moved_during_the_run_keeps_its_report(self):
+        """Review of build/sd-2906, round 3, class: acceptance checked apart from the write it guards. Each brief
+        (research, fact-check, research with no draft) is followed here to its one recording command: the verb
+        installs the session's candidate when nothing moved, and leaves the report as it was when index.md's bytes
+        moved under the same digest, or a publication claim took the piece, during the run."""
+        from sd_db import workflow as flow
+
+        folder = self.work / "content" / "2026" / "fixture"
+        index = folder / "index.md"
+        drafted = "---\ntitle: Fixture piece\nstatus: review\n---\n\n## Draft\n\nAn argument.\n"
+        undrafted = "---\ntitle: Fixture piece\nstatus: review\n---\n\nNotes only.\n"
+        self.running()
+        item = self.piece()
+        # Each run's start note would hold the next press; this test presses again at once.
+        running = patch.object(fix_session, "refreshing", lambda *_, **__: None)
+        running.start()
+        self.addCleanup(running.stop)
+        for case, gate, name, text in (("research", "research", "research.md", drafted),
+                                       ("factcheck", "factcheck", "fact-check.md", drafted),
+                                       ("undrafted", "research", "research.md", undrafted)):
+            for moved, edit in (("nothing", None),
+                                ("index.md bytes changed", text.replace("Fixture piece", "Another headline")),
+                                ("index.md bytes changed|nothing was stamped",
+                                 text.replace("An argument.", "An\nargument.").replace("Notes only.", "Notes.\n\n## Draft\n\nNew.")),
+                                ("publication claim claim-1 owns this piece", "claim")):
+                if case == "undrafted" and "headline" in str(edit):
+                    continue  # a run with no draft certifies nothing, so only a draft or a claim stops its install
+                with self.subTest(case=case, moved=moved):
+                    self.connection.execute("DELETE FROM publication_claim")
+                    self.connection.commit()
+                    index.write_text(text)
+                    (folder / "research.md").write_text("Operator corrections to research\n")
+                    (folder / name).write_text(f"Operator corrections to {name}\n")
+                    (status, _, state), seen = self.launched_with(item, gate)
+                    self.assertEqual(status, 200, state)
+                    found = __import__("re").search(r"exactly as written: `([^`]+)`", seen["text"])
+                    candidate = folder / f".{name}.refresh"
+                    candidate.write_text((found[1] + "\n\n" if found else "") + "The run's new report\n")
+                    self.assertEqual(bool(found), case != "undrafted")
+                    if edit == "claim":
+                        self.connection.execute("INSERT INTO publication_claim VALUES (?,?,?,?,?,?,?)",
+                                                ("claim-1", item, item, "{}", '{"phase": "publishing"}',
+                                                 "2026-12-04T00:00:00Z", "2026-12-04T00:00:00Z"))
+                        self.connection.commit()
+                    elif edit:
+                        index.write_text(edit)
+                    if moved == "nothing":
+                        self.record(item, seen["text"])
+                        self.assertIn("The run's new report", (folder / name).read_text())
+                        self.assertFalse(candidate.exists())
+                        continue
+                    with self.assertRaisesRegex(flow.WorkflowError, moved):
+                        self.record(item, seen["text"])
+                    self.assertEqual((folder / name).read_text(), f"Operator corrections to {name}\n")
+                    self.assertTrue(candidate.exists())
+                    candidate.unlink()
+        self.connection.execute("DELETE FROM publication_claim")
+        self.connection.commit()
+
+    def test_a_task_and_a_bad_gate_launch_nothing(self):
+        self.running()
+        task = self.task()
+        status, _, answer = self.fix(task, refresh="research")
+        self.assertEqual(status, 400)
+        self.assertIn("is not a writing piece", answer["error"])
+        self.assertEqual(self.fix(self.piece(), refresh="adversarial")[0], 400)
+        self.assertEqual(self.calls(), [])
+

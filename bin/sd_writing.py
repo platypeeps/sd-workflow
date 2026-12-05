@@ -204,7 +204,8 @@ def run(args: argparse.Namespace) -> int:
         # Another checkout has no pieces, so these would answer on zero files and zero rows (sd:1660, sd:1803).
         raise WorkRefusal(f"{root} holds no content/ folder, so there is nothing to {action}; "
                           f"run sd writing {action} from the writing Git checkout")
-    write = action in {"cutover", "recover", "register", "promote", "stage", "metadata", "gate", "park",
+    # `reconcile` holds a write transaction so no publication claim lands between its check and write (sd:11632).
+    write = action in {"cutover", "recover", "register", "promote", "stage", "metadata", "gate", "park", "reconcile",
                        "publication-claim", "publication-dispatch", "publication-receipt", "publication-reconcile", "publication-abandon", "publication-recover"} or (
         action == "import" and args.apply)
     connection = sd_handoff_rows.connect(sd_db, write=write)
@@ -280,7 +281,9 @@ def run(args: argparse.Namespace) -> int:
             elif action == "adversarial":
                 result = adversarial(writing, connection, item, args)
             elif action == "reconcile":
-                result = review(connection, item, args.artifact, note=note)
+                # Passed only when given: an older installed sd_db takes no digest, and refuses one loudly.
+                bound = {} if args.reviewed_digest is None else {"reviewed_digest": args.reviewed_digest.strip()}
+                result = review(connection, item, args.artifact, note=note, **bound)
             elif action == "get":
                 result = writing.piece_state(connection, item)
             elif action == "readiness":
@@ -386,7 +389,8 @@ def register(groups: Any) -> None:
             parser.add_argument("--verdict", required=True, choices=("pass", "fail"))
             parser.add_argument("--findings-json", default="[]")
             parser.add_argument("--reason", required=True)
-            parser.add_argument("--reviewed-digest", help="draft digest actually reviewed, required for an unstamped report")
+            parser.add_argument("--reviewed-digest", help="draft digest actually reviewed, required for an unstamped report; "
+                                "a refresh run adds ':<index.md sha256>' and records its .fact-check.md.refresh")
         elif action == "adversarial":
             parser.add_argument("--model", help="codex model; default is codex's own")
             parser.add_argument("--timeout", type=int, default=1800, help="seconds before codex is stopped (default 1800)")
@@ -396,3 +400,5 @@ def register(groups: Any) -> None:
             note.add_argument("--note", help="for adversarial: what became of each finding; "
                                              "for research: which claims the revision added and where each is sourced")
             note.add_argument("--note-file", help="read the note from a file; use it when the note holds backticks")
+            parser.add_argument("--reviewed-digest", help="draft digest the caller read; refuses when the draft moved since; "
+                                "a refresh run adds ':<index.md sha256>' and records its .research.md.refresh")

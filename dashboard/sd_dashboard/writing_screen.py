@@ -24,6 +24,7 @@ from sd_db.workflow import WorkflowError
 
 from . import publishing
 from .decisions import RULING, parse
+from .fix_session import REFRESH, refreshing
 from .markup import href
 from .places import realm_of, realms
 
@@ -173,6 +174,8 @@ def document(connection, *, now):
             "files": files, "draft": draft, "draft_cut": cut, "words": words, "grill": _grill(full["notes"]),
             # pack sd:6977: adversarial.md against the draft by its digest stamp; Apply review shows only when current.
             "adversarial": gates.get("companions", {}).get("adversarial"),
+            # sd:11632: when a Research or Fact-check refresh started, while it runs; the lamp turns when its report lands.
+            "refreshing": {gate: refreshing(full["notes"], files, gate) for gate in REFRESH},
             "mirror": _mirror(row, state["parked"], *mirrored),
         })
     return {"read": now, "stages": list(writing.STAGES), "pieces": pieces, "attention": _attention(pieces), "ideas": _ideas(connection, now=now),
