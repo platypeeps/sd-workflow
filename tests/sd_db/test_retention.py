@@ -1095,6 +1095,14 @@ class TheIdlePlanningItem(ParkCase):
         self.db.commit()
         self.assertEqual(retention.park_untouched(self.db, now=NOW), [])
 
+    def test_an_item_with_an_open_action_is_never_parked(self):
+        """Lead review of build/sd-3052: Followups skips parked items too, so an open action hid the same way."""
+        owed = self.seed(days=91, priority=2, ran=True)
+        note = add_note(self.db, owed, "action", "Look at the log, then requeue or cancel.", session="operator")
+        self.db.execute("UPDATE note SET timestamp=? WHERE id=?", (ago(days=200), note))
+        self.db.commit()
+        self.assertEqual(retention.park_untouched(self.db, now=NOW), [])
+
     def test_only_a_planning_item_idle_past_ninety_days_is_parked(self):
         idle = self.seed(days=91, priority=2)
         unprioritised = self.seed(days=91, priority=None, kind="idea")
