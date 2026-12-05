@@ -4345,6 +4345,7 @@ def land_train(root: pathlib.Path, tip: str, base: str, items: list[int],
 
 def train_ci(database: pathlib.Path, root: pathlib.Path) -> str:
     """`repo.ci` for `root` from `database`; a database that will not open answers `github`, fail-closed."""
+    sd_lib.import_sd_db()
     from sd_db.database import connect  # noqa: PLC0415
 
     try:
