@@ -683,6 +683,19 @@ class BuildsPanel(Fixture):
         self.assertEqual((panel["recent"][0]["run"], panel["recent"][0]["pull"]), (run["id"], ""))
         self.assertEqual(panel["recent"][0]["name"], "alpha")
 
+    def test_a_detached_cancelled_run_offers_no_retry_and_retry_refuses_it(self):
+        """Retry or Send to builder on a removed repository's run would build where its item lives now, without the
+        old work: the panel offers neither, and the Retry it would post refuses (lead review of sd:12519)."""
+        run = self.claimed([self.ready()])
+        build.end(self.connection, run["id"], "cancelled", "cancelled by the operator")
+        self.connection.execute("UPDATE runner_run SET released_at = ?, detached_from = repo, repo = NULL WHERE id = ?",
+                                (clock(), run["id"]))
+        retry = self.panel(clock())["recent"][0]["retry"]
+        self.assertFalse(retry["allowed"])
+        self.assertIn("was removed", retry["reason"])
+        status, _, body = self.post("/api/queue/builds/retry", {"build": run["build"], "revision": retry["revision"]})
+        self.assertEqual(status, 400, body)
+
     def test_a_failed_run_read_still_carries_the_pickup_state(self):
         """The repository Pause and Resume buttons read `pickup`; a run read that fails must not take them away."""
         with patch.object(build, "open_runs", side_effect=sqlite3.OperationalError("disk I/O error")):

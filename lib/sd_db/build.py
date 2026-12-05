@@ -1053,6 +1053,10 @@ def retry_state(connection, run: dict, *, held: bool = False) -> dict:
         reason = f"run {latest['id']} is newer"
     elif latest["released_at"] is None:
         reason = "the run still holds its lease"
+    elif latest["repo"] is None and latest["detached_from"]:
+        # A removed repository's run (sd:2581): a claim reads no repo from it, so it would skip the moved-repository
+        # guard and build wherever the item lives now, without the old work (lead review of sd:12519).
+        reason = f"its repository {latest['detached_from']} was removed; Build its items to build them fresh"
     elif current["status"] not in AGAIN:
         reason = f"the bundle ended {current['status']}; Retry takes a blocked or cancelled one"
     elif not held and split(connection, run["build"]) == "held":
