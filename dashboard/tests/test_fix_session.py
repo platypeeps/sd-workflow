@@ -968,6 +968,11 @@ class TheGateRefresh(FixCase):
                 self.assertIn('the headline the piece shows: "Fixture piece"', seen["text"])
                 found = __import__("re").search(r"exactly as written: `([^`]+)`", seen["text"])
                 self.assertIn(" title=", found[1])
+                # sd:12140: the fact-check skill takes the same stamp and the row's headline as `headline=`.
+                argument = __import__("re").search(r"`headline=` with this value[^:]*: (\"(?:[^\"\\]|\\.)*\")",
+                                                   seen["text"])
+                self.assertEqual(json.loads(argument[1]) if argument else None,
+                                 f"{found[1]} Fixture piece" if gate == "factcheck" else None)
                 (folder / f".{name}.refresh").write_text(found[1] + "\n\nThe run's new report\n")
                 before = (folder / name).read_bytes() if (folder / name).exists() else None
                 self.connection.execute("UPDATE item SET fields=json_set(fields, '$.writing.title', 'Renamed') "

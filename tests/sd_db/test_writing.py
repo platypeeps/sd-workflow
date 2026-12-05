@@ -141,6 +141,15 @@ class SharedTransitions(WritingCase):
         self.assertEqual(update_piece_metadata(self.db, self.item, {"title": "A # better: piece"}, who="operator"), state)
         self.assertEqual(len(self.title_notes()), 1)
 
+    def test_the_piece_state_names_the_headline_hash_a_fact_check_stamps(self):
+        """Lane review of build/sd-3065: a headline edit leaves index.md as it was, so a stale copied Refresh
+        fact-check still matched the file and replaced the current report. The skill compares the stamp's
+        `title=` with this hash before it writes, so it must follow the headline shown now."""
+        before = piece_state(self.db, self.item)["writing"]["gates"]["title_sha256"]
+        self.assertRegex(before, "^[0-9a-f]{64}$")
+        update_piece_metadata(self.db, self.item, {"title": "Another headline"}, who="operator")
+        self.assertNotEqual(piece_state(self.db, self.item)["writing"]["gates"]["title_sha256"], before)
+
     def test_a_blank_or_multiline_title_is_refused_and_writes_nothing(self):
         before, source = piece_state(self.db, self.item), self.index.read_bytes()
         for bad in ("", "   ", None, 7, "two\nlines", "tab\tinside"):
@@ -261,6 +270,37 @@ class SharedTransitions(WritingCase):
         seen = self.attest()
         self.gates()
         self.assertEqual(self.index_hashes(), {"fact-check": seen, "adversarial": seen})
+
+    def test_a_gate_refuses_a_report_stamped_for_an_earlier_generation(self):
+        """sd:12140 review: a stage correction starts a new gate generation. A report whose stamp names an earlier
+        one reviewed the draft before that correction, so recording it would satisfy the new generation."""
+        self.attest()
+        self.gates()
+        change_stage(self.db, self.item, "ready", who="operator")
+        change_stage(self.db, self.item, "drafting", correct=True, reason="Research changed", who="operator")
+        change_stage(self.db, self.item, "review", who="operator")
+        self.attest()  # the current index.md bytes, still stamped gen=0
+        for artifact in ("fact-check", "adversarial"):
+            before = piece_state(self.db, self.item)
+            with self.assertRaisesRegex(WorkflowError, "generation 0, the piece is at 1"):
+                record_gate(self.db, self.item, artifact, verdict="pass", findings=[], reason="Reviewed",
+                            reviewed_digest=self.digest, who="operator")
+            self.assertEqual(piece_state(self.db, self.item), before)
+        # Restamped at the current generation, the same report records.
+        seen = hashlib.sha256(self.index.read_bytes()).hexdigest()
+        for name in ("fact-check", "adversarial"):
+            (self.folder / f"{name}.md").write_text(
+                f"<!-- reconciled-with-draft: {self.digest} on 2026-09-08 gen=1 index={seen} -->\nReport.\n")
+        self.gates()
+
+    def test_a_gate_refuses_an_unreadable_generation_stamp(self):
+        """A `gen=` of no digits, or past 18 of them, names no generation; it is refused, never read as current."""
+        for value in ("x", "9" * 5000):
+            (self.folder / "fact-check.md").write_text(
+                f"<!-- reconciled-with-draft: {self.digest} on 2026-09-08 gen={value} -->\nReport.\n")
+            with self.assertRaisesRegex(WorkflowError, "generation"):
+                record_gate(self.db, self.item, "fact-check", verdict="pass", findings=[], reason="Reviewed",
+                            reviewed_digest=self.digest, who="operator")
 
     def test_the_packs_own_frontmatter_rewrites_carry_the_index_hash(self):
         """sd:10719. A file-owned ready or metadata rewrite moves index.md bytes; the gate hash follows."""

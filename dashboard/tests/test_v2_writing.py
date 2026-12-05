@@ -13,6 +13,7 @@ reader (`read.js`). The browser half -- the look at 1440 and 375 px, drag and th
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import sqlite3
@@ -22,7 +23,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 from unittest import mock
 
-from sd_dashboard import hoa_screen, server, v2, writing_screen
+from sd_dashboard import fix_session, hoa_screen, server, v2, writing_screen
 from sd_dashboard.v2.pages import writing as writing_page
 from sd_db import upsert_repo, writes, writing
 from test_run_actions import Run
@@ -122,6 +123,21 @@ class TheDocument(Pieces):
         self.assertIsNone(by[self.ids["parked"]]["files"]["fact-check.md"])
         # A parked piece is listed, and it has no moves until it is revived.
         self.assertEqual((by[self.ids["parked"]]["parked"], by[self.ids["parked"]]["next"]), (True, []))
+
+    def test_each_piece_carries_the_headline_and_digest_a_fact_check_stamps(self):
+        """sd:12140: Refresh fact-check shows the reviewer the database headline and builds the stamp `record_gate`
+        reads, so the piece carries the headline as a publication shows it, its hash, the digest and generation."""
+        piece = {p["id"]: p for p in writing_screen.document(self.connection, now=NOW)["pieces"]}[self.ids["fixture"]]
+        state = writing.piece_state(self.connection, self.ids["fixture"])
+        row = state["item"]
+        self.assertEqual(piece["headline"], writing.shown_headline(row))
+        self.assertEqual(piece["headline"]["sha256"], writing._headline(row, writing._fields(row["fields"], readable=True)))
+        self.assertEqual((piece["digest"], piece["generation"]),
+                         (state["writing"]["gates"]["digest"], state["writing"]["gates"]["generation"]))
+        # The index.md bytes the digest was read from, so the stamp attests the layout the reviewer reads.
+        index = self.root / "content" / "2026" / "fixture" / "index.md"
+        self.assertEqual(piece["index_sha256"], hashlib.sha256(index.read_bytes()).hexdigest())
+        self.assertRegex(piece["digest"], r"^[0-9a-f]{12}$")
 
     def test_each_piece_carries_its_readiness_decision_and_whether_it_still_holds(self):
         """sd:11633: the readiness decision itself, not a yes/no: when, by whom, from which stage, the note it comes
@@ -1232,6 +1248,29 @@ DOC.ideas.areas = { Personal: 157, Work: 50 }; window.PAGE_AGAIN.run(); await fl
         out = self.run_page("R.off = [cmd('piece.research').when(C.get('11')), cmd('piece.factcheck').when(C.get('11'))];",
                             prelude="DOC.pieces[0].words = 0;\n")
         self.assertEqual(out["R"]["off"], [True, "no draft yet"])
+
+    def test_refresh_fact_check_passes_the_database_headline_and_its_stamp(self):
+        """sd:12140, with sd:11632's run button: the refresh run, not a copied line, hands the skill `headline=`, the
+        stamp `record_gate` reads and then the headline a publication shows, `title=` its hash. The value is
+        JSON-quoted in the brief, so a quote, non-ASCII text or markup in the headline survives whole."""
+        sha, index = "a" * 64, "b" * 64
+        text = "It's café <b>\"one\"</b>"
+        stamp = f"<!-- reconciled-with-draft: 0123456789ab on 2026-12-05 gen=2 index={index} title={sha} -->"
+        brief = fix_session.prompt("idea", 11, refresh="factcheck", piece="2026/three-budgets", digest="0123456789ab",
+                                   stamp=stamp, index=index, headline=text)
+        self.assertIn("sd-fact-check skill with `input=content/2026/three-budgets/index.md`", brief)
+        found = re.search(r"`headline=` with this value, JSON-quoted here[^:]*: (\"(?:[^\"\\]|\\.)*\")", brief)
+        assert found is not None, brief
+        value = json.loads(found[1])
+        self.assertEqual(value, f"{stamp} {text}")
+        self.assertEqual(writing._attested(value, "title"), sha)
+        self.assertEqual(writing._attested(value), index)
+        self.assertEqual([m.group(1) for m in writing.STAMP.finditer(value)], ["0123456789ab"])
+        self.assertEqual([re.findall(r"\bgen=(\S*)", m.group(2)) for m in writing.STAMP.finditer(value)], [["2"]])
+        self.assertTrue(value.endswith(f"--> {text}"))
+        # Research takes no headline argument: its skill has none.
+        self.assertNotIn("headline=", fix_session.prompt("idea", 11, refresh="research", piece="2026/three-budgets",
+                                                          digest="0123456789ab", stamp=stamp, index=index, headline=text))
 
     def test_each_gate_row_links_its_drive_copy_or_says_why_not(self):
         """pack sd:7243: each gate row has a Drive icon. A delivered copy is a link that opens in a new tab; a queued

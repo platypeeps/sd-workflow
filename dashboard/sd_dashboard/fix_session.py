@@ -122,8 +122,10 @@ REFRESH = {
         "--note-file <file> --reviewed-digest {digest}:{index}:{held}`: it checks {candidate} against the piece as it is then, "
         "and installs and stamps it in one step. " + REFUSED + "Commit nothing, stage nothing and publish nothing.")),
     "factcheck": ("fact-check.md", (
-        "{saved}Use the sd-fact-check skill with `input={folder}/{piece}/index.md` on piece sd:{id}. Save its whole "
-        "claim ledger to {candidate}, not to {report}: no step of yours writes {report}. " + STAMPED +
+        "{saved}Use the sd-fact-check skill with `input={folder}/{piece}/index.md` on piece sd:{id}, and pass it "
+        "`headline=` with this value, JSON-quoted here (pass the text inside the quotes, byte for byte): {argument}. "
+        "Save its whole claim ledger to {candidate}, not to {report}: no step of yours writes {report}, so where the "
+        "skill writes fact-check.md, write {candidate}. " + STAMPED +
         "Write one finding per claim that is not supported, as a JSON list "
         "`[{{\"id\": \"C1\", \"disposition\": \"open\"}}]`, to a file outside the repository, `[]` for none. The "
         "gate's flag takes the JSON itself, not a file name; pass only when every claim is supported. Then run "
@@ -198,8 +200,10 @@ def prompt(kind: str, item: int, *, grill: str | None = None, apply: bool = Fals
         report, candidate = f"{folder}/{piece}/{name}", f"{folder}/{piece}/.{name}.refresh"
         values = {"name": name, "report": report, "candidate": candidate, "backup": shlex.quote(backup)}
         text = REFRESH[refresh][1] if digest else UNDRAFTED
-        # JSON-quoted: a headline is the operator's text, and may hold quotes, backticks or a newline.
+        # JSON-quoted: a headline is the operator's text, and may hold quotes, backticks or a newline. `argument` is
+        # sd-fact-check's `headline=` (sd:12140): the stamp `record_gate` reads, then the headline the piece shows.
         return text.format(headline=json.dumps(headline, ensure_ascii=False),
+                           argument=json.dumps(f"{stamp} {headline}", ensure_ascii=False),
                            piece=piece, folder=folder, id=int(item), digest=digest, report=report, candidate=candidate,
                            stamp=stamp, index=index, held=held, saved=SAVED.format(**values) if backup else "")
     text = {"ask": GRILL, "apply": ANSWERS}.get(grill) or (APPLY if apply else DEBUG if kind == "report" else BUILD)

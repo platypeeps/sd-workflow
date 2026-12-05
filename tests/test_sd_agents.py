@@ -330,6 +330,22 @@ class SliceBuilderResultNote(unittest.TestCase):
         self.assertLess(step.index("sd task note N"), step.index("Report, then freeze"))
 
 
+class SliceBuilderFormatCheck(unittest.TestCase):
+    """sd:11507. A builder reported "clippy clean"; the lead's review gate
+    then failed on `cargo fmt --check`, costing a fix commit and a second
+    review at a moved head. The builder runs the repository's cheap format
+    and lint targets before its report, and the report quotes their pass."""
+
+    def test_the_slice_builder_runs_the_format_check_before_its_report(self) -> None:
+        _, body = (AGENTS / "sd-slice-builder.md").read_text(encoding="utf-8").split("\n---\n", 1)
+        step = body.split("\n5. ", 1)[1].split("\n6. ", 1)[0]
+        for needle in ("format check", "make fmt", "cargo fmt --check"):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, step)
+        report = body.split("## Report", 1)[1]
+        self.assertIn("format check", report)
+
+
 class RenderTests(unittest.TestCase):
     def setUp(self) -> None:
         scratch = tempfile.TemporaryDirectory()
@@ -447,6 +463,42 @@ class RenderTests(unittest.TestCase):
         out = io.StringIO()
         self.assertEqual(sd_install.cmd_user(context, out), 0)
         self.assertNotIn("agents", out.getvalue())
+
+
+class TheFactCheckTakesTheShownHeadline(unittest.TestCase):
+    """sd:12140: Refresh fact-check passes `headline=`, the stamp and then the
+    headline a publication shows. The skill refuses an unknown argument, so it
+    must name this one, audit the text as H1 and open fact-check.md with the
+    stamp, whose `title=` is what `record_gate` reads."""
+
+    def test_the_skill_names_the_argument_the_dashboard_passes(self) -> None:
+        page = FACT_CHECK.read_text(encoding="utf-8")
+        arguments = page[page.index("## Arguments"):page.index("## Workflow")]
+        self.assertIn("- `headline=`", arguments)
+        self.assertIn("claim `H1`", page)
+        self.assertIn("first line of `fact-check.md`", page)
+        # sd:11632: the Refresh fact-check run's brief passes it, the stamp first, JSON-quoted.
+        brief = (REPO_ROOT / "dashboard" / "sd_dashboard" / "fix_session.py").read_text(encoding="utf-8")
+        self.assertIn("`headline=` with this value", brief)
+        self.assertIn('argument=json.dumps(f"{stamp} {headline}"', brief)
+
+    def test_the_skill_stops_when_the_stamp_no_longer_matches_the_file(self) -> None:
+        """sd:12140 review: the stamp attests the generation and the index.md
+        bytes the dashboard read. The skill names both, and stops before it
+        writes a report for bytes other than those `index=` names."""
+        page = FACT_CHECK.read_text(encoding="utf-8")
+        self.assertIn("`gen=`, `index=` and `title=`", page)
+        self.assertIn("refuses a report stamped for an earlier generation", page)
+
+    def test_the_skill_writes_only_while_the_stamp_matches_the_piece_now(self) -> None:
+        """Lane review of build/sd-3065: a headline edit leaves index.md as it
+        was, so a hash of the file alone let a stale copied line replace the
+        current report. The skill reads the piece's gates now and compares all
+        three stamp values before it writes."""
+        page = FACT_CHECK.read_text(encoding="utf-8")
+        self.assertIn("sd writing get --piece", page)
+        self.assertIn("`generation`, `index_sha256` and `title_sha256`", page)
+        self.assertNotIn("shasum -a 256", page)
 
 
 if __name__ == "__main__":
