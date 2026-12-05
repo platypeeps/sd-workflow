@@ -1154,8 +1154,9 @@ def change_status(
     """Move a task, followup, hand idea or active work item without bypassing delivery authority.
 
     A move to ready refuses while an item `fields.blocked_by` names is not done (`build.waiting_on`,
-    sd:12261): a build would work from input that does not exist yet. `allow_waits` is the Build press's,
-    whose build itself waits for that item.
+    sd:12261): a build would work from input that does not exist yet. A queued written design that rides
+    the item's bundle holds no Ready (`build._riding`). `allow_waits` is the Build press's, whose build
+    itself waits for that item.
 
     `session` is the status note's session, `who` when not given (pack sd:6046).
     A move to done always resolves the machine's followups, and never the
@@ -1274,9 +1275,11 @@ def change_status(
         transition(connection, item, target, who=who, reason=reason, session=session)
         if target == "ready" and not allow_waits:
             # After the move, so a reopen's dropped cycle entry (`reopen_waits`) holds nothing; the refusal
-            # rolls the move back with the transaction.
-            from .build import waiting_on
-            if waiting := waiting_on(connection, item_by_id(connection, item)):
+            # rolls the move back with the transaction. A queued written design rides its dependent's bundle,
+            # so it holds no Ready, as it holds no press (`build._riding`, lane review of sd:12256).
+            from .build import _riding, waiting_on
+            riding = _riding(connection, row["repo"])
+            if waiting := waiting_on(connection, item_by_id(connection, item), riding=riding):
                 raise TransitionRefused(f"item {item} {waiting}; set it ready once that is done, or Build it, "
                                         "which waits for it")
         if target != "done" or row.get("recurrence") is None:
