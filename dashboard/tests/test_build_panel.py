@@ -4,6 +4,7 @@
 """
 
 import json
+import sqlite3
 from datetime import datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
@@ -669,6 +670,25 @@ class BuildsPanel(Fixture):
         build.end(self.connection, lone["id"], "done", "landed")
         recent = self.panel(clock())["recent"]
         self.assertEqual({row["run"]: row.get("earlier") for row in recent}, {runs[-1]["id"]: 2, lone["id"]: 0})
+
+    def test_a_run_its_repository_removal_detached_is_a_recent_row(self):
+        """A removed repository's ended runs hold repo NULL and the old path in `detached_from` (sd:2581); one such
+        run made the whole read fail, and with it the panel's pause controls."""
+        run = self.claimed([self.ready()])
+        build.end(self.connection, run["id"], "done", "landed")
+        self.connection.execute("UPDATE runner_run SET released_at = ?, detached_from = repo, repo = NULL WHERE id = ?",
+                                (clock(), run["id"]))
+        panel = self.panel(clock())
+        self.assertEqual(panel["error"], "")
+        self.assertEqual((panel["recent"][0]["run"], panel["recent"][0]["pull"]), (run["id"], ""))
+        self.assertEqual(panel["recent"][0]["name"], "alpha")
+
+    def test_a_failed_run_read_still_carries_the_pickup_state(self):
+        """The repository Pause and Resume buttons read `pickup`; a run read that fails must not take them away."""
+        with patch.object(build, "open_runs", side_effect=sqlite3.OperationalError("disk I/O error")):
+            panel = self.panel(clock())
+        self.assertEqual(panel["error"], "disk I/O error")
+        self.assertEqual(panel["pickup"]["error"], "")
 
     def test_retry_refuses_a_run_that_did_not_block(self):
         run = self.claimed([self.ready()])
