@@ -29,6 +29,8 @@ sys.path.insert(0, str(ROOT / "bin"))
 import sd_lib  # noqa: E402
 import sd_work  # noqa: E402
 
+from tests.clean_env import clean_environment  # noqa: E402
+
 #: The message that cost sd:5 its delivery, reduced to the line that did it.
 DEMOTED = (
     "chore(work): record the delivery\n"
@@ -486,13 +488,20 @@ class TaskDeliveryCLITests(unittest.TestCase):
         case.call("task", "status", item, "done", cwd=root)
         self.assertNotIn("delivered at", self.statuses(case, item)[-1])
 
-    def on_branch(self, case, root: pathlib.Path, branch: str) -> int:
-        """A task worked on `branch`, as the build records it."""
+    def on_branch(self, case, root: pathlib.Path, branch: str, owner: str | None = None) -> int:
+        """A task worked on `branch`, as the build records it; with `owner`, by a build run it dispatched."""
         import sd_db
 
         item = json.loads(case.call("task", "add", "--priority", "3", "Fix the thing", "--json", cwd=root).stdout)["item"]["id"]
         with sd_db.connect(sd_db.default_path(case.home), write=True) as connection:
             connection.execute("UPDATE item SET branch = ? WHERE id = ?", (branch, item))
+            if owner is not None:
+                build = connection.execute("INSERT INTO build (item, role, status) VALUES (?, 'author', 'cancelled')",
+                                           (item,)).lastrowid
+                connection.execute(
+                    "INSERT INTO runner_run (id, build, run, repo, branch, owner, work_path, retained_path,"
+                    " created_at, updated_at, released_at) SELECT 'r947', ?, 1, repo, ?, ?, '/w', '/r', 'now',"
+                    " 'now', 'now' FROM item WHERE id = ?", (build, branch, owner, item))
         return item
 
     def status(self, case, root: pathlib.Path, item: int) -> str:
@@ -503,9 +512,29 @@ class TaskDeliveryCLITests(unittest.TestCase):
         pull request, and one never reached main."""
         case = self.host()
         root = self.repository(case)
+        self.commit(root, "root", "root")
+        subprocess.run(["git", "-C", str(root), "branch", "fleet/fixture-sd1"], check=True, timeout=30,
+                       env=clean_environment())
         item = self.on_branch(case, root, "fleet/fixture-sd1")
         refused = case.call("task", "status", item, "done", code=1, cwd=root)
         self.assertIn("worked on branch fleet/fixture-sd1, and no merge of it is recorded", refused.stderr)
+        self.assertEqual("planning", self.status(case, root, item))
+
+    def test_a_row_on_a_branch_git_cannot_find_closes_plainly(self) -> None:
+        """sd:11623: a cancelled build's branch is gone, so no work sits on it to land."""
+        case = self.host()
+        root = self.repository(case)
+        item = self.on_branch(case, root, "build/sd-947", owner="build-dispatch")
+        case.call("task", "status", item, "done", cwd=root)
+        self.assertEqual("done", self.status(case, root, item))
+
+    def test_a_row_on_a_branch_another_machine_built_stays_open(self) -> None:
+        """Review of build/sd-2887: a satellite's build branch lives on the satellite, not in this checkout."""
+        case = self.host()
+        root = self.repository(case)
+        item = self.on_branch(case, root, "build/sd-947", owner="build-dispatch@satellite-a")
+        refused = case.call("task", "status", item, "done", code=1, cwd=root)
+        self.assertIn("worked on branch build/sd-947, and no merge of it is recorded", refused.stderr)
         self.assertEqual("planning", self.status(case, root, item))
 
     def test_a_row_on_its_own_branch_closes_with_a_reason_and_records_it(self) -> None:

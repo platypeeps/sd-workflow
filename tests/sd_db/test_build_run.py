@@ -17,6 +17,7 @@ import json
 import math
 import os
 import re
+import shlex
 import shutil
 import signal
 import sqlite3
@@ -1282,6 +1283,19 @@ class Supervise(Case):
         self.assertIn("Write no file outside the worktree", prompt)
         self.assertIn("never amend", prompt)
         self.assertIn("Bash(git commit -F:*)", argv[argv.index("--allowedTools"):argv.index("--permission-mode")])
+
+    def test_the_brief_runs_the_body_lint_before_the_report(self):
+        """sd:11664: four research builds parked at enqueue: their bodies cited a pin as `<org>/<repo> @ <sha>`,
+        which the body lint's privacy patterns refuse. The brief names a pin by its role and has the builder run
+        the supervisor's own lint line on its body before the report, so a hit is fixed in the build."""
+        self.press()
+        self.plan(claude=["pass"])
+        supervisor = self.supervisor()
+        supervisor.run()
+        argv = self.calls("claude")[0]["argv"]
+        prompt = argv[argv.index("-p") + 1]
+        self.assertIn("by its role", prompt)
+        self.assertIn(shlex.join([*supervisor.tools.lint, "--pr-body", str(supervisor.body)]), prompt)
 
     def test_a_builders_child_runs_its_tests_on_capped_threads(self):
         """sd:10393: a builder's cargo, pytest and Unity runs took every core; its child now starts with the cap,
@@ -6790,6 +6804,18 @@ class Tick(Case):
         self.assertIn("gate red", row["detail"])
         self.assertEqual(self.spawned, [])
         self.assertEqual(self.statuses(), ["in_progress"], "only a catch-up conflict goes back to a builder")
+
+    def test_a_cancelled_entry_frees_the_branch_at_the_next_tick(self):
+        """sd:11628: the branch edit said "reconcile it", which refuses an enqueued run with no PR receipt. It
+        names the lane entry that holds the run; once that is cancelled, the next tick frees the branch."""
+        run = self.enqueued()
+        with self.assertRaisesRegex(workflow.WorkflowError, rf"build run {run['id']} waits on its lane entry; "
+                                    rf"`sd-ship lane cancel {self.items[0]}`"):
+            workflow.edit_item(self.db, self.items[0], {"branch": "build/sd-split"}, who="operator")
+        self.entries[self.items[0]] = {"id": "e1", "status": "cancelled", "reason": "cancelled by the operator"}
+        self.tick()
+        workflow.edit_item(self.db, self.items[0], {"branch": "build/sd-split"}, who="operator")
+        self.assertEqual(item_state(self.db, self.items[0])["item"]["branch"], "build/sd-split")
 
     def test_build_again_on_a_failed_lane_entry_is_fix(self):
         """pack sd:8791: `sd builds build N` on a lane_failed run is the panel's Fix: the entry handed back,
