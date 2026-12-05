@@ -994,6 +994,15 @@ class TaskCLI(unittest.TestCase):
         self.assertEqual(set_to["item"]["branch"], "feat/new")
         self.call("task", "edit", item, "--branch", "x", "--clear-branch", code=2)
 
+    def test_task_show_json_names_the_items_area(self):
+        """sd:12276. A script checks `--area` through `show --json`; the revision stays the row's."""
+        item = json.loads(self.call("task", "add", "--priority", "3", "Area shown", "--json").stdout)["item"]["id"]
+        self.assertIsNone(json.loads(self.call("task", "show", item, "--json").stdout)["item"]["area"])
+        tagged = json.loads(self.call("task", "edit", item, "--area", "home", "--json").stdout)
+        shown = json.loads(self.call("task", "show", item, "--json").stdout)
+        self.assertEqual(shown["item"]["area"], "home")
+        self.assertEqual(shown["revision"], tagged["revision"])
+
     def test_edit_area_sets_and_clears_the_items_own_area_and_refuses_another(self):
         """pack sd:8010. `--area home` keeps the area in `fields`; `--clear-area` drops it."""
         state = json.loads(self.call("task", "add", "--priority", "3", "Clean the gutters", "--json").stdout)
