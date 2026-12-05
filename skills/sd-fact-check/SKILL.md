@@ -39,11 +39,13 @@ reading or searching.
   current date and print it in the audit so the time boundary is visible.
 - `format=ledger|memo` — default `ledger`; `memo` adds a forwardable summary but
   retains the complete claim ledger.
-- `headline=` — the stamp line `<!-- reconciled-with-draft: … title=… -->`,
+- `headline=` — the stamp line `<!-- reconciled-with-draft: … -->`,
   then the headline a publication shows for `input=`, which lives in the
   workflow database, not the file. The writing dashboard's Refresh fact-check
   passes it. It comes last and takes the rest of the invocation verbatim:
-  `gen=` and `title=` inside the stamp are not arguments. Audit the text after
+  `gen=`, `index=` and `title=` inside the stamp are not arguments. They name
+  the gate generation, the `input=` bytes and the headline the dashboard read;
+  the gate refuses a report stamped for an earlier generation or other bytes. Audit the text after
   the stamp as claim `H1`, and write the report to `fact-check.md` beside
   `input=` with the stamp, unchanged, as its first line. A value without one
   such stamp before the text is an error: stop and report it.
@@ -88,7 +90,10 @@ reading or searching.
    prose, alter the source artifact, or publish a correction.
 9. Deliver the ledger or memo in the requested shape. With `headline=`, the
    first line of `fact-check.md` is its stamp, byte for byte, and the report
-   follows; that file is the one write this skill makes.
+   follows; that file is the one write this skill makes. Before writing it,
+   run `shasum -a 256` on `input=`: when the hash differs from `index=`, the
+   file changed after the dashboard read it, so write nothing and report
+   that Refresh fact-check needs copying again.
 
 ## Sub-agent dispatch
 

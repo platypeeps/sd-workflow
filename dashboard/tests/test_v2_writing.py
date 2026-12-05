@@ -13,6 +13,7 @@ reader (`read.js`). The browser half -- the look at 1440 and 375 px, drag and th
 
 from __future__ import annotations
 
+import hashlib
 import html
 import json
 import re
@@ -134,6 +135,9 @@ class TheDocument(Pieces):
         self.assertEqual(piece["headline"]["sha256"], writing._headline(row, writing._fields(row["fields"], readable=True)))
         self.assertEqual((piece["digest"], piece["generation"]),
                          (state["writing"]["gates"]["digest"], state["writing"]["gates"]["generation"]))
+        # The index.md bytes the digest was read from, so the stamp attests the layout the reviewer reads.
+        index = self.root / "content" / "2026" / "fixture" / "index.md"
+        self.assertEqual(piece["index_sha256"], hashlib.sha256(index.read_bytes()).hexdigest())
         self.assertRegex(piece["digest"], r"^[0-9a-f]{12}$")
 
     def test_each_piece_carries_its_readiness_decision_and_whether_it_still_holds(self):
@@ -1199,8 +1203,8 @@ DOC.ideas.areas = { Personal: 157, Work: 50 }; window.PAGE_AGAIN.run(); await fl
         reads, `title=` its hash. Single quotes keep `!` from history expansion; a quote in the text survives."""
         sha = "a" * 64
         prelude = ("DOC.pieces[0].headline = { text: \"It's café <b>\\\"one\\\"</b>\", sha256: '%s' };"
-                   " DOC.pieces[0].digest = '0123456789ab'; DOC.pieces[0].generation = 2;"
-                   " DOC.pieces[1].headline = { text: 'Gated', sha256: '%s' }; DOC.pieces[1].digest = '';\n" % (sha, sha))
+                   " DOC.pieces[0].digest = '0123456789ab'; DOC.pieces[0].generation = 2; DOC.pieces[0].index_sha256 = '%s';"
+                   " DOC.pieces[1].headline = { text: 'Gated', sha256: '%s' }; DOC.pieces[1].digest = '';\n" % (sha, "b" * 64, sha))
         out = self.run_page("open('11'); await flush(); R.a = ELS.details.html; open('12'); await flush(); R.b = ELS.details.html;"
                             , prelude=prelude)
         def copied(details):
@@ -1208,12 +1212,13 @@ DOC.ideas.areas = { Personal: 157, Work: 50 }; window.PAGE_AGAIN.run(); await fl
             return html.unescape(re.findall(r'data-copy="([^"]*)"', fact)[0])
         line = copied(out["R"]["a"])
         self.assertEqual(line, "claude '/sd-fact-check input=content/2026/three-budgets/index.md headline=<!-- reconciled-with-draft:"
-                               f" 0123456789ab gen=2 title={sha} --> It'\\''s café <b>\"one\"</b>'")
+                               f" 0123456789ab gen=2 index={'b' * 64} title={sha} --> It'\\''s café <b>\"one\"</b>'")
         # The shell reads back the exact invocation the skill parses.
         said = subprocess.run(["/bin/sh", "-c", "printf %s " + line.removeprefix("claude ")], capture_output=True, text=True, check=True).stdout
         self.assertTrue(said.endswith(f"title={sha} --> It's café <b>\"one\"</b>"), said)
         stamp = said.split("headline=", 1)[1]
         self.assertEqual(writing._attested(stamp, "title"), sha)
+        self.assertEqual(writing._attested(stamp), "b" * 64)
         self.assertEqual([m.group(1) for m in writing.STAMP.finditer(stamp)], ["0123456789ab"])
         # No draft digest, no stamp: the bare line, which `record_gate` refuses as before.
         self.assertEqual(copied(out["R"]["b"]), 'claude "/sd-fact-check input=content/2026/gated-review/index.md"')

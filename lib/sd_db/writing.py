@@ -517,11 +517,11 @@ def piece_state(connection: sqlite3.Connection, item: int) -> dict:
     try:
         snapshot = _snapshot(row)
         problems = _problems(row, snapshot, owner)
-        digest = snapshot["digest"]
+        digest, index = snapshot["digest"], snapshot["hashes"].get("index")
         document = snapshot["text"]
         companions = {name: _companion(snapshot, name) for name in COMPANIONS}
     except (OSError, UnicodeError, WorkflowError) as error:
-        problems, digest = [str(error)], ""
+        problems, digest, index = [str(error)], "", None
         document = None
         companions = {}
     if unowned:
@@ -535,7 +535,7 @@ def piece_state(connection: sqlite3.Connection, item: int) -> dict:
                         "owner": owner, "parked": row["parked_at"] is not None,
                         "metadata": _fields(row["fields"], readable=True).get("writing") or {},
                         "document": document,
-                        "gates": {"ok": not problems, "digest": digest,
+                        "gates": {"ok": not problems, "digest": digest, "index_sha256": index,
                                   "generation": row["gate_generation"], "problems": problems,
                                   "companions": companions}}
     if connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='publication_claim'").fetchone():
@@ -881,6 +881,15 @@ def record_gate(connection: sqlite3.Connection, item: int, artifact: str, *, ver
         stamped_digest = evidence_stamps[0].group(1) if evidence_stamps else None
         if stamped_digest is not None and stamped_digest != snapshot["digest"]:
             raise WorkflowError("gate report's draft stamp is stale; review the current draft before recording it")
+        # A stage correction starts a new generation: a report stamped for an earlier one reviewed the draft before
+        # it, and must not satisfy this one. An 18-digit cap keeps int() off its 4,300-digit limit (sd:12140).
+        stamped_generation = re.findall(r"\bgen=(\S*)", evidence_stamps[0].group(2)) if evidence_stamps else []
+        if stamped_generation:
+            if len(stamped_generation) > 1 or re.fullmatch(r"\d{1,18}", stamped_generation[0]) is None:
+                raise WorkflowError(f"{artifact} report's generation stamp is not one number; run the review again")
+            if int(stamped_generation[0]) != row["gate_generation"]:
+                raise WorkflowError(f"{artifact} report is stamped for generation {int(stamped_generation[0])}, the "
+                                    f"piece is at {row['gate_generation']}; review the piece again")
         reviewed = reviewed_digest or stamped_digest
         if reviewed != snapshot["digest"]:
             raise WorkflowError("gate needs the explicitly reviewed draft digest; it must match the current draft")

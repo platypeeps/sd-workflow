@@ -172,6 +172,7 @@ def document(connection, *, now):
             "next": state["available_stages"], "corrections": state["correction_stages"],
             # sd:12140: Refresh fact-check shows the reviewer this headline and stamps the report with its hash.
             "headline": writing.shown_headline(full["item"]), "digest": gates["digest"], "generation": gates["generation"],
+            "index_sha256": gates["index_sha256"],
             "files": files, "draft": draft, "draft_cut": cut, "words": words, "grill": _grill(full["notes"]),
             # pack sd:6977: adversarial.md against the draft by its digest stamp; Apply review shows only when current.
             "adversarial": gates.get("companions", {}).get("adversarial"),

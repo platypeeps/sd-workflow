@@ -254,12 +254,13 @@ addEventListener('DOMContentLoaded', () => {
     return html`<button class="icon-btn" type="button" data-drive="${file}" aria-label="${say}" title="${say}" disabled>${ICON('arrow-up-right')}</button>`;
   }
   // sd:12140: the fact-check reviews the headline a publication shows, the row's, not index.md's, and its report opens
-  // with the stamp `record_gate` reads, `title=` that headline's hash. `headline=` takes the rest of the line: the stamp,
+  // with the stamp `record_gate` reads: the generation, the index.md bytes and the headline this page read, so a
+  // stage correction or an edit after the copy leaves the report refused, never certifying what no one reviewed. `headline=` takes the rest of the line: the stamp,
   // then the text. Single quotes keep the shell from expanding the stamp's `!`; a quote in the text is closed and reopened.
   function factLine(p) {
     const input = `/sd-fact-check input=${p.folder}/${p.piece}/index.md`, h = p.headline;
-    if (!h || !p.digest) return `claude "${input}"`;
-    const arg = `${input} headline=<!-- reconciled-with-draft: ${p.digest} gen=${p.generation} title=${h.sha256} --> ${h.text}`;
+    if (!h || !p.digest || !p.index_sha256) return `claude "${input}"`;
+    const arg = `${input} headline=<!-- reconciled-with-draft: ${p.digest} gen=${p.generation} index=${p.index_sha256} title=${h.sha256} --> ${h.text}`;
     return `claude '${arg.replaceAll("'", "'\\''")}'`;
   }
   function gateActs(p, k, n) {

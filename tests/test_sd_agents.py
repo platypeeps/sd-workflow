@@ -464,6 +464,15 @@ class TheFactCheckTakesTheShownHeadline(unittest.TestCase):
         line = (REPO_ROOT / "dashboard" / "sd_dashboard" / "v2" / "static" / "writing.js").read_text(encoding="utf-8")
         self.assertIn("headline=<!-- reconciled-with-draft:", line)
 
+    def test_the_skill_stops_when_the_stamp_no_longer_matches_the_file(self) -> None:
+        """sd:12140 review: the stamp attests the generation and the index.md
+        bytes the dashboard read. The skill names both, and stops before it
+        writes a report for bytes other than those `index=` names."""
+        page = FACT_CHECK.read_text(encoding="utf-8")
+        self.assertIn("`gen=`, `index=` and `title=`", page)
+        self.assertIn("shasum -a 256", page)
+        self.assertIn("refuses a report stamped for an earlier generation", page)
+
 
 if __name__ == "__main__":
     unittest.main()
