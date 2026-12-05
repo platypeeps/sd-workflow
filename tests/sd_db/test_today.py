@@ -310,19 +310,32 @@ class TheSections(TodayCase):
         self.assertEqual([(row["id"], row["why"]) for row in today.blocked(self.connection)],
                          [(vendor, "Waits on the vendor"), (bare, ""), (waiting, "Waiting on Alex for the keys")])
 
-    def test_a_prepared_entry_waiting_on_a_person_shows_only_under_blocked(self):
+    def test_a_prepared_entry_waiting_on_a_person_lands_once_with_its_reason(self):
         """sd:12275: a manual-merge repo's prepared entry, its PR waiting on a review, was one item in three
-        sections. Blocked owns it; a prepared entry nobody waits on still lands."""
+        sections. The lane holds it (sd:12339), so Blocked leaves it out; its lane row keeps `prepared` and
+        names the wait, which a blocked item's reason gives too. A running entry's old wait is no reason."""
         waiting = self.item("Waits on a review", repo=APP, status="in_progress")
         add_note(self.connection, waiting, "comment", "Waiting on operator review of the PR")
         self.lane("example-owner/app", "e-wait", item=waiting, status="prepared", step="prepare")
         ready = self.item("Prepared, merge by hand", repo=APP, status="in_progress")
         self.lane("example-owner/app", "e-ready", item=ready, status="prepared", step="prepare")
+        stuck = self.item("Blocked, prepared", repo=APP)
+        transition(self.connection, stuck, "blocked", who="operator", reason="Waits on the vendor sign-off")
+        self.lane("example-owner/app", "e-stuck", item=stuck, status="prepared", step="prepare")
+        moving = self.item("Running again", repo=APP, status="in_progress")
+        add_note(self.connection, moving, "comment", "Waiting on a rebase")
+        self.lane("example-owner/app", "e-moving", item=moving, status="running", step="gate")
         found = today.sections(self.connection, now=NOW)
-        self.assertEqual([row["id"] for row in found["blocked"]], [waiting])
-        self.assertEqual([row["id"] for row in found["landing"]["entries"]], [ready])
-        self.assertEqual([row["id"] for row in found["queues"] if row["queue"] == "lane"], [ready])
-        self.assertEqual((found["summary"]["landing"], found["summary"]["blocked"]), (1, 1))
+        self.assertEqual(found["blocked"], [])
+        lane = {row["id"]: (row["status"], row["detail"]) for row in found["queues"] if row["queue"] == "lane"}
+        self.assertEqual(lane, {waiting: ("prepared", "Waiting on operator review of the PR"),
+                                ready: ("prepared", "prepare"),
+                                stuck: ("prepared", "Waits on the vendor sign-off"),
+                                moving: ("running", "gate")})
+        self.assertEqual({row["id"]: row["why"] for row in found["landing"]["entries"]},
+                         {waiting: "Waiting on operator review of the PR", ready: "",
+                          stuck: "Waits on the vendor sign-off", moving: ""})
+        self.assertEqual((found["summary"]["landing"], found["summary"]["blocked"]), (4, 0))
 
     def test_planned_and_blocked_leave_out_the_idea_kinds(self):
         """pack sd:6743: ideas show in the Writing and Vault views only, never in a work count."""
