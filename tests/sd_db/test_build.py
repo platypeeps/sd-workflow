@@ -4462,6 +4462,27 @@ class StaleClaims(Case):
                     with self.db:
                         self.db.execute("UPDATE item SET status = 'done' WHERE id = ?", (item,))
 
+    def test_a_late_record_of_an_old_end_does_not_release_a_hand_claim(self):
+        """Ruling after round 3: the lane stores a merged entry again when it settles post-merge work, and a
+        delayed sync first reads a pull request closed long after it closed; neither is an end after the claim."""
+        hour = -3600
+        rewritten = self.item()
+        self.lane("settled", rewritten, "merged", after=hour)
+        polled = self.item(fields={"contribution": {"pull_url": self.PULL}})
+        with self.db:
+            self.db.execute(
+                "INSERT INTO shadow (tracker, url, first_seen, last_seen, closed_at) VALUES ('github', ?, ?, ?, ?)",
+                (self.PULL, build.clock(), build.clock(),
+                 later(build.clock(), hour).replace("+00:00", "Z")))
+        for item in (rewritten, polled):
+            transition(self.db, item, "in_progress", who="operator")
+        self.lane("settled", rewritten, "merged")  # the same end, stored again after the claim
+        self.observed(self.PULL, "closed")  # first read after the claim; closed an hour before it
+        self.assertEqual(self.release(hours=48), [])
+        self.lane("settled", rewritten, "pending")
+        self.lane("settled", rewritten, "cancelled")
+        self.assertEqual(self.release(hours=48), [rewritten], "a status that changed after the claim is an end")
+
     def test_an_end_whose_time_does_not_read_releases_a_hand_claim(self):
         """A lane row with no readable time reads as after the claim: the end decides, as before sd:12399."""
         item = self.claimed()

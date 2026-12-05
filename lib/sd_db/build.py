@@ -2153,12 +2153,15 @@ def _claim_held(connection, item: int, cutoff: str) -> bool:
 
 
 def _ended_after(connection, item: int, at: str) -> bool:
-    """Whether work of `item` that holds nothing now ended after `at`, a hand claim's time: a row of one of its
-    lane entries written since, or its linked pull request first read merged or closed since.
+    """Whether work of `item` that holds nothing now ended after `at`, a hand claim's time: one of its lane entries
+    took its present status since, or its linked pull request merged or closed since.
 
-    The pull request's end is the oldest of the unbroken run of ended reads at the head of its checkpoints, else
-    of its PR lane notes: the observer writes an ended state again on a later sync, and that is no new end. A
-    time that does not read is after `at`: the end decides, as it did before the hand-claim hold."""
+    An end is dated by when its state began, not by its newest row: the lane stores a merged entry again when it
+    settles post-merge work, and the observer writes an ended state again on each sync. So a lane entry's end is
+    the oldest of the unbroken run of rows of its present status, and the pull request's the oldest of its
+    unbroken run of ended reads (checkpoints, else PR lane notes); the shadow's `merged_at` or `closed_at`, when
+    it reads, must be after `at` too, as a delayed sync first reads an old end late. A time that does not read is
+    after `at`: the end decides, as it did before the hand-claim hold."""
     from . import contributions  # noqa: PLC0415 -- it imports this module
 
     def after(stamp) -> bool:
@@ -2167,15 +2170,24 @@ def _ended_after(connection, item: int, at: str) -> bool:
         except (TypeError, ValueError):
             return True
 
-    def state_of(body) -> str | None:
+    def read(body, *path):
         try:
-            return json.loads(body)["observation"]["state"]
+            value = json.loads(body)
+            for name in path:
+                value = value[name]
+            return value if isinstance(value, str) else None
         except (TypeError, ValueError, KeyError, RecursionError):
             return None
 
     for key, _first, _entry in reads.item_lane_entries(connection, item):
-        if any(after(row["timestamp"]) for row in connection.execute(
-                "SELECT timestamp FROM state WHERE kind = 'checkpoint' AND key = ?", (key,)).fetchall()):
+        rows = connection.execute("SELECT timestamp, body FROM state WHERE kind = 'checkpoint' AND key = ? "
+                                  "ORDER BY id DESC", (key,)).fetchall()
+        began = None
+        for row in rows:
+            if read(row["body"], "status") != read(rows[0]["body"], "status"):
+                break
+            began = row["timestamp"]
+        if after(began):
             return True
     try:
         url = _pull_url(connection, item)
@@ -2183,7 +2195,7 @@ def _ended_after(connection, item: int, at: str) -> bool:
         return False  # not reached: `_pull_waits` holds on a link that does not read
     if url is None:
         return False
-    seen = [(state_of(row["body"]), row["timestamp"]) for row in connection.execute(
+    seen = [(read(row["body"], "observation", "state"), row["timestamp"]) for row in connection.execute(
         "SELECT timestamp, body FROM state WHERE kind = 'checkpoint' AND key = ? ORDER BY id DESC",
         ("contribution:" + contributions._key("github:" + url),)).fetchall()]
     if not seen or seen[0][0] is None:  # unread: the lane notes said it ended, as `_pull_waits` reads them
@@ -2193,7 +2205,9 @@ def _ended_after(connection, item: int, at: str) -> bool:
         if state not in ("merged", "closed"):
             break
         ended = stamp
-    return after(ended)
+    times = contributions._shadow_times(connection, url)
+    closed = times.get("merged_at") or times.get("closed_at")
+    return after(ended) and (not closed or after(closed))
 
 
 def _pull_url(connection, item: int) -> str | None:
