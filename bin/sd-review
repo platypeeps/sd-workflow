@@ -2755,8 +2755,10 @@ def review(
     skills = skills_report(SKILLS_NOT_PROBED, "", "no codex-json entry is selected" if codex_entry is None
                            else "the codex auth preflight refused, so no codex process started" if not auth["ok"]
                            else "no codex process started here; see --explain on a ready lane")
+    def unready(provider: sd_registry.Provider) -> bool:  # an unready reader blocks no ready one (sd:12530)
+        return bool(sd_review_readiness.provider_issues(provider, auth, env, str(root), input_manifest))
     local_ready = sd_review_readiness.review_readiness(
-        {"requested_reviews": sd_route.reader_depth(asked, len(meter_candidates)), "codex_preflight": auth, "input_manifest": input_manifest, "repo": str(root)},
+        {"requested_reviews": sd_route.reader_depth(asked, sum(not unready(provider) for provider in meter_candidates)), "codex_preflight": auth, "input_manifest": input_manifest, "repo": str(root)},
         meter_candidates, env)["status"] == "ready"
     capped = capped_bills(registry, ledger, read_only=args.explain or args.dry_run or not local_ready)
     meter_candidates, selection_refusal = ([], selection_refusal) if not asked else sd_review_readiness.select_ready_candidates(
@@ -2773,8 +2775,8 @@ def review(
     chosen, selection_refusal = ([], selection_refusal) if not asked else sd_review_readiness.select_ready_candidates(
         registry, args.provider, explain=args.explain, consent=consent, capped_bills=capped, readers=READERS,
     )
-    chosen = sorted(chosen, key=lambda provider: bool(sd_review_readiness.provider_issues(provider, auth, env, str(root))))  # an unready reader falls back (sd:10231)
-    depth = sd_route.reader_depth(asked, len(chosen))  # the tier's depth cut to the eligible readers (#43332)
+    chosen = sorted(chosen, key=unready)  # an unready reader falls back (sd:10231)
+    depth = sd_route.reader_depth(asked, ready := sum(not unready(provider) for provider in chosen))  # cut to the ready readers (#43332, sd:12530)
     providers = [provider.name for provider in chosen[:depth]]
     phase, check_seconds, gated = phase_seconds(args), gate_seconds(args), not (args.scope == "branch" and not any(getattr(args, name, None) for name in ("gate_check", "challenge", "precheck_only", *UNRECORDED_OPTIONS)))  # sd:11422, sd:11530: a lead's plain branch review runs and plans no gate; sd-ship passes --challenge
     timing: dict[str, Any] = {"setup_seconds": SETUP_TIMEOUT_SECONDS, "phase_seconds": phase,
@@ -2822,7 +2824,7 @@ def review(
         "timing": timing,
         "fallback_candidates": [provider.name for provider in chosen[depth:]],
         "requested_reviews": depth,
-        "review_shortfall": sd_route.review_shortfall(asked, len(chosen)),
+        "review_shortfall": sd_route.review_shortfall(asked, ready),
         "completed_reviews": 0,
         "reviewed_by": [],
         "registry": str(registry.path),

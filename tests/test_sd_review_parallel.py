@@ -539,3 +539,32 @@ class AnUnreadyFirstReaderIsNotThePlan(ParallelFixture):
         result = self.review(root, runner)
         self.assertEqual(result["reviewed_by"], ["second"])
         self.assertNotIn("codex", [call["argv"][0] for call in runner.calls if review_session(call["argv"])])
+
+
+class AnUnreadySecondReaderLeavesTheReadyOneToReview(ParallelFixture):
+    """sd:12530 review: at two readers, one unready entry blocked the review.
+
+    Readiness counted two requested against one runnable and refused, so the
+    ready reader never ran. The depth is now cut to the ready readers, and
+    the shortfall names the cut, so the receipt does not claim two."""
+
+    def test_the_ready_reader_reviews_alone_and_the_shortfall_names_it(self) -> None:
+        root = self.prepare(THREE_READERS, "codex@codex, second@second")
+        (self.tool_bin / "second").unlink()  # second is not installed: executable_missing
+        explained = self.review(root, FakeRunner(), explain=True)
+        self.assertEqual(explained["readiness"]["status"], "ready", explained["readiness"])
+        self.assertEqual(explained["providers"], ["codex"])
+        self.assertEqual(explained["fallback_candidates"], ["second"])
+        result = self.review(root, FakeRunner())
+        self.assertEqual(result["status"], "clean", result.get("outcomes"))
+        self.assertEqual(result["reviewed_by"], ["codex"])
+        self.assertEqual((result["requested_reviews"], result["completed_reviews"]), (1, 1))
+        self.assertEqual(result["review_shortfall"], {"requested": 2, "eligible": 1})
+
+    def test_no_ready_reader_still_refuses(self) -> None:
+        root = self.prepare(THREE_READERS, "codex@codex, second@second")
+        (self.tool_bin / "codex").unlink()
+        (self.tool_bin / "second").unlink()
+        explained = self.review(root, FakeRunner(), explain=True)
+        self.assertEqual(explained["readiness"]["status"], "blocked")
+        self.assertEqual(explained["requested_reviews"], 1)

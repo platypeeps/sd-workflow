@@ -84,7 +84,7 @@ class ReadinessTests(ReviewFixture):
                 provider = sd_review.sd_registry.Provider(name="fixture", vendor="fixture", bill="fixture",
                                                           start="fixture-reviewer", reader="claude-json")
                 with chdir(nested):
-                    issues = sd_review.sd_review_readiness.provider_issues(provider, {}, env, str(root))
+                    issues = sd_review.sd_review_readiness.provider_issues(provider, {}, env, str(root), {})
                     actual = subprocess.run(["fixture-reviewer"], cwd=root, env=env, capture_output=True)
                 self.assertEqual(actual.returncode, 0)
                 self.assertEqual(issues, [])
