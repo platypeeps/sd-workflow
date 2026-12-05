@@ -899,7 +899,8 @@ def build_files(repo: str, build_id: int, environ: dict[str, str]) -> tuple[path
                     "or the bulk build log root; enqueue it with --item, --title and --body-file")
 
 
-def from_build(root: pathlib.Path, build_id: int, environ: dict[str, str]) -> dict[str, Any]:
+def from_build(root: pathlib.Path, build_id: int, environ: dict[str, str],
+               expected_head: str | None = None) -> dict[str, Any]:
     """`lane enqueue --build N` (sd:11280): the long form's arguments, read from build N's newest run.
 
     The worktree and branch are the run's; the title and body its files
@@ -909,6 +910,10 @@ def from_build(root: pathlib.Path, build_id: int, environ: dict[str, str]) -> di
     (`sd_lib.lead_review_key`), so a worktree that moved since refuses
     `head_moved` in `enqueue_entry`, as `--expected-head` does. The claim
     is `--deliver`: a build is each member's whole delivery.
+
+    `expected_head` names a lead fix commit past that pass (sd:12115): it
+    stands for the pass's head, and the lane reviews it in full unless a
+    pass covers it (`sd_ship_review.lead_review`).
     """
     require_sd_db()
     from sd_db import build  # noqa: PLC0415
@@ -952,6 +957,10 @@ def from_build(root: pathlib.Path, build_id: int, environ: dict[str, str]) -> di
         raise LaneError(f"{branch} has no passing lead review; run `sd-review -C {worktree} --scope branch` "
                         "at its head, then enqueue again")
     head = lead["head"]
+    if expected_head is not None:
+        head = lane_git(worktree, "rev-parse", "--verify", "--quiet", f"{expected_head}^{{commit}}")
+        if not head:
+            raise LaneError(f"{expected_head} names no commit in {worktree}; nothing was queued")
     title_file, body_file = build_files(str(run["repo"]), build_id, environ)
     try:
         title, body = (path.read_text(encoding="utf-8") for path in (title_file, body_file))
@@ -7554,7 +7563,8 @@ def add_lane_verbs(commands: Any) -> None:
     adder = verbs.add_parser("enqueue", help="queue this worktree's item for prepare and merge")
     adder.add_argument("--build", type=int, metavar="N",
                        help="an ended build's lead build: its items, worktree, title, body and lead-pass "
-                            "head, with --deliver, in place of the long form's flags (sd:11280)")
+                            "head, with --deliver, in place of the long form's flags (sd:11280); "
+                            "--expected-head names a lead fix commit past that pass (sd:12115)")
     adder.add_argument("--item", type=int, action="append", dest="items",
                        help="the claimed item; repeat it to name each other item a --deliver merge closes (sd:3704)")
     adder.add_argument("--title", help="the squash subject, a Conventional Commits header such as "
@@ -7691,11 +7701,11 @@ def enqueue_arguments(root: pathlib.Path, args: Any, environ: dict[str, str]) ->
             raise LaneError(f"name {', '.join(missing)}, or --build N for an ended build")
         return root
     given = [flag for flag, value in (("--item", args.items), ("--title", args.title),
-                                      ("--body-file", args.body_file), ("--expected-head", args.expected_head),
+                                      ("--body-file", args.body_file),
                                       ("--associate-only", args.claim == "associate-only")) if value]
     if given:
-        raise LaneError(f"--build reads its items, title, body and head from the build; drop {', '.join(given)}")
-    found = from_build(root, args.build, environ)
+        raise LaneError(f"--build reads its items, title and body from the build; drop {', '.join(given)}")
+    found = from_build(root, args.build, environ, args.expected_head)
     args.items, args.title, args.body_file = found["items"], found["title"], found["body_file"]
     args.expected_head, args.claim = found["expected_head"], "deliver"
     return found["worktree"]
