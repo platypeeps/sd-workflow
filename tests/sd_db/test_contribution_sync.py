@@ -1157,7 +1157,7 @@ class MergeCloses(SyncCase):
 
     def test_an_open_followup_keeps_it_open_and_unresolved(self):
         item = self.item()
-        note = writes.add_note(self.db, item, "followup", "Check the rollout", session="operator")
+        note = writes.add_note(self.db, item, "action", "Check the rollout", session="operator")
         self.assertIn(f"open followup #{note}", self.kept(item))
         self.assertIsNone(self.db.execute("SELECT resolved_at FROM note WHERE id = ?", (note,)).fetchone()[0])
 
@@ -1208,7 +1208,7 @@ class MergeCloses(SyncCase):
         item = self.item(depends_on=[{"kind": "item", "item": prerequisite}])
         self.assertTrue(self.run_sync([URL]).ok)
         # The observer's own unblock followup holds the item like any open followup until it is resolved.
-        for (note,) in self.db.execute("SELECT id FROM note WHERE item = ? AND kind = 'followup'", (item,)).fetchall():
+        for (note,) in self.db.execute("SELECT id FROM note WHERE item = ? AND kind = 'action'", (item,)).fetchall():
             writes.resolve_note(self.db, note)
         self.db.commit()
         self.assertEqual(self.merge(item)[0], "done")

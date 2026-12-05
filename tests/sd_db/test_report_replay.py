@@ -393,7 +393,7 @@ class ARepeatedFailureFoldsIntoTheOpenReport(unittest.TestCase):
             "SELECT id, title, status, external_id, fields, body FROM item WHERE kind='report' ORDER BY id")]
 
     def followups(self, item):
-        return self.db.execute("SELECT COUNT(*) FROM note WHERE item=? AND kind='followup'", (item,)).fetchone()[0]
+        return self.db.execute("SELECT COUNT(*) FROM note WHERE item=? AND kind = 'action'", (item,)).fetchone()[0]
 
     def repeats(self, item):
         return json.loads(self.db.execute("SELECT fields FROM item WHERE id=?", (item,)).fetchone()["fields"]).get("repeats")
@@ -488,7 +488,7 @@ class ARepeatedFailureFoldsIntoTheOpenReport(unittest.TestCase):
     def test_the_run_after_an_acknowledge_opens_a_fresh_report(self):
         first = self.tick("a", 1)
         self.tick("b", 16)
-        reporting.acknowledge(self.db, first["item"]["id"], who="fixture", resolve_followups=True,
+        reporting.acknowledge(self.db, first["item"]["id"], who="fixture", resolve_actions=True,
                               expected_revision=workflow.item_state(self.db, first["item"]["id"])["revision"])
         fresh = self.tick("c", 31)
         self.assertEqual(fresh["recorded"], "report")
@@ -507,7 +507,7 @@ class ARepeatedFailureFoldsIntoTheOpenReport(unittest.TestCase):
         # replay found no report and opened a fresh one, with a followup.
         first = self.tick("a", 1)["item"]["id"]
         self.tick("b", 16)
-        reporting.acknowledge(self.db, first, who="fixture", resolve_followups=True,
+        reporting.acknowledge(self.db, first, who="fixture", resolve_actions=True,
                               expected_revision=workflow.item_state(self.db, first)["revision"])
         before = tuple(self.db.iterdump())
         again = self.tick("b", 16)
@@ -571,7 +571,7 @@ class ARepeatedFailureFoldsIntoTheOpenReport(unittest.TestCase):
                 # The readable one is acknowledged so the next subtest starts
                 # from no readable open target; the unreadable one stays open,
                 # which is the property: open, and still never a target.
-                reporting.acknowledge(self.db, fresh["item"]["id"], who="fixture", resolve_followups=True,
+                reporting.acknowledge(self.db, fresh["item"]["id"], who="fixture", resolve_actions=True,
                                       expected_revision=workflow.item_state(self.db, fresh["item"]["id"])["revision"])
 
     def test_a_record_report_neither_folds_nor_is_a_target(self):
@@ -597,7 +597,7 @@ class ARepeatedFailureFoldsIntoTheOpenReport(unittest.TestCase):
         self.assertEqual(self.repeats(item)["last_run_id"], "b")
 
     def ack(self, item):
-        reporting.acknowledge(self.db, item, who="fixture", resolve_followups=True,
+        reporting.acknowledge(self.db, item, who="fixture", resolve_actions=True,
                               expected_revision=workflow.item_state(self.db, item)["revision"])
 
     def test_an_acknowledged_findings_report_stays_closed_while_its_findings_repeat(self):
@@ -894,7 +894,7 @@ class _HostReports(unittest.TestCase):
             "SELECT body FROM note WHERE item=? AND kind='status_change' ORDER BY id", (item,))]
 
     def open_followups(self, item):
-        return self.db.execute("SELECT COUNT(*) FROM note WHERE item=? AND kind='followup' AND resolved_at IS NULL",
+        return self.db.execute("SELECT COUNT(*) FROM note WHERE item=? AND kind = 'action' AND resolved_at IS NULL",
                                (item,)).fetchone()[0]
 
     TWO = "SD_REPORT_ATTENTION: 2 finding(s) [12]\n"
@@ -1011,7 +1011,7 @@ class ANewFindingsReportSupersedesTheOlderOne(_HostReports):
 
     def test_a_report_a_person_owes_work_on_stays_open(self):
         older = self.tick("a", 1, self.TWO)["item"]["id"]
-        workflow.add_item_note(self.db, older, kind="followup", body="Replace the disk.", who="operator")
+        workflow.add_item_note(self.db, older, kind="action", body="Replace the disk.", who="operator")
         self.tick("b", 16, self.ONE)
         self.assertEqual(self.row(older)["status"], "planning")
 
@@ -1035,7 +1035,7 @@ class ANewFindingsReportSupersedesTheOlderOne(_HostReports):
         self.tick("b", 16, self.ONE)
         reporting.reopen(self.db, older, expected_revision=workflow.item_state(self.db, older)["revision"], who="fixture")
         reporting.acknowledge(self.db, older, expected_revision=workflow.item_state(self.db, older)["revision"],
-                              who="fixture", resolve_followups=True)
+                              who="fixture", resolve_actions=True)
         self.db.execute("UPDATE state SET body=json_set(body, '$.item', ?) WHERE key=?",
                         (older, reporting.CHAIN_KEY + "probe@hosta"))
         self.db.commit()
@@ -1063,7 +1063,7 @@ class ANewFindingsReportSupersedesTheOlderOne(_HostReports):
     def test_a_finding_past_the_cut_does_not_fold_into_an_acknowledged_report(self):
         acked = self.tick("a", 1, self.ONE)["item"]["id"]
         reporting.acknowledge(self.db, acked, expected_revision=workflow.item_state(self.db, acked)["revision"],
-                              who="fixture", resolve_followups=True)
+                              who="fixture", resolve_actions=True)
         again = self.tick("b", 16, self.past_the_cut(self.ONE, "SD_REPORT_ATTENTION: disk low [9]\n"))
         self.assertEqual((again["recorded"], again["item"]["status"]), ("report", "planning"))
 
@@ -1146,7 +1146,7 @@ class ANewFindingsReportSupersedesTheOlderOne(_HostReports):
         both = "SD_REPORT_ATTENTION: a\nSD_REPORT_ATTENTION: b\n"
         first = self.tick("a", 1, both)["item"]["id"]
         self.tick("b", 16, "SD_REPORT_ATTENTION: a\n")
-        reporting.acknowledge(self.db, first, who="fixture", resolve_followups=True,
+        reporting.acknowledge(self.db, first, who="fixture", resolve_actions=True,
                               expected_revision=workflow.item_state(self.db, first)["revision"])
         back = self.tick("c", 31, both)
         self.assertEqual((back["recorded"], back["item"]["status"]), ("report", "planning"))
@@ -1161,7 +1161,7 @@ class ANewFindingsReportSupersedesTheOlderOne(_HostReports):
             other = self.tick("a", 1, both)["item"]["id"]
         self.assertNotEqual(self.tick("b", 16, "SD_REPORT_ATTENTION: a\n")["item"]["id"], other)
         mine = self.tick("c", 31, both)["item"]["id"]
-        reporting.acknowledge(self.db, mine, who="fixture", resolve_followups=True,
+        reporting.acknowledge(self.db, mine, who="fixture", resolve_actions=True,
                               expected_revision=workflow.item_state(self.db, mine)["revision"])
         self.assertNotEqual(self.tick("d", 46, "SD_REPORT_ATTENTION: a\n")["item"]["id"], mine)
 
@@ -1203,7 +1203,7 @@ class ACleanRunClosesItsHostsOpenReport(_HostReports):
 
     def test_a_followup_a_person_wrote_keeps_it_open(self):
         failed = self.tick("a", 1, "boom\n", exit_code=1)["item"]["id"]
-        workflow.add_item_note(self.db, failed, kind="followup", body="Replace the disk.", who="operator")
+        workflow.add_item_note(self.db, failed, kind="action", body="Replace the disk.", who="operator")
         self.tick("b", 16, "all good\n")
         self.assertEqual(self.row(failed)["status"], "planning")
 

@@ -33,7 +33,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from .errors import SchemaTooNew, SchemaTooOld
-from .schema import SCHEMA_VERSION, VERSION_PRAGMA, renames
+from .schema import SCHEMA_VERSION, VERSION_PRAGMA, renamed_values, renames
 
 #: `~/.local/share/sd/sd.db`. Not a cache path: caches get deleted, and this
 #: is the record.
@@ -490,6 +490,17 @@ def tables(connection: sqlite3.Connection) -> list[str]:
     return [row[0] for row in rows]
 
 
+def _shown(column: str, renamed: dict[str, str], mapped: dict[str, dict[str, str]]) -> str:
+    """One column of a `current_names` view: its name today, and each renamed value as today's.
+
+    The values are `schema.VALUE_RENAMES` constants, never input, so they are written into the SQL."""
+    name = renamed.get(column, column)
+    if column in mapped:
+        cases = " ".join(f"WHEN '{old}' THEN '{new}'" for old, new in mapped[column].items())
+        return f"CASE {column} {cases} ELSE {column} END AS {name}"
+    return f"{column} AS {name}" if column in renamed else column
+
+
 def current_names(connection: sqlite3.Connection) -> None:
     """Read a store a rename has not reached under today's names (pack sd:11274).
 
@@ -498,22 +509,27 @@ def current_names(connection: sqlite3.Connection) -> None:
     `migrate` asks for first must. `open_local` runs it on every read-only
     open of an older store, the one path each such reader takes. Views live in this
     connection's `temp` schema; the file, opened `mode=ro`, stays unwritten.
-    A view is made only where the new name is missing and the old one is there.
+    A view is made only where the new name is missing and the old one is there,
+    or where a stored value was renamed (`schema.VALUE_RENAMES`): a note of
+    kind `followup` reads as `action` on a store below 56 (sd:11276).
     A view shows the table's columns and no other, so `SELECT *` is the row a
     reader compares whole; it has no rowid, so no reader of a renamed table
     names one.
     """
-    moved, columns = renames(after=schema_version(connection))
+    version = schema_version(connection)
+    moved, columns = renames(after=version)
+    values = renamed_values(after=version)
     present = set(tables(connection))
     views = {new: old for old, new in moved.items() if old in present and new not in present}
-    views.update({table: table for table in columns if table in present and table not in views})
+    views.update({table: table for table in (*columns, *values) if table in present and table not in views})
     statements = []
     for name, source in views.items():
         have = [row[1] for row in connection.execute(f"PRAGMA main.table_info({source})")]
         renamed = {old: new for old, new in columns.get(name, {}).items() if old in have and new not in have}
-        if name == source and not renamed:
+        mapped = {column: changes for column, changes in values.get(name, {}).items() if column in have}
+        if name == source and not renamed and not mapped:
             continue
-        listed = ", ".join(f"{column} AS {renamed[column]}" if column in renamed else column for column in have)
+        listed = ", ".join(_shown(column, renamed, mapped) for column in have)
         statements.append(f"CREATE TEMP VIEW IF NOT EXISTS {name} AS SELECT {listed} FROM main.{source}")
     if not statements:
         return
