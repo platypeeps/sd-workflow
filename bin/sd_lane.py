@@ -4301,6 +4301,7 @@ def land_train(root: pathlib.Path, tip: str, base: str, items: list[int],
     try:
         api = sd_ship_remote.GitHub(root, sd_ship_remote.slug(lane_git(root, "config", "--get", "remote.origin.url")
                                                               or ""))
+        api.ci = train_ci(database, root)  # as `sd-ship merge` sets it, before `every_check` reads it (sd:12267)
         gate = sd_local_gate.local_gate(api, root, tip, base=base)
         if gate.get("status") != "success":
             return {"status": "failed", "reason": f"the train gate at {tip} did not pass: {gate.get('summary')}"[:600]}
@@ -4340,6 +4341,20 @@ def land_train(root: pathlib.Path, tip: str, base: str, items: list[int],
     finally:
         scratch_git(root, "push", "--quiet", "origin", "--delete", branch)
     return outcome
+
+
+def train_ci(database: pathlib.Path, root: pathlib.Path) -> str:
+    """`repo.ci` for `root` from `database`; a database that will not open answers `github`, fail-closed."""
+    from sd_db.database import connect  # noqa: PLC0415
+
+    try:
+        connection = connect(database, write=False)
+    except Exception:  # noqa: BLE001 -- as `sd_lib.repo_ci`: `github` asks for more checks, never fewer
+        return "github"
+    try:
+        return sd_lib.repo_ci(connection, root)
+    finally:
+        connection.close()
 
 
 def sent_train(api: Any, pull: int, base: str, body: dict[str, Any]) -> dict[str, Any]:
