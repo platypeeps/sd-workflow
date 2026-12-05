@@ -224,7 +224,9 @@ def _list(key: str):
             "dashboard.usage_providers": lambda text: usage_screen.parse_providers(text)[1],
             "dashboard.status_services": lambda text: usage_screen.parse_services(text)[1],
             # sd:11382: sd_db.messages reads the row alone.
-            "dashboard.message_watchers": lambda text: messages.parse_watchers(text)[1]}[key]
+            "dashboard.message_watchers": lambda text: messages.parse_watchers(text)[1],
+            # sd:11997: the Messages read matches its names.
+            "dashboard.operator_mentions": lambda text: messages.parse_mentions(text)[1]}[key]
 
 
 def rows(connection) -> dict:
