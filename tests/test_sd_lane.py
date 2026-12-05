@@ -11916,6 +11916,17 @@ class FailureNotes(SharedQueue):
         self.assertEqual(notes, [f"Lane failed in prepare at {'a' * 12}: a blocking finding; full text: "
                                  "/logs/prepare-1-x.log"])
 
+    def test_a_merge_held_for_approval_notes_that_it_waits_on_review(self) -> None:
+        """sd:12011: a merge GitHub's protection holds for an approval waits on review; it did not fail."""
+        row = {"status": "failed", "step": "merge", "item": 1, "expected_head": "a" * 40,
+               "code": "approval_required", "merge_log": "/logs/merge-1-x.log",
+               "reason": "waits on review: GitHub's branch protection requires 1 human approval of aaaa; 0 approve it"}
+        notes: list[str] = []
+        sd_lane.note_ended(row, self.repo, lambda item, body, main, kind: notes.append(body) or "written",
+                           queue=self.store())
+        self.assertEqual(notes, [f"Lane failed in merge at {'a' * 12}: {row['reason']}; full text: "
+                                 "/logs/merge-1-x.log"])
+
     def test_a_skip_notes_its_item(self) -> None:
         tree = self.worktree("topic")
         head = sd_lane.enqueue_entry(tree, 1, "fix: one", self.body, self.environ, claim="deliver")["expected_head"]
@@ -11944,6 +11955,95 @@ class FailureNotes(SharedQueue):
         [entry] = self.entries()
         self.assertEqual(self.lane_notes(), [(1, "Lane failed in merge at head-1: the merge was refused; "
                                                  f"full text: {entry['merge_log']}")])
+
+    def merge_answers(self, *answers: dict) -> list[float]:
+        """`sd-ship merge` answers `answers` in turn, then merges; the pauses the lane took between them."""
+        queued, pauses = list(answers), []
+
+        def ship(argv: list[str], log: pathlib.Path) -> dict:
+            if argv[2] == "merge" and queued:
+                self.calls.append(argv)
+                log.parent.mkdir(parents=True, exist_ok=True)
+                log.write_text("try\n", encoding="utf-8")
+                return queued.pop(0)
+            return self.ship(argv, log)
+        sd_lane.enqueue_entry(self.feature, 1, "fix: one", self.body, self.environ, manual=True, claim="deliver")
+        with mock.patch.object(sd_lane.time, "sleep", pauses.append):
+            sd_lane.run_lane(self.repo, self.environ, ship)
+        return [pause for pause in pauses if pause >= 1]  # the run's own polls sleep for less
+
+    GITHUB_500 = {"ok": False, "phase": "merging", "error": "gh: diff temporarily unavailable (HTTP 500)",
+                  "workflow": {"blocker": {"code": "command_failed", "retryable": True}}}
+
+    def test_a_transient_github_merge_error_retries_in_place_and_lands(self) -> None:
+        """sd:12215: a 500 sent the entry to the queue's back; it retries in place and lands at the same head."""
+        pauses = self.merge_answers(self.GITHUB_500)
+        [entry] = self.entries()
+        self.assertEqual((entry["status"], entry["merge_commit"]), ("merged", "merged-1"))
+        merges = [argv for argv in self.calls if argv[2] == "merge"]
+        self.assertEqual((len(merges), pauses), (2, [sd_lane.MERGE_RETRY_PAUSES[0]]))
+        self.assertEqual(merges[0], merges[1])
+        self.assertTrue(entry["merge_log"].endswith("-retry1.log"), entry["merge_log"])
+        self.assertEqual([c[2] for c in self.calls].count("prepare"), 1)
+
+    def test_a_transient_github_merge_error_on_every_try_fails_after_the_bound(self) -> None:
+        tries = len(sd_lane.MERGE_RETRY_PAUSES) + 1
+        pauses = self.merge_answers(*[self.GITHUB_500] * (tries + 1))
+        [entry] = self.entries()
+        self.assertEqual((entry["status"], entry["step"], entry.get("code")), ("failed", "merge", "command_failed"))
+        self.assertEqual(([c[2] for c in self.calls].count("merge"), pauses), (tries, list(sd_lane.MERGE_RETRY_PAUSES)))
+
+    def test_a_merge_error_that_is_not_transient_fails_at_once(self) -> None:
+        for answer in ({**self.GITHUB_500, "error": "gh: Required status check is expected (HTTP 422)"},
+                       {**self.GITHUB_500, "workflow": {"blocker": {"code": "base_moved", "retryable": True}}},
+                       {**self.GITHUB_500, "workflow": {"blocker": {"code": "command_failed", "retryable": False}}}):
+            with self.subTest(answer=answer):
+                self.calls.clear()
+                pauses = self.merge_answers(answer)
+                entry = self.entries()[-1]
+                self.assertEqual((entry["status"], [c[2] for c in self.calls].count("merge"), pauses),
+                                 ("failed", 1, []))
+
+    def test_the_transient_test_reads_each_shape_sd_ship_answers(self) -> None:
+        """Class pass of sd:12215: the lane read one synthetic shape. Each row is a text `sd-ship merge` answers
+        with, from gh, git or its own wrappers, and whether a rerun in place may pass."""
+        def answer(code: str, error: str, retryable: bool = True) -> dict:
+            return {"ok": False, "error": error, "workflow": {"blocker": {"code": code, "retryable": retryable}}}
+        for case, wanted in (
+                (answer("command_failed", "gh: diff temporarily unavailable (HTTP 500)"), True),
+                (answer("command_failed", "gh: Bad Gateway (HTTP 502)"), True),
+                (answer("command_failed", "Service Unavailable (HTTP 503)"), True),
+                (answer("command_failed", "fatal: unable to access 'https://example.test/pack.git/': "
+                                          "The requested URL returned error: 503"), True),
+                (answer("command_failed", "gh: API rate limit exceeded for installation (HTTP 403)"), True),
+                (answer("command_unavailable", "gh could not finish: Command '['gh', 'api']' timed out after 60 seconds"),
+                 True),
+                (answer("review_threads_unread", "the review threads on #7 could not be read: gh: Bad Gateway (HTTP 502)"),
+                 True),
+                # A pull request numbered like a status is no fault of GitHub's.
+                (answer("review_threads_unread", "the review threads on #502 could not be read: GitHub answered "
+                                                 "without them"), False),
+                (answer("command_failed", "gh: Pull Request is not mergeable (HTTP 405)"), False),
+                (answer("command_failed", "pull request #500 has 503 changed lines"), False),
+                # A gate that timed out ran: its rerun is the operator's call (`NOT_PUT_BACK`).
+                (answer("gate_failed", "the gate timed out after 3600 seconds"), False),
+                (answer("base_moved", "the default branch advanced; timeout waiting"), False),
+                (answer("prerequisite_failed", "Service Unavailable (HTTP 503)", retryable=False), False),
+                ({"ok": True, "phase": "merged", "error": "HTTP 500"}, False)):
+            with self.subTest(case=case):
+                self.assertEqual(sd_lane.transient_github(case), wanted)
+
+    def test_a_review_thread_read_github_failed_retries_in_place(self) -> None:
+        pauses = self.merge_answers({"ok": False, "phase": "merging", "error": "the review threads on #1 could not be "
+                                     "read: gh: Bad Gateway (HTTP 502)",
+                                     "workflow": {"blocker": {"code": "review_threads_unread", "retryable": True}}})
+        [entry] = self.entries()
+        self.assertEqual((entry["status"], pauses), ("merged", [sd_lane.MERGE_RETRY_PAUSES[0]]))
+
+    def test_a_retry_that_would_end_past_the_deadline_is_not_taken(self) -> None:
+        merged = sd_lane.merge_step({"item": 1}, self.repo, lambda argv, log: self.GITHUB_500, "h" * 40, None,
+                                    self.tmp / "merge-1.log", deadline=sd_lane.clock() + 1)
+        self.assertEqual((merged["status"], merged["code"]), ("failed", "command_failed"))
 
     def test_a_merge_refused_for_a_member_cancelled_alone_keeps_its_code(self) -> None:
         """pack sd:9303: a cancel that lands during the merge makes `sd-ship merge` refuse `member_cancelled_alone`;
@@ -12128,6 +12228,30 @@ class FailureNotes(SharedQueue):
             connection.close()
         self.assertIn("at an unrecorde", body)
         self.assertEqual([sd_lane.lane_note(*found) for found in written], [True, False])
+
+    def test_an_approval_wait_followup_resolves_on_the_retry_that_passes(self) -> None:
+        """sd:12011 review: the lane's note for a merge held for approval kept the lane's opening, so the
+        retry that passes resolves it and a plain close is not refused for an open action."""
+        import sd_db
+        from sd_db import workflow
+        [item] = self.register_items(1)
+        row = {"status": "failed", "step": "merge", "item": item, "code": "approval_required",
+               "expected_head": "a" * 40, "reason": "1 human approval of aaaa required; 0 approve it"}
+        with mock.patch.dict(os.environ, {"HOME": str(self.tmp)}), \
+                mock.patch.object(sd_lane, "ended_kind", lambda queue: "action"):
+            self.assertEqual(sd_lane.note_ended(row, self.repo, REAL_NOTE, queue=None), {f"sd:{item}": "written"})
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            [note] = connection.execute("SELECT id, kind, session, body FROM note WHERE item = ? AND kind = "
+                                        "'action'", (item,)).fetchall()
+        finally:
+            connection.close()
+        self.assertIn("waits on review: 1 human approval", note["body"])
+        self.assertTrue(workflow.machine_followup(note), note["body"])
+        sd_lane.enqueue_entry(self.feature, item, "fix: one", self.body, self.environ, claim="deliver")
+        sd_lane.run_lane(self.repo, self.environ, self.ship)
+        self.assertIn(self.entries()[0]["status"], sd_lane.GATE_PASSED)
+        self.assertEqual(self.resolved({note["id"]: None}), {note["id"]: True})
 
     def test_a_passing_run_leaves_the_lanes_post_merge_and_release_followups_open(self) -> None:
         """build/sd-1423 review: `default_note` also writes `Post-merge:` and `Release:` followups as the lane;
