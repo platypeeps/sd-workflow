@@ -29,8 +29,8 @@ its snapshot restored and compared, and never before. What the table says:
                      a live ship's phases stay readable. `STALE_CHECKPOINTS`:
                      an `sd-gate-receipt:` key, a merged `ship:` key that
                      owes no close and whose items are done, or an unmerged
-                     one that opened no pull request (sd:12283), goes whole
-                     once it sat `STALE_KEY_AGE`.
+                     one with no pull request and no review pass
+                     (sd:12283), goes whole once it sat `STALE_KEY_AGE`.
                      `NEWEST_AND_RESOLVED_CHECKPOINTS`: the newest row and
                      the newest resolved row, at any age: `contribution_sync`
                      and `removal` read only the newest resolved one, and
@@ -156,9 +156,10 @@ NEWEST_ONLY_CHECKPOINTS = (
 #: `STALE_KEY_AGE` (sd:8879): after the rules above, these newest rows held
 #: most of 426 MB on 2026-11-14. A gate receipt stands six hours at most
 #: (`sd_gate_receipts.TREE_REUSE_WINDOW_SECONDS`). A ship receipt goes once
-#: its phase is `merged`, or it opened no pull request (`_unsent`,
-#: sd:12283); one whose pull request exists or may is what resume, watch,
-#: merge and reconcile read, at any age.
+#: its phase is `merged`, or it opened no pull request and holds no review
+#: pass (`_unsent`, sd:12283); one whose pull request exists or may is what
+#: resume, watch, merge and reconcile read, and one with a pass is what the
+#: review cap counts, at any age.
 #: A merged one with a `closing_owed` not yet `closing_paid` stays too:
 #: `sd_ship_squash.owed_closes` pays it on a later squash. So does one
 #: whose delivered or co-delivered items are not all `done` (`_delivered`).
@@ -167,12 +168,17 @@ STALE_CHECKPOINTS = ("ship:", "sd-gate-receipt:")
 #: How long a `STALE_CHECKPOINTS` key goes unwritten before its newest row goes.
 STALE_KEY_AGE = timedelta(days=30)
 #: The ship phases before any pull request: a receipt in one goes whole once idle `STALE_KEY_AGE`, as a merged
-#: one does, unless it holds an `OPENED_KEYS` field (sd:12283): a new prepare starts fresh. `ready_to_send` and
+#: one does, unless it holds an `OPENED_KEYS` field or a `HISTORY_KEYS` pass (sd:12283): a new prepare starts
+#: fresh. `ready_to_send` and
 #: later have a pull request that merge and reconcile read from the receipt (review of build/sd-3042).
 UNSENT_PHASES = ("new", "reviewing", "reviewed")
 #: The receipt fields a create or its pull request leaves: a re-review after the create goes back to an
 #: `UNSENT_PHASES` phase with them still set, and its pull request still needs the receipt.
 OPENED_KEYS = ("create_dispatched", "opened_pull_request", "pull_request")
+#: The receipt fields the review cap counts (`sd_ship_history.ReviewHistory.spent`): a receipt with a pass in
+#: either keeps its newest row at any age, or a prepare resumed after `STALE_KEY_AGE` starts a fresh receipt and
+#: a fresh budget (lane review of build/sd-3042). Its superseded rows still go.
+HISTORY_KEYS = ("passes", "superseded_reviews")
 
 #: Checkpoint keys, whole keys and not prefixes, whose readers take the newest
 #: row and the newest resolved row: `contribution_sync._queue` and
@@ -519,9 +525,11 @@ def _victims(connection, *, now: datetime) -> list[tuple]:
     lane, lane_args = _prefixed(FIRST_AND_NEWEST_CHECKPOINTS)
     stale, stale_args = _prefixed(STALE_CHECKPOINTS)
     # A `ship:` row goes once merged and owing no close, or unmerged with no pull request opened or asked for
-    # (`_unsent`, sd:12283): idle is not finished while a pull request may exist (review of sd:8879).
+    # and no review pass (`_unsent`, sd:12283): idle is not finished while a pull request may exist (review of
+    # sd:8879), and a pass still counts against the review cap (lane review of build/sd-3042).
     unsent = ", ".join("?" for _ in UNSENT_PHASES)
-    opened = " AND ".join(f"json_type(row.body, '$.{key}') IS NULL" for key in OPENED_KEYS)
+    opened = " AND ".join([*(f"json_type(row.body, '$.{key}') IS NULL" for key in OPENED_KEYS),
+                           *(f"json_type(row.body, '$.{key}[0]') IS NULL" for key in HISTORY_KEYS)])
     held = ("substr(ranked.key, 1, 5) = 'ship:' AND NOT EXISTS (SELECT 1 FROM state AS row"
             " WHERE row.id = ranked.id AND json_valid(row.body) AND (json_extract(row.body, '$.phase') = 'merged'"
             " AND (json_extract(row.body, '$.closing_owed') IS NULL"
@@ -551,10 +559,11 @@ TITLE_ID = re.compile(r"\bsd:([0-9]+)\b")
 
 
 def _unsent(body: dict) -> bool:
-    """Whether a ship receipt's body is before any pull request, the predicate `_victims`'s SQL spells: an
-    `UNSENT_PHASES` phase, and no `OPENED_KEYS` field at all: one present, even null, keeps the receipt, as
-    `json_type` reads it."""
-    return body.get("phase") in UNSENT_PHASES and not any(key in body for key in OPENED_KEYS)
+    """Whether a ship receipt's body is before any pull request and any review pass, the predicate `_victims`'s
+    SQL spells: an `UNSENT_PHASES` phase, no `OPENED_KEYS` field at all (one present, even null, keeps the
+    receipt, as `json_type` reads it), and no entry in a `HISTORY_KEYS` list (`$.key[0]`)."""
+    return (body.get("phase") in UNSENT_PHASES and not any(key in body for key in OPENED_KEYS)
+            and not any(isinstance(body.get(key), list) and body[key] for key in HISTORY_KEYS))
 
 
 def _delivered(connection, ident: int) -> bool:

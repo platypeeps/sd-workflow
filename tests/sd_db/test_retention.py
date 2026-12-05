@@ -14,6 +14,7 @@ nothing sleeps.
 """
 
 import hashlib
+import importlib
 import json
 import os
 import re
@@ -673,19 +674,49 @@ class TheCheckpointRows(PruneCase):
 
     def test_an_unmerged_receipt_idle_past_the_age_goes_whole_before_any_side_effect(self):
         """sd:12283 (ruling on sd:12175): an unmerged receipt idle past `STALE_KEY_AGE` that opened no pull
-        request goes whole, old shapes included (a binding before manifest schema 2, a review request before
-        sd:10008); a younger one stays, and a new prepare starts fresh."""
+        request goes whole, old shapes included (a binding before manifest schema 2); a younger one stays, and a
+        new prepare starts fresh. One with a review pass, such as a request before sd:10008, keeps its newest
+        row: the review cap counts it (lane review of build/sd-3042)."""
         old = {"binding": {"head": "a" * 40}, "binding_manifest": {"schema": 1}}
         request = {"passes": [{"review_request": {"verify": "x"}}]}
-        for phase, shape in (("new", old), ("reviewing", {}), ("reviewed", request)):
+        for phase, shape in (("new", old), ("reviewing", {}), ("reviewed", {"passes": []}),
+                             ("requested", {**request, "phase": "reviewed"})):
             self.rows(f"ship:{phase}", days=40, count=2)
-            self.receipt(f"ship:{phase}", days=31, phase=phase, item=9, **shape)
+            self.receipt(f"ship:{phase}", days=31, **{"phase": phase, "item": 9, **shape})
         recent = self.receipt("ship:recent", days=29, phase="reviewed", item=9, **old)
-        self.assertEqual(self.compact(), 3 * 3)
+        self.assertEqual(self.compact(), 3 * 3 + 2)
         for phase in ("new", "reviewing", "reviewed"):
             with self.subTest(phase=phase):
                 self.assertEqual((self.ids(f"ship:{phase}"), ship.read(self.db, f"ship:{phase}")), ([], (0, {})))
+        self.assertEqual(ship.read(self.db, "ship:requested")[1]["passes"], request["passes"])
         self.assertEqual(self.ids("ship:recent"), [recent])
+
+    def test_an_idle_receipt_with_review_history_keeps_its_newest_row_and_the_cap_still_counts(self):
+        """Lane review of build/sd-3042: a branch left in `reviewed` after a blocked prepare and resumed after
+        `STALE_KEY_AGE` must still see its spent passes, or the review cap (`ItemHistory.spent`) reads zero and
+        grants a fresh budget. A receipt with `passes` or `superseded_reviews` keeps its newest row; only its
+        superseded rows go. One whose history is empty still ages out."""
+        # The bin module the review cap reads, found as `make test` and the gate run it, with bin on the path.
+        with mock.patch("sys.path", [str(Path(__file__).resolve().parents[2] / "bin"), *sys.path]):
+            history = importlib.import_module("sd_ship_history").ItemHistory()
+        passes = [{"head": "a" * 40, "report": {"status": "blocking"}}, {"head": "b" * 40, "report": {}}]
+        restart = {"reason": "privacy amend", "passes": [{"head": "c" * 40}]}
+        kept = {}
+        for name, shape in (("passes", {"passes": passes}),
+                            ("restart", {"passes": [], "superseded_reviews": [restart]})):
+            self.rows(f"ship:{name}", days=40, count=2)
+            kept[name] = self.receipt(f"ship:{name}", days=31, phase="reviewed", item=9, **shape)
+        self.rows("ship:empty", days=40, count=2)
+        self.receipt("ship:empty", days=31, phase="reviewing", item=9, passes=[], superseded_reviews=[])
+        self.assertEqual(self.compact(), 2 + 2 + 3)
+        self.assertEqual([self.ids("ship:passes"), self.ids("ship:restart"), self.ids("ship:empty")],
+                         [[kept["passes"]], [kept["restart"]], []])
+        spent = [history.spent(ship.read(self.db, f"ship:{name}")[1])
+                 for name in ("passes", "restart")]
+        self.assertEqual(spent, [2, 1])
+        shapes: list[dict] = [{"passes": passes}, {"superseded_reviews": [restart]}, {"passes": []}]
+        self.assertEqual([retention._unsent({"phase": "reviewed", **shape}) for shape in shapes],
+                         [False, False, True])
 
     def test_a_receipt_whose_pull_request_exists_or_may_keeps_its_newest_row_at_any_age(self):
         """Review of build/sd-3042: merge and reconcile read the receipt of a prepared pull request. Once a create
