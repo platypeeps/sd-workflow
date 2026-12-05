@@ -190,6 +190,26 @@ class BackupCheck(unittest.TestCase):
         self.db.execute("DELETE FROM runner_run WHERE id != ?", (self.ident,))
         backup._check_runner_records(self.db, self.database.parent)
 
+    def test_a_refresh_stopped_before_its_replace_leaves_the_backup_check_passing(self):
+        """Lane review of build/sd-3042: a nightly prune stopped after the refresh wrote its new bytes and
+        before the replace left a `.partial` in the journal directory, which the next backup refuses before
+        it reaches the prune; backups stayed blocked. The staged bytes now sit outside the directory the
+        check validates, and the next refresh finishes the rewrite."""
+        self.db.execute("UPDATE runner_run SET released_at=? WHERE id=?", (STAMP, self.ident))
+        row = dict(self.db.execute("SELECT * FROM runner_run WHERE id=?", (self.ident,)).fetchone())
+        old = {name: value for name, value in row.items() if name not in runner_journal.LATER_COLUMNS}
+        path = write_raw(self.database, old)
+        before = path.read_bytes()
+        with mock.patch.object(runner_journal.os, "replace", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                runner_journal.refresh_released(self.database)
+        self.assertEqual(path.read_bytes(), before)
+        backup._check_runner_records(self.db, self.database.parent)
+        self.assertEqual(runner_journal.refresh_released(self.database), 1)
+        self.assertEqual(json.loads(path.read_text())["record"], row)
+        self.assertEqual(sorted(p.name for p in self.database.parent.iterdir() if "refresh" in p.name), [])
+        backup._check_runner_records(self.db, self.database.parent)
+
     def test_a_journal_written_before_051_reads_under_the_new_column_name(self):
         """pack sd:11274: 054 renamed `runner_run`'s work column; a file keeps the old key under its checksum."""
         retired = "assign" + "ment"

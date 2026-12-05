@@ -259,9 +259,13 @@ def persist(database: Path, record: dict) -> Path:
     return target
 
 
-def _write(target: Path, record: dict) -> None:
-    """`record` at `target` whole or not at all, under the checksum of its own bytes; the caller holds its lock."""
-    temporary = target.with_suffix(".partial")
+def _write(target: Path, record: dict, *, temporary: Path | None = None) -> None:
+    """`record` at `target` whole or not at all, under the checksum of its own bytes; the caller holds its lock.
+
+    The new bytes go to `temporary` first, by default the `.partial` beside `target` that the backup check
+    refuses until a person reconciles it; `refresh_released` stages outside the directory instead.
+    """
+    temporary = temporary or target.with_suffix(".partial")
     envelope = {"record": record, "sha256": hashlib.sha256(_bytes(record)).hexdigest()}
     with temporary.open("wb") as handle:
         handle.write(_bytes(envelope) + b"\n")
@@ -318,6 +322,10 @@ def refresh_released(database: Path) -> int:
     rename keeps that shape for ever: no runner writes a released run again. Every reader already compares
     `canonical`, so the rewrite changes no answer and leaves no reader for the old shape. An open run's file
     waits for its runner's next `persist`; one that does not read, or a restore under way, is left as it is.
+
+    The new bytes are staged beside the journal directory, not in it: the backup check runs before this
+    prune and refuses a `.partial`, so a stop before the replace blocked every later backup (lane review of
+    build/sd-3042). A stop there leaves the old file, still valid, and a staged file the next run replaces.
     """
     root = directory(Path(database))
     if restore_pending(Path(database)) or root.is_symlink() or not root.is_dir():
@@ -331,7 +339,7 @@ def refresh_released(database: Path) -> int:
                 continue
             keyed = canonical(record)
             if keyed.get("released_at") and json.loads(path.read_text())["record"] != keyed:
-                _write(path, keyed)
+                _write(path, keyed, temporary=root.parent / f"runner-journal-{path.stem}.refresh")
                 written += 1
     return written
 
