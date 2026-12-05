@@ -3039,5 +3039,64 @@ class NeutralPathTests(unittest.TestCase):
                 self.assertIsNone(__import__("re").fullmatch(pattern, bad))
 
 
+class RemoveWorktree(unittest.TestCase):
+    """sd:11506: `remove_worktree` finishes a removal git stopped partway, and never touches a tree git refused."""
+
+    def setUp(self) -> None:
+        self.root = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.main, self.tree = self.root / "main", self.root / "tree"
+
+        def git(*args: str, cwd: pathlib.Path = self.main) -> None:
+            from tests.clean_env import clean_environment
+
+            subprocess.run(["git", "-c", "user.email=o@example.test", "-c", "user.name=operator", *args], cwd=cwd,
+                           check=True, capture_output=True, env=clean_environment())
+        self.git = git
+        self.main.mkdir()
+        git("init", "-q", "-b", "main")
+        (self.main / "a.txt").write_text("a\n", encoding="utf-8")
+        (self.main / ".gitignore").write_text("target/\n", encoding="utf-8")
+        git("add", "-A")
+        git("commit", "-q", "-m", "first")
+        git("worktree", "add", "-q", "-b", "topic", str(self.tree))
+
+    def test_a_locked_tree_is_refused_whole(self) -> None:
+        self.git("worktree", "lock", str(self.tree))
+        self.assertEqual(sd_lib.remove_worktree(self.main, self.tree), "git worktree remove refused it")
+        self.assertEqual((self.tree / "a.txt").read_text(encoding="utf-8"), "a\n")
+
+    def test_a_folder_git_does_not_list_is_never_touched(self) -> None:
+        stray = self.root / "stray"
+        stray.mkdir()
+        (stray / "data.txt").write_text("data\n", encoding="utf-8")
+        for path in (stray, self.main):
+            with self.subTest(path=path.name):
+                self.assertIn("is not a linked worktree", sd_lib.remove_worktree(self.main, path))
+        self.assertTrue((stray / "data.txt").exists())
+        self.assertTrue((self.main / "a.txt").exists())
+
+    def test_a_read_only_build_folder_no_longer_leaves_half_a_tree(self) -> None:
+        locked = self.tree / "target" / "locked"
+        locked.mkdir(parents=True)
+        (locked / "o").write_text("o\n", encoding="utf-8")
+        locked.chmod(0o555)
+        self.addCleanup(lambda: locked.exists() and locked.chmod(0o755))
+        self.assertEqual(sd_lib.remove_worktree(self.main, self.tree), "")
+        self.assertFalse(self.tree.exists())
+
+    def test_the_removal_gets_more_than_a_reads_timeout(self) -> None:
+        """Lead review: a kill at 15 s mid-removal of a large target/ left a listed, half-deleted tree; base gave 60 s."""
+        real, seen = subprocess.run, []
+
+        def run(argv, **kwargs):
+            if "remove" in argv:
+                seen.append(kwargs.get("timeout"))
+            return real(argv, **kwargs)
+        with unittest.mock.patch.object(sd_lib.subprocess, "run", run):
+            self.assertEqual(sd_lib.remove_worktree(self.main, self.tree), "")
+        self.assertEqual(len(seen), 1)
+        self.assertGreaterEqual(seen[0], 60)
+
+
 if __name__ == "__main__":
     unittest.main()
