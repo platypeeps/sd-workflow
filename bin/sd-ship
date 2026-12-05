@@ -528,6 +528,22 @@ def commit_paths(root: pathlib.Path, args) -> None:
     run(root, ["git", "--literal-pathspecs", "commit", "--only", "--file=-", "--", *paths], input=message)
 
 
+def required_approvals(protection: dict | None) -> int:
+    """The approving reviews the base's protection requires, 0 when it names none (sd:12011)."""
+    reviews = protection.get("required_pull_request_reviews") if isinstance(protection, dict) else None
+    count = reviews.get("required_approving_review_count") if isinstance(reviews, dict) else None
+    return count if type(count) is int and count > 0 else 0
+
+
+def requested_reviewers(pull: dict) -> str:
+    """The logins and teams GitHub requested on `pull`, joined, or "" (sd:12011)."""
+    named = [f"@{person['login']}" for person in pull.get("requested_reviewers") or []
+             if isinstance(person, dict) and isinstance(person.get("login"), str)]
+    named += [f"team {team['slug']}" for team in pull.get("requested_teams") or []
+              if isinstance(team, dict) and isinstance(team.get("slug"), str)]
+    return ", ".join(named)
+
+
 def merge_allowed(base: str, protection: dict, method: str = "squash") -> None:
     """Refuse when the base ruleset forbids the method the policy declares (sd:6790).
 
@@ -3523,7 +3539,7 @@ class Ship(SharedReview):
         """The base ruleset's merge methods, the repository's policy (sd:6715), then its Jenkins job (sd:6880)."""
         merge_allowed(base, protection, self.merge_method())
         self.freeze_hold()
-        self.policy_hold(number, head)
+        self.policy_hold(number, head, protection)
         jenkins = self.jenkins_ci()
         if jenkins:  # the job the policy names is the CI, waited on at this exact head
             sd_ship_jenkins.wait_green(jenkins, number, head,
@@ -3534,7 +3550,7 @@ class Ship(SharedReview):
         """`still_gated`, then the policy again: an approval can be dismissed during the gate's minutes."""
         self.still_gated(base, head, protection)
         self.freeze_hold()
-        self.policy_hold(number, head)
+        self.policy_hold(number, head, protection)
 
     def freeze_hold(self) -> None:
         """Refuse a merge inside the repository's freeze window, `sd-db repo freeze` (sd:6879).
@@ -3550,25 +3566,48 @@ class Ship(SharedReview):
                           next_action="Wait for the window to end, or lift it with `sd-db repo freeze <path> off`, "
                                       "then retry merge.")
 
-    def policy_hold(self, number: int, head: str) -> None:
-        """Refuse what the repository's `policy` declaration does not allow at merge time (sd:6715).
+    def policy_hold(self, number: int, head: str, protection: dict | None = None) -> None:
+        """Refuse what the repository's `policy` declaration, or GitHub's own protection, does not allow at merge
+        time (sd:6715).
 
         `review.human` counts the human approvals of `head` GitHub holds now, not at enqueue. No declaration
         is the managed default, squash with no human review; a policy that could not be read refuses, since an
-        org repository's rules are then unknown. `merge_method` is `merge_rules`' (sd:6790).
+        org repository's rules are then unknown. `merge_method` is `merge_rules`' (sd:6790). The base's
+        `required_approving_review_count` raises the need too: GitHub refused such a merge 405 after the gate
+        (sd:12011). GitHub's own rule is its `reviewDecision`, not an exact-head count: it keeps an approval past
+        a push that leaves the diff unchanged, even under stale-review dismissal (lane review of build/sd-2988).
+        The refusal reads `waits on review`, and names the reviewers GitHub requested on the pull request, the
+        CODEOWNERS of the change, or that it requested none.
         """
         policy = sd_lib.sibling("sd_repo_policy", "sd_repo_policy.py")
         held = policy.effective(self.declared_policy())
-        need = held["review"].get("human") or 0
-        if not need:
+        declared, required = held["review"].get("human") or 0, required_approvals(protection)
+        if not (declared or required):
             return
-        approved = policy.approvals(self.api.pages(f"{self.api.prefix}/pulls/{number}/reviews"), head)
-        if len(approved) < need:
-            who = ", ".join(held["review"].get("reviewers") or []) or "the repository's reviewers"
-            raise Refusal(f"this repository's policy requires {need} human approval{'s' if need > 1 else ''} of "
-                          f"{head[:12]}; {len(approved)} approve it{': ' + ', '.join(approved) if approved else ''}",
-                          code="approval_required", state="operator_decision",
-                          next_action=f"Ask {who} to approve the pull request at this head, then retry merge.")
+        reviews = self.api.pages(f"{self.api.prefix}/pulls/{number}/reviews")
+        approved = policy.approvals(reviews, head)
+        decided = ""
+        if declared > len(approved):
+            rule, need, who = "this repository's policy", declared, ", ".join(held["review"].get("reviewers") or [])
+        else:
+            if not required:
+                return
+            # GitHub decides its own rule: it keeps an approval of an earlier commit while the diff is unchanged,
+            # and marks one it dismissed DISMISSED, so the live approvals of any commit are what it counts.
+            decision = readiness_read(self.api, number).get("reviewDecision")
+            if decision == "APPROVED":
+                return
+            approved = policy.approvals(
+                [{**review, "commit_id": head} for review in reviews if isinstance(review, dict)], head)
+            rule, need, who = "GitHub's branch protection", required, ""
+            decided = f" (GitHub's review decision is {decision})"
+        who = who or requested_reviewers(self.api.pull(number)) or \
+            "a reviewer on the pull request (GitHub requested none: CODEOWNERS names no owner of this change)"
+        raise Refusal(f"waits on review: {rule} requires {need} human approval{'s' if need > 1 else ''} of "
+                      f"{head[:12]}; {len(approved)} approve it{': ' + ', '.join(approved) if approved else ''}"
+                      f"{decided}",
+                      code="approval_required", state="operator_decision",
+                      next_action=f"Ask {who} to approve the pull request at this head, then retry merge.")
 
     def jenkins_ci(self) -> dict | None:
         """The policy's `ci` when it names Jenkins, else None (sd:6880)."""
@@ -4616,8 +4655,9 @@ def branch_pull(api: GitHub, branch: str, head: str, command: str) -> tuple[dict
                   next_action="Open a pull request for the branch, then retry.")
 
 
-def readiness(api: GitHub, number: int, head: str, method: str) -> dict:
-    """What GitHub reports for pull request `number`; checks count only when they are of its head commit."""
+def readiness_read(api: GitHub, number: int) -> dict:
+    """GitHub's `READINESS` answer for pull request `number`; a failed call, or an unread or foreign answer,
+    refuses, never passes."""
     owner, name = api.repository.split("/", 1)
     value = api.api("graphql", method="POST", body={"query": READINESS,
                                                     "variables": {"owner": owner, "name": name, "number": number}})
@@ -4625,6 +4665,12 @@ def readiness(api: GitHub, number: int, head: str, method: str) -> dict:
     if not isinstance(pull, dict) or pull.get("number") != number:
         raise Refusal(f"GitHub did not report pull request #{number}'s readiness", code="readiness_unread",
                       boundary="runtime", state="retryable_failure", next_action="Restore GitHub access, then retry.")
+    return pull
+
+
+def readiness(api: GitHub, number: int, head: str, method: str) -> dict:
+    """What GitHub reports for pull request `number`; checks count only when they are of its head commit."""
+    pull = readiness_read(api, number)
     nodes = (pull.get("commits") or {}).get("nodes") or [{}]
     commit = (nodes[-1] or {}).get("commit") or {}
     rollup = (commit.get("statusCheckRollup") or {}).get("state")
