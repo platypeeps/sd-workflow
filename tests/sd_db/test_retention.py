@@ -718,6 +718,25 @@ class TheCheckpointRows(PruneCase):
         self.assertEqual([retention._unsent({"phase": "reviewed", **shape}) for shape in shapes],
                          [False, False, True])
 
+    def test_an_idle_receipt_with_a_copilot_direction_keeps_its_newest_row(self):
+        """Lead review of build/sd-3042: prepare saves `--copilot-review request` or `skip` before lint runs, so a
+        failed lint leaves a `new` receipt holding that direction and no pass. Pruned, a retry with the default
+        `auto` loses it. A receipt with either flag true keeps its newest row; one with both false still goes."""
+        kept = {}
+        for name in ("copilot_review_owed", "copilot_review_suppressed"):
+            self.rows(f"ship:{name}", days=40, count=2)
+            kept[name] = self.receipt(f"ship:{name}", days=31, phase="new", item=9, **{name: True})
+        self.rows("ship:auto", days=40, count=2)
+        self.receipt("ship:auto", days=31, phase="new", item=9, copilot_review_owed=False,
+                     copilot_review_suppressed=False)
+        self.assertEqual(self.compact(), 2 + 2 + 3)
+        self.assertEqual([self.ids("ship:copilot_review_owed"), self.ids("ship:copilot_review_suppressed"),
+                          self.ids("ship:auto")],
+                         [[kept["copilot_review_owed"]], [kept["copilot_review_suppressed"]], []])
+        flags = ("copilot_review_owed", "copilot_review_suppressed")
+        self.assertEqual([retention._unsent({"phase": "new", key: True}) for key in flags]
+                         + [retention._unsent({"phase": "new", "copilot_review_owed": False})], [False, False, True])
+
     def test_a_receipt_whose_pull_request_exists_or_may_keeps_its_newest_row_at_any_age(self):
         """Review of build/sd-3042: merge and reconcile read the receipt of a prepared pull request. Once a create
         was dispatched, a pull request opened or recorded, the receipt stays, whatever its phase: a re-review

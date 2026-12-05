@@ -179,6 +179,10 @@ OPENED_KEYS = ("create_dispatched", "opened_pull_request", "pull_request")
 #: either keeps its newest row at any age, or a prepare resumed after `STALE_KEY_AGE` starts a fresh receipt and
 #: a fresh budget (lane review of build/sd-3042). Its superseded rows still go.
 HISTORY_KEYS = ("passes", "superseded_reviews")
+#: The receipt flags that hold an explicit `--copilot-review request|skip`, saved before lint runs: a receipt with
+#: either true keeps its newest row, or a retry with the default `auto` loses the direction (lead review of
+#: build/sd-3042).
+DIRECTION_KEYS = ("copilot_review_owed", "copilot_review_suppressed")
 
 #: Checkpoint keys, whole keys and not prefixes, whose readers take the newest
 #: row and the newest resolved row: `contribution_sync._queue` and
@@ -529,7 +533,8 @@ def _victims(connection, *, now: datetime) -> list[tuple]:
     # sd:8879), and a pass still counts against the review cap (lane review of build/sd-3042).
     unsent = ", ".join("?" for _ in UNSENT_PHASES)
     opened = " AND ".join([*(f"json_type(row.body, '$.{key}') IS NULL" for key in OPENED_KEYS),
-                           *(f"json_type(row.body, '$.{key}[0]') IS NULL" for key in HISTORY_KEYS)])
+                           *(f"json_type(row.body, '$.{key}[0]') IS NULL" for key in HISTORY_KEYS),
+                           *(f"json_type(row.body, '$.{key}') IS NOT 'true'" for key in DIRECTION_KEYS)])
     held = ("substr(ranked.key, 1, 5) = 'ship:' AND NOT EXISTS (SELECT 1 FROM state AS row"
             " WHERE row.id = ranked.id AND json_valid(row.body) AND (json_extract(row.body, '$.phase') = 'merged'"
             " AND (json_extract(row.body, '$.closing_owed') IS NULL"
@@ -561,9 +566,11 @@ TITLE_ID = re.compile(r"\bsd:([0-9]+)\b")
 def _unsent(body: dict) -> bool:
     """Whether a ship receipt's body is before any pull request and any review pass, the predicate `_victims`'s
     SQL spells: an `UNSENT_PHASES` phase, no `OPENED_KEYS` field at all (one present, even null, keeps the
-    receipt, as `json_type` reads it), and no entry in a `HISTORY_KEYS` list (`$.key[0]`)."""
+    receipt, as `json_type` reads it), no entry in a `HISTORY_KEYS` list (`$.key[0]`), and no `DIRECTION_KEYS`
+    flag true."""
     return (body.get("phase") in UNSENT_PHASES and not any(key in body for key in OPENED_KEYS)
-            and not any(isinstance(body.get(key), list) and body[key] for key in HISTORY_KEYS))
+            and not any(isinstance(body.get(key), list) and body[key] for key in HISTORY_KEYS)
+            and not any(body.get(key) is True for key in DIRECTION_KEYS))
 
 
 def _delivered(connection, ident: int) -> bool:
