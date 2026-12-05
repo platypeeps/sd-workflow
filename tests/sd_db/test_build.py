@@ -4337,19 +4337,20 @@ class StaleClaims(Case):
                 body = {"id": f"entry-{status}", "item": item, "closes": [item], "status": status}
                 with self.db:
                     self.db.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
-                                    (key, build.clock(), json.dumps(body)))
+                                    (key, later(build.clock(), 60), json.dumps(body)))
                 self.assertEqual(self.release(), [])
                 body["status"] = "cancelled"
                 with self.db:
                     self.db.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
-                                    (key, build.clock(), json.dumps(body)))
+                                    (key, later(build.clock(), 60), json.dumps(body)))
                 self.assertEqual(self.release(), [item], "a cancelled entry holds nothing")
 
-    def lane(self, ident, item, status):
+    def lane(self, ident, item, status, after=60):
+        """A lane row `after` seconds from now: past the claim's second by default, as a lane's end is."""
         body = {"id": ident, "item": item, "closes": [item], "status": status}
         with self.db:
             self.db.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
-                            (f"lane:v1:example/repo:{ident}", build.clock(), json.dumps(body)))
+                            (f"lane:v1:example/repo:{ident}", later(build.clock(), after), json.dumps(body)))
 
     def test_a_cancelled_retry_leaves_the_failed_entry_holding(self):
         """Round 3 of sd:11251: a Retry cancelled while pending owns nothing; the older failed entry is the item's
@@ -4384,12 +4385,12 @@ class StaleClaims(Case):
         body = {"id": "entry-1", "item": item, "closes": [item], "status": "pending"}
         with self.db:
             self.db.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
-                            ("lane:v1:example/repo:entry-1", build.clock(), json.dumps(body)))
+                            ("lane:v1:example/repo:entry-1", later(build.clock(), 60), json.dumps(body)))
         self.assertEqual(self.release(), [])
         body["status"] = "merged"
         with self.db:
             self.db.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
-                            ("lane:v1:example/repo:entry-1", build.clock(), json.dumps(body)))
+                            ("lane:v1:example/repo:entry-1", later(build.clock(), 60), json.dumps(body)))
         self.assertEqual(self.release(), [item], "an ended entry holds nothing")
 
     def test_a_recent_note_or_a_hand_claim_with_a_reason_stays(self):
@@ -4403,10 +4404,10 @@ class StaleClaims(Case):
 
     PULL = "https://github.com/example/repo/pull/7"
 
-    def observed(self, url, state):
+    def observed(self, url, state, after=60):
         with self.db:
             self.db.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
-                            (f"contribution:github:{url}", build.clock(),
+                            (f"contribution:github:{url}", later(build.clock(), after),
                              json.dumps({"observation": {"state": state}})))
 
     def test_an_open_linked_pull_request_keeps_its_claim(self):
@@ -4426,7 +4427,47 @@ class StaleClaims(Case):
         item = self.item(fields={"contribution": {"pull_url": self.PULL}})
         transition(self.db, item, "in_progress", who="dashboard")
         self.assertEqual(self.release(), [])
-        add_note(self.db, item, "comment", f"PR lane: merged · merged · {self.PULL}", session="lead")
+        add_note(self.db, item, "comment", f"PR lane: merged · merged · {self.PULL}", session="lead",
+                 timestamp=later(build.clock(), 60))
+        self.assertEqual(self.release(), [item])
+
+    def test_an_end_older_than_a_hand_claim_does_not_release_it(self):
+        """Review round 2: a pull request or lane entry that ended before the claim says nothing of the new work;
+        the same end, seen again after the claim, still says nothing; a build's claim it never held."""
+        hour = -3600
+
+        def observation(item):
+            self.observed(self.PULL, "open", after=2 * hour)
+            self.observed(self.PULL, "merged", after=hour)
+            self.observed(self.PULL, "merged", after=60)  # the observer writes the merged state again
+
+        def note(item):
+            add_note(self.db, item, "comment", f"PR lane: closed · closed · {self.PULL}", session="lead",
+                     timestamp=later(build.clock(), hour))
+
+        def entry(item):
+            self.lane(f"old-{item}", item, "merged", after=hour)
+
+        for name, ended, fields in (("observation", observation, {"contribution": {"pull_url": self.PULL}}),
+                                    ("lane note", note, {"contribution": {"pull_url": self.PULL}}),
+                                    ("lane entry", entry, None)):
+            for who, released in (("operator", False), ("build", True)):
+                with self.subTest(end=name, who=who):
+                    self.db.execute("DELETE FROM state")
+                    self.db.commit()
+                    item = self.item(fields=fields)
+                    ended(item)
+                    transition(self.db, item, "in_progress", who=who)
+                    self.assertEqual(self.release(hours=48), [item] if released else [])
+                    with self.db:
+                        self.db.execute("UPDATE item SET status = 'done' WHERE id = ?", (item,))
+
+    def test_an_end_whose_time_does_not_read_releases_a_hand_claim(self):
+        """A lane row with no readable time reads as after the claim: the end decides, as before sd:12399."""
+        item = self.claimed()
+        self.lane("timeless", item, "merged")
+        with self.db:
+            self.db.execute("UPDATE state SET timestamp = 'soon' WHERE key LIKE '%timeless'")
         self.assertEqual(self.release(), [item])
 
     def test_a_pull_request_only_a_note_names_holds_nothing(self):
