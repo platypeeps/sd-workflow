@@ -455,6 +455,10 @@ class ReviewRoundFixes(unittest.TestCase):
         self.assertIn("fetch the default branch first (`git fetch origin`)", decide)
         self.assertIn("set the item planning (`sd task status N planning`)", decide)
         self.assertNotIn("so add a wait on the bundle's lead", decide)
+        # Lead review round 2: a bundle cancelled out of the lane never finishes its lead, so the held item
+        # waited forever; and a failed fetch read stale main, so the item is decided on the next run instead.
+        self.assertIn("Once that lead is done, or its lane entry was cancelled", decide)
+        self.assertIn("if the fetch fails, decide it on the next run", decide)
 
     def test_triage_presses_each_ready_item_alone(self):
         """sd:12053: one press for several items refuses them all when one waits."""
