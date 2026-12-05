@@ -532,6 +532,17 @@ class TheRows(Lane, ScreenCase):
         # sd:3012 review: Retry and Approve name the entry they act on by its full head.
         self.assertEqual((prepared["head"], prepared["expected_head"]), ("5" * 12, "5" * 40))
 
+    def test_a_merge_held_for_approval_waits_on_reviewers(self):
+        # sd:12011: GitHub's protection held the merge for an approving review; reviewers act, not the lane.
+        self.list(self.entries() + [{"item": 5, "title": "Held", "status": "failed", "step": "merge",
+                                     "code": "approval_required", "expected_head": "f" * 40,
+                                     "reason": "waits on review: GitHub's branch protection requires 1 human "
+                                               "approval of ffffffffffff; 0 approve it",
+                                     "finished_at": "2026-09-06T11:00:00Z"}])
+        [held] = [row for row in self.doc()["lanes"][0]["rows"] if row.get("item") == 5]
+        self.assertEqual((held["state"], held["who"]), ("blocked", "reviewers"))
+        self.assertTrue(held["reason"].startswith("waits on review:"), held["reason"])
+
     def test_a_new_blocked_head_changes_the_revision(self):
         # sd:3012 review: a later run that ends blocked at another head leaves the pending order alone, so the
         # revision must read each blocked entry's head too, or Approve would grant a head the page never showed.
