@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import subprocess
 
 
@@ -10,6 +11,26 @@ def blocked(code: str, boundary: str, next_action: str, *, state: str = "policy_
     return {"state": state, "blocker": {"code": code, "boundary": boundary,
             "retryable": state == "retryable_failure", "approval_required": approval_required},
             "next_action": next_action}
+
+
+#: A GitHub fault a rerun may pass: a 5xx as gh (`HTTP 502`) or git (`error: 502`) words it, a timeout or
+#: a rate limit. A bare number is not one: a pull request is numbered #502 too (sd:12215).
+TRANSIENT_GITHUB = re.compile(r"HTTP 5\d\d|error: 5\d\d|timed out|timeout|rate limit", re.IGNORECASE)
+#: The blocker codes a failed GitHub call answers with, its text passed through. A gate that timed out
+#: (`gate_failed`) or a moved base is not among them, whatever its text says.
+TRANSIENT_CODES = ("command_failed", "command_unavailable", "review_threads_unread")
+
+
+def transient_github(answer: dict) -> bool:
+    """Whether `sd-ship merge` answered with a GitHub fault the lane may retry in place (sd:12215).
+
+    One test for both ends: `sd-ship`'s tests ask it of the refusals a failed
+    call raises, and the lane asks it of the answer. Retryable, one of
+    `TRANSIENT_CODES`, and a text naming the fault; any other refusal fails as before.
+    """
+    blocker = (answer.get("workflow") or {}).get("blocker") or {}
+    return (not answer.get("ok") and blocker.get("retryable") is True and blocker.get("code") in TRANSIENT_CODES
+            and bool(TRANSIENT_GITHUB.search(str(answer.get("error") or ""))))
 
 
 #: `sd_db` faults of the hub's transport or build, by class name (sd:3239): a dropped session, a write

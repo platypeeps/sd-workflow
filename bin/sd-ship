@@ -69,7 +69,13 @@ from sd_ship_review import (
     named_commits,
     restart_reason,
 )
-from sd_ship_workflow import BUILD_FAULTS, blocked, failure, is_hub_fault
+from sd_ship_workflow import (
+    BUILD_FAULTS,
+    blocked,
+    failure,
+    is_hub_fault,
+    transient_github,
+)
 
 BIN = pathlib.Path(__file__).resolve().parent
 #: When this process started, for the invoker a receipt names (sd:2078).
@@ -3206,17 +3212,28 @@ class Ship(SharedReview):
         # Again after the receipt, whose write can wait on the database lock; a
         # refusal here leaves `merge_dispatch` as a refused merge call does.
         self.still_hosted()
-        try:
-            # A rebase lands each commit's own message; GitHub takes no title or message for it.
-            message = {} if method == "rebase" else {
-                "commit_title": f"{self.state['title']} (#{observed['number']})", "commit_message": body}
-            self.api.api(f"{self.api.prefix}/pulls/{observed['number']}/merge", method="PUT",
-                         body={"sha": head, "merge_method": method, **message})
-        except Refusal:
-            # A response can be lost after GitHub merged. Read back the same
-            # PR once; never call merge again to discover what happened.
-            return self.reconcile()
+        self.dispatch_merge(observed["number"], head, method, body)
         return self.reconcile()
+
+    def dispatch_merge(self, number: int, head: str, method: str, body: str) -> None:
+        """The merge `PUT` at `head`; a refusal of it is left to `reconcile`, but for a fault that merged nothing.
+
+        A response can be lost after GitHub merged: the caller reads back
+        the same PR once, and never calls merge again to discover what
+        happened. A fault of GitHub's that merged nothing refuses as the
+        `PUT` did: reconcile's "has not confirmed" names no fault, so the
+        lane failed the entry where a rerun in place lands it (sd:12215).
+        """
+        # A rebase lands each commit's own message; GitHub takes no title or message for it.
+        message = {} if method == "rebase" else {
+            "commit_title": f"{self.state['title']} (#{number})", "commit_message": body}
+        try:
+            self.api.api(f"{self.api.prefix}/pulls/{number}/merge", method="PUT",
+                         body={"sha": head, "merge_method": method, **message})
+        except Refusal as lost:
+            answer = {"ok": False, "error": str(lost), "workflow": lost.workflow}
+            if transient_github(answer) and self.api.pull(number).get("merged") is not True:
+                raise lost from None
 
     def merge_ready(self, observed: dict, head: str, base: str, protection: dict, train: str | None) -> dict:
         """The pull request once ready to land: alone, after its own gate; in a train, open at `head`.
