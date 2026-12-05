@@ -1621,6 +1621,9 @@ def queue_again(connection, items: list[int], *, who: str, finding: str = "",
                     and (state["run"] is not None
                          or _resumable(connection, lead, state["item"], state["status"]) is not None)
                     and not (state["run"] and state["run"]["outcome"] is None and state["run"]["step"] in LANE_STEPS)
+                    # A removed repository's run (sd:2581) has no old work to resume: Retry refuses it, so a fresh
+                    # Build (lane review of sd:12519).
+                    and not (state["run"] and state["run"]["repo"] is None and state["run"]["detached_from"])
                     and not _undesigned(connection, item)
                     # A lead with a newer build (its design run queued its code row) owns the lead; Retry
                     # refuses, so the member builds fresh (lead review of build/sd-2933).

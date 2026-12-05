@@ -695,6 +695,12 @@ class BuildsPanel(Fixture):
         self.assertIn("was removed", retry["reason"])
         status, _, body = self.post("/api/queue/builds/retry", {"build": run["build"], "revision": retry["revision"]})
         self.assertEqual(status, 400, body)
+        # Lane review of sd:12519: the reason says Build its items; the press builds them fresh, never through Retry.
+        item = self.connection.execute("SELECT item FROM build WHERE id = ?", (run["build"],)).fetchone()[0]
+        queued = build.queue_again(self.connection, [item], who="operator")
+        self.assertTrue(queued, queued)
+        self.assertNotEqual(self.connection.execute(
+            "SELECT COUNT(*) FROM build WHERE item = ? AND status = 'queued'", (item,)).fetchone()[0], 0)
 
     def test_a_failed_run_read_still_carries_the_pickup_state(self):
         """The repository Pause and Resume buttons read `pickup`; a run read that fails must not take them away."""
