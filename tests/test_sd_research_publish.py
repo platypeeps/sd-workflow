@@ -2042,6 +2042,16 @@ class SourceUrlTests(Fixture):
                 self.assertIsNone(request["source_url"])
                 self.assertNotIn("token", json.dumps(request))
 
+    def test_a_team_page_carries_no_url(self) -> None:
+        """sd:12111: a team page's pointer line linked the GitHub blob of a
+        private repository its teammates cannot open."""
+        self.origin("git@github.com:example-org/research-repo.git")
+        request = self.queued([dict(src="10-x/a.md", out="a", title="A",
+                                    notion=dict(team=True))])
+        self.assertEqual(request["scope"], "team")
+        self.assertIsNone(request["source_url"])
+        self.assertNotIn("github.com", json.dumps(request))
+
     def test_the_path_is_repo_relative_and_quoted(self) -> None:
         (self.repo / "10-x" / "a b.md").write_text("# B\n", encoding="utf-8")
         self.origin("git@github.com:example-org/research-repo.git")
