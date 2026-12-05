@@ -1272,9 +1272,14 @@ class RefreshedReports(WritingCase):
     leaves its new report as `.<report>.refresh`; the recording verb checks it against the piece as it is inside its
     own transaction (publication claim, draft digest, index.md bytes) and installs it there, or changes nothing."""
 
-    def candidate(self, name, body="A new report.\n", stamp=True, digest=None):
+    def headline(self):
+        row = self.db.execute("SELECT * FROM item WHERE id=?", (self.item,)).fetchone()
+        return writing._headline(row, writing._fields(row["fields"]))
+
+    def candidate(self, name, body="A new report.\n", stamp=True, digest=None, title=True):
         index = hashlib.sha256(self.index.read_bytes()).hexdigest()
-        line = f"<!-- reconciled-with-draft: {digest or self.digest} on 2026-12-04 gen=0 index={index} -->\n\n"
+        shown = f" title={self.headline()}" if title else ""
+        line = f"<!-- reconciled-with-draft: {digest or self.digest} on 2026-12-04 gen=0 index={index}{shown} -->\n\n"
         path = self.folder / f".{name}.refresh"
         report = self.folder / name
         # The report the run saved at launch: the verb refuses to install over a later edit (lane review, round 11).
@@ -1404,6 +1409,30 @@ class RefreshedReports(WritingCase):
         self.candidate("research.md", stamp=False)
         self.index.write_text(outline + "An outline on another topic.\n")
         self.refused("research.md", "index.md bytes changed", digest="")
+
+    def test_what_a_gate_binds_beyond_the_draft_moved_during_the_run(self):
+        """Review of build/sd-3113, class: a refresh candidate binds less than the gate records. The gate binds the
+        headline shown and the gate generation too; a candidate that names neither, or other ones, records nothing."""
+        for name in ("research.md", "fact-check.md"):
+            with self.subTest(name=name, case="no headline named"):
+                self.candidate(name, title=False)
+                self.refused(name, "names no headline")
+            with self.subTest(name=name, case="headline renamed"):
+                self.candidate(name)
+                self.db.execute("UPDATE item SET fields=json_set(fields, '$.writing.title', 'Another headline') "
+                                "WHERE id=?", (self.item,))
+                self.db.commit()
+                self.refused(name, "headline changed after the run read it")
+                self.db.execute("UPDATE item SET fields=json_set(fields, '$.writing.title', 'A piece') WHERE id=?",
+                                (self.item,))
+                self.db.commit()
+            with self.subTest(name=name, case="stage corrected"):
+                self.candidate(name)
+                self.db.execute("UPDATE item SET gate_generation=gate_generation+1 WHERE id=?", (self.item,))
+                self.db.commit()
+                self.refused(name, "gate generation moved")
+                self.db.execute("UPDATE item SET gate_generation=gate_generation-1 WHERE id=?", (self.item,))
+                self.db.commit()
 
     def test_a_correction_saved_after_launch_is_never_overwritten(self):
         """Lane review of sd:11506, round 11: the operator corrects the report while the run works. The run names

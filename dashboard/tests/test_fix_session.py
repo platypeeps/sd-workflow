@@ -662,8 +662,8 @@ class TheGateRefresh(FixCase):
                 digest = __import__("sd_db").writing.piece_state(self.connection, item)["writing"]["gates"]["digest"]
                 self.assertEqual(sent, fix_session.prompt("idea", item, refresh=gate, piece="2026/fixture", digest=digest,
                                                           backup=state["fix"].get("backup", ""),
-                                                          stamp=self.stamp(digest), index=self.index_sha(),
-                                                          held=self.held(gate)))
+                                                          stamp=self.stamp(digest, item), index=self.index_sha(),
+                                                          held=self.held(gate), headline="Fixture piece"))
                 for line in said + ["Commit nothing", "publish nothing"]:
                     self.assertIn(line, sent)
                 self.assertEqual(state["fix"]["session"], session)
@@ -705,12 +705,12 @@ class TheGateRefresh(FixCase):
         digest = writing.piece_state(self.connection, item)["writing"]["gates"]["digest"]
         [reconcile] = self.commands("research", item, {"<file>": str(note)}, digest)
         self.assertEqual((reconcile.verb, reconcile.artifact, reconcile.reviewed_digest), ("reconcile", "research", f"{digest}:{self.index_sha()}:{self.held('research')}"))
-        (folder / ".research.md.refresh").write_text(f"{self.stamp(digest)}\n\nResearch fixture report\n")
+        (folder / ".research.md.refresh").write_text(f"{self.stamp(digest, item)}\n\nResearch fixture report\n")
         writing.reconcile_companion(self.connection, item, reconcile.artifact, note=Path(reconcile.note_file).read_text(),
                                     reviewed_digest=reconcile.reviewed_digest)
         self.assertNotIn("research.md is missing, unstamped or stale against this draft",
                          writing.piece_state(self.connection, item)["writing"]["gates"]["problems"])
-        (folder / ".fact-check.md.refresh").write_text(f"{self.stamp(digest)}\n\n| C1 | An argument. | supported |\n")
+        (folder / ".fact-check.md.refresh").write_text(f"{self.stamp(digest, item)}\n\n| C1 | An argument. | supported |\n")
         findings = self.work / "findings.json"
         findings.write_text(json.dumps([{"id": "C1", "disposition": "open"}]))
         [gate] = self.commands("factcheck", item, {
@@ -885,7 +885,7 @@ class TheGateRefresh(FixCase):
                 text, report = seen["text"], f"content/2026/fixture/{name}"
                 candidate = f"content/2026/fixture/.{name}.refresh"
                 self.assertIn(f"to {candidate}, not to {report}: no step of yours writes {report}", text)
-                self.assertIn(f"first line of {candidate}, exactly as written: `{self.stamp(digest)}`", text)
+                self.assertIn(f"first line of {candidate}, exactly as written: `{self.stamp(digest, item)}`", text)
                 self.assertIn(f"leave {report} and {candidate} as they are", text)
                 self.assertNotRegex(text, r"\b(mv|cp) ")
 
@@ -910,6 +910,42 @@ class TheGateRefresh(FixCase):
                 self.assertEqual((folder / name).read_text(), f"Operator correction to {name}\n")
                 self.assertTrue((folder / f".{name}.refresh").exists())
                 self.assertIn(f"leave {name} and .{name}.refresh as they are", seen["text"].replace("content/2026/fixture/", ""))
+
+    def test_each_brief_shows_the_headline_its_stamp_names(self):
+        """Review of build/sd-3113: the gate binds the headline shown, so each run is shown it and its stamp names
+        it; a rename during the run leaves the brief's command refused."""
+
+        self.running()
+        item = self.piece()
+        folder = self.work / "content" / "2026" / "fixture"
+        (folder / "research.md").write_text("Research fixture report\n")
+        for gate, name in (("research", "research.md"), ("factcheck", "fact-check.md")):
+            with self.subTest(gate=gate):
+                with patch.object(fix_session, "refreshing", lambda *_, **__: None):
+                    (status, _, state), seen = self.launched_with(item, gate)
+                self.assertEqual(status, 200, state)
+                self.assertIn('the headline the piece shows: "Fixture piece"', seen["text"])
+                found = __import__("re").search(r"exactly as written: `([^`]+)`", seen["text"])
+                self.assertIn(" title=", found[1])
+                (folder / f".{name}.refresh").write_text(found[1] + "\n\nThe run's new report\n")
+                before = (folder / name).read_bytes() if (folder / name).exists() else None
+                self.connection.execute("UPDATE item SET fields=json_set(fields, '$.writing.title', 'Renamed') "
+                                        "WHERE id=?", (item,))
+                self.connection.commit()
+                with self.assertRaisesRegex(Exception, "headline changed after the run read it"):
+                    self.record(item, seen["text"])
+                self.assertEqual((folder / name).read_bytes() if (folder / name).exists() else None, before)
+                self.connection.execute("UPDATE item SET fields=json_set(fields, '$.writing.title', 'Fixture piece') "
+                                        "WHERE id=?", (item,))
+                self.connection.commit()
+
+    def test_a_headline_with_quotes_backticks_or_a_newline_is_quoted_whole(self):
+        for headline in ('A "quoted" `code` {x}', "Two\nlines", "Caf\u00e9 \u2014 na\u00efve"):
+            with self.subTest(headline=headline):
+                text = fix_session.prompt("idea", 7, refresh="factcheck", piece="2026/fixture", digest="0" * 12,
+                                          stamp="<!-- s -->", index="1" * 64, headline=headline)
+                self.assertIn(f"the headline the piece shows: {json.dumps(headline, ensure_ascii=False)}.", text)
+                self.assertNotIn("\n", text)
 
     def test_a_refused_or_interrupted_run_leaves_the_report_and_its_copy(self):
         """herdr gives no answer (the run's outcome is not known) and herdr refuses: the report is as it was, and the
@@ -960,10 +996,15 @@ class TheGateRefresh(FixCase):
         report = self.work / "content" / "2026" / "fixture" / fix_session.REFRESH[gate][0]
         return hashlib.sha256(report.read_bytes()).hexdigest() if report.exists() else ""
 
-    def stamp(self, digest):
+    def stamp(self, digest, item):
         from datetime import datetime, timezone
+
+        from sd_db import writing
         index = self.index_sha()
-        return f"<!-- reconciled-with-draft: {digest} on {datetime.now(timezone.utc):%Y-%m-%d} gen=0 index={index} -->"
+        row = self.connection.execute("SELECT * FROM item WHERE id=?", (item,)).fetchone()
+        title = writing._headline(row, writing._fields(row["fields"]))
+        return (f"<!-- reconciled-with-draft: {digest} on {datetime.now(timezone.utc):%Y-%m-%d} gen=0 index={index} "
+                f"title={title} -->")
 
     def record(self, item, text):
         """Run the one recording command the brief names, as `sd writing` runs it, on the real library."""

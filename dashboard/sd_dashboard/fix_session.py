@@ -49,6 +49,7 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import json
 import os
 import re
 import shlex
@@ -109,8 +110,9 @@ APPLY = ("Apply the adversarial review of piece sd:{id}. Read `sd task show {id}
 #: edited during the run (lane review of sd:11506, round 11).
 REFUSED = ("When it refuses, the piece or the report moved during the run, or a publication owns it: leave {report} "
            "and {candidate} as they are, say so, and install or record no other way. ")
-STAMPED = ("Make this line the first line of {candidate}, exactly as written: `{stamp}`. It names the draft and the "
-           "index.md bytes this run reads. ")
+STAMPED = ("Make this line the first line of {candidate}, exactly as written: `{stamp}`. It names the draft, the "
+           "index.md bytes, the gate generation and the headline this run reads; the headline the piece shows: "
+           "{headline}. Check the headline's claims as you check the draft's. ")
 REFRESH = {
     "research": ("research.md", (
         "{saved}Use the sd-research skill with `piece={piece}` on piece sd:{id}, but have it write its report to "
@@ -184,7 +186,7 @@ def row_prompt(kind: str, *, source: str = "") -> str:
 
 def prompt(kind: str, item: int, *, grill: str | None = None, apply: bool = False, refresh: str | None = None,
            piece: str = "", folder: str = "content", digest: str = "", backup: str = "", stamp: str = "", index: str = "",
-           held: str = "") -> str:
+           held: str = "", headline: str = "") -> str:
     """The text the new session starts on: a piece's gate refresh, grill step or Apply review, a debug session for a
     report, else a builder."""
     if refresh:
@@ -192,7 +194,9 @@ def prompt(kind: str, item: int, *, grill: str | None = None, apply: bool = Fals
         report, candidate = f"{folder}/{piece}/{name}", f"{folder}/{piece}/.{name}.refresh"
         values = {"name": name, "report": report, "candidate": candidate, "backup": shlex.quote(backup)}
         text = REFRESH[refresh][1] if digest else UNDRAFTED
-        return text.format(piece=piece, folder=folder, id=int(item), digest=digest, report=report, candidate=candidate,
+        # JSON-quoted: a headline is the operator's text, and may hold quotes, backticks or a newline.
+        return text.format(headline=json.dumps(headline, ensure_ascii=False),
+                           piece=piece, folder=folder, id=int(item), digest=digest, report=report, candidate=candidate,
                            stamp=stamp, index=index, held=held, saved=SAVED.format(**values) if backup else "")
     text = {"ask": GRILL, "apply": ANSWERS}.get(grill) or (APPLY if apply else DEBUG if kind == "report" else BUILD)
     return text.format(id=int(item))
@@ -242,7 +246,8 @@ def start(connection, item: int, *, expected_revision: str, who: str, grill: str
             _grillable(row, state["notes"], grill)
         if apply:
             _reviewed(connection, row)
-        digest, stamp, index = _refreshable(connection, row, state["notes"], refresh) if refresh else ("", "", "")
+        digest, stamp, index, headline = (_refreshable(connection, row, state["notes"], refresh) if refresh
+                                          else ("", "", "", ""))
         directory = checkout(row)
         session = (f"refresh-{refresh}" if refresh else {"ask": "grill", "apply": "apply-answers"}.get(grill)
                    or ("apply-review" if apply else "debug" if row["kind"] == "report" else "builder"))
@@ -254,7 +259,8 @@ def start(connection, item: int, *, expected_revision: str, who: str, grill: str
         backup, held = _save_report(row, refresh) if refresh else ("", "")
         pane = _launch(directory, f"sd-{item}", prompt(row["kind"], item, grill=grill, apply=apply, refresh=refresh,
                                                         piece=row.get("piece") or "", folder=folder, digest=digest,
-                                                        backup=backup, stamp=stamp, index=index, held=held))
+                                                        backup=backup, stamp=stamp, index=index, held=held,
+                                                        headline=headline))
         if isinstance(pane, tuple):
             return _noted(connection, item, who, *pane)
         where = paths.key(str(directory))
@@ -296,11 +302,13 @@ def _grillable(row: dict, notes: list[dict], grill: str) -> None:
         raise workflow.WorkflowError("no grill question is answered yet; answer one grill question first")
 
 
-def _refreshable(connection, row: dict, notes: list[dict], gate: str) -> tuple[str, str, str]:
+def _refreshable(connection, row: dict, notes: list[dict], gate: str) -> tuple[str, str, str, str]:
     """A gate refresh's item: a piece with a well-formed name and no refresh of that gate running; else `WorkflowError`.
     Returns the draft's digest now, "" when it has no draft, and the stamp line that opens the session's report: that
     digest and index.md's sha256, from one read. The recording verb refuses a report whose stamp is not the piece's.
-    Last, that sha256 alone: the command names it, so the verb checks the bytes with or without a draft."""
+    Then that sha256 alone: the command names it, so the verb checks the bytes with or without a draft. Last, the
+    headline the piece shows: the gate binds it, so the stamp names its hash and the run is shown it, and a rename
+    or a stage correction during the run records nothing (build/sd-3113 review)."""
     from sd_db import writing
 
     if row["kind"] != "idea" or row.get("piece") is None:
@@ -326,8 +334,10 @@ def _refreshable(connection, row: dict, notes: list[dict], gate: str) -> tuple[s
         raise workflow.WorkflowError(f"{row['piece']} has no draft to check; write its '## Draft' first")
     day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     index = snapshot["hashes"]["index"]
-    return digest, (f"<!-- reconciled-with-draft: {digest} on {day} gen={row['gate_generation']} index={index} -->"
-                    if digest else ""), index
+    fields = writing._fields(row["fields"])
+    title = writing._headline(row, fields)
+    return digest, (f"<!-- reconciled-with-draft: {digest} on {day} gen={row['gate_generation']} index={index} "
+                    f"title={title} -->" if digest else ""), index, writing._title(row, fields)
 
 
 def _save_report(row: dict, gate: str) -> tuple[str, str]:

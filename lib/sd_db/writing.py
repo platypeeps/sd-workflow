@@ -356,7 +356,7 @@ def _read(reviewed: str | None, snapshot: dict, artifact: str) -> tuple[str | No
     return digest, True
 
 
-def _refreshed(snapshot: dict, artifact: str, *, bound: bool = True) -> Path:
+def _refreshed(snapshot: dict, artifact: str, row, *, bound: bool = True) -> Path:
     """The report a refresh session left to be accepted, `.<report>.refresh` beside the report; refused when absent.
 
     Its bytes take the report's place in `snapshot`, so the caller's own checks judge them, and the caller installs
@@ -383,6 +383,19 @@ def _refreshed(snapshot: dict, artifact: str, *, bound: bool = True) -> Path:
         if _layout(text, artifact, snapshot["hashes"]["index"]) is None:
             raise WorkflowError(f"{path.name} names no index.md bytes, so nothing says which layout its run read; "
                                 "remove it, then refresh again")
+        # The gate also binds the headline shown and the gate generation, neither in the digest nor the bytes: the
+        # run names the ones it read, and a rename or a stage correction since records nothing (build/sd-3113 review).
+        shown = _attested(text, "title")
+        if shown is None:
+            raise WorkflowError(f"{path.name} names no headline, so nothing says which headline its run read; "
+                                "remove it, then refresh again")
+        if shown != _headline(row, _fields(row["fields"])):
+            raise WorkflowError(f"the headline changed after the run read it; nothing was recorded or stamped. "
+                                f"Remove {path.name}, then refresh again")
+        generation = [re.search(r"\bgen=([0-9]{1,18})\b", found.group(2)) for found in STAMP.finditer(text)]
+        if len(generation) != 1 or generation[0] is None or int(generation[0][1]) != row["gate_generation"]:
+            raise WorkflowError(f"the gate generation moved after the run read the piece, or {path.name} names none; "
+                                f"nothing was recorded or stamped. Remove it, then refresh again")
     snapshot["files"][artifact], snapshot["hashes"][artifact] = data, _hash(data)
     return path
 
@@ -947,7 +960,7 @@ def record_gate(connection: sqlite3.Connection, item: int, artifact: str, *, ver
         launched = snapshot["hashes"].get(artifact, "")
         reviewed_digest, refresh = _read(reviewed_digest, snapshot, artifact)
         # A refresh session's new report, judged below in place of the last one and installed only after.
-        candidate = _refreshed(snapshot, artifact) if refresh and snapshot["digest"] else None
+        candidate = _refreshed(snapshot, artifact, row) if refresh and snapshot["digest"] else None
         if not snapshot["digest"] or artifact not in snapshot["files"] or "research" not in snapshot["files"]:
             raise WorkflowError("gate recording requires a draft, research and the full report file")
         evidence_stamps = list(STAMP.finditer(snapshot["files"][artifact].decode("utf-8")))
@@ -1215,7 +1228,7 @@ def reconcile_companion(connection: sqlite3.Connection, item: int, artifact: str
             raise WorkflowError(f"{piece} {name}: the caller read draft {reviewed_digest or 'unnamed'}, and the draft is "
                                 f"now {digest or 'gone'}; nothing was stamped. Read the current draft, then reconcile again.")
         # A refresh session's new research, judged here in place of the last report and written only below.
-        candidate = _refreshed(snapshot, artifact, bound=bool(digest)) if refresh and artifact == "research" else None
+        candidate = _refreshed(snapshot, artifact, row, bound=bool(digest)) if refresh and artifact == "research" else None
         if not digest and candidate is not None:
             # Research ahead of a draft: there is nothing to stamp, so the run's report goes in as it is.
             _install(candidate, snapshot["path"].with_name(name), snapshot["files"][artifact])
