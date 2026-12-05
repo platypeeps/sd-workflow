@@ -455,6 +455,23 @@ class ReviewRoundFixes(unittest.TestCase):
             with self.subTest(hold=hold):
                 self.assertIn(hold, planning)
 
+    def test_triage_saves_a_drafted_check_any_kind_takes_and_no_shell_runs(self):
+        """sd:12338 review: the drafted check went to `sd task edit --body`, which edit_item refuses for any
+        kind but task and followup, and into double quotes, where a backtick in the check runs as a command.
+        The check goes in a decision note alone, ANSI-C quoted; that quoting keeps markup literal."""
+        triage = reference("sd-next", "triage.md")
+        decide = triage.split("\n2. Decide", 1)[1].split("\n3. Build\n", 1)[0]
+        drafted = decide.split("lacks only the acceptance check", 1)[1].split("\n   - ", 1)[0]
+        self.assertNotIn("sd task edit N --body", drafted)
+        [template] = re.findall(r"`(sd task note N \$'[^`]*' --kind decision)`", drafted)
+        check = "`touch pwned` $(id) passes; it's \\ done"
+        escaped = check.replace("\\", "\\\\").replace("'", "\\'")
+        line = template.replace("<the check>", escaped).replace("<reason>", "a <b>reason</b>")
+        argv = subprocess.run(
+            ["bash", "-c", "printf '%s\\0' " + line.split(" ", 4)[4]],
+            capture_output=True, text=True, check=True).stdout.split("\0")
+        self.assertEqual(argv[0], f"Check: {check}\nReason: a <b>reason</b>")
+
     def test_triage_collects_failed_lane_entries_from_queues(self):
         """sd:11185: two triages missed four failed lane entries the Queues table listed."""
         triage = reference("sd-next", "triage.md")
@@ -911,7 +928,8 @@ class PrescribedCommandsMatchTheCli(unittest.TestCase):
             for command in prescribed_commands(text):
                 if "--kind decision" in command:
                     with self.subTest(path=path, command=command):
-                        self.assertRegex(command, r'note N (["\'])<[^>]+>\1 --kind decision')
+                        # `$'...'` holds drafted text a double quote would run (sd:12338 review).
+                        self.assertRegex(command, r"note N (([\"'])<[^>]+>\2|\$'[^']*<[^>]+>[^']*') --kind decision")
 
     def test_no_reference_looks_a_ref_up_by_wildcard(self):
         """`sd store items --ref` matches one exact reference; `--grep` reads the body."""
