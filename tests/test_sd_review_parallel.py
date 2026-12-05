@@ -95,12 +95,12 @@ class ParallelFixture(ReviewFixture):
 
 
 class ShippedDepth(unittest.TestCase):
-    def test_every_reviewing_tier_asks_one_reader(self) -> None:
-        """Operator 2026-11-23: codex alone; claude only when codex is not eligible."""
+    def test_every_reviewing_tier_asks_two_readers(self) -> None:
+        """Operator 2026-12-05 (sd:12530): codex and agy read at once, both must pass."""
         for tier in ("cheap", "standard", "deep"):
             with self.subTest(tier=tier):
-                self.assertEqual(sd_review.sd_route.TIER_DEPTH[tier], 1)
-        self.assertEqual(sd_review.sd_route.DEFAULT_DEPTH, 1)
+                self.assertEqual(sd_review.sd_route.TIER_DEPTH[tier], 2)
+        self.assertEqual(sd_review.sd_route.DEFAULT_DEPTH, 2)
         self.assertEqual(sd_review.sd_route.TIER_DEPTH["skip"], 0)
 
 

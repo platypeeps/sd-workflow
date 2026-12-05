@@ -78,9 +78,10 @@ Do not substitute another diff or copy a cap into this procedure.
    Explicit `--reuse-check` can reuse eligible full-check evidence; a reused receipt runs no gate.
    A failing gate fails the review.
 
-Reviewing tiers ask one local review: the first eligible entry on the reviewer order.
+Reviewing tiers ask two local reviews at once: the first two eligible entries on the reviewer order.
+Their findings are unioned, and the review passes only when both pass.
 The `claude-json` reader's prompt adds the ranked instruction: trace callers and config readers, findings in production-impact order.
-Skip requires none; planning, lens and challenge reviews ask the same one reader.
+Skip requires none; planning, lens and challenge reviews ask the same two readers.
 Enabled reviewers outside the order `sd providers list` shows require explicit `--provider NAME` selection and the same eligibility checks.
 Copilot never fills the local slot.
 Shipping may request it afterward through the configured `deep` tier or explicit task direction.

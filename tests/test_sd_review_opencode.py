@@ -300,9 +300,9 @@ class TheShippedEntry(unittest.TestCase):
         self.assertEqual(entry.bill, entry.vendor)
         self.assertFalse(self.registry.bills[entry.bill].capped)
 
-    def test_the_reviewer_order_is_codex_claude_opencode(self) -> None:
+    def test_the_reviewer_order_is_codex_agy_claude_opencode(self) -> None:
         self.assertEqual([p.name for p in self.registry.order("reviewer")],
-                         ["codex", "claude", "opencode"])
+                         ["codex", "agy", "claude", "opencode"])
 
     def test_the_entry_without_a_model_is_refused(self) -> None:
         text = SHIPPED.read_text(encoding="utf-8")
