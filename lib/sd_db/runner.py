@@ -102,8 +102,9 @@ def _item(connection, item: int, *, delivery=False) -> dict:
         raise RunnerRefused(f"item {item} needs a valid branch")
     if not result["remote"]:
         raise RunnerRefused(f"item {item} repository has no remote")
-    if result["status"] == "done" or (result["status"] == "ready_to_send" and not delivery):
-        raise RunnerRefused(f"item {item} is {result['status']}; reopen it explicitly before running")
+    status = writes.status_under_park(result)  # a park keeps the guard of the status it holds (sd:11275)
+    if status == "done" or (status == "ready_to_send" and not delivery):
+        raise RunnerRefused(f"item {item} is {status}; reopen it explicitly before running")
     return result
 
 
