@@ -253,9 +253,18 @@ addEventListener('DOMContentLoaded', () => {
     const say = `${n}: Drive copy ${why}`;
     return html`<button class="icon-btn" type="button" data-drive="${file}" aria-label="${say}" title="${say}" disabled>${ICON('arrow-up-right')}</button>`;
   }
+  // sd:12140: the fact-check reviews the headline a publication shows, the row's, not index.md's, and its report opens
+  // with the stamp `record_gate` reads, `title=` that headline's hash. `headline=` takes the rest of the line: the stamp,
+  // then the text. Single quotes keep the shell from expanding the stamp's `!`; a quote in the text is closed and reopened.
+  function factLine(p) {
+    const input = `/sd-fact-check input=${p.folder}/${p.piece}/index.md`, h = p.headline;
+    if (!h || !p.digest) return `claude "${input}"`;
+    const arg = `${input} headline=<!-- reconciled-with-draft: ${p.digest} gen=${p.generation} title=${h.sha256} --> ${h.text}`;
+    return `claude '${arg.replaceAll("'", "'\\''")}'`;
+  }
   function gateActs(p, k, n) {
     if (k === 'D') return html`<button class="icon-btn" type="button" data-gate-again="" aria-label="Draft: read the pieces again" title="Draft: read the pieces again">${ICON('rotate-ccw')}</button>${cmdIcon('piece.draft', p, 'eye', 'Draft: Show draft')}${driveIcon(p, 'index.md', n)}`;
-    const line = { R: `claude "/sd-research piece=${p.piece}"`, F: `claude "/sd-fact-check input=${p.folder}/${p.piece}/index.md"` }[k];
+    const line = { R: `claude "/sd-research piece=${p.piece}"`, F: factLine(p) }[k];
     const again = line ? html`<button class="icon-btn" type="button" data-copy="${line}" aria-label="${n}: no route runs it; copy the line to run in ${p.repo}" title="Copy, to run in ${p.repo}: ${line}">${ICON('copy')}</button>`
       : cmdIcon('piece.review', p, 'rotate-ccw', 'Adversarial: Refresh review');
     const [tab, file] = GATE[k], say = p.files[file] ? `${n}: view ${file}` : `${n}: missing`;

@@ -449,5 +449,21 @@ class RenderTests(unittest.TestCase):
         self.assertNotIn("agents", out.getvalue())
 
 
+class TheFactCheckTakesTheShownHeadline(unittest.TestCase):
+    """sd:12140: Refresh fact-check passes `headline=`, the stamp and then the
+    headline a publication shows. The skill refuses an unknown argument, so it
+    must name this one, audit the text as H1 and open fact-check.md with the
+    stamp, whose `title=` is what `record_gate` reads."""
+
+    def test_the_skill_names_the_argument_the_dashboard_passes(self) -> None:
+        page = FACT_CHECK.read_text(encoding="utf-8")
+        arguments = page[page.index("## Arguments"):page.index("## Workflow")]
+        self.assertIn("- `headline=`", arguments)
+        self.assertIn("claim `H1`", page)
+        self.assertIn("first line of `fact-check.md`", page)
+        line = (REPO_ROOT / "dashboard" / "sd_dashboard" / "v2" / "static" / "writing.js").read_text(encoding="utf-8")
+        self.assertIn("headline=<!-- reconciled-with-draft:", line)
+
+
 if __name__ == "__main__":
     unittest.main()

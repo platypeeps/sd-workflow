@@ -257,6 +257,12 @@ def _title(row, fields: dict) -> str:
     return title or row["title"]
 
 
+def shown_headline(row) -> dict:
+    """The headline a publication shows and its `title=` hash: what a fact-check reviews and stamps (sd:12140)."""
+    fields = _fields(row["fields"], readable=True)
+    return {"text": _title(row, fields), "sha256": _headline(row, fields)}
+
+
 def _attested(report: str, key: str = "index") -> str | None:
     """The index.md bytes a report's stamps attest, as one SHA-256; None when no stamp names any (sd:10719).
 
