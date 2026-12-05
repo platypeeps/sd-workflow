@@ -3721,7 +3721,7 @@ def pull_merged(connection, read: dict, url: str) -> bool:
             if row is None or row["status"] != "in_progress":
                 continue
             if row["kind"] != "task":
-                add_note(connection, member["item"], "followup",
+                add_note(connection, member["item"], "action",
                          f"Build run {read['id']}: {url} merged; close this {row['kind']} item by hand")
                 continue
             transition(connection, member["item"], "done", who="build",
@@ -4646,7 +4646,7 @@ def _block(connection, members: list[dict], reason: str, stamp: str, *, followup
                            (stamp, reason, member["id"]))
         _move(connection, member["item"], "blocked", reason)
         if followup:
-            add_note(connection, member["item"], "followup",
+            add_note(connection, member["item"], "action",
                      f"Build blocked: {reason}. Look at the log and the worktree, then requeue or cancel.")
 
 

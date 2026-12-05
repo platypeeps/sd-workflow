@@ -135,7 +135,7 @@ class CaptureActions(BrowserSession):
                 self.assertEqual(result["item"], second["item"])
         self.assertEqual(self.connection.execute("SELECT count(*) FROM item").fetchone()[0], count)
         self.assertEqual(workflow.item_state(self.connection, first["item"]["id"]), first)
-        self.assertEqual([row["kind"] for row in reads.open_followups(self.connection)], ["followup"])
+        self.assertEqual([row["kind"] for row in reads.open_followups(self.connection)], ["action"])
 
     def test_changed_parent_or_note_refuses_captured_revision_without_writes(self):
         for change in ("title", "note"):
@@ -151,7 +151,7 @@ class CaptureActions(BrowserSession):
                     workflow.add_item_note(self.connection, item, body="Concurrent note", who="operator")
                 before = self.snapshot()
                 status, _, result = self.post(f"/api/items/{item}/notes", {
-                    "revision": revision, "kind": "followup", "body": "Old selection"})
+                    "revision": revision, "kind": "action", "body": "Old selection"})
                 self.assertEqual(status, 409)
                 self.assertTrue(result["reload"])
                 self.assertEqual(self.snapshot(), before)
@@ -167,7 +167,7 @@ class CaptureActions(BrowserSession):
         context = json.loads(body)
         self.assertEqual(context["item"]["parked_at"], self.now)
         status, _, result = self.post(f"/api/items/{item}/notes", {
-            "revision": context["revision"], "kind": "followup", "body": "Retained for later"})
+            "revision": context["revision"], "kind": "action", "body": "Retained for later"})
         self.assertEqual(status, 200)
         self.assertEqual(result["item"], state["item"])
         self.assertEqual(reads.open_followups(self.connection), [])
@@ -179,8 +179,8 @@ class CaptureActions(BrowserSession):
                 self.assertEqual(self.request(f"/api/items/{identity}/capture-context")[0], 404)
         self.assertEqual(self.request("/api/items/1/capture-context?revision=fake")[0], 404)
         self.assertEqual(self.post("/api/items/999999/notes", {
-            "revision": "0" * 64, "kind": "followup", "body": "Missing"})[0], 404)
-        self.assertEqual(self.post("/api/items/1/notes", {"kind": "followup", "body": "No revision"})[0], 400)
+            "revision": "0" * 64, "kind": "action", "body": "Missing"})[0], 404)
+        self.assertEqual(self.post("/api/items/1/notes", {"kind": "action", "body": "No revision"})[0], 400)
         self.assertEqual(self.snapshot(), before)
 
     def test_context_uses_existing_host_boundary_and_notes_keep_csrf_boundary(self):
@@ -190,7 +190,7 @@ class CaptureActions(BrowserSession):
         status, _, _ = self.request(f"/api/items/{item}/capture-context", headers={"Host": "evil.invalid"})
         self.assertEqual(status, 403)
         self.assertEqual(self.post(f"/api/items/{item}/notes", {
-            "revision": state["revision"], "kind": "followup", "body": "Denied"},
+            "revision": state["revision"], "kind": "action", "body": "Denied"},
             **{"X-SD-CSRF": "0" * 64})[0], 403)
         self.assertEqual(self.snapshot(), before)
 
@@ -260,9 +260,12 @@ class FollowupItemCapture(BrowserSession):
         parent = workflow.capture_task(self.connection, title="The parent", who="operator")
         count = self.connection.execute("SELECT count(*) FROM item").fetchone()[0]
         status, _, result = self.post(f"/api/items/{parent['item']['id']}/notes", {
-            "revision": parent["revision"], "kind": "followup", "body": "Still a note"})
+            "revision": parent["revision"], "kind": "followup", "body": "Old word"})
+        self.assertEqual(status, 400, "sd:11276: the note kind is `action`, with no alias")
+        status, _, result = self.post(f"/api/items/{parent['item']['id']}/notes", {
+            "revision": parent["revision"], "kind": "action", "body": "Still a note"})
         self.assertEqual(status, 200)
-        self.assertEqual(result["note"]["kind"], "followup")
+        self.assertEqual(result["note"]["kind"], "action")
         self.assertEqual(self.connection.execute("SELECT count(*) FROM item").fetchone()[0], count)
         self.assertEqual([row["body"] for row in reads.open_followups(self.connection)], ["Still a note"])
 

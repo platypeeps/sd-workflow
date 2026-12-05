@@ -338,7 +338,7 @@ class DependencyTests(ContributionCase):
         self.assertEqual(len(second["attention"]), 1)
         self.assertEqual(c.projection(self.db)[0]["lane"], "newly_unblocked")
         self.assertEqual(item_state(self.db, item)["item"]["status"], "planning")
-        self.assertEqual(self.db.execute("SELECT count(*) FROM note WHERE kind='followup'").fetchone()[0], 1)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM note WHERE kind = 'action'").fetchone()[0], 1)
         repeated = c.observe_dependencies(self.db, item, [merged, ready], observed_at=T2, expected_revision=second["revision"])
         self.assertEqual(second["notifications"], repeated["notifications"])
 
@@ -445,7 +445,7 @@ class NotificationTests(ContributionCase):
                 self.assertEqual(returned["notifications"][old_id], sent["notifications"][old_id])
                 new_note = returned["notifications"][new_id]["note_id"]
                 self.assertNotEqual(new_note, old_note)
-                notes = dict(self.db.execute("SELECT id,resolved_at FROM note WHERE item=? AND kind='followup'", (item,)))
+                notes = dict(self.db.execute("SELECT id,resolved_at FROM note WHERE item=? AND kind = 'action'", (item,)))
                 self.assertIsNotNone(notes[old_note])
                 self.assertIsNone(notes[new_note])
                 claim = c.claim_notification(self.db, key, new_id, owner="second")
@@ -1028,7 +1028,7 @@ class IssueActivityTests(ContributionCase):
         row = c.projection(self.db)[0]
         self.assertEqual((row["item_id"], row["lane"], row["reasons"]), (item, "awaiting_you", ["Closed as completed"]))
         note = next(iter(result["notifications"].values()))["note_id"]
-        self.assertEqual(self.db.execute("SELECT item, kind, resolved_at FROM note WHERE id=?", (note,)).fetchone()[:3], (item, "followup", None))
+        self.assertEqual(self.db.execute("SELECT item, kind, resolved_at FROM note WHERE id=?", (note,)).fetchone()[:3], (item, "action", None))
         c.acknowledge(self.db, "issue:" + ISSUE, [result["attention"][0]["id"]], expected_revision=result["revision"], who="operator")
         row = c.projection(self.db)[0]
         self.assertEqual((row["lane"], row["external_state"], row["needs_you"], row["reasons"]), ("closed", "closed", False, []))
@@ -1598,7 +1598,7 @@ class LaneNoteTests(ContributionCase):
     def history(self, item):
         upsert_shadow(self.db, tracker="github", url=URL, repo="upstream/project", number=12, kind="pull",
                       title="Contribution", state="merged", created_at=T0, merged_at=T3)
-        note = add_note(self.db, item, "followup", "Changes requested", session="contribution-observer", timestamp=T1)
+        note = add_note(self.db, item, "action", "Changes requested", session="contribution-observer", timestamp=T1)
         self.db.execute("UPDATE note SET resolved_at = ? WHERE id = ?", (T2, note))
         # The pull request's own followup: its checkpoint names the note (sd:7908).
         state = c.snapshot(self.db, "github:" + URL)
@@ -1888,9 +1888,9 @@ class LaneNoteTests(ContributionCase):
         item = self.item()
         upsert_shadow(self.db, tracker="github", url=URL, repo="upstream/project", number=12, kind="pull",
                       title="Contribution", state="merged", created_at=T1, merged_at=T3)
-        other = add_note(self.db, item, "followup", "All contribution dependencies are satisfied",
+        other = add_note(self.db, item, "action", "All contribution dependencies are satisfied",
                          session="contribution-observer", timestamp=T0)
-        early = add_note(self.db, item, "followup", "Changes requested", session="contribution-observer",
+        early = add_note(self.db, item, "action", "Changes requested", session="contribution-observer",
                          timestamp=T0)
         self.db.execute("UPDATE note SET resolved_at = ? WHERE id = ?", (T2, early))
         self.db.execute("UPDATE note SET resolved_at = ? WHERE id = ?", (T3, other))

@@ -294,6 +294,9 @@ ROOT_VARIABLE = "SD_LANE_ROOT"
 PREPARE_SECONDS = 3 * 3600 + sd_lib.GATE_SLOT_SECONDS
 MERGE_SECONDS = 3 * 3600 + sd_lib.GATE_SLOT_SECONDS
 MERGE_WAIT_SECONDS = 2100
+#: The pauses before each in-place retry of a merge GitHub failed transiently (sd:12215):
+#: a merge sent to the queue's back for an HTTP 500 waited hours behind eight entries.
+MERGE_RETRY_PAUSES = (30, 90, 180)
 #: The lane-run cron job's JOB_TIMEOUT, at which it TERMs the runner (sd:3287).
 JOB_SECONDS = 120 * 60
 #: The longest entry seen, claim to end: a gate that timed out at one hour took 61 to 64 minutes (sd:3481).
@@ -3132,16 +3135,35 @@ def process(entry: dict[str, Any], queue: Queue, ship: Ship, advance: Callable[.
     if refused is not None:
         return {**fields, **refused}
     return {**fields, **merge_step(entry, worktree, ship, str(prepared.get("head")), landing,
-                                   logs / f"merge-{item}-{stamp}.log")}
+                                   logs / f"merge-{item}-{stamp}.log", renewed, deadline)}
+
+
+#: Whether `sd-ship merge` failed on a GitHub fault a retry in place may pass; `sd-ship` owns the test (sd:12215).
+transient_github = sd_ship_workflow.transient_github
 
 
 def merge_step(entry: dict[str, Any], worktree: pathlib.Path, ship: Ship, head: str,
-               landing: dict[str, Any] | None, merge_log: pathlib.Path) -> dict[str, Any]:
-    """The entry's merge fields: a landed train only reconciles, else it merges alone (sd:9923)."""
+               landing: dict[str, Any] | None, merge_log: pathlib.Path,
+               renewed: Callable[[], None] = lambda: None, deadline: float = math.inf) -> dict[str, Any]:
+    """The entry's merge fields: a landed train only reconciles, else it merges alone (sd:9923).
+
+    A merge GitHub failed transiently runs again in place after each of
+    `MERGE_RETRY_PAUSES`, keeping the entry's slot (sd:12215). A rerun at the
+    same `--expected-head` adopts a pull request the failed try landed, and
+    refuses as before when main moved. A pause that would end past `deadline` is not taken.
+    """
     if (landing or {}).get("status") == "merged":
         return reconciled_train(entry, worktree, ship, merge_log)
-    merged = ship(["-C", str(worktree), "merge", "--item", str(entry["item"]), "--expected-head", head,
-                   "--manual", "--watch", "--wait-seconds", str(MERGE_WAIT_SECONDS), "--json"], merge_log)
+    argv = ["-C", str(worktree), "merge", "--item", str(entry["item"]), "--expected-head", head,
+            "--manual", "--watch", "--wait-seconds", str(MERGE_WAIT_SECONDS), "--json"]
+    merged, first = ship(argv, merge_log), merge_log
+    for number, pause in enumerate(MERGE_RETRY_PAUSES, start=1):
+        if not transient_github(merged) or clock() + pause >= deadline:
+            break
+        time.sleep(pause)
+        renewed()
+        merge_log = first.with_name(f"{first.stem}-retry{number}{first.suffix}")
+        merged = ship(argv, merge_log)
     fields: dict[str, Any] = {"merge_log": str(merge_log)}
     if blocker_code(merged) == LANE_ELSEWHERE:
         return {**fields, "moved": str(merged.get("error") or "the lane moved")[:600]}  # a move, not a failure
@@ -4975,7 +4997,7 @@ def run_release(root: pathlib.Path, queue: Queue, environ: dict[str, str], acts:
     save_release(state)
     reason = str(state.get("reason") or "")
     if reason and reason != before.get("reason"):
-        default_note(chain["item"], f"Release: {reason}", main, "followup" if state.get("failed") else "comment")
+        default_note(chain["item"], f"Release: {reason}", main, "action" if state.get("failed") else "comment")
     return reason
 
 
@@ -5037,10 +5059,10 @@ def post_merge_stamp(row: dict[str, Any]) -> str:
 def note_post_merge(rows: list[dict[str, Any]], ran: str, main: pathlib.Path) -> str:
     """Note each row's item with `ran`, a comment when the target passed, else a followup naming its merge;
     `ran` with any failure."""
-    kind = "comment" if ran.startswith(POST_MERGE_PASSED) else "followup"
+    kind = "comment" if ran.startswith(POST_MERGE_PASSED) else "action"
     for row in rows:
         try:
-            stamp = post_merge_stamp(row) if kind == "followup" else ""
+            stamp = post_merge_stamp(row) if kind == "action" else ""
             written = default_note(row["item"], f"Post-merge: {ran}{stamp}", main, kind)
         except Exception as error:  # noqa: BLE001 -- the merge stands; the answer keeps what the note could not
             written = f"failed: {type(error).__name__}: {error}"
@@ -5197,7 +5219,7 @@ def note_ended(row: dict[str, Any], root: pathlib.Path, note: Note | None = None
     """
     if row.get("status") not in NOTED and not row.get("delivery_pending"):
         return {}
-    kind = "followup" if row.get("delivery_pending") else ended_kind(queue)  # the operator owes a step
+    kind = "action" if row.get("delivery_pending") else ended_kind(queue)  # the operator owes a step
     reason = next((line.strip() for line in str(row.get("reason") or "").splitlines() if line.strip()),
                   str(row.get("code") or "no reason recorded"))
     head = str(row.get("head") or row.get("expected_head") or "an unrecorded head")[:12]
@@ -5240,8 +5262,8 @@ def ended_kind(queue: Queue) -> str:
         if host is None or (host == this_host() and sd_gate_receipts.served_hub(database) is None):
             return "comment"
     except Exception:  # noqa: BLE001 -- unknown is not the hub's: the failure stays open
-        return "followup"
-    return "followup"
+        return "action"
+    return "action"
 
 
 def resolve_ended(row: dict[str, Any], queue: Queue) -> dict[str, str]:
@@ -5269,7 +5291,7 @@ def resolve_ended(row: dict[str, Any], queue: Queue) -> dict[str, str]:
         for item in items:
             try:
                 open_ids = [found["id"] for found in connection.execute(
-                    "SELECT id, session, body FROM note WHERE item = ? AND kind = 'followup' AND resolved_at IS NULL"
+                    "SELECT id, session, body FROM note WHERE item = ? AND kind = 'action' AND resolved_at IS NULL"
                     " ORDER BY id", (item,)) if lane_note(found["session"], found["body"])]
                 for number in open_ids:
                     writes.resolve_note(connection, number)

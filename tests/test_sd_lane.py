@@ -4148,11 +4148,11 @@ class Landing(Lane):
                               managed=1)
             other = sd_db.create_item(connection, kind="task", title="other", status="done", repo=str(self.tmp / "other"))
             failed, late, foreign = (
-                sd_db.add_note(connection, item, "followup",
+                sd_db.add_note(connection, item, "action",
                                f"Post-merge: make post-merge failed (exit 2)\nMerged at {commit}",
                                session=sd_lane.LANE_SESSION)
                 for item, commit in ((covered, held), (pinned, newer), (other, held)))
-            person = sd_db.add_note(connection, covered, "followup", "Post-merge: I check the refresh by hand",
+            person = sd_db.add_note(connection, covered, "action", "Post-merge: I check the refresh by hand",
                                     session="operator")
             connection.commit()
         finally:
@@ -4167,7 +4167,7 @@ class Landing(Lane):
         connection = sd_db.connect(home=self.tmp)
         try:
             still = [row[0] for row in connection.execute(
-                "SELECT id FROM note WHERE kind = 'followup' AND resolved_at IS NULL ORDER BY id")]
+                "SELECT id FROM note WHERE kind = 'action' AND resolved_at IS NULL ORDER BY id")]
         finally:
             connection.close()
         self.assertNotIn(newer, git(self.repo, "rev-list", "HEAD").split())  # the pin holds the older commit only
@@ -4219,7 +4219,7 @@ class Landing(Lane):
         self.assertIn("the install broke", answer["post_merge"])
         # Round 2: the followup names the merge it reports, so only a pass that holds it answers it.
         self.assertEqual((self.notes[-1][1], self.note_kinds[-1]),
-                         (f"Post-merge: {answer['post_merge']}\nMerged at {'c0ffee' * 6 + 'c0ff'}", "followup"))
+                         (f"Post-merge: {answer['post_merge']}\nMerged at {'c0ffee' * 6 + 'c0ff'}", "action"))
         tree, head = self.topic("slow")
         self.post_merge("sleep 60")
         self.merge_lands(tree, 2, head)
@@ -4229,7 +4229,7 @@ class Landing(Lane):
         self.assertLess(time.monotonic() - started, 30)
         self.assertEqual((self.entries()[-1]["status"], answer["post_merge"]),
                          ("merged", f"make post-merge timed out after 1s in {self.repo}"))
-        self.assertEqual(self.note_kinds[-1], "followup")
+        self.assertEqual(self.note_kinds[-1], "action")
 
     def test_a_failed_post_merge_reports_both_tails_when_the_refusal_is_on_stdout(self) -> None:
         """sd:4047. A `[step]` line always fills stderr, so a refusal printed on stdout was dropped."""
@@ -4259,7 +4259,7 @@ class Landing(Lane):
                                                         "fast-forward (fast-forward skipped: the main checkout is on "
                                                         "elsewhere"), answer["post_merge"])
         self.assertEqual((self.notes[-1][1], self.note_kinds[-1]),
-                         (f"Post-merge: {answer['post_merge']}\nMerged at {'c0ffee' * 6 + 'c0ff'}", "followup"))
+                         (f"Post-merge: {answer['post_merge']}\nMerged at {'c0ffee' * 6 + 'c0ff'}", "action"))
 
     def test_a_variable_the_lanes_environment_omits_never_reaches_the_post_merge(self) -> None:
         """sd:7051: `{**os.environ, **environ}` put back what the caller dropped, such as a GIT_DIR naming
@@ -4330,7 +4330,7 @@ class Landing(Lane):
         self.origin.rename(self.origin.with_name("origin-moved"))
         answer = self.drain()
         self.assertTrue(answer["post_merge"].startswith("make post-merge unknown: git fetch failed"), answer)
-        self.assertEqual(self.note_kinds[-1], "followup")
+        self.assertEqual(self.note_kinds[-1], "action")
 
     def released(self, policy: dict, ruled: dict | None = None) -> dict:
         """One run with `policy` as the repository's declaration; `ruled` answers the chain's questions by step."""
@@ -9130,7 +9130,7 @@ class PostMergeOwed(RefusingHub):
         connection = sd_db.connect(home=self.tmp)
         try:
             return [row[0] for row in connection.execute(
-                "SELECT id FROM note WHERE kind = 'followup' AND resolved_at IS NULL ORDER BY id")]
+                "SELECT id FROM note WHERE kind = 'action' AND resolved_at IS NULL ORDER BY id")]
         finally:
             connection.close()
 
@@ -9142,7 +9142,7 @@ class PostMergeOwed(RefusingHub):
         connection = sd_db.connect(home=self.tmp)
         try:
             earlier = sd_db.create_item(connection, kind="task", title="earlier", status="done", repo=str(self.repo))
-            failed = sd_db.add_note(connection, earlier, "followup",
+            failed = sd_db.add_note(connection, earlier, "action",
                                     f"Post-merge: make post-merge failed (exit 2)\nMerged at {held}",
                                     session=sd_lane.LANE_SESSION)
             connection.commit()
@@ -9248,7 +9248,7 @@ class PostMergeOwed(RefusingHub):
             if args[0] == "merge-base" and not late:
                 connection = sd_db.connect(home=self.tmp)
                 try:
-                    late.append(sd_db.add_note(connection, 1, "followup",
+                    late.append(sd_db.add_note(connection, 1, "action",
                                                f"Post-merge: make post-merge failed (exit 2)\nMerged at {parent}",
                                                session=sd_lane.LANE_SESSION))
                     connection.commit()
@@ -9347,7 +9347,7 @@ class PostMergeOwed(RefusingHub):
         with mock.patch.object(sd_lane, "make_post_merge", return_value=unknown):
             answer = sd_lane.run_lane(self.repo, self.environ, self.ship)
             self.assertEqual((answer["post_merge"], self.entries()[0]["post_merge"], self.noted(), self.note_kinds[-1]),
-                             (unknown, sd_lane.POST_MERGE_OWED, [1], "followup"))
+                             (unknown, sd_lane.POST_MERGE_OWED, [1], "action"))
             sd_lane.run_lane(self.repo, self.environ, self.ship)  # a retry that meets it again notes nothing
         self.assertEqual(self.noted(), [1])
         sd_lane.run_lane(self.repo, self.environ, self.ship)
@@ -9370,7 +9370,7 @@ class PostMergeOwed(RefusingHub):
                                                         "repo-sync.sh refresh: refused, nothing moved: still "
                                                         "waiting for lane system"), answer["post_merge"])
         self.assertEqual((self.entries()[0]["post_merge"], self.runs(), self.noted(), self.note_kinds[-1]),
-                         (sd_lane.POST_MERGE_OWED, 1, [1], "followup"))
+                         (sd_lane.POST_MERGE_OWED, 1, [1], "action"))
         sd_lane.run_lane(self.repo, self.environ, self.ship)
         self.assertEqual((self.entries()[0]["post_merge"], self.runs(), self.noted()),
                          (sd_lane.POST_MERGE_OWED, 2, [1]))
@@ -9403,7 +9403,7 @@ class PostMergeOwed(RefusingHub):
                 answer = sd_lane.run_lane(self.repo, self.environ, self.ship)
                 self.assertTrue(answer["post_merge"].startswith("make post-merge failed (exit "), answer)
                 self.assertEqual((self.entries()[0]["post_merge"]["ran"], self.noted(), self.note_kinds[-1]),
-                                 (answer["post_merge"], [1], "followup"))
+                                 (answer["post_merge"], [1], "action"))
                 sd_lane.run_lane(self.repo, self.environ, self.ship)
                 self.assertEqual((self.runs(), self.noted()), (1, [1]))
 
@@ -11945,6 +11945,95 @@ class FailureNotes(SharedQueue):
         self.assertEqual(self.lane_notes(), [(1, "Lane failed in merge at head-1: the merge was refused; "
                                                  f"full text: {entry['merge_log']}")])
 
+    def merge_answers(self, *answers: dict) -> list[float]:
+        """`sd-ship merge` answers `answers` in turn, then merges; the pauses the lane took between them."""
+        queued, pauses = list(answers), []
+
+        def ship(argv: list[str], log: pathlib.Path) -> dict:
+            if argv[2] == "merge" and queued:
+                self.calls.append(argv)
+                log.parent.mkdir(parents=True, exist_ok=True)
+                log.write_text("try\n", encoding="utf-8")
+                return queued.pop(0)
+            return self.ship(argv, log)
+        sd_lane.enqueue_entry(self.feature, 1, "fix: one", self.body, self.environ, manual=True, claim="deliver")
+        with mock.patch.object(sd_lane.time, "sleep", pauses.append):
+            sd_lane.run_lane(self.repo, self.environ, ship)
+        return [pause for pause in pauses if pause >= 1]  # the run's own polls sleep for less
+
+    GITHUB_500 = {"ok": False, "phase": "merging", "error": "gh: diff temporarily unavailable (HTTP 500)",
+                  "workflow": {"blocker": {"code": "command_failed", "retryable": True}}}
+
+    def test_a_transient_github_merge_error_retries_in_place_and_lands(self) -> None:
+        """sd:12215: a 500 sent the entry to the queue's back; it retries in place and lands at the same head."""
+        pauses = self.merge_answers(self.GITHUB_500)
+        [entry] = self.entries()
+        self.assertEqual((entry["status"], entry["merge_commit"]), ("merged", "merged-1"))
+        merges = [argv for argv in self.calls if argv[2] == "merge"]
+        self.assertEqual((len(merges), pauses), (2, [sd_lane.MERGE_RETRY_PAUSES[0]]))
+        self.assertEqual(merges[0], merges[1])
+        self.assertTrue(entry["merge_log"].endswith("-retry1.log"), entry["merge_log"])
+        self.assertEqual([c[2] for c in self.calls].count("prepare"), 1)
+
+    def test_a_transient_github_merge_error_on_every_try_fails_after_the_bound(self) -> None:
+        tries = len(sd_lane.MERGE_RETRY_PAUSES) + 1
+        pauses = self.merge_answers(*[self.GITHUB_500] * (tries + 1))
+        [entry] = self.entries()
+        self.assertEqual((entry["status"], entry["step"], entry.get("code")), ("failed", "merge", "command_failed"))
+        self.assertEqual(([c[2] for c in self.calls].count("merge"), pauses), (tries, list(sd_lane.MERGE_RETRY_PAUSES)))
+
+    def test_a_merge_error_that_is_not_transient_fails_at_once(self) -> None:
+        for answer in ({**self.GITHUB_500, "error": "gh: Required status check is expected (HTTP 422)"},
+                       {**self.GITHUB_500, "workflow": {"blocker": {"code": "base_moved", "retryable": True}}},
+                       {**self.GITHUB_500, "workflow": {"blocker": {"code": "command_failed", "retryable": False}}}):
+            with self.subTest(answer=answer):
+                self.calls.clear()
+                pauses = self.merge_answers(answer)
+                entry = self.entries()[-1]
+                self.assertEqual((entry["status"], [c[2] for c in self.calls].count("merge"), pauses),
+                                 ("failed", 1, []))
+
+    def test_the_transient_test_reads_each_shape_sd_ship_answers(self) -> None:
+        """Class pass of sd:12215: the lane read one synthetic shape. Each row is a text `sd-ship merge` answers
+        with, from gh, git or its own wrappers, and whether a rerun in place may pass."""
+        def answer(code: str, error: str, retryable: bool = True) -> dict:
+            return {"ok": False, "error": error, "workflow": {"blocker": {"code": code, "retryable": retryable}}}
+        for case, wanted in (
+                (answer("command_failed", "gh: diff temporarily unavailable (HTTP 500)"), True),
+                (answer("command_failed", "gh: Bad Gateway (HTTP 502)"), True),
+                (answer("command_failed", "Service Unavailable (HTTP 503)"), True),
+                (answer("command_failed", "fatal: unable to access 'https://example.test/pack.git/': "
+                                          "The requested URL returned error: 503"), True),
+                (answer("command_failed", "gh: API rate limit exceeded for installation (HTTP 403)"), True),
+                (answer("command_unavailable", "gh could not finish: Command '['gh', 'api']' timed out after 60 seconds"),
+                 True),
+                (answer("review_threads_unread", "the review threads on #7 could not be read: gh: Bad Gateway (HTTP 502)"),
+                 True),
+                # A pull request numbered like a status is no fault of GitHub's.
+                (answer("review_threads_unread", "the review threads on #502 could not be read: GitHub answered "
+                                                 "without them"), False),
+                (answer("command_failed", "gh: Pull Request is not mergeable (HTTP 405)"), False),
+                (answer("command_failed", "pull request #500 has 503 changed lines"), False),
+                # A gate that timed out ran: its rerun is the operator's call (`NOT_PUT_BACK`).
+                (answer("gate_failed", "the gate timed out after 3600 seconds"), False),
+                (answer("base_moved", "the default branch advanced; timeout waiting"), False),
+                (answer("prerequisite_failed", "Service Unavailable (HTTP 503)", retryable=False), False),
+                ({"ok": True, "phase": "merged", "error": "HTTP 500"}, False)):
+            with self.subTest(case=case):
+                self.assertEqual(sd_lane.transient_github(case), wanted)
+
+    def test_a_review_thread_read_github_failed_retries_in_place(self) -> None:
+        pauses = self.merge_answers({"ok": False, "phase": "merging", "error": "the review threads on #1 could not be "
+                                     "read: gh: Bad Gateway (HTTP 502)",
+                                     "workflow": {"blocker": {"code": "review_threads_unread", "retryable": True}}})
+        [entry] = self.entries()
+        self.assertEqual((entry["status"], pauses), ("merged", [sd_lane.MERGE_RETRY_PAUSES[0]]))
+
+    def test_a_retry_that_would_end_past_the_deadline_is_not_taken(self) -> None:
+        merged = sd_lane.merge_step({"item": 1}, self.repo, lambda argv, log: self.GITHUB_500, "h" * 40, None,
+                                    self.tmp / "merge-1.log", deadline=sd_lane.clock() + 1)
+        self.assertEqual((merged["status"], merged["code"]), ("failed", "command_failed"))
+
     def test_a_merge_refused_for_a_member_cancelled_alone_keeps_its_code(self) -> None:
         """pack sd:9303: a cancel that lands during the merge makes `sd-ship merge` refuse `member_cancelled_alone`;
         the lane dropped the code, so Queue showed a generic merge failure. The entry keeps it, as `left_stop`'s does."""
@@ -12041,7 +12130,7 @@ class FailureNotes(SharedQueue):
         self.failing_prepare()
         sd_lane.run_lane(self.repo, self.environ, self.ship)
         [entry] = self.entries()
-        self.assertEqual(([item for item, _ in self.lane_notes()], self.note_kinds), ([1, 2], ["followup", "followup"]))
+        self.assertEqual(([item for item, _ in self.lane_notes()], self.note_kinds), ([1, 2], ["action", "action"]))
         self.assertEqual((entry["status"], entry["note"]), ("failed", {"sd:1": "written", "sd:2": "written"}))
 
     def test_a_hub_hosted_failure_writes_a_comment(self) -> None:
@@ -12060,14 +12149,14 @@ class FailureNotes(SharedQueue):
         self.repo_row("build-2")
         row = {"status": "failed", "step": "merge", "item": 1, "head": "a" * 40, "reason": "released"}
         sd_lane.note_ended(row, self.repo, queue=self.store())
-        self.assertEqual(self.note_kinds, ["followup"])
+        self.assertEqual(self.note_kinds, ["action"])
 
     def test_a_lane_host_that_does_not_read_writes_a_followup(self) -> None:
         """Failures: an unread host is unknown, not the hub's; the failure stays open rather than lost."""
         row = {"status": "failed", "step": "prepare", "item": 1, "head": "a" * 40, "reason": "no"}
         with mock.patch.object(sd_lane.sd_lib, "lane_host", side_effect=sqlite3.OperationalError("the hub went away")):
             self.assertEqual(sd_lane.note_ended(row, self.repo, queue=self.store()), {"sd:1": "written"})
-        self.assertEqual(self.note_kinds, ["followup"])
+        self.assertEqual(self.note_kinds, ["action"])
 
     def test_a_followup_that_fails_to_write_is_named_and_the_entry_still_fails(self) -> None:
         """Failure table S2 lane ends failed, the note write fails: the entry stays failed; the answer names it."""
@@ -12080,7 +12169,7 @@ class FailureNotes(SharedQueue):
             raise RuntimeError("the hub refused the note")
         sd_lane.run_lane(self.repo, self.environ, self.ship, note=broken)
         [entry] = self.entries()
-        self.assertEqual((entry["status"], entry["reason"], kinds), ("failed", "a blocking finding", ["followup"] * 2))
+        self.assertEqual((entry["status"], entry["reason"], kinds), ("failed", "a blocking finding", ["action"] * 2))
         self.assertEqual(entry["note"], {"sd:1": "failed: RuntimeError: the hub refused the note",
                                          "sd:2": "failed: RuntimeError: the hub refused the note"})
 
@@ -12091,7 +12180,7 @@ class FailureNotes(SharedQueue):
         connection = sd_db.connect(home=self.tmp)
         try:
             # The lane's note carries its session; the other repeats its text by hand (build/sd-1423 review).
-            notes = [sd_db.add_note(connection, item, "followup", body, session=session) for item in items
+            notes = [sd_db.add_note(connection, item, "action", body, session=session) for item in items
                      for body, session in (("Lane failed in prepare at aaaaaaaaaaaa: a blocking finding",
                                             sd_lane.LANE_SESSION),
                                            ("Lane failed in prepare at aaaaaaaaaaaa: a separate repair", None))]
@@ -12115,15 +12204,15 @@ class FailureNotes(SharedQueue):
         [item] = self.register_items(1)
         row = {"status": "failed", "step": "runner", "reason": "runner pid 7 is gone", "item": item}
         with mock.patch.dict(os.environ, {"HOME": str(self.tmp)}), \
-                mock.patch.object(sd_lane, "ended_kind", lambda queue: "followup"):
+                mock.patch.object(sd_lane, "ended_kind", lambda queue: "action"):
             self.assertEqual(sd_lane.note_ended(row, self.repo, REAL_NOTE, queue=None), {f"sd:{item}": "written"})
         connection = sd_db.connect(home=self.tmp)
         try:
             [(body, session)] = connection.execute("SELECT body, session FROM note WHERE item = ? AND kind = "
-                                                   "'followup'", (item,)).fetchall()
-            sd_db.add_note(connection, item, "followup", body)
+                                                   "'action'", (item,)).fetchall()
+            sd_db.add_note(connection, item, "action", body)
             written = connection.execute(
-                "SELECT session, body FROM note WHERE item = ? AND kind = 'followup' ORDER BY id", (item,)).fetchall()
+                "SELECT session, body FROM note WHERE item = ? AND kind = 'action' ORDER BY id", (item,)).fetchall()
         finally:
             connection.close()
         self.assertIn("at an unrecorde", body)
@@ -12136,7 +12225,7 @@ class FailureNotes(SharedQueue):
         items = self.register_items(1)
         connection = sd_db.connect(home=self.tmp)
         try:
-            kept = {sd_db.add_note(connection, items[0], "followup", body, session=sd_lane.LANE_SESSION): False
+            kept = {sd_db.add_note(connection, items[0], "action", body, session=sd_lane.LANE_SESSION): False
                     for body in ("Post-merge: make deploy failed", "Release: the tag push was refused")}
         finally:
             connection.close()

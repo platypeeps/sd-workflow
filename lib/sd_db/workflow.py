@@ -12,11 +12,12 @@ import hashlib
 import json
 import re
 import sqlite3
+import subprocess
 from collections.abc import Callable, Collection, Mapping
 from datetime import date
 from typing import Any
 
-from . import repos
+from . import paths, repos
 from .assets import item_asset
 from .database import transaction
 from .errors import SdDbError
@@ -197,7 +198,7 @@ PRODUCED_FIELDS = ("contribution", "skill_review")
 #: constant names the set; `runner.py` spells it inline.
 ACTIVE_BUILDS = ("queued", "running", "ending")
 
-NOTE_KINDS = ("comment", "followup", "question", "decision", "proposal")
+NOTE_KINDS = ("comment", "action", "question", "decision", "proposal")
 TASK_STATUSES = ("planning", "ready", "in_progress", "blocked", "done")
 
 #: The kinds whose status a person moves with the task controls, through the
@@ -511,9 +512,14 @@ def _branch_change(connection: sqlite3.Connection, row: Any, new: str | None) ->
             f"set the new name with --branch NAME, or move the item out of in_progress first")
     _refuse_active_build(connection, item)
     leased = connection.execute(
-        "SELECT 1 FROM runner_run JOIN build ON build.id = runner_run.build "
+        "SELECT runner_run.id, runner_run.step FROM runner_run JOIN build ON build.id = runner_run.build "
         "WHERE build.item = ? AND runner_run.released_at IS NULL LIMIT 1", (item,),
     ).fetchone()
+    if leased and leased["step"] == "enqueued":
+        # Its lane entry holds it, and `sd-ship reconcile` refuses a run with no PR receipt (sd:11628).
+        raise WorkflowError(
+            f"item {item}'s build run {leased['id']} waits on its lane entry; `sd-ship lane cancel {item}` "
+            f"ends the entry, and the build dispatcher's next tick releases the run; then edit again")
     if leased:
         raise WorkflowError(f"item {item} has a retained runner lease; reconcile it before clearing its branch")
 
@@ -996,7 +1002,45 @@ CODE_DELIVERY = re.compile(r"Code delivery (\S+) at ([0-9a-f]{40,64})\b")
 DELIVERED_AT = re.compile(r"delivered at ([0-9a-f]{40,64})\b")
 
 
-def _refuse_unlanded_branch(state: dict, item: int) -> None:
+def branch_gone(connection: sqlite3.Connection, repo: str | None, branch: str) -> bool:
+    """True when `branch` is a build branch only this machine's dispatcher built, and the item's checkout
+    holds it neither locally nor on origin.
+
+    A cancelled build's branch and worktree are removed, yet the item still named it, so Done refused a
+    close over work no branch holds (sd:11623). A builder never pushes, so a branch another machine built,
+    or one no build made, lives where this checkout cannot see (review of build/sd-2887). That, a checkout
+    this machine lacks, a relative path, or a git that fails is no proof the branch is gone: False, and the
+    close stays refused."""
+    from . import build  # it imports this module
+
+    name = branch.removeprefix("origin/")
+    try:
+        runs = [row for row in connection.execute("SELECT owner, repo FROM runner_run WHERE branch = ?", (name,))
+                if repo is not None and paths.same(row["repo"], repo)]
+    except paths.PathRefused:
+        return False
+    hosts = build.lane_hosts(connection)
+    if not runs or not all(build.mine(row, hosts) for row in runs):
+        return False
+    try:
+        checkout = paths.disk(repo) if repo else None
+    except paths.PathRefused:
+        return False
+    # Its own `.git`, so git never answers for a parent repository it walks up to.
+    if checkout is None or not checkout.is_absolute() or not (checkout / ".git").exists() or not name:
+        return False
+    for ref in (f"refs/heads/{name}", f"refs/remotes/origin/{name}"):
+        try:
+            found = subprocess.run(["git", "-C", str(checkout), "show-ref", "--verify", "--quiet", ref],
+                                   capture_output=True, timeout=10, env=paths.git_env()).returncode
+        except (OSError, subprocess.SubprocessError):
+            return False
+        if found != 1:  # 0 holds it; any other code is git failing, not an answer
+            return False
+    return True
+
+
+def _refuse_unlanded_branch(connection: sqlite3.Connection, state: dict, item: int) -> None:
     """Refuse a reasonless close of a row worked on its own branch (sd:1990, sd:2570).
 
     The build records the branch an item is worked on (`build.py`).
@@ -1009,7 +1053,8 @@ def _refuse_unlanded_branch(state: dict, item: int) -> None:
     """
     row = state["item"]
     branch = row.get("branch") or ""
-    if not branch or branch.removeprefix("origin/") in DEFAULT_BRANCHES:
+    if (not branch or branch.removeprefix("origin/") in DEFAULT_BRANCHES
+            or branch_gone(connection, row.get("repo"), branch)):
         return
     for note in state["notes"]:
         body = note.get("body") or ""
@@ -1036,7 +1081,7 @@ BUILD_FOLLOWUP = "Build blocked: "
 def machine_followup(note: Mapping[str, Any]) -> bool:
     """Whether `note` is a followup the machine wrote: its writer's session and its exact opening (sd:10407)."""
     body, session = str(note["body"] or ""), note["session"]
-    return note["kind"] == "followup" and (
+    return note["kind"] == "action" and (
         (session == LANE_SESSION and body.startswith(LANE_FOLLOWUPS))
         or (session is None and body.startswith(BUILD_FOLLOWUP)))
 
@@ -1054,7 +1099,7 @@ def stamped_merge(body: object) -> str | None:
 def lane_post_merge(note: Mapping[str, Any]) -> bool:
     """Whether `note` is the lane's `Post-merge: ` followup: a failed target only a covering pass answers.
 
-    No close resolves it, asked (`resolve_followups`, a named followup) or not: a close comes
+    No close resolves it, asked (`resolve_actions`, a named followup) or not: a close comes
     before the target that checks it (sd:10407). It blocks no close and stays owed."""
     return machine_followup(note) and str(note["body"]).startswith(POST_MERGE_FOLLOWUP)
 
@@ -1075,7 +1120,7 @@ def post_merge_owed(connection: sqlite3.Connection, items: Collection[int]) -> l
     marks = ", ".join("?" for _ in numbers)
     found = connection.execute(
         "SELECT note.id, note.body FROM note JOIN item ON item.id = note.item "
-        "WHERE note.kind = 'followup' AND note.resolved_at IS NULL "
+        "WHERE note.kind = 'action' AND note.resolved_at IS NULL "
         "AND note.session = ? AND substr(note.body, 1, ?) = ? AND item.repo IN "
         f"(SELECT repo FROM item WHERE id IN ({marks}) AND repo IS NOT NULL) ORDER BY note.id",
         [LANE_SESSION, len(POST_MERGE_FOLLOWUP), POST_MERGE_FOLLOWUP, *numbers]).fetchall()
@@ -1104,7 +1149,7 @@ def resolve_post_merge(connection: sqlite3.Connection, items: Collection[int],
 def change_status(
     connection: sqlite3.Connection, item: int, target: str, *, who: str,
     reason: str | None = None, expected_revision: str | None = None, session: str | None = None,
-    followups: Collection[int] | None = None, resolve_followups: bool = False,
+    followups: Collection[int] | None = None, resolve_actions: bool = False,
 ) -> dict:
     """Move a task, followup, hand idea or active work item without bypassing delivery authority.
 
@@ -1112,12 +1157,12 @@ def change_status(
     A move to done always resolves the machine's followups, and never the
     lane's post-merge one (`lane_post_merge`, sd:10407). `followups` names the others a delivery settles; the rest stay
     open and owed (sd:9869). A hand close (`followups` None) refuses while any
-    other followup is open, naming each as `resolve followup N`, unless
-    `resolve_followups` is True, as `reporting.acknowledge` does.
+    other followup is open, naming each as `resolve action N`, unless
+    `resolve_actions` is True, as `reporting.acknowledge` does.
     """
     who = _text(who, "who")
-    if type(resolve_followups) is not bool:
-        raise WorkflowError("resolve_followups must be exactly True or False")
+    if type(resolve_actions) is not bool:
+        raise WorkflowError("resolve_actions must be exactly True or False")
     if reason is not None:
         reason = _text(reason, "reason")
     if not isinstance(target, str) or target not in STATUSES:
@@ -1175,11 +1220,11 @@ def change_status(
             raise TransitionRefused("work completion requires verified delivery or cancellation evidence")
         if target not in allowed_statuses(connection, item):
             # sd:5065: a report closes by acknowledgement; name that way out.
-            way_out = (f"; acknowledge report {item} instead, which can resolve its open followups too"
+            way_out = (f"; acknowledge report {item} instead, which can resolve its open actions too"
                        if row["kind"] == "report" and target == "done" else "")
             raise TransitionRefused(f"{row['kind']} item {item} cannot move to {target} through task controls{way_out}")
         if target == "done" and reason is None:
-            _refuse_unlanded_branch(state, item)
+            _refuse_unlanded_branch(connection, state, item)
         if row["status"] == "done":
             # A cancel receipt (sd:1005) belongs to the `done` it was written
             # with; a reopened task drops it, so a later plain `done` is not
@@ -1199,14 +1244,14 @@ def change_status(
             # question is not owed work: it waits on the operator's answer,
             # which a close does not give (pack sd:6329).
             open_followups = [note for note in state["notes"]
-                              if note["kind"] == "followup" and not note["resolved_at"]]
-            if followups is None and not resolve_followups:
+                              if note["kind"] == "action" and not note["resolved_at"]]
+            if followups is None and not resolve_actions:
                 blocking = [note["id"] for note in open_followups if not machine_followup(note)]
                 if blocking:
                     raise TransitionRefused(
-                        f"item {item} has open followups; resolve each first: " + "; ".join(f"resolve followup {note}" for note in blocking))
+                        f"item {item} has open actions; resolve each first: " + "; ".join(f"resolve action {note}" for note in blocking))
             owed = [note["id"] for note in open_followups if not lane_post_merge(note) and (
-                done_resolves(note) or (followups is None and resolve_followups)
+                done_resolves(note) or (followups is None and resolve_actions)
                 or note["id"] in (followups or ()))]
             for note in owed:
                 resolve_note(connection, note)
@@ -1217,7 +1262,7 @@ def change_status(
             # sd:9869: Today lists a done item's followup only when its close keeps it, in
             # `fields`, not in the close note's text, which a hand-written reason can forge.
             kept = [note["id"] for note in state["notes"]
-                    if note["kind"] == "followup" and not note["resolved_at"] and note["id"] not in owed]
+                    if note["kind"] == "action" and not note["resolved_at"] and note["id"] not in owed]
             _record_kept(connection, item, row["fields"], kept)
             if kept:
                 held = "kept open notes " + ", ".join(str(note) for note in kept)
