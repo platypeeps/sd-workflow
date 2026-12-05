@@ -889,6 +889,30 @@ class LaneFix(Fixture):
             self.assertIn("Retry takes a blocked or cancelled one", body["error"])
             self.assertEqual(self.queued(), 0)
 
+    def test_a_press_of_a_split_member_builds_it_alone(self):
+        """sd:12374: a lane-failed bundle split by hand, its lead and one member enqueued on another branch. A
+        press of the member left behind was Fix of the whole old bundle: it queued the members the other lane
+        entry delivers too, and set their items ready. It builds the pressed item alone, fresh."""
+        for finding in ("", "fix the lane's blocker"):
+            with self.subTest(finding=finding):
+                lead, rider, left = items = [self.ready(), self.ready(), self.ready()]
+                run = self.lane_failed(items, ident=f"e-failed-{lead}")
+                with self.connection:
+                    self.connection.execute(
+                        "INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
+                        (f"lane:v1:example/repo:e-split-{lead}", clock(), json.dumps(
+                            {"id": f"e-split-{lead}", "item": lead, "closes": [lead, rider],
+                             "branch": f"lead/sd-{lead}", "status": "pending", "expected_head": "b" * 40})))
+                queued = build.queue_again(self.connection, [left], who="operator", finding=finding)
+                self.assertEqual([row["item"] for row in queued], [left])
+                self.assertNotIn(run["build"], [row["id"] for row in queued], "a fresh build, not the bundle's")
+                self.assertEqual([item_state(self.connection, item)["item"]["status"] for item in items],
+                                 ["in_progress", "in_progress", "ready"])
+                self.assertEqual(self.lane_entry(f"e-split-{lead}")["status"], "pending")
+                self.assertEqual(self.builds_of(rider), 1, "no second build of a member the split entry delivers")
+                with self.connection:  # the next pass claims a bundle of its own
+                    self.connection.execute("UPDATE build SET status = 'cancelled' WHERE status = 'queued'")
+
     def test_fix_is_off_for_a_branch_no_build_run_holds_and_for_a_lead_that_moved_on(self):
         self.assertEqual(builds.lane_fix_state(self.connection, "build/night"),
                          {"allowed": False, "reason": "no build run holds branch build/night; send the finding to the "

@@ -1553,6 +1553,7 @@ def queue_again(connection, items: list[int], *, who: str, finding: str = "",
     with transaction(connection):
         leads, fixes, fresh = [], [], []
         held: set[int] = set()
+        split_off: set[int] = set()  # left behind by a hand split of a lane-failed bundle (sd:12374)
         # Each lane-failed run this press split, and every member of its bundle: the split settled each, so a
         # later one of them is done, whatever the order (review of build/sd-1306).
         freed: dict[str, set[int]] = {}
@@ -1599,6 +1600,11 @@ def queue_again(connection, items: list[int], *, who: str, finding: str = "",
                     if _waiting(connection, _sent_back(connection, state["run"])):
                         raise  # a Fix that waits on a dependency is no fresh Build either
                     members = []
+                    # Its lead rides another lane entry after a hand split: this item builds alone, fresh, its
+                    # in_progress the failed bundle's, not that entry's (sd:12374).
+                    if (rides_elsewhere(connection, state["item"], state["run"]["branch"])
+                            and not rides_elsewhere(connection, item, state["run"]["branch"])):
+                        split_off.add(item)
                 if item in [member["item"] for member in members]:
                     fixes += [] if state["run"] in fixes else [state["run"]]
                     continue
@@ -1690,11 +1696,12 @@ def queue_again(connection, items: list[int], *, who: str, finding: str = "",
                 # the press's transaction: set ready by hand first, auto-pickup queued it without the finding
                 # (sd:12051). `queue` still refuses one a build owns or a run holds, and that undoes this. Its
                 # lane entry or open pull request holds its work: a fresh build from main is empty (sd:11980).
-                if finding and state["item"]["status"] == "in_progress" and (
+                if finding and item not in split_off and state["item"]["status"] == "in_progress" and (
                         lane_waits(connection, item) or _pull_waits(connection, item)):
                     raise BuildRefused(f"sd:{item} is in_progress and its lane entry or open pull request holds "
                                        "its work; Fix or Retry it from the lane, or note the finding on it")
-                if state["item"]["status"] == "planning" or (finding and state["item"]["status"] == "in_progress"):
+                if state["item"]["status"] == "planning" or (
+                        (finding or item in split_off) and state["item"]["status"] == "in_progress"):
                     change_status(connection, item, "ready", who=who, expected_revision=state["revision"])
                 elif (state["item"]["status"] == "blocked" and item not in held
                       and (since := _build_blocked(connection, item)) is not None):
@@ -3891,8 +3898,15 @@ def _sent_back(connection, read: dict) -> list[dict]:
     members = [member for member in _members(connection, lead, "done")
                if connection.execute("SELECT status FROM item WHERE id = ?",
                                      (member["item"],)).fetchone()["status"] == "in_progress"
-               and _current(connection, member)]
+               and _current(connection, member) and not rides_elsewhere(connection, member["item"], read["branch"])]
     return members if members and members[0]["id"] == lead else []
+
+
+def rides_elsewhere(connection, item: int, branch: str | None) -> bool:
+    """Whether a live lane entry on a branch other than `branch` delivers `item`: a hand split moved it to that
+    entry, so a send-back of `branch`'s bundle would build it twice (sd:12374)."""
+    return any(entry.get("status") in reads.LANE_LIVE and isinstance(entry.get("branch"), str)
+               and entry["branch"] != branch for _key, _first, entry in reads.item_lane_entries(connection, item))
 
 
 def _send_back(connection, members: list[dict], finding: str, stamp: str, *, who: str, why: str, result: str,
