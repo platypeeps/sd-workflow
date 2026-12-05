@@ -3741,6 +3741,26 @@ class Landing(Lane):
         self.assertEqual(self.notes[-1][1], f"{removed}; the builder had stopped.")
         self.assertEqual(self.watched(1), ["pack sd:1 merged at c0ffeec0ffee"])  # gone: nothing left to do
 
+    def test_a_read_only_folder_in_build_output_leaves_no_half_removed_worktree(self) -> None:
+        """sd:11506: `git worktree remove` deleted every tracked file, then stopped at a folder it could not delete
+        in ignored build output; the lane kept a tree whose status read every file deleted. The watch finishes
+        the removal git began, so the tree, its entry and its branch all go."""
+        tree, head = self.topic()
+        git(tree, "config", "core.excludesFile", str(self.tmp / "ignore"))
+        (self.tmp / "ignore").write_text("target/\n", encoding="utf-8")
+        locked = tree / "target" / "debug" / "locked"
+        locked.mkdir(parents=True)
+        (locked / "build.o").write_text("object\n", encoding="utf-8")
+        locked.chmod(0o555)
+        self.addCleanup(lambda: locked.exists() and locked.chmod(0o755))
+        self.merge_lands(tree, 1, head)
+        self.drain()
+        lines = self.watched(1)
+        self.assertTrue(lines[-1].startswith("pack sd:1 Removed: worktree"), lines)
+        self.assertFalse(tree.exists())
+        self.assertNotIn(str(tree), git(self.repo, "worktree", "list", "--porcelain"))
+        self.assertEqual(git(self.repo, "branch", "--list", "topic"), "")
+
     def test_a_merged_worktree_whose_delivery_is_pending_is_kept_for_its_reconcile(self) -> None:
         """Review of sd:9923: `sd-ship reconcile` runs in the worktree the watch and the prune removed."""
         tree, head = self.topic()
@@ -12540,6 +12560,29 @@ class EnqueueFromBuild(SharedQueue):
         answer = self.enqueue("--build", str(self.build))
         self.assertEqual((answer["ok"], answer.get("code")), (False, sd_lane.HEAD_MOVED), answer)
         self.assertEqual((self.entries(), "push" in self.git_verbs), ([], False))
+
+    def test_a_lead_fix_commit_enqueues_with_expected_head(self) -> None:
+        """sd:12115: a lead fix commit after the build's pass left the record at the old head; `--build`
+        refused `head_moved` and refused `--expected-head` beside it, so the lead re-enqueued by --item."""
+        git(self.tree, "commit", "-q", "--allow-empty", "-m", f"fix: the lead's fix\n\nCloses: sd:{self.lead}")
+        fixed = git(self.tree, "rev-parse", "HEAD")
+        answer = self.enqueue("--build", str(self.build), "--expected-head", fixed[:12])
+        self.assertTrue(answer["ok"], answer)
+        [entry] = self.entries()
+        self.assertEqual((entry["item"], entry["closes"], entry["expected_head"], entry["body"]),
+                         (self.lead, [self.member], fixed, self.body_text))
+
+    def test_an_expected_head_the_worktree_is_not_at_refuses(self) -> None:
+        for name in ("0" * 40, "nonsense"):
+            with self.subTest(name):
+                answer = self.enqueue("--build", str(self.build), "--expected-head", name)
+                self.assertFalse(answer["ok"], answer)
+                self.assertIn("names no commit", answer["error"])
+                self.assertEqual(self.entries(), [])
+        git(self.tree, "commit", "-q", "--allow-empty", "-m", "fix: after the pass")
+        answer = self.enqueue("--build", str(self.build), "--expected-head", self.head)
+        self.assertEqual((answer["ok"], answer.get("code")), (False, sd_lane.HEAD_MOVED), answer)
+        self.assertEqual(self.entries(), [])
 
     def db(self, sql: str, *params: Any) -> None:
         import sd_db
