@@ -7590,13 +7590,10 @@ roles:
             review.record_lead_review(self.root, args, moved, dict(os.environ))
         self.assertIsNone(self.lead_record(), "a pass of a head HEAD moved from was recorded")
         self.assertIn("not recorded for lane prepare: Refusal: HEAD moved", said.getvalue())
-        # sd:12530: the one ready reader's complete pass is what the lane would run itself.
         short = {**result, "status": "clean", "review_shortfall": {"requested": 2, "eligible": 1}}
-        with contextlib.redirect_stderr(io.StringIO()):
-            review.record_lead_review(self.root, args, short, dict(os.environ))
-        self.assertEqual(self.lead_record()["status"], "clean", "the ready reader's clean pass was not recorded")
-        self.connection.execute("DELETE FROM state WHERE key = ?", (self.LEAD_KEY,))
-        self.connection.commit()
+        review.record_lead_review(self.root, args, short, dict(os.environ))
+        # sd:12530: a receipt cannot say the second reader is still unready when the lane reads it.
+        self.assertIsNone(self.lead_record(), "a pass one reader short of its policy was recorded")
         with patch.object(review.sd_lib, "import_sd_db", side_effect=OSError("disk full")), \
                 contextlib.redirect_stderr(io.StringIO()) as said:
             review.record_lead_review(self.root, args, {**result, "status": "clean"}, dict(os.environ))
@@ -7634,9 +7631,8 @@ roles:
             ("no database", said({}, (review.sd_lib, "import_sd_db",
                                       lambda: SimpleNamespace(module=None, problem="absent"))),
              "the workflow database module does not import: absent"),
-            ("short", said({"review_shortfall": {"requested": 2, "eligible": 1}, "completed_reviews": 0}),
-             "the review fell short of its policy: 0 of 1 requested reviews completed, shortfall "
-             '{"requested": 2, "eligible": 1}'),
+            ("short", said({"review_shortfall": {"requested": 2, "eligible": 1}}),
+             "the review fell short of its policy: 1 of 1 requested reviews completed"),
         ]
         with patch.object(review.sd_lib, "review_code_moved", lambda *_: ["sd-review"]):
             cases.append(("review code moved", said({"binding": {**binding, "tools": "0" * 40}}),

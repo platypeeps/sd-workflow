@@ -2540,7 +2540,7 @@ def covers_from(subject: Subject, args: argparse.Namespace, previous: dict[str, 
     if binding is not None and subject.scope == "branch" and not any(getattr(args, name, None) for name in UNRECORDED_OPTIONS[2:]):  # an unread binding is none
         if not getattr(args, "base", None):
             return subject.base
-        chained = (previous or {}).get("covers_from") if sd_lib.same_review_binding((previous or {}).get("binding"), binding) and not (previous or {}).get("review_shortfall") else None  # a short pass seeds no chain
+        chained = (previous or {}).get("covers_from") if sd_lib.same_review_binding((previous or {}).get("binding"), binding) else None
         if subject.delta:  # past a catch-up, from its fork, when the chain covered the reviewed head's own (sd:11510)
             return subject.delta["fork"] if chained == subject.delta["from"] else None
         return chained
@@ -3124,7 +3124,7 @@ def finish_review(result: dict[str, Any], outcomes: Sequence[Outcome], reviewed:
         status = "advisory" if disposed else "clean" if reviewed else "skipped"
     result.update(outcomes=[outcome.outcome_report() for outcome in outcomes], findings=disposed,
                   completed_reviews=len(reviewed), reviewed_by=reviewed, remaining=remaining, status=status,
-                  covers_from=None if incomplete else result.get("covers_from"))  # a short pass keeps its base for the receipt; `covers_from` refuses to chain it (sd:9769, sd:12530)
+                  covers_from=None if incomplete or result.get("review_shortfall") else result.get("covers_from"))  # a short pass seeds no chain (sd:9769)
     return result
 
 
@@ -3395,7 +3395,7 @@ def unrecorded_reason(result: dict[str, Any], head: str, current: str, branch: s
     requested, completed = result.get("requested_reviews", 0), result.get("completed_reviews", 0)
     moved = sd_lib.review_binding_moved(reviewed, binding)
     for failed, reason in (
-            (not 1 <= requested <= completed, f"the review fell short of its policy: {completed} of "
+            (not 1 <= requested <= completed or short, f"the review fell short of its policy: {completed} of "
              f"{requested} requested reviews completed{', shortfall ' + json.dumps(short) if short else ''}"),
             (not current, "origin is not one github.com repository, or HEAD does not read"),
             (current != head, f"HEAD moved from {head[:12]} to {current[:12]}"), (not branch, "HEAD is on no branch"),

@@ -390,21 +390,12 @@ class FixReviewTests(ReviewFixture):
         self.assertEqual(result["status"], "blocking")
         self.assertIsNone(result["covers_from"], "a pass one reader short still covers the branch")
 
-    def test_a_pass_short_of_its_policy_depth_keeps_its_base_but_seeds_no_chain(self):
-        """sd:12530: a clean pass by the one ready reader keeps the base it read, so it can be the lane
-        receipt; a verify pass chained from it still covers nothing (sd:9769)."""
+    def test_a_pass_short_of_its_policy_depth_covers_nothing(self):
+        """Review of sd:9769: `requested_reviews` is capped to the readers left; the shortfall is not a full pass."""
         answered = sd_review.Outcome("codex", sd_review.CLEAN, (), "", (), ())
         result = sd_review.finish_review({"severity_floor": "medium", "requested_reviews": 1, "covers_from": "a" * 40,
                                           "review_shortfall": {"requested": 2, "eligible": 1}}, [answered], ["codex"])
-        self.assertEqual(result["covers_from"], "a" * 40, "a complete pass of the ready reader lost its base")
-        root, first = self.branch()
-        full = sd_review.review(root, namespace(scope="branch"), FakeRunner(), self.environment(), self.chatgpt_home())
-        report = self.tmp / "prior.json"
-        report.write_text(json.dumps({**full, "review_shortfall": {"requested": 2, "eligible": 1}}))
-        self.commit(root, "fix.py", "fix = True\n")
-        chained = sd_review.review(root, namespace(scope="branch", base=first, verify_report=str(report)),
-                                   FakeRunner(), self.environment(), self.chatgpt_home())
-        self.assertIsNone(chained["covers_from"], "a pass one reader short extended the chain")
+        self.assertIsNone(result["covers_from"], "a pass one provider short of its policy covers the branch")
 
     def test_a_verify_pass_keeps_the_branch_s_copilot_requirement(self):
         """Review of sd:9769: a small fix's tier must not drop the Copilot review the branch's tier required."""
