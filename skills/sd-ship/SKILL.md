@@ -121,6 +121,7 @@ The sd-workflow checkout's `WORKFLOW.md`, section **Parallel work**, is the rule
    Enqueue refuses `line_too_long` for a title over 63 characters, or a body or branch commit line over 72, outside a code fence or a bare URL.
    Another repository's history imported whole (`git subtree add`, `git merge --allow-unrelated-histories`) is not the branch's: its commits skip the line, convention and attribution checks and close nothing; the import's merge commit is checked.
    Git's default merge subject names the branch and can pass 72; merge main with `git merge --no-ff -m "chore: merge origin/main" origin/main`, and the refusal says so.
+   Under a `rebase` policy, rebase onto main instead; prepare refuses `merge_method_not_allowed` before it publishes when GitHub disables the policy's merge method (sd:12251).
    Enqueue refuses `title_not_conventional` for a title that is not a Conventional Commits header, `<type>[(<scope>)][!]: <summary>`, with a `@commitlint/config-conventional` type.
    Enqueue refuses `head_moved` for a head the worktree or `origin/<branch>` moved past, and a docs lint failure the branch adds, before it pushes.
    An `--associate-only` claim closes nothing.

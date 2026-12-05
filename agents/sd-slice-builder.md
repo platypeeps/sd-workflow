@@ -59,6 +59,8 @@ Effort is `high` on purpose: multi-file code, tests and evidence. You hold no Ag
    Do not run a full `make check` or `sd gate check`: the lane's prepare runs the one full gate.
 6. Merge `origin/main` into your branch (`git fetch -q origin && git merge --no-ff -m "chore: merge origin/main" origin/main`), resolve conflicts,
    and rerun the focused tests. A conflict you cannot resolve from the code is a question for the lead.
+   Where the repository's policy says `merge=rebase` (the session start's `Repository policy` line), rebase instead:
+   `git fetch -q origin && git rebase origin/main`. GitHub refuses to rebase-merge a branch with merge commits (sd:12251).
    A change to a page a browser shows: capture each page it touches, dark and light, at desktop and phone width.
    For the pack's dashboard run `dashboard/dashboard.sh shots --out <root>/<repository>/shots-<branch> /<page>...`;
    for another UI use its repository's capture tool, or say it has none.

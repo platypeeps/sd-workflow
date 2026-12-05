@@ -2128,6 +2128,22 @@ roles:
                 self.merge()
         self.assertNotEqual(self.remote.pull(1).state, "MERGED")
 
+    def test_prepare_refuses_a_method_github_disables_before_it_publishes(self):
+        """sd:12251. A rebase-only repository whose policy said squash published a pull request, was
+        reviewed and approved, and refused only at merge; prepare now refuses first, naming the methods
+        GitHub allows."""
+        route = self.double._route
+        def rebase_only(method, path, body):
+            code, value = route(method, path, body)
+            if method == "GET" and path == f"/repos/{self.remote.slug}":
+                value.update(allow_squash_merge=False, allow_merge_commit=False)
+            return code, value
+        with patch.object(self.double, "_route", rebase_only):
+            with self.assertRaisesRegex(ship.Refusal, "allows only rebase") as caught:
+                self.delivering()
+        self.assertEqual(caught.exception.workflow["blocker"]["code"], "merge_method_not_allowed")
+        self.assertEqual(self.remote.pull_requests, {})
+
     def test_the_squash_message_takes_the_declared_convention(self):
         """sd:6715, run 210 blocker. The squash subject's alias type is rewritten before GitHub writes it; a
         squash message the convention still refuses (no footer) refuses the merge, naming the rule."""

@@ -2255,6 +2255,7 @@ class Ship(SharedReview):
         base = metadata.get("default_branch")
         if not base or self.branch == base:
             raise Refusal("prepare requires a feature branch distinct from the remote default")
+        method_disabled(metadata, self.merge_method())  # before review, not at merge (sd:12251)
         # A fetch updates only this clone's remote refs; never merge or rebase
         # an operator's checkout implicitly to make a check pass.
         git(self.root, "fetch", "--no-tags", "origin", f"refs/heads/{base}:refs/remotes/origin/{base}")
@@ -4636,6 +4637,20 @@ def refuse_unready(ready: dict) -> None:
                       code="merge_method_not_allowed", boundary="policy", state="operator_decision",
                       next_action="Allow that method on GitHub, or declare a merge_method it allows.",
                       details={"readiness": ready})
+
+
+def method_disabled(metadata: dict, method: str) -> None:
+    """Refuse `method` when GitHub says the repository disables it (sd:12251); a field it does not report
+    leaves the answer to merge's own check (`refuse_unready`)."""
+    if metadata.get(ALLOW_FIELD[method]) is not False:
+        return
+    allowed = [name for name, field in ALLOW_FIELD.items() if metadata.get(field) is True]
+    raise Refusal(f"this repository's policy merges by {method}, which GitHub disables here; GitHub allows "
+                  f"only {', '.join(allowed) or 'no method it reported'}, so the pull request could not merge",
+                  code="merge_method_not_allowed", boundary="policy", state="operator_decision",
+                  next_action="Declare a merge_method GitHub allows with `sd-db repo declare <path> policy`, "
+                              "then prepare again; a rebase policy keeps the branch linear.",
+                  details={"method": method, "allowed": allowed})
 
 
 def send_merge(api: GitHub, ready: dict, method: str) -> str:
