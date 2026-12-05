@@ -3233,6 +3233,18 @@ answer({}); await flush(); R.after = c.when(C.get('cron:digest'));""", doc, view
         self.assertIn("a save of this routine is still pending", out["R"]["during"])
         self.assertIs(out["R"]["after"], True)
 
+    def test_a_direct_second_run_while_a_save_is_pending_posts_nothing(self):
+        """Lane review: a still-rendered button and the palette call run() without `when`, so the save itself refuses
+        while one of that routine is in flight."""
+        item, doc = self.doc()
+        out = self.run_page("""const c = cmd('routine.edit'), o = C.get('cron:digest'); let answer; const posts = [];
+window.shell.post = (p, b) => { posts.push(p); return new Promise(res => { answer = res; }); };
+c.run(o, { body: '# First\\n' }); let second = null;
+Promise.resolve().then(() => c.run(o, { body: '# Second\\n' })).catch(e => { second = e.message; }); await flush();
+R.posts = posts.length; R.second = second; answer({}); await flush();""", doc, view="jobs")
+        self.assertEqual(out["R"]["posts"], 1)
+        self.assertIn("still pending", out["R"]["second"])
+
     def test_a_draft_stays_with_its_routine_when_the_job_names_another(self):
         """Lane review: a failed save's draft, keyed by job, overwrote the prompt of the routine the job named next."""
         item, doc = self.doc()

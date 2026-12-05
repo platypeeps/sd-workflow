@@ -545,6 +545,8 @@ function human(schedule) {
     // The field is raw: what was typed is the body. A textarea turns CR LF and CR into LF, so the stored body is
     // compared after the same step: an untouched confirm posts nothing (sd:11887 review).
     const r = o.routine, body = values?.body ?? '';
+    // A still-rendered button and the palette call run() without `when`: the save itself refuses a second (lane review).
+    if (SAVING.has(r.item)) return Promise.reject(Object.assign(new Error('a save of this routine is still pending: wait for its answer'), { status: 409 }));
     if (body === r.body.replace(/\r\n?/g, '\n')) return Promise.reject(Object.assign(new Error('the body is the same'), { status: 400 }));
     const big = tooLarge(r, body);
     if (big) return reopen(o, body, big).then(() => { throw Object.assign(new Error(big), { status: 413 }); });
