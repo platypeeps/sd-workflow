@@ -63,7 +63,7 @@ class TheSweep(unittest.TestCase):
         self.assertIn(f"{reporting.RECOVERED}disk-check:r2 on box ended {LATER}; needs-you sweep",
                       self.last_status_note(item))
         self.assertEqual([row["item"] for row in out["closed"]], [item])
-        self.assertIsNone(self.db.execute("SELECT 1 FROM note WHERE item = ? AND kind = 'followup'"
+        self.assertIsNone(self.db.execute("SELECT 1 FROM note WHERE item = ? AND kind = 'action'"
                                           " AND resolved_at IS NULL", (item,)).fetchone())
 
     def test_a_report_with_no_clean_run_since_stays_open(self):
@@ -99,7 +99,7 @@ class TheSweep(unittest.TestCase):
 
     def test_a_cleared_report_with_a_persons_followup_stays_open(self):
         item = self.report()
-        add_note(self.db, item, "followup", "check the disk by hand", session="operator")
+        add_note(self.db, item, "action", "check the disk by hand", session="operator")
         self.chain()
         out = self.sweep()
         self.assertEqual(self.status(item), "planning")
@@ -331,9 +331,9 @@ class TheSweep(unittest.TestCase):
         reached done another way, and nothing says it was addressed.
         """
         before, after = self.task(), self.task("done")
-        early = add_note(self.db, before, "followup", "send the summary", session="operator")
+        early = add_note(self.db, before, "action", "send the summary", session="operator")
         transition(self.db, before, "done", who="operator")
-        late = add_note(self.db, after, "followup", "send the summary", session="operator")
+        late = add_note(self.db, after, "action", "send the summary", session="operator")
         out = self.sweep()
         self.assertEqual((self.note(early)["resolved_at"], self.note(late)["resolved_at"]), (None, None))
         self.assertEqual([row for row in out["closed"] + out["kept"] if row["kind"] == "followup"], [])

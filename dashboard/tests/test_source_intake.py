@@ -150,7 +150,7 @@ class SourceIntake(BrowserSession):
         self.assertTrue(work.is_relative_to(self.home / "worktrees"), work)
         self.assertEqual(git(work, "branch", "--show-current"), answer["branch"])
         self.assertEqual(git(work, "rev-parse", "HEAD^"), self.before[0])
-        self.assertTrue(git(work, "log", "-1", "--format=%B").rstrip().endswith("Authored-with: script"))
+        self.assertIn("Authored-with: script", git(work, "log", "-1", "--format=%B").splitlines())
         item = writes.item_by_external(self.connection, "task-ref", f"source-intake:{answer['branch'].split('/')[1]}")
         self.assertEqual(item["id"], answer["item"])
         self.assertEqual(item["repo"], str(self.reading))
@@ -158,11 +158,48 @@ class SourceIntake(BrowserSession):
         self.assertEqual(argv[:4], ["-C", str(work), "lane", "enqueue"])
         self.assertEqual(argv[argv.index("--item") + 1], str(answer["item"]))
         # Lane enqueue refuses a title that is not a Conventional Commits header (pack sd:6059).
-        self.assertRegex(argv[argv.index("--title") + 1], r"^docs: Add 1 source to .*'s ledger$")
+        self.assertRegex(argv[argv.index("--title") + 1], r"^docs\(sources\): add 1 source to research/reading$")
         self.assertIn("--deliver", argv)
         self.assertIn(f"sd:{answer['item']}", Path(argv[argv.index("--body-file") + 1]).read_text())
         self.assertTrue(answer["enqueued"])
         self.assertEqual(answer["added"], [{"kind": "url", "title": "The Spec - v2", "key": "https://example.test/spec"}])
+        self.assertCheckoutUntouched()
+
+    def test_a_long_title_still_passes_the_lane_line_check(self):
+        """sd:11631: a 120-character title made a 139-character body line and a 101-character commit line, so
+        `lane enqueue` refused every add. Title, commit and body now fit; the commit closes its item."""
+        long = " ".join(["Benchmark"] * 12)[:120]
+        self.fetch.return_value = TITLED.replace("The Spec | v2", long)
+        status, _, answer = self.intake(urls=["https://example.test/spec"])
+        self.assertEqual(status, 200, answer)
+        argv = self.ship.read_text().splitlines()
+        title = argv[argv.index("--title") + 1]
+        self.assertEqual(title, "docs(sources): add 1 source to research/reading")
+        message = git(Path(answer["worktree"]), "log", "-1", "--format=%B")
+        self.assertEqual(message.splitlines()[0], title)
+        self.assertIn(f"Closes: sd:{answer['item']}", message.splitlines())
+        body = Path(argv[argv.index("--body-file") + 1]).read_text()
+        for text in (message, body):
+            self.assertEqual([line for line in text.splitlines() if len(line) > 72], [])
+        self.assertIn("Benchmark", body)
+
+    def test_a_failed_commit_after_the_filing_notes_the_item_and_leaves_nothing(self):
+        """sd:11631: the item is filed before the commit its trailer names; a failed commit says so on it."""
+        real = source_intake._git
+
+        def failing(directory, *args):
+            if args[:1] == ("commit",):
+                raise workflow.WorkflowError("commit refused")
+            return real(directory, *args)
+
+        with patch("sd_dashboard.source_intake._git", side_effect=failing):
+            status, _, answer = self.intake(urls=["https://example.test/spec"])
+        self.assertEqual(status, 400, answer)
+        filed = self.connection.execute("SELECT id FROM item WHERE external_id LIKE 'source-intake:%'").fetchone()
+        notes = [note["body"] for note in workflow.item_state(self.connection, filed["id"])["notes"]
+                 if note["kind"] == "comment"]
+        self.assertTrue(any(note.startswith("Not committed:") for note in notes), notes)
+        self.assertNothingLeft()
         self.assertCheckoutUntouched()
 
     def test_a_page_without_a_title_is_named_by_its_host_and_path(self):

@@ -39,7 +39,7 @@ NOW = datetime(2026, 9, 12, tzinfo=UTC)
 FILED = "2026-09-09T00:00:00+00:00"
 
 ATTENTION = "it needs attention, which waits for a person"
-FOLLOWUP = "it has an unresolved followup"
+FOLLOWUP = "it has an unresolved action"
 RECORD = "an operator record, not a run report"
 UNREADABLE = "its fields are not valid JSON, so it cannot say it is clean"
 LATE = "its run ended after the job's newest recorded tick"
@@ -65,7 +65,7 @@ class Store(unittest.TestCase):
         item = create_item(self.db, kind="report", title=f"{job}: run report", status=status,
                            source="cron-report", external_id=f"{job}:run", fields=fields, created_at=created_at)
         if attention:
-            add_note(self.db, item, "followup", f"Review {job} findings.", session="cron")
+            add_note(self.db, item, "action", f"Review {job} findings.", session="cron")
         return item
 
     def fixture(self):
@@ -73,7 +73,7 @@ class Store(unittest.TestCase):
         self.clean = [self.report(job="alpha"), self.report(job="beta")]
         self.attention = self.report(job="gamma", attention=True)
         self.followed = self.report(job="delta")
-        self.followup = add_note(self.db, self.followed, "followup", "look at this", session="alex")
+        self.followup = add_note(self.db, self.followed, "action", "look at this", session="alex")
         self.record = self.report(job="reports-acknowledge", record="reports-acknowledge")
         self.later = self.report(job="epsilon", created_at="2026-09-10T00:00:01+00:00")
         self.done = self.report(job="zeta", status="done")
@@ -322,7 +322,7 @@ class TheApply(Store):
         self.assertEqual(before, self.dump())
 
     def test_a_followup_after_the_preview_makes_the_plan_stale(self):
-        add_note(self.db, self.clean[0], "followup", "wait", session="alex")
+        add_note(self.db, self.clean[0], "action", "wait", session="alex")
         self.assertStale(self.plan)
 
     def test_a_single_acknowledge_after_the_preview_makes_the_plan_stale(self):
@@ -436,7 +436,7 @@ class TheSelectionIsNeverWiderThanRetention(unittest.TestCase):
             record["id"] = create_item(connection, kind="report", title=f"job-{number}: run report",
                                        status=record["status"], fields=fields, created_at=stamp)
             if record["followup"]:
-                note = add_note(connection, record["id"], "followup", "look", session="fixture")
+                note = add_note(connection, record["id"], "action", "look", session="fixture")
                 if record["followup"] == "resolved":
                     resolve_note(connection, note)
             records.append(record)
@@ -489,7 +489,7 @@ class AReplayAfterABulkAcknowledge(Store):
                                          source_path=str((self.root / "b.log").resolve()),
                                          attention_basis="not supplied by the job")
         self.assertEqual(recovered["item"]["created_at"], "2026-09-10T00:15:00+00:00")
-        followup, = [note["id"] for note in failed["notes"] if note["kind"] == "followup"]
+        followup, = [note["id"] for note in failed["notes"] if note["kind"] == "action"]
         resolve_note(self.db, followup)
         before = reporting.cutoff("2026-09-11")
         preview = reporting.clean_reports(self.db, before=before, now=NOW)

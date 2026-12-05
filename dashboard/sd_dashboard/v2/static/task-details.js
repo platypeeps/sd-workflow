@@ -295,10 +295,10 @@
       return html`<section aria-live="polite">${head}${filed}${preview}${r.reason ? html`<p class="why">${r.reason}</p>` : ''}${unread}${C.bar(`issue:${r.id}`)}</section>`;
     }
     // note.resolve: one declaration, copied on every page that lists followups (Tasks, Today; commands.md § Shared declarations).
-    const NOTE_RESOLVE = done => ({ id: 'note.resolve', on: 'note', label: 'Resolve', key: 'v', risk: 'confirm', icon: 'check', primary: o => o.kind === 'followup' && !o.resolved,
-      does: 'Closes this followup; nothing reopens it.',
-      when: o => o.kind !== 'followup' ? `a ${o.kind} note has nothing to resolve` : o.resolved ? `resolved ${o.resolved.slice(0, 10)}` : true,
-      cli: o => `sd note resolve ${o.note}`, consequence: () => 'Closes the followup. Nothing reopens it.',
+    const NOTE_RESOLVE = done => ({ id: 'note.resolve', on: 'note', label: 'Resolve', key: 'v', risk: 'confirm', icon: 'check', primary: o => o.kind === 'action' && !o.resolved,
+      does: 'Closes this action; nothing reopens it.',
+      when: o => o.kind !== 'action' ? `a ${o.kind} note has nothing to resolve` : o.resolved ? `resolved ${o.resolved.slice(0, 10)}` : true,
+      cli: o => `sd note resolve ${o.note}`, consequence: () => 'Closes the action. Nothing reopens it.',
       run: o => done(o) });
     const rowOr = (o, f) => { const t = T(o); return t ? f(t) : 'no CLI: the task is no longer listed'; };
     const coarse = matchMedia('(pointer: coarse)');
@@ -351,38 +351,38 @@
         return landing(moveTo(t.key, 'done', { sent: r => { from = r.status; }, check: completeOn, wait: true }),
           v => `${label(t)} ${slabel(from)} → Done · ${next(v)} · ${cliMove(t, 'done')}`); } };
     // sd:10429: a Done the library refuses on a person's open followups (workflow.change_status, sd:10407) names each as
-    // `resolve followup N`. REFUSED keeps that text by item, so Details show it with each followup's Resolve and Done,
-    // resolve all, the dashboard's `sd task status N done --resolve-followups`. A landed close or a later Done clears it.
-    const REFUSED = {}, SHOWN = {}, OPEN_FOLLOWUPS = /^item \d+ has open followups; /;
+    // `resolve action N`. REFUSED keeps that text by item, so Details show it with each followup's Resolve and Done,
+    // resolve all, the dashboard's `sd task status N done --resolve-actions`. A landed close or a later Done clears it.
+    const REFUSED = {}, SHOWN = {}, OPEN_FOLLOWUPS = /^item \d+ has open actions; /;
     function waits(t, s, e) {
       if (s !== 'done') return;
       if (e && OPEN_FOLLOWUPS.test(e.message || '')) { REFUSED[t.id] = e.message; redrawDet(t.id); } else delete REFUSED[t.id];
     }
-    const openFollowups = d => d ? d.notes.filter(n => n.kind === 'followup' && !n.resolved) : [];
-    const resolveAllOn = t => { if (repeats(t)) return 'it repeats: resolve each followup, then Done → next occurrence';
+    const openFollowups = d => d ? d.notes.filter(n => n.kind === 'action' && !n.resolved) : [];
+    const resolveAllOn = t => { if (repeats(t)) return 'it repeats: resolve each action, then Done → next occurrence';
       const d = detOf(t), L = legal(t, 'done'); if (!L.ok) return L.reason;
-      return !d ? 'its followups were not read for this row' : openFollowups(d).length ? true : 'it has no open followup; Status → Done closes it'; };
-    const cliResolveAll = t => `${cliMove(t, 'done')} --resolve-followups`;
+      return !d ? 'its actions were not read for this row' : openFollowups(d).length ? true : 'it has no open action; Status → Done closes it'; };
+    const cliResolveAll = t => `${cliMove(t, 'done')} --resolve-actions`;
     const DONE_RESOLVE = { id: 'item.done.resolve', on: 'item', label: 'Done, resolve all', risk: 'confirm', executes: true,
-      does: 'Moves the task to Done and resolves every open followup on it.',
+      does: 'Moves the task to Done and resolves every open action on it.',
       when: o => { const t = T(o); return t ? resolveAllOn(t) : 'the task is no longer listed'; },
       cli: o => rowOr(o, cliResolveAll),
       // The ids the confirm lists are the ids the write names (SHOWN), never those open as it leaves: the server
       // refuses a person's followup the list does not name (server._done_resolving, review of sd:10429).
       consequence: o => { const t = T(o), ids = openFollowups(detOf(t)).map(n => n.id); SHOWN[t.id] = ids;
-        return `Resolves followup${ids.length === 1 ? '' : 's'} ${ids.join(', ')} and moves ${label(t)} to Done. Nothing reopens a resolved followup, so there is no Undo.`; },
+        return `Resolves action${ids.length === 1 ? '' : 's'} ${ids.join(', ')} and moves ${label(t)} to Done. Nothing reopens a resolved action, so there is no Undo.`; },
       run: o => { const t = must(o), ids = SHOWN[t.id]; delete SHOWN[t.id];
-        if (!ids || !ids.length) return Promise.reject(new Error('the followups to resolve were not shown; run Done, resolve all again'));
-        return landing(write(t.key, x => `/api/items/${x.id}/status`, { status: 'done', resolve_followups: ids }, { seconds: WRITE_SECONDS, check: resolveAllOn })
+        if (!ids || !ids.length) return Promise.reject(new Error('the actions to resolve were not shown; run Done, resolve all again'));
+        return landing(write(t.key, x => `/api/items/${x.id}/status`, { status: 'done', resolve_actions: ids }, { seconds: WRITE_SECONDS, check: resolveAllOn })
           .then(v => { delete REFUSED[t.id]; redrawDet(t.id); host.landed?.(t.key); return v; }),
-          () => `${label(t)} → Done, followups resolved · ${cliResolveAll(t)}`); } };
+          () => `${label(t)} → Done, actions resolved · ${cliResolveAll(t)}`); } };
     // The refusal in Details: its text, each open followup with its Resolve, and Done, resolve all.
     function doneWaits(t) {
       const why = REFUSED[t.id], open = openFollowups(detOf(t));
       if (!why || t.status === 'done' || !open.length) return '';
-      return html`<section class="done-waits" aria-live="polite"><h3>Done waits on ${plural(open.length, 'open followup')}</h3>
+      return html`<section class="done-waits" aria-live="polite"><h3>Done waits on ${plural(open.length, 'open action')}</h3>
         <p class="why">${why}</p>
-        <ol class="rec">${open.map(n => html`<li data-note="${String(n.id)}"><span><b>followup ${String(n.id)}</b> ${n.body}</span>${C.rowActions('note:' + n.id)}</li>`)}</ol>
+        <ol class="rec">${open.map(n => html`<li data-note="${String(n.id)}"><span><b>action ${String(n.id)}</b> ${n.body}</span>${C.rowActions('note:' + n.id)}</li>`)}</ol>
         <div class="actions"><button class="btn risky" type="button" data-cmd="${DONE_RESOLVE.id}" data-obj="${t.key}">${DONE_RESOLVE.label}</button></div></section>`;
     }
     // An edit's Undo sets back the fields it changed (`keep`, the row's names), as they were when the edit was sent, at the
@@ -779,7 +779,7 @@
       // The item's cost (sd:6031): each build's spent cost rows, `~` when any is an estimate (`bound`); no cap.
       const spent = x => ({ usd: x.builds.reduce((n, a) => n + (a.usd || 0), 0), estimated: x.builds.some(a => a.estimated) });
       const cost = a => `${a.estimated ? '~' : ''}$${Number(a.usd).toFixed(2)}`;
-      const open = d.notes.filter(n => n.kind === 'followup' && !n.resolved).length;
+      const open = d.notes.filter(n => n.kind === 'action' && !n.resolved).length;
       const docs = d.documents || [];
       return html`${desc}${baseOf(t, d)}${pull(d)}${waitsOn(t, d.blocked_by || [])}
         <h3>Documents ${src('Documents', `The files linked to this task: its path, its work folder, design files that name sd:${t.id}, and paths its notes name.`)}</h3>
@@ -788,8 +788,8 @@
         ${experiment(t, d.experiment)}
         <h3>Status history ${src('Status history', 'Every status change, from the task\'s history.', `sd task show ${t.id} --json`)}</h3>
         ${d.history.length ? html`<ol class="rec">${d.history.map(n => html`<li><time class="rel" datetime="${n.at}"></time><span>${n.body}</span></li>`)}</ol>` : html`<p class="why">This item has never changed status.</p>`}
-        <h3>Notes <span class="n">${plural(d.notes.length, 'note')} · ${open} open ${plural.word(open, 'followup')}</span> ${src('Notes', 'Every note on this task but its status changes.', `sd task show ${t.id} --json`)}</h3>
-        ${d.notes.length ? html`<ol class="rec">${d.notes.map(n => html`<li data-note="${String(n.id)}"><time class="rel" datetime="${n.at}"></time><span><b>${n.kind}</b>${n.kind === 'followup' ? (n.resolved ? ' · resolved' : ' · open') : ''} ${n.body}</span>${C.rowActions('note:' + n.id)}</li>`)}</ol>` : html`<p class="why">No notes on this item.</p>`}
+        <h3>Notes <span class="n">${plural(d.notes.length, 'note')} · ${open} open ${plural.word(open, 'action')}</span> ${src('Notes', 'Every note on this task but its status changes.', `sd task show ${t.id} --json`)}</h3>
+        ${d.notes.length ? html`<ol class="rec">${d.notes.map(n => html`<li data-note="${String(n.id)}"><time class="rel" datetime="${n.at}"></time><span><b>${n.kind}</b>${n.kind === 'action' ? (n.resolved ? ' · resolved' : ' · open') : ''} ${n.body}</span>${C.rowActions('note:' + n.id)}</li>`)}</ol>` : html`<p class="why">No notes on this item.</p>`}
         <h3>Builds${d.builds.length ? html` <span class="n">${cost(spent(d))} spent</span>` : ''} ${src('Builds', 'Agent runs on this task, with what each cost; ~ marks an estimate.', 'sd builds list --json')}</h3>
         ${d.builds.length ? html`<ol class="rec">${d.builds.map(a => html`<li><span class="mono">#${String(a.id)}</span><span>${a.role} · ${a.provider || 'no provider'} · <b>${a.status}</b>${a.usd ? ` · ${cost(a)}` : ''}${a.ended ? html` · ended <time class="rel" datetime="${a.ended.replace('+00:00', 'Z')}"></time>` : ''}${a.cancel.allowed ? '' : html`<br><small>sd builds cancel: ${a.cancel.reason}</small>`}</span>${C.rowActions('asg:' + a.id)}</li>`)}</ol>` : html`<p class="why">No build has run on this item.</p>`}
         <h3>Artifact ${src('Artifact', 'The file, repo and branch this task points to.', `sd task show ${t.id} --json`)}</h3>

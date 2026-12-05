@@ -113,6 +113,8 @@ class ShipDouble(GitHubDouble):
         self.admin = True
         self.moved = False
         self.lose_merge = False
+        #: Raised by the merge `PUT` before it merges anything: a GitHub fault, not a lost answer (sd:12215).
+        self.fail_merge = None
         self.lose_create = False
         self.no_create_result = False
         self.statuses = []
@@ -256,6 +258,8 @@ class ShipDouble(GitHubDouble):
             return 200, value
         if method == "PUT" and path.endswith("/merge"):
             number = int(path.split("/")[-2])
+            if self.fail_merge is not None:
+                raise self.fail_merge
             pull = self.remote.pull(number)
             if self.moved:
                 self.remote.commit_on(pull.head, "raced\n\nAuthored-with: human", files={"raced.py": "changed\n"})
@@ -3406,6 +3410,11 @@ roles:
                     self.merge()
                 self.assertEqual(caught.exception.workflow["blocker"]["code"], "review_threads_unread")
                 self.assertIn("review threads on #1 could not be read", str(caught.exception))
+                # sd:12215: only the read GitHub failed (a 5xx) is the lane's to retry in place.
+                import sd_ship_workflow
+                self.assertEqual(sd_ship_workflow.transient_github(
+                    {"ok": False, "error": str(caught.exception), "workflow": caught.exception.workflow}),
+                    isinstance(answer, RemoteRefusal))
         self.assertEqual(self.remote.pull(1).state, "OPEN")
 
     def test_an_unresolved_thread_past_the_first_page_refuses_the_merge(self):
@@ -3638,6 +3647,34 @@ roles:
         self.assertNotEqual(self.remote.pull(1).state, "MERGED")
         self.assertEqual(self.connection.execute("SELECT status FROM item WHERE id=?", (self.item,)).fetchone()[0], "in_progress")
 
+    def test_a_merge_put_github_failed_transiently_refuses_as_the_put_did(self):
+        """sd:12215: a 500 from the merge `PUT` answered "GitHub has not confirmed this pull request merged",
+        not retryable, so the lane's in-place retry never saw a transient fault. The refusal is the `PUT`'s
+        own, in the shape the lane reads, and a rerun at the same head lands."""
+        import sd_ship_workflow
+        self.prepare()
+        for fault in (RemoteRefusal(500, "diff temporarily unavailable"), RemoteRefusal(503, "service unavailable")):
+            with self.subTest(fault=fault.status):
+                self.double.fail_merge = fault
+                with self.assertRaises(ship.Refusal) as caught:
+                    self.merge()
+                answer = {"ok": False, "error": str(caught.exception), "workflow": caught.exception.workflow}
+                self.assertTrue(sd_ship_workflow.transient_github(answer), answer)
+                self.assertEqual(self.remote.pull(1).state, "OPEN")
+        self.double.fail_merge = None
+        self.assertEqual(self.merge()["phase"], "merged")
+        self.assertEqual(len([call for call in self.remote.calls if call.method == "PUT"]), 3)
+
+    def test_a_merge_put_github_refused_outright_is_not_transient(self):
+        """A 4xx is GitHub's word that it merged nothing: the refusal stays as it was, and the lane fails at once."""
+        import sd_ship_workflow
+        self.prepare()
+        self.double.fail_merge = RemoteRefusal(405, "Pull Request is not mergeable")
+        with self.assertRaisesRegex(ship.Refusal, "has not confirmed this pull request merged") as caught:
+            self.merge()
+        self.assertFalse(sd_ship_workflow.transient_github(
+            {"ok": False, "error": str(caught.exception), "workflow": caught.exception.workflow}))
+
     def test_lost_merge_response_reconciles_without_a_second_merge(self):
         self.prepare()
         self.double.lose_merge = True
@@ -3861,16 +3898,16 @@ roles:
         own blockers; no line of its message, a `Settles:` trailer included,
         resolves another (class pass after round 7)."""
         self.task_item("task")
-        waiting = sd_db.add_note(self.connection, self.item, "followup", "Waits on the reviewer's reply")
-        sd_db.add_note(self.connection, self.item, "followup", "Lane failed in prepare at aaaaaaaaaaaa: gate red",
+        waiting = sd_db.add_note(self.connection, self.item, "action", "Waits on the reviewer's reply")
+        sd_db.add_note(self.connection, self.item, "action", "Lane failed in prepare at aaaaaaaaaaaa: gate red",
                        session=ship.sd_lane.LANE_SESSION)
-        named = sd_db.add_note(self.connection, self.item, "followup", "Rename the flag")
+        named = sd_db.add_note(self.connection, self.item, "action", "Rename the flag")
         self.connection.commit()
         body = self.directory / "body.md"
         # An ordinary PR reference or URL fragment with the same number settles nothing.
-        unrelated = sd_db.add_note(self.connection, self.item, "followup", "Waits on PR 42's author")
+        unrelated = sd_db.add_note(self.connection, self.item, "action", "Waits on PR 42's author")
         self.connection.commit()
-        left = sd_db.add_note(self.connection, self.item, "followup", "Left open on purpose")
+        left = sd_db.add_note(self.connection, self.item, "action", "Left open on purpose")
         self.connection.commit()
         body.write_text(f"Renames the flag.\nDepends on PR #{unrelated}; "
                         f"see https://example.test/pull/1#{unrelated}.\n"
@@ -3882,7 +3919,7 @@ roles:
             self.merge()
         self.assertEqual(self.status_of(self.item), "done")
         still = {row[0] for row in self.connection.execute(
-            "SELECT id FROM note WHERE item = ? AND kind = 'followup' AND resolved_at IS NULL", (self.item,))}
+            "SELECT id FROM note WHERE item = ? AND kind = 'action' AND resolved_at IS NULL", (self.item,))}
         self.assertEqual(still, {waiting, unrelated, left, named})
 
     def test_a_design_only_branch_cannot_deliver_its_build_item(self):
@@ -9368,10 +9405,10 @@ class SettledFollowupTests(unittest.TestCase):
         self.addCleanup(connection.close)
         connection.execute("CREATE TABLE note (id INTEGER, item INTEGER, kind TEXT, body TEXT, resolved_at TEXT,"
                            " session TEXT)")
-        connection.execute("INSERT INTO note VALUES (42, 1, 'followup', ?, NULL, ?)", (body, session))
-        connection.execute("INSERT INTO note VALUES (43, 1, 'followup', ?, NULL, ?)",
+        connection.execute("INSERT INTO note VALUES (42, 1, 'action', ?, NULL, ?)", (body, session))
+        connection.execute("INSERT INTO note VALUES (43, 1, 'action', ?, NULL, ?)",
                            ("Lane failed in prepare at aaaaaaaaaaaa: gate red", ship.sd_lane.LANE_SESSION))
-        connection.execute("INSERT INTO note VALUES (44, 1, 'followup', 'Lane failed in gate at bbbbbbbbbbbb: red',"
+        connection.execute("INSERT INTO note VALUES (44, 1, 'action', 'Lane failed in gate at bbbbbbbbbbbb: red',"
                            " '2026-01-01', ?)", (ship.sd_lane.LANE_SESSION,))
         return ship.settled_followups(connection, 1)
 
