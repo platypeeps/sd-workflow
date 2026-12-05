@@ -58,14 +58,21 @@ class ThePage(BrowserSession):
 
 
 class TheScript(BrowserSession):
-    def run_page(self, doc):
-        script = (STAND_IN + MARKUP_JS + f"\nconst DOC = {json.dumps(doc)};\n" + r"""
+    def run_page(self, doc, click=False):
+        script = (STAND_IN + MARKUP_JS + f"\nconst DOC = {json.dumps(doc)}; const CLICK = {json.dumps(click)};\n" + r"""
 window.shell = { read: spec => ({ load: async () => { try { spec.adopt(JSON.parse(JSON.stringify(DOC))); spec.draw(); } catch (e) { OUT.error = String(e) + ' ' + e.stack; } }, reread() {} }),
   post: async (p, b) => { OUT.posts.push([p, b]); return {}; }, toast: m => OUT.toasts.push(m) };
 """ + MESSAGES_JS + """
 var R = {};
 (async () => { try { (WIN_LISTENERS.DOMContentLoaded || []).forEach(f => f()); for (let i = 0; i < 50; i++) await null;
-  R.sub = ELS.sub.textContent; R.groups = ELS.groups.html; } catch (e) { OUT.error = String(e) + ' ' + e.stack; } })();
+  R.sub = ELS.sub.textContent; R.groups = ELS.groups.html; R.tools = ELS.tools.html;
+  if (CLICK) { ELS.tools.listeners.click[0]({ target: { closest: () => ({ dataset: { mine: '1' } }) } });
+    for (let i = 0; i < 50; i++) await null; R.after = ELS.groups.html; R.toolsAfter = ELS.tools.html; R.subAfter = ELS.sub.textContent;
+    // A Mark read button the page drew before the filter went on, clicked after it.
+    const stale = { disabled: false, dataset: { read: 'proj-example-watch', to: String(CLICK) } };
+    await ELS.groups.listeners.click[0]({ target: { closest: s => s === 'button[data-read]' ? stale : null } });
+    for (let i = 0; i < 50; i++) await null; R.posts = OUT.posts.slice(); }
+} catch (e) { OUT.error = String(e) + ' ' + e.stack; } })();
 function run() { OUT.R = R; return JSON.stringify(OUT); }
 """)
         result = subprocess.run([OSASCRIPT, "-l", "JavaScript", "-e", script], capture_output=True, text=True, timeout=60, check=False)
@@ -121,3 +128,44 @@ function run() { OUT.R = R; return JSON.stringify(OUT); }
         out = self.run_page(messages.read(self.connection))
         self.assertEqual(out["sub"], "No watchers listed")
         self.assertIn('href="/settings#f-dashboard.message_watchers"', out["groups"])
+
+    def test_the_mentions_chip_shows_only_messages_that_name_the_operator(self):
+        """sd:11997: one mentioning and one plain message; the chip on shows one row, off shows two."""
+        writes.set_setting(self.connection, messages.WATCHERS_KEY, "proj-example-watch\n")
+        writes.set_setting(self.connection, messages.MENTIONS_KEY, "@operator\n")
+        messages.add(self.connection, {"watcher": "proj-example-watch", "messages": [
+            {"id": "1.1", "text": "Can @operator look?", "at": "2026-11-30T17:00:00Z", "author": "alex"},
+            {"id": "1.2", "text": "Plain text", "at": "2026-11-30T17:10:00Z", "author": "sam"}]})
+        out = self.run_page(messages.read(self.connection), click=True)
+        self.assertEqual(out["groups"].count('<div class="msg'), 2)
+        self.assertIn('data-mine="1" aria-pressed="false"', out["tools"])
+        self.assertEqual(out["after"].count('<div class="msg'), 1)
+        self.assertIn("Can @operator look?", out["after"])
+        self.assertNotIn("Plain text", out["after"])
+        self.assertIn('aria-pressed="true"', out["toolsAfter"])
+        self.assertIn("mention you", out["subAfter"])
+
+    def test_mentions_me_lists_a_mention_past_the_page_and_marks_nothing_read(self):
+        """Lane review of build/sd-2917: Mentions me filtered the first 300 unread rows, so a later mention was
+        hidden. It now shows the read's `mentioned` list, and the view is read-only: Mark read would clear the
+        plain messages it hides, so it is not drawn and a button drawn before the filter went on posts nothing."""
+        writes.set_setting(self.connection, messages.WATCHERS_KEY, "proj-example-watch\n")
+        writes.set_setting(self.connection, messages.MENTIONS_KEY, "@operator\n")
+        plain = [{"id": f"1.{n:04d}", "text": f"plain {n}", "at": "2026-11-30T10:00:00Z"}
+                 for n in range(messages.PAGE_LIMIT)]
+        messages.add(self.connection, {"watcher": "proj-example-watch", "messages": plain + [
+            {"id": "2.1", "text": "Late @operator ask", "at": "2026-11-30T11:00:00Z", "author": "alex"}]})
+        doc = messages.read(self.connection)
+        mark = doc["watchers"][0]["mark"]
+        out = self.run_page(doc, click=mark)
+        self.assertNotIn("Late @operator ask", out["groups"])
+        self.assertIn("Late @operator ask", out["after"])
+        self.assertEqual(out["after"].count('<div class="msg'), 1)
+        self.assertNotIn("data-read=", out["after"])
+        self.assertEqual(out["posts"], [])
+
+    def test_with_no_names_listed_the_chip_says_where_to_list_them(self):
+        file_run(self.connection)
+        out = self.run_page(messages.read(self.connection))
+        self.assertNotIn("data-mine", out["tools"])
+        self.assertIn('href="/settings#f-dashboard.operator_mentions"', out["tools"])

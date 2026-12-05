@@ -115,6 +115,22 @@ def file_material(root: pathlib.Path, name: str, change: str) -> tuple[str, bool
     return f"\n--- {json.dumps(name)} ---\n{content}", media
 
 
+
+def split_patch(patch: str) -> list[str]:
+    """One piece per path: a type change (symlink to file) gives git two consecutive pieces
+    under one `diff --git` header, the deletion then the addition; join text ones and refuse
+    a binary one, whose two sides the binary reader cannot both send (sd:12243)."""
+    pieces: list[str] = []
+    for piece in filter(None, re.split(r"(?m)(?=^diff --git )", patch)):
+        if pieces and piece.partition("\n")[0] == pieces[-1].partition("\n")[0]:
+            if BINARY_MARKER.search(pieces[-1]) or BINARY_MARKER.search(piece):
+                # The binary path reads one index pair, so half the change would go as if whole.
+                raise ValueError("a binary type change cannot be sent whole; no partial subject sent")
+            pieces[-1] += piece
+        else:
+            pieces.append(piece)
+    return pieces
+
 def collect_review_material(root: pathlib.Path, subject: Any, limit: int = 2_000_000, reserve: int = 0) -> tuple[str, list[dict[str, Any]]]:
     """One entry per literal path; renames keep both sides. Over `limit` less `reserve` (prompt and overhead, sd:7653), text
     renames go as their delta (sd:7598), then deleted files as their header (sd:6088); each such path is summarized."""
@@ -148,7 +164,7 @@ def tracked_material(root: pathlib.Path, subject: Any, drop_deleted: bool = Fals
     args = ["--no-renames", *common]
     names = list(filter(None, read_git_material(root, ["diff", "--name-only", "-z", *args]).split("\0")))
     patch = read_git_material(root, ["diff", *args])
-    pieces = list(filter(None, re.split(r"(?m)(?=^diff --git )", patch)))
+    pieces = split_patch(patch)
     if len(names) != len(pieces):
         raise ValueError("review patch and path inventory disagree; no partial subject sent")
     material = dict(zip(names, pieces, strict=True))
@@ -170,7 +186,7 @@ def renamed_material(root: pathlib.Path, common: list[str], material: dict[str, 
     if not any(status.startswith("R") for status, _paths in entries):
         return {}
     patch = read_git_material(root, ["diff", "-M", *common])
-    pieces = list(filter(None, re.split(r"(?m)(?=^diff --git )", patch)))
+    pieces = split_patch(patch)
     if len(entries) != len(pieces) or any(path not in material for _status, paths in entries for path in paths):
         raise ValueError("review patch and path inventory disagree; no partial subject sent")
     renamed = {}
@@ -253,14 +269,14 @@ def binary_material(root: pathlib.Path, subject: Any, args: list[str], pieces: d
     plain = [name for name in raw if name not in moved]
     if plain:
         patch = read_git_material(root, ["diff", "--binary", *args, *(":(literal)" + name for name in plain)])
-        encoded = list(filter(None, re.split(r"(?m)(?=^diff --git )", patch)))
+        encoded = split_patch(patch)
         if len(encoded) != len(plain):
             raise ValueError("review patch and path inventory disagree; no partial subject sent")
         material.update(zip(plain, encoded, strict=True))
     renames = ["-M", *(arg for arg in args if arg != "--no-renames")]
     for new, record in moved.items():  # sd:2432: -M sends a moved, edited blob as its delta, not a full literal
-        encoded = list(filter(None, re.split(r"(?m)(?=^diff --git )", read_git_material(
-            root, ["diff", "--binary", *renames, ":(literal)" + json.loads(record.group(1)), ":(literal)" + new]))))
+        encoded = split_patch(read_git_material(
+            root, ["diff", "--binary", *renames, ":(literal)" + json.loads(record.group(1)), ":(literal)" + new]))
         if len(encoded) != 1 or "\nrename from " not in encoded[0]:
             raise ValueError("review patch and path inventory disagree; no partial subject sent")
         head, _, rest = encoded[0].partition("\n")

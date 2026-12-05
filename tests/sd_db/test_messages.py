@@ -169,6 +169,92 @@ class TheReadState(Case):
         self.assertEqual(json.loads(json.dumps(doc))["list"], "dashboard.message_watchers")
 
 
+class TheMentions(Case):
+    """sd:11997: a message mentions the operator when its text or author names one of the names on
+    `dashboard.operator_mentions`: a handle, a user id or a display name, whole words, any case."""
+
+    def test_one_mentioning_and_one_plain_message(self):
+        writes.set_setting(self.db, messages.MENTIONS_KEY, "@operator\nU0OPERATOR\n# a comment\nOpe Rator\n")
+        messages.add(self.db, {"watcher": "proj-example-watch", "messages": [
+            msg(1, text="Can <@U0OPERATOR> look?"), msg(2, text="plain text")]})
+        doc = messages.read(self.db)
+        self.assertEqual(doc["mentions"], {"names": 3, "list": messages.MENTIONS_KEY, "problems": []})
+        self.assertEqual([m["text"] for m in doc["watchers"][0]["mentioned"]], ["Can <@U0OPERATOR> look?"])
+        self.assertTrue(doc["watchers"][0]["mentioned"][0]["new"])
+
+    def test_a_mention_past_the_unread_page_is_still_listed(self):
+        """Lane review of build/sd-2917: the filter ran over the first PAGE_LIMIT unread rows, so a mention
+        filed after 300 plain messages was hidden. The read matches before it limits."""
+        writes.set_setting(self.db, messages.MENTIONS_KEY, "@operator\n")
+        plain = [{"id": f"1.{n:04d}", "text": f"plain {n}", "at": "2026-11-30T10:00:00Z"}
+                 for n in range(messages.PAGE_LIMIT)]
+        messages.add(self.db, {"watcher": "proj-example-watch",
+                               "messages": plain + [{"id": "2.1", "text": "@operator look", "at": "2026-11-30T11:00:00Z"}]})
+        group = messages.read(self.db)["watchers"][0]
+        self.assertEqual(group["unread"], messages.PAGE_LIMIT + 1)
+        self.assertNotIn("@operator look", [m["text"] for m in group["messages"]])
+        self.assertEqual([m["text"] for m in group["mentioned"]], ["@operator look"])
+
+    def test_names_match_whole_words_any_case_in_text_or_author(self):
+        names = messages.parse_mentions("@operator\nOpe Rator\nU0OPERATOR\n")[0]
+        hits = ["ping @Operator please", "OPE RATOR, see this", "<@U0OPERATOR>", "café ope rator!"]
+        misses = ["@operators all", "hope ratorial", "XU0OPERATOR", "", "mail@operator.example.test"]
+        for text in hits:
+            self.assertTrue(messages.mentions(names, text, None), text)
+        for text in misses:
+            self.assertFalse(messages.mentions(names, text, None), text)
+        self.assertTrue(messages.mentions(names, "no name here", "Ope Rator"))
+        self.assertFalse(messages.mentions([], "@operator", "@operator"))
+
+    def test_an_unset_list_mentions_nothing_and_a_bad_line_is_a_problem(self):
+        messages.add(self.db, {"watcher": "proj-example-watch", "messages": [msg(1, text="@operator")]})
+        doc = messages.read(self.db)
+        self.assertEqual(doc["mentions"]["names"], 0)
+        self.assertEqual(doc["watchers"][0]["mentioned"], [])
+        names, problems = messages.parse_mentions("ok\n" + "x" * 81 + "\n@\n")
+        self.assertEqual(names, ["ok"])
+        self.assertEqual(len(problems), 2)
+
+
+class ThroughTheHub(unittest.TestCase):
+    """Lane review of build/sd-2988: a satellite's dashboard reads through a hub `remote.Connection`, which has no
+    `create_function`; the read raised AttributeError there even with no mention name set."""
+
+    def setUp(self):
+        from .test_wire import Served
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.served = Served(Path(tmp.name))
+        self.addCleanup(self.served.stop)
+        local = connect(self.served.database)
+        self.addCleanup(local.close)
+        writes.set_setting(local, messages.WATCHERS_KEY, LIST)
+        self.local = local
+
+    def read(self):
+        # A hub connection stands in for sqlite3.Connection, as the dashboard's does.
+        hub: Any = self.served.connect(write=False, create=False, busy_timeout=5000)
+        self.addCleanup(hub.close)
+        return messages.read(hub)
+
+    def test_an_unset_mention_list_reads_the_group(self):
+        messages.add(self.local, {"watcher": "proj-example-watch", "messages": [msg(1, text="@operator")]})
+        group = self.read()["watchers"][0]
+        self.assertEqual([m["text"] for m in group["messages"]], ["@operator"])
+        self.assertEqual(group["mentioned"], [])
+
+    def test_a_mention_past_the_unread_page_is_listed_through_the_hub(self):
+        writes.set_setting(self.local, messages.MENTIONS_KEY, "@operator\n")
+        plain = [{"id": f"1.{n:04d}", "text": f"plain {n}", "at": "2026-11-30T10:00:00Z"}
+                 for n in range(messages.PAGE_LIMIT * 2)]
+        early = {"id": "0.1", "text": "first @Operator", "at": "2026-11-30T09:00:00Z"}
+        late = {"id": "2.1", "text": "@operator look", "at": "2026-11-30T11:00:00Z"}
+        messages.add(self.local, {"watcher": "proj-example-watch", "messages": [early] + plain + [late]})
+        group = self.read()["watchers"][0]
+        self.assertEqual([m["text"] for m in group["mentioned"]], ["@operator look", "first @Operator"])
+        self.assertEqual(group, messages.read(self.local)["watchers"][0])
+
+
 class TheVerb(unittest.TestCase):
     """`sd reports messages add` through `bin/sd`, under a temp HOME whose default database is the fixture's."""
 
