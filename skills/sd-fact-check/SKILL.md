@@ -91,9 +91,13 @@ reading or searching.
 9. Deliver the ledger or memo in the requested shape. With `headline=`, the
    first line of `fact-check.md` is its stamp, byte for byte, and the report
    follows; that file is the one write this skill makes. Before writing it,
-   run `shasum -a 256` on `input=`: when the hash differs from `index=`, the
-   file changed after the dashboard read it, so write nothing and report
-   that Refresh fact-check needs copying again.
+   run `sd writing get --piece <YEAR/slug> --json` in the piece's repository,
+   the two folders above `input=`'s `index.md`, and compare its
+   `writing.gates` `generation`, `index_sha256` and `title_sha256` with the
+   stamp's `gen=`, `index=` and `title=`. When any differs, or the command
+   fails, the piece changed after the dashboard read it: a headline edit
+   leaves `index.md` as it was. Write nothing, keep the current report, and
+   report that Refresh fact-check needs copying again.
 
 ## Sub-agent dispatch
 

@@ -141,6 +141,15 @@ class SharedTransitions(WritingCase):
         self.assertEqual(update_piece_metadata(self.db, self.item, {"title": "A # better: piece"}, who="operator"), state)
         self.assertEqual(len(self.title_notes()), 1)
 
+    def test_the_piece_state_names_the_headline_hash_a_fact_check_stamps(self):
+        """Lane review of build/sd-3065: a headline edit leaves index.md as it was, so a stale copied Refresh
+        fact-check still matched the file and replaced the current report. The skill compares the stamp's
+        `title=` with this hash before it writes, so it must follow the headline shown now."""
+        before = piece_state(self.db, self.item)["writing"]["gates"]["title_sha256"]
+        self.assertRegex(before, "^[0-9a-f]{64}$")
+        update_piece_metadata(self.db, self.item, {"title": "Another headline"}, who="operator")
+        self.assertNotEqual(piece_state(self.db, self.item)["writing"]["gates"]["title_sha256"], before)
+
     def test_a_blank_or_multiline_title_is_refused_and_writes_nothing(self):
         before, source = piece_state(self.db, self.item), self.index.read_bytes()
         for bad in ("", "   ", None, 7, "two\nlines", "tab\tinside"):

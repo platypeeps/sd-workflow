@@ -470,8 +470,17 @@ class TheFactCheckTakesTheShownHeadline(unittest.TestCase):
         writes a report for bytes other than those `index=` names."""
         page = FACT_CHECK.read_text(encoding="utf-8")
         self.assertIn("`gen=`, `index=` and `title=`", page)
-        self.assertIn("shasum -a 256", page)
         self.assertIn("refuses a report stamped for an earlier generation", page)
+
+    def test_the_skill_writes_only_while_the_stamp_matches_the_piece_now(self) -> None:
+        """Lane review of build/sd-3065: a headline edit leaves index.md as it
+        was, so a hash of the file alone let a stale copied line replace the
+        current report. The skill reads the piece's gates now and compares all
+        three stamp values before it writes."""
+        page = FACT_CHECK.read_text(encoding="utf-8")
+        self.assertIn("sd writing get --piece", page)
+        self.assertIn("`generation`, `index_sha256` and `title_sha256`", page)
+        self.assertNotIn("shasum -a 256", page)
 
 
 if __name__ == "__main__":

@@ -536,6 +536,8 @@ def piece_state(connection: sqlite3.Connection, item: int) -> dict:
                         "metadata": _fields(row["fields"], readable=True).get("writing") or {},
                         "document": document,
                         "gates": {"ok": not problems, "digest": digest, "index_sha256": index,
+                                  # What a fact-check stamps as `title=`; its skill compares it before it writes.
+                                  "title_sha256": _headline(row, _fields(row["fields"], readable=True)),
                                   "generation": row["gate_generation"], "problems": problems,
                                   "companions": companions}}
     if connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='publication_claim'").fetchone():
