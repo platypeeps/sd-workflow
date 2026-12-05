@@ -55,6 +55,7 @@ from sd_ship_remote import (
 )
 from sd_ship_review import (
     RAW_CAPTURE_ENV,
+    UNRULED_BLOCKERS,
     ReviewRuntime,
     ReviewTimeout,
     SharedReview,
@@ -68,6 +69,7 @@ from sd_ship_review import (
     lead_review,
     named_commits,
     restart_reason,
+    unruled_lead_blockers,
 )
 from sd_ship_workflow import (
     BUILD_FAULTS,
@@ -2063,6 +2065,22 @@ class Ship(SharedReview):
               "no provider called", file=sys.stderr)
         return True
 
+    def refuse_unruled_lead(self, head: str) -> None:
+        """sd:12331. Refuse `unruled_blockers` while the lead's blocking review of `head` has a blocker no ruling
+        answers (`unruled_lead_blockers`): no catch-up, review flag or later clean review passes it."""
+        blockers = unruled_lead_blockers(self, head)
+        if not blockers:
+            return
+        named = "; ".join(f"{row.get('severity')} {row.get('path')}{'' if row.get('line') is None else ':'}"
+                          f"{row.get('line') or ''} {row.get('summary')}" for row in blockers[:3])
+        more = f"; and {len(blockers) - 3} more" if len(blockers) > 3 else ""
+        selector = (f"--no-item --review-id {self.args.review_id}" if getattr(self.args, "no_item", False)
+                    else f"--item {self.args.item}")
+        raise Refusal(f"the lead's sd-review of {head[:12]} blocked, and {len(blockers)} blocker(s) are unruled: "
+                      f"{named}{more}", code=UNRULED_BLOCKERS, boundary="review", state="operator_decision",
+                      next_action=f"Rule each blocker with `sd-ship adjudicate {selector} --expected-head {head} "
+                                  "--json`, or fix them on a new head; nothing was caught up or reviewed.")
+
     def lead_reviewed(self, head: str, tiered: dict) -> dict:
         """sd:5988. A code branch's tier as `lead-review` when the lead's passing review covers `head`, else `{}`.
 
@@ -2266,11 +2284,14 @@ class Ship(SharedReview):
             restart_reason(self.args)
         commit_paths(self.root, self.args)
         head = current_head(self.root)
+        self.refuse_unruled_lead(head)  # before a catch-up moves the head it blocked (sd:12331)
         self.additional_request(head, list(self.state.get("passes") or []))
         metadata = self.api.api(self.api.prefix)
         base = metadata.get("default_branch")
         if not base or self.branch == base:
             raise Refusal("prepare requires a feature branch distinct from the remote default")
+        if self.merges_here():  # before review, not at merge, and before a catch-up commits (sd:12251)
+            method_disabled(metadata, self.merge_method())
         # A fetch updates only this clone's remote refs; never merge or rebase
         # an operator's checkout implicitly to make a check pass.
         git(self.root, "fetch", "--no-tags", "origin", f"refs/heads/{base}:refs/remotes/origin/{base}")
@@ -2557,6 +2578,16 @@ class Ship(SharedReview):
         if lowered is not None:
             self.note_demotion(lowered)
         return mode
+
+    def merges_here(self) -> bool:
+        """Whether this account merges in the repository, so the policy's merge method must be one GitHub
+        allows (sd:12251): any mode but guest, and a guest the remote lowered for co-ownership alone whose
+        row says `auto`, the one such repository `merge_ownership` merges in (sd:1347, `row_merges`). A
+        written guest, a fork, a repository not administered or a co-owned one under a `manual` row leaves
+        the merge, and its method, to the maintainer. It writes no demotion note: `resolve_mode` does,
+        later in the same prepare."""
+        mode, lowered = sd_lib.mode_answer(self.root, ask=lambda endpoint, root: self._mode_ask(endpoint))
+        return mode != "guest" or (sd_lib.coownership_only(lowered) and self.row_merges())
 
     def merge_ownership(self) -> dict:
         """`GitHub.owned`, overridden by the repository row, with the demotion noted.
@@ -4688,6 +4719,20 @@ def refuse_unready(ready: dict) -> None:
                       code="merge_method_not_allowed", boundary="policy", state="operator_decision",
                       next_action="Allow that method on GitHub, or declare a merge_method it allows.",
                       details={"readiness": ready})
+
+
+def method_disabled(metadata: dict, method: str) -> None:
+    """Refuse `method` when GitHub says the repository disables it (sd:12251); a field it does not report
+    leaves the answer to merge's own check (`refuse_unready`)."""
+    if metadata.get(ALLOW_FIELD[method]) is not False:
+        return
+    allowed = [name for name, field in ALLOW_FIELD.items() if metadata.get(field) is True]
+    raise Refusal(f"this repository's policy merges by {method}, which GitHub disables here; GitHub allows "
+                  f"only {', '.join(allowed) or 'no method it reported'}, so the pull request could not merge",
+                  code="merge_method_not_allowed", boundary="policy", state="operator_decision",
+                  next_action="Declare a merge_method GitHub allows with `sd-db repo declare <path> policy`, "
+                              "then prepare again; a rebase policy keeps the branch linear.",
+                  details={"method": method, "allowed": allowed})
 
 
 def send_merge(api: GitHub, ready: dict, method: str) -> str:

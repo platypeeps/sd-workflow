@@ -12561,6 +12561,29 @@ class EnqueueFromBuild(SharedQueue):
         self.assertEqual((answer["ok"], answer.get("code")), (False, sd_lane.HEAD_MOVED), answer)
         self.assertEqual((self.entries(), "push" in self.git_verbs), ([], False))
 
+    def test_a_lead_fix_commit_enqueues_with_expected_head(self) -> None:
+        """sd:12115: a lead fix commit after the build's pass left the record at the old head; `--build`
+        refused `head_moved` and refused `--expected-head` beside it, so the lead re-enqueued by --item."""
+        git(self.tree, "commit", "-q", "--allow-empty", "-m", f"fix: the lead's fix\n\nCloses: sd:{self.lead}")
+        fixed = git(self.tree, "rev-parse", "HEAD")
+        answer = self.enqueue("--build", str(self.build), "--expected-head", fixed[:12])
+        self.assertTrue(answer["ok"], answer)
+        [entry] = self.entries()
+        self.assertEqual((entry["item"], entry["closes"], entry["expected_head"], entry["body"]),
+                         (self.lead, [self.member], fixed, self.body_text))
+
+    def test_an_expected_head_the_worktree_is_not_at_refuses(self) -> None:
+        for name in ("0" * 40, "nonsense"):
+            with self.subTest(name):
+                answer = self.enqueue("--build", str(self.build), "--expected-head", name)
+                self.assertFalse(answer["ok"], answer)
+                self.assertIn("names no commit", answer["error"])
+                self.assertEqual(self.entries(), [])
+        git(self.tree, "commit", "-q", "--allow-empty", "-m", "fix: after the pass")
+        answer = self.enqueue("--build", str(self.build), "--expected-head", self.head)
+        self.assertEqual((answer["ok"], answer.get("code")), (False, sd_lane.HEAD_MOVED), answer)
+        self.assertEqual(self.entries(), [])
+
     def db(self, sql: str, *params: Any) -> None:
         import sd_db
         connection = sd_db.connect(home=self.tmp)
