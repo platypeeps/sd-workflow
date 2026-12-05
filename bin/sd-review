@@ -2728,6 +2728,7 @@ def review(
         _material, inventory = ("", []) if preflight else collect_material(root, subject, prompt)
         input_manifest = sd_review_material.input_manifest(inventory, prompt, {}, MAX_OUTPUT_BYTES, context)
     except (OSError, UnicodeError, ValueError, subprocess.SubprocessError) as error:
+        _material, inventory = "", []  # sd:12243: the request digest below reads both
         input_manifest = {"status": "unreadable", "error": str(error)}
     # The ledger before the chain: the sweep runs once here, and a bill at its
     # cap is passed over by fallthrough and refused by a pick, both naming the

@@ -1661,13 +1661,18 @@ class ArchitectureOverviewTests(unittest.TestCase):
     DOC = "05-architecture/architecture.md"
     OVERVIEW = REPO_ROOT / "skills" / "sd-research-repo" / "templates" / DOC
 
-    def review(self, *, overview: bool, configured: bool) -> subprocess.CompletedProcess:
+    def review(self, *, overview: bool, configured: bool,
+               override: str = "") -> subprocess.CompletedProcess:
         with tempfile.TemporaryDirectory() as raw:
             repo = Path(raw)
             docs = (f"[{{'src': './{self.DOC}', 'out': 'architecture',"
                     " 'title': 'Architecture'}]" if configured else "[]")
             (repo / "research.conf.py").write_text(f'PROJECT = "probe"\nDOCS = {docs}\n')
             lay(repo)
+            if override:
+                with (repo / "CLAUDE.md").open("a", encoding="utf-8") as handle:
+                    handle.write("\n## Local overrides of the shared template\n\n"
+                                 f"{override}\n")
             if overview:
                 (repo / "05-architecture").mkdir()
                 (repo / self.DOC).write_text(self.OVERVIEW.read_text(encoding="utf-8"))
@@ -1677,6 +1682,41 @@ class ArchitectureOverviewTests(unittest.TestCase):
         result = self.review(overview=False, configured=False)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn(f"WARN {self.DOC}: missing", result.stdout)
+
+    def test_a_declared_override_omits_the_overview_without_a_warning(self) -> None:
+        """sd:12316: a repo with no system to draw says so once, not every run."""
+
+        result = self.review(overview=False, configured=False, override=(
+            f"- `{self.DOC}`: surveys external models, not one system."))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn(f"WARN {self.DOC}", result.stdout)
+        self.assertIn(f"ok   {self.DOC}: omitted by a local override"
+                      " -- surveys external models, not one system.", result.stdout)
+        self.assertNotIn("FAIL", result.stdout)
+
+    def test_the_folder_spelling_is_the_same_override(self) -> None:
+        result = self.review(overview=False, configured=False, override=(
+            "- `05-architecture/`: tracks a channel, not a system."))
+        self.assertIn(f"ok   {self.DOC}: omitted by a local override", result.stdout)
+
+    def test_an_override_without_a_reason_or_in_prose_still_warns(self) -> None:
+        """Only the exact backticked path with a reason counts, as for sections."""
+
+        for override in (f"- `{self.DOC}`", f"- `{self.DOC}`: ",
+                         f"- No architecture document ({self.DOC}): no system.",
+                         f"```\n- `{self.DOC}`: an example only\n```",
+                         f"- `x{self.DOC}`: another path"):
+            with self.subTest(override=override):
+                result = self.review(overview=False, configured=False,
+                                     override=override)
+                self.assertIn(f"WARN {self.DOC}: missing", result.stdout)
+
+    def test_an_override_of_an_overview_that_exists_warns_it_is_stale(self) -> None:
+        result = self.review(overview=True, configured=True, override=(
+            f"- `{self.DOC}`: no system."))
+        self.assertIn(f"ok   {self.DOC}: present and configured", result.stdout)
+        self.assertIn(f"WARN {self.DOC}: the local override omits it, but it"
+                      " exists", result.stdout)
 
     def test_an_overview_the_config_does_not_render_warns(self) -> None:
         result = self.review(overview=True, configured=False)
