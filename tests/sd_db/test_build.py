@@ -4246,8 +4246,8 @@ class Backup(Case):
 class StaleClaims(Case):
     """sd:11251: an in_progress item no live build holds and no note touched for 2 h returns to ready."""
 
-    def claimed(self, reason=None, who="build"):
-        """A build's claim by default: a hand claim no build followed holds (sd:12399)."""
+    def claimed(self, reason=None, who="dashboard"):
+        """A hand claim by default: one no build followed holds until what it links ends (sd:12399)."""
         item = self.item()
         transition(self.db, item, "in_progress", who=who, reason=reason)
         return item
@@ -4257,17 +4257,20 @@ class StaleClaims(Case):
 
     def test_a_claim_whose_build_was_cancelled_returns_to_ready_naming_it(self):
         item = self.claimed()
-        build = create_build(self.db, role="builder", status="cancelled", item=item)
+        ended = create_build(self.db, role="builder", status="cancelled", item=item)
+        with self.db:  # cancelled after the claim's second, as a queued build is
+            self.db.execute("UPDATE build SET ended = ? WHERE id = ?",
+                            (later(build.clock(), 60), ended))
         self.assertEqual(self.release(hours=1), [], "under 2 h it stays")
         self.assertEqual(self.release(), [item])
         self.assertEqual(self.statuses([item]), ["ready"])
         last = self.db.execute("SELECT body FROM note WHERE item = ? ORDER BY id DESC LIMIT 1", (item,)).fetchone()[0]
         self.assertIn("in_progress -> ready by auto-pickup", last)
-        self.assertIn(f"last build {build} (cancelled)", last)
+        self.assertIn(f"last build {ended} (cancelled)", last)
         self.assertEqual(self.release(), [], "a second tick writes nothing")
 
     def test_a_claim_with_no_build_names_none(self):
-        item = self.claimed()
+        item = self.claimed(who="build")
         self.assertEqual(self.release(), [item])
         self.assertIn("last build none", self.db.execute(
             "SELECT body FROM note WHERE item = ? ORDER BY id DESC LIMIT 1", (item,)).fetchone()[0])
@@ -4411,7 +4414,7 @@ class StaleClaims(Case):
         for state, url in (("merged", self.PULL), ("closed", "https://github.com/Example/Other/pull/8")):
             with self.subTest(state=state):
                 item = self.item(fields={"contribution": {"pull_url": url}})
-                transition(self.db, item, "in_progress", who="build")
+                transition(self.db, item, "in_progress", who="dashboard")
                 self.assertEqual(self.release(), [], "an unread pull request counts as open")
                 self.observed(url.lower(), "open")
                 self.assertEqual(self.release(), [])
@@ -4421,7 +4424,7 @@ class StaleClaims(Case):
 
     def test_a_linked_pull_request_keeps_its_claim_until_its_lane_note_ends_it(self):
         item = self.item(fields={"contribution": {"pull_url": self.PULL}})
-        transition(self.db, item, "in_progress", who="build")
+        transition(self.db, item, "in_progress", who="dashboard")
         self.assertEqual(self.release(), [])
         add_note(self.db, item, "comment", f"PR lane: merged · merged · {self.PULL}", session="lead")
         self.assertEqual(self.release(), [item])
@@ -4429,7 +4432,7 @@ class StaleClaims(Case):
     def test_a_pull_request_only_a_note_names_holds_nothing(self):
         """Lane review of sd:11521: a decision citing an unrelated pull request no observer reads would hold the
         claim for ever; only the item's own `pull_url` holds."""
-        decided, commented = self.claimed(), self.claimed()
+        decided, commented = self.claimed(who="build"), self.claimed(who="build")
         add_note(self.db, decided, "decision", f"Keep waiting on review of {self.PULL}", session="lead")
         add_note(self.db, commented, "comment", f"Saw {self.PULL}", session="lead")
         self.assertEqual(self.release(), [decided, commented])

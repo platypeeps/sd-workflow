@@ -2117,8 +2117,9 @@ def _claim_held(connection, item: int, cutoff: str) -> bool:
 
     An owning build; a run of any of its builds open, or its standing build's ended `lane_failed` and
     waiting on Fix (`lane_fix_check`); a live lane entry, or its newest uncancelled one failed or skipped (Retry);
-    a note since `cutoff`; a hand claim with a reason, or one no build followed (sd:12399, sd:12567: a study run
-    or a hand-opened PR waiting on review has no build to watch); or its own pull request open (`_pull_waits`)."""
+    a note since `cutoff`; a hand claim with a reason; or its own pull request open (`_pull_waits`). A hand claim no
+    build followed holds too (sd:12399, sd:12567: a study run or a hand-opened PR has no build to watch), unless
+    the item's linked pull request or lane entries say its work ended: that end, not the claim, decides."""
     if connection.execute(
             f"SELECT 1 FROM build WHERE item = ? AND status IN ({', '.join('?' for _ in OWNING)}) UNION ALL "
             "SELECT 1 FROM note WHERE item = ? AND timestamp > ? LIMIT 1", (item, *OWNING, item, cutoff)).fetchone():
@@ -2137,13 +2138,16 @@ def _claim_held(connection, item: int, cutoff: str) -> bool:
         "SELECT body, timestamp FROM note WHERE item = ? AND kind = 'status_change' "
         "AND body LIKE '%-> in_progress by %' ORDER BY id DESC LIMIT 1", (item,)).fetchone()
     hand = HAND_CLAIM.search(claim["body"]) if claim else None
-    if hand and hand[1] not in MACHINE_CLAIMANTS and (hand[2] or not connection.execute(
-            # Strictly after: a build cancelled in the claim's second came before it (sd:12567).
-            # A build with no time reads as after the claim, and releases as before sd:12399.
-            "SELECT 1 FROM build WHERE item = ? AND (COALESCE(ended, started, queued_at) IS NULL "
-            "OR COALESCE(ended, started, queued_at) > ?) LIMIT 1", (item, claim["timestamp"])).fetchone()):
+    if hand and hand[1] not in MACHINE_CLAIMANTS and hand[2]:
         return True
-    return _pull_waits(connection, item)
+    pull = _pull_waits(connection, item)
+    if pull is not None or reads.item_lane_entries(connection, item):
+        return bool(pull)  # a linked PR or lane entry that ended: the work the claim held is over
+    return bool(hand and hand[1] not in MACHINE_CLAIMANTS and not connection.execute(
+        # Strictly after: a build cancelled in the claim's second came before it (sd:12567).
+        # A build with no time reads as after the claim, and releases as before sd:12399.
+        "SELECT 1 FROM build WHERE item = ? AND (COALESCE(ended, started, queued_at) IS NULL "
+        "OR COALESCE(ended, started, queued_at) > ?) LIMIT 1", (item, claim["timestamp"])).fetchone())
 
 
 def lane_waits(connection, item: int, lanes: dict | None = None) -> bool:
@@ -2158,17 +2162,17 @@ def lane_waits(connection, item: int, lanes: dict | None = None) -> bool:
                               or any(entry.get("status") in reads.LANE_LIVE for entry in standing)))
 
 
-def _pull_waits(connection, item: int) -> bool:
+def _pull_waits(connection, item: int) -> bool | None:
     """Whether the item's contribution `pull_url` is a pull request not yet merged or closed (sd:11521): a rebuild
     would open a second one. Its contribution observation, else its newest PR lane note, says the state; an unread
     pull request or metadata that does not read holds. Note text names no pull request: an unrelated PR a decision
-    cites, which no observer reads, would hold the claim for ever (lane review of sd:11521)."""
+    cites, which no observer reads, would hold the claim for ever (lane review of sd:11521). None: no linked PR."""
     from . import build_run, contributions  # noqa: PLC0415 -- both import this module
     row = connection.execute("SELECT fields FROM item WHERE id = ?", (item,)).fetchone()
     try:
         linked = (contributions._metadata({"id": item, "fields": row["fields"]}) or {}).get("pull_url")
         if not linked:
-            return False
+            return None
         url = contributions._url(linked)
     except SdDbError:
         return True
