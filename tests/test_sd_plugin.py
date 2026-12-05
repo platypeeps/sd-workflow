@@ -781,6 +781,19 @@ class LockTests(PluginFixture):
         self.assertEqual(done.returncode, 1, done.stdout)
         self.assertIn("sd-plugin.json changed", done.stderr)
 
+    def test_a_bad_dashboard_block_keeps_the_rest_of_the_listing(self) -> None:
+        """Lead review of build/sd-3014: a registered plugin whose manifest still carries the old `tile` and
+        `tabs` was listed with its identity and `dashboardError` alone, so its kinds, rules and settings
+        vanished from the records and Settings readers. The error is named and the rest is still read."""
+        root = self.kinded()
+        self.assertEqual(self.run_sd("plugin", "add", str(root)).returncode, 0)
+        manifest = json.loads((root / "sd-plugin.json").read_text(encoding="utf-8"))
+        manifest["dashboard"] = {"tile": "./tile", "tabs": ["new"]}
+        (root / "sd-plugin.json").write_text(json.dumps(manifest), encoding="utf-8")
+        entry = json.loads(self.run_sd("plugin", "list", "--json").stdout)[0]
+        self.assertIn("unknown key(s): tabs, tile", entry["dashboardError"])
+        self.assertIn("kinds", entry)
+
     def test_changed_vendored_content_is_named_by_check(self) -> None:
         root = self.kinded(vendor={"up": {"source": "o/up", "path": "vendor"}})
         self.assertEqual(self.run_sd("plugin", "lock", str(root)).returncode, 0)

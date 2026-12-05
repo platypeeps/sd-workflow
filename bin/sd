@@ -1037,8 +1037,10 @@ def describe(root: str) -> dict[str, object]:
         # Reported rather than dropped: a manifest whose dashboard block has
         # gone bad since registration is a tab that stopped appearing, and the
         # loader turns this into a visible row.
+        # The rest of the manifest is still read: kinds, rules and settings are not the dashboard's (lead
+        # review of sd:12211).
         entry["dashboardError"] = str(refusal)
-        return entry
+        pages = actions = None
     if pages is not None:
         entry["pages"] = str(pages)
     # Independent of the pages: a plugin may declare an action and no page,
