@@ -352,7 +352,8 @@ def unruled_lead_blockers(operation: Any, head: str) -> list[dict]:
 
 def passing_lead(connection: Any, record: Any) -> bool:
     """A lead record that counts as a pass at its head: clean, advisory, or every blocker ruled (`lead_ruled`)."""
-    return isinstance(record, dict) and (record.get("status") in PASSING_LEAD_REVIEWS or lead_ruled(connection, record))
+    return isinstance(record, dict) and not record.get("review_shortfall") and (  # one reader short: no pass (sd:12530)
+        record.get("status") in PASSING_LEAD_REVIEWS or lead_ruled(connection, record))
 
 
 def lead_review(connection: Any, root: pathlib.Path, repository: str, branch: str, head: str, base: str,
@@ -382,6 +383,8 @@ def lead_review(connection: Any, root: pathlib.Path, repository: str, branch: st
     reviewed = record.get("head") if isinstance(record, dict) else None
     if not isinstance(reviewed, str) or (record.get("repository"), record.get("branch")) != (repository, branch):
         return None, "it names another subject"
+    if record.get("review_shortfall"):  # its blockers bind (`unruled_lead_blockers`); it stands for no review
+        return None, "it is one reader short of its policy"
     if not passing_lead(connection, record):
         return None, "it blocks, and a ruling answers not every blocker"
     if record.get("status") == "blocking":  # every blocker ruled (sd:11501): its rulings judged that tree alone

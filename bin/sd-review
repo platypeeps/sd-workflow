@@ -3395,7 +3395,7 @@ def unrecorded_reason(result: dict[str, Any], head: str, current: str, branch: s
     requested, completed = result.get("requested_reviews", 0), result.get("completed_reviews", 0)
     moved = sd_lib.review_binding_moved(reviewed, binding)
     for failed, reason in (
-            (not 1 <= requested <= completed or short, f"the review fell short of its policy: {completed} of "
+            (not 1 <= requested <= completed or short and result.get("status") != "blocking", f"the review fell short of its policy: {completed} of "
              f"{requested} requested reviews completed{', shortfall ' + json.dumps(short) if short else ''}"),
             (not current, "origin is not one github.com repository, or HEAD does not read"),
             (current != head, f"HEAD moved from {head[:12]} to {current[:12]}"), (not branch, "HEAD is on no branch"),
@@ -3434,13 +3434,13 @@ def record_lead_review(root: pathlib.Path, args: argparse.Namespace, result: dic
         library = imported.module
         if reason := unrecorded_reason(result, head, current, branch, imported, binding):
             raise Refusal(reason)
-        base = recorded_base(root, result, head, verified)
+        base = None if (short := result.get("review_shortfall")) else recorded_base(root, result, head, verified)  # a short blocking pass: its blockers for adjudicate, no base (sd:12530)
         copilot = (result.get("remote_reviews") or {}).get("copilot") or {}
         with contextlib.closing(library.connect(args.database or library.default_path(env.get("HOME")))) as connection:
             library.record_state(connection, "checkpoint", key=sd_lib.lead_review_key(f"{owner}/{name}", branch), body={
                 "repository": f"{owner}/{name}", "branch": branch, "head": head, "base": base,
                 "status": status, "binding": result["binding"], "reviewed_by": result.get("reviewed_by", []),
-                "challenge": bool(args.challenge), "copilot_automatic": copilot.get("automatic"), **_blockers(result)})
+                "challenge": bool(args.challenge), "copilot_automatic": copilot.get("automatic"), **_blockers(result), **({"review_shortfall": short} if short else {})})
     except Exception as error:  # any failure: the review stands, and the lane reviews in full
         print(f"sd-review: the {status} pass was not recorded for lane prepare: {type(error).__name__}: {error}",
               file=sys.stderr)

@@ -7600,6 +7600,30 @@ roles:
         self.assertIn("sd-review: the clean pass was not recorded for lane prepare: OSError: disk full",
                       said.getvalue())
 
+    def test_a_short_blocking_review_keeps_its_blockers_and_is_never_a_pass(self):
+        """sd:12530: the one ready reader's blocking review was not recorded, so prepare enforced no ruling
+        on its blockers (sd:12331). It is recorded for adjudicate; ruled or not, it stands for no review."""
+        self.tiered_branch({"src.py": "value = 2\n"})
+        review = ship.sd_lib.sibling("sd_review_lead_record", "sd-review")
+        args = review.build_parser().parse_args(["--scope", "branch"])
+        head = _git(self.root, "rev-parse", "HEAD")
+        binding = review.sd_lib.lead_review_binding(self.root)
+        blocker = {"path": "src.py", "line": 1, "summary": "defect", "disposition": "blocking"}
+        short = {"requested": 2, "eligible": 1}
+        with contextlib.redirect_stderr(io.StringIO()):
+            review.record_lead_review(self.root, args, {
+                "status": "blocking", "requested_reviews": 1, "completed_reviews": 1, "covers_from": None,
+                "review_shortfall": short, "findings": [blocker], "reviewed_by": ["reviewer"],
+                "subject": {"base": head, "head": head}, "binding": binding}, dict(os.environ))
+        record = self.lead_record()
+        self.assertEqual((record["status"], record["findings"], record["review_shortfall"]),
+                         ("blocking", [blocker], short))
+        with patch.object(sd_ship_review, "lead_ruled", lambda *_: True):  # every blocker ruled
+            self.assertFalse(sd_ship_review.passing_lead(self.connection, record))
+            self.assertEqual(sd_ship_review.lead_review(self.connection, self.root, "fixture/repo", "tiered", head,
+                                                        "main", binding),
+                             (None, "it is one reader short of its policy"))
+
     def test_an_unrecorded_pass_names_the_one_condition_that_failed(self):
         """sd:10380: one refusal covered five conditions, so a lane host's missing receipt named no cause."""
         self.tiered_branch({"src.py": "value = 2\n"})
