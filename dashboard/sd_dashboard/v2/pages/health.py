@@ -117,7 +117,7 @@ def routine_of(connection, dirs, name: str) -> dict | None:
     except OSError as failure:
         return {"name": "", "error": f"the job file {path} could not be read: {failure.strerror or failure}"}
     prompt = next((line for line in text.splitlines() if line.startswith("JOB_PROMPT=")), "")
-    found, reads = ROUTINE_NAMED.search(prompt), sorted(set(ROUTINE_READ.findall(text)))
+    found, reads = ROUTINE_NAMED.search(prompt), sorted(set(ROUTINE_READ.findall("\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#")))))
     # Only a command that reads the store runs a routine row; an intro alone may front a job that reads a file.
     if not reads:
         return None

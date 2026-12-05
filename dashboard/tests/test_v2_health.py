@@ -3019,6 +3019,11 @@ class TheRoutinePanel(Collectors, ScreenCase):
                  "Read ~/vault/skills/daily-digest/SKILL.md and carry it out.\"\n")
         jobs = self.jobs({"vault": vault, "gone": vault})
         self.assertIsNone(jobs["vault"]["routine"])
+        # A comment is no read: only the lines the runner runs count (lane review).
+        commented = "# read with `sd store get sys.routine daily-digest --field body`\n" + vault
+        self.assertIsNone(self.jobs({"commented": commented})["commented"]["routine"])
+        self.assertEqual(self.jobs({"both": "# sd store get sys.routine other\n" + self.PROMPT})["both"]["routine"]["name"],
+                         "daily-digest")
 
     def test_a_named_routine_with_no_row_or_an_unread_job_file_says_why(self):
         jobs = self.jobs({"digest": self.PROMPT, "gone": None})
