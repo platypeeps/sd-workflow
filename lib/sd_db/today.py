@@ -456,7 +456,7 @@ def landing(connection: sqlite3.Connection, *, repos: Iterable[str | None] | Non
 
     An entry carries `entry` (its lane id), `repository` (GitHub `owner/name`),
     `status`, `step`, `place`, `since` and `why`: what a prepared entry's item
-    waits on (`_wait_reason`), else "". Newest is by the order the hub took
+    waits on (`_wait_reason`), written after the entry's enqueue, else "". Newest is by the order the hub took
     the entries in, as `sd_lane.newest_entry` reads it; an entry of a done
     item shows only while it is still queued. `place` counts the
     repository's running and pending entries by position. `since` is when
@@ -529,8 +529,8 @@ def landing(connection: sqlite3.Connection, *, repos: Iterable[str | None] | Non
                       "title": row["title"] if row is not None else entry.get("title", ""),
                       # A prepared entry waits on its merge: what the item waits on, which Blocked leaves to this
                       # row (sd:12275). A moving entry's older wait is stale.
-                      "why": (_wait_reason(row) or "") if row is not None and entry.get("status") == "prepared"
-                      else ""})
+                      "why": (_wait_reason(row, after=entry["queued_at"]) or "")
+                      if row is not None and entry.get("status") == "prepared" else ""})
     rank = {status: index for index, status in enumerate(LANE_ORDER)}
     found.sort(key=lambda entry: rank.get(str(entry["status"]), len(rank)))
     return {"entries": found, "gate": _gate(gate), "unread": unread}
@@ -726,20 +726,34 @@ def suggested(connection: sqlite3.Connection, *, repos: Iterable[str | None] | N
     return found
 
 
-#: An item's newest move to blocked and its newest comment, which `_wait_reason` reads.
+#: An item's newest move to blocked and its newest comment, each with when, which `_wait_reason` reads.
 _WAIT_COLUMNS = """(SELECT body FROM note WHERE note.item = item.id AND note.kind = 'status_change'
                       AND note.body LIKE '%-> blocked%' ORDER BY note.id DESC LIMIT 1) AS moved,
+                   (SELECT timestamp FROM note WHERE note.item = item.id AND note.kind = 'status_change'
+                      AND note.body LIKE '%-> blocked%' ORDER BY note.id DESC LIMIT 1) AS blocked_at,
                    (SELECT body FROM note WHERE note.item = item.id AND note.kind = 'comment'
-                     ORDER BY note.id DESC LIMIT 1) AS comment"""
+                     ORDER BY note.id DESC LIMIT 1) AS comment,
+                   (SELECT timestamp FROM note WHERE note.item = item.id AND note.kind = 'comment'
+                     ORDER BY note.id DESC LIMIT 1) AS comment_at"""
 
 
-def _wait_reason(row: Any) -> str | None:
+def _wait_reason(row: Any, after: Any = None) -> str | None:
     """What an item (`status` and `_WAIT_COLUMNS`) waits on: the reason on its newest move to blocked, else its
-    newest comment when that says it waits; "" for a blocked one that names nothing; None when it waits on nothing."""
-    waiting = row["comment"] if row["comment"] and _WAITING.match(row["comment"]) else ""
+    newest comment when that says it waits; "" for a blocked one that names nothing; None when it waits on nothing.
+
+    With `after`, a source written at or before it, or at no time it can read, names nothing: a lane entry's
+    reason must be newer than its enqueue, or a build's resolved block reads as the merge's wait (sd:12275)."""
+    bound = None if after is None else _parse(after)
+
+    def fresh(stamp: Any) -> bool:
+        written = _parse(stamp) if after is not None else None
+        return after is None or (bound is not None and written is not None and written > bound)
+
+    waiting = row["comment"] if row["comment"] and _WAITING.match(row["comment"]) and fresh(row["comment_at"]) else ""
     if row["status"] != "blocked" and not waiting:
         return None
-    because = _BLOCKED_BECAUSE.search(row["moved"] or "") if row["status"] == "blocked" else None
+    moved = row["moved"] if fresh(row["blocked_at"]) else None
+    because = _BLOCKED_BECAUSE.search(moved or "") if row["status"] == "blocked" else None
     return _first_line(because.group(1) if because and because.group(1).strip() else waiting)
 
 

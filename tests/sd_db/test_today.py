@@ -337,6 +337,27 @@ class TheSections(TodayCase):
                           stuck: "Waits on the vendor sign-off", moving: ""})
         self.assertEqual((found["summary"]["landing"], found["summary"]["blocked"]), (4, 0))
 
+    def test_a_prepared_entrys_reason_is_never_older_than_its_enqueue(self):
+        """sd:12275 lead review: a build blocked on `Review found blockers`, then the operator fixed the branch and
+        enqueued it by hand; its prepared entry showed that resolved reason as what the merge waits on. A wait
+        written before the entry's enqueue is no reason: the row keeps the step, as base did."""
+        earlier = "2026-09-03T09:00:00+00:00"  # before WHEN, the lane entry's enqueue
+        built = self.item("Blocked by an earlier build", repo=APP)
+        transition(self.connection, built, "blocked", who="build", reason="Review found blockers")
+        stale = self.item("Waited before the enqueue", repo=APP, status="in_progress")
+        add_note(self.connection, stale, "comment", "Waiting on Alex for the keys")
+        self.connection.execute("UPDATE note SET timestamp = ? WHERE item IN (?, ?)", (earlier, built, stale))
+        for number in (built, stale):
+            self.lane("example-owner/app", f"e-{number}", item=number, status="prepared", step="prepare")
+        found = today.sections(self.connection, now=NOW)
+        self.assertEqual({row["id"]: row["why"] for row in found["landing"]["entries"]}, {built: "", stale: ""})
+        self.assertEqual({row["id"]: row["detail"] for row in found["queues"] if row["queue"] == "lane"},
+                         {built: "prepare", stale: "prepare"})
+        # Blocked still reads the newest reason for an item no lane holds: only the entry's row is time-bound.
+        self.connection.execute("DELETE FROM state")
+        self.assertEqual([(row["id"], row["why"]) for row in today.blocked(self.connection)],
+                         [(built, "Review found blockers"), (stale, "Waiting on Alex for the keys")])
+
     def test_planned_and_blocked_leave_out_the_idea_kinds(self):
         """pack sd:6743: ideas show in the Writing and Vault views only, never in a work count."""
         work = self.item("Work", due="2026-09-30")
