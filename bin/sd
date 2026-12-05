@@ -124,7 +124,9 @@ KIND_REQUIRED = ("fields", "initial-status")
 
 # `sd` and `se` are reserved: the backbone owns one and the other names the
 # surfaces that folded into it, whose renders may still exist on some machine.
-RESERVED_PREFIXES = frozenset({"sd", "se"})
+# `build` is the build runner's settings namespace, its keys per host (`build.rate_hold.<host>`): a plugin
+# holding it would let `remove` clear a live rate-limit hold (lead review of sd:12211).
+RESERVED_PREFIXES = frozenset({"sd", "se", "build"})
 #: Settings rows the core reads under a prefix a plugin may hold (review of sd:12087): `remove`
 #: never deletes them. The HOA and Home pages are core until sd:11260; build.* is the build runner's.
 CORE_SETTINGS = frozenset({"hoa.water_system_folder", "hoa.light_system_folder", "hoa.google_account",
