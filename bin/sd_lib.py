@@ -179,13 +179,14 @@ def lead_review_binding(root: pathlib.Path) -> dict | None:
     reviews in full when its own differs, so any committed change to the
     tools counts: the conservative reading.
     """
+    import sd_route  # noqa: PLC0415 - the review policy's depth, read where it is set
     tools = git_output(["rev-parse", "HEAD:bin"], pathlib.Path(__file__).resolve().parent)
     try:
         declaration = repo_declaration(root, "review")
     except DatabaseUnreadable:
         return None
-    return {"tools": tools, "local": local_policy_digest(local_block_path(root)),
-            "review_declaration": declaration} if tools else None
+    return {"tools": tools, "local": local_policy_digest(local_block_path(root)), "review_declaration": declaration,
+            "reader_depth": sd_route.DEFAULT_DEPTH} if tools else None  # a one-reader record differs (sd:12530)
 #: A Notion id, dashed or not: what each publish setting names (sd:5141).
 NOTION_ID = r"[0-9a-fA-F]{8}-?(?:[0-9a-fA-F]{4}-?){3}[0-9a-fA-F]{12}"
 #: A folder setting: the page id, or a page URL whose path ends in it.
