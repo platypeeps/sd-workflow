@@ -49,7 +49,7 @@
   }
   const HEAD = { 3: c => html`<h3>${c}</h3>`, 4: c => html`<h4>${c}</h4>`, 5: c => html`<h5>${c}</h5>`, 6: c => html`<h6>${c}</h6>` };
   function markdown(source) {
-    const lines = String(source ?? '').replace(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/, '').replace(/\r\n/g, '\n').split('\n');
+    const lines = String(source ?? '').replace(/^---\r?\n(?:[\s\S]*?\r?\n)??---(?:\r?\n|$)/, '').replace(/\r\n/g, '\n').split('\n');
     const out = []; let para = [], kind = null, items = [];
     const flushPara = () => { if (para.length) out.push(html`<p>${inline(para.join(' '))}</p>`); para = []; };
     const flushList = () => { if (items.length) out.push(kind === 'ol' ? html`<ol>${items}</ol>` : html`<ul>${items}</ul>`); items = []; kind = null; };

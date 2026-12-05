@@ -99,5 +99,19 @@ class OneRule(unittest.TestCase):
                 self.assertNotIn("\x00", drawn)
 
 
+    def test_empty_frontmatter_drops_only_itself(self):
+        """Lead review of sd:11216: the brief writer accepts empty frontmatter; the strip skipped its closing
+        delimiter and ate the body through the next `---` divider, so the first section never showed."""
+        cases = ["---\n---\n# Brief\nFirst result.\n\n---\n\nSecond result.\n",
+                 "---\r\n---\r\nFirst result.\r\n"]
+        script = ("var window = globalThis;\n" + JS + "\nfunction run() { return JSON.stringify("
+                  + json.dumps(cases) + ".map(t => window.itemView.markdown(t).text)); }\n")
+        result = subprocess.run([OSASCRIPT, "-l", "JavaScript", "-e", script], capture_output=True, text=True, timeout=60,
+                                check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for drawn in json.loads(result.stdout):
+            with self.subTest(drawn=drawn):
+                self.assertIn("First result.", drawn)
+
 if __name__ == "__main__":
     unittest.main()
