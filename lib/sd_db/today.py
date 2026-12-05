@@ -135,13 +135,13 @@ LANDING_LANE = (*LIVE_LANE, "prepared")
 
 def _lane_states(connection: sqlite3.Connection,
                  states: tuple[str, ...] = LIVE_LANE) -> tuple[set[int], dict[int, str]]:
-    """The items a lane entry in `states` holds, as its item or a `closes` member, and each item's newest
-    entry status."""
+    """The items whose newest lane entry, as its item or a `closes` member, is in `states`, and each item's
+    newest entry status. Newest is by the order the hub took the entries in: a retry adds an entry and keeps
+    the old one as history, so an older prepared entry holds nothing once a newer one ended (sd:12339)."""
     rows = connection.execute(
         "SELECT state.body FROM state JOIN (SELECT MAX(id) AS last, MIN(id) AS first FROM state WHERE kind = "
         "'checkpoint' AND substr(key, 1, ?) = ? GROUP BY key) ON state.id = last ORDER BY first",
         (len(LANE_KEY_PREFIX), LANE_KEY_PREFIX)).fetchall()
-    live: set[int] = set()
     last: dict[int, str] = {}
     for row in rows:
         try:
@@ -155,9 +155,7 @@ def _lane_states(connection: sqlite3.Connection,
                  if is_item_id(number)]
         for number in named:
             last[number] = str(entry.get("status") or "unknown")
-            if entry.get("status") in states:
-                live.add(number)
-    return live, last
+    return {number for number, status in last.items() if status in states}, last
 
 
 def _laned(connection: sqlite3.Connection) -> set[int]:

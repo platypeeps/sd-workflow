@@ -583,6 +583,28 @@ class TheLanedBlockedBuild(TodayCase):
                 self.assertNotIn(number, {row["id"] for row in found["landing"]["entries"]})
                 self.assertIn(number, {row["id"] for row in found["blocked"]})
 
+    def test_a_newer_ended_entry_releases_a_superseded_prepared_one(self):
+        """Review of sd:12339: a retry adds a new entry and keeps the prepared one as history, so a failed
+        retry left the old prepared entry holding its lead and members in every `_laned` reader. Only
+        each item's newest entry, as item or `closes` member, holds it."""
+        lead, lead_build, _ = self.blocked_build("Retried lead")
+        member, member_build, _ = self.blocked_build("Retried member")
+        self.lane("example-owner/app", "e-old", item=lead, status="prepared", closes=[member])
+        self.lane("example-owner/app", "e-new", item=lead, status="failed", closes=[member])
+        builds, blocked, notes = self.shown()
+        self.assertEqual({lead, member} & builds, {lead, member}, "builds and queues")
+        self.assertEqual({lead, member} & blocked, {lead, member}, "blocked")
+        self.assertEqual({lead_build, member_build} & notes, {lead_build, member_build}, "followups")
+        rows = [{"id": lead, "status": "blocked"}, {"id": member, "status": "blocked"}]
+        self.assertEqual(today.landing_ids(self.connection, rows), set(), "landing_ids, work, planned")
+        self.assertNotIn(lead, {row["id"] for row in today.landing(self.connection)["entries"]
+                                if row["status"] == "prepared"})
+        loose = [self.item(f"Due {name}", repo=APP, status="blocked", due=NOW[:10]) for name in ("lead", "member")]
+        self.lane("example-owner/app", "s-old", item=loose[0], status="prepared", closes=[loose[1]])
+        self.lane("example-owner/app", "s-new", item=loose[0], status="failed", closes=[loose[1]])
+        # The lead's failed entry is Queue's lane row; the member only the superseded entry held.
+        self.assertIn(loose[1], {row["id"] for row in today.suggested(self.connection, now=NOW)}, "suggested")
+
     def test_an_ended_lane_entry_shows_the_blocked_build_again(self):
         for status in ("failed", "cancelled", "merged"):
             with self.subTest(status=status):
