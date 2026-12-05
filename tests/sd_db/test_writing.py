@@ -1442,6 +1442,33 @@ class RefreshedReports(WritingCase):
         with self.assertRaisesRegex(WorkflowError, "no '## Draft' section to reconcile against"):
             reconcile_companion(self.db, self.item, "research", note="Sourced.")
 
+    def test_an_operator_edit_saved_between_the_check_and_the_install_is_kept(self):
+        """Lead review of build/sd-3113: the verb compared the report with the launch hash, then replaced it later
+        without a second look, so an operator correction saved in between was lost; the launch copy does not hold
+        it. Every install re-reads the report just before its rename: a change keeps it and the candidate."""
+        drafted = self.index.read_text()
+        for case, name, digest in (("research, drafted", "research.md", None), ("research, no draft", "research.md", ""),
+                                   ("fact-check", "fact-check.md", None)):
+            with self.subTest(case):
+                self.index.write_text(drafted if digest is None else drafted.split("## Draft", 1)[0] + "Notes only.\n")
+                report = self.folder / name
+                report.write_text("The launch report.\n")
+                candidate = self.candidate(name, stamp=digest is None)
+                real = os.fsync
+
+                def correct(descriptor, report=report, real=real):
+                    # The operator saves while the verb writes its new bytes, after every earlier check.
+                    if report.read_text() != "An operator correction.\n":
+                        report.write_text("An operator correction.\n")
+                    return real(descriptor)
+
+                with patch.object(writing.os, "fsync", side_effect=correct):
+                    with self.assertRaisesRegex(WorkflowError, f"{name} changed while it was recorded"):
+                        self.record(name, digest)
+                self.assertEqual(report.read_text(), "An operator correction.\n")
+                self.assertTrue(candidate.exists(), "the run's report stays for a merge by hand")
+                candidate.unlink()
+
     def test_research_with_no_draft_is_refused_once_the_outline_was_replaced(self):
         """Review of build/sd-2906, round 4: every outline has the empty digest, so the command names the bytes."""
         outline = self.index.read_text().split("## Draft", 1)[0]

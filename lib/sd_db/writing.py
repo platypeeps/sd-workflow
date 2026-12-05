@@ -406,23 +406,18 @@ def _refreshed(snapshot: dict, artifact: str, row, *, bound: bool = True) -> Pat
     return path
 
 
-def _install(candidate: Path | None, report: Path, data: bytes, held: str | None = None) -> None:
+def _install(candidate: Path | None, report: Path, data: bytes, held: str) -> None:
     """Put the checked candidate's bytes in the report's place, whole, and drop the candidate.
 
-    `held`, the report's SHA-256 when it was checked ("" for none): a report edited since is kept, and the
-    candidate with it, so the operator's edit is never lost."""
+    `held`, the report's SHA-256 when it was checked ("" for none): `_replace` reads the report again just before
+    its rename, and a report edited since is kept, and the candidate with it, so the operator's edit is never lost."""
     if candidate is None:
         return
-    if held is not None:
-        try:
-            now_held = _hash(report.read_bytes())
-        except FileNotFoundError:
-            now_held = ""
-        if now_held != held:
-            raise WorkflowError(f"{report.name} changed while it was recorded; it is kept, and {candidate.name} too")
-    umask = os.umask(0)
-    os.umask(umask)
-    _replace(report, data, mode=None if report.exists() else 0o666 & ~umask)
+    try:
+        _write_report(report, data, held=held)
+    except WorkflowError:
+        raise WorkflowError(f"{report.name} changed while it was recorded; it is kept, and {candidate.name} too. "
+                            f"Merge {candidate.name} by hand, or refresh again") from None
     candidate.unlink(missing_ok=True)
 
 
@@ -661,7 +656,12 @@ def _rewrite(text: str, changes: dict, *, remove: tuple[str, ...] = ()) -> str:
     return head + separator + body
 
 
-def _replace(path: Path, data: bytes, *, mode: int | None = None) -> None:
+def _replace(path: Path, data: bytes, *, mode: int | None = None, held: str | None = None) -> None:
+    """Write `data` in `path`'s place whole: a temporary file, synced, then one rename.
+
+    `held`, the SHA-256 the caller checked the file at ("" for none): the file is read again after the new bytes
+    are written, as the last step before the rename, and a change since refuses and keeps it (lead review of
+    build/sd-3113: a correction saved between a caller's check and its write was lost)."""
     descriptor, temporary = tempfile.mkstemp(prefix=f".{path.name}.sd-", dir=path.parent)
     try:
         with os.fdopen(descriptor, "wb") as stream:
@@ -669,6 +669,13 @@ def _replace(path: Path, data: bytes, *, mode: int | None = None) -> None:
             stream.flush()
             os.fsync(stream.fileno())
         os.chmod(temporary, mode if mode is not None else path.stat().st_mode & 0o777 if path.exists() else 0o600)
+        if held is not None:
+            try:
+                now_held = _hash(path.read_bytes())
+            except FileNotFoundError:
+                now_held = ""
+            if now_held != held:
+                raise WorkflowError(f"{path.name} changed while it was recorded; it is kept as it is")
         os.replace(temporary, path)
     finally:
         if os.path.exists(temporary):
@@ -1166,11 +1173,12 @@ def adversarial_brief(connection: sqlite3.Connection, item: int) -> dict:
             "index_sha256": snapshot["hashes"]["index"]}
 
 
-def _write_report(path: Path, text: str) -> None:
-    """Replace a report whole; a new one takes the umask mode, as an editor would give it."""
+def _write_report(path: Path, text: str | bytes, *, held: str | None = None) -> None:
+    """Replace a report whole; a new one takes the umask mode, as an editor would give it. `held`: see `_replace`."""
     umask = os.umask(0)
     os.umask(umask)
-    _replace(path, text.encode("utf-8"), mode=None if path.exists() else 0o666 & ~umask)
+    data = text if isinstance(text, bytes) else text.encode("utf-8")
+    _replace(path, data, mode=None if path.exists() else 0o666 & ~umask, held=held)
 
 
 def record_adversarial(connection: sqlite3.Connection, item: int, report: str, *, digest: str, record: str,
@@ -1244,11 +1252,14 @@ def reconcile_companion(connection: sqlite3.Connection, item: int, artifact: str
         if reviewed_digest is not None and reviewed_digest != digest:
             raise WorkflowError(f"{piece} {name}: the caller read draft {reviewed_digest or 'unnamed'}, and the draft is "
                                 f"now {digest or 'gone'}; nothing was stamped. Read the current draft, then reconcile again.")
+        # The report as this command read it: every write below goes over those bytes only (lead review of
+        # build/sd-3113), before `_refreshed` puts a candidate's bytes in its place.
+        launched = snapshot["hashes"].get(artifact, "")
         # A refresh session's new research, judged here in place of the last report and written only below.
         candidate = _refreshed(snapshot, artifact, row, bound=bool(digest)) if refresh and artifact == "research" else None
         if not digest and candidate is not None:
             # Research ahead of a draft: there is nothing to stamp, so the run's report goes in as it is.
-            _install(candidate, snapshot["path"].with_name(name), snapshot["files"][artifact])
+            _install(candidate, snapshot["path"].with_name(name), snapshot["files"][artifact], launched)
             return {"piece": piece, "artifact": artifact, "digest": "", "was": {"state": "unstamped", "detail": "no draft yet"}}
         if artifact not in snapshot["files"]:
             raise WorkflowError(f"no {name} for {piece}; there is nothing to reconcile. "
@@ -1276,11 +1287,12 @@ def reconcile_companion(connection: sqlite3.Connection, item: int, artifact: str
         # gate on this report still refuses bytes no reviewer read; only a fresh run moves it (sd:10719).
         kept, shown = _attested(text), _attested(text, "title")
         layout = (f" index={kept}" if kept else "") + (f" title={shown}" if shown else "")
-        _write_report(snapshot["path"].with_name(name),
-                      f"<!-- reconciled-with-draft: {digest} on {day} gen={row['gate_generation']}{layout} -->\n\n"
-                      f"{body}\n\n{heading} — {day}\n\n{note}\n")
+        written = (f"<!-- reconciled-with-draft: {digest} on {day} gen={row['gate_generation']}{layout} -->\n\n"
+                   f"{body}\n\n{heading} — {day}\n\n{note}\n")
         if candidate is not None:
-            candidate.unlink(missing_ok=True)
+            _install(candidate, snapshot["path"].with_name(name), written.encode("utf-8"), launched)
+        else:
+            _write_report(snapshot["path"].with_name(name), written, held=launched)
         return {"piece": piece, "artifact": artifact, "digest": digest, "was": before}
 
 

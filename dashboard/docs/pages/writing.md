@@ -63,7 +63,7 @@ the last report outside the repository. The session never writes the
 report: it writes `.research.md.refresh` or `.fact-check.md.refresh`
 beside it, opened by a stamp of the draft digest and `index.md` bytes
 at launch. `sd writing reconcile` (Research) or `sd writing gate`
-(Fact-check), given `--reviewed-digest <digest>:<index.md sha256>`,
+(Fact-check), given `--reviewed-digest <digest>:<index.md sha256>:<launch report sha256>`,
 then checks that file against the piece as it is and installs it, in
 one transaction. A command that names the digest alone is no refresh
 run's: it reads the installed report and leaves that file alone. It refuses, and the report stays as
