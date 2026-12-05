@@ -2255,8 +2255,7 @@ class Ship(SharedReview):
         base = metadata.get("default_branch")
         if not base or self.branch == base:
             raise Refusal("prepare requires a feature branch distinct from the remote default")
-        # Before review, not at merge, and before a catch-up commits (sd:12251); a guest's maintainer merges.
-        if self.resolve_mode() != "guest":
+        if self.merges_here():  # before review, not at merge, and before a catch-up commits (sd:12251)
             method_disabled(metadata, self.merge_method())
         # A fetch updates only this clone's remote refs; never merge or rebase
         # an operator's checkout implicitly to make a check pass.
@@ -2544,6 +2543,15 @@ class Ship(SharedReview):
         if lowered is not None:
             self.note_demotion(lowered)
         return mode
+
+    def merges_here(self) -> bool:
+        """Whether this account merges in the repository, so the policy's merge method must be one GitHub
+        allows (sd:12251): any mode but guest, and a guest the remote lowered for co-ownership alone, which
+        its operator administers and where `merge_ownership` lets a merge land (sd:1347). A written guest, a
+        fork or a repository not administered leaves the merge, and its method, to the maintainer. It
+        writes no demotion note: `resolve_mode` does, later in the same prepare."""
+        mode, lowered = sd_lib.mode_answer(self.root, ask=lambda endpoint, root: self._mode_ask(endpoint))
+        return mode != "guest" or sd_lib.coownership_only(lowered)
 
     def merge_ownership(self) -> dict:
         """`GitHub.owned`, overridden by the repository row, with the demotion noted.

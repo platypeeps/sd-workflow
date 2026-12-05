@@ -2157,6 +2157,33 @@ roles:
         with patch.object(self.double, "_route", no_method):
             self.assertEqual(self.prepare()["phase"], "ready_to_send")
 
+    def disabling(self, **fields):
+        """The remote, its repository answer saying GitHub disables `fields`' merge methods."""
+        route = self.double._route
+        def disabled(method, path, body):
+            code, value = route(method, path, body)
+            if method == "GET" and path == f"/repos/{self.remote.slug}":
+                value.update(fields)
+            return code, value
+        return patch.object(self.double, "_route", disabled)
+
+    def test_a_coowned_prepare_still_checks_the_merge_method(self):
+        """Review of sd:12251, round 3: the remote lowers a co-owned repository to guest, but its operator
+        administers it and merges there (sd:1347), so the skip for guests let the disabled method through."""
+        self.remote.collaborators = [{"login": "fixture", "permissions": {"push": True}},
+                                     {"login": "someone", "permissions": {"push": True}}]
+        with self.disabling(allow_squash_merge=False, allow_merge_commit=False):
+            with self.assertRaisesRegex(ship.Refusal, "allows only rebase") as caught:
+                self.prepare()
+        self.assertEqual(caught.exception.workflow["blocker"]["code"], "merge_method_not_allowed")
+        self.assertEqual(self.remote.pull_requests, {})
+
+    def test_a_prepare_on_a_repository_not_administered_skips_the_merge_method(self):
+        """The other side of that rule: where this account is no admin, its maintainer merges."""
+        self.double.admin = False
+        with self.disabling(allow_squash_merge=False, allow_merge_commit=False):
+            self.assertEqual(self.prepare()["phase"], "ready_to_send")
+
     def test_the_squash_message_takes_the_declared_convention(self):
         """sd:6715, run 210 blocker. The squash subject's alias type is rewritten before GitHub writes it; a
         squash message the convention still refuses (no footer) refuses the merge, naming the rule."""
