@@ -11981,6 +11981,17 @@ class FailureNotes(SharedQueue):
         self.assertEqual(notes, [f"Lane failed in prepare at {'a' * 12}: a blocking finding; full text: "
                                  "/logs/prepare-1-x.log"])
 
+    def test_a_merge_held_for_approval_notes_that_it_waits_on_review(self) -> None:
+        """sd:12011: a merge GitHub's protection holds for an approval waits on review; it did not fail."""
+        row = {"status": "failed", "step": "merge", "item": 1, "expected_head": "a" * 40,
+               "code": "approval_required", "merge_log": "/logs/merge-1-x.log",
+               "reason": "waits on review: GitHub's branch protection requires 1 human approval of aaaa; 0 approve it"}
+        notes: list[str] = []
+        sd_lane.note_ended(row, self.repo, lambda item, body, main, kind: notes.append(body) or "written",
+                           queue=self.store())
+        self.assertEqual(notes, [f"Lane failed in merge at {'a' * 12}: {row['reason']}; full text: "
+                                 "/logs/merge-1-x.log"])
+
     def test_a_skip_notes_its_item(self) -> None:
         tree = self.worktree("topic")
         head = sd_lane.enqueue_entry(tree, 1, "fix: one", self.body, self.environ, claim="deliver")["expected_head"]
@@ -12282,6 +12293,30 @@ class FailureNotes(SharedQueue):
             connection.close()
         self.assertIn("at an unrecorde", body)
         self.assertEqual([sd_lane.lane_note(*found) for found in written], [True, False])
+
+    def test_an_approval_wait_followup_resolves_on_the_retry_that_passes(self) -> None:
+        """sd:12011 review: the lane's note for a merge held for approval kept the lane's opening, so the
+        retry that passes resolves it and a plain close is not refused for an open action."""
+        import sd_db
+        from sd_db import workflow
+        [item] = self.register_items(1)
+        row = {"status": "failed", "step": "merge", "item": item, "code": "approval_required",
+               "expected_head": "a" * 40, "reason": "1 human approval of aaaa required; 0 approve it"}
+        with mock.patch.dict(os.environ, {"HOME": str(self.tmp)}), \
+                mock.patch.object(sd_lane, "ended_kind", lambda queue: "action"):
+            self.assertEqual(sd_lane.note_ended(row, self.repo, REAL_NOTE, queue=None), {f"sd:{item}": "written"})
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            [note] = connection.execute("SELECT id, kind, session, body FROM note WHERE item = ? AND kind = "
+                                        "'action'", (item,)).fetchall()
+        finally:
+            connection.close()
+        self.assertIn("waits on review: 1 human approval", note["body"])
+        self.assertTrue(workflow.machine_followup(note), note["body"])
+        sd_lane.enqueue_entry(self.feature, item, "fix: one", self.body, self.environ, claim="deliver")
+        sd_lane.run_lane(self.repo, self.environ, self.ship)
+        self.assertIn(self.entries()[0]["status"], sd_lane.GATE_PASSED)
+        self.assertEqual(self.resolved({note["id"]: None}), {note["id"]: True})
 
     def test_a_passing_run_leaves_the_lanes_post_merge_and_release_followups_open(self) -> None:
         """build/sd-1423 review: `default_note` also writes `Post-merge:` and `Release:` followups as the lane;
