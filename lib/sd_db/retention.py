@@ -589,7 +589,11 @@ def _delivered(connection, ident: int) -> bool:
     try:
         body = json.loads(row["body"])
         if _unsent(body):
-            return True  # no pull request: it closed nothing (sd:12283)
+            # No pull request, so it closed nothing (sd:12283); but it holds the inputs a retried prepare reads
+            # (title, body, delivery, Copilot choice), so it waits for its item to be done (lead review, round 4).
+            item = body.get("item")
+            return type(item) is not int or connection.execute(
+                "SELECT 1 FROM item WHERE id = ? AND status != 'done'", (item,)).fetchone() is None
         closing = body.get("closing")
         named = closing["items"] if isinstance(closing, dict) else [
             int(number) for number in TITLE_ID.findall(str(body.get("title") or ""))]

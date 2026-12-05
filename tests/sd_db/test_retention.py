@@ -60,6 +60,7 @@ from sd_db.writes import (
     record_cost,
     record_state,
     resolve_note,
+    transition,
     upsert_repo,
 )
 
@@ -736,6 +737,22 @@ class TheCheckpointRows(PruneCase):
         flags = ("copilot_review_owed", "copilot_review_suppressed")
         self.assertEqual([retention._unsent({"phase": "new", key: True}) for key in flags]
                          + [retention._unsent({"phase": "new", "copilot_review_owed": False})], [False, False, True])
+
+    def test_an_idle_unsent_receipt_goes_only_once_its_item_is_done(self):
+        """Lead review of build/sd-3042, round 4: prepare saves its title, body, delivery flag and acceptance before
+        lint runs, so a failed lint leaves a `new` receipt a retry reads its inputs from: pruned, a retry with only
+        `--item` lost the body and turned a delivery into an association. Each round found another saved input, so
+        the class rule: an unsent receipt waits for its item to be done, when no retry can need it."""
+        open_item = create_item(self.db, kind="task", title="open", status="ready")
+        done_item = create_item(self.db, kind="task", title="shipped", status="ready")
+        transition(self.db, done_item, "done", who="operator")
+        inputs = {"phase": "new", "deliver": True, "title": "fix: x", "body": "## Summary"}
+        self.rows("ship:open", days=40, count=2)
+        kept = self.receipt("ship:open", days=31, item=open_item, **inputs)
+        self.rows("ship:done", days=40, count=2)
+        self.receipt("ship:done", days=31, item=done_item, **inputs)
+        self.assertEqual(self.compact(), 2 + 3)
+        self.assertEqual([self.ids("ship:open"), self.ids("ship:done")], [[kept], []])
 
     def test_a_receipt_whose_pull_request_exists_or_may_keeps_its_newest_row_at_any_age(self):
         """Review of build/sd-3042: merge and reconcile read the receipt of a prepared pull request. Once a create
