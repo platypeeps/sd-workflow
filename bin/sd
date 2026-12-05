@@ -126,7 +126,9 @@ KIND_REQUIRED = ("fields", "initial-status")
 # surfaces that folded into it, whose renders may still exist on some machine.
 # `build` is the build runner's settings namespace, its keys per host (`build.rate_hold.<host>`): a plugin
 # holding it would let `remove` clear a live rate-limit hold (lead review of sd:12211).
-RESERVED_PREFIXES = frozenset({"sd", "se", "build"})
+# `sweep` likewise: the realm sweep's keys are per realm (`sweep.work.mail_query`). These two are every core
+# settings namespace a plugin prefix fits whose keys no fixed list names; hoa and home are in CORE_SETTINGS.
+RESERVED_PREFIXES = frozenset({"sd", "se", "build", "sweep"})
 #: Settings rows the core reads under a prefix a plugin may hold (review of sd:12087): `remove`
 #: never deletes them. The HOA and Home pages are core until sd:11260; build.* is the build runner's.
 CORE_SETTINGS = frozenset({"hoa.water_system_folder", "hoa.light_system_folder", "hoa.google_account",

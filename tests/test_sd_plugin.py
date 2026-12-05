@@ -270,7 +270,9 @@ class RefusalTests(PluginFixture):
     def test_a_reserved_prefix_refuses(self) -> None:
         # Lead review of build/sd-3014: `build.rate_hold.<host>` is the runner's, keyed per host, so no exact
         # key list keeps it from `remove`; the whole `build` namespace is the backbone's.
-        for reserved in ("sd", "se", "build"):
+        # Class pass, next round: `sweep.<realm>.*` is the realm sweep's, keyed per realm, the one other core
+        # settings namespace a plugin prefix fits (hoa and home keep exact keys in CORE_SETTINGS).
+        for reserved in ("sd", "se", "build", "sweep"):
             with self.subTest(prefix=reserved):
                 self.assert_refused(
                     "plugin", "add", str(self.plugin(name=reserved, prefix=reserved)),
