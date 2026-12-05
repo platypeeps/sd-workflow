@@ -7,8 +7,9 @@ explicit `sd plugin add`, and runs in this process as a core page does.
 
 A plugin whose pages cannot serve is skipped whole, and Health names why (`SKIPPED`): its manifest does not read or
 carries an error, a module raises on import, a route or API path sits outside `/<prefix>` and `/api/<prefix>/`, a
-route, section or static name collides with a core one, or its HTML is not a file inside the folder. Core pages and
-the other plugins keep serving. `LOADED` names each plugin read and the commit its checkout was at, for Health's row
+route, section or static name collides with a core one, its HTML is not a file inside the folder, or a file does not
+read. Core pages and the other plugins keep serving. A plugin's HTML and static bytes are read here, with its routes,
+so all three change together, on the next start (lane review of sd:12211). `LOADED` names each plugin read and the commit its checkout was at, for Health's row
 beside the served commit: a lifecycle verb needs a restart, and a stale load shows there.
 """
 
@@ -125,13 +126,17 @@ def _static(prefix: str, folder: Path, types: dict, core: dict) -> tuple[dict[st
 
 
 def load(entries: list[dict], core, types: dict, core_assets: dict):
-    """Pages, static files, loaded rows and skipped rows from `sd plugin list --json`'s entries; nothing global moves."""
+    """Pages, static files, HTML, loaded rows and skipped rows from `sd plugin list --json`'s entries.
+
+    Static files map a published name to its bytes and type, HTML an absolute path to its text. Nothing global moves.
+    """
     from .pages import Page, collect
 
     core_routes = {route for page in core for route in page.routes}
     core_sections = {page.section for page in core}
     pages: list[Page] = []
-    assets: dict[str, Path] = {}
+    assets: dict[str, tuple[bytes, str]] = {}
+    html: dict[str, str] = {}
     loaded: list[dict] = []
     skipped: list[dict] = []
     for entry in entries:
@@ -165,18 +170,31 @@ def load(entries: list[dict], core, types: dict, core_assets: dict):
                     files, problem = _static(prefix, folder, types, core_assets)
             except Exception as error:  # noqa: BLE001 - named on Health with the plugin
                 problem = f"a page did not check: {type(error).__name__}: {error}"
+        data: dict[str, tuple[bytes, str]] = {}
+        texts: dict[str, str] = {}
+        if not problem and folder is not None:
+            # Lane review of sd:12211: an unreadable file raised out of install, so the dashboard did not start.
+            try:
+                data = {name: (path.read_bytes(), types[path.suffix]) for name, path in files.items()}
+                for page in found:
+                    for name in (page.html, *(html for _, html in page.more)):
+                        path = (folder / name).resolve()
+                        texts[str(path)] = path.read_text(encoding="utf-8")
+            except Exception as error:  # noqa: BLE001 - named on Health with the plugin
+                problem = f"a file did not read: {type(error).__name__}: {error}"
         if problem:
             skipped.append({"prefix": prefix, "root": root, "why": problem})
             continue
         if folder is not None:
-            # Absolute, so `v2.page` reads each page's HTML, its detail routes' too, from the plugin's folder.
+            # Absolute, so `v2.page` finds each page's HTML, its detail routes' too, in the text read above.
             pages.extend(replace(page, html=str((folder / page.html).resolve()),
                                  more=tuple((pattern, str((folder / html).resolve())) for pattern, html in page.more))
                          for page in found)
-        assets.update(files)
+        assets.update(data)
+        html.update(texts)
         loaded.append({"prefix": prefix, "root": root, "head": entry.get("head"),
                        "routes": [page.routes[0] for page in found]})
-    return tuple(pages), assets, loaded, skipped
+    return tuple(pages), assets, html, loaded, skipped
 
 
 def install(entries: list[dict] | None = None) -> None:
@@ -189,11 +207,11 @@ def install(entries: list[dict] | None = None) -> None:
         entries = listed() if entries is None else entries
     except ValueError as error:
         SKIPPED.append({"prefix": "", "root": "", "why": str(error)})
-        v2.extend((), {})
+        v2.extend((), {}, {})
         return
     # Core alone: a second install must not find the plugins the first one added.
     core_assets = {name: kind for name, kind in v2.ASSETS.items() if name not in v2.PLUGIN_ASSETS}
-    pages, assets, loaded, skipped = load(entries, v2.CORE, v2.TYPES, core_assets)
-    v2.extend(pages, assets)
+    pages, assets, html, loaded, skipped = load(entries, v2.CORE, v2.TYPES, core_assets)
+    v2.extend(pages, assets, html)
     LOADED.extend(loaded)
     SKIPPED.extend(skipped)

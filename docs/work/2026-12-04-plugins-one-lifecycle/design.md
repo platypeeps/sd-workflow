@@ -94,6 +94,7 @@ Today a plugin can be registered (`sd plugin add PATH`), listed (`sd plugin list
 | plugin repo moved | none | registered root missing | `list` shows UNREADABLE; `remove <old path>`, then `add <new path>`; settings rows carry over by prefix | fixture moves the checkout; asserts remove by path works and re-add reads the old row |
 | manifest no longer reads | none | `sd-plugin.json` invalid after a pull outside `update` | `list` shows `manifestError`; the dashboard skips its pages and shows the reason on Health; `update` rolls back | dashboard test: a broken plugin is skipped, the other plugin's page serves, Health names it |
 | dashboard load: page import | in-memory page registry | plugin module raises on import, or a route collides with a core route | that plugin's pages are skipped and the reason shows on Health; core pages and other plugins serve | dashboard test with a raising module and a `/tasks` route |
+| dashboard load: read HTML and static files | in-memory page bytes, read with the routes | a file does not read (permission, encoding), or the checkout moves after the start | that plugin is skipped and named on Health; a moved checkout serves the bytes loaded with its routes until a restart | `test_v2_plugins` unreadable-file and moved-file cases |
 | Settings set | database row `<prefix>.<key>` | value fails the pattern, or sd runs past `SD_SECONDS` | 400 with sd's reason, or 504 `unknown` and a re-read (the Fleet contract) | `test_v2_settings` plugin case: a bad value returns 400 with the pattern |
 
 ## Slices

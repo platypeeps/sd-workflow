@@ -149,6 +149,44 @@ class ThePluginPages(BrowserSession):
                 self.assertIn(expected, why[0])
                 self.assertIsNotNone(v2.page("/tasks"))
 
+    def test_an_unreadable_page_or_static_file_skips_that_plugin_alone(self):
+        """Lane review of build/sd-3014: an unreadable static file raised PermissionError out of install, so
+        the dashboard did not start; an unreadable page HTML passed the file-type check and failed per
+        request. Each skips its plugin alone at load, named on Health, and core keeps serving."""
+        folder = Path(plugins.LOADED[0]["root"]) / "pages"
+        for name in ("static/ex.js", "ex.html"):
+            with self.subTest(name):
+                path = folder / name
+                path.chmod(0)
+                try:
+                    plugins.install()
+                finally:
+                    path.chmod(0o644)
+                why = [p["why"] for p in plugins.SKIPPED if p["prefix"] == "ex"]
+                self.assertEqual(len(why), 1, plugins.SKIPPED)
+                self.assertIn("PermissionError", why[0])
+                self.assertIsNone(v2.page("/ex"))
+                self.assertIsNone(v2.asset("ex/ex.js"))
+                self.assertIsNotNone(v2.page("/tasks"))
+
+    def test_a_plugin_s_page_and_files_serve_as_they_were_at_load(self):
+        """Lane review of build/sd-3014: routes load once at start, but the HTML and static bytes were read
+        on each request, so a checkout moved under a running dashboard served a page calling routes the
+        process lacks. All three load together and change together on restart."""
+        folder = Path(plugins.LOADED[0]["root"]) / "pages"
+        (folder / "ex.html").write_text("<!doctype html><title>moved</title>", encoding="utf-8")
+        (folder / "static" / "ex.js").write_text("window.moved = 1;\n", encoding="utf-8")
+        status, _, body = self.request("/ex", headers={"Cookie": self.cookie})
+        self.assertEqual(status, 200)
+        self.assertIn("<title>ex</title>", body)
+        status, _, body = self.request("/ex/7", headers={"Cookie": self.cookie})
+        self.assertIn("<title>ex</title>", body)
+        status, _, body = self.request("/ui/ex/ex.js")
+        self.assertEqual((status, body), (200, "window.ex = 1;\n"))
+        plugins.install()
+        self.assertIn("<title>moved</title>", v2.page("/ex"))
+        self.assertEqual(v2.asset("ex/ex.js"), (b"window.moved = 1;\n", v2.TYPES[".js"]))
+
     def test_a_detail_address_that_is_not_a_regex_is_skipped(self):
         """Review of sd:12087: a `more` address is a regex `v2.page` matches on each request; a bad one loaded and
         then raised on every address no core page answers. It is checked at load and skips the plugin."""
