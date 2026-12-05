@@ -732,6 +732,43 @@ class Interrupted(unittest.TestCase):
         self.assertIsNone(connection._socket)
         self.assertEqual(ours.fileno(), -1, "the cut socket is closed")
 
+    def cut(self, unit) -> None:
+        """Run `unit` on a connection whose `BEGIN IMMEDIATE` is answered and whose next read is cut; the cut
+        must reach the caller, not a closed-database error from the rollback after it (sd:12336 review)."""
+        class Alarm(BaseException):
+            pass
+
+        ours, hub = socket.socketpair()
+        self.addCleanup(hub.close)
+        self.addCleanup(ours.close)
+        with mock.patch.object(remote.Connection, "_open", lambda self: None):
+            connection = remote.Connection("127.0.0.1", 1, path=None, write=True, create=False,
+                                           busy_timeout=0, token="example")
+        connection._socket = ours  # type: ignore[assignment]  # _open is patched out
+        begun = {"ok": True, "in_transaction": True, "rowcount": -1}
+        with mock.patch.object(remote, "read_frame", side_effect=[begun, Alarm]), self.assertRaises(Alarm):
+            unit(connection)
+        self.assertFalse(connection.in_transaction, "the hub rolls back a session that closes")
+        self.assertIsNone(connection._rid)
+        connection.close()
+
+    def test_a_cut_inside_transaction_reaches_its_caller(self):
+        """database.transaction's ROLLBACK and ROLLBACK TO after the cut raised ProgrammingError instead."""
+        def unit(connection) -> None:
+            with database.transaction(connection):
+                connection.execute("INSERT INTO item(title) VALUES ('example')")
+
+        self.cut(unit)
+
+    def test_a_cut_inside_a_with_block_reaches_its_caller(self):
+        """`Connection.__exit__` rolls back; after the cut its rollback raised ProgrammingError instead."""
+        def unit(connection) -> None:
+            with connection:
+                connection.execute("BEGIN IMMEDIATE")
+                connection.execute("INSERT INTO item(title) VALUES ('example')")
+
+        self.cut(unit)
+
 
 if __name__ == "__main__":
     unittest.main()
