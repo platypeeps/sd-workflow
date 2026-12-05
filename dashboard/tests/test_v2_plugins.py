@@ -108,6 +108,38 @@ class ThePluginPages(BrowserSession):
         self.assertIsNone(v2.page("/ex"))
         self.assertIsNotNone(v2.page("/tasks"))
 
+    def test_a_page_or_static_file_that_would_raise_at_start_is_skipped(self):
+        """Lane review of build/sd-3014: three plugin shapes passed every check and then raised out of install,
+        so the dashboard did not start: a page with no route (`routes[0]`), a dangling static symlink
+        (`read_bytes`) and a static alias whose target has a suffix the dashboard does not serve (`TYPES`).
+        Each skips its plugin alone, named on Health, and core keeps serving."""
+        folder = Path(plugins.LOADED[0]["root"]) / "pages"
+        source = PAGE.format(prefix="ex", section="Example", route="/ex", more="ex.html")
+        static = folder / "static"
+
+        def alias():
+            (static / "data.bin").write_bytes(b"x")
+            (static / "alias.js").symlink_to(static / "data.bin")
+
+        cases = (
+            ("routes=()", lambda: (folder / "ex.py").write_text(source.replace('routes=("/ex",)', "routes=()"),
+                                                                encoding="utf-8"),
+             "has no route"),
+            ("dangling", lambda: (static / "main.css").symlink_to(static / "gone.css"), "is not a file it serves"),
+            ("alias", alias, "is not a file it serves"),
+        )
+        for name, make, expected in cases:
+            with self.subTest(name):
+                (folder / "ex.py").write_text(source, encoding="utf-8")
+                for extra in ("main.css", "alias.js", "data.bin"):
+                    (static / extra).unlink(missing_ok=True)
+                make()
+                plugins.install()
+                why = [p["why"] for p in plugins.SKIPPED if p["prefix"] == "ex"]
+                self.assertEqual(len(why), 1, plugins.SKIPPED)
+                self.assertIn(expected, why[0])
+                self.assertIsNotNone(v2.page("/tasks"))
+
     def test_a_detail_address_that_is_not_a_regex_is_skipped(self):
         """Review of sd:12087: a `more` address is a regex `v2.page` matches on each request; a bad one loaded and
         then raised on every address no core page answers. It is checked at load and skips the plugin."""

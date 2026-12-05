@@ -73,6 +73,8 @@ def _under(value: str, prefix: str) -> bool:
 
 def _problem(page, prefix: str, folder: Path, core_routes: set, core_sections: set) -> str:
     """Why one plugin page cannot serve, or ""."""
+    if not page.routes:
+        return "a page has no route"  # `routes[0]` names it on the rail and in Health (lane review of sd:12211)
     for route in page.routes:
         if not _under(route, prefix):
             return f"route {route} is outside /{prefix}"
@@ -109,8 +111,12 @@ def _static(prefix: str, folder: Path, types: dict, core: dict) -> tuple[dict[st
             path = Path(directory) / file
             if path.suffix not in types:
                 continue
-            if root.resolve() not in path.resolve().parents:
+            resolved = path.resolve()
+            if root.resolve() not in resolved.parents:
                 return {}, f"static file {path} resolves outside {root}"
+            # A dangling link or an alias to a type it does not serve raised at install (lane review of sd:12211).
+            if not resolved.is_file() or resolved.suffix not in types:
+                return {}, f"static file {path} is not a file it serves"
             name = f"{prefix}/{path.relative_to(root).as_posix()}"
             if name in core:
                 return {}, f"static file {name} collides with a core asset"
