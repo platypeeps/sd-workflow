@@ -2255,7 +2255,9 @@ class Ship(SharedReview):
         base = metadata.get("default_branch")
         if not base or self.branch == base:
             raise Refusal("prepare requires a feature branch distinct from the remote default")
-        method_disabled(metadata, self.merge_method())  # before review, not at merge (sd:12251)
+        # Before review, not at merge, and before a catch-up commits (sd:12251); a guest's maintainer merges.
+        if self.resolve_mode() != "guest":
+            method_disabled(metadata, self.merge_method())
         # A fetch updates only this clone's remote refs; never merge or rebase
         # an operator's checkout implicitly to make a check pass.
         git(self.root, "fetch", "--no-tags", "origin", f"refs/heads/{base}:refs/remotes/origin/{base}")

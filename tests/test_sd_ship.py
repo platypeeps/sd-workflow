@@ -2144,6 +2144,19 @@ roles:
         self.assertEqual(caught.exception.workflow["blocker"]["code"], "merge_method_not_allowed")
         self.assertEqual(self.remote.pull_requests, {})
 
+    def test_a_guest_prepare_publishes_whatever_method_github_disables(self):
+        """Review of sd:12251: guest mode leaves the merge to the maintainer, so prepare's merge-method
+        check refused a guest pull request sd-ship never merges."""
+        self.set_written_mode("guest")
+        route = self.double._route
+        def no_method(method, path, body):
+            code, value = route(method, path, body)
+            if method == "GET" and path == f"/repos/{self.remote.slug}":
+                value.update(allow_squash_merge=False, allow_rebase_merge=False, allow_merge_commit=False)
+            return code, value
+        with patch.object(self.double, "_route", no_method):
+            self.assertEqual(self.prepare()["phase"], "ready_to_send")
+
     def test_the_squash_message_takes_the_declared_convention(self):
         """sd:6715, run 210 blocker. The squash subject's alias type is rewritten before GitHub writes it; a
         squash message the convention still refuses (no footer) refuses the merge, naming the rule."""
