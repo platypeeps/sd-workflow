@@ -126,35 +126,44 @@ def _linked(connection: sqlite3.Connection, after: int) -> tuple[list[dict], int
         " AND note.id > ? ORDER BY note.id", (after,)).fetchall()
     newest = max([after] + [row["note"] for row in rows])
     items: dict[int, dict] = {}
+    # Only a window that parks or unparks an item can leave its work where it was; any other change counts as base.
+    parks = {row["item"] for row in rows if "-> parked by " in row["body"] or row["body"].startswith("parked -> ")}
     for row in rows:
         found = KEY.fullmatch(row["ref"] or "")
-        if found and not _park_only(connection, row):
+        if found and not (row["item"] in parks and _park_only(connection, row, after)):
             # The newest note in the window wins: it is the one that set the item's status.
             items[row["item"]] = {"item": row["item"], "status": _worked(row), "key": found[1],
                                   "body": row["body"], "fields": row["fields"], "note": row["note"]}
     return sorted(items.values(), key=lambda entry: entry["note"]), newest
 
 
-_PARK = re.compile(r"[a-z_]+ -> parked by ")
-_UNPARK = re.compile(r"parked -> ([a-z_]+) by ")
-_HELD = re.compile(r"(?:([a-z_]+) -> parked by |[a-z_]+ -> ([a-z_]+) by [^:]*, under its park)")
+_AFTER = re.compile(r"(?:opened as ([a-z_]+)|[a-z_]+ -> ([a-z_]+) by )")
 
 
-def _park_only(connection: sqlite3.Connection, row) -> bool:
-    """Whether status note `row` is a park, or an Unpark back to the status the park held: no change to the work.
+def _worked_after(body: str) -> str | None:
+    """The status the work was in after status note `body`, or None when the note does not say.
 
-    Base parks wrote comments only (sd:11275); a move out of a park to another status, such as done, is a change."""
-    body = row["body"]
-    if _PARK.match(body):
-        return True
-    unpark = _UNPARK.match(body)
-    if not unpark:
-        return False
-    before = connection.execute(
-        "SELECT body FROM note WHERE item = ? AND kind = 'status_change' AND id < ? ORDER BY id DESC LIMIT 1",
-        (row["item"], row["note"])).fetchone()
-    held = _HELD.match(before["body"]) if before else None
-    return held is not None and (held[1] or held[2]) == unpark[1]
+    A park note `A -> parked` left the work in A; any other move names its new status (sd:11275)."""
+    moved = _AFTER.match(body)
+    if not moved:
+        return None
+    if moved[1]:
+        return moved[1]
+    return body.split(" -> ", 1)[0] if moved[2] == "parked" else moved[2]
+
+
+def _park_only(connection: sqlite3.Connection, row, after: int) -> bool:
+    """Whether the work's status is the one it had at the last sync, so the window changed no work.
+
+    A park, an Unpark back to the held status, and the Unpark of a park migration 057 wrote with no note change
+    no work: base parks wrote comments only (sd:11275). The status at the last sync is read from the newest note
+    at or before the cursor that says one; with none, every change counts."""
+    for (body,) in connection.execute(
+            "SELECT body FROM note WHERE item = ? AND kind = 'status_change' AND id <= ? ORDER BY id DESC",
+            (row["item"], after)):
+        if (before := _worked_after(body)) is not None:
+            return before == _worked(row)
+    return False
 
 
 def _worked(row) -> str:

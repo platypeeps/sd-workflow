@@ -6,6 +6,7 @@ import copy
 import email.message
 import http.client
 import io
+import json
 import os
 import socket
 import sqlite3
@@ -197,6 +198,34 @@ class TheMoves(unittest.TestCase):
         transition(self.db, self.item, "in_progress", who="operator")
         writes.park(self.db, self.item, who="operator")
         self.assertEqual(jira_moves.run(self.db, jira, JIRA_ENV), ["jira moves: ABC-7: moved to In Progress"])
+
+    def test_an_undo_that_restores_a_park_moves_the_ticket_back(self):
+        """Lead review of build/sd-3003, round 3: Undo of a move out of a park ends in `-> parked`, a real change."""
+        jira = FakeJira({"ABC-7": "To Do"})
+        jira_moves.run(self.db, jira, JIRA_ENV)
+        transition(self.db, self.item, "in_progress", who="operator")
+        writes.park(self.db, self.item, who="operator")
+        jira_moves.run(self.db, jira, JIRA_ENV)
+        left = json.loads(self.db.execute("SELECT fields FROM item WHERE id=?", (self.item,)).fetchone()[0])["park"]
+        transition(self.db, self.item, "planning", who="operator", unpark=True)
+        self.assertEqual(jira_moves.run(self.db, jira, JIRA_ENV), ["jira moves: ABC-7: moved to To Do"])
+        writes.park(self.db, self.item, who="operator", restore=left)
+        self.assertEqual(jira_moves.run(self.db, jira, JIRA_ENV), ["jira moves: ABC-7: moved to In Progress"])
+
+    def test_unparking_a_migrated_park_moves_no_ticket(self):
+        """Lead review of build/sd-3003, round 3: migration 057 parks with no note, so its Unpark is no change."""
+        jira = FakeJira({"ABC-7": "To Do"})
+        jira_moves.run(self.db, jira, JIRA_ENV)
+        transition(self.db, self.item, "in_progress", who="operator")
+        jira_moves.run(self.db, jira, JIRA_ENV)
+        self.db.execute("UPDATE item SET status='parked', fields=? WHERE id=?",
+                        (json.dumps({"park": {"from": "in_progress", "at": "2026-11-01T00:00:00Z"}}), self.item))
+        self.db.commit()
+        jira.tickets["ABC-7"] = "Done"  # a teammate closed it in Jira
+        jira.posted.clear()
+        writes.unpark(self.db, self.item, who="operator")
+        self.assertEqual(jira_moves.run(self.db, jira, JIRA_ENV), [])
+        self.assertEqual(jira.posted, [])
 
     def test_linking_a_ticket_to_a_new_item_moves_nothing(self):
         jira = FakeJira({"ABC-7": "To Do", "ABC-9": "Done"})
@@ -667,8 +696,10 @@ class TheMoves(unittest.TestCase):
                 jira = FakeJira({"ABC-7": "To Do"})
                 self.db.execute("DELETE FROM state WHERE key = ?", (jira_moves.CURSOR,))
                 self.db.execute("DELETE FROM note WHERE item = ? AND kind = 'comment'", (self.item,))
-                self.db.execute("UPDATE item SET status = 'planning', fields = NULL WHERE id = ?", (self.item,))
+                self.db.execute("UPDATE item SET fields = NULL WHERE id = ?", (self.item,))
                 self.db.commit()
+                # A reset through `transition`, as any real move: the sync reads the last status from the notes.
+                transition(self.db, self.item, "planning", who="operator")
                 jira_moves.run(self.db, jira, JIRA_ENV)
                 transition(self.db, self.item, "done", who="operator")
                 self.db.execute("UPDATE item SET fields = ? WHERE id = ?", (raw, self.item))
@@ -702,8 +733,9 @@ class TheMoves(unittest.TestCase):
                 jira = FakeJira({"ABC-7": "To Do", "ABC-8": "To Do"}, malformed={("ABC-7", which): answer})
                 self.db.execute("DELETE FROM state WHERE key = ?", (jira_moves.CURSOR,))
                 self.db.execute("DELETE FROM note WHERE item = ? AND kind = 'comment'", (self.item,))
-                self.db.execute("UPDATE item SET status = 'planning' WHERE id IN (?, ?)", (self.item, healthy))
                 self.db.commit()
+                for each in (self.item, healthy):
+                    transition(self.db, each, "planning", who="operator")
                 jira_moves.run(self.db, jira, JIRA_ENV)
                 held = jira_moves.read_cursor(self.db)
                 transition(self.db, self.item, "done", who="operator")
