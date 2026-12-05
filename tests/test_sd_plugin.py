@@ -1392,6 +1392,52 @@ class LifecycleTests(PluginFixture):
         self.assertEqual(self.config()["plugins"], [])
         self.assertTrue((self.alpha / "sd-plugin.json").exists(), "the checkout stays on disk")
 
+    def test_an_ordinary_update_keeps_the_branch_so_the_next_one_finds_its_upstream(self) -> None:
+        """Lane review of sd:12211: update detached HEAD at `@{u}`, so the next run could not resolve
+        `@{u}` and fell back to `origin/HEAD`, which may name another branch. An update without
+        `--commit` fast-forwards the tracked branch and leaves HEAD on it."""
+        self.registered()
+        for interface, message in ((2, "alpha moves"), (3, "alpha moves again")):
+            with self.subTest(message):
+                self.manifest(self.work / "alpha", {"prefix": "aa", "interface": interface,
+                                                    "config": ConfigTests.DECLARED})
+                new = self.push(message)
+                updated = self.run_sd("plugin", "update", "aa")
+                self.assertEqual(updated.returncode, 0, updated.stderr)
+                self.assertEqual((self.head(), self.branch()), (new, "main"))
+                self.assertEqual(self.git("rev-parse", "main", cwd=self.checkout), new)
+
+    def test_an_update_whose_branch_does_not_fast_forward_refuses_and_nothing_moves(self) -> None:
+        self.registered()
+        (self.alpha / "local.txt").write_text("mine\n", encoding="utf-8")
+        self.git("add", "-A", cwd=self.checkout)
+        self.git("commit", "--quiet", "-m", "local work", cwd=self.checkout)
+        mine = self.head()
+        self.manifest(self.work / "alpha", {"prefix": "aa", "interface": 2, "config": ConfigTests.DECLARED})
+        self.push("alpha moves")
+        updated = self.run_sd("plugin", "update", "aa")
+        self.assertEqual(updated.returncode, 1, updated.stdout)
+        self.assertIn("does not fast-forward", updated.stderr)
+        self.assertIn("nothing moved", updated.stderr)
+        self.assertEqual((self.head(), self.branch()), (mine, "main"))
+
+    def test_a_pin_detaches_and_a_later_plain_update_refuses_rather_than_switch(self) -> None:
+        """`--commit` pins the checkout, detached; a later update without `--commit` has no branch to
+        follow, so it refuses with the remedy instead of moving to `origin/HEAD`."""
+        self.registered()
+        self.manifest(self.work / "alpha", {"prefix": "aa", "interface": 2, "config": ConfigTests.DECLARED})
+        pin = self.push("alpha moves")
+        pinned = self.run_sd("plugin", "update", "aa", "--commit", pin)
+        self.assertEqual(pinned.returncode, 0, pinned.stderr)
+        self.assertEqual((self.head(), self.branch()), (pin, ""), "a pin is a detached HEAD")
+        self.manifest(self.work / "alpha", {"prefix": "aa", "interface": 3, "config": ConfigTests.DECLARED})
+        self.push("alpha moves again")
+        updated = self.run_sd("plugin", "update", "aa")
+        self.assertEqual(updated.returncode, 1, updated.stdout)
+        self.assertIn("HEAD is detached", updated.stderr)
+        self.assertIn("--commit", updated.stderr)
+        self.assertEqual(self.head(), pin)
+
     def test_a_bad_sibling_at_the_new_commit_puts_the_checkout_back(self) -> None:
         self.registered()
         old = self.head()
@@ -1408,13 +1454,14 @@ class LifecycleTests(PluginFixture):
         old = self.head()
         new = self.break_beta()
         self.cut_off()
-        self.assertEqual(self.head(), new)
+        self.assertEqual((self.head(), self.branch()), (new, "main"), "the update fast-forwarded main")
         self.assertTrue(self.journal().exists(), "the cut-off update left its journal")
         updated = self.run_sd("plugin", "update")
         self.assertEqual(updated.returncode, 1, updated.stdout)
         self.assertIn(f"back at {old[:12]}", updated.stderr)
         self.assertEqual(self.head(), old)
         self.assertEqual(self.branch(), "main", "the journal names the branch the cut-off update left")
+        self.assertEqual(self.git("rev-parse", "main", cwd=self.checkout), old, "main goes back with HEAD")
         self.assertFalse(self.journal().exists(), "a finished rollback ends the journal")
 
     def journal(self) -> pathlib.Path:
@@ -1558,7 +1605,8 @@ class LifecycleTests(PluginFixture):
             with self.assertRaises(sd.Refusal) as refused:
                 sd.update_checkout(self.checkout, members, None, roots)
         self.assertIn(f"Going back to {old} failed", str(refused.exception))
-        self.assertIn(f"git -C {self.checkout} checkout --no-overwrite-ignore main", str(refused.exception))
+        # The update fast-forwarded main, so the way back moves main back too (lane review of sd:12211).
+        self.assertIn(f"git -C {self.checkout} checkout --no-overwrite-ignore -B main {old}", str(refused.exception))
 
     def settings_row(self, key: str) -> object:
         connection = sd_db.connect(home=self.tmp / "home")

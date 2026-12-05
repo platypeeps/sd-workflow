@@ -1451,18 +1451,19 @@ def update_checkout(checkout: pathlib.Path, members: list[dict[str, object]], co
     code, out = plugin_git(checkout, "fetch", "--quiet")
     if code:
         raise Refusal(f"git fetch in {checkout} failed, so nothing moved: {out}")
-    target = update_target(checkout, commit)
+    target = update_target(checkout, commit, branch, old if pending else None)
     member_roots = [str(e["root"]) for e in members]
     others = [r for r in roots if r not in member_roots]
     # The prefix before the move: the journal's for a plugin it names, else the manifest's now.
     members = [{**e, "prefix": was.get(str(e["root"]), e.get("prefix"))} for e in members]
     if target != old:
+        where = checkout_move(checkout, commit, branch, target)
         if target != back:
             # Added to, not replaced: HEAD stays at an earlier target when git refuses this checkout.
             earlier = pending["targets"] if pending and isinstance(pending["targets"], list) else []
             write_journal(journal, {"old": back, "branch": branch, "targets": [*earlier, target], "prefixes": was})
         # Git overwrites an ignored file the target tracks unless told not to.
-        code, out = plugin_git(checkout, *CHECKOUT, "--quiet", "--detach", target)
+        code, out = plugin_git(checkout, *CHECKOUT, "--quiet", *where)
         if code:
             if not pending:
                 journal.unlink(missing_ok=True)
@@ -1481,15 +1482,48 @@ def update_checkout(checkout: pathlib.Path, members: list[dict[str, object]], co
     return said
 
 
-def update_target(checkout: pathlib.Path, commit: str | None) -> str:
-    """The commit `update` moves to: `--commit`, else the branch's upstream, else `origin/HEAD`."""
-    wanted = [f"{commit}^{{commit}}"] if commit else ["@{u}^{commit}", "origin/HEAD^{commit}"]
-    for spec in wanted:
-        code, found = plugin_git(checkout, "rev-parse", "--verify", "--quiet", spec)
-        if code == 0 and found:
-            return found
-    raise Refusal(f"{checkout} has no {'commit ' + repr(commit) if commit else 'upstream'} to move to; "
-                  f"give --commit SHA")
+def update_target(checkout: pathlib.Path, commit: str | None, branch: str | None, cut_off: str | None) -> str:
+    """The commit `update` moves to: `--commit`, else the upstream of `branch`, the branch HEAD is on.
+
+    A detached HEAD is a pin: with no `--commit` it refuses rather than guess
+    a branch, unless it finishes a cut-off update (`cut_off`, HEAD now), which
+    then validates where it stands.
+    """
+    if commit:
+        spec = f"{commit}^{{commit}}"
+    elif branch:
+        spec = f"{branch}@{{upstream}}^{{commit}}"
+    elif cut_off:
+        return cut_off
+    else:
+        raise Refusal(f"{checkout}'s HEAD is detached, so it follows no branch and nothing moved: switch it to "
+                      f"a branch (git -C {shlex.quote(str(checkout))} switch <branch>), or pin with --commit SHA")
+    code, found = plugin_git(checkout, "rev-parse", "--verify", "--quiet", spec)
+    if code == 0 and found:
+        return found
+    raise Refusal(f"{checkout} has no {'commit ' + repr(commit) if commit else 'upstream for ' + str(branch)} "
+                  f"to move to; give --commit SHA")
+
+
+def checkout_move(checkout: pathlib.Path, commit: str | None, branch: str | None, target: str) -> list[str]:
+    """The `git checkout` arguments that move the checkout to `target`; a refusal before anything moves.
+
+    Lane review of sd:12211: a detached HEAD has no `@{u}`, so only a pin
+    (`--commit`) detaches. An ordinary update fast-forwards the branch HEAD is
+    on and keeps HEAD there, and refuses one that would drop the branch's commits.
+    """
+    if commit or not branch:
+        return ["--detach", target]
+    code, tip = plugin_git(checkout, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}")
+    if code or not tip:
+        raise Refusal(f"branch {branch} in {checkout} did not read, so nothing moved: {tip}")
+    code, out = plugin_git(checkout, "merge-base", "--is-ancestor", tip, target)
+    if code == 1:
+        raise Refusal(f"{branch} in {checkout} does not fast-forward to its upstream {target[:12]}, so nothing "
+                      f"moved: merge or reset it by hand, or pin with --commit SHA")
+    if code:
+        raise Refusal(f"git merge-base in {checkout} failed, so nothing moved: {out}")
+    return ["-B", branch, target]
 
 
 #: The checkout `update` runs, and the one it names for the operator: git overwrites an ignored
@@ -1526,7 +1560,9 @@ def roll_back(checkout: pathlib.Path, members: list[dict], others: list[str], ta
                           f"(no cut-off update's journal names one): {refused}. Move it with: {said_checkout(checkout, '--detach', '<commit>')}")
         # The branch only while it is still at the commit: a branch moved since would not be the way back.
         tip = plugin_git(checkout, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}")[1] if branch else ""
-        where = [branch] if branch and tip == back else ["--detach", back]
+        # At `target`, the update fast-forwarded the branch: it goes back with HEAD (lane review of sd:12211).
+        where = ([branch] if branch and tip == back else ["-B", branch, back] if branch and tip == target
+                 else ["--detach", back])
         code, out = plugin_git(checkout, *CHECKOUT, "--quiet", *where)
         if code:
             raise Refusal(f"{checkout} at {target[:12]} is refused: {refused}. Going back to {back} failed: "
@@ -3549,7 +3585,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     updater = verbs.add_parser("update", help="move a plugin's checkout to a new commit; every plugin in it moves")
     updater.add_argument("name", nargs="?", help="a prefix or a registered root (default: every checkout once)")
-    updater.add_argument("--commit", help="the commit to move to (default: the checkout's upstream)")
+    updater.add_argument("--commit", help="pin the checkout, detached, at this commit "
+                         "(default: fast-forward its branch to the upstream)")
     updater.set_defaults(handler=plugin_update)
 
     remover = verbs.add_parser("remove", help="drop a registration; asks before deleting its settings")
