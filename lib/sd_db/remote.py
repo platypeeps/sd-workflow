@@ -929,6 +929,11 @@ class Connection:
             self._abandon()
             self._lost = True
             raise HubUnreachable(self.host, self.port, str(error)) from error
+        except BaseException:
+            # Cut mid-frame (a signal's exception, a frame that does not read): the stream is out of step, so
+            # a later read, `close`'s too, would take the rest of the frame as a header (sd:12336).
+            self._abandon()
+            raise
         if "in_transaction" in answer:
             self.in_transaction = answer["in_transaction"]
         if self._trace is not None:
