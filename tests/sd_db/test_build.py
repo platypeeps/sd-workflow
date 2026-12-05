@@ -411,6 +411,23 @@ class Queue(Case):
                          sorted([plain, entries["merged"], entries["cancelled"]]))
 
 
+    def test_eligible_reads_the_lane_once_for_every_ready_item(self):
+        """sd:12336: each ready item scanned every lane body; over the hub link the tick ran past 75 s."""
+        items = [self.item() for _ in range(4)]
+        body = {"id": "entry-0", "item": items[0], "closes": [], "status": "pending"}
+        self.db.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
+                        ("lane:v1:example/repo:entry-0", build.clock(), json.dumps(body)))
+        self.db.commit()
+        scans = []
+        self.db.set_trace_callback(lambda sql: scans.append(sql) if "lane:v1" in sql else None)
+        try:
+            found = [row["id"] for row in build.eligible(self.db)]
+        finally:
+            self.db.set_trace_callback(None)
+        self.assertEqual(sorted(found), sorted(items[1:]))
+        self.assertEqual(len(scans), 1, scans)
+
+
 class Claim(Case):
     def test_a_bundle_is_one_run_one_lease_and_its_items_in_progress(self):
         items = [self.item(), self.item()]

@@ -2141,6 +2141,72 @@ roles:
                 self.merge()
         self.assertNotEqual(self.remote.pull(1).state, "MERGED")
 
+    def test_prepare_refuses_a_method_github_disables_before_it_publishes(self):
+        """sd:12251. A rebase-only repository whose policy said squash published a pull request, was
+        reviewed and approved, and refused only at merge; prepare now refuses first, naming the methods
+        GitHub allows."""
+        route = self.double._route
+        def rebase_only(method, path, body):
+            code, value = route(method, path, body)
+            if method == "GET" and path == f"/repos/{self.remote.slug}":
+                value.update(allow_squash_merge=False, allow_merge_commit=False)
+            return code, value
+        with patch.object(self.double, "_route", rebase_only):
+            with self.assertRaisesRegex(ship.Refusal, "allows only rebase") as caught:
+                self.delivering()
+        self.assertEqual(caught.exception.workflow["blocker"]["code"], "merge_method_not_allowed")
+        self.assertEqual(self.remote.pull_requests, {})
+
+    def test_a_guest_prepare_publishes_whatever_method_github_disables(self):
+        """Review of sd:12251: guest mode leaves the merge to the maintainer, so prepare's merge-method
+        check refused a guest pull request sd-ship never merges."""
+        self.set_written_mode("guest")
+        route = self.double._route
+        def no_method(method, path, body):
+            code, value = route(method, path, body)
+            if method == "GET" and path == f"/repos/{self.remote.slug}":
+                value.update(allow_squash_merge=False, allow_rebase_merge=False, allow_merge_commit=False)
+            return code, value
+        with patch.object(self.double, "_route", no_method):
+            self.assertEqual(self.prepare()["phase"], "ready_to_send")
+
+    def disabling(self, **fields):
+        """The remote, its repository answer saying GitHub disables `fields`' merge methods."""
+        route = self.double._route
+        def disabled(method, path, body):
+            code, value = route(method, path, body)
+            if method == "GET" and path == f"/repos/{self.remote.slug}":
+                value.update(fields)
+            return code, value
+        return patch.object(self.double, "_route", disabled)
+
+    def test_a_coowned_prepare_still_checks_the_merge_method(self):
+        """Review of sd:12251, round 3: the remote lowers a co-owned repository to guest, but its operator
+        administers it and merges there (sd:1347), so the skip for guests let the disabled method through."""
+        self.remote.collaborators = [{"login": "fixture", "permissions": {"push": True}},
+                                     {"login": "someone", "permissions": {"push": True}}]
+        with self.disabling(allow_squash_merge=False, allow_merge_commit=False):
+            with self.assertRaisesRegex(ship.Refusal, "allows only rebase") as caught:
+                self.prepare()
+        self.assertEqual(caught.exception.workflow["blocker"]["code"], "merge_method_not_allowed")
+        self.assertEqual(self.remote.pull_requests, {})
+
+    def test_a_coowned_prepare_under_a_manual_row_skips_the_merge_method(self):
+        """Review of sd:12251, round 4: merge refuses a co-owned repository whose row says `manual`
+        (`merge_ownership`), so its maintainer merges; prepare refused that pull request for a method
+        sd-ship never sends."""
+        set_runner_merge(self.connection, str(self.operator), "manual")
+        self.remote.collaborators = [{"login": "fixture", "permissions": {"push": True}},
+                                     {"login": "someone", "permissions": {"push": True}}]
+        with self.disabling(allow_squash_merge=False, allow_merge_commit=False):
+            self.assertEqual(self.prepare()["phase"], "ready_to_send")
+
+    def test_a_prepare_on_a_repository_not_administered_skips_the_merge_method(self):
+        """The other side of that rule: where this account is no admin, its maintainer merges."""
+        self.double.admin = False
+        with self.disabling(allow_squash_merge=False, allow_merge_commit=False):
+            self.assertEqual(self.prepare()["phase"], "ready_to_send")
+
     def test_the_squash_message_takes_the_declared_convention(self):
         """sd:6715, run 210 blocker. The squash subject's alias type is rewritten before GitHub writes it; a
         squash message the convention still refuses (no footer) refuses the merge, naming the rule."""
@@ -7394,7 +7460,49 @@ roles:
         self.assert_other_subject("it names another subject", repository="fixture/other")
 
     def test_a_blocking_lead_record_is_not_reused(self):
-        self.assert_other_subject("it names another subject", status="blocking")
+        self.assert_other_subject("it blocks, and a ruling answers not every blocker", status="blocking")
+
+    def assert_unruled_refusal(self, head: str, calls: pathlib.Path, *extra: str) -> None:
+        """sd:12331. Prepare refuses `unruled_blockers` before any catch-up, review or gate."""
+        with self.assertRaises(ship.Refusal) as refused, contextlib.redirect_stderr(io.StringIO()):
+            self.prepare(*extra)
+        self.assertEqual(refused.exception.workflow["blocker"]["code"], "unruled_blockers", str(refused.exception))
+        self.assertIn(f"sd-ship adjudicate --item {self.item} --expected-head {head}",
+                      refused.exception.workflow["next_action"])
+        self.assertIn("src.py:1 new", str(refused.exception))
+        self.assertFalse(calls.exists(), "a reader reviewed a head the lead's review blocked")
+        self.assertEqual(_git(self.root, "rev-parse", "HEAD"), head, "prepare caught up past an unruled head")
+        with self.assertRaisesRegex(ship.Refusal, "no completed local review receipt"):
+            self.operation().check_review(head)
+
+    def test_an_unruled_blocking_lead_review_of_the_head_refuses_until_ruled(self):
+        """sd:12331: a later clean lane review merged a blocker the lead's review of that head had found."""
+        import sd_lane
+
+        calls = self.lead_reviewed_branch()
+        self.newer_unruled_review()
+        head = _git(self.root, "rev-parse", "HEAD")
+        self.remote.commit_on("main", "far work\n\nAuthored-with: human", files={"far/data.txt": "far\n"})
+        self.assertEqual(sd_lane.UNRULED, "unruled_blockers")
+        self.assert_unruled_refusal(head, calls, "--catch-up")
+        self.assert_unruled_refusal(head, calls, "--retry-review")
+        self.rule_lead_record()  # rules a review of the head, then a newer one blocks again
+        self.newer_unruled_review()
+        self.assert_unruled_refusal(head, calls)
+        self.rule_lead_record()
+        # ruled: prepare catches up, and the ruling covers that head alone, so the merge gets a full review
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            result = self.prepare("--catch-up")
+        self.assertEqual(result["phase"], "ready_to_send", said.getvalue())
+        self.assertIn(f"the pass of {head[:12]} settled on rulings", said.getvalue())
+        self.assertTrue(calls.exists())
+
+    def test_an_unruled_blocking_lead_review_of_an_older_head_does_not_refuse_a_fix(self):
+        calls = self.lead_reviewed_branch()
+        self.newer_unruled_review()
+        (self.root / "src.py").write_text("value = 3\n")
+        _git(self.root, "commit", "-qam", "fix\n\nAuthored-with: human")
+        self.assert_full_review(calls, "it blocks, and a ruling answers not every blocker")
 
     def rule_lead_record(self, **bindings) -> None:
         """sd:11501. The lead review turned blocking, and `sd-ship adjudicate`'s accepted ruling of its blocker."""
@@ -7438,8 +7546,8 @@ roles:
         # merge and publication read `review_inputs`: the cached pass no longer stands
         with self.assertRaisesRegex(ship.Refusal, "no completed local review receipt"):
             self.operation().check_review(head)
-        # a second prepare reads the lead record again, not its cached gate pass
-        self.assert_full_review(calls, "it names another subject")
+        # a second prepare reads the lead record again, not its cached gate pass, and refuses its blocker
+        self.assert_unruled_refusal(head, calls)
 
     def test_a_cached_ruled_lead_pass_yields_to_a_newer_unruled_review(self):
         self.assert_cached_lead_pass_is_reread(self.rule_lead_record)
@@ -7450,7 +7558,10 @@ roles:
     def test_a_lead_ruling_of_another_head_gets_a_full_review(self):
         calls = self.lead_reviewed_branch()
         self.rule_lead_record(head="0" * 40)
-        self.assert_full_review(calls, "it names another subject")
+        with self.assertRaises(ship.Refusal) as refused, contextlib.redirect_stderr(io.StringIO()):
+            self.prepare()
+        self.assertEqual(refused.exception.workflow["blocker"]["code"], "unruled_blockers")
+        self.assertFalse(calls.exists(), "a reader reviewed a head the lead's review blocked")
 
     def test_a_ruled_lead_review_is_not_carried_across_a_merge(self):
         calls = self.lead_reviewed_branch()
