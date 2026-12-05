@@ -449,6 +449,12 @@ class ReviewRoundFixes(unittest.TestCase):
         self.assertIn("The lane squashes, so a branch commit's sha never reaches the default branch", decide)
         self.assertIn("close the item only once the default branch holds the fix itself", decide)
         self.assertIn("citing the squash commit there", decide)
+        # Lane review of build/sd-3059: a satellite lane may merge the fix, so a stale origin/main reads it
+        # absent; and a wait on the lead clears when it is done, so auto-pickup rebuilt the item before triage
+        # read the fix. Fetch first, and hold the item planning: auto-pickup takes ready items only.
+        self.assertIn("fetch the default branch first (`git fetch origin`)", decide)
+        self.assertIn("set the item planning (`sd task status N planning`)", decide)
+        self.assertNotIn("so add a wait on the bundle's lead", decide)
 
     def test_triage_presses_each_ready_item_alone(self):
         """sd:12053: one press for several items refuses them all when one waits."""
