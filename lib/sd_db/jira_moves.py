@@ -123,6 +123,8 @@ def _linked(connection: sqlite3.Connection, after: int) -> tuple[list[dict], int
         " FROM note JOIN item ON item.id = note.item"
         # An item's opening note is not a change: linking a ticket must not move it (`reads.py`'s test).
         " WHERE note.kind = 'status_change' AND substr(note.body, 1, 10) IS NOT 'opened as '"
+        # A park and its Unpark change no work: base parks wrote comments only (lead review of sd:11275).
+        " AND substr(note.body, 1, 10) IS NOT 'parked -> ' AND note.body NOT LIKE '% -> parked by %'"
         " AND note.id > ? ORDER BY note.id", (after,)).fetchall()
     newest = max([after] + [row["note"] for row in rows])
     items: dict[int, dict] = {}

@@ -1062,6 +1062,17 @@ class TheUntouchedP4(ParkCase):
         # A second night finds nothing more.
         self.assertEqual(retention.park_untouched(self.db, now=NOW + timedelta(days=1)), [])
 
+    def test_an_item_with_unreadable_fields_is_skipped_not_the_whole_sweep(self):
+        """Lead review of build/sd-3003: one stale row with fields '{not json' refused its park and rolled back
+        every park of the night, before the prune wrote its report."""
+        healthy = self.seed(days=31)
+        broken = self.seed(days=31)
+        self.db.execute("UPDATE item SET fields='{not json' WHERE id=?", (broken,))
+        self.db.commit()
+        self.assertEqual(retention.park_untouched(self.db, now=NOW), [healthy])
+        self.assertIsNotNone(self.parked_at(healthy))
+        self.assertEqual(self.status_of(broken), "planning")
+
     def test_a_parked_item_leaves_the_backlog_and_stays_searchable(self):
         stale = self.seed(days=31)
         retention.park_untouched(self.db, now=NOW)

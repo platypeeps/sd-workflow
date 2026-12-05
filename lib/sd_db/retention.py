@@ -130,7 +130,7 @@ from .database import refuse_hub_only, transaction
 from .errors import SdDbError
 from .reads import NOT_A_DOCUMENT, lane_entries
 from .repos import item_refs
-from .writes import add_note, park, transition
+from .writes import TransitionRefused, add_note, park, transition
 
 #: How long an `exec` note keeps its output file.
 EXEC_OUTPUT_AGE = timedelta(days=90)
@@ -751,9 +751,13 @@ def park_untouched(connection, *, now: datetime) -> list[int]:
         for age, rule, note in _PARK_RULES:
             found = [row[0] for row in connection.execute(_UNTOUCHED.format(rule=rule), (_cutoff(now, age),))]
             for item in found:
-                park(connection, item, who=RETENTION)
+                # One row whose fields do not read is left for a person, not the whole night's sweep (lead review).
+                try:
+                    park(connection, item, who=RETENTION)
+                except TransitionRefused:
+                    continue
                 add_note(connection, item, "comment", note.format(days=age.days), session=RETENTION)
-            ids.extend(found)
+                ids.append(item)
     return ids
 
 

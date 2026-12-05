@@ -19,7 +19,15 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock, patch
 
-from sd_db import connect, jira_moves, priority_sweep, progress, shadow_jira, workflow
+from sd_db import (
+    connect,
+    jira_moves,
+    priority_sweep,
+    progress,
+    shadow_jira,
+    workflow,
+    writes,
+)
 from sd_db.migrate import initialise
 from sd_db.shadow_jira import _http, settings
 from sd_db.shadow_sync import sync
@@ -157,6 +165,20 @@ class TheMoves(unittest.TestCase):
         # The done-category transition named Done, not the first one offered.
         self.assertEqual(jira.posted, [("ABC-7", "Done")])
         self.assertEqual(jira_moves.run(self.db, jira, JIRA_ENV), [])
+
+    def test_a_park_and_its_unpark_move_no_ticket(self):
+        """Lead review of build/sd-3003: Unpark wrote a status note the sync read as a change, so a ticket moved
+        back to To Do in Jira was moved again with no change to the work. Base parks wrote comments only."""
+        jira = FakeJira({"ABC-7": "To Do"})
+        jira_moves.run(self.db, jira, JIRA_ENV)
+        transition(self.db, self.item, "in_progress", who="operator")
+        jira_moves.run(self.db, jira, JIRA_ENV)
+        jira.posted.clear()
+        jira.tickets["ABC-7"] = "To Do"  # moved back by a person in Jira
+        writes.park(self.db, self.item, who="operator")
+        writes.unpark(self.db, self.item, who="operator")
+        self.assertEqual(jira_moves.run(self.db, jira, JIRA_ENV), [])
+        self.assertEqual(jira.posted, [])
 
     def test_linking_a_ticket_to_a_new_item_moves_nothing(self):
         jira = FakeJira({"ABC-7": "To Do", "ABC-9": "Done"})
