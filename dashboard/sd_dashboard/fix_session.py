@@ -144,8 +144,12 @@ UNDRAFTED = ("{saved}Use the sd-research skill with `piece={piece}` on piece sd:
 #: What a refresh's session is told of the report `start` saved.
 SAVED = "The last {name} is saved at {backup}, a copy for the operator; leave it. "
 PIECE = re.compile(r"[0-9]{4}/[A-Za-z0-9][A-Za-z0-9._-]*")
-#: How long a started refresh counts as running when its report has not landed: a session that died frees the gate.
+#: How long a started refresh counts as running at most when its report has not landed and herdr cannot say it ended.
 RUNNING = 3600
+#: How long after the start an idle agent is still taking its prompt (`herdr.sh launch` waits for no work), not done.
+SETTLE = 60
+#: The pane a start note names; "unknown" when the launch did not report one.
+PANE = re.compile(r", pane ([^,\s]+), at ")
 DEBUG = ("Use the sd-debug skill on report sd:{id}: read `sd task show {id}` and the job's log, find the root cause "
          "and fix it. Acknowledge the report (`sd reports acknowledge {id}`) only after a clean run.")
 
@@ -202,19 +206,53 @@ def prompt(kind: str, item: int, *, grill: str | None = None, apply: bool = Fals
     return text.format(id=int(item))
 
 
-def refreshing(notes: list[dict], files: dict, gate: str, *, now: datetime | None = None) -> str | None:
-    """When the piece's running `gate` refresh started, or None: its newest start note, under `RUNNING` seconds old and
-    newer than the gate's report. A report that lands after the start ends the run."""
+def refreshing(notes: list[dict], files: dict, gate: str, *, now: datetime | None = None, agents=None) -> str | None:
+    """When the piece's running `gate` refresh started, or None: its newest start note, under `RUNNING` seconds old,
+    newer than the gate's report, and its session not ended. A report that lands after the start ends the run, and so
+    does its session ending whatever it recorded: a refused write leaves the report as it was (build/sd-3113 lane
+    review). `agents` is `herdr_once()`, the launcher's own state, read once for a page of pieces."""
     head = NOTE.split("{session}", 1)[0] + f"refresh-{gate} "
-    started = max((note["timestamp"] for note in notes if note["kind"] == "comment" and note["body"].startswith(head)),
-                  default=None)
-    if started is None:
+    newest = max(((note["timestamp"], note["body"]) for note in notes
+                  if note["kind"] == "comment" and note["body"].startswith(head)), default=None)
+    if newest is None:
         return None
+    started, body = newest
     since = datetime.fromisoformat(started.replace("Z", "+00:00"))
     report = files.get(REFRESH[gate][0])
     landed = report and datetime.fromisoformat(report["mtime"].replace("Z", "+00:00")) > since
-    fresh = ((now or datetime.now(timezone.utc)) - since).total_seconds() < RUNNING
-    return started if fresh and not landed else None
+    age = ((now or datetime.now(timezone.utc)) - since).total_seconds()
+    if landed or age >= RUNNING:
+        return None
+    return None if _ended(body, agents or herdr_once(), age) else started
+
+
+def herdr_once():
+    """herdr's live agents, read at the first call and kept: a list, or None when herdr was not read."""
+    kept: list = []
+
+    def read():
+        if not kept:
+            from . import active_sessions  # it imports this module for NOTE
+
+            try:
+                kept.append(active_sessions.herdr_agents())
+            except active_sessions.UNREAD:
+                kept.append(None)
+        return kept[0]
+    return read
+
+
+def _ended(body: str, agents, age: float) -> bool:
+    """Whether the session a start note names has ended: herdr lists no agent in its pane, or one that finished its
+    turn (`idle`, `done`) after `SETTLE`. A pane not recorded, or herdr not read, is not known to have ended."""
+    found = PANE.search(body)
+    if not found or found[1] == "unknown":
+        return False
+    listed = agents()
+    if listed is None:
+        return False
+    agent = next((agent for agent in listed if agent.get("pane_id") == found[1]), None)
+    return agent is None or (agent.get("agent_status") in ("idle", "done") and age >= SETTLE)
 
 
 def checkout(row: dict) -> Path:
@@ -326,8 +364,8 @@ def _refreshable(connection, row: dict, notes: list[dict], gate: str) -> tuple[s
     if gate == "factcheck" and not files.get("research.md"):
         raise workflow.WorkflowError(f"{row['piece']} research.md is missing; run Refresh research first")
     if started := refreshing(notes, files, gate):
-        raise workflow.WorkflowError(f"a {gate} refresh is running since {started}; wait for {REFRESH[gate][0]}, "
-                                     f"or {RUNNING // 60} minutes after the start")
+        raise workflow.WorkflowError(f"a {gate} refresh is running since {started}; wait for its session to finish "
+                                     f"or close it, or {RUNNING // 60} minutes after the start")
     snapshot = writing._snapshot(row)
     digest = snapshot["digest"]
     if gate == "factcheck" and not digest:

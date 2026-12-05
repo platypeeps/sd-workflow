@@ -425,7 +425,18 @@ class TheDocument(Pieces):
         body = fix_session.NOTE.format(session="refresh-factcheck", item=item, pane="w1:p1", where="~/example")
         note = workflow.add_item_note(self.connection, item, kind="comment", who="dashboard", body=body)
         started = next(n["timestamp"] for n in note["notes"] if n["body"] == body)
-        self.assertEqual(pieces()[item]["refreshing"], {"research": None, "factcheck": started})
+        from sd_dashboard import active_sessions
+
+        working = [{"pane_id": "w1:p1", "agent": "claude", "agent_status": "working"}]
+        with mock.patch.object(active_sessions, "herdr_agents", return_value=working) as asked:
+            self.assertEqual(pieces()[item]["refreshing"], {"research": None, "factcheck": started})
+        self.assertEqual(asked.call_count, 1, "herdr is read once a page")
+        # build/sd-3113 lane review: a session that ended frees the gate though its refused write left no report.
+        with mock.patch.object(active_sessions, "herdr_agents", return_value=[]):
+            self.assertEqual(pieces()[item]["refreshing"], {"research": None, "factcheck": None})
+        # herdr not read is not an ended session.
+        with mock.patch.object(active_sessions, "herdr_agents", side_effect=active_sessions.Unread("no answer")):
+            self.assertEqual(pieces()[item]["refreshing"], {"research": None, "factcheck": started})
 
     def test_no_field_holds_a_local_path(self):
         text = json.dumps(writing_screen.document(self.connection, now=NOW))

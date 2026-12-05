@@ -72,7 +72,8 @@ or a publication claim owns the piece. Research runs before a
 draft exists and then stamps nothing. Fact-check is off until a draft
 and `research.md` exist: its gate record needs both. The piece's
 `refreshing` says when a run started; it is off until the report lands,
-or an hour after the start. A report's view opens it in the editor's evidence
+its session ends as herdr lists it (gone from the pane, or done with its
+turn), or an hour after the start, whatever the run recorded. A report's view opens it in the editor's evidence
 pane, read only from `GET /api/writing/<id>/<gate>`
 (`writing_screen.report`) and cut at `REPORT_CHARS`; a missing report's
 view is off and says so.

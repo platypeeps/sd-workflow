@@ -804,15 +804,17 @@ class TheGateRefresh(FixCase):
     def test_a_second_press_while_one_runs_is_refused_until_its_report_lands(self):
         self.running()
         item = self.piece()
+        self.herdr_lists(("w9:p1", "working"))
         report = self.work / "content" / "2026" / "fixture" / "research.md"
         report.write_text("An older research report\n")  # Fact-check needs one; older than the start, it ends no run
         os.utime(report, (1, 1))
         self.assertEqual(self.fix(item, refresh="research")[0], 200)
-        launched = len(self.calls())
+        launches = lambda: sum(call[:2] == ["workspace", "create"] for call in self.calls())  # noqa: E731
+        launched = launches()
         status, _, said = self.fix(item, refresh="research")
         self.assertEqual(status, 400, said)
         self.assertIn("research refresh is running", said["error"])
-        self.assertEqual(len(self.calls()), launched)
+        self.assertEqual(launches(), launched)
         # The other gate is its own run.
         self.assertEqual(self.fix(item, refresh="factcheck")[0], 200)
         # A report written after the start ends the run, and so does the bound.
@@ -822,6 +824,45 @@ class TheGateRefresh(FixCase):
         self.assertEqual(self.fix(item, refresh="research")[0], 200)
         with patch.object(fix_session, "RUNNING", 0):
             self.assertEqual(self.fix(item, refresh="factcheck")[0], 200)
+
+    def herdr_lists(self, *agents):
+        """herdr's `agent list` in the double: each `(pane, status)` a claude agent; none when its session exited."""
+        (self.fixture / "agent-list.json").write_text(json.dumps({"result": {"type": "agent_list", "agents": [
+            {"pane_id": pane, "agent": "claude", "agent_status": status, "cwd": str(self.work)}
+            for pane, status in agents]}}))
+
+    def test_a_refused_refresh_frees_its_gate_once_its_session_ends(self):
+        """Lane review of build/sd-3113: the verb refuses a draft edited during the run and leaves the report as it
+        was, so no report lands; the session ending, as herdr lists it, ends the run, whatever it recorded."""
+        self.running()
+        item = self.piece()
+        self.herdr_lists(("w9:p1", "working"))
+        self.assertEqual(self.fix(item, refresh="research")[0], 200)
+        status, _, said = self.fix(item, refresh="research")
+        self.assertEqual(status, 400, said)
+        self.assertIn("research refresh is running", said["error"])
+        # The session's reconcile was refused; it finished its turn and waits at claude's prompt.
+        self.herdr_lists(("w9:p1", "done"))
+        with patch.object(fix_session, "SETTLE", 0, create=True):
+            self.assertEqual(self.fix(item, refresh="research")[0], 200, "a finished session holds no gate")
+        # The retry runs; then its session exits: herdr lists no agent in its pane.
+        self.herdr_lists(("w9:p1", "working"))
+        self.assertEqual(self.fix(item, refresh="research")[0], 400)
+        self.herdr_lists()
+        self.assertEqual(self.fix(item, refresh="research")[0], 200, "an exited session holds no gate")
+
+    def test_a_refresh_herdr_cannot_confirm_ended_still_holds_its_gate(self):
+        """A failed read is unknown, not an ended session: the gate holds, under `RUNNING`, as before."""
+        self.running()
+        item = self.piece()
+        self.herdr_lists(("w9:p1", "working"))
+        self.assertEqual(self.fix(item, refresh="research")[0], 200)
+        (self.fixture / "agent-list.json").write_text("not json\n")
+        status, _, said = self.fix(item, refresh="research")
+        self.assertEqual(status, 400, said)
+        # Idle in the first moments is the prompt not yet taken, not a finished run.
+        self.herdr_lists(("w9:p1", "idle"))
+        self.assertEqual(self.fix(item, refresh="research")[0], 400)
 
     # Lane review of sd:11506, round 11, class: every refresh path that writes the report saves it first and
     # replaces it only by a rename after acceptance. One test per row of the PR body's failure table.

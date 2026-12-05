@@ -412,7 +412,7 @@ addEventListener('DOMContentLoaded', () => {
       does: 'Starts a background review of the draft; it replaces the last review.',
       payload: o => ({ kind: 'piece', target: String(o.id) }),
       when: o => { const p = P_(o); return !p ? 'not listed' : p.words ? true : 'no draft to review yet'; } }), bar: false },
-    // sd:11632: Research and Fact-check are Fix with refresh: research or factcheck; a run blocks a second until its report lands.
+    // sd:11632: Research and Fact-check are Fix with refresh: research or factcheck; a run blocks a second until its report lands or its session ends.
     // Research needs no draft; Fact-check checks one.
     ...['research', 'factcheck'].map(gate => window.commands.refreshGate('piece', gate, { item: o => P_(o).id, post: fixPost, again: fixAgain,
       running: o => P_(o)?.refreshing?.[gate] || null,
