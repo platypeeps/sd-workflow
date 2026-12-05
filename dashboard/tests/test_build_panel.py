@@ -702,6 +702,18 @@ class BuildsPanel(Fixture):
         self.assertNotEqual(self.connection.execute(
             "SELECT COUNT(*) FROM build WHERE item = ? AND status = 'queued'", (item,)).fetchone()[0], 0)
 
+    def test_a_blocked_item_of_a_removed_repository_builds_fresh_from_tasks(self):
+        """Lead review of sd:12519: the Tasks Build dialog took a blocked lead as Retry's, which a removed repository's
+        run refuses; it builds fresh instead."""
+        items = [self.ready()]
+        run = self.blocked(items)
+        self.connection.execute("UPDATE runner_run SET detached_from = repo, repo = NULL WHERE id = ?", (run["id"],))
+        status, _, body = self.post("/api/tasks/build", {"items": items, "revisions": {
+            str(items[0]): self.revision(items[0])}})
+        self.assertEqual(status, 200, body)
+        self.assertNotEqual(self.connection.execute(
+            "SELECT COUNT(*) FROM build WHERE item = ? AND status = 'queued'", (items[0],)).fetchone()[0], 0)
+
     def test_a_failed_run_read_still_carries_the_pickup_state(self):
         """The repository Pause and Resume buttons read `pickup`; a run read that fails must not take them away."""
         with patch.object(build, "open_runs", side_effect=sqlite3.OperationalError("disk I/O error")):
