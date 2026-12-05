@@ -135,13 +135,19 @@ LANDING_LANE = (*LIVE_LANE, "prepared")
 
 def _lane_states(connection: sqlite3.Connection,
                  states: tuple[str, ...] = LIVE_LANE) -> tuple[set[int], dict[int, str]]:
-    """The items whose newest lane entry, as its item or a `closes` member, is in `states`, and each item's
-    newest entry status. Newest is by the order the hub took the entries in: a retry adds an entry and keeps
-    the old one as history, so an older prepared entry holds nothing once a newer one ended (sd:12339)."""
+    """The items a current lane entry in `states` holds, as its item or a `closes` member, and each item's
+    newest entry status.
+
+    An entry is current while it is the newest of its repository and lead item, whatever a newer one's end:
+    `sd_lane.retry` adds an entry, keeps the old one as history and takes only the newest (`newest_entry`),
+    so an older prepared entry delivers nothing (sd:12339). A member's own entry is another lead's: it
+    leaves the bundle that closes the member current. Newest is by the order the hub took the entries in.
+    """
     rows = connection.execute(
-        "SELECT state.body FROM state JOIN (SELECT MAX(id) AS last, MIN(id) AS first FROM state WHERE kind = "
-        "'checkpoint' AND substr(key, 1, ?) = ? GROUP BY key) ON state.id = last ORDER BY first",
+        "SELECT state.key, state.body FROM state JOIN (SELECT MAX(id) AS last, MIN(id) AS first FROM state "
+        "WHERE kind = 'checkpoint' AND substr(key, 1, ?) = ? GROUP BY key) ON state.id = last ORDER BY first",
         (len(LANE_KEY_PREFIX), LANE_KEY_PREFIX)).fetchall()
+    current: dict[tuple[str, Any], tuple[Any, list[int]]] = {}
     last: dict[int, str] = {}
     for row in rows:
         try:
@@ -155,7 +161,10 @@ def _lane_states(connection: sqlite3.Connection,
                  if is_item_id(number)]
         for number in named:
             last[number] = str(entry.get("status") or "unknown")
-    return {number for number, status in last.items() if status in states}, last
+        if is_item_id(entry.get("item")):  # as `landing`: an entry with no lead names no row
+            repository = row["key"][len(LANE_KEY_PREFIX):].rpartition(":")[0]
+            current[(repository, entry["item"])] = (entry.get("status"), named)
+    return {number for status, named in current.values() if status in states for number in named}, last
 
 
 def _laned(connection: sqlite3.Connection) -> set[int]:

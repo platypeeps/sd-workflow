@@ -605,6 +605,35 @@ class TheLanedBlockedBuild(TodayCase):
         # The lead's failed entry is Queue's lane row; the member only the superseded entry held.
         self.assertIn(loose[1], {row["id"] for row in today.suggested(self.connection, now=NOW)}, "suggested")
 
+    def test_a_members_own_ended_entry_leaves_the_prepared_bundle_holding_it(self):
+        """Round 3 of sd:12339: a member's own failed entry, newer than the prepared bundle that closes it,
+        released the member though a retry of the bundle still delivers it. An entry is current while it is
+        its lead item's newest, as `sd_lane.newest_entry` reads it; a current one holds every member."""
+        for status in ("failed", "skipped", "cancelled"):
+            with self.subTest(status=status):
+                lead, _, _ = self.blocked_build(f"Bundle lead {status}")
+                member, member_build, _ = self.blocked_build(f"Bundle member {status}")
+                self.lane("example-owner/app", f"b-{status}", item=lead, status="prepared", closes=[member])
+                self.lane("example-owner/app", f"m-{status}", item=member, status=status)
+                builds, blocked, notes = self.shown()
+                self.assertFalse({lead, member} & builds, "builds and queues")
+                self.assertFalse({lead, member} & blocked, "blocked")
+                self.assertNotIn(member_build, notes, "followups")
+                rows = [{"id": lead, "status": "blocked"}, {"id": member, "status": "blocked"}]
+                self.assertEqual(today.landing_ids(self.connection, rows), {lead, member})
+
+    def test_a_cancelled_retry_supersedes_the_prepared_entry_it_retried(self):
+        """The lead's newest entry decides whatever its end: `retry` takes only that one (sd:3389)."""
+        lead, _, _ = self.blocked_build("Retried, then cancelled")
+        self.lane("example-owner/app", "c-old", item=lead, status="prepared")
+        self.lane("example-owner/app", "c-new", item=lead, status="cancelled")
+        self.assertIn(lead, self.shown()[1])
+        # The same lead in another repository's lane is another lane's entry: it supersedes nothing here.
+        other, _, _ = self.blocked_build("Two lanes")
+        self.lane("example-owner/app", "r-old", item=other, status="prepared")
+        self.lane("example-owner/lib", "r-new", item=other, status="failed")
+        self.assertNotIn(other, self.shown()[1])
+
     def test_an_ended_lane_entry_shows_the_blocked_build_again(self):
         for status in ("failed", "cancelled", "merged"):
             with self.subTest(status=status):
