@@ -7319,7 +7319,49 @@ roles:
         self.assert_other_subject("it names another subject", repository="fixture/other")
 
     def test_a_blocking_lead_record_is_not_reused(self):
-        self.assert_other_subject("it names another subject", status="blocking")
+        self.assert_other_subject("it blocks, and a ruling answers not every blocker", status="blocking")
+
+    def assert_unruled_refusal(self, head: str, calls: pathlib.Path, *extra: str) -> None:
+        """sd:12331. Prepare refuses `unruled_blockers` before any catch-up, review or gate."""
+        with self.assertRaises(ship.Refusal) as refused, contextlib.redirect_stderr(io.StringIO()):
+            self.prepare(*extra)
+        self.assertEqual(refused.exception.workflow["blocker"]["code"], "unruled_blockers", str(refused.exception))
+        self.assertIn(f"sd-ship adjudicate --item {self.item} --expected-head {head}",
+                      refused.exception.workflow["next_action"])
+        self.assertIn("src.py:1 new", str(refused.exception))
+        self.assertFalse(calls.exists(), "a reader reviewed a head the lead's review blocked")
+        self.assertEqual(_git(self.root, "rev-parse", "HEAD"), head, "prepare caught up past an unruled head")
+        with self.assertRaisesRegex(ship.Refusal, "no completed local review receipt"):
+            self.operation().check_review(head)
+
+    def test_an_unruled_blocking_lead_review_of_the_head_refuses_until_ruled(self):
+        """sd:12331: a later clean lane review merged a blocker the lead's review of that head had found."""
+        import sd_lane
+
+        calls = self.lead_reviewed_branch()
+        self.newer_unruled_review()
+        head = _git(self.root, "rev-parse", "HEAD")
+        self.remote.commit_on("main", "far work\n\nAuthored-with: human", files={"far/data.txt": "far\n"})
+        self.assertEqual(sd_lane.UNRULED, "unruled_blockers")
+        self.assert_unruled_refusal(head, calls, "--catch-up")
+        self.assert_unruled_refusal(head, calls, "--retry-review")
+        self.rule_lead_record()  # rules a review of the head, then a newer one blocks again
+        self.newer_unruled_review()
+        self.assert_unruled_refusal(head, calls)
+        self.rule_lead_record()
+        # ruled: prepare catches up, and the ruling covers that head alone, so the merge gets a full review
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            result = self.prepare("--catch-up")
+        self.assertEqual(result["phase"], "ready_to_send", said.getvalue())
+        self.assertIn(f"the pass of {head[:12]} settled on rulings", said.getvalue())
+        self.assertTrue(calls.exists())
+
+    def test_an_unruled_blocking_lead_review_of_an_older_head_does_not_refuse_a_fix(self):
+        calls = self.lead_reviewed_branch()
+        self.newer_unruled_review()
+        (self.root / "src.py").write_text("value = 3\n")
+        _git(self.root, "commit", "-qam", "fix\n\nAuthored-with: human")
+        self.assert_full_review(calls, "it blocks, and a ruling answers not every blocker")
 
     def rule_lead_record(self, **bindings) -> None:
         """sd:11501. The lead review turned blocking, and `sd-ship adjudicate`'s accepted ruling of its blocker."""
@@ -7363,8 +7405,8 @@ roles:
         # merge and publication read `review_inputs`: the cached pass no longer stands
         with self.assertRaisesRegex(ship.Refusal, "no completed local review receipt"):
             self.operation().check_review(head)
-        # a second prepare reads the lead record again, not its cached gate pass
-        self.assert_full_review(calls, "it names another subject")
+        # a second prepare reads the lead record again, not its cached gate pass, and refuses its blocker
+        self.assert_unruled_refusal(head, calls)
 
     def test_a_cached_ruled_lead_pass_yields_to_a_newer_unruled_review(self):
         self.assert_cached_lead_pass_is_reread(self.rule_lead_record)
@@ -7375,7 +7417,10 @@ roles:
     def test_a_lead_ruling_of_another_head_gets_a_full_review(self):
         calls = self.lead_reviewed_branch()
         self.rule_lead_record(head="0" * 40)
-        self.assert_full_review(calls, "it names another subject")
+        with self.assertRaises(ship.Refusal) as refused, contextlib.redirect_stderr(io.StringIO()):
+            self.prepare()
+        self.assertEqual(refused.exception.workflow["blocker"]["code"], "unruled_blockers")
+        self.assertFalse(calls.exists(), "a reader reviewed a head the lead's review blocked")
 
     def test_a_ruled_lead_review_is_not_carried_across_a_merge(self):
         calls = self.lead_reviewed_branch()
