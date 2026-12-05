@@ -20,6 +20,7 @@ import pathlib
 import re
 import secrets
 import shlex
+import shutil
 import subprocess
 import sys
 import time
@@ -327,6 +328,8 @@ PRECHECK_NAME = "precheck"
 CONSENT_KEY = "reviewers"
 
 GIT_TIMEOUT_SECONDS = 15
+#: A `git worktree remove` deletes ignored build output too; killed partway it leaves a listed, half-deleted tree.
+REMOVE_TIMEOUT_SECONDS = 600
 GH_TIMEOUT_SECONDS = 20
 #: The one `git` setting the pack overrides (sd:2993): a repository's `core.fsmonitor=true` starts a daemon on a
 #: fresh worktree's first index read, which took 24.7 s idle and passed the gate's 60 s bound under load.
@@ -499,7 +502,7 @@ def git_read_memo() -> Iterator[None]:
         _GIT_READS, _FETCHED = saved
 
 
-def _git(args: list[str], cwd: pathlib.Path) -> str | None:
+def _git(args: list[str], cwd: pathlib.Path, *, timeout: float = GIT_TIMEOUT_SECONDS) -> str | None:
     """Run one `git` command; None when git cannot answer."""
     key = (str(cwd), *args)
     memo = _GIT_READS if _GIT_READS is not None and _reads_only(args) else None
@@ -513,7 +516,7 @@ def _git(args: list[str], cwd: pathlib.Path) -> str | None:
             cwd=str(cwd),
             capture_output=True,
             text=True,
-            timeout=GIT_TIMEOUT_SECONDS,
+            timeout=timeout,
             check=False,
             # No sd tool can answer a credential prompt: a remote read fails instead (sd:3495).
             env={**without_fsmonitor(os.environ), "GIT_TERMINAL_PROMPT": "0"},
@@ -724,6 +727,50 @@ def enter_directory_from_argv(argv: list[str], *, error: type[Exception]) -> lis
     selected, rest = parser.parse_known_args(argv)
     enter_directory(selected.chdir, error=error)
     return rest
+
+
+def remove_worktree(main: pathlib.Path, tree: pathlib.Path, *config: str) -> str:
+    """`git worktree remove` of `main`'s linked `tree`: '' once it is gone, else why it stays (sd:11506).
+
+    Git deletes the tree's files before its own entry, and stops at the first
+    one it cannot delete, then drops the entry anyway: a read-only folder in
+    ignored build output left a tree with every tracked file deleted. Once
+    git dropped the entry there is no going back, so this deletes the rest,
+    making a read-only folder writable first. A tree git still lists was
+    refused whole (dirty, locked) and stays as it is.
+    """
+    real = os.path.realpath(tree)
+
+    def linked_now() -> bool | None:
+        found = _git(["worktree", "list", "--porcelain"], cwd=main)
+        return None if found is None else any(os.path.realpath(line[9:]) == real for line in found.splitlines()[1:]
+                                              if line.startswith("worktree "))
+    # Only a tree git lists as linked is removed: the rest below deletes what git began, never a folder it never had.
+    if real == os.path.realpath(main) or not linked_now():
+        return f"it is not a linked worktree of {main}, or git worktree list gave no answer"
+    _git([*config, "worktree", "remove", str(tree)], cwd=main, timeout=REMOVE_TIMEOUT_SECONDS)
+    if not os.path.lexists(tree):
+        return ""
+    after = linked_now()
+    if after is None:
+        return "git worktree remove kept it, and git worktree list gave no answer"
+    return "git worktree remove refused it" if after else finish_removal(tree)
+
+
+def finish_removal(tree: pathlib.Path) -> str:
+    """Delete what a `git worktree remove` that dropped `tree`'s entry left of it, read-only folders too; '' once
+    gone, else why it stays (sd:11506). The caller has seen git drop the entry: this never asks git."""
+    def unlock(function: Callable[..., Any], path: str, _error: BaseException) -> None:
+        os.chmod(os.path.dirname(path), 0o700)
+        if os.path.isdir(path) and not os.path.islink(path):
+            os.chmod(path, 0o700)
+        function(path)
+
+    try:
+        shutil.rmtree(tree, onexc=unlock)
+    except OSError as error:
+        return f"git worktree remove stopped partway, and the rest was not deleted: {error}"
+    return ""
 
 
 def main_worktree_root(root: pathlib.Path) -> pathlib.Path:

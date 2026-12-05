@@ -1135,6 +1135,22 @@ R.start = ELS['shift-hint'].html;""")
         self.assertIn("Beta", out["R"]["det"])
         self.assertIn("Brief · stale · 30-brief/BRIEF.md", out["R"]["det"])
 
+    def test_a_source_row_with_a_link_or_a_file_opens_it_in_a_new_window(self):
+        # sd:11630: a URL row and a file row each carry an icon that opens the source in a new tab; a row with neither
+        # carries none. A file opens through `/research/source/<key>`, which serves it from the checkout or bulk root.
+        assert self.ledger is not None
+        rows = self.ledger["rows"]
+        self.assertEqual(rows[0]["url"], "https://example.test/spec")
+        rows[1].update(url="", file="10-sources/files/note x&y.pdf")
+        rows[2].update(url="", file="/bulk/beta/sources/big.pdf")
+        rows.append(dict(rows[2], id="S4", title="Plain", file=""))
+        out = self.run_page("R.reader = ELS.reader.html;")
+        icons = re.findall(r'<a class="icon-btn" href="([^"]+)" target="_blank" rel="noopener" aria-label="Open source: ([^"]+)"',
+                           out["R"]["reader"])
+        self.assertEqual(icons, [("https://example.test/spec", "Spec release — bold code"),
+                                 ("/research/source/research/beta?file=10-sources%2Ffiles%2Fnote%20x%26y.pdf", "Vendor note https://example.test/note"),
+                                 ("/research/source/research/beta?file=%2Fbulk%2Fbeta%2Fsources%2Fbig.pdf", "Old claim")])
+
     def test_the_row_in_the_address_wins_and_a_missing_ledger_says_why(self):
         out = self.run_page("R.reader = ELS.reader.html; R.det = ELS.details.html;", row="'group/gamma'")
         self.assertEqual(ledger_reads(out), ["/api/research", "/api/research/group/gamma"])
