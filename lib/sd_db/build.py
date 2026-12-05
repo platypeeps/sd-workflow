@@ -1696,8 +1696,14 @@ def queue_again(connection, items: list[int], *, who: str, finding: str = "",
                 # the press's transaction: set ready by hand first, auto-pickup queued it without the finding
                 # (sd:12051). `queue` still refuses one a build owns or a run holds, and that undoes this. Its
                 # lane entry or open pull request holds its work: a fresh build from main is empty (sd:11980).
-                if finding and item not in split_off and state["item"]["status"] == "in_progress" and (
-                        lane_waits(connection, item) or _pull_waits(connection, item)):
+                # A split-off item's own work is held the same way, finding or not: its open pull request, or a
+                # live lane entry on any branch, the old bundle's included (a lane Retry). Its failed entry is the
+                # split's and holds nothing (lead review of sd:12374).
+                if state["item"]["status"] == "in_progress" and (
+                        (item in split_off and (rides_elsewhere(connection, item, None)
+                                                or _pull_waits(connection, item)))
+                        or (finding and item not in split_off
+                            and (lane_waits(connection, item) or _pull_waits(connection, item)))):
                     raise BuildRefused(f"sd:{item} is in_progress and its lane entry or open pull request holds "
                                        "its work; Fix or Retry it from the lane, or note the finding on it")
                 if state["item"]["status"] == "planning" or (
@@ -3904,7 +3910,7 @@ def _sent_back(connection, read: dict) -> list[dict]:
 
 def rides_elsewhere(connection, item: int, branch: str | None) -> bool:
     """Whether a live lane entry on a branch other than `branch` delivers `item`: a hand split moved it to that
-    entry, so a send-back of `branch`'s bundle would build it twice (sd:12374)."""
+    entry, so a send-back of `branch`'s bundle would build it twice (sd:12374). `branch` None: any live entry."""
     return any(entry.get("status") in reads.LANE_LIVE and isinstance(entry.get("branch"), str)
                and entry["branch"] != branch for _key, _first, entry in reads.item_lane_entries(connection, item))
 

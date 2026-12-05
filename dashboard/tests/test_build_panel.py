@@ -913,6 +913,35 @@ class LaneFix(Fixture):
                 with self.connection:  # the next pass claims a bundle of its own
                     self.connection.execute("UPDATE build SET status = 'cancelled' WHERE status = 'queued'")
 
+    def test_a_split_member_whose_own_work_is_held_refuses_and_writes_nothing(self):
+        """Lead review of sd:12374, class: the split's fresh build skipped the holds on the item's own work. Its
+        open pull request, or a live lane entry on the old bundle's branch (a lane Retry), holds it, with a
+        finding or without; the press refuses and the item stays in_progress."""
+        url = "https://github.com/example/repo/pull/9"
+        for hold in ("pull", "lane"):
+            for finding in ("", "fix the lane's blocker"):
+                with self.subTest(hold=hold, finding=finding):
+                    with self.connection:  # each pass claims a bundle of its own
+                        self.connection.execute("UPDATE build SET status = 'cancelled' WHERE status = 'queued'")
+                    lead, rider, left = items = [self.ready(), self.ready(), self.ready()]
+                    run = self.lane_failed(items, ident=f"e-failed-{lead}")
+                    with self.connection:
+                        self.connection.execute(
+                            "INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
+                            (f"lane:v1:example/repo:e-split-{lead}", clock(), json.dumps(
+                                {"id": f"e-split-{lead}", "item": lead, "closes": [lead, rider],
+                                 "branch": f"lead/sd-{lead}", "status": "pending", "expected_head": "b" * 40})))
+                        if hold == "pull":
+                            self.connection.execute("UPDATE item SET fields = ? WHERE id = ?", (json.dumps(
+                                {"contribution": {"pull_url": url}}), left))
+                    if hold == "lane":
+                        self.entry(run, "pending", left, f"e-retried-{lead}")
+                    before = self.builds_of(left)
+                    with self.assertRaisesRegex(build.BuildRefused, "open pull request holds its work"):
+                        build.queue_again(self.connection, [left], who="operator", finding=finding)
+                    self.assertEqual(item_state(self.connection, left)["item"]["status"], "in_progress")
+                    self.assertEqual(self.builds_of(left), before)
+
     def test_fix_is_off_for_a_branch_no_build_run_holds_and_for_a_lead_that_moved_on(self):
         self.assertEqual(builds.lane_fix_state(self.connection, "build/night"),
                          {"allowed": False, "reason": "no build run holds branch build/night; send the finding to the "
