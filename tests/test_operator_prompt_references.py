@@ -440,6 +440,9 @@ class ReviewRoundFixes(unittest.TestCase):
         decide = triage.split("\n2. Decide", 1)[1].split("\n3. Build\n", 1)[0]
         self.assertIn("only once the fix is on the default branch", decide)
         self.assertIn("a fix still on a bundle branch, in the lane or building, is not landed", decide)
+        # Review of build/sd-3059: the lead done is a proxy; the bundle may have dropped or never held the fix.
+        self.assertNotIn("close the item once that lead is done", decide)
+        self.assertIn("close the item only once the default branch holds the fix's commit", decide)
 
     def test_triage_presses_each_ready_item_alone(self):
         """sd:12053: one press for several items refuses them all when one waits."""
