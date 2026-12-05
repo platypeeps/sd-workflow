@@ -2397,6 +2397,32 @@ roles:
         self.assertEqual(self.prepare("--body-file", str(body), "--title", "chore: template")["phase"],
                          "ready_to_send")
 
+    def test_pr_template_is_checked_again_at_a_rebased_head_before_the_push(self):
+        """sd:12012 lane review: a catch-up rebase can bring in a template with a new heading; the
+        check read the head before the rebase, so prepare pushed a head whose template the body fails."""
+        self.rebase_branch()
+        template = self.root / ".github/pull_request_template.md"
+        template.parent.mkdir(exist_ok=True)
+        template.write_text("## Summary\n", encoding="utf-8")
+        _git(self.root, "add", ".github/pull_request_template.md")
+        _git(self.root, "commit", "-qm", f"chore: template\n\nRefs: sd:{self.item}\nAuthored-with: human")
+        set_declaration(self.connection, str(self.operator), "policy",
+                        {"merge_method": "rebase", "contribution": {"pr_template": ".github/pull_request_template.md"}})
+        body = self.directory / "body.md"
+        body.write_text("## Summary\n\nConcrete change.\n", encoding="utf-8")
+        pushed = _git(self.remote.path, "rev-parse", "refs/heads/topic")
+        rebased = ship.Ship.rebase_branch
+
+        def upstream_template(operation, base, head):
+            head = rebased(operation, base, head)
+            template.write_text("## Summary\n\n## Testing\n", encoding="utf-8")
+            _git(self.root, "commit", "-qam", f"chore: new template\n\nRefs: sd:{self.item}\nAuthored-with: human")
+            return _git(self.root, "rev-parse", "HEAD")
+        with patch.object(ship.Ship, "rebase_branch", upstream_template), self.assertRaises(ship.Refusal) as caught:
+            self.prepare("--body-file", str(body), "--title", "chore: template")
+        self.assertEqual(caught.exception.workflow["blocker"]["code"], "pr_template")
+        self.assertEqual(_git(self.remote.path, "rev-parse", "refs/heads/topic"), pushed, "nothing pushed")
+
     def test_pr_template_reads_the_body_github_shows_on_an_open_pull_request(self):
         """sd:12016 review: prepare checked only the new draft, and never rewrites an open pull
         request's body, so a published body without a template heading passed."""

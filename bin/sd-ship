@@ -2404,6 +2404,8 @@ class Ship(SharedReview):
             if self.planning_artifacts(f"origin/{base}", head):
                 raise Refusal("guest destination cannot receive local planning artifacts")
         self.check_review(head)
+        if head != pushed_from:  # a rebase can bring in a new template; check the head it pushes (sd:12012)
+            self.contribution_hold(body, head)
         if current_head(self.root) != head:
             raise Refusal("HEAD moved before push")
         lease = self.lease(head, pushed_from) if rebase else []
