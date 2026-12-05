@@ -1268,15 +1268,17 @@ class PausedRide(Case):
     def test_ready_takes_code_whose_only_hold_is_a_queued_ride(self):
         """Lane review of sd:12256: the ready guard read `waiting_on` without the rides, so the dashboard's
         status route refused Ready for code that waits only on a queued written design, and the suggested
-        Build (`_item`, ready only) refused too. The guard reads the press's rule; a parked ride still holds."""
+        Build (`_item`, ready only) refused too. The guard reads the press's rule; a parked ride still waits.
+        Since the sd:12261 ruling the guard warns (`waits`) instead of refusing."""
         design, _ = self.written()
         code = self.item(status="planning", fields={"blocked_by": [design]})
         workflow.edit_item(self.db, design, {"parked_at": "2026-11-28T00:00:00+00:00"}, who="operator",
                            park_reason="hold")
-        with self.assertRaisesRegex(SdDbError, f"item {code} waits on sd:{design}"):
-            workflow.change_status(self.db, code, "ready", who="dashboard")
+        self.assertIn(f"waits on sd:{design}", workflow.change_status(self.db, code, "ready", who="dashboard")["waits"])
+        workflow.change_status(self.db, code, "planning", who="dashboard")
         workflow.edit_item(self.db, design, {"parked_at": None}, who="operator")
-        self.assertEqual(workflow.change_status(self.db, code, "ready", who="dashboard")["item"]["status"], "ready")
+        moved = workflow.change_status(self.db, code, "ready", who="dashboard")
+        self.assertEqual((moved["item"]["status"], moved.get("waits")), ("ready", None))
         build.queue(self.db, [code], who="operator")
         bundle = self.claim()
         self.assertEqual(sorted(member["item"] for member in build.run(self.db, bundle["id"])["members"]),

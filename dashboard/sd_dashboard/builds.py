@@ -250,7 +250,7 @@ def file_and_build(connection, capture, *, who: str = "dashboard") -> dict:
     if state.get("existing"):
         return state
     item = state["item"]["id"]
-    workflow.change_status(connection, item, "ready", who=who, expected_revision=state["revision"], allow_waits=True)
+    workflow.change_status(connection, item, "ready", who=who, expected_revision=state["revision"])
     try:
         queued = build.queue_again(connection, [item], who=who)
     except build.BuildRefused as refusal:
