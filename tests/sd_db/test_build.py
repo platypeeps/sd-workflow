@@ -4246,7 +4246,8 @@ class Backup(Case):
 class StaleClaims(Case):
     """sd:11251: an in_progress item no live build holds and no note touched for 2 h returns to ready."""
 
-    def claimed(self, reason=None, who="dashboard"):
+    def claimed(self, reason=None, who="build"):
+        """A build's claim by default: a hand claim no build followed holds (sd:12399)."""
         item = self.item()
         transition(self.db, item, "in_progress", who=who, reason=reason)
         return item
@@ -4270,6 +4271,22 @@ class StaleClaims(Case):
         self.assertEqual(self.release(), [item])
         self.assertIn("last build none", self.db.execute(
             "SELECT body FROM note WHERE item = ? ORDER BY id DESC LIMIT 1", (item,)).fetchone()[0])
+
+    def test_a_hand_claim_no_build_followed_stays(self):
+        """sd:12399: a study claimed by hand, with no build ever, is held by its owner, reason or not."""
+        for who in ("operator", "dashboard"):
+            with self.subTest(who=who):
+                item = self.claimed(who=who)
+                self.assertEqual(self.release(hours=48), [])
+                self.assertEqual(self.statuses([item]), ["in_progress"])
+
+    def test_a_build_after_a_hand_claim_ends_its_hold(self):
+        """A build queued after the hand claim took the item over; once it ends, the claim is stale again."""
+        item = self.claimed(who="operator")
+        ident = create_build(self.db, role="builder", status="cancelled", item=item)
+        with self.db:
+            self.db.execute("UPDATE build SET ended = ? WHERE id = ?", (later(build.clock(), 60), ident))
+        self.assertEqual(self.release(), [item])
 
     def test_a_running_build_keeps_its_claim(self):
         item = self.item()
@@ -4385,7 +4402,7 @@ class StaleClaims(Case):
         for state, url in (("merged", self.PULL), ("closed", "https://github.com/Example/Other/pull/8")):
             with self.subTest(state=state):
                 item = self.item(fields={"contribution": {"pull_url": url}})
-                transition(self.db, item, "in_progress", who="dashboard")
+                transition(self.db, item, "in_progress", who="build")
                 self.assertEqual(self.release(), [], "an unread pull request counts as open")
                 self.observed(url.lower(), "open")
                 self.assertEqual(self.release(), [])
@@ -4395,7 +4412,7 @@ class StaleClaims(Case):
 
     def test_a_linked_pull_request_keeps_its_claim_until_its_lane_note_ends_it(self):
         item = self.item(fields={"contribution": {"pull_url": self.PULL}})
-        transition(self.db, item, "in_progress", who="dashboard")
+        transition(self.db, item, "in_progress", who="build")
         self.assertEqual(self.release(), [])
         add_note(self.db, item, "comment", f"PR lane: merged · merged · {self.PULL}", session="lead")
         self.assertEqual(self.release(), [item])

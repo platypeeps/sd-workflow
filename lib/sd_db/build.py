@@ -2104,8 +2104,10 @@ def pickup(connection, available: dict, *, now: str | None = None) -> list[int]:
 
 #: How long an in_progress item no live build holds and no note touched stays claimed (sd:11251).
 STALE_CLAIM_SECONDS = 2 * 3600
-#: A hand claim that gave a reason: `<status> -> in_progress by <who>: <reason>`, `who` not a build's.
-HAND_CLAIM = re.compile(r"-> in_progress by (\S+): \S")
+#: A claim's status note: `<status> -> in_progress by <who>[: <reason>]`; a hand claim's `who` is not a machine's.
+HAND_CLAIM = re.compile(r"-> in_progress by ([^\s:]+)(: \S)?")
+#: The actors whose claims are a build's or the lane's, never a hand claim.
+MACHINE_CLAIMANTS = ("build", "runner", "sd-ship")
 #: The lane entry ends that still hold an item: live, or failed or skipped and waiting on Retry or Fix.
 LANE_HOLDS = (*reads.LANE_LIVE, "failed", "skipped")
 
@@ -2115,7 +2117,8 @@ def _claim_held(connection, item: int, cutoff: str) -> bool:
 
     An owning build; a run of any of its builds open, or its standing build's ended `lane_failed` and
     waiting on Fix (`lane_fix_check`); a live lane entry, or its newest uncancelled one failed or skipped (Retry);
-    a note since `cutoff`; a hand claim with a reason; or its own pull request open (`_pull_waits`)."""
+    a note since `cutoff`; a hand claim with a reason, or one no build followed (sd:12399, sd:12567: a study run
+    or a hand-opened PR waiting on review has no build to watch); or its own pull request open (`_pull_waits`)."""
     if connection.execute(
             f"SELECT 1 FROM build WHERE item = ? AND status IN ({', '.join('?' for _ in OWNING)}) UNION ALL "
             "SELECT 1 FROM note WHERE item = ? AND timestamp > ? LIMIT 1", (item, *OWNING, item, cutoff)).fetchone():
@@ -2131,10 +2134,16 @@ def _claim_held(connection, item: int, cutoff: str) -> bool:
     if lane_waits(connection, item):
         return True
     claim = connection.execute(
-        "SELECT body FROM note WHERE item = ? AND kind = 'status_change' AND body LIKE '%-> in_progress by %' "
-        "ORDER BY id DESC LIMIT 1", (item,)).fetchone()
+        "SELECT body, timestamp FROM note WHERE item = ? AND kind = 'status_change' "
+        "AND body LIKE '%-> in_progress by %' ORDER BY id DESC LIMIT 1", (item,)).fetchone()
     hand = HAND_CLAIM.search(claim["body"]) if claim else None
-    return bool(hand and hand[1] not in ("build", "runner", "sd-ship")) or _pull_waits(connection, item)
+    if hand and hand[1] not in MACHINE_CLAIMANTS and (hand[2] or not connection.execute(
+            # Strictly after: a build cancelled in the claim's second came before it (sd:12567).
+            # A build with no time reads as after the claim, and releases as before sd:12399.
+            "SELECT 1 FROM build WHERE item = ? AND (COALESCE(ended, started, queued_at) IS NULL "
+            "OR COALESCE(ended, started, queued_at) > ?) LIMIT 1", (item, claim["timestamp"])).fetchone()):
+        return True
+    return _pull_waits(connection, item)
 
 
 def lane_waits(connection, item: int, lanes: dict | None = None) -> bool:
