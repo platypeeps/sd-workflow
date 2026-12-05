@@ -535,8 +535,10 @@ function human(schedule) {
   // the reason, once Health is read again (sd:11887 round 3). A save that lands drops it.
   const DRAFTS = new Map();
   let ROUTINE_EDIT = null; // the command, as registered below: reopen() runs it
+  // Another open dialog keeps its typed text: the draft waits for the next Edit routine instead (sd:11887 lane review).
   const reopen = (o, body, why) => { DRAFTS.set(o.id, { body, why });
-    return load().then(() => { const n = shell.commands.get(o.id), c = ROUTINE_EDIT; if (n && routineReady(n) === true) shell.commands.run(c, n); }); };
+    return load().then(() => { const n = shell.commands.get(o.id), c = ROUTINE_EDIT;
+      if (n && routineReady(n) === true && !document.querySelectorAll('dialog[open]').length) shell.commands.run(c, n); }); };
   const editRoutine = (o, values) => {
     // The field is raw: what was typed is the body. A textarea turns CR LF and CR into LF, so the stored body is
     // compared after the same step: an untouched confirm posts nothing (sd:11887 review).

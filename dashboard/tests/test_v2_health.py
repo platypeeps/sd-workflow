@@ -3196,6 +3196,17 @@ FIELD_VALUES = { body: '# My draft\\n' }; shellRun(c, o); await flush(); R.reope
         self.assertEqual(again["fields"], [{"name": "body", "value": "# My draft\n"}])
         self.assertIn("the request body is too large", again["said"])
 
+    def test_a_late_refusal_never_reopens_over_another_open_dialog(self):
+        """Lane review: a delayed refusal reopened Edit over another open editor and discarded its unsaved text."""
+        item, doc = self.doc()
+        answer = ("ANSWER = (path, body) => HEALTH_READ(path) ? HEALTH(path) : [409, { error: 'state changed' }];\n"
+                  "document.querySelectorAll = sel => sel === 'dialog[open]' ? [{ open: true }] : [];\n")
+        out = self.run_page(answer + self.REOPEN + """const c = cmd('routine.edit'), o = C.get('cron:digest');
+FIELD_VALUES = { body: '# My draft\\n' }; shellRun(c, o); await flush(); R.reopened = REOPENED.length;
+R.kept = c.fields(o)[0].value;""", doc, view="jobs")
+        self.assertEqual(out["R"]["reopened"], 0)
+        self.assertEqual(out["R"]["kept"], "# My draft\n")
+
     def test_a_prompt_past_the_servers_limit_never_posts_and_keeps_the_draft(self):
         """Lead review round 3: the server refuses a request past MAX_BODY, so the dialog refuses it first."""
         item, doc = self.doc()
