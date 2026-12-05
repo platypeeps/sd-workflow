@@ -237,6 +237,9 @@ Rules:
   the pre-push leak guard refuses them.
 - Before your report, check the commits since origin/main and the body for both: the supervisor runs
   the enqueue's line check and the leak guard after you, and sends each failure back to fix.
+- Name a pinned or cited source by its role (the memory service pin <sha>), not as `<org>/<repo>`: the
+  body lint's privacy patterns refuse a private repository's name (sd:11664). Run the supervisor's body
+  lint before your report, and fix each FAIL it prints: {lint}
 - Leave the worktree clean, with your commits on the branch.
 - End only a process you started, by its pid: never `pkill` or `killall`, which end other sessions'
   gates too (sd:6815).
@@ -3342,8 +3345,7 @@ class Supervisor:
         errors = self.out("lint.err")
         self.empty(errors, "lint")
         # A foreign repository's docs tree follows none of this pack's rules: only the body is linted there.
-        only = ["--body-only"] if unmanaged else []
-        if self.child([*self.tools.lint, "--pr-body", str(self.body), *only], cwd=self.work, name="lint") != 0:
+        if self.child(self.lint(), cwd=self.work, name="lint") != 0:
             # The lint prints its failures on stderr; its stdout holds only notes (pack sd:6402).
             try:
                 failures = [line[5:] for line in errors.read_text(encoding="utf-8").splitlines()
@@ -3642,6 +3644,12 @@ class Supervisor:
 
     # ------------------------------------------------------------ helpers
 
+    def lint(self) -> list[str]:
+        """The body lint's argv, as the run checks the body and as the brief has the builder run it (sd:11664).
+        A foreign repository's docs tree follows none of this pack's rules: only the body is linted there."""
+        only = ["--body-only"] if build.unmanaged(self.db, self.row["repo"]) else []
+        return [*self.tools.lint, "--pr-body", str(self.body), *only]
+
     def brief(self) -> dict:
         items = [self.lead, *self.others]
         titles = {row["id"]: row["title"] for row in self.db.execute(
@@ -3649,7 +3657,7 @@ class Supervisor:
         return {"worktree": self.work, "branch": self.row["branch"], "title": self.title, "body": self.body,
                 "title_max": TITLE_MAX, "items": "\n".join(f"- sd:{item} {titles.get(item, '')}" for item in items),
                 "findings": self.started() + self.findings(items) + self.designs(items), "checklist": self.checklist(),
-                "denied": self.denied()}
+                "denied": self.denied(), "lint": shlex.join(self.lint())}
 
     def started(self) -> str:
         """The brief's line for a branch started from a failed lane entry (`start_point`, sd:10379); "" otherwise."""
