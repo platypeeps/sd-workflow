@@ -445,8 +445,8 @@ def drift(template_text, repo_text):
     return findings, local
 
 
-def declared_overrides(repo_text):
-    """Return declared reasons by heading; the empty heading denotes the opening."""
+def override_entries(repo_text):
+    """Each bullet under the overrides heading, outside fences, continuation kept."""
 
     body = next((text for head, text in sections(repo_text)
                  if head == OVERRIDES_HEADING), "")
@@ -457,16 +457,22 @@ def declared_overrides(repo_text):
             fence = not fence
         elif not fence:
             lines.append(line)
+    # Split the bullet list back into bullets, keeping each entry's
+    # continuation lines with it: a reason wraps, and the wrapped half is the
+    # half that says why.
+    return [entry.strip() for block in blocks("\n".join(lines))
+            for entry in re.split(r"\n(?=\s*-\s)", block)]
+
+
+def declared_overrides(repo_text):
+    """Return declared reasons by heading; the empty heading denotes the opening."""
+
     found: dict[str, str] = {}
-    for block in blocks("\n".join(lines)):
-        # Split the bullet list back into bullets, keeping each entry's
-        # continuation lines with it: a reason wraps, and the wrapped half is
-        # the half that says why.
-        for entry in re.split(r"\n(?=\s*-\s)", block):
-            match = OVERRIDE_ENTRY.match(entry.strip())
-            if match:
-                reason = flat(match.group("reason")).strip(" —-:")
-                found[(match.group("head") or "").strip()] = reason
+    for entry in override_entries(repo_text):
+        match = OVERRIDE_ENTRY.match(entry)
+        if match:
+            reason = flat(match.group("reason")).strip(" —-:")
+            found[(match.group("head") or "").strip()] = reason
     return found
 
 
@@ -723,15 +729,45 @@ def map_ledgers(repo):
 ARCHITECTURE_DOC = "05-architecture/architecture.md"
 
 
+#: An overrides entry that omits the overview: its path, or its folder, in
+#: backticks, then the reason. Exact, like a section entry: prose that only
+#: mentions the path declares nothing.
+ARCHITECTURE_OVERRIDE = re.compile(
+    r"^-\s+`05-architecture/(?:architecture\.md)?`\s*(?P<reason>.*)$", re.S)
+
+
+def architecture_omitted(repo):
+    """The reason this repo's overrides give for having no overview, or ""."""
+
+    path = instructions_file(repo)
+    if not os.path.isfile(path):
+        return ""
+    for entry in override_entries(read_text(path)):
+        if match := ARCHITECTURE_OVERRIDE.match(entry):
+            if reason := flat(match.group("reason")).strip(" —-:"):
+                return reason
+    return ""
+
+
 def architecture_overview(repo, docs):
     """The project has one architecture overview, and the config renders it.
 
     pack sd:5660: the stage joined the layout on 2026-10-21, after every
     research repo was laid out. So a missing overview, or one no `DOCS` entry
-    renders, warns and never fails; this returns 0.
+    renders, warns and never fails; this returns 0. A repo with no system to
+    draw declares that under its overrides heading, and the warning stops
+    (sd:12316).
     """
     rendered = {os.path.normpath(cfg.get("src", "")) for cfg in docs}
-    if not os.path.isfile(os.path.join(repo, ARCHITECTURE_DOC)):
+    omitted = architecture_omitted(repo)
+    exists = os.path.isfile(os.path.join(repo, ARCHITECTURE_DOC))
+    if omitted and not exists:
+        print(f"  ok   {ARCHITECTURE_DOC}: omitted by a local override -- {omitted}")
+        return 0
+    if omitted:
+        print(f"  WARN {ARCHITECTURE_DOC}: the local override omits it, but it "
+              "exists -- drop the override entry")
+    if not exists:
         print(f"  WARN {ARCHITECTURE_DOC}: missing -- copy it from the pack's "
               "skills/sd-research-repo/templates/ and draw the project's parts")
     elif os.path.normpath(ARCHITECTURE_DOC) not in rendered:
