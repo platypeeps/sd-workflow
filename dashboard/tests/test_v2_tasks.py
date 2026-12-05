@@ -3941,6 +3941,21 @@ class TheItemPage(ScreenCase):
         self.assertNotIn("was not marked read", said)
         self.assertIn("<p>Text.</p>", out["R"]["item"])
 
+    def test_details_offer_no_write_while_the_mark_is_pending(self):
+        """Lane review of sd:11216 (item.js:39): the mark moves the revision, and until the read after it lands Details
+        still held the old one, so an edit sent in that window was refused as stale. Details leaves the row meanwhile."""
+        from sd_db import routine_briefs
+
+        item = routine_briefs.add(self.connection, "2026-09-06 - Slack Digest", "---\nseries: x\n---\n\nText.\n",
+                                  repo=self.repo("/repos/briefs"), who="test")["item"]
+        self.connection.commit()
+        self.details[str(item)] = tasks_screen.details(self.connection, item, now=NOW)
+        write = ("(path, body) => { if (path === '/api/briefs/read') { try { change('det-p', '1'); } catch (e) {} }"
+                 " return [200, {}]; }")
+        out = self.run_item(f"/items/{item}", "await flush();", write=write)
+        self.assertEqual([p for p in out["posts"] if p[0] == f"/api/items/{item}"], [])
+        self.assertIn("/api/briefs/read", [p[0] for p in out["posts"]])
+
     def test_a_brief_that_grew_since_the_page_read_it_stays_new_and_says_so(self):
         """Review of sd:11229: the mark took the text's sha256 at write time, so findings added after the page read the
         brief were marked read unseen. The page sends the sha256 it shows; a `changed` answer leaves it new and says so."""
