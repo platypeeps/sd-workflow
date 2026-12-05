@@ -4391,6 +4391,17 @@ class StaleClaims(Case):
         add_note(self.db, commented, "comment", f"Saw {self.PULL}", session="lead")
         self.assertEqual(self.release(), [decided, commented])
 
+    def test_a_claim_that_waits_on_an_open_item_keeps_it(self):
+        """sd:12089: an item waiting on another's pull request names it in `blocked_by`; ready would offer work
+        that cannot start, so the claim holds until the item it waits on is done."""
+        other = self.item()
+        waiting = self.item(fields={"blocked_by": [other]})
+        transition(self.db, waiting, "in_progress", who="dashboard")
+        self.assertEqual(self.release(), [])
+        self.assertEqual(self.statuses([waiting]), ["in_progress"])
+        transition(self.db, other, "done", who="operator", reason="merged")
+        self.assertEqual(self.release(), [waiting], "a done item holds nothing")
+
     def test_an_item_with_no_repository_or_a_non_build_kind_stays(self):
         loose = create_item(self.db, kind="task", title="Loose", repo=None, status="in_progress")
         idea = self.item(kind="idea", status="in_progress")

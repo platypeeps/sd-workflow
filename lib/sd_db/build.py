@@ -2112,7 +2112,8 @@ def _claim_held(connection, item: int, cutoff: str) -> bool:
 
     An owning build; a run of any of its builds open, or its standing build's ended `lane_failed` and
     waiting on Fix (`lane_fix_check`); a live lane entry, or its newest uncancelled one failed or skipped (Retry);
-    a note since `cutoff`; a hand claim with a reason; or its own pull request open (`_pull_waits`)."""
+    a note since `cutoff`; an item it waits on not done; a hand claim with a reason; or its own pull request open
+    (`_pull_waits`)."""
     if connection.execute(
             f"SELECT 1 FROM build WHERE item = ? AND status IN ({', '.join('?' for _ in OWNING)}) UNION ALL "
             "SELECT 1 FROM note WHERE item = ? AND timestamp > ? LIMIT 1", (item, *OWNING, item, cutoff)).fetchone():
@@ -2126,6 +2127,10 @@ def _claim_held(connection, item: int, cutoff: str) -> bool:
                                 and _current(connection, {"item": item, "id": row["id"]})):
             return True
     if lane_waits(connection, item):
+        return True
+    # An item it waits on that is not done holds it: ready would offer work that cannot start, such as an item
+    # waiting on another's open pull request (sd:12089). Unreadable fields hold too (`waiting_on` fails closed).
+    if waiting_on(connection, connection.execute("SELECT id, fields FROM item WHERE id = ?", (item,)).fetchone()):
         return True
     claim = connection.execute(
         "SELECT body FROM note WHERE item = ? AND kind = 'status_change' AND body LIKE '%-> in_progress by %' "
