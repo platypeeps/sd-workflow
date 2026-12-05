@@ -8221,8 +8221,10 @@ roles:
         """sd:2147. Every reviewer failed and none left a finding: the request stays unspent."""
         provider, working, prior = self.spent_reviews()
         head = _git(self.root, "rev-parse", "HEAD")
-        # The fixture registry holds two reviewers, so the pass asks both (sd:7519).
-        with self.assertRaisesRegex(ship.Refusal, "0/1 completed.*nothing was reviewed, so the operator request was not consumed"):
+        # The fixture registry holds two reviewers and the pass asks both at
+        # once (sd:12530), so each one's failure counts against two.
+        with self.assertRaisesRegex(ship.Refusal, "0/2 completed \\(reviewer .*; reviewer2 .*\\)"
+                                    "; nothing was reviewed, so the operator request was not consumed"):
             self.additional()
         state = self.operation().state
         self.assertEqual(state["passes"], prior)
