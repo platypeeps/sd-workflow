@@ -3211,6 +3211,24 @@ const n = C.get('cron:digest'); R.kept = c.fields(n)[0].value; R.said = c.conseq
         self.assertEqual(out["R"]["kept"], "# My draft\n")
         self.assertIn("the request body is too large", out["R"]["said"])
 
+    def test_a_refused_draft_survives_a_page_reload(self):
+        """Lane and lead review of sd:11887: an expired session refuses the save and the Health read, so the operator
+        reloads; the draft lives in localStorage, so the reloaded page's Edit routine opens on it."""
+        item, doc = self.doc()
+        answer = "ANSWER = (path, body) => HEALTH_READ(path) ? HEALTH(path) : [403, { error: 'session expired' }];\n"
+        out = self.run_page("""const c = cmd('routine.edit'), o = C.get('cron:digest');
+FIELD_VALUES = { body: '# My draft\\n' }; shellRun(c, o); await flush(); R.saved = JSON.stringify(STORE);""",
+                            doc, view="jobs", pre=TheScript.STORE + answer)
+        kept = json.loads(out["R"]["saved"])
+        out = self.run_page("""const c = cmd('routine.edit'), o = C.get('cron:digest'); R.kept = c.fields(o)[0].value;""",
+                            doc, view="jobs", pre=TheScript.STORE + f"Object.assign(STORE, {json.dumps(kept)});\n")
+        self.assertEqual(out["R"]["kept"], "# My draft\n")
+        out = self.run_page("""const c = cmd('routine.edit'), o = C.get('cron:digest');
+await c.run(o, { body: '# Landed\\n' }); R.left = JSON.stringify(STORE);""",
+                            doc, view="jobs", pre=TheScript.STORE + f"Object.assign(STORE, {json.dumps(kept)});\n"
+                            + "ANSWER = (path, body) => HEALTH_READ(path) ? HEALTH(path) : [200, {}];\n")
+        self.assertNotIn("My draft", out["R"]["left"])
+
     def test_a_late_refusal_never_reopens_over_another_open_dialog(self):
         """Lane review: a delayed refusal reopened Edit over another open editor and discarded its unsaved text."""
         item, doc = self.doc()

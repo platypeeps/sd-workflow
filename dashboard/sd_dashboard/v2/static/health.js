@@ -538,9 +538,15 @@ function human(schedule) {
   // A save the server refused, or whose outcome is not known, keeps what was typed: the next Edit routine opens on it,
   // with the reason. Nothing opens the dialog by itself: a late refusal could replace another open editor and discard
   // its text (sd:11887 lane review). A save that lands drops it.
-  const DRAFTS = new Map(); // keyed by the routine's item, not the job: a job may name another routine next
-  const draft = o => DRAFTS.get(o.routine?.item);
-  const reopen = (o, body, why) => { DRAFTS.set(o.routine.item, { body, why }); return load(); };
+  // Kept in localStorage, keyed by the routine's item (a job may name another routine next): an expired session
+  // refuses the save and the Health read, and the reload that recovers must not lose the text (sd:11887 lane review).
+  const DRAFT_KEY = 'health.routine-drafts';
+  const DRAFTS = (() => { try { return new Map(Object.entries(JSON.parse(localStorage.getItem(DRAFT_KEY) || '{}'))); }
+    catch (_) { return new Map(); } })();
+  const keepDrafts = () => { try { localStorage.setItem(DRAFT_KEY, JSON.stringify(Object.fromEntries(DRAFTS))); }
+    catch (_) { /* blocked: the draft lasts this page */ } };
+  const draft = o => DRAFTS.get(String(o.routine?.item));
+  const reopen = (o, body, why) => { DRAFTS.set(String(o.routine.item), { body, why }); keepDrafts(); return load(); };
   const editRoutine = (o, values) => {
     // The field is raw: what was typed is the body. A textarea turns CR LF and CR into LF, so the stored body is
     // compared after the same step: an untouched confirm posts nothing (sd:11887 review).
@@ -552,7 +558,7 @@ function human(schedule) {
     if (big) return reopen(o, body, big).then(() => { throw Object.assign(new Error(big), { status: 413 }); });
     SAVING.add(r.item);
     return shell.post(`/api/items/${encodeURIComponent(r.item)}`, { revision: r.revision, body }).finally(() => SAVING.delete(r.item)).then(() => {
-      DRAFTS.delete(r.item);
+      DRAFTS.delete(String(r.item)); keepDrafts();
       load();
       return `Routine saved · ${r.name}`;
     }, e => {
