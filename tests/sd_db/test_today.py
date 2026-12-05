@@ -568,6 +568,21 @@ class TheLanedBlockedBuild(TodayCase):
         self.assertEqual(len(shown), 200)
         self.assertIn(notes[-1], shown)
 
+    def test_a_held_entry_lists_its_item_under_landing_until_cancelled(self):
+        """Sd:12339: a prepared entry, its gate passed and its merge held, showed in Landing now while its
+        blocked item stayed under Blocked. Pending, running and prepared all hold it as landing."""
+        for status in ("pending", "running", "prepared"):
+            with self.subTest(status=status):
+                number, _, _ = self.blocked_build(f"Held {status}")
+                self.lane("example-owner/app", f"h-{status}", item=number, status=status)
+                found = today.sections(self.connection, now=NOW)
+                self.assertIn(number, {row["id"] for row in found["landing"]["entries"]})
+                self.assertNotIn(number, {row["id"] for row in found["blocked"]})
+                self.lane("example-owner/app", f"h-{status}", item=number, status="cancelled")
+                found = today.sections(self.connection, now=NOW)
+                self.assertNotIn(number, {row["id"] for row in found["landing"]["entries"]})
+                self.assertIn(number, {row["id"] for row in found["blocked"]})
+
     def test_an_ended_lane_entry_shows_the_blocked_build_again(self):
         for status in ("failed", "cancelled", "merged"):
             with self.subTest(status=status):
@@ -596,7 +611,7 @@ class TheLandingProjection(TodayCase):
         return number
 
     def test_a_blocked_member_of_a_live_entry_reads_landing_in_every_reader(self):
-        for status in ("pending", "running"):
+        for status in ("pending", "running", "prepared"):
             with self.subTest(status=status):
                 lead = self.blocked(f"Lead {status}", "2026-09-06")
                 member = self.blocked(f"Member {status}", "2026-09-10")
@@ -610,7 +625,7 @@ class TheLandingProjection(TodayCase):
                 self.assertEqual(stored, ["blocked", "blocked"], "the projection writes no status")
 
     def test_an_ended_entry_or_an_unblocked_member_reads_its_own_status(self):
-        for status in ("failed", "skipped", "cancelled", "merged", "prepared"):
+        for status in ("failed", "skipped", "cancelled", "merged"):
             with self.subTest(status=status):
                 number = self.blocked(f"Lane {status}", "2026-09-06")
                 self.lane("example-owner/app", f"e-{status}", item=number, status=status)

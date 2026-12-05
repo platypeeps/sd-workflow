@@ -128,10 +128,15 @@ def attention(connection: sqlite3.Connection, *, repos: Iterable[str | None] | N
 STRANDED_HOURS = 2
 #: The lane entry states that still move an item: one in them holds it, not stranded.
 LIVE_LANE = ("queued", "running", "pending")
+#: The lane entry states a reader shows as landing: the live ones and `prepared`, a passed gate whose merge
+#: waits, which Landing now lists too (sd:12339).
+LANDING_LANE = (*LIVE_LANE, "prepared")
 
 
-def _lane_states(connection: sqlite3.Connection) -> tuple[set[int], dict[int, str]]:
-    """The items a live lane entry holds, as its item or a `closes` member, and each item's newest entry status."""
+def _lane_states(connection: sqlite3.Connection,
+                 states: tuple[str, ...] = LIVE_LANE) -> tuple[set[int], dict[int, str]]:
+    """The items a lane entry in `states` holds, as its item or a `closes` member, and each item's newest
+    entry status."""
     rows = connection.execute(
         "SELECT state.body FROM state JOIN (SELECT MAX(id) AS last, MIN(id) AS first FROM state WHERE kind = "
         "'checkpoint' AND substr(key, 1, ?) = ? GROUP BY key) ON state.id = last ORDER BY first",
@@ -150,15 +155,15 @@ def _lane_states(connection: sqlite3.Connection) -> tuple[set[int], dict[int, st
                  if is_item_id(number)]
         for number in named:
             last[number] = str(entry.get("status") or "unknown")
-            if entry.get("status") in LIVE_LANE:
+            if entry.get("status") in states:
                 live.add(number)
     return live, last
 
 
 def _laned(connection: sqlite3.Connection) -> set[int]:
-    """The items a live lane entry holds (`_lane_states`): their build state stays until delivery settles it,
-    and readers show them as landing, not blocked (sd:11085). Enqueue writes nothing to them."""
-    return _lane_states(connection)[0]
+    """The items a `LANDING_LANE` entry holds (`_lane_states`): their build state stays until delivery settles
+    it, and readers show them as landing, not blocked (sd:11085, sd:12339). Enqueue writes nothing to them."""
+    return _lane_states(connection, LANDING_LANE)[0]
 
 
 #: The status a reader shows for a blocked item a live lane entry holds: the lane owns it (sd:11468).
