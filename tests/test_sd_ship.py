@@ -113,6 +113,8 @@ class ShipDouble(GitHubDouble):
         self.admin = True
         self.moved = False
         self.lose_merge = False
+        #: Raised by the merge `PUT` before it merges anything: a GitHub fault, not a lost answer (sd:12215).
+        self.fail_merge = None
         self.lose_create = False
         self.no_create_result = False
         self.statuses = []
@@ -147,6 +149,9 @@ class ShipDouble(GitHubDouble):
         #: what it answers instead when a test sets one (sd:3098).
         self.review_threads = []
         self.threads_answer = None
+        #: The `reviewDecision` a `POST /graphql` readiness query answers, or the
+        #: refusal it raises: GitHub's own count under its stale-review rules.
+        self.review_decision = "REVIEW_REQUIRED"
 
     def _pull(self, pull):
         head = getattr(pull, "merged_head", None) or pull.head_sha(self.remote)
@@ -225,6 +230,16 @@ class ShipDouble(GitHubDouble):
                     if (wanted_sha is None or run.get("head_sha") == wanted_sha)
                     and (wanted_event is None or run.get("event") == wanted_event)]
             return 200, {"total_count": len(runs), "workflow_runs": runs}
+        if method == "POST" and path == "/graphql" and "reviewDecision" in body["query"]:
+            if isinstance(self.review_decision, RemoteRefusal):
+                raise self.review_decision
+            if isinstance(self.review_decision, dict):
+                return 200, {"data": {"repository": {"pullRequest": self.review_decision}}}
+            pull = self.remote.pull(body["variables"]["number"])
+            return 200, {"data": {"repository": {"pullRequest": {
+                "number": pull.number, "state": pull.state, "headRefOid": pull.head_sha(self.remote),
+                "reviewDecision": self.review_decision, "mergeStateStatus": pull.merge_state_status,
+                "commits": {"nodes": []}}}}}
         if method == "POST" and path == "/graphql":
             if isinstance(self.threads_answer, RemoteRefusal):
                 raise self.threads_answer
@@ -256,6 +271,8 @@ class ShipDouble(GitHubDouble):
             return 200, value
         if method == "PUT" and path.endswith("/merge"):
             number = int(path.split("/")[-2])
+            if self.fail_merge is not None:
+                raise self.fail_merge
             pull = self.remote.pull(number)
             if self.moved:
                 self.remote.commit_on(pull.head, "raced\n\nAuthored-with: human", files={"raced.py": "changed\n"})
@@ -2229,6 +2246,68 @@ roles:
         with patch.object(ship.time, "sleep"):
             self.assertEqual(self.merge()["phase"], "merged")
 
+    def test_github_required_approvals_hold_the_merge_as_waiting_on_review(self):
+        """sd:12011: a base whose protection requires an approving review, under no policy declaration, sent
+        the merge and GitHub refused it 405. The merge now holds as `approval_required`, waiting on review, and
+        names the reviewers GitHub requested; an approval, even of an earlier head when stale reviews stay,
+        merges."""
+        self.remote.protection["required_pull_request_reviews"] = {
+            "required_approving_review_count": 1, "dismiss_stale_reviews": False}
+        self.prepare()
+        head = _git(self.root, "rev-parse", "HEAD")
+        with patch.object(ship.time, "sleep"):
+            with self.assertRaisesRegex(ship.Refusal, r"^waits on review: GitHub's branch protection requires "
+                                                      r"1 human approval of .*; 0 approve it") as caught:
+                self.merge()
+        self.assertEqual(caught.exception.workflow["blocker"]["code"], "approval_required")
+        self.assertIn("CODEOWNERS", caught.exception.workflow["next_action"])
+        self.assertNotEqual(self.remote.pull(1).state, "MERGED")
+        self.double.review_payload["reviews"] = [
+            {"state": "APPROVED", "submitted_at": "2026-09-19T20:00:00Z", "body": "",
+             "user": {"login": "reviewer-a", "type": "User"}, "commit_id": "0" * 40}]
+        self.double.review_decision = "APPROVED"
+        self.assertNotEqual(head, "0" * 40)
+        with patch.object(ship.time, "sleep"):
+            self.assertEqual(self.merge()["phase"], "merged")
+
+    def test_an_approval_github_keeps_past_a_push_merges_under_stale_dismissal(self):
+        """Lane review of build/sd-2988: with stale reviews dismissed, GitHub keeps an approval of an earlier
+        commit while the diff is unchanged, such as a reworded tip. The lane asked for a new approval of the
+        exact head; GitHub's own rule is read from its review decision, and an unread decision is no pass."""
+        self.remote.protection["required_pull_request_reviews"] = {
+            "required_approving_review_count": 1, "dismiss_stale_reviews": True}
+        self.prepare()
+        self.double.review_payload["reviews"] = [
+            {"state": "APPROVED", "submitted_at": "2026-09-19T20:00:00Z", "body": "",
+             "user": {"login": "reviewer-a", "type": "User"}, "commit_id": "0" * 40}]
+        self.double.review_decision = RemoteRefusal(502, "graphql answer lost")
+        with patch.object(ship.time, "sleep"):
+            with self.assertRaises(ship.Refusal) as caught:
+                self.merge()
+        self.assertEqual(caught.exception.workflow["state"], "retryable_failure")
+        self.double.review_decision = {"no": "pull request"}  # an answer that names no pull request
+        with patch.object(ship.time, "sleep"):
+            with self.assertRaises(ship.Refusal) as caught:
+                self.merge()
+        self.assertEqual(caught.exception.workflow["blocker"]["code"], "readiness_unread")
+        self.double.review_decision = "REVIEW_REQUIRED"  # GitHub dismissed it: the diff changed
+        with patch.object(ship.time, "sleep"):
+            with self.assertRaisesRegex(ship.Refusal, r"^waits on review: .*review decision is REVIEW_REQUIRED"):
+                self.merge()
+        self.assertNotEqual(self.remote.pull(1).state, "MERGED")
+        self.double.review_decision = "APPROVED"
+        with patch.object(ship.time, "sleep"):
+            self.assertEqual(self.merge()["phase"], "merged")
+
+    def test_requested_reviewers_names_people_and_teams(self):
+        self.assertEqual(ship.requested_reviewers({"requested_reviewers": [{"login": "owner-a"}, "junk"],
+                                                   "requested_teams": [{"slug": "core"}]}), "@owner-a, team core")
+        self.assertEqual(ship.requested_reviewers({}), "")
+        self.assertEqual([ship.required_approvals(value) for value in (
+            None, {}, {"required_pull_request_reviews": None},
+            {"required_pull_request_reviews": {"required_approving_review_count": True}},
+            {"required_pull_request_reviews": {"required_approving_review_count": 2}})], [0, 0, 0, 0, 2])
+
     def test_a_jenkins_policy_holds_the_merge_until_the_head_build_is_green(self):
         """sd:6880, design § Failure table. A policy naming Jenkins makes its job the CI: an unreachable Jenkins
         holds the merge as ci_unreachable, never green; a green build of the head merges."""
@@ -3406,6 +3485,11 @@ roles:
                     self.merge()
                 self.assertEqual(caught.exception.workflow["blocker"]["code"], "review_threads_unread")
                 self.assertIn("review threads on #1 could not be read", str(caught.exception))
+                # sd:12215: only the read GitHub failed (a 5xx) is the lane's to retry in place.
+                import sd_ship_workflow
+                self.assertEqual(sd_ship_workflow.transient_github(
+                    {"ok": False, "error": str(caught.exception), "workflow": caught.exception.workflow}),
+                    isinstance(answer, RemoteRefusal))
         self.assertEqual(self.remote.pull(1).state, "OPEN")
 
     def test_an_unresolved_thread_past_the_first_page_refuses_the_merge(self):
@@ -3637,6 +3721,34 @@ roles:
         self.assertEqual([call.body["sha"] for call in dispatched], [head])
         self.assertNotEqual(self.remote.pull(1).state, "MERGED")
         self.assertEqual(self.connection.execute("SELECT status FROM item WHERE id=?", (self.item,)).fetchone()[0], "in_progress")
+
+    def test_a_merge_put_github_failed_transiently_refuses_as_the_put_did(self):
+        """sd:12215: a 500 from the merge `PUT` answered "GitHub has not confirmed this pull request merged",
+        not retryable, so the lane's in-place retry never saw a transient fault. The refusal is the `PUT`'s
+        own, in the shape the lane reads, and a rerun at the same head lands."""
+        import sd_ship_workflow
+        self.prepare()
+        for fault in (RemoteRefusal(500, "diff temporarily unavailable"), RemoteRefusal(503, "service unavailable")):
+            with self.subTest(fault=fault.status):
+                self.double.fail_merge = fault
+                with self.assertRaises(ship.Refusal) as caught:
+                    self.merge()
+                answer = {"ok": False, "error": str(caught.exception), "workflow": caught.exception.workflow}
+                self.assertTrue(sd_ship_workflow.transient_github(answer), answer)
+                self.assertEqual(self.remote.pull(1).state, "OPEN")
+        self.double.fail_merge = None
+        self.assertEqual(self.merge()["phase"], "merged")
+        self.assertEqual(len([call for call in self.remote.calls if call.method == "PUT"]), 3)
+
+    def test_a_merge_put_github_refused_outright_is_not_transient(self):
+        """A 4xx is GitHub's word that it merged nothing: the refusal stays as it was, and the lane fails at once."""
+        import sd_ship_workflow
+        self.prepare()
+        self.double.fail_merge = RemoteRefusal(405, "Pull Request is not mergeable")
+        with self.assertRaisesRegex(ship.Refusal, "has not confirmed this pull request merged") as caught:
+            self.merge()
+        self.assertFalse(sd_ship_workflow.transient_github(
+            {"ok": False, "error": str(caught.exception), "workflow": caught.exception.workflow}))
 
     def test_lost_merge_response_reconciles_without_a_second_merge(self):
         self.prepare()
