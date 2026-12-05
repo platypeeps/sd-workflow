@@ -1907,20 +1907,23 @@ def eligible(connection, *, now: str | None = None) -> list[dict]:
     # satellite its lane left (round 4 of sd:9774).
     waiting = {row["item"] for row in _recoverable(connection)}
     halted = paused_repos(connection)["paused"]  # a paused repository's items wait for Resume (sd:11820)
+    lanes: dict | None = None
     for row in reads.backlog_items(connection, status="ready", now=now):
         if row["recurrence"] or row["id"] in waiting:  # a scheduled occurrence recurs too
             continue
         if is_paused(halted, row["repo"]):
             continue
-        # Its work already waits in the lane or on its pull request: a fresh build from main is empty and
-        # blocks the item (sd:11980).
-        if lane_waits(connection, row["id"]) or _pull_waits(connection, row["id"]):
-            continue
         try:
             taken = _item(connection, row["id"])
         except BuildRefused:
             continue
-        if lane_of(connection, taken["lane_host"]) not in hosts:
+        if lane_of(connection, taken["lane_host"]) not in hosts:  # first: another host's items cost no reads
+            continue
+        # Its work already waits in the lane or on its pull request: a fresh build from main is empty and
+        # blocks the item (sd:11980). The lane is read once per call, not once per item (sd:12336).
+        if lanes is None:
+            lanes = reads.lane_entries_by_item(connection)
+        if lane_waits(connection, row["id"], lanes) or _pull_waits(connection, row["id"]):
             continue
         if work_kind(connection, row["id"]) == DESIGN_KIND and connection.execute(
                 "SELECT 1 FROM build WHERE id = (SELECT MAX(id) FROM build WHERE item = ? AND scope = ?) "
@@ -2138,11 +2141,13 @@ def _claim_held(connection, item: int, cutoff: str) -> bool:
     return bool(hand and hand[1] not in ("build", "runner", "sd-ship")) or _pull_waits(connection, item)
 
 
-def lane_waits(connection, item: int) -> bool:
+def lane_waits(connection, item: int, lanes: dict | None = None) -> bool:
     """Whether a lane entry of `item` still holds it: live, or its newest uncancelled one failed or skipped and
     waiting on Retry or Fix. The newest that is not cancelled, as Landing and `reads.stale_lane_ended` read it:
-    a Retry cancelled while pending leaves the failed entry behind it standing."""
-    standing = [entry for _key, _first, entry in reads.item_lane_entries(connection, item)
+    a Retry cancelled while pending leaves the failed entry behind it standing. `lanes` is
+    `reads.lane_entries_by_item`, read once by a caller that judges many items (sd:12336)."""
+    found = reads.item_lane_entries(connection, item) if lanes is None else lanes.get(item, [])
+    standing = [entry for _key, _first, entry in found
                 if entry.get("status") != "cancelled"]
     return bool(standing and (standing[-1].get("status") in LANE_HOLDS
                               or any(entry.get("status") in reads.LANE_LIVE for entry in standing)))
