@@ -798,7 +798,8 @@ def _refuse_unlanded_branch(workflow: Any, connection: Any, args: argparse.Names
     row = state["item"]
     branch = row.get("branch") or ""
     if (row["kind"] == "work" or row["status"] == "done" or not branch
-            or branch.removeprefix("origin/") in DEFAULT_BRANCHES or _delivered_by(state)):
+            or branch.removeprefix("origin/") in DEFAULT_BRANCHES or _delivered_by(state)
+            or workflow.branch_gone(connection, row.get("repo"), branch)):
         return
     raise WorkRefusal(
         f"item {args.item} was worked on branch {branch}, and no merge of it is recorded; "
