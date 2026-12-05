@@ -329,6 +329,27 @@ def lead_ruled(connection: Any, record: Any) -> bool:
         for bindings, rows in lead_rulings(connection))
 
 
+#: sd:12331. The refusal code of a prepare whose head the lead's blocking review left unruled: `sd_lane.UNRULED`.
+UNRULED_BLOCKERS = "unruled_blockers"
+
+
+def unruled_lead_blockers(operation: Any, head: str) -> list[dict]:
+    """sd:12331. The blockers of the lead's blocking review of exactly `head` that no accepted lead ruling answers.
+
+    The review `sd-ship adjudicate` would rule (`lead_context`: this repository, branch and head, and no ship
+    pass of `head`). Prepare once read it as another subject and reviewed in full, so a later clean lane review
+    merged a blocker the lead had found. A ruling binds this very review, as `lead_ruled` reads it."""
+    lead = sd_ship_dispositions.lead_context(operation, head)
+    if lead is None:
+        return []
+    bindings, rows = lead
+    blockers = {row["finding_digest"] for row in rows}
+    if any(all(found.get(name) == value for name, value in bindings.items()) and blockers <= ruled_findings(ruled)
+           for found, ruled in lead_rulings(operation.connection)):
+        return []
+    return [row["raw_finding"] for row in rows]
+
+
 def passing_lead(connection: Any, record: Any) -> bool:
     """A lead record that counts as a pass at its head: clean, advisory, or every blocker ruled (`lead_ruled`)."""
     return isinstance(record, dict) and (record.get("status") in PASSING_LEAD_REVIEWS or lead_ruled(connection, record))
@@ -359,9 +380,10 @@ def lead_review(connection: Any, root: pathlib.Path, repository: str, branch: st
     if record is None:
         return None, f"none recorded for {branch}"
     reviewed = record.get("head") if isinstance(record, dict) else None
-    if (not isinstance(reviewed, str) or not passing_lead(connection, record)
-            or (record.get("repository"), record.get("branch")) != (repository, branch)):
+    if not isinstance(reviewed, str) or (record.get("repository"), record.get("branch")) != (repository, branch):
         return None, "it names another subject"
+    if not passing_lead(connection, record):
+        return None, "it blocks, and a ruling answers not every blocker"
     if record.get("status") == "blocking":  # every blocker ruled (sd:11501): its rulings judged that tree alone
         record = {**record, "status": "ruled", "head_only": True}
     if binding is None or not sd_lib.same_review_binding(record.get("binding"), binding):
