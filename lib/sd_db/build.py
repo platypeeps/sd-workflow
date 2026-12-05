@@ -1247,7 +1247,16 @@ def drop_plan(connection, item: int) -> dict:
     current = queue_state(connection, lead)
     last = current["run"]
     state = retry_state(connection, last, held=True) if last else {"allowed": False, "reason": "it never ran"}
-    if not state["allowed"]:
+    # A bundle whose lane entry failed ends `done` with its run `lane_failed`: it drops too, once that entry ended
+    # failed or skipped, and the writes hand it back as Fix does, so a lane Retry cannot merge the old branch
+    # (sd:12294). Read by key alone: the entry's body moves when the writes hand it back.
+    entry = None
+    if last and last["outcome"] == "lane_failed" and current["status"] == "done" and last["released_at"]:
+        try:
+            entry = _failed_entry(connection, last)[0]
+        except BuildRefused as refused:
+            raise BuildRefused(f"Drop refused: {refused}") from None
+    elif not state["allowed"]:
         raise BuildRefused(f"Drop refused: {state['reason']}")
     members = _members(connection, lead, current["status"])
     # A done lead's own transition cancels its blocked row (`cancel_unwanted_blocked`) and leaves its members
@@ -1323,7 +1332,14 @@ def drop_plan(connection, item: int) -> dict:
             # so do a dropped done item's: a kept commit may need them (review of sd:10096).
             "done": sorted(one for one in set(built) - {member["item"] for member in kept}
                            if one in states and states[one]["status"] == "done"),
-            "revision": current["revision"], "repo": str(repo), "work": str(work), "branch": last["branch"]}
+            "revision": current["revision"], "repo": str(repo), "work": str(work), "branch": last["branch"],
+            "lane_entry": entry}
+
+
+def _failed_entry(connection, last: dict) -> tuple[str, dict]:
+    """The failed or skipped lane entry a `lane_failed` run's detail names, and its key, as Fix reads it."""
+    named = LANE_ENTRY.match(last["detail"] or "")
+    return _lane_entry(connection, last["branch"], named.group(1) if named else None, actor="Drop")
 
 
 def drop_reserve(connection, plan: dict) -> dict:
@@ -1357,6 +1373,9 @@ def drop_writes(connection, plan: dict, *, who: str, note: str, left: str) -> li
         if drop_plan(connection, plan["item"]) != {key: plan[key] for key in plan if key not in RESERVED_KEYS}:
             raise BuildRefused(f"Drop refused: build {plan['lead']} changed since the drop read it; drop again")
         stamp, lead, gone = clock(), plan["new_lead"], plan["build"]
+        if plan["lane_entry"]:
+            _hand_back(connection, *_failed_entry(connection, run(connection, plan["run"])), plan["run"], who=who,
+                       by="Drop", stamp=stamp)
         connection.execute("UPDATE build SET status = 'cancelled', ended = ?, result = ? WHERE id = ?",
                            (stamp, f"{ALONE}{who}: {DROPPED}{plan['run']}", gone))
         # The old rows stay in the ended run's bundle, cancelled out of it (`ALONE`) at the count of its last run,
@@ -1381,6 +1400,11 @@ def drop_writes(connection, plan: dict, *, who: str, note: str, left: str) -> li
             members.append({"id": int(cursor.lastrowid), "item": member["item"]})
         items = reads.items_by_ids(connection, [plan["item"], *(member["item"] for member in members)])
         how = DROP_HOW.format(item=plan["item"]) + plan["run"]
+        # A lane-failed bundle's items wait in_progress for Fix, where a blocked bundle's wait blocked (sd:12294).
+        for member in members if plan["lane_entry"] else ():
+            if member["item"] in items and items[member["item"]]["status"] == "in_progress":
+                transition(connection, member["item"], "ready", who=who, reason=how)
+        items = reads.items_by_ids(connection, list(items))
         queued = _queue_members(connection, members, items, lead=lead, who=who, finding=note, parked="",
                                 how=how, verb="Drop")
         # Each item the drop leaves off the kept branch ends ready, its old branch cleared, so the next build takes

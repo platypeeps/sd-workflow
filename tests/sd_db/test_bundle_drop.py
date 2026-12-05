@@ -4,6 +4,7 @@ The revert recipe it replaces failed twice on one bundle (sd:9651): a subset Ret
 reverted commit keeps its `Closes: sd:N`, so the merge would close the dropped item undone.
 """
 import importlib
+import json
 import os
 import shutil
 import sqlite3
@@ -1652,3 +1653,58 @@ class DropHubFallback(Repo):
         self.assertEqual(git(work, "rev-parse", "HEAD"), old)
         self.unmade(run)
         self.assertEqual(self.statuses(items), ["blocked"] * 3)
+
+
+class DropLaneFailed(Repo):
+    """sd:12294: a bundle whose lane entry failed ends with its lead build `done`, and the drop refused it as
+    "the bundle ended done", so a lead could not split a bundle after a lane round. It drops now, and hands the
+    failed entry back, as Fix does, so a lane Retry of it cannot merge the dropped item's work."""
+
+    def lane_failed_bundle(self, status="failed"):
+        items = [self.item(repo=str(self.repo)) for _ in range(3)]
+        build.queue(self.db, items, who="operator")
+        run = self.claim()
+        work = Path(run["work_path"])
+        git(self.repo, "worktree", "add", "-q", "-b", run["branch"], str(work), "origin/main")
+        for item, name in zip(items, ("a.txt", "b.txt", "c.txt"), strict=True):
+            self.commit(work, name, f"{name}\n", f"feat: {name}\n\nCloses: sd:{item}")
+        self.assertTrue(build.enqueued(self.db, run["id"]))
+        self.entry(run["branch"], status)
+        read = dict(self.db.execute("SELECT * FROM runner_run WHERE id = ?", (run["id"],)).fetchone())
+        self.assertTrue(build.lane_failed(self.db, read, "lane entry e1 failed: gate failed"))
+        return items, run
+
+    def entry(self, branch, status):
+        body = {"id": "e1", "item": 0, "closes": [], "status": status, "branch": branch}
+        with self.db:
+            self.db.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
+                            ("lane:v1:example/repo:e1", build.clock(), json.dumps(body)))
+
+    def newest(self):
+        return json.loads(self.db.execute("SELECT body FROM state WHERE key = 'lane:v1:example/repo:e1' "
+                                          "ORDER BY id DESC LIMIT 1").fetchone()[0])
+
+    def test_a_member_drops_out_of_a_lane_failed_bundle_and_hands_the_entry_back(self):
+        items, run = self.lane_failed_bundle()
+        new = self.drop(run, items[1])
+        self.assertEqual(self.files(new), ["README", "a.txt", "c.txt"])
+        self.assertNotIn(f"sd:{items[1]}", self.closes(new))
+        self.assertEqual(self.statuses(items), ["ready"] * 3)
+        entry = self.newest()
+        self.assertEqual(entry["status"], "cancelled")
+        self.assertIn("handed back to its builder by Drop", entry["reason"])
+
+    def test_a_lane_failed_bundle_whose_entry_runs_again_refuses(self):
+        items, run = self.lane_failed_bundle()
+        self.entry(run["branch"], "pending")
+        with self.assertRaisesRegex(DROP.DropRefused, "pending"):
+            DROP.drop_item(self.db, build, items[1], who="operator")
+        self.unmade(run)
+        self.assertEqual(self.statuses(items), ["in_progress"] * 3)
+
+    def test_the_lead_drops_out_of_a_lane_failed_bundle(self):
+        items, run = self.lane_failed_bundle()
+        new = self.drop(run, items[0])
+        self.assertEqual(self.files(new), ["README", "b.txt", "c.txt"])
+        self.assertEqual(self.statuses(items), ["ready"] * 3)
+        self.assertEqual(self.newest()["status"], "cancelled")
