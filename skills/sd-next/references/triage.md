@@ -30,6 +30,8 @@ Budget: about 45 minutes. Follow `references/decide-ask-record.md` to decide, as
      a refusal means the item changed since, so read it again and decide again.
    - Every planning item a build can finish unattended, suggested or not, with no future date and no failed review or build: set it ready (`sd task status N ready`), with `--if-revision` as above, so step 3 builds it.
      Record its holds first: a waits-on item that a note names, or a lane or building branch its change touches, goes on with `--blocked-by` before the ready move, or auto-pickup can take it in between; name every item `sd task show N` lists under `waits on:` plus the new one, as `--blocked-by` replaces the set.
+     Each write moves the revision: take `--if-revision` from the `revision:` line the last write printed.
+     In a repository step 0 holds, set nothing ready until step 4's answers: auto-pickup takes a ready item without that hold.
      A build can finish it when it has a concrete acceptance check, a runnable kind (code or docs in a repository, not a chore or an outside party's step), no open question and no new spend,
      and its repository runs on this machine's lanes, is not paused by the operator, and its `runner_merge` is not `manual` (`sd-db repo list`).
      One that lacks only the acceptance check: draft one from its title, its notes and the code it names, a falsifiable test a builder can write fail-first,
