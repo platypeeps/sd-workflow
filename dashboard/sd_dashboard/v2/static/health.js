@@ -522,8 +522,12 @@ function human(schedule) {
   // A routine write (sd:11887): on only for a routine the read found. A 4xx wrote nothing and says why; any other
   // failure may follow a write that landed, so the page reads again and says it is not known.
   // A textarea turns U+0000 into U+FFFD, so an untouched confirm would post a changed body (sd:11887 review).
+  // One save per routine at a time: two in flight answered out of order, and the older answer erased or overwrote the
+  // newer draft (sd:11887 lane review).
+  const SAVING = new Set();
   const routineReady = o => !o.routine ? 'this job\'s prompt names no routine' : o.routine.error
-    || (!o.routine.revision ? 'the routine carries no revision: read Health again'
+    || (SAVING.has(o.routine.item) ? 'a save of this routine is still pending: wait for its answer'
+      : !o.routine.revision ? 'the routine carries no revision: read Health again'
       : o.routine.body.includes('\u0000') ? 'the prompt holds a NUL character, which a browser cannot edit: edit it with sd store' : true);
   // The server refuses a request past MAX_BODY bytes (server.py); the dialog refuses such a prompt first. The request is
   // JSON, counted as UTF-8 here (sd:11887 round 3).
@@ -544,7 +548,8 @@ function human(schedule) {
     if (body === r.body.replace(/\r\n?/g, '\n')) return Promise.reject(Object.assign(new Error('the body is the same'), { status: 400 }));
     const big = tooLarge(r, body);
     if (big) return reopen(o, body, big).then(() => { throw Object.assign(new Error(big), { status: 413 }); });
-    return shell.post(`/api/items/${encodeURIComponent(r.item)}`, { revision: r.revision, body }).then(() => {
+    SAVING.add(r.item);
+    return shell.post(`/api/items/${encodeURIComponent(r.item)}`, { revision: r.revision, body }).finally(() => SAVING.delete(r.item)).then(() => {
       DRAFTS.delete(r.item);
       load();
       return `Routine saved · ${r.name}`;

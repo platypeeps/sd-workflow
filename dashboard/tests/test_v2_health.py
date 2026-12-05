@@ -3222,6 +3222,17 @@ R.kept = c.fields(o)[0].value;""", doc, view="jobs")
         self.assertEqual(out["R"]["reopened"], 0)
         self.assertEqual(out["R"]["kept"], "# My draft\n")
 
+    def test_a_second_save_waits_until_the_first_answers(self):
+        """Lane review: two saves in flight answered out of order, and the older answer erased or overwrote the newer
+        draft. Edit routine is off while a save of that routine is pending."""
+        item, doc = self.doc()
+        out = self.run_page("""const c = cmd('routine.edit'), o = C.get('cron:digest'); let answer;
+window.shell.post = () => new Promise(res => { answer = res; });
+c.run(o, { body: '# First\\n' }); R.during = c.when(C.get('cron:digest'));
+answer({}); await flush(); R.after = c.when(C.get('cron:digest'));""", doc, view="jobs")
+        self.assertIn("a save of this routine is still pending", out["R"]["during"])
+        self.assertIs(out["R"]["after"], True)
+
     def test_a_draft_stays_with_its_routine_when_the_job_names_another(self):
         """Lane review: a failed save's draft, keyed by job, overwrote the prompt of the routine the job named next."""
         item, doc = self.doc()
