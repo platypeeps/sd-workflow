@@ -147,7 +147,13 @@ def load(entries: list[dict], core, types: dict, core_assets: dict):
         problem = ""
         if folder is not None:
             try:
-                found = collect([str(folder)], _package(prefix, folder))
+                # No bytecode in the plugin's checkout: `sd plugin update` refuses untracked files there
+                # (lead review of sd:12211).
+                writes, sys.dont_write_bytecode = sys.dont_write_bytecode, True
+                try:
+                    found = collect([str(folder)], _package(prefix, folder))
+                finally:
+                    sys.dont_write_bytecode = writes
             except Exception as error:  # noqa: BLE001 - any import failure skips this plugin alone, named on Health
                 problem = f"a page module did not import: {type(error).__name__}: {error}"
             # Review of sd:12087: a check that raises (a bad API regex, a page field of the wrong type) skips this

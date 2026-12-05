@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 from unittest import mock
@@ -61,6 +62,14 @@ class ThePluginPages(BrowserSession):
         status, _, body = self.request("/ui/ex/ex.js")
         self.assertEqual((status, body), (200, "window.ex = 1;\n"))
         self.assertEqual(v2.SECTIONS["Example"], "/ex")
+
+    def test_loading_a_plugin_writes_no_bytecode_into_its_checkout(self):
+        """Lead review of build/sd-3014: importing a plugin page wrote `__pycache__` into its checkout, and
+        `sd plugin update` then refused the untracked files, so a loaded plugin could not be updated."""
+        folder = Path(plugins.LOADED[0]["root"]) / "pages"
+        with mock.patch.object(sys, "dont_write_bytecode", False):
+            plugins.install()
+        self.assertEqual(sorted(p.name for p in folder.rglob("__pycache__")), [])
 
     def test_a_plugin_detail_route_reads_its_html_from_the_plugin_folder(self):
         status, _, body = self.request("/ex/7", headers={"Cookie": self.cookie})
