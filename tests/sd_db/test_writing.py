@@ -595,7 +595,6 @@ writing.cutover_pieces(c, sys.argv[2], expected_fingerprint=p['fingerprint'], wh
         self.cutover()
         self.assertTrue(parked.exists())
 
-    @hub_only
     def test_an_import_of_a_parked_piece_to_published_keeps_it_done_and_set_aside(self):
         """Lead review round 2 of build/sd-3003: a done item does not park, so a parked piece its file moves to
         published becomes done with its park mark, and one moved back off published parks again."""
