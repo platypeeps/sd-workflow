@@ -55,6 +55,7 @@ from sd_ship_remote import (
 )
 from sd_ship_review import (
     RAW_CAPTURE_ENV,
+    UNRULED_BLOCKERS,
     ReviewRuntime,
     ReviewTimeout,
     SharedReview,
@@ -68,6 +69,7 @@ from sd_ship_review import (
     lead_review,
     named_commits,
     restart_reason,
+    unruled_lead_blockers,
 )
 from sd_ship_workflow import (
     BUILD_FAULTS,
@@ -2063,6 +2065,22 @@ class Ship(SharedReview):
               "no provider called", file=sys.stderr)
         return True
 
+    def refuse_unruled_lead(self, head: str) -> None:
+        """sd:12331. Refuse `unruled_blockers` while the lead's blocking review of `head` has a blocker no ruling
+        answers (`unruled_lead_blockers`): no catch-up, review flag or later clean review passes it."""
+        blockers = unruled_lead_blockers(self, head)
+        if not blockers:
+            return
+        named = "; ".join(f"{row.get('severity')} {row.get('path')}{'' if row.get('line') is None else ':'}"
+                          f"{row.get('line') or ''} {row.get('summary')}" for row in blockers[:3])
+        more = f"; and {len(blockers) - 3} more" if len(blockers) > 3 else ""
+        selector = (f"--no-item --review-id {self.args.review_id}" if getattr(self.args, "no_item", False)
+                    else f"--item {self.args.item}")
+        raise Refusal(f"the lead's sd-review of {head[:12]} blocked, and {len(blockers)} blocker(s) are unruled: "
+                      f"{named}{more}", code=UNRULED_BLOCKERS, boundary="review", state="operator_decision",
+                      next_action=f"Rule each blocker with `sd-ship adjudicate {selector} --expected-head {head} "
+                                  "--json`, or fix them on a new head; nothing was caught up or reviewed.")
+
     def lead_reviewed(self, head: str, tiered: dict) -> dict:
         """sd:5988. A code branch's tier as `lead-review` when the lead's passing review covers `head`, else `{}`.
 
@@ -2266,6 +2284,7 @@ class Ship(SharedReview):
             restart_reason(self.args)
         commit_paths(self.root, self.args)
         head = current_head(self.root)
+        self.refuse_unruled_lead(head)  # before a catch-up moves the head it blocked (sd:12331)
         self.additional_request(head, list(self.state.get("passes") or []))
         metadata = self.api.api(self.api.prefix)
         base = metadata.get("default_branch")
