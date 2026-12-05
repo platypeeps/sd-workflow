@@ -438,6 +438,23 @@ class ReviewRoundFixes(unittest.TestCase):
         triage = reference("sd-next", "triage.md")
         self.assertIn("Press each item alone, one `sd builds build N` per item", triage)
 
+    def test_triage_moves_every_planning_item_it_can_to_ready(self):
+        """sd:12338: triage set ready only a suggested planning item that already had an acceptance check, so
+        items with an empty body stayed planning. An item with a code title and an empty body ends ready with a
+        drafted check; one with an open question stays planning."""
+        triage = reference("sd-next", "triage.md")
+        decide = triage.split("\n2. Decide", 1)[1].split("\n3. Build\n", 1)[0]
+        self.assertNotIn("A suggested planning item that waits on nothing", decide)
+        self.assertIn("Every planning item", decide)
+        self.assertIn("draft one from its title, its notes and the code it names", decide)
+        self.assertIn("--kind decision", decide)
+        self.assertIn("veto table", decide)
+        self.assertIn("only hold is an unfinished waits-on item is set ready too", decide)
+        planning = decide.split("Leave planning only", 1)[1].split("\n", 1)[0]
+        for hold in ("an open question", "new spend", "an operator-only step", "no runnable kind"):
+            with self.subTest(hold=hold):
+                self.assertIn(hold, planning)
+
     def test_triage_collects_failed_lane_entries_from_queues(self):
         """sd:11185: two triages missed four failed lane entries the Queues table listed."""
         triage = reference("sd-next", "triage.md")
@@ -514,7 +531,7 @@ class ReviewRoundFixes(unittest.TestCase):
         decide = triage.split("\n2. Decide", 1)[1].split("\n3. Build\n", 1)[0]
         self.assertIn("every suggested item", collect)
         self.assertIn("sd today --here --all", collect)
-        self.assertIn("A suggested planning item that waits on nothing", decide)
+        self.assertIn("Every planning item a build can finish unattended, suggested or not", decide)
         self.assertIn("so step 3 builds it", decide)
 
     def test_triage_collects_and_reports_filed_advisory_items(self):
