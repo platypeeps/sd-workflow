@@ -531,15 +531,12 @@ function human(schedule) {
   const utf8 = s => { let n = 0; for (const ch of s) { const c = ch.codePointAt(0); n += c < 0x80 ? 1 : c < 0x800 ? 2 : c < 0x10000 ? 3 : 4; } return n; };
   const tooLarge = (r, body) => { const n = utf8(JSON.stringify({ revision: r.revision, body }));
     return n > MAX_BODY ? `the prompt makes a ${n.toLocaleString('en-US')} byte request; the limit is ${MAX_BODY}` : ''; };
-  // A save the server refused, or whose outcome is not known, keeps what was typed: Edit routine opens again on it, with
-  // the reason, once Health is read again (sd:11887 round 3). A save that lands drops it.
+  // A save the server refused, or whose outcome is not known, keeps what was typed: the next Edit routine opens on it,
+  // with the reason. Nothing opens the dialog by itself: a late refusal could replace another open editor and discard
+  // its text (sd:11887 lane review). A save that lands drops it.
   const DRAFTS = new Map(); // keyed by the routine's item, not the job: a job may name another routine next
   const draft = o => DRAFTS.get(o.routine?.item);
-  let ROUTINE_EDIT = null; // the command, as registered below: reopen() runs it
-  // Another open dialog keeps its typed text: the draft waits for the next Edit routine instead (sd:11887 lane review).
-  const reopen = (o, body, why) => { const item = o.routine.item; DRAFTS.set(item, { body, why });
-    return load().then(() => { const n = shell.commands.get(o.id), c = ROUTINE_EDIT;
-      if (n && routineReady(n) === true && n.routine.item === item && !document.querySelectorAll('dialog[open]').length) shell.commands.run(c, n); }); };
+  const reopen = (o, body, why) => { DRAFTS.set(o.routine.item, { body, why }); return load(); };
   const editRoutine = (o, values) => {
     // The field is raw: what was typed is the body. A textarea turns CR LF and CR into LF, so the stored body is
     // compared after the same step: an untouched confirm posts nothing (sd:11887 review).
@@ -650,14 +647,14 @@ function human(schedule) {
       // Details showed, as Tasks edits a base row; the edit keeps the old body as a note, Routine history. No sd verb
       // replaces a whole body, so the line is the route. The dialog trims what was typed: a body that ended in a newline
       // keeps one, and a body that did not change posts nothing.
-      (ROUTINE_EDIT = { id: 'routine.edit', on: 'job', label: 'Edit routine', does: 'Opens the routine\'s prompt to edit; the old text stays in its history.', key: 'e', icon: 'pen-line', risk: 'confirm',
+      { id: 'routine.edit', on: 'job', label: 'Edit routine', does: 'Opens the routine\'s prompt to edit; the old text stays in its history.', key: 'e', icon: 'pen-line', risk: 'confirm',
         executes: true, primary: () => false, when: routineReady,
         cli: o => `no sd verb: the dashboard writes sd:${o.routine?.item}'s body (records.edit_row); sd store get sys.routine ${o.routine?.name} --field body reads it`,
         sends: o => `POST /api/items/${o.routine?.item} {body, revision}`,
         fields: o => [{ name: 'body', label: `${o.routine?.name || o.job} prompt`, required: true, multiline: true, raw: true, rows: 16,
           value: draft(o)?.body ?? (o.routine?.body || ''), check: v => o.routine ? tooLarge(o.routine, v) : '' }],
         consequence: o => `${draft(o)?.why ? `${draft(o).why} ` : ''}Replaces the prompt ${o.job} runs from its next run on. The text it replaces stays in Routine history.`,
-        run: (o, values) => editRoutine(o, values) }),
+        run: (o, values) => editRoutine(o, values) },
     );
     // Ports are read-only: each line is copy only.
     C.register(

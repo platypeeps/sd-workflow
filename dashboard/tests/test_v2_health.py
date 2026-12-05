@@ -3193,21 +3193,23 @@ shellRun(c, o); await flush(); FIELD_VALUES = { body: '    Print this example tw
         answer = ("ANSWER = (path, body) => HEALTH_READ(path) ? HEALTH(path) : [" + str(status) + ", { error: "
                   + json.dumps(error) + " }];\n")
         return item, self.run_page(answer + self.REOPEN + """const c = cmd('routine.edit'), o = C.get('cron:digest');
-FIELD_VALUES = { body: '# My draft\\n' }; shellRun(c, o); await flush(); R.reopened = REOPENED;""", doc, view="jobs")
+FIELD_VALUES = { body: '# My draft\\n' }; shellRun(c, o); await flush(); R.reopened = REOPENED;
+const n = C.get('cron:digest'); R.kept = c.fields(n)[0].value; R.said = c.consequence(n, {});""", doc, view="jobs")
 
-    def test_a_save_the_server_refuses_reopens_edit_with_the_draft_and_why(self):
-        """Lead review round 3: a refused save lost the operator's text. A 409 also says the stored prompt changed."""
+    def test_a_save_the_server_refuses_keeps_the_draft_and_why_for_the_next_edit(self):
+        """Lead review round 3: a refused save lost the operator's text. A 409 also says the stored prompt changed.
+        Lane review: an automatic reopen could replace another open editor, so the next Edit routine opens on the draft."""
         item, out = self.save_refused(409, "state changed; refresh before trying again")
         self.assertEqual([post[0] for post in out["posts"]], [f"/api/items/{item}"])
         self.assertTrue(out["toasts"][0][0].startswith("digest not changed: state changed"), out["toasts"])
-        [again] = out["R"]["reopened"]
-        self.assertEqual((again["cmd"], again["obj"], again["fields"]), ("routine.edit", "cron:digest", [{"name": "body", "value": "# My draft\n"}]))
-        self.assertIn("The stored prompt changed since you opened it", again["said"])
+        self.assertEqual(out["R"]["reopened"], [])
+        self.assertEqual(out["R"]["kept"], "# My draft\n")
+        self.assertIn("The stored prompt changed since you opened it", out["R"]["said"])
         self.connection.execute("DELETE FROM item")
         _, out = self.save_refused(413, "the request body is too large")
-        [again] = out["R"]["reopened"]
-        self.assertEqual(again["fields"], [{"name": "body", "value": "# My draft\n"}])
-        self.assertIn("the request body is too large", again["said"])
+        self.assertEqual(out["R"]["reopened"], [])
+        self.assertEqual(out["R"]["kept"], "# My draft\n")
+        self.assertIn("the request body is too large", out["R"]["said"])
 
     def test_a_late_refusal_never_reopens_over_another_open_dialog(self):
         """Lane review: a delayed refusal reopened Edit over another open editor and discarded its unsaved text."""
@@ -3239,13 +3241,14 @@ R.other = c.fields(other)[0].value; R.said = c.consequence(other, {}); R.same = 
         out = self.run_page(self.REOPEN + """const c = cmd('routine.edit'), o = C.get('cron:digest');
 R.ok = c.fields(o)[0].check('# fits\\n'); R.why = c.fields(o)[0].check(BIG);
 FIELD_VALUES = { body: BIG }; shellRun(c, o); await flush();
-c.run(o, { body: BIG }).then(() => { R.ran = true; }, e => { R.refused = e.message; }); await flush(); R.reopened = REOPENED.map(x => x.fields[0].value === BIG);""".replace("BIG", json.dumps(big)), doc, view="jobs")
+c.run(o, { body: BIG }).then(() => { R.ran = true; }, e => { R.refused = e.message; }); await flush(); R.reopened = REOPENED.length;
+R.kept = c.fields(C.get('cron:digest'))[0].value === BIG;""".replace("BIG", json.dumps(big)), doc, view="jobs")
         self.assertEqual(out["posts"], [])
         self.assertEqual(out["R"]["ok"], "")
         self.assertIn(f"the limit is {server.MAX_BODY}", out["R"]["why"])
         self.assertTrue(out["toasts"][0][0].startswith("not run: "), out["toasts"])
         self.assertIn(f"the limit is {server.MAX_BODY}", out["R"]["refused"])
-        self.assertEqual(out["R"]["reopened"], [True])
+        self.assertEqual((out["R"]["reopened"], out["R"]["kept"]), (0, True))
 
     def test_a_routine_not_read_says_why_in_details(self):
         doc = {**self.run_doc(), "schedules": health_page.schedules(self.connection, self.backend({"digest": self.PROMPT}), NOW)}
