@@ -457,8 +457,11 @@ class ReviewRoundFixes(unittest.TestCase):
         self.assertNotIn("so add a wait on the bundle's lead", decide)
         # Lead review round 2: a bundle cancelled out of the lane never finishes its lead, so the held item
         # waited forever; and a failed fetch read stale main, so the item is decided on the next run instead.
-        self.assertIn("Once that lead is done, or its lane entry was cancelled", decide)
-        self.assertIn("if the fetch fails, decide it on the next run", decide)
+        # Round 3, class pass: the hold ends when the bundle ends in any state, not on its lead (a merge may
+        # omit the lead; a cancel never finishes it), and a failed fetch holds the item, as Build presses ready.
+        self.assertIn("Once that bundle has left the lane and stopped building, merged, failed or cancelled", decide)
+        self.assertIn("if the fetch fails, set the item planning as below and decide it on the next run", decide)
+        self.assertNotIn("Once that lead is done", decide)
 
     def test_triage_presses_each_ready_item_alone(self):
         """sd:12053: one press for several items refuses them all when one waits."""
