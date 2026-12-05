@@ -91,11 +91,11 @@ its snapshot restored and compared, and never before. What the table says:
                      waits on it; P1-P3 are never touched.
                      `workflow.edit_item` clears `parked_at` to unpark one,
                      and sets it to park an item by hand (sd:5905).
-    idle planning    ninety days, then parked (sd:6008).  An open item in
-                     `planning` that never ran -- no `build` row --
-                     parks by the same touch rule, any priority, with its
-                     own note. An item that ran is left to its run's
-                     outcome. Reports and followups wait for a person, and
+    idle planning    ninety days, then parked (sd:6008, sd:11319).  An
+                     open item in `planning` parks by the same touch rule,
+                     any priority, whether or not a build ever ran it,
+                     with its own note. Reports and followups wait for a
+                     person, and
                      a recurring item, like a dated one, waits on its date.
 
 There is no request-log rule, and the prd's table no longer names one (it
@@ -729,9 +729,8 @@ SELECT id FROM item
 _PARK_RULES = (
     (P4_PARK_AGE, "priority = 4", "Parked: P4 untouched for {days} days"),
     (PLANNING_PARK_AGE,
-     "status = 'planning' AND kind NOT IN ('report', 'followup')"
-     " AND NOT EXISTS (SELECT 1 FROM build WHERE build.item = item.id)",
-     "Parked: planning, never run, untouched for {days} days"),
+     "status = 'planning' AND kind NOT IN ('report', 'followup')",
+     "Parked: stale: untouched {days} days"),
 )
 
 

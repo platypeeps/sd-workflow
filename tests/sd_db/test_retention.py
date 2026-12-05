@@ -1077,13 +1077,13 @@ class TheUntouchedP4(ParkCase):
 
 
 class TheIdlePlanningItem(ParkCase):
-    """sd:6008: a planning item that never ran and sat ninety days is parked."""
+    """sd:6008, sd:11319: a planning item untouched ninety days is parked, run or not."""
 
     def last_note(self, item):
         return self.db.execute("SELECT kind, session, body FROM note WHERE item=? ORDER BY id DESC LIMIT 1",
                                (item,)).fetchone()
 
-    def test_only_a_never_run_planning_item_idle_past_ninety_days_is_parked(self):
+    def test_only_a_planning_item_idle_past_ninety_days_is_parked(self):
         idle = self.seed(days=91, priority=2)
         unprioritised = self.seed(days=91, priority=None, kind="idea")
         past = self.seed(days=90, seconds=1, priority=1)
@@ -1098,13 +1098,13 @@ class TheIdlePlanningItem(ParkCase):
         piece = self.seed(days=200, priority=2, piece="essay-two")
         noted = self.seed(days=200, priority=2, note_days=89)
 
-        self.assertEqual(retention.park_untouched(self.db, now=NOW), [idle, unprioritised, past])
+        self.assertEqual(retention.park_untouched(self.db, now=NOW), [idle, unprioritised, past, ran])
 
-        for item in (exact, ran, ready, blocked, recurring, dated, report, followup, piece, noted):
+        for item in (exact, ready, blocked, recurring, dated, report, followup, piece, noted):
             self.assertIsNone(self.parked_at(item), item)
         note = self.last_note(idle)
         self.assertEqual((note["kind"], note["session"]), ("comment", RETENTION))
-        self.assertEqual(note["body"], "Parked: planning, never run, untouched for 90 days")
+        self.assertEqual(note["body"], "Parked: stale: untouched 90 days")
         self.assertEqual(self.status_of(idle), "planning")
         # A second run finds nothing more; the next day the exact one is past.
         self.assertEqual(retention.park_untouched(self.db, now=NOW), [])
