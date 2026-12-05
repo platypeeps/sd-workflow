@@ -91,11 +91,11 @@ its snapshot restored and compared, and never before. What the table says:
                      waits on it; P1-P3 are never touched.
                      `workflow.edit_item` unparks one to the status it left,
                      and parks an item by hand (sd:5905, sd:11275).
-    idle planning    ninety days, then parked (sd:6008).  An open item in
-                     `planning` that never ran -- no `build` row --
-                     parks by the same touch rule, any priority, with its
-                     own note. An item that ran is left to its run's
-                     outcome. Reports and followups wait for a person, and
+    idle planning    ninety days, then parked (sd:6008, sd:11319).  An
+                     open item in `planning` parks by the same touch rule,
+                     any priority, whether or not a build ever ran it,
+                     with its own note. Reports and followups wait for a
+                     person, and
                      a recurring item, like a dated one, waits on its date.
 
 There is no request-log rule, and the prd's table no longer names one (it
@@ -201,7 +201,7 @@ CLEAN_REPORT_AGE = timedelta(days=7)
 #: How long an open P4 item may go untouched before retention parks it.
 P4_PARK_AGE = timedelta(days=30)
 
-#: How long a `planning` item that never ran may go untouched before retention parks it.
+#: How long a `planning` item may go untouched before retention parks it.
 PLANNING_PARK_AGE = timedelta(days=90)
 
 #: The `who` on the status_change note a settled report carries.
@@ -716,10 +716,17 @@ def settle_clean_reports(connection, *, now: datetime) -> int:
 
 
 #: An item's last touch: its own `updated_at` or its newest note, whichever is later. A row in a
-#: Documents view is not work that went stale (pack sd:6262), so it is never parked.
+#: Documents view is not work that went stale (pack sd:6262), so it is never parked. An item with an open
+#: question or action waits on someone, and Decisions and Followups (`reads.open_notes`) skip parked items, so it
+#: is never parked either (sd:11319). Nor is a planning item with a done draft: Decide's Drafts group
+#: (`draft.drafted`) lists it for the operator, parked or not.
 _UNTOUCHED = """
 SELECT id FROM item
  WHERE status NOT IN ('done', 'parked') AND piece IS NULL AND due IS NULL AND recurrence IS NULL
+   AND NOT EXISTS (SELECT 1 FROM note AS asked
+                    WHERE asked.item = item.id AND asked.kind IN ('question', 'action') AND asked.resolved_at IS NULL)
+   AND NOT (status = 'planning' AND EXISTS (SELECT 1 FROM build AS drafted
+             WHERE drafted.item = item.id AND drafted.scope = 'draft' AND drafted.status = 'done'))
    AND max(updated_at, coalesce((SELECT max(timestamp) FROM note WHERE note.item = item.id), '')) < ?
    AND """ + NOT_A_DOCUMENT + """ AND {rule}
  ORDER BY id
@@ -729,9 +736,8 @@ SELECT id FROM item
 _PARK_RULES = (
     (P4_PARK_AGE, "priority = 4", "Parked: P4 untouched for {days} days"),
     (PLANNING_PARK_AGE,
-     "status = 'planning' AND kind NOT IN ('report', 'followup')"
-     " AND NOT EXISTS (SELECT 1 FROM build WHERE build.item = item.id)",
-     "Parked: planning, never run, untouched for {days} days"),
+     "status = 'planning' AND kind NOT IN ('report', 'followup')",
+     "Parked: stale: untouched {days} days"),
 )
 
 

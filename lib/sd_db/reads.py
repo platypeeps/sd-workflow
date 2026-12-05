@@ -1696,7 +1696,16 @@ def item_lane_entries(connection: sqlite3.Connection, item: int) -> list[tuple[s
     text id, an integer item or none, a list of integers or none), is skipped: it is no entry of this item's to
     judge, and one malformed row must not stop every move to done (pack sd:8850).
     """
-    found = []
+    return lane_entries_by_item(connection).get(item, [])
+
+
+def lane_entries_by_item(connection: sqlite3.Connection) -> dict[int, list[tuple[str, int, dict]]]:
+    """`item_lane_entries` for every item, from one scan: a caller that judges many items reads the lane once.
+
+    Each scan reads every lane body; one per ready item ran the satellite's dispatch tick past its limit
+    (sd:12336).
+    """
+    found: dict[int, list[tuple[str, int, dict]]] = {}
     for row in connection.execute(
             "SELECT state.key, state.body, keys.first FROM state JOIN (SELECT key, MIN(id) AS first, MAX(id) AS last "
             "FROM state WHERE kind = 'checkpoint' AND key >= ? AND key < ? GROUP BY key) AS keys "
@@ -1705,9 +1714,13 @@ def item_lane_entries(connection: sqlite3.Connection, item: int) -> list[tuple[s
             entry = json.loads(row["body"])
         except (TypeError, ValueError):
             continue
-        if _lane_shaped(entry) and item in lane_delivered(entry):
-            found.append((row["key"], row["first"], entry))
-    return sorted(found, key=lambda each: each[1])
+        if _lane_shaped(entry):
+            for item in lane_delivered(entry):
+                if item is not None:
+                    found.setdefault(item, []).append((row["key"], row["first"], entry))
+    for entries in found.values():
+        entries.sort(key=lambda each: each[1])
+    return found
 
 
 def _lane_shaped(entry: Any) -> bool:
