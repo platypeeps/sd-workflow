@@ -31,6 +31,7 @@ import os
 import pathlib
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -1310,6 +1311,7 @@ class PluginSettingRowTests(PluginFixture):
         self.assertNotIn("file", got.stdout)
 
 
+MANIFEST = "sd-plugin.json"
 GIT = ["git", "-c", "user.name=operator", "-c", "user.email=operator@example.test",
        "-c", "init.defaultBranch=main", "-c", "advice.detachedHead=false"]
 
@@ -1438,6 +1440,53 @@ class LifecycleTests(PluginFixture):
         self.assertIn("--commit", updated.stderr)
         self.assertEqual(self.head(), pin)
 
+    def test_a_pin_at_the_current_commit_still_detaches(self) -> None:
+        """Lead review of sd:12211: `--commit HEAD` on a branch resolved to the commit HEAD was at, so
+        nothing checked out; the pin stayed on main and a later plain update moved past it."""
+        self.registered()
+        old = self.head()
+        pinned = self.run_sd("plugin", "update", "aa", "--commit", "HEAD")
+        self.assertEqual(pinned.returncode, 0, pinned.stderr)
+        self.assertEqual((self.head(), self.branch()), (old, ""), "a pin is a detached HEAD")
+        self.manifest(self.work / "alpha", {"prefix": "aa", "interface": 2, "config": ConfigTests.DECLARED})
+        self.push("alpha moves")
+        updated = self.run_sd("plugin", "update", "aa")
+        self.assertEqual(updated.returncode, 1, updated.stdout)
+        self.assertIn("HEAD is detached", updated.stderr)
+        self.assertEqual(self.head(), old)
+
+    def test_a_re_run_refuses_a_registered_root_the_cut_off_update_deleted(self) -> None:
+        """Lead review of sd:12211: the target deleted beta's folder and the update stopped after its
+        checkout. The re-run read no checkout for the missing root, so it validated alpha alone and
+        ended the journal. Every root the journal records, and every registered root gone from the
+        checkout, is validated: a missing one refuses and the checkout goes back."""
+        self.registered()
+        old = self.head()
+        shutil.rmtree(self.work / "beta")
+        new = self.push("beta goes away")
+        self.cut_off("aa")
+        self.assertEqual(self.head(), new)
+        self.assertFalse(self.beta.exists())
+        again = self.run_sd("plugin", "update", "aa")
+        self.assertEqual(again.returncode, 1, again.stdout)
+        self.assertIn(f"bb: no {MANIFEST} at {self.beta / MANIFEST}", again.stderr)
+        self.assertIn(f"back at {old[:12]}", again.stderr)
+        self.assertEqual(self.head(), old)
+        self.assertTrue((self.beta / MANIFEST).exists())
+        self.assertFalse(self.journal().exists())
+
+    def test_a_registered_root_gone_from_the_checkout_refuses_an_update(self) -> None:
+        """No journal: a pull outside `update` deleted beta's folder; an update of alpha names it and refuses."""
+        self.registered()
+        shutil.rmtree(self.work / "beta")
+        new = self.push("beta goes away")
+        self.git("pull", "--quiet", cwd=self.checkout)
+        updated = self.run_sd("plugin", "update", "aa")
+        self.assertEqual(updated.returncode, 1, updated.stdout)
+        # No journal names its prefix, and no manifest is left to read one from: the root names it.
+        self.assertIn(f"{self.beta}: no {MANIFEST} at {self.beta / MANIFEST}", updated.stderr)
+        self.assertEqual(self.head(), new)
+
     def test_a_bad_sibling_at_the_new_commit_puts_the_checkout_back(self) -> None:
         self.registered()
         old = self.head()
@@ -1467,14 +1516,14 @@ class LifecycleTests(PluginFixture):
     def journal(self) -> pathlib.Path:
         return self.checkout / ".git" / "sd-plugin-update.json"
 
-    def cut_off(self) -> None:
+    def cut_off(self, name: str | None = None) -> None:
         """An update that stops after its checkout, before it validates."""
         sd = load_sd()
         with mock.patch.dict(os.environ, self.environ()), mock.patch.object(sd, "roll_back",
                                                                             side_effect=KeyboardInterrupt), \
                 contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             with self.assertRaises(KeyboardInterrupt):
-                sd.plugin_update(argparse.Namespace(name=None, commit=None))
+                sd.plugin_update(argparse.Namespace(name=name, commit=None))
 
     def test_a_repeat_of_a_whole_update_rolls_nothing_back(self) -> None:
         """Review of sd:12087, last round: a re-run read git's reflog, so it took a finished update for a

@@ -1452,11 +1452,14 @@ def update_checkout(checkout: pathlib.Path, members: list[dict[str, object]], co
     if code:
         raise Refusal(f"git fetch in {checkout} failed, so nothing moved: {out}")
     target = update_target(checkout, commit, branch, old if pending else None)
-    member_roots = [str(e["root"]) for e in members]
-    others = [r for r in roots if r not in member_roots]
     # The prefix before the move: the journal's for a plugin it names, else the manifest's now.
     members = [{**e, "prefix": was.get(str(e["root"]), e.get("prefix"))} for e in members]
-    if target != old:
+    members += gone_members(checkout, roots, members, was)
+    member_roots = [str(e["root"]) for e in members]
+    others = [r for r in roots if r not in member_roots]
+    # A pin detaches even at HEAD's commit: on a branch, a later plain update would move past it
+    # (lead review of sd:12211).
+    if target != old or commit:
         where = checkout_move(checkout, commit, branch, target)
         if target != back:
             # Added to, not replaced: HEAD stays at an earlier target when git refuses this checkout.
@@ -1475,11 +1478,30 @@ def update_checkout(checkout: pathlib.Path, members: list[dict[str, object]], co
             journal.unlink(missing_ok=True)  # it went back: nothing is cut off
         raise
     journal.unlink(missing_ok=True)
+    return moved_lines(checkout, members, old, target)
+
+
+def moved_lines(checkout: pathlib.Path, members: list[dict[str, object]], old: str, target: str) -> list[str]:
+    """The lines `update` prints: each plugin's move, and that plugins of one checkout move together."""
     said = [f"{e.get('prefix') or e['root']}: {old[:12]} -> {target[:12]}" if old != target
             else f"{e.get('prefix') or e['root']}: at {target[:12]}" for e in members]
     if len(members) > 1:
         said.append(f"one checkout, {checkout}: these {len(members)} plugins share its HEAD and moved together")
     return said
+
+
+def gone_members(checkout: pathlib.Path, roots: list[str], members: list[dict[str, object]],
+                 was: dict[str, str]) -> list[dict[str, object]]:
+    """The registered roots of this checkout its listing missed: a root with no folder names no checkout.
+
+    Lead review of sd:12211: a cut-off update whose target deleted a sibling's
+    folder validated the others alone on its re-run and ended the journal. Each
+    root the journal records, and each registered root gone from under the
+    checkout, is validated with the rest, so a missing one refuses.
+    """
+    have = {str(e["root"]) for e in members}
+    return [{"root": root, "prefix": was.get(root)} for root in roots if root not in have and (
+        root in was or (not pathlib.Path(root).is_dir() and pathlib.Path(root).is_relative_to(checkout)))]
 
 
 def update_target(checkout: pathlib.Path, commit: str | None, branch: str | None, cut_off: str | None) -> str:

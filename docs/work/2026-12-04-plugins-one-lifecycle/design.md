@@ -41,7 +41,7 @@ Today a plugin can be registered (`sd plugin add PATH`), listed (`sd plugin list
 1. Resolve `NAME` to its root, then its checkout. Refuse a dirty tree: a move would mix uncommitted work with the new commit.
 2. Record `old = HEAD`.
 3. `git fetch`.
-4. With `--commit SHA`, `git checkout --detach <SHA>`: a pin. Without it, fast-forward the branch HEAD is on to its upstream (`git checkout -B <branch> <upstream>`), so the next update still finds `@{u}`; a branch that does not fast-forward, or a detached HEAD, refuses and nothing moves.
+4. With `--commit SHA`, `git checkout --detach <SHA>`, even at `HEAD`'s commit: a pin. Without it, fast-forward the branch HEAD is on to its upstream (`git checkout -B <branch> <upstream>`), so the next update still finds `@{u}`; a branch that does not fast-forward, or a detached HEAD, refuses and nothing moves.
 5. For every registered root in that checkout, run the `add` validators against the manifest on disk. Also run `sd plugin lock --check` when an `sd-plugin.lock` exists.
 6. On any refusal, put HEAD back on `old`, and the branch with it when step 4 moved it; name the refusal, and exit 1. Otherwise print `prefix: old -> new` for each plugin moved.
 7. If the target already equals `HEAD`, skip steps 3 and 4 and validate only. That makes a re-run finish an interrupted update.
@@ -89,6 +89,7 @@ Today a plugin can be registered (`sd plugin add PATH`), listed (`sd plugin list
 | update: rollback checkout | checkout `HEAD` | rollback fails (for example, the tree changed underneath) | exit 1 names `old` and the `git checkout --detach <old>` command; `list` shows `manifestError` | fake git failing the second checkout; asserts the message names `old` |
 | update: dirty tree | none | uncommitted changes in the checkout | refuse before moving | fixture with a modified file; asserts refusal and unchanged `HEAD` |
 | update: fast-forward the branch | branch and checkout `HEAD` | the branch has commits its upstream lacks, or HEAD is detached with no `--commit` | refuse before moving; a refused update puts the branch back with `HEAD` | `test_sd_plugin` fast-forward, pin and cut-off cases |
+| update: re-run after a target deleted a sibling | none (read) | the cut-off target removed a registered root's folder, so the listing names no checkout for it | every root the journal records, and every registered root gone from under the checkout, is validated; a missing one refuses and the checkout goes back | `test_sd_plugin` deleted-root cases |
 | remove: delete rows | database `<prefix>.*` rows, `config.<prefix>` | crash after the rows, before the registration drop | re-run `remove` finds 0 rows and drops the registration | test stops between the two writes and re-runs |
 | remove: drop registration | `config.json` `plugins` | crash before the rename | registration unchanged; re-run | atomic-write test (existing `write_config`) |
 | remove: operator answers no or has no TTY | registration only | rows left without a registration | re-`add` restores them; the printed command deletes them | stdin `n` and no-TTY cases; asserts the rows are still present |
