@@ -31,6 +31,8 @@ and the ledger. The child's deadline counts from the page's start (sd:2501).
 The page has four views on the shell's view switch (sd:5064): Projects (the board, the default), Sources, Claim
 map and Experiments. The selected project carries across them; with none selected Sources and Claim map link back to Projects. A tapped claim opens
 Sources with its sources lit, and a source's ◆ count opens Claim map with its claims lit.
+A source row's open icon (`arrow-up-right`) opens its URL, or its stored file through `/research/source/<key>?file=`,
+in a new tab (sd:11630); the route serves a file only from the checkout or `<bulk root>/<checkout>/`, a stored page sandboxed.
 A project's Details hold its Experiment (sd:5296, `research_experiments.py`): the row of the team's experiments database
 in the work Notion that the checkout's repo declaration of kind `experiment` names. `GET /api/research/experiments?project=<key>`
 reads the link, the cached list, the runs and any setting that blocks one. Refresh experiments, the two drafts (a new experiment, a status update) and

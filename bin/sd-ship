@@ -2290,6 +2290,8 @@ class Ship(SharedReview):
         base = metadata.get("default_branch")
         if not base or self.branch == base:
             raise Refusal("prepare requires a feature branch distinct from the remote default")
+        if self.merges_here():  # before review, not at merge, and before a catch-up commits (sd:12251)
+            method_disabled(metadata, self.merge_method())
         # A fetch updates only this clone's remote refs; never merge or rebase
         # an operator's checkout implicitly to make a check pass.
         git(self.root, "fetch", "--no-tags", "origin", f"refs/heads/{base}:refs/remotes/origin/{base}")
@@ -2576,6 +2578,16 @@ class Ship(SharedReview):
         if lowered is not None:
             self.note_demotion(lowered)
         return mode
+
+    def merges_here(self) -> bool:
+        """Whether this account merges in the repository, so the policy's merge method must be one GitHub
+        allows (sd:12251): any mode but guest, and a guest the remote lowered for co-ownership alone whose
+        row says `auto`, the one such repository `merge_ownership` merges in (sd:1347, `row_merges`). A
+        written guest, a fork, a repository not administered or a co-owned one under a `manual` row leaves
+        the merge, and its method, to the maintainer. It writes no demotion note: `resolve_mode` does,
+        later in the same prepare."""
+        mode, lowered = sd_lib.mode_answer(self.root, ask=lambda endpoint, root: self._mode_ask(endpoint))
+        return mode != "guest" or (sd_lib.coownership_only(lowered) and self.row_merges())
 
     def merge_ownership(self) -> dict:
         """`GitHub.owned`, overridden by the repository row, with the demotion noted.
@@ -3954,6 +3966,12 @@ def kept_because(path: pathlib.Path, merged: str) -> str | None:
     return ignored_data(path) or busy_in(path)
 
 
+def remove_tree(main: pathlib.Path, path: pathlib.Path) -> None:
+    """Remove the linked worktree `path`; a removal git stopped partway is finished (sd:11506). Raises `Refusal`."""
+    if refused := sd_lib.remove_worktree(main, path, *PINNED):
+        raise Refusal(f"{path}: {refused}")
+
+
 def remove_merged(root: pathlib.Path, branch: str, merged: str) -> dict:
     """`clean_up_merged`'s steps, raising on the first git failure."""
     removed: list[str] = []
@@ -3967,7 +3985,7 @@ def remove_merged(root: pathlib.Path, branch: str, merged: str) -> dict:
         if why:
             kept[str(path)] = why
         else:
-            git(main, *PINNED, "worktree", "remove", str(path))
+            remove_tree(main, path)
             removed.append(str(path))
     local = sd_lib.git_output(["rev-parse", "--verify", "--quiet", f"refs/heads/{branch}"], main)
     if local and kept:
@@ -4701,6 +4719,20 @@ def refuse_unready(ready: dict) -> None:
                       code="merge_method_not_allowed", boundary="policy", state="operator_decision",
                       next_action="Allow that method on GitHub, or declare a merge_method it allows.",
                       details={"readiness": ready})
+
+
+def method_disabled(metadata: dict, method: str) -> None:
+    """Refuse `method` when GitHub says the repository disables it (sd:12251); a field it does not report
+    leaves the answer to merge's own check (`refuse_unready`)."""
+    if metadata.get(ALLOW_FIELD[method]) is not False:
+        return
+    allowed = [name for name, field in ALLOW_FIELD.items() if metadata.get(field) is True]
+    raise Refusal(f"this repository's policy merges by {method}, which GitHub disables here; GitHub allows "
+                  f"only {', '.join(allowed) or 'no method it reported'}, so the pull request could not merge",
+                  code="merge_method_not_allowed", boundary="policy", state="operator_decision",
+                  next_action="Declare a merge_method GitHub allows with `sd-db repo declare <path> policy`, "
+                              "then prepare again; a rebase policy keeps the branch linear.",
+                  details={"method": method, "allowed": allowed})
 
 
 def send_merge(api: GitHub, ready: dict, method: str) -> str:
