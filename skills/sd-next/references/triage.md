@@ -35,7 +35,7 @@ Budget: about 45 minutes. Follow `references/decide-ask-record.md` to decide, as
      record it with `sd task note N $'Check: <the check>\nReason: <reason>' --kind decision` as a routine ruling for the report's veto table, then set it ready.
      The note is where the check lives, as the builder reads it with `sd task show N`: a body edit refuses every kind but task and followup.
      Keep the `$'...'` quoting and write each `\` in the text as `\\` and each `'` as `\'`: inside double quotes a backtick or `$(` in a check runs as a command.
-     One whose only hold is an unfinished waits-on item is set ready too, its `waits on:` line kept: no press or auto-pickup builds it before that item is done, and auto-pickup takes it once it is.
+     One whose only hold is an unfinished waits-on item is set ready too, its `waits on:` line kept: no press or auto-pickup builds it before that item is done, and auto-pickup takes it once it is; the one exception is a queued written design, which rides the item's bundle, so the two build together.
      Leave planning only an item with an open question, new spend, an operator-only step or no runnable kind, with a note naming which; auto-pickup takes ready items only.
    - It failed review or a build: fix it or split it, then retry it with `sd builds build N`, the dashboard's Retry; do not set it ready first, which would start a fresh build.
      Past round 3, or parked or blocked by the round cap, record fix, file or reject for each build or review blocker with `sd task note N "<fix, file or reject: reason>" --kind decision`,

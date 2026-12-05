@@ -455,6 +455,16 @@ class ReviewRoundFixes(unittest.TestCase):
             with self.subTest(hold=hold):
                 self.assertIn(hold, planning)
 
+    def test_triage_names_the_queued_design_ride_as_the_waits_on_exception(self):
+        """Lane review of sd:12338: the text promised no build before a waits-on item is done, but a queued
+        written design rides its dependent's bundle and builds with it (`build._riding`)."""
+        triage = reference("sd-next", "triage.md")
+        decide = triage.split("\n2. Decide", 1)[1].split("\n3. Build\n", 1)[0]
+        waits = decide.split("only hold is an unfinished waits-on item", 1)[1].split("\n", 1)[0]
+        self.assertIn("no press or auto-pickup builds it before that item is done", waits)
+        self.assertIn("queued written design", waits)
+        self.assertIn("the two build together", waits)
+
     def test_triage_saves_a_drafted_check_any_kind_takes_and_no_shell_runs(self):
         """sd:12338 review: the drafted check went to `sd task edit --body`, which edit_item refuses for any
         kind but task and followup, and into double quotes, where a backtick in the check runs as a command.
