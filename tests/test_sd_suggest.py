@@ -29,7 +29,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -59,6 +59,10 @@ if code:
 print(os.environ.get("GH_OPEN_ISSUES", "[]"))
 """
 
+#: An hour ago, to the second: a fixed date fell out of the collector's 90-day first-run window on
+#: 2026-12-05 and failed every test that syncs without `--since` (sd:12384).
+_RECENT = datetime.now(timezone.utc).replace(microsecond=0) - timedelta(hours=2)
+
 #: Two open issues, in the shape `sd_db.shadow_sync.QUERY` asks for. The same
 #: page answers all four buckets, so the union by url is what makes the row
 #: count two rather than eight -- which is the collector's contract, restated
@@ -76,7 +80,7 @@ TWO_OPEN_ISSUES = {
                     "title": "the installer leaves a stale lock",
                     "url": "https://github.com/o/r/issues/11",
                     "state": "OPEN",
-                    "updatedAt": "2026-09-06T10:00:00Z",
+                    "updatedAt": _RECENT.strftime("%Y-%m-%dT%H:%M:%SZ"),
                     "author": {"login": "example"},
                     "repository": {"nameWithOwner": "o/r"},
                 },
@@ -86,7 +90,7 @@ TWO_OPEN_ISSUES = {
                     "title": "the dashboard counts a retired item",
                     "url": "https://github.com/o/r/issues/12",
                     "state": "OPEN",
-                    "updatedAt": "2026-09-06T11:00:00Z",
+                    "updatedAt": (_RECENT + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ"),
                     "author": {"login": "example"},
                     "repository": {"nameWithOwner": "o/r"},
                 },
@@ -94,6 +98,12 @@ TWO_OPEN_ISSUES = {
         }
     }
 }
+
+
+#: The same two issues on a fixed past day, for the tests that sync an explicit window around it.
+HISTORICAL_ISSUES = json.loads(json.dumps(TWO_OPEN_ISSUES))
+for _node, _hour in zip(HISTORICAL_ISSUES["data"]["search"]["nodes"], (10, 11), strict=True):
+    _node["updatedAt"] = f"2026-09-06T{_hour}:00:00Z"
 
 
 def load(name: str, filename: str | None = None):
@@ -869,7 +879,7 @@ class TheShadowRecoveryWindow(SuggestCase):
         self.assertEqual(2, len(self.shadow_rows()))
 
     def test_explicit_bounds_and_limits_reach_the_real_library(self):
-        self.environment(GH_SEARCH=json.dumps(TWO_OPEN_ISSUES))
+        self.environment(GH_SEARCH=json.dumps(HISTORICAL_ISSUES))
         with patch.object(sd_db, "sync_shadow", wraps=sd_db.sync_shadow) as sync:
             code, _ = self.command_sync(
                 "--strict", "--since", "2026-09-06T12:00:00.750+02:00",
@@ -1068,6 +1078,7 @@ class TheShadowRecoveryWindow(SuggestCase):
         code, _ = self.command_sync("--strict")
         self.assertEqual(0, code)
         previous = read_watermark(self.connection)
+        self.environment(GH_SEARCH=json.dumps(HISTORICAL_ISSUES))
         code, output = self.command_sync(
             "--strict", "--since", "2026-09-06T10:00:00Z",
             "--until", "2026-09-06T11:00:00Z")
