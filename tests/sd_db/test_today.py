@@ -568,6 +568,72 @@ class TheLanedBlockedBuild(TodayCase):
         self.assertEqual(len(shown), 200)
         self.assertIn(notes[-1], shown)
 
+    def test_a_held_entry_lists_its_item_under_landing_until_cancelled(self):
+        """Sd:12339: a prepared entry, its gate passed and its merge held, showed in Landing now while its
+        blocked item stayed under Blocked. Pending, running and prepared all hold it as landing."""
+        for status in ("pending", "running", "prepared"):
+            with self.subTest(status=status):
+                number, _, _ = self.blocked_build(f"Held {status}")
+                self.lane("example-owner/app", f"h-{status}", item=number, status=status)
+                found = today.sections(self.connection, now=NOW)
+                self.assertIn(number, {row["id"] for row in found["landing"]["entries"]})
+                self.assertNotIn(number, {row["id"] for row in found["blocked"]})
+                self.lane("example-owner/app", f"h-{status}", item=number, status="cancelled")
+                found = today.sections(self.connection, now=NOW)
+                self.assertNotIn(number, {row["id"] for row in found["landing"]["entries"]})
+                self.assertIn(number, {row["id"] for row in found["blocked"]})
+
+    def test_a_newer_ended_entry_releases_a_superseded_prepared_one(self):
+        """Review of sd:12339: a retry adds a new entry and keeps the prepared one as history, so a failed
+        retry left the old prepared entry holding its lead and members in every `_laned` reader. Only
+        each item's newest entry, as item or `closes` member, holds it."""
+        lead, lead_build, _ = self.blocked_build("Retried lead")
+        member, member_build, _ = self.blocked_build("Retried member")
+        self.lane("example-owner/app", "e-old", item=lead, status="prepared", closes=[member])
+        self.lane("example-owner/app", "e-new", item=lead, status="failed", closes=[member])
+        builds, blocked, notes = self.shown()
+        self.assertEqual({lead, member} & builds, {lead, member}, "builds and queues")
+        self.assertEqual({lead, member} & blocked, {lead, member}, "blocked")
+        self.assertEqual({lead_build, member_build} & notes, {lead_build, member_build}, "followups")
+        rows = [{"id": lead, "status": "blocked"}, {"id": member, "status": "blocked"}]
+        self.assertEqual(today.landing_ids(self.connection, rows), set(), "landing_ids, work, planned")
+        self.assertNotIn(lead, {row["id"] for row in today.landing(self.connection)["entries"]
+                                if row["status"] == "prepared"})
+        loose = [self.item(f"Due {name}", repo=APP, status="blocked", due=NOW[:10]) for name in ("lead", "member")]
+        self.lane("example-owner/app", "s-old", item=loose[0], status="prepared", closes=[loose[1]])
+        self.lane("example-owner/app", "s-new", item=loose[0], status="failed", closes=[loose[1]])
+        # The lead's failed entry is Queue's lane row; the member only the superseded entry held.
+        self.assertIn(loose[1], {row["id"] for row in today.suggested(self.connection, now=NOW)}, "suggested")
+
+    def test_a_members_own_ended_entry_leaves_the_prepared_bundle_holding_it(self):
+        """Round 3 of sd:12339: a member's own failed entry, newer than the prepared bundle that closes it,
+        released the member though a retry of the bundle still delivers it. An entry is current while it is
+        its lead item's newest, as `sd_lane.newest_entry` reads it; a current one holds every member."""
+        for status in ("failed", "skipped", "cancelled"):
+            with self.subTest(status=status):
+                lead, _, _ = self.blocked_build(f"Bundle lead {status}")
+                member, member_build, _ = self.blocked_build(f"Bundle member {status}")
+                self.lane("example-owner/app", f"b-{status}", item=lead, status="prepared", closes=[member])
+                self.lane("example-owner/app", f"m-{status}", item=member, status=status)
+                builds, blocked, notes = self.shown()
+                self.assertFalse({lead, member} & builds, "builds and queues")
+                self.assertFalse({lead, member} & blocked, "blocked")
+                self.assertNotIn(member_build, notes, "followups")
+                rows = [{"id": lead, "status": "blocked"}, {"id": member, "status": "blocked"}]
+                self.assertEqual(today.landing_ids(self.connection, rows), {lead, member})
+
+    def test_a_cancelled_retry_supersedes_the_prepared_entry_it_retried(self):
+        """The lead's newest entry decides whatever its end: `retry` takes only that one (sd:3389)."""
+        lead, _, _ = self.blocked_build("Retried, then cancelled")
+        self.lane("example-owner/app", "c-old", item=lead, status="prepared")
+        self.lane("example-owner/app", "c-new", item=lead, status="cancelled")
+        self.assertIn(lead, self.shown()[1])
+        # The same lead in another repository's lane is another lane's entry: it supersedes nothing here.
+        other, _, _ = self.blocked_build("Two lanes")
+        self.lane("example-owner/app", "r-old", item=other, status="prepared")
+        self.lane("example-owner/lib", "r-new", item=other, status="failed")
+        self.assertNotIn(other, self.shown()[1])
+
     def test_an_ended_lane_entry_shows_the_blocked_build_again(self):
         for status in ("failed", "cancelled", "merged"):
             with self.subTest(status=status):
@@ -596,7 +662,7 @@ class TheLandingProjection(TodayCase):
         return number
 
     def test_a_blocked_member_of_a_live_entry_reads_landing_in_every_reader(self):
-        for status in ("pending", "running"):
+        for status in ("pending", "running", "prepared"):
             with self.subTest(status=status):
                 lead = self.blocked(f"Lead {status}", "2026-09-06")
                 member = self.blocked(f"Member {status}", "2026-09-10")
@@ -610,7 +676,7 @@ class TheLandingProjection(TodayCase):
                 self.assertEqual(stored, ["blocked", "blocked"], "the projection writes no status")
 
     def test_an_ended_entry_or_an_unblocked_member_reads_its_own_status(self):
-        for status in ("failed", "skipped", "cancelled", "merged", "prepared"):
+        for status in ("failed", "skipped", "cancelled", "merged"):
             with self.subTest(status=status):
                 number = self.blocked(f"Lane {status}", "2026-09-06")
                 self.lane("example-owner/app", f"e-{status}", item=number, status=status)
