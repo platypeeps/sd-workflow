@@ -636,7 +636,8 @@ def compact_checkpoints(connection, *, now: datetime) -> int:
     The victims are read before the write lock, since that read walks
     every checkpoint body. The delete is one transaction that re-checks
     each victim by `_still_due`: a key written or cut since that read, or
-    a row resolved since, keeps its rows.
+    a row resolved since, keeps its rows. A newest row asks `_delivered`
+    again there too: an item reopened since that read keeps its receipt.
     """
     victims = {row[0]: row[1:] for row in _victims(connection, now=now)}
     if not victims:
@@ -645,7 +646,8 @@ def compact_checkpoints(connection, *, now: datetime) -> int:
     with transaction(connection):
         # Every bound is read before the first delete: a delete moves its key's MIN(id) (pack sd:8665).
         same = [row["id"] for chunk in _chunks(sorted(victims)) for row in _still_due(connection, chunk)
-                if (row["first"], row["last"], row["timestamp"], row["resolved_at"]) == victims[row["id"]]]
+                if (row["first"], row["last"], row["timestamp"], row["resolved_at"]) == victims[row["id"]]
+                and (row["id"] != row["last"] or _delivered(connection, row["id"]))]
         for chunk in _chunks(same):
             deleted += connection.execute(
                 f"DELETE FROM state WHERE id IN ({','.join('?' * len(chunk))})", chunk).rowcount

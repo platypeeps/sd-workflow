@@ -754,6 +754,29 @@ class TheCheckpointRows(PruneCase):
         self.assertEqual(self.compact(), 2 + 3)
         self.assertEqual([self.ids("ship:open"), self.ids("ship:done")], [[kept], []])
 
+    def test_a_receipt_whose_item_reopens_after_the_scan_stays(self):
+        """Lead review of build/sd-3042: the victims are read before the write lock, and the re-check under it
+        compared row metadata only. An item reopened between the two lost the receipt prepare reads its saved
+        body from. Under the lock each newest `ship:` row asks `_delivered` again."""
+        unsent, merged = (create_item(self.db, kind="task", title=title, status="ready") for title in "ab")
+        for item in (unsent, merged):
+            transition(self.db, item, "done", who="operator")
+        kept = [self.receipt("ship:unsent", days=31, phase="new", item=unsent, title="fix: x", body="## Summary"),
+                self.receipt("ship:merged", days=31, phase="merged", item=merged, deliver=True,
+                             closing={"items": [merged]})]
+        scan = retention._victims
+
+        def reopened_after(connection, *, now):
+            found = scan(connection, now=now)
+            self.assertEqual([row[0] for row in found], kept, "both go while their items are done")
+            for item in (unsent, merged):
+                transition(self.db, item, "ready", who="operator", reason="reopened")
+            return found
+
+        with mock.patch.object(retention, "_victims", reopened_after):
+            self.assertEqual(self.compact(), 0)
+        self.assertEqual([self.ids("ship:unsent"), self.ids("ship:merged")], [kept[:1], kept[1:]])
+
     def test_a_receipt_whose_pull_request_exists_or_may_keeps_its_newest_row_at_any_age(self):
         """Review of build/sd-3042: merge and reconcile read the receipt of a prepared pull request. Once a create
         was dispatched, a pull request opened or recorded, the receipt stays, whatever its phase: a re-review
