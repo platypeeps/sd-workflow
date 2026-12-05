@@ -1209,13 +1209,42 @@ class TheUntouchedP4(ParkCase):
 
 
 class TheIdlePlanningItem(ParkCase):
-    """sd:6008: a planning item that never ran and sat ninety days is parked."""
+    """sd:6008, sd:11319: a planning item untouched ninety days is parked, run or not."""
 
     def last_note(self, item):
         return self.db.execute("SELECT kind, session, body FROM note WHERE item=? ORDER BY id DESC LIMIT 1",
                                (item,)).fetchone()
 
-    def test_only_a_never_run_planning_item_idle_past_ninety_days_is_parked(self):
+    def test_an_item_with_an_open_question_is_never_parked(self):
+        """Lane review of build/sd-3052: a draft's open question went quiet for ninety days, the prune parked its
+        item, and Decisions, which skips parked items, hid the question the operator still owed."""
+        asked = self.seed(days=91, priority=2, ran=True)
+        p4 = self.seed(days=31)
+        for item in (asked, p4):
+            note = add_note(self.db, item, "question", "Which reading?\nOption: a (Recommended)\nOption: b",
+                            session="operator")
+            self.db.execute("UPDATE note SET timestamp=? WHERE id=?", (ago(days=200), note))
+        self.db.commit()
+        self.assertEqual(retention.park_untouched(self.db, now=NOW), [])
+
+    def test_an_item_with_an_open_action_is_never_parked(self):
+        """Lead review of build/sd-3052: Followups skips parked items too, so an open action hid the same way."""
+        owed = self.seed(days=91, priority=2, ran=True)
+        note = add_note(self.db, owed, "action", "Look at the log, then requeue or cancel.", session="operator")
+        self.db.execute("UPDATE note SET timestamp=? WHERE id=?", (ago(days=200), note))
+        self.db.commit()
+        self.assertEqual(retention.park_untouched(self.db, now=NOW), [])
+
+    def test_a_drafted_item_waiting_on_decide_is_never_parked(self):
+        """Lead review of build/sd-3052: Decide's Drafts group lists a planning item whose draft is done, parked or
+        not; Mark ready then left it parked, and pickup skipped it. A done draft waits on the operator."""
+        drafted = self.seed(days=91, priority=2)
+        build = create_build(self.db, role="author", status="done", item=drafted)
+        self.db.execute("UPDATE build SET scope = 'draft' WHERE id = ?", (build,))
+        self.db.commit()
+        self.assertEqual(retention.park_untouched(self.db, now=NOW), [])
+
+    def test_only_a_planning_item_idle_past_ninety_days_is_parked(self):
         idle = self.seed(days=91, priority=2)
         unprioritised = self.seed(days=91, priority=None, kind="idea")
         past = self.seed(days=90, seconds=1, priority=1)
@@ -1230,13 +1259,13 @@ class TheIdlePlanningItem(ParkCase):
         piece = self.seed(days=200, priority=2, piece="essay-two")
         noted = self.seed(days=200, priority=2, note_days=89)
 
-        self.assertEqual(retention.park_untouched(self.db, now=NOW), [idle, unprioritised, past])
+        self.assertEqual(retention.park_untouched(self.db, now=NOW), [idle, unprioritised, past, ran])
 
-        for item in (exact, ran, ready, blocked, recurring, dated, report, followup, piece, noted):
+        for item in (exact, ready, blocked, recurring, dated, report, followup, piece, noted):
             self.assertIsNone(self.parked_at(item), item)
         note = self.last_note(idle)
         self.assertEqual((note["kind"], note["session"]), ("comment", RETENTION))
-        self.assertEqual(note["body"], "Parked: planning, never run, untouched for 90 days")
+        self.assertEqual(note["body"], "Parked: stale: untouched 90 days")
         self.assertEqual(self.status_of(idle), "planning")
         # A second run finds nothing more; the next day the exact one is past.
         self.assertEqual(retention.park_untouched(self.db, now=NOW), [])

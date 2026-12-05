@@ -164,6 +164,7 @@ Fixes still require verification on their new head.
 A rejection that still stands after one review pass is recorded with `sd-ship adjudicate` before the next fix is pushed.
 A rebuttal needs a reason a reader can check, not operator acceptance.
 Past 3 review rounds of an item, `lane retry` and `lane enqueue` refuse `unruled_blockers` for the head a lane review blocked until each blocker is adjudicated.
+`prepare` refuses `unruled_blockers`, before any catch-up or review, at a head the lead's `sd-review --scope branch` blocked, until `sd-ship adjudicate` rules each blocker or a fix moves the head.
 Before recording dispositions, read `skills/sd-ship/references/adjudication.md` in the sd-workflow checkout.
 
 ## Remote findings
