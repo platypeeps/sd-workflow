@@ -2178,6 +2178,16 @@ roles:
         self.assertEqual(caught.exception.workflow["blocker"]["code"], "merge_method_not_allowed")
         self.assertEqual(self.remote.pull_requests, {})
 
+    def test_a_coowned_prepare_under_a_manual_row_skips_the_merge_method(self):
+        """Review of sd:12251, round 4: merge refuses a co-owned repository whose row says `manual`
+        (`merge_ownership`), so its maintainer merges; prepare refused that pull request for a method
+        sd-ship never sends."""
+        set_runner_merge(self.connection, str(self.operator), "manual")
+        self.remote.collaborators = [{"login": "fixture", "permissions": {"push": True}},
+                                     {"login": "someone", "permissions": {"push": True}}]
+        with self.disabling(allow_squash_merge=False, allow_merge_commit=False):
+            self.assertEqual(self.prepare()["phase"], "ready_to_send")
+
     def test_a_prepare_on_a_repository_not_administered_skips_the_merge_method(self):
         """The other side of that rule: where this account is no admin, its maintainer merges."""
         self.double.admin = False

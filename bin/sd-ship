@@ -2546,12 +2546,13 @@ class Ship(SharedReview):
 
     def merges_here(self) -> bool:
         """Whether this account merges in the repository, so the policy's merge method must be one GitHub
-        allows (sd:12251): any mode but guest, and a guest the remote lowered for co-ownership alone, which
-        its operator administers and where `merge_ownership` lets a merge land (sd:1347). A written guest, a
-        fork or a repository not administered leaves the merge, and its method, to the maintainer. It
-        writes no demotion note: `resolve_mode` does, later in the same prepare."""
+        allows (sd:12251): any mode but guest, and a guest the remote lowered for co-ownership alone whose
+        row says `auto`, the one such repository `merge_ownership` merges in (sd:1347, `row_merges`). A
+        written guest, a fork, a repository not administered or a co-owned one under a `manual` row leaves
+        the merge, and its method, to the maintainer. It writes no demotion note: `resolve_mode` does,
+        later in the same prepare."""
         mode, lowered = sd_lib.mode_answer(self.root, ask=lambda endpoint, root: self._mode_ask(endpoint))
-        return mode != "guest" or sd_lib.coownership_only(lowered)
+        return mode != "guest" or (sd_lib.coownership_only(lowered) and self.row_merges())
 
     def merge_ownership(self) -> dict:
         """`GitHub.owned`, overridden by the repository row, with the demotion noted.
