@@ -4280,6 +4280,15 @@ class StaleClaims(Case):
                 self.assertEqual(self.release(hours=48), [])
                 self.assertEqual(self.statuses([item]), ["in_progress"])
 
+    def test_a_hand_claim_after_a_cancelled_build_stays(self):
+        """sd:12567: a build cancelled, then the item claimed by hand while its hand-opened PR waits on review."""
+        item = self.claimed()
+        create_build(self.db, role="builder", status="cancelled", item=item)
+        transition(self.db, item, "blocked", who="build", reason="the builder left no commit")
+        transition(self.db, item, "in_progress", who="operator")
+        self.assertEqual(self.release(hours=48), [])
+        self.assertEqual(self.statuses([item]), ["in_progress"])
+
     def test_a_build_after_a_hand_claim_ends_its_hold(self):
         """A build queued after the hand claim took the item over; once it ends, the claim is stale again."""
         item = self.claimed(who="operator")
