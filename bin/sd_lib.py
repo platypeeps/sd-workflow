@@ -328,6 +328,8 @@ PRECHECK_NAME = "precheck"
 CONSENT_KEY = "reviewers"
 
 GIT_TIMEOUT_SECONDS = 15
+#: A `git worktree remove` deletes ignored build output too; killed partway it leaves a listed, half-deleted tree.
+REMOVE_TIMEOUT_SECONDS = 600
 GH_TIMEOUT_SECONDS = 20
 #: The one `git` setting the pack overrides (sd:2993): a repository's `core.fsmonitor=true` starts a daemon on a
 #: fresh worktree's first index read, which took 24.7 s idle and passed the gate's 60 s bound under load.
@@ -500,7 +502,7 @@ def git_read_memo() -> Iterator[None]:
         _GIT_READS, _FETCHED = saved
 
 
-def _git(args: list[str], cwd: pathlib.Path) -> str | None:
+def _git(args: list[str], cwd: pathlib.Path, *, timeout: float = GIT_TIMEOUT_SECONDS) -> str | None:
     """Run one `git` command; None when git cannot answer."""
     key = (str(cwd), *args)
     memo = _GIT_READS if _GIT_READS is not None and _reads_only(args) else None
@@ -514,7 +516,7 @@ def _git(args: list[str], cwd: pathlib.Path) -> str | None:
             cwd=str(cwd),
             capture_output=True,
             text=True,
-            timeout=GIT_TIMEOUT_SECONDS,
+            timeout=timeout,
             check=False,
             # No sd tool can answer a credential prompt: a remote read fails instead (sd:3495).
             env={**without_fsmonitor(os.environ), "GIT_TERMINAL_PROMPT": "0"},
@@ -746,7 +748,7 @@ def remove_worktree(main: pathlib.Path, tree: pathlib.Path, *config: str) -> str
     # Only a tree git lists as linked is removed: the rest below deletes what git began, never a folder it never had.
     if real == os.path.realpath(main) or not linked_now():
         return f"it is not a linked worktree of {main}, or git worktree list gave no answer"
-    _git([*config, "worktree", "remove", str(tree)], cwd=main)
+    _git([*config, "worktree", "remove", str(tree)], cwd=main, timeout=REMOVE_TIMEOUT_SECONDS)
     if not os.path.lexists(tree):
         return ""
     after = linked_now()

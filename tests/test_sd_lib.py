@@ -3084,6 +3084,19 @@ class RemoveWorktree(unittest.TestCase):
         self.assertEqual(sd_lib.remove_worktree(self.main, self.tree), "")
         self.assertFalse(self.tree.exists())
 
+    def test_the_removal_gets_more_than_a_reads_timeout(self) -> None:
+        """Lead review: a kill at 15 s mid-removal of a large target/ left a listed, half-deleted tree; base gave 60 s."""
+        real, seen = subprocess.run, []
+
+        def run(argv, **kwargs):
+            if "remove" in argv:
+                seen.append(kwargs.get("timeout"))
+            return real(argv, **kwargs)
+        with unittest.mock.patch.object(sd_lib.subprocess, "run", run):
+            self.assertEqual(sd_lib.remove_worktree(self.main, self.tree), "")
+        self.assertEqual(len(seen), 1)
+        self.assertGreaterEqual(seen[0], 60)
+
 
 if __name__ == "__main__":
     unittest.main()
