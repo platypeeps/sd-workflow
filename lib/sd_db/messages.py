@@ -30,6 +30,10 @@ from .errors import SdDbError
 from .writes import now, read_settings, record_state, stamp
 
 WATCHERS_KEY = "dashboard.message_watchers"
+#: The names that mark a message as one for the operator (sd:11997): a Slack handle, user id or display name per line.
+#: A setting row, not code, as the repository is public.
+MENTIONS_KEY = "dashboard.operator_mentions"
+MAX_NAME = 80
 SOURCES = ("slack",)
 NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
 MAX_TEXT = 40_000
@@ -40,6 +44,8 @@ MAX_MESSAGES = 2_000
 PAGE_LIMIT = 300
 #: The read messages shown under them for context, newest first.
 READ_LIMIT = 50
+#: Rows per page the mention scan reads.
+SCAN_PAGE = 500
 
 
 class MessageRefused(SdDbError):
@@ -60,6 +66,37 @@ def parse_watchers(text: str | None) -> tuple[list[str], list[str]]:
         else:
             names.append(line)
     return names, problems
+
+
+def parse_mentions(text: str | None) -> tuple[list[str], list[str]]:
+    """`(names, problems)` from the mention list: one name per line, `#` comments; a name holds a letter or digit."""
+    names: list[str] = []
+    problems: list[str] = []
+    for number, line in enumerate((text or "").splitlines(), 1):
+        line = line.split("#", 1)[0].strip()
+        if not line:
+            continue
+        if len(line) > MAX_NAME or not re.search(r"\w", line):
+            problems.append(f"line {number}: a name is 1 to {MAX_NAME} characters with a letter or digit")
+        elif line.casefold() not in (name.casefold() for name in names):
+            names.append(line)
+    return names, problems
+
+
+def _pattern(names: list[str]) -> re.Pattern[str] | None:
+    """One test for every name as a whole word, any case: `@operator` does not match `@operators`."""
+    if not names:
+        return None
+    return re.compile("|".join(rf"(?<!\w){re.escape(name)}(?!\w)" for name in names), re.IGNORECASE)
+
+
+def mentions(names: list[str], text: str | None, author: str | None) -> bool:
+    """Whether a message's text or author names the operator: one of `names`, matched whole."""
+    return _names(_pattern(names), text, author)
+
+
+def _names(pattern: re.Pattern[str] | None, text: str | None, author: str | None) -> bool:
+    return pattern is not None and any(pattern.search(part or "") for part in (text, author))
 
 
 def watchers(connection: sqlite3.Connection) -> list[str]:
@@ -180,13 +217,43 @@ def _read_id(connection: sqlite3.Connection, watcher: str) -> int | None:
 COLUMNS = "id, source, source_id, thread, author, own, text, url, at"
 
 
+def _mentioned(connection: sqlite3.Connection, watcher: str, pattern: re.Pattern[str]) -> list[Any]:
+    """`watcher`'s newest messages that `pattern` matches, up to `PAGE_LIMIT`, newest first.
+
+    Plain SQL pages of `SCAN_PAGE` rows, matched here: a hub `remote.Connection` takes no `create_function`
+    (lane review of build/sd-2988), and the match before the limit keeps 300 plain messages from hiding one.
+    """
+    found: list[Any] = []
+    below = None
+    while len(found) < PAGE_LIMIT:
+        rows = connection.execute(
+            f"SELECT {COLUMNS} FROM message WHERE watcher = ? AND (? IS NULL OR id < ?) ORDER BY id DESC LIMIT ?",
+            (watcher, below, below, SCAN_PAGE)).fetchall()
+        found += [row for row in rows if _names(pattern, row["text"], row["author"])]
+        if len(rows) < SCAN_PAGE:
+            break
+        below = rows[-1]["id"]
+    return found[:PAGE_LIMIT]
+
+
 def read(connection: sqlite3.Connection) -> dict[str, Any]:
     """The page's document: one group per listed watcher, its summary, read mark and messages.
+
+    `mentioned` holds the group's newest messages, read or not, whose text or author names the operator by a name on
+    `MENTIONS_KEY` (sd:11997), up to `PAGE_LIMIT`: matched before the limit, so 300 plain unread messages hide no
+    mention behind them, as a filter over `messages` did.
 
     `messages` holds the unread ones (`new`), oldest filed first up to `PAGE_LIMIT`, then up to `READ_LIMIT` read ones;
     `mark` is the newest unread row shown, what Mark read posts, and `more` how many unread rows are past it.
     """
-    names, problems = parse_watchers(read_settings(connection, [WATCHERS_KEY]).get(WATCHERS_KEY))
+    held = read_settings(connection, [WATCHERS_KEY, MENTIONS_KEY])
+    names, problems = parse_watchers(held.get(WATCHERS_KEY))
+    mine, unnamed = parse_mentions(held.get(MENTIONS_KEY))
+    pattern = _pattern(mine)
+
+    def shown(row, new: bool) -> dict[str, Any]:
+        return {**dict(row), "own": bool(row["own"]), "new": new}
+
     groups = []
     for name in names:
         read_id = _read_id(connection, name)
@@ -196,12 +263,14 @@ def read(connection: sqlite3.Connection) -> dict[str, Any]:
         read_rows = connection.execute(
             f"SELECT {COLUMNS} FROM message WHERE watcher = ? AND id <= ? ORDER BY id DESC LIMIT ?",
             (name, read_id or 0, READ_LIMIT)).fetchall()
+        mentioned = _mentioned(connection, name, pattern) if pattern else []
         unread = connection.execute("SELECT count(*) FROM message WHERE watcher = ? AND id > ?",
                                     (name, read_id or 0)).fetchone()[0]
         summary = _latest(connection, "heartbeat", f"messages:summary:{name}")
         groups.append({"watcher": name, "summary": summary.get("text") if isinstance(summary.get("text"), str) else None,
                        "summary_at": summary.get("at"), "read_id": read_id, "unread": unread,
                        "mark": unread_rows[-1]["id"] if unread_rows else None, "more": unread - len(unread_rows),
-                       "messages": [{**dict(row), "own": bool(row["own"]), "new": True} for row in unread_rows]
-                       + [{**dict(row), "own": bool(row["own"]), "new": False} for row in read_rows]})
-    return {"watchers": groups, "problems": problems, "list": WATCHERS_KEY}
+                       "messages": [shown(row, True) for row in unread_rows] + [shown(row, False) for row in read_rows],
+                       "mentioned": [shown(row, row["id"] > (read_id or 0)) for row in mentioned]})
+    return {"watchers": groups, "problems": problems, "list": WATCHERS_KEY,
+            "mentions": {"names": len(mine), "list": MENTIONS_KEY, "problems": unnamed}}
