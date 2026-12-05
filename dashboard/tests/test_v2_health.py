@@ -3207,6 +3207,18 @@ R.kept = c.fields(o)[0].value;""", doc, view="jobs")
         self.assertEqual(out["R"]["reopened"], 0)
         self.assertEqual(out["R"]["kept"], "# My draft\n")
 
+    def test_a_draft_stays_with_its_routine_when_the_job_names_another(self):
+        """Lane review: a failed save's draft, keyed by job, overwrote the prompt of the routine the job named next."""
+        item, doc = self.doc()
+        answer = "ANSWER = (path, body) => HEALTH_READ(path) ? HEALTH(path) : [409, { error: 'state changed' }];\n"
+        out = self.run_page(answer + self.REOPEN + """const c = cmd('routine.edit'), o = C.get('cron:digest');
+FIELD_VALUES = { body: '# My draft\\n' }; shellRun(c, o); await flush();
+const n = C.get('cron:digest'), other = { ...n, routine: { ...n.routine, item: n.routine.item + 1000, body: '# Other\\n' } };
+R.other = c.fields(other)[0].value; R.said = c.consequence(other, {}); R.same = c.fields(n)[0].value;""", doc, view="jobs")
+        self.assertEqual(out["R"]["other"], "# Other\n")
+        self.assertNotIn("changed since you opened it", out["R"]["said"])
+        self.assertEqual(out["R"]["same"], "# My draft\n")
+
     def test_a_prompt_past_the_servers_limit_never_posts_and_keeps_the_draft(self):
         """Lead review round 3: the server refuses a request past MAX_BODY, so the dialog refuses it first."""
         item, doc = self.doc()

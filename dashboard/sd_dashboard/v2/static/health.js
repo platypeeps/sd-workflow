@@ -533,12 +533,13 @@ function human(schedule) {
     return n > MAX_BODY ? `the prompt makes a ${n.toLocaleString('en-US')} byte request; the limit is ${MAX_BODY}` : ''; };
   // A save the server refused, or whose outcome is not known, keeps what was typed: Edit routine opens again on it, with
   // the reason, once Health is read again (sd:11887 round 3). A save that lands drops it.
-  const DRAFTS = new Map();
+  const DRAFTS = new Map(); // keyed by the routine's item, not the job: a job may name another routine next
+  const draft = o => DRAFTS.get(o.routine?.item);
   let ROUTINE_EDIT = null; // the command, as registered below: reopen() runs it
   // Another open dialog keeps its typed text: the draft waits for the next Edit routine instead (sd:11887 lane review).
-  const reopen = (o, body, why) => { DRAFTS.set(o.id, { body, why });
+  const reopen = (o, body, why) => { const item = o.routine.item; DRAFTS.set(item, { body, why });
     return load().then(() => { const n = shell.commands.get(o.id), c = ROUTINE_EDIT;
-      if (n && routineReady(n) === true && !document.querySelectorAll('dialog[open]').length) shell.commands.run(c, n); }); };
+      if (n && routineReady(n) === true && n.routine.item === item && !document.querySelectorAll('dialog[open]').length) shell.commands.run(c, n); }); };
   const editRoutine = (o, values) => {
     // The field is raw: what was typed is the body. A textarea turns CR LF and CR into LF, so the stored body is
     // compared after the same step: an untouched confirm posts nothing (sd:11887 review).
@@ -547,7 +548,7 @@ function human(schedule) {
     const big = tooLarge(r, body);
     if (big) return reopen(o, body, big).then(() => { throw Object.assign(new Error(big), { status: 413 }); });
     return shell.post(`/api/items/${encodeURIComponent(r.item)}`, { revision: r.revision, body }).then(() => {
-      DRAFTS.delete(o.id);
+      DRAFTS.delete(r.item);
       load();
       return `Routine saved · ${r.name}`;
     }, e => {
@@ -654,8 +655,8 @@ function human(schedule) {
         cli: o => `no sd verb: the dashboard writes sd:${o.routine?.item}'s body (records.edit_row); sd store get sys.routine ${o.routine?.name} --field body reads it`,
         sends: o => `POST /api/items/${o.routine?.item} {body, revision}`,
         fields: o => [{ name: 'body', label: `${o.routine?.name || o.job} prompt`, required: true, multiline: true, raw: true, rows: 16,
-          value: DRAFTS.get(o.id)?.body ?? (o.routine?.body || ''), check: v => o.routine ? tooLarge(o.routine, v) : '' }],
-        consequence: o => `${DRAFTS.get(o.id)?.why ? `${DRAFTS.get(o.id).why} ` : ''}Replaces the prompt ${o.job} runs from its next run on. The text it replaces stays in Routine history.`,
+          value: draft(o)?.body ?? (o.routine?.body || ''), check: v => o.routine ? tooLarge(o.routine, v) : '' }],
+        consequence: o => `${draft(o)?.why ? `${draft(o).why} ` : ''}Replaces the prompt ${o.job} runs from its next run on. The text it replaces stays in Routine history.`,
         run: (o, values) => editRoutine(o, values) }),
     );
     // Ports are read-only: each line is copy only.
