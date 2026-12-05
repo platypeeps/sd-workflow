@@ -155,6 +155,15 @@ document. Copy it from `skills/sd-research-repo/templates/05-architecture/archit
 renders it. It **does not fail**: every research repo predates the stage
 .
 
+A repo with no system to draw omits the overview with one entry under
+`## Local overrides of the shared template`: the path, or `05-architecture/`,
+in backticks, then the reason. `review` then prints the reason instead of the
+warning, and warns again if the overview later appears.
+
+```markdown
+- `05-architecture/architecture.md`: surveys external models, not one system.
+```
+
 ### Maps: stable row IDs and a gaps section
 
 Every ledger numbers its rows with stable IDs: `C01`, `C02`, and so on. Later
