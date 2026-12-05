@@ -484,6 +484,11 @@ def _emit(value: Any, *, machine: bool, moved: bool = False, following: Any = No
           audit: bool = False, audited: Any = None, reviews: dict | None = None) -> None:
     _name_refs(value)
     if machine:
+        if isinstance(value, dict) and isinstance(value.get("item"), dict) and "fields" in value["item"]:
+            # The area lives in `fields`; a script checks an edit by it (sd:12276). Not part of the revision.
+            sd_lib.import_sd_db()  # the gateway first, as for every sd_db import here
+            from sd_db import workflow
+            value["item"]["area"] = workflow.item_area(value["item"])
         print(json.dumps(value, ensure_ascii=False))
         return
     rows = value if isinstance(value, list) else [value["item"]]
