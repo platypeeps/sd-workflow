@@ -180,6 +180,24 @@ class TheMoves(unittest.TestCase):
         self.assertEqual(jira_moves.run(self.db, jira, JIRA_ENV), [])
         self.assertEqual(jira.posted, [])
 
+    def test_a_parked_item_marked_done_moves_its_ticket_to_done(self):
+        """Lead review of build/sd-3003, round 2: the park filter dropped `parked -> done`, a real close."""
+        jira = FakeJira({"ABC-7": "In Progress"})
+        jira_moves.run(self.db, jira, JIRA_ENV)
+        transition(self.db, self.item, "in_progress", who="operator")
+        jira_moves.run(self.db, jira, JIRA_ENV)
+        writes.park(self.db, self.item, who="operator")
+        transition(self.db, self.item, "done", who="operator", reason="shipped -> parked by mistake")
+        self.assertEqual(jira_moves.run(self.db, jira, JIRA_ENV), ["jira moves: ABC-7: moved to Done"])
+
+    def test_a_change_parked_before_the_sync_still_moves_the_ticket(self):
+        """Lead review of build/sd-3003, round 2: a parked item passed `parked` to the move, which skipped it."""
+        jira = FakeJira({"ABC-7": "To Do"})
+        jira_moves.run(self.db, jira, JIRA_ENV)
+        transition(self.db, self.item, "in_progress", who="operator")
+        writes.park(self.db, self.item, who="operator")
+        self.assertEqual(jira_moves.run(self.db, jira, JIRA_ENV), ["jira moves: ABC-7: moved to In Progress"])
+
     def test_linking_a_ticket_to_a_new_item_moves_nothing(self):
         jira = FakeJira({"ABC-7": "To Do", "ABC-9": "Done"})
         jira_moves.run(self.db, jira, JIRA_ENV)

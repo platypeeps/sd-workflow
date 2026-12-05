@@ -74,7 +74,7 @@ import sqlite3
 import urllib.parse
 
 from . import shadow_jira
-from .writes import record_state, resolve_state
+from .writes import park_record, record_state, resolve_state
 
 
 class _Retry(Exception):
@@ -123,18 +123,43 @@ def _linked(connection: sqlite3.Connection, after: int) -> tuple[list[dict], int
         " FROM note JOIN item ON item.id = note.item"
         # An item's opening note is not a change: linking a ticket must not move it (`reads.py`'s test).
         " WHERE note.kind = 'status_change' AND substr(note.body, 1, 10) IS NOT 'opened as '"
-        # A park and its Unpark change no work: base parks wrote comments only (lead review of sd:11275).
-        " AND substr(note.body, 1, 10) IS NOT 'parked -> ' AND note.body NOT LIKE '% -> parked by %'"
         " AND note.id > ? ORDER BY note.id", (after,)).fetchall()
     newest = max([after] + [row["note"] for row in rows])
     items: dict[int, dict] = {}
     for row in rows:
         found = KEY.fullmatch(row["ref"] or "")
-        if found:
+        if found and not _park_only(connection, row):
             # The newest note in the window wins: it is the one that set the item's status.
-            items[row["item"]] = {"item": row["item"], "status": row["status"], "key": found[1],
+            items[row["item"]] = {"item": row["item"], "status": _worked(row), "key": found[1],
                                   "body": row["body"], "fields": row["fields"], "note": row["note"]}
     return sorted(items.values(), key=lambda entry: entry["note"]), newest
+
+
+_PARK = re.compile(r"[a-z_]+ -> parked by ")
+_UNPARK = re.compile(r"parked -> ([a-z_]+) by ")
+_HELD = re.compile(r"(?:([a-z_]+) -> parked by |[a-z_]+ -> ([a-z_]+) by [^:]*, under its park)")
+
+
+def _park_only(connection: sqlite3.Connection, row) -> bool:
+    """Whether status note `row` is a park, or an Unpark back to the status the park held: no change to the work.
+
+    Base parks wrote comments only (sd:11275); a move out of a park to another status, such as done, is a change."""
+    body = row["body"]
+    if _PARK.match(body):
+        return True
+    unpark = _UNPARK.match(body)
+    if not unpark:
+        return False
+    before = connection.execute(
+        "SELECT body FROM note WHERE item = ? AND kind = 'status_change' AND id < ? ORDER BY id DESC LIMIT 1",
+        (row["item"], row["note"])).fetchone()
+    held = _HELD.match(before["body"]) if before else None
+    return held is not None and (held[1] or held[2]) == unpark[1]
+
+
+def _worked(row) -> str:
+    """The status the work is in: a parked item's held status, as a park moves no ticket (sd:11275)."""
+    return (park_record(row) or {}).get("from", row["status"])
 
 
 def _stop(error: str, config: dict, transport=None) -> None:
