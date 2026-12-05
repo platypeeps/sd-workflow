@@ -1083,6 +1083,18 @@ class TheIdlePlanningItem(ParkCase):
         return self.db.execute("SELECT kind, session, body FROM note WHERE item=? ORDER BY id DESC LIMIT 1",
                                (item,)).fetchone()
 
+    def test_an_item_with_an_open_question_is_never_parked(self):
+        """Lane review of build/sd-3052: a draft's open question went quiet for ninety days, the prune parked its
+        item, and Decisions, which skips parked items, hid the question the operator still owed."""
+        asked = self.seed(days=91, priority=2, ran=True)
+        p4 = self.seed(days=31)
+        for item in (asked, p4):
+            note = add_note(self.db, item, "question", "Which reading?\nOption: a (Recommended)\nOption: b",
+                            session="operator")
+            self.db.execute("UPDATE note SET timestamp=? WHERE id=?", (ago(days=200), note))
+        self.db.commit()
+        self.assertEqual(retention.park_untouched(self.db, now=NOW), [])
+
     def test_only_a_planning_item_idle_past_ninety_days_is_parked(self):
         idle = self.seed(days=91, priority=2)
         unprioritised = self.seed(days=91, priority=None, kind="idea")
