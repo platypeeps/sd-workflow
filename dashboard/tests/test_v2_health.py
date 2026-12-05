@@ -3012,6 +3012,14 @@ class TheRoutinePanel(Collectors, ScreenCase):
         # A prompt that names no routine is no routine job.
         self.assertIsNone(jobs["plain"]["routine"])
 
+    def test_a_job_that_names_a_routine_but_reads_a_file_is_no_routine_job(self):
+        """Lane review: intel-brief's intro names its routine, but its command reads a vault SKILL.md, not the store."""
+        self.routine()
+        vault = ("JOB_PROMPT=\"You are an unattended scheduled run of the 'daily-digest' routine. "
+                 "Read ~/vault/skills/daily-digest/SKILL.md and carry it out.\"\n")
+        jobs = self.jobs({"vault": vault, "gone": vault})
+        self.assertIsNone(jobs["vault"]["routine"])
+
     def test_a_named_routine_with_no_row_or_an_unread_job_file_says_why(self):
         jobs = self.jobs({"digest": self.PROMPT, "gone": None})
         self.assertEqual(jobs["digest"]["routine"]["name"], "daily-digest")

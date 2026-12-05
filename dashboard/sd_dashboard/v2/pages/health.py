@@ -118,7 +118,8 @@ def routine_of(connection, dirs, name: str) -> dict | None:
         return {"name": "", "error": f"the job file {path} could not be read: {failure.strerror or failure}"}
     prompt = next((line for line in text.splitlines() if line.startswith("JOB_PROMPT=")), "")
     found, reads = ROUTINE_NAMED.search(prompt), sorted(set(ROUTINE_READ.findall(text)))
-    if not found and not reads:
+    # Only a command that reads the store runs a routine row; an intro alone may front a job that reads a file.
+    if not reads:
         return None
     # The job runs the routine its command reads; the intro sentence only names it. Two names that disagree are no
     # answer: Edit would write a routine the job may not run (lead review round 3).
