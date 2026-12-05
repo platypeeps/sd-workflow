@@ -433,6 +433,14 @@ class ReviewRoundFixes(unittest.TestCase):
         self.assertIn("Cancel only a build whose run has ended or lost its beat", triage)
         self.assertIn("A member of a live bundle waits for its run to end", triage)
 
+    def test_triage_closes_a_left_out_item_as_fixed_only_once_main_has_the_fix(self):
+        """sd:12143: a triage closed a left-out bundle member as fixed while the fix sat on a pending bundle
+        branch; that bundle may still fail or drop it, so the item waits on its lane entry instead."""
+        triage = reference("sd-next", "triage.md")
+        decide = triage.split("\n2. Decide", 1)[1].split("\n3. Build\n", 1)[0]
+        self.assertIn("only once the fix is on the default branch", decide)
+        self.assertIn("a fix still on a bundle branch, in the lane or building, is not landed", decide)
+
     def test_triage_presses_each_ready_item_alone(self):
         """sd:12053: one press for several items refuses them all when one waits."""
         triage = reference("sd-next", "triage.md")

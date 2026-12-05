@@ -56,7 +56,8 @@ Budget: about 45 minutes. Follow `references/decide-ask-record.md` to decide, as
      A gate or merge failure with no review blocker: fix it as a commit on a new head and queue it again as above, or run `sd-ship lane retry N` when nothing in the branch needs to change.
      A failure with code `member_cancelled_alone` is the exception: never `sd-ship lane retry N`, which checks the saved `closes` again and refuses.
      Queue it again with `sd-ship lane enqueue --build <build>`, which leaves that member out, or the long form without it.
-   - A build whose item left its bundle: act on what its notes say. Close an item a builder found fixed, citing the fix (`sd task status N done --reason "<fix and where it landed>"`);
+   - A build whose item left its bundle: act on what its notes say. Close an item a builder found fixed only once the fix is on the default branch, citing the commit (`sd task status N done --reason "<fix and where it landed>"`);
+     a fix still on a bundle branch, in the lane or building, is not landed: that bundle may fail or drop it, so add a wait on the bundle's lead with `--blocked-by` and close the item once that lead is done;
      add a wait with `--blocked-by`, naming every item `sd task show N` lists under `waits on:` plus the new one, as `--blocked-by` replaces the set; press it again once its ruling allows a build; cancel the build once its item is closed or rides another bundle.
    - An item that waits on an unfinished item with no `waits on:` line: add it with `--blocked-by`, so no press builds it early.
      An item whose `waits on:` items are all done builds as it is: no edit needed.
