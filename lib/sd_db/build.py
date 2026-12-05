@@ -2146,7 +2146,10 @@ def _claim_held(connection, item: int, cutoff: str) -> bool:
         return True
     # An item it waits on that is not done holds it: ready would offer work that cannot start, such as an item
     # waiting on another's open pull request (sd:12089). Unreadable fields hold too (`waiting_on` fails closed).
-    if waiting_on(connection, connection.execute("SELECT id, fields FROM item WHERE id = ?", (item,)).fetchone()):
+    # A queued written design rides the item's bundle and leads none, so it holds nothing, as at the press
+    # (`_riding`): else the claim strands, since pickup reads ready items only (lane review of sd:12374).
+    row = connection.execute("SELECT id, repo, fields FROM item WHERE id = ?", (item,)).fetchone()
+    if waiting_on(connection, row, riding=_riding(connection, row["repo"])):
         return True
     claim = connection.execute(
         "SELECT body FROM note WHERE item = ? AND kind = 'status_change' AND body LIKE '%-> in_progress by %' "
