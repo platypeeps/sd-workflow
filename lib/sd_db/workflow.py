@@ -1153,6 +1153,10 @@ def change_status(
 ) -> dict:
     """Move a task, followup, hand idea or active work item without bypassing delivery authority.
 
+    A move to ready lands while an item `fields.blocked_by` names is not done, and its result's `waits`
+    names that wait (`build.waiting_on`, sd:12261): the press and auto-pickup hold the build until it is
+    done. A queued written design that rides the item's bundle is no wait (`build._riding`).
+
     `session` is the status note's session, `who` when not given (pack sd:6046).
     A move to done always resolves the machine's followups, and never the
     lane's post-merge one (`lane_post_merge`, sd:10407). `followups` names the others a delivery settles; the rest stay
@@ -1268,6 +1272,15 @@ def change_status(
                 held = "kept open notes " + ", ".join(str(note) for note in kept)
                 reason = f"{reason}; {held}" if reason else held
         transition(connection, item, target, who=who, reason=reason, session=session)
+        if target == "ready":
+            # After the move, so a reopen's dropped cycle entry (`reopen_waits`) names nothing. A warning, not
+            # a refusal: triage sets such items ready, and the press and auto-pickup hold their build (sd:12261
+            # ruling). A queued written design rides its dependent's bundle, so it is no wait (`build._riding`,
+            # lane review of sd:12256).
+            from .build import _riding, waiting_on
+            riding = _riding(connection, row["repo"])
+            if waiting := waiting_on(connection, item_by_id(connection, item), riding=riding):
+                return {**item_state(connection, item), "waits": waiting}
         if target != "done" or row.get("recurrence") is None:
             return item_state(connection, item)
         spawned, ended = _next_occurrence(connection, row, who=who)
