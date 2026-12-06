@@ -296,6 +296,17 @@ class PlanTests(Projection):
         self.assertEqual(held["creating"]["generation"], self.request(self.experiment)["fingerprint"])
         self.assertEqual(held["creating"]["database"], EXPERIMENTS)
 
+    def test_a_parked_experiment_projects_the_status_its_park_left(self) -> None:
+        """Lead review round 5 of build/sd-3003 (sd:11275): a park is a status now, and the projection read it
+        raw, so parking a blocked experiment asked Notion for Todo and seeded a new row as Scoping. The flag it
+        replaced left Blocked and Running, as the status its park left still says."""
+        from sd_db import writes  # noqa: PLC0415
+        writes.transition(self.connection, self.experiment, "blocked", who="tester")
+        writes.park(self.connection, self.experiment, who="retention")
+        self.queued()
+        planned = self.planned(self.experiment, self.live())
+        self.assertEqual((planned["properties"]["Status"], planned["properties"]["Stage"]), ("Blocked", "Running"))
+
     def test_a_task_create_links_its_experiment_and_seeds_priority(self) -> None:
         self.created()
         self.connection.execute("UPDATE item SET priority = 1, due = '2026-11-02' WHERE id = ?", (self.task,))

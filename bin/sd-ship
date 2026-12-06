@@ -69,6 +69,7 @@ from sd_ship_review import (
     lead_review,
     named_commits,
     restart_reason,
+    ruled_findings,
     unruled_lead_blockers,
 )
 from sd_ship_workflow import (
@@ -2030,12 +2031,15 @@ class Ship(SharedReview):
         or one the lead's recorded passing branch review covers (`lead_reviewed`, sd:5988).
 
         Only before any review pass and with no review flag: a branch already
-        reviewed keeps verifying its fixes. The record is `review_skipped` in
+        reviewed keeps verifying its fixes, unless the lead's pass of a later
+        head supersedes those passes (`lead_supersedes`, sd:12629). The record is `review_skipped` in
         the ship receipt; `review_inputs` reads it as a clean review of this
         head, so publication and merge need nothing else. A failed gate spends
         no pass and the next prepare runs it again.
         """
-        if self.history.native(self.state) or any(getattr(self.args, name, None) for name in REVIEW_REQUEST_FLAGS):
+        if any(getattr(self.args, name, None) for name in REVIEW_REQUEST_FLAGS):
+            return False
+        if self.history.native(self.state) and not self.lead_supersedes(head):
             return False
         skipped = self.state.get("review_skipped") or {}
         if skipped.get("head") == head and (skipped.get("check") or {}).get("status") == "pass":
@@ -2050,7 +2054,7 @@ class Ship(SharedReview):
             return False
         base = self.gate_check_base()
         check = adjudicated_check(self.root, head, base, self.database if base else None,
-                                  getattr(self.args, "review_timeout", None) or sd_lib.GATE_CHECK_SECONDS,
+                                  getattr(self.args, "review_timeout", None) or sd_lib.gate_check_seconds(),
                                   slot_timeout=getattr(self.args, "slot_timeout", None) or sd_lib.GATE_SLOT_SECONDS)
         passed = check["status"] == "pass"
         self.save(review_skipped={**tiered, "head": head, "check": check, "recorded_at": self.runtime.clock()},
@@ -2064,6 +2068,64 @@ class Ship(SharedReview):
         print(f"sd-ship: review skipped: {tiered['tier']} ({tiered['reason']}); the gate passed at {head[:12]}, "
               "no provider called", file=sys.stderr)
         return True
+
+    def lead_supersedes(self, head: str) -> bool:
+        """sd:12629. Set the lane's own passes aside when the lead's passing review of a later head covers `head`.
+
+        The lane failed a review at H; the lead fixed it, reviewed the whole
+        branch at H2 and ruled what it found; the lane's catch-up merged main
+        into H2. Prepare then verified H..head against the lane's old report,
+        so a blocker the lead had rejected came back on each merge of main.
+        The lead's pass is the newer evidence when the lane's last reviewed
+        head is a strict ancestor of the lead's and `lead_review` carries it
+        to `head` (that head, or clean merges of main since that leave the
+        branch's files alone), and only when the lane's last pass left no
+        blocker open (`lane_blockers_ruled`). The passes go under `superseded_reviews` and
+        still count against the cap, as a restart's do. The same head, or a
+        lead pass the lane's history already passed, leaves the history alone.
+        """
+        passes = self.history.native(self.state)
+        if not passes or self.history.requires_continuation(self.state):
+            return False
+        record, _why = lead_review(self.connection, self.root, self.repository, self.branch, head,
+                                   self.state["base"], sd_lib.lead_review_binding(self.root))
+        lead, last = (record or {}).get("head"), passes[-1].get("head")
+        if not isinstance(lead, str) or not isinstance(last, str) or lead == last \
+                or not self.lane_blockers_ruled(passes[-1]) or not is_ancestor(self.root, last, lead):
+            return False
+        superseded = {"reason": f"the lead's passing review of {lead[:12]} supersedes the lane's of {last[:12]}",
+                      "recorded_at": self.runtime.clock(), "head": head, "lead_review_head": lead,
+                      "history_digest": self.history.history_digest(self.state), "passes": passes}
+        self.state.pop("review_carry_forward", None)
+        self.save(passes=[], reviewed_head=None, review_clearance=None,
+                  superseded_reviews=[*(self.state.get("superseded_reviews") or []), superseded])
+        print(f"sd-ship: {superseded['reason']}; {len(passes)} lane pass(es) set aside", file=sys.stderr)
+        return True
+
+    def lane_blockers_ruled(self, last: dict) -> bool:
+        """sd:12629. Whether the lane's last pass left no blocker open: clean or advisory, or every blocking
+        finding rebutted or parked by the accepted adjudication of that very head. A newer lead pass must not
+        set aside a blocker nothing answered; a pass with no complete report answers nothing either."""
+        report = last.get("report")
+        if not isinstance(report, dict):
+            report = {}
+        if report.get("status") in ("clean", "advisory"):
+            return True
+        findings = report.get("findings")
+        if report.get("status") != "blocking" or not isinstance(findings, list):
+            return False
+        try:
+            blockers = {sd_ship_dispositions.digest(row) for row in findings
+                        if isinstance(row, dict) and row.get("disposition") == "blocking"}
+        except Refusal:
+            return False
+        revision, value = self.store.read(self.connection, sd_ship_dispositions.key(self))
+        proposal = value.get("proposal") if revision and isinstance(value, dict) \
+            and value.get("decision") == "accepted" else None
+        if not isinstance(proposal, dict) or not isinstance(proposal.get("bindings"), dict) \
+                or proposal["bindings"].get("head") != last.get("head") or not isinstance(proposal.get("findings"), list):
+            return False
+        return bool(blockers) and blockers <= ruled_findings(proposal["findings"])
 
     def refuse_unruled_lead(self, head: str) -> None:
         """sd:12331. Refuse `unruled_blockers` while the lead's blocking review of `head` has a blocker no ruling

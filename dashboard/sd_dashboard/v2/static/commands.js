@@ -208,7 +208,7 @@
     dlg.className = 'palette date-dlg start-dlg'; dlg.setAttribute('aria-labelledby', 'build-h');
     document.body.append(dlg);
     // What each item waited on before the press (pack sd:8964): its park and the reason of its last wait.
-    const wait = r => r.parked_at || r.waited ? html` <small class="why">${r.parked_at ? html`parked <time class="rel" datetime="${r.parked_at}"></time>` : ''}${r.parked_at && r.waited ? ' · ' : ''}${r.waited ? `Last waited: ${r.waited.why} (note #${r.waited.note})` : ''}</small>` : '';
+    const wait = r => r.parked || r.waited ? html` <small class="why">${r.parked ? html`parked <time class="rel" datetime="${r.parked}"></time>` : ''}${r.parked && r.waited ? ' · ' : ''}${r.waited ? `Last waited: ${r.waited.why} (note #${r.waited.note})` : ''}</small>` : '';
     async function ask(objs, done) {
       const rows = objs.map(row).filter(Boolean);
       if (!rows.length) { toast('Build: no listed task is selected'); return; }
@@ -248,7 +248,7 @@
     }
     return { id: 'item.build', on: 'item', label: 'Build', icon: 'rocket', risk: 'safe', bulk: true, executes: true, primary,
       does: 'Queues an unattended build for each item, grouped by repo.',
-      when: o => { const t = row(o); return !t ? 'the task is no longer listed' : t.status !== 'ready' && !t.split_held ? `a build takes a ready task; this one is ${String(t.status || '').replace(/_/g, ' ').toLowerCase()}`
+      when: o => { const t = row(o); return !t ? 'the task is no longer listed' : t.status !== 'ready' && !t.split_held && !t.park_builds ? `a build takes a ready task; this one is ${String(t.status || '').replace(/_/g, ' ').toLowerCase()}`
         : !t.repo_path ? 'a build needs a repository'
         : t.kind === 'followup' ? 'a followup is the operator\'s step: no build takes it' // sd:12010
         : t.kind && !BUILD_KINDS.includes(t.kind) ? `a build takes a ${buildKinds} item; this one's kind is ${t.kind}. Make it a task first: sd task edit ${t.id} --kind task`

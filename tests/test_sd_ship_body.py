@@ -153,6 +153,39 @@ class ClosingTests(unittest.TestCase):
         self.assertIn(f"`sd reports acknowledge {report}`", caught.exception.workflow["next_action"])
 
 
+class ParkedCitationTests(unittest.TestCase):
+    """Lead review round 3 of build/sd-3003 (sd:11275): a parked item is open, read by the status its park left.
+    A cited task parked from ready was dropped from the closing set, one parked from blocked skipped the blocked
+    refusal, and a title citation of a parked one skipped the missing --item refusal."""
+
+    def test_a_parked_item_is_cited_by_the_status_its_park_left(self) -> None:
+        import tempfile
+
+        from sd_db import connect, create_item, initialise, upsert_repo
+        from sd_db.writes import park
+
+        repo = "/repos/example"
+        with tempfile.TemporaryDirectory() as scratch:
+            path = pathlib.Path(scratch) / "sd.db"
+            initialise(path)
+            with connect(path) as connection:
+                upsert_repo(connection, repo)
+                lead, ready, blocked, unread = (
+                    create_item(connection, kind="task", title=f"Task {status}", repo=repo, status=status)
+                    for status in ("in_progress", "ready", "blocked", "ready"))
+                for item in (ready, blocked, unread):
+                    park(connection, item, who="operator")
+                connection.execute("UPDATE item SET fields = NULL WHERE id = ?", (unread,))
+                cited = (ready, blocked, unread)
+                self.assertEqual(sd_ship_body.open_cited(connection, lead, repo, cited, (), ""), (ready,))
+                # A park whose record does not read holds, as a block does: the lane closes none on its own.
+                self.assertEqual(sd_ship_body.blocked_cited(connection, lead, repo, cited, (), ""), (blocked, unread))
+                with self.assertRaises(ship.Refusal) as caught:
+                    sd_ship_body.refuse_left_open(connection, lead, repo, ("example",), f"Fix sd:{ready}", "", (),
+                                                  True)
+        self.assertEqual(caught.exception.workflow["blocker"]["code"], "closing_set_incomplete")
+
+
 class ClosableKindTests(unittest.TestCase):
     def test_the_closable_kinds_are_kinds_the_schema_allows(self):
         """sd:7004: `personal` left `item.kind`, so a merge closes no such row."""

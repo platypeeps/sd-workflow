@@ -215,7 +215,7 @@ class Claim(Case):
             self.assertEqual(queued["scope"], build.DRAFT)
             designs[case] = (item, queued["id"])
         parked, waits, free = (designs[case][0] for case in ("parked", "waits", "free"))
-        workflow.edit_item(self.db, parked, {"parked_at": "2026-11-28T00:00:00+00:00"}, who="operator",
+        workflow.edit_item(self.db, parked, {"parked": True}, who="operator",
                            park_reason="hold")
         transition(self.db, done, "ready", who="operator")
         workflow.edit_item(self.db, waits, {"blocked_by": [done]}, who="operator")
@@ -228,7 +228,7 @@ class Claim(Case):
         self.assertEqual([rows[case]["status"] for case in ("parked", "waits")], ["cancelled", "cancelled"])
         self.assertIn(f"item {parked} is parked: Parked by operator: hold", rows["parked"]["result"])
         self.assertIn(f"item {waits} waits on sd:{done}", rows["waits"]["result"])
-        self.assertIsNotNone(self.db.execute("SELECT parked_at FROM item WHERE id = ?", (parked,)).fetchone()[0])
+        self.assertEqual(self.db.execute("SELECT status FROM item WHERE id = ?", (parked,)).fetchone()[0], "parked")
 
     def test_a_draft_counts_against_the_machine_cap_only(self):
         """A draft holds no branch: it takes one machine slot, no repository slot."""
