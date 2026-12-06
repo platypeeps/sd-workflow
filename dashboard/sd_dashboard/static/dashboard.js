@@ -61,7 +61,7 @@
           input && value === input.dataset.initialValue) { return; }
       values[key] = value;
     });
-    ["priority", "due", "repo", "parked_at"].forEach(function (key) {
+    ["priority", "due", "repo"].forEach(function (key) {
       if (Object.prototype.hasOwnProperty.call(values, key) && values[key] === "") {
         values[key] = null;
       }
@@ -70,6 +70,7 @@
       values.priority = Number(values.priority);
     }
     if (values.correct !== undefined) { values.correct = values.correct === "true"; }
+    if (values.parked !== undefined) { values.parked = values.parked === "true"; }
     if (action === "/api/contributions/acknowledge") {
       values.event_ids = Array.from(form.querySelectorAll('[name="event_ids"]')).map(function (input) { return input.value; });
     }
