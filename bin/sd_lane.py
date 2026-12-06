@@ -2300,11 +2300,12 @@ def merged_by_hand(root: pathlib.Path, entry: dict[str, Any], receipts: list[dic
 
 
 def enqueue_order(connection: Any, repository: str) -> dict[str, int]:
-    """Each entry id's first row id: the order the hub took the entries in, which no clock and no `move` changes."""
-    prefix = f"{KEY_PREFIX}{repository}:"
-    return {row["key"][len(prefix):]: row["first"] for row in connection.execute(
-        "SELECT key, MIN(id) AS first FROM state WHERE kind = 'checkpoint' AND key >= ? AND key < ? GROUP BY key",
-        _key_range(prefix)).fetchall()}
+    """Each entry id's first row id: the order the hub took the entries in, which no clock and no `move` changes.
+
+    `sd_db.workflow.lane_enqueue_order` reads it, so a hotfix edit places an entry by the same order."""
+    require_sd_db()
+    from sd_db.workflow import lane_enqueue_order  # noqa: PLC0415
+    return lane_enqueue_order(connection, repository)
 
 
 #: The days the Queue page's wait and gate times read back (pack sd:6006).

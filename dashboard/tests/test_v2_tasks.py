@@ -1401,6 +1401,17 @@ change('det-hotfix', 'off'); await flush();""", self.HOT_ECHO)
   const item = { id: row.id, status: row.status, priority: row.priority, due: row.due, recurrence: row.recurrence, title: row.title, kind: row.kind, repo: row.repo_path, fields };
   return [200, { item, notes: [], revision: String(window.WROTE % 10).repeat(64) }]; }"""
 
+    def test_undo_of_hot_writes_off_through_the_item_edit(self):
+        """Review of sd:12719 round 3: Undo of Hot is the item edit with `hotfix: off`, the write whose
+        `edit_item` places the waiting lane entry again (`place_marked`); it posts nothing else."""
+        plan = self.ids["plan"]
+        self.row("plan")["hotfix"] = "off"
+        out = self.run_page(self.CHANGE + f"""open({plan}); await flush();
+change('det-hotfix', 'hot'); await flush(); await lastUndo().undo(); await flush();""", self.HOT_ECHO)
+        bodies = [(p[0], {k: v for k, v in p[1].items() if k != "revision"}) for p in out["posts"]]
+        self.assertEqual(bodies, [(f"/api/items/{plan}", {"hotfix": "hot"}), (f"/api/items/{plan}", {"hotfix": "off"})])
+        self.assertIn(f"Edit undone · #{plan}", [t[0] for t in out["toasts"]])
+
     def test_the_hotfix_field_shows_the_edit_readback_before_the_rows_are_read(self):
         """Review of sd:12719, blocker 4: `absorb` folded the write's readback but not its `fields.hotfix`, so until
         fresh rows came the control kept the old mark. The readback alone now sets it, Hot and then Off."""

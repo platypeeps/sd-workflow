@@ -184,12 +184,22 @@ def lane_store(connection: sqlite3.Connection, repository: str, entry: dict[str,
                        (f"{LANE_PREFIX}{repository}:{entry['id']}", now(), json.dumps(entry, sort_keys=True)))
 
 
-def place_marked(connection: sqlite3.Connection, entries: list[dict[str, Any]], entry: dict[str, Any]) -> None:
-    """Read every pending entry's hotfix mark into its `hotfix` key, then place pending `entry` (`place_hot`).
+def lane_enqueue_order(connection: sqlite3.Connection, repository: str) -> dict[str, int]:
+    """Each lane entry id's first row id: the order the hub took the entries in (`sd_lane.enqueue_order`)."""
+    prefix = f"{LANE_PREFIX}{repository}:"
+    return {row["key"][len(prefix):]: row["first"] for row in connection.execute(
+        "SELECT key, MIN(id) AS first FROM state WHERE kind = 'checkpoint' AND key >= ? AND key < ? GROUP BY key",
+        (prefix, prefix[:-1] + ";")).fetchall()}
 
-    `sd_lane.add_entry` runs it on the entry it appends, and an edit of the mark on the item whose entry is
-    pending (`_replace_lane_entries`). A hot entry goes behind the hot entries that lead; one no longer hot
-    that still sits ahead of a hot entry goes behind them too. A read that fails raises: nothing is written."""
+
+def place_marked(connection: sqlite3.Connection, entries: list[dict[str, Any]], entry: dict[str, Any],
+                 order: dict[str, int] | None = None) -> None:
+    """Read every pending entry's hotfix mark into its `hotfix` key, then place pending `entry`.
+
+    `sd_lane.add_entry` runs it on the entry it appends, and an edit of the mark, Undo's too, on the item whose
+    entry is pending (`_replace_lane_entries`), which passes the hub's enqueue `order`. A hot entry goes behind
+    the hot entries that lead (`place_hot`); one no longer hot goes back behind them, among the ordinary
+    entries by that order (`place_unmarked`). A read that fails raises: nothing is written."""
     pending = [row for row in entries if row.get("status") == "pending"]
     ids = sorted({item for row in pending if type(item := row.get("item")) is int})
     marks = {row["id"]: mark for row in connection.execute(
@@ -202,8 +212,25 @@ def place_marked(connection: sqlite3.Connection, entries: list[dict[str, Any]], 
     rows = _pending_order(entries)
     if entry not in rows:  # a running entry keeps its claim and its place
         return
-    if entry.get(HOTFIX) or any(row.get(HOTFIX) for row in rows[rows.index(entry) + 1:]):
+    if entry.get(HOTFIX):
         place_hot(entries, entry)
+    elif order is not None and entry.get("id") in order:
+        place_unmarked(entries, entry, order)
+
+
+def place_unmarked(entries: list[dict[str, Any]], entry: dict[str, Any], order: dict[str, int]) -> None:
+    """Move pending `entry`, no longer hot, behind the leading hot entries and before the first ordinary entry the
+    hub took after it (`order`), keeping the pending positions as slots, as `place_hot` does."""
+    rows = _pending_order(entries)
+    slots = [row.get("position") for row in rows]
+    rows.remove(entry)
+    lead = next((index for index, row in enumerate(rows) if not row.get(HOTFIX)), len(rows))
+    mine = order[entry["id"]]
+    at = next((index for index in range(lead, len(rows))
+               if not rows[index].get(HOTFIX) and order.get(str(rows[index].get("id")), mine + 1) > mine), len(rows))
+    rows.insert(at, entry)
+    for row, slot in zip(rows, slots, strict=True):
+        row["position"] = slot
 
 
 def _pending_order(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -238,7 +265,7 @@ def _replace_lane_entries(connection: sqlite3.Connection, item: int) -> None:
         entry = next((row for row in entries if row["id"] == body.get("id")), None)
         if entry is None or entry.get("status") != "pending":
             continue
-        place_marked(connection, entries, entry)
+        place_marked(connection, entries, entry, lane_enqueue_order(connection, repository))
         for row in entries:
             if before.get(row["id"]) != json.dumps(row, sort_keys=True):
                 lane_store(connection, repository, row)
