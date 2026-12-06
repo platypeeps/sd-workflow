@@ -1593,7 +1593,8 @@ def queue_again(connection, items: list[int], *, who: str, finding: str = "",
             unpark(connection, item)
         leads, fixes, fresh = [], [], []
         held: set[int] = set()
-        split_off: set[int] = set()  # left behind by a hand split of a lane-failed bundle (sd:12374)
+        # Left behind by a hand split of a lane-failed bundle, each with that bundle's branch (sd:12374).
+        split_off: dict[int, str] = {}
         # Each lane-failed run this press split, and every member of its bundle: the split settled each, so a
         # later one of them is done, whatever the order (review of build/sd-1306).
         freed: dict[str, set[int]] = {}
@@ -1642,9 +1643,10 @@ def queue_again(connection, items: list[int], *, who: str, finding: str = "",
                     members = []
                     # Its lead rides another lane entry after a hand split: this item builds alone, fresh, its
                     # in_progress the failed bundle's, not that entry's (sd:12374).
-                    if (rides_elsewhere(connection, state["item"], state["run"]["branch"])
+                    # Its lead's own entry holds its work, live or waiting on Retry (`held_elsewhere`).
+                    if (held_elsewhere(connection, state["item"], state["run"]["branch"])
                             and not rides_elsewhere(connection, item, state["run"]["branch"])):
-                        split_off.add(item)
+                        split_off[item] = state["run"]["branch"]
                 if item in [member["item"] for member in members]:
                     fixes += [] if state["run"] in fixes else [state["run"]]
                     continue
@@ -1739,11 +1741,13 @@ def queue_again(connection, items: list[int], *, who: str, finding: str = "",
                 # the press's transaction: set ready by hand first, auto-pickup queued it without the finding
                 # (sd:12051). `queue` still refuses one a build owns or a run holds, and that undoes this. Its
                 # lane entry or open pull request holds its work: a fresh build from main is empty (sd:11980).
-                # A split-off item's own work is held the same way, finding or not: its open pull request, or a
-                # live lane entry on any branch, the old bundle's included (a lane Retry). Its failed entry is the
-                # split's and holds nothing (lead review of sd:12374).
+                # A split-off item's own work is held the same way, finding or not: its open pull request, a
+                # live lane entry on any branch, the old bundle's included (a lane Retry), or an entry of its own
+                # elsewhere that failed and waits on Retry or Fix. The old bundle's failed entry is the split's and
+                # holds nothing (lead review of sd:12374).
                 if state["item"]["status"] == "in_progress" and (
                         (item in split_off and (rides_elsewhere(connection, item, None)
+                                                or held_elsewhere(connection, item, split_off[item])
                                                 or _pull_waits(connection, item)))
                         or (finding and item not in split_off
                             and (lane_waits(connection, item) or _pull_waits(connection, item)))):
@@ -3997,6 +4001,7 @@ def _rebuild(connection, read: dict, reason: str, stamp: str, base: str, entry: 
                  f"entry was not handed back: {refusal}. Retry or Fix it on Queue.")
         return
     _hand_back(connection, key, found, read["id"], who="build", by="a conflict rebuild", stamp=stamp)
+    _detach(connection, _split_away(connection, read), who="build", run=read["id"])
     _leave(connection, behind, who="build", run=read["id"], parked=True,
            note=f"left the rebuild of build run {read['id']}: it waits on an item of its bundle")
     _send_back(connection, members, finding, stamp, who="build",
@@ -4109,15 +4114,42 @@ def _sent_back(connection, read: dict) -> list[dict]:
     A member whose item a newer build owns (`_current`) is that build's: its `in_progress` is not this bundle's,
     so Fix, a conflict rebuild and the Build path's split never move or park it (review of build/sd-1306)."""
     lead = read["build"]
+    members = [member for member in _send_back_candidates(connection, read)
+               if not held_elsewhere(connection, member["item"], read["branch"])]
+    return members if members and members[0]["id"] == lead else []
+
+
+def _send_back_candidates(connection, read: dict) -> list[dict]:
+    """Each `done` member of `read`'s bundle whose item is still `in_progress` and that no newer build owns, the
+    lead first: what a send-back may take, before a hand split takes some away (`_split_away`)."""
     # A member parked by hand is in_progress under its park: it stays in, so `_waiting` names the park and Fix
     # refuses, rather than leave the member out of its bundle with no word (sd:11275). So does one whose park
     # record does not read (`parked`): it fails closed, held as a park by hand.
-    members = [member for member in _members(connection, lead, "done")
-               if writes.status_under_park(connection.execute(
-                   "SELECT status, fields FROM item WHERE id = ?", (member["item"],)).fetchone())
-               in ("in_progress", writes.PARKED)
-               and _current(connection, member) and not rides_elsewhere(connection, member["item"], read["branch"])]
-    return members if members and members[0]["id"] == lead else []
+    return [member for member in _members(connection, read["build"], "done")
+            if writes.status_under_park(connection.execute(
+                "SELECT status, fields FROM item WHERE id = ?", (member["item"],)).fetchone())
+            in ("in_progress", writes.PARKED)
+            and _current(connection, member)]
+
+
+def _split_away(connection, read: dict) -> list[dict]:
+    """The members of `read`'s bundle a hand split moved to a lane entry of their own (`held_elsewhere`): a send-back
+    leaves them out (`_sent_back`), and `_detach` takes them out of the bundle (lead review of sd:12374)."""
+    return [member for member in _send_back_candidates(connection, read)
+            if held_elsewhere(connection, member["item"], read["branch"])]
+
+
+def _detach(connection, members: list[dict], *, who: str, run: str) -> None:
+    """Each of `members` leaves its bundle (`ALONE`), so no later run of the bundle runs or delivers it; its item
+    stays as it is, the other lane entry's. No `LEFT_OUT`: that would hold the bundle's branch for good (`split`),
+    and the bundle's own work goes on there (lead review of sd:12374)."""
+    stamp = clock()
+    for member in members:
+        connection.execute("UPDATE build SET status = 'cancelled', ended = ?, result = ? WHERE id = ?",
+                           (stamp, f"{ALONE}{who}: split from build run {run} onto its own lane entry",
+                            member["id"]))
+        add_note(connection, member["item"], "comment",
+                 f"Build {member['id']} left its bundle: a lane entry on another branch holds its work")
 
 
 def rides_elsewhere(connection, item: int, branch: str | None) -> bool:
@@ -4125,6 +4157,23 @@ def rides_elsewhere(connection, item: int, branch: str | None) -> bool:
     entry, so a send-back of `branch`'s bundle would build it twice (sd:12374). `branch` None: any live entry."""
     return any(entry.get("status") in reads.LANE_LIVE and isinstance(entry.get("branch"), str)
                and entry["branch"] != branch for _key, _first, entry in reads.item_lane_entries(connection, item))
+
+
+def held_elsewhere(connection, item: int, branch: str) -> bool:
+    """Whether a lane entry on a branch other than `branch` holds `item`'s work: a live one, or that branch's newest
+    uncancelled entry failed or skipped, which waits on its Retry or Fix (lead review of sd:12374). `branch`'s own
+    entries are the bundle's: its failed one is the split's and holds nothing here. An entry whose branch does not
+    read holds while its status does (fails closed)."""
+    newest: dict[str, str | None] = {}
+    for _key, _first, entry in reads.item_lane_entries(connection, item):
+        status, on = entry.get("status"), entry.get("branch")
+        if not isinstance(on, str):
+            if status in LANE_HOLDS:
+                return True
+            continue
+        if on != branch and status != "cancelled":
+            newest[on] = status
+    return any(status in LANE_HOLDS for status in newest.values())
 
 
 def _send_back(connection, members: list[dict], finding: str, stamp: str, *, who: str, why: str, result: str,
@@ -4275,8 +4324,9 @@ def lane_fix(connection, run: str, finding: str, *, who: str) -> list[int]:
     handed back to the builder first. The caller holds the transaction and checked the lead's revision. A state
     `lane_fix_check` refuses is `BuildRefused` and writes nothing."""
     members, key, entry = lane_fix_check(connection, run)
-    _leave(connection, _sendable(connection, dict(connection.execute("SELECT * FROM runner_run WHERE id = ?",
-                                                                     (run,)).fetchone()))[1],
+    read = dict(connection.execute("SELECT * FROM runner_run WHERE id = ?", (run,)).fetchone())
+    _detach(connection, _split_away(connection, read), who=who, run=run)
+    _leave(connection, _sendable(connection, read)[1],
            who=who, run=run, parked=True, note=f"left Fix of build run {run}: it waits on an item of its bundle")
     stamp = clock()
     _hand_back(connection, key, entry, run, who=who, by="Fix", stamp=stamp)

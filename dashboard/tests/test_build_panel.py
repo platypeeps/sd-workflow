@@ -994,6 +994,94 @@ class LaneFix(Fixture):
                     self.assertEqual(item_state(self.connection, left)["item"]["status"], "in_progress")
                     self.assertEqual(self.builds_of(left), before)
 
+    def hand_entry(self, ident, item, branch, status, closes=None):
+        """A lane entry on a hand-built `branch`, as `sd-ship lane enqueue` writes one for a hand split."""
+        with self.connection:
+            self.connection.execute(
+                "INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
+                (f"lane:v1:example/repo:{ident}", clock(), json.dumps(
+                    {"id": ident, "item": item, "closes": closes or [item], "branch": branch, "status": status,
+                     "expected_head": "b" * 40, "reason": "local review blocking: 1/1 completed"})))
+
+    def test_a_split_member_whose_own_branch_failed_in_the_lane_is_not_rebuilt_from_main(self):
+        """Lead review of sd:12374, B1: the split guard read live entries only. The member left behind had its own
+        hand-built branch enqueued, and that entry failed: its work sits there, waiting on Retry or Fix. A press,
+        with a finding or without, built it fresh from main. It refuses and writes nothing."""
+        for finding in ("", "fix the lane's blocker"):
+            with self.subTest(finding=finding):
+                with self.connection:  # each pass claims a bundle of its own
+                    self.connection.execute("UPDATE build SET status = 'cancelled' WHERE status = 'queued'")
+                lead, rider, left = items = [self.ready(), self.ready(), self.ready()]
+                self.lane_failed(items, ident=f"e-failed-{lead}")
+                self.hand_entry(f"e-split-{lead}", lead, f"lead/sd-{lead}", "pending", [lead, rider])
+                self.hand_entry(f"e-own-{left}", left, f"hand/sd-{left}", "failed")
+                before = self.builds_of(left)
+                with self.assertRaisesRegex(build.BuildRefused, "open pull request holds its work"):
+                    build.queue_again(self.connection, [left], who="operator", finding=finding)
+                self.assertEqual(item_state(self.connection, left)["item"]["status"], "in_progress")
+                self.assertEqual(self.builds_of(left), before)
+
+    def test_fix_detaches_a_member_split_onto_another_entry_from_the_bundle(self):
+        """Lead review of sd:12374, B2: Fix left a member split by hand onto another lane entry out of its send-back,
+        but its build row stayed in the bundle, done, so the bundle's next run still ran with it. Fix detaches it
+        (`ALONE`). Its commits stay on the bundle's branch, so the claim's round-21 guard (`_strays`) blocks the
+        bundle rather than ship them twice, and names Build to build the others fresh."""
+        # Class pass: a split entry that failed holds the member's work as a live one does (`held_elsewhere`).
+        for split in ("pending", "failed"):
+            with self.subTest(split=split):
+                with self.connection:  # each pass claims a bundle of its own
+                    self.connection.execute("UPDATE build SET status = 'cancelled' WHERE status = 'queued'")
+                lead, rider, left = items = [self.ready(), self.ready(), self.ready()]
+                run = self.lane_failed(items, ident=f"e-failed-{lead}")
+                self.hand_entry(f"e-split-{rider}", rider, f"lead/sd-{rider}", split)
+                fixed = build.lane_fix(self.connection, run["id"], "fix the lane's blocker", who="operator")
+                self.assertEqual(sorted(fixed), [lead, left])
+                row = self.connection.execute("SELECT status, result FROM build WHERE item = ? AND parent = ?",
+                                              (rider, run["build"])).fetchone()
+                self.assertTrue((row["result"] or "").startswith(build.ALONE), dict(row))
+                self.assertEqual(item_state(self.connection, rider)["item"]["status"], "in_progress",
+                                 "the split entry delivers it; the bundle no longer moves it")
+                self.assertIsNone(build.claim(self.connection, owner="fixture",
+                                              root=self.path.parent / "worktrees", **IDLE))
+                blocked = self.connection.execute("SELECT status, result FROM build WHERE id = ?",
+                                                  (run["build"],)).fetchone()
+                self.assertEqual(blocked["status"], "blocked")
+                self.assertIn(f"sd:{rider} left the bundle after it queued", blocked["result"])
+
+    def test_a_press_of_a_member_whose_lead_split_entry_failed_builds_it_alone(self):
+        """Lead review of sd:12374, class pass: the split read its lead's live entry only. Once the lead's own
+        entry failed, waiting on its Retry, the member left behind was no longer split off: without a finding the
+        press refused it as in_progress. The lead's failed entry holds its work too, so the member builds alone."""
+        for finding in ("", "fix the lane's blocker"):
+            with self.subTest(finding=finding):
+                with self.connection:  # each pass claims a bundle of its own
+                    self.connection.execute("UPDATE build SET status = 'cancelled' WHERE status = 'queued'")
+                lead, rider, left = items = [self.ready(), self.ready(), self.ready()]
+                run = self.lane_failed(items, ident=f"e-failed-{lead}")
+                self.hand_entry(f"e-split-{lead}", lead, f"lead/sd-{lead}", "failed", [lead, rider])
+                queued = build.queue_again(self.connection, [left], who="operator", finding=finding)
+                self.assertEqual([row["item"] for row in queued], [left])
+                self.assertNotIn(run["build"], [row["id"] for row in queued], "a fresh build, not the bundle's")
+                self.assertEqual(self.builds_of(rider), 1)
+
+    def test_a_conflict_rebuild_detaches_a_member_split_onto_another_entry(self):
+        """Lead review of sd:12374, B2's second path: the lane's conflict rebuild reads the same send-back as Fix
+        (`_sendable`), so a member split by hand onto another entry stayed in the bundle, done, as well."""
+        lead, rider, left = items = [self.ready(), self.ready(), self.ready()]
+        run = self.claimed(items)
+        build.write(self.connection, run["id"], step="enqueuing")
+        self.assertTrue(build.enqueued(self.connection, run["id"]))
+        self.entry(run, "failed", lead, f"e-failed-{lead}")
+        self.hand_entry(f"e-split-{rider}", rider, f"lead/sd-{rider}", "pending")
+        reason = f"lane entry e-failed-{lead} failed: merging origin/main into {run['branch']} conflicts"
+        self.assertTrue(build.lane_failed(self.connection, build.run(self.connection, run["id"]), reason))
+        self.assertEqual(sorted(row["item"] for row in self.connection.execute(
+            "SELECT item FROM build WHERE status = 'queued' AND scope = 'build'")), [lead, left])
+        row = self.connection.execute("SELECT status, result FROM build WHERE item = ? AND parent = ?",
+                                      (rider, run["build"])).fetchone()
+        self.assertTrue((row["result"] or "").startswith(build.ALONE), dict(row))
+        self.assertEqual(item_state(self.connection, rider)["item"]["status"], "in_progress")
+
     def test_fix_is_off_for_a_branch_no_build_run_holds_and_for_a_lead_that_moved_on(self):
         self.assertEqual(builds.lane_fix_state(self.connection, "build/night"),
                          {"allowed": False, "reason": "no build run holds branch build/night; send the finding to the "
