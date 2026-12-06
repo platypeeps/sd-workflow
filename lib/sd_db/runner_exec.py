@@ -798,7 +798,7 @@ def inventory(connection, *, screen, item=None, home=None):
     except workflow.WorkflowError as error:
         return {"configured": False, "message": str(error), "entries": [], "rejected": [], "items": []}
     selected = item or current["system_item"]
-    items = [dict(row) for row in connection.execute("SELECT id,title,repo FROM item WHERE repo IS NOT NULL AND parked_at IS NULL ORDER BY id DESC LIMIT 200")]
+    items = [dict(row) for row in connection.execute("SELECT id,title,repo FROM item WHERE repo IS NOT NULL AND status != 'parked' ORDER BY id DESC LIMIT 200")]
     state = workflow.item_state(connection, selected) if selected else None
     builds = [runner.queue_state(connection, row["id"]) for row in connection.execute("SELECT id FROM build WHERE item=? ORDER BY id DESC LIMIT 20", (selected,))] if selected else []
     try:

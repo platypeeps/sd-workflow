@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 
 from sd_db import repos, workflow
+from sd_db.writes import parked_since
 
 from .markup import Markup, join, tag
 
@@ -81,12 +82,13 @@ def _status_control(connection, item_id, row, revision, statuses=None):
 def _unpark_control(item_id, row, revision):
     # sd:3007: the nightly prune parks an untouched P4 item; this brings it back. A writing piece revives
     # through its own control in `writing_controls`, which moves its file.
-    if not row["parked_at"] or row["piece"] is not None:
+    since = parked_since(row)
+    if not since or row["piece"] is not None:
         return Markup("")
     return tag("section", tag("h2", "Parked"),
-        tag("p", f"Parked {row['parked_at'][:10]}: this item is off Today and the task lists. "
-                 "Unpark brings it back with its fields and history.", class_="hint"),
-        form(f"/api/items/{item_id}", tag("input", type="hidden", name="parked_at", value=""),
+        tag("p", f"Parked {since[:10]}: this item is off Today and the task lists. "
+                 "Unpark brings it back to the status it left, with its fields and history.", class_="hint"),
+        form(f"/api/items/{item_id}", tag("input", type="hidden", name="parked", value="false"),
              label="Unpark", command=f"sd task edit {item_id} --unpark", revision=revision, compact=True),
         class_="control-panel")
 

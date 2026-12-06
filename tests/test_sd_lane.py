@@ -1327,6 +1327,24 @@ class Runner(Lane):
         sd_lane.run_lane(self.repo, self.environ, self.ship)
         self.assertEqual([row["status"] for row in self.entries()], ["prepared"] * 3)
 
+    def test_a_run_reads_its_budget_from_the_environment_it_was_given(self) -> None:
+        """Lead review of sd:12683: `run_lane` read `sd.gate_check_seconds` from the process's own config, not the
+        environment it was given. At 9000 s there the budget is 600 s, so a 30-minute entry leaves room for one."""
+        config = sd_lane.sd_lib.machine_config_path(self.environ)
+        config.parent.mkdir(parents=True, exist_ok=True)
+        config.write_text(json.dumps({"config": {"sd": {"gate_check_seconds": "9000"}}}))
+        for item in (1, 2):
+            sd_lane.enqueue_entry(self.worktree(f"b{item}"), item, f"fix: {item}", self.body, self.environ, claim="deliver")
+        now = [0.0]
+
+        def slow(argv: list[str], log: pathlib.Path) -> dict:
+            now[0] += 30 * 60
+            return self.ship(argv, log)
+
+        with mock.patch.object(sd_lane, "clock", lambda: now[0]):
+            sd_lane.run_lane(self.repo, self.environ, slow)
+        self.assertEqual([call[4] for call in self.calls], ["1"])
+
     def test_a_refresh_waiting_during_an_entry_gets_the_lock_before_the_next(self) -> None:
         """sd:11207: a busy lane kept runner.lock across entries, so a waiting refresh timed out twice."""
         for item in (1, 2):
@@ -5192,8 +5210,9 @@ class WatchMine(SharedQueue):
         try:
             self.design_done(connection, item)
             build.queue_row(connection, item, who="design run x")
-            connection.execute("UPDATE item SET parked_at = '2026-11-30T12:30:00+00:00', fields = ? WHERE id = ?",
-                               ('{"work_kind": "design", "hand_park": "Parked by operator"}', item))
+            connection.execute("UPDATE item SET status = 'parked', fields = json_set(?, '$.park', json_object("
+                               "'from', status, 'at', '2026-11-30T12:30:00+00:00', 'hand', 'Parked by operator')) "
+                               "WHERE id = ?", ('{"work_kind": "design"}', item))
         finally:
             connection.close()
         lines: list[str] = []
@@ -5446,8 +5465,11 @@ class WatchMine(SharedQueue):
                                "WHERE id = ?", (self.build(lead)[0],))
             connection.execute("UPDATE build SET status = 'cancelled', ended = '2026-11-30T12:00:00+00:00', "
                                "result = ? WHERE id = ?", (result, self.build(member)[0]))
-            connection.execute("UPDATE item SET status = 'ready', parked_at = ? WHERE id = ?",
-                               ("2026-11-30T12:00:00+00:00" if parked else None, member))
+            connection.execute("UPDATE item SET status = 'ready' WHERE id = ?", (member,))
+            if parked:
+                connection.execute("UPDATE item SET status = 'parked', fields = json_set(COALESCE(fields, '{}'), "
+                                   "'$.park', json_object('from', 'ready', 'at', '2026-11-30T12:00:00+00:00')) "
+                                   "WHERE id = ?", (member,))
         finally:
             connection.close()
         sd_lane.add_entry(self.queue, {
@@ -11619,7 +11641,7 @@ class HostedParallel(Lane):
         now = [0.0]
 
         def ship(argv: list[str], log: pathlib.Path) -> dict:
-            now[0] += sd_lane.RUN_BUDGET_SECONDS + 1
+            now[0] += sd_lane.run_budget_seconds() + 1
             return self.ship(argv, log)
         with mock.patch.object(sd_lane, "clock", lambda: now[0]):
             answer = sd_lane.run_hosted(self.environ, ship, start=self.threaded(ship))
@@ -11692,9 +11714,14 @@ class HostedParallel(Lane):
 
 class Bounds(unittest.TestCase):
     def test_an_entry_started_inside_the_budget_ends_before_the_job_limit(self) -> None:
-        """sd:3481. The longest entry seen took 64.3 minutes; the lane-run job TERMs its runner at 120."""
-        longest_seen, job_limit = 64.3 * 60, 120 * 60
-        self.assertLess(sd_lane.RUN_BUDGET_SECONDS + longest_seen + sd_lane.POST_MERGE_SECONDS, job_limit)
+        """sd:3481, sd:12683. An entry runs its gate's bound and five minutes; the lane-run job TERMs at 180
+        minutes. At every gate bound the setting reads, one claimed at the budget's end still ends first."""
+        job_limit = 180 * 60
+        for gate in (600, sd_lane.sd_lib.GATE_CHECK_SECONDS, sd_lane.sd_lib.GATE_CHECK_MAX, 10 ** 6 - 1):
+            with mock.patch.object(sd_lane.sd_lib, "core_setting", return_value=str(gate)):
+                budget = sd_lane.run_budget_seconds()
+                self.assertGreater(budget, 0, gate)
+                self.assertLess(budget + sd_lane.entry_seconds() + sd_lane.POST_MERGE_SECONDS, job_limit, gate)
 
     def test_prepare_and_merge_bounds_cover_a_gates_slot_wait(self) -> None:
         """sd:2611: the gate under them queues for up to `GATE_SLOT_SECONDS` before its check starts."""
