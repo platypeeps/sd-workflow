@@ -25,6 +25,7 @@ which are not in the database, and passes them in.
 
 from __future__ import annotations
 
+import fnmatch
 import json
 import math
 import os
@@ -2606,6 +2607,23 @@ def _shared(named: set[str], files: set[str]) -> list[str]:
     return sorted(name for name in named if any(same(name, other) for other in files))
 
 
+#: Dashboard state and lane code: an item naming one of these builds alone, as bundles of them failed 3-8 review
+#: rounds each (sd:12662). A named path matches a pattern's trailing parts, each part by `fnmatchcase`.
+STATE_CODE = ("dashboard/sd_dashboard/v2/static/*.js", "lib/sd_db/build*.py", "lib/sd_db/retention.py",
+              "lib/sd_db/writing.py", "bin/sd_lane.py")
+
+
+def state_code(named: set[str]) -> list[str]:
+    """The files of `named` that are `STATE_CODE` (sd:12662): the full path, or a bare or partial one such as
+    `home.js` or `static/home.js`, matched part by part against a pattern's last parts (review of sd:12662).
+    ponytail: a bare `*.js` name in any repository reads as state code; it only keeps that item alone."""
+    def hit(name: str) -> bool:
+        parts = name.split("/")
+        return any(len(parts) <= len(pattern) and all(map(fnmatch.fnmatchcase, parts, pattern[-len(parts):]))
+                   for pattern in (pattern.split("/") for pattern in STATE_CODE))
+    return sorted(name for name in named if hit(name))
+
+
 def named_files(connection, item: int) -> set[str]:
     """The files `item`'s title and body name, compared exactly (sd:11326): its likely files in a bundle."""
     row = connection.execute("SELECT title, body FROM item WHERE id = ?", (item,)).fetchone()
@@ -2699,7 +2717,7 @@ def bundle_plan(connection, items: list[int], riders: Collection[int] = ()) -> l
     """Which of `items`, in order, one bundle takes, and why: `(item, joined, why)` up to and with the first item
     left out (sd:11326). The bundle takes `bundle_max` slots, a mechanical item half of one (sd:8992), and
     `bundle_max_low` while every member reads low risk (`risk`); a low item whose named files (`named_files`)
-    overlap the bundle's stops it. `riders`, the design rides that join it whatever its size, take no slot but
+    overlap the bundle's stops it, and an item naming `STATE_CODE` builds alone (sd:12662). `riders`, the design rides that join it whatever its size, take no slot but
     are members all the same: one that reads normal keeps the bundle at `bundle_max` (review of sd:11326).
 
     The first item always joins, whatever the caps, the riders and the files say: a plan that took none left
@@ -2711,6 +2729,7 @@ def bundle_plan(connection, items: list[int], riders: Collection[int] = ()) -> l
     plan: list[tuple[int, bool, str]] = []
     files: set[str] = set()
     capped = ""  # why a member keeps the bundle at `bundle_max`
+    alone = ""  # why the bundle's first item takes no other: it is state code (sd:12662)
     for ride in riders:
         low, why = risk(connection, ride, history) if low_cap > normal else (False, "")
         if not low and all_low and why:
@@ -2720,6 +2739,12 @@ def bundle_plan(connection, items: list[int], riders: Collection[int] = ()) -> l
         low, why = risk(connection, item, history) if low_cap > normal else (False, "")
         named = named_files(connection, item)
         shared = _shared(named, files)
+        own = state_code(named)
+        if plan and (alone or own):
+            plan.append((item, False, alone or f"it names {', '.join(own[:3])}, state code that builds alone"))
+            return plan
+        if own:
+            alone = f"sd:{item} names {', '.join(own[:3])}, state code that builds alone"
         if plan and low and shared:
             plan.append((item, False, f"it names {', '.join(shared[:3])}, already in the bundle"))
             return plan
