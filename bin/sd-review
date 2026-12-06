@@ -2917,8 +2917,8 @@ def review(
                        for row in rebutted], subject.scope != "planning",
                       followed(root, previous, subject.head) if previous else (),
                       base_check(root, subject, {provider.name for provider in chosen if reads_checkout(provider)}))
-        if any(not reads_checkout(provider) for provider in chosen if provider.name in result["reviewed_by"]):
-            result["covers_from"] = None  # a reader handed patches saw no whole file: no chain (sd:9769)
+        if not any(reads_checkout(provider) for provider in chosen if provider.name in result["reviewed_by"]):
+            result["covers_from"] = None  # only readers handed patches: none saw a whole file, no chain (sd:9769, sd:12530)
     finally:
         slot.give_back()  # sd:2523: on every exit; the gate below queues in its own pool
     # Shadow only (sd:2092): Jev's kind for each finding goes to its ledger and
