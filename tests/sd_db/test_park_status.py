@@ -507,6 +507,7 @@ class TheParkedStatusMigration(SchemaCase):
         raw.commit()
         raw.close()
         self.migrate_through(self.VERSION)
+        migrate(self.path)  # the later files: the library opens only the latest schema
         connection = connect(self.path, write=True)
         self.addCleanup(connection.close)
         rows = [(row["status"], json.loads(row["fields"]) if row["fields"] else None)
@@ -531,6 +532,7 @@ class TheParkedStatusMigration(SchemaCase):
         raw.commit()
         raw.close()
         self.migrate_through(self.VERSION)
+        migrate(self.path)  # the later files: the library opens only the latest schema
         connection = connect(self.path, write=True)
         self.addCleanup(connection.close)
         self.assertEqual([(row["status"], json.loads(row["fields"] or "null"))
@@ -570,6 +572,7 @@ class TheParkedStatusMigration(SchemaCase):
         notes = raw.execute("SELECT COUNT(*) FROM note").fetchone()[0]
         raw.close()
         self.assertEqual(self.migrate_through(self.VERSION).applied, [self.VERSION])
+        migrate(self.path)  # the later files: the library opens only the latest schema
         connection = connect(self.path, write=True)
         self.addCleanup(connection.close)
         rows = [(row["status"], json.loads(row["fields"]) if row["fields"] else None, row["updated_at"])

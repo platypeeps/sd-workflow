@@ -8,7 +8,7 @@
 --
 --   BEGIN;
 --   ALTER TABLE provider DROP COLUMN fallback_rank;
---   PRAGMA user_version = 56;
+--   PRAGMA user_version = 57;
 --   COMMIT;
 
 ALTER TABLE provider ADD COLUMN fallback_rank INTEGER;
