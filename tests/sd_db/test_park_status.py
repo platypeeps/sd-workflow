@@ -201,6 +201,20 @@ class ParkStatus(Case):
         edit_item(self.db, item, {"parked": False}, who="operator")
         self.assertEqual(self.raw([item]), ["blocked"])
 
+    def test_the_undo_of_a_close_from_a_park_reopens_it_parked(self):
+        """Lead review of build/sd-3003: complete a parked task, then Undo. The Undo sends `parked` with the park the
+        close left, and a done item does not park, so the task stayed done. It reopens to the status its park left,
+        then parks with that record."""
+        item = self.item(kind="task", status="planning")
+        edit_item(self.db, item, {"parked": True}, who="operator", park_reason="hold")
+        first = park_of(self.db, item)
+        closed = change_status(self.db, item, "done", who="operator")
+        self.assertEqual(self.raw([item]), ["done"])
+        change_status(self.db, item, "parked", who="operator", restore=closed["left_park"])
+        self.assertEqual((self.raw([item]), park_of(self.db, item)), (["parked"], first))
+        edit_item(self.db, item, {"parked": False}, who="operator")
+        self.assertEqual(self.raw([item]), ["planning"])
+
     def test_a_park_from_ready_still_unparks_to_ready_and_a_plain_move_answers_no_park(self):
         item = self.item(kind="task")
         self.assertNotIn("left_park", change_status(self.db, item, "planning", who="operator"))
