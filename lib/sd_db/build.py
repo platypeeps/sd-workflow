@@ -2141,8 +2141,10 @@ def pickup(connection, available: dict, *, now: str | None = None) -> list[int]:
 
 #: How long an in_progress item no live build holds and no note touched stays claimed (sd:11251).
 STALE_CLAIM_SECONDS = 2 * 3600
-#: A hand claim that gave a reason: `<status> -> in_progress by <who>: <reason>`, `who` not a build's.
-HAND_CLAIM = re.compile(r"-> in_progress by (\S+): \S")
+#: A claim's status note: `<status> -> in_progress by <who>[: <reason>]`; a hand claim's `who` is not a machine's.
+HAND_CLAIM = re.compile(r"-> in_progress by ([^\s:]+)(: \S)?")
+#: The actors whose claims are a build's or the lane's, never a hand claim.
+MACHINE_CLAIMANTS = ("build", "runner", "sd-ship")
 #: The lane entry ends that still hold an item: live, or failed or skipped and waiting on Retry or Fix.
 LANE_HOLDS = (*reads.LANE_LIVE, "failed", "skipped")
 
@@ -2152,7 +2154,10 @@ def _claim_held(connection, item: int, cutoff: str) -> bool:
 
     An owning build; a run of any of its builds open, or its standing build's ended `lane_failed` and
     waiting on Fix (`lane_fix_check`); a live lane entry, or its newest uncancelled one failed or skipped (Retry);
-    a note since `cutoff`; a hand claim with a reason; or its own pull request open (`_pull_waits`)."""
+    a note since `cutoff`; a hand claim with a reason; or its own pull request open (`_pull_waits`). A hand claim no
+    build followed holds too (sd:12399, sd:12567: a study run or a hand-opened PR has no build to watch), until
+    its linked pull request or a lane entry ends after it (`_ended_after`). Each of those is judged by its time
+    against the claim's: an end older than the claim says nothing of the work the claim began."""
     if connection.execute(
             f"SELECT 1 FROM build WHERE item = ? AND status IN ({', '.join('?' for _ in OWNING)}) UNION ALL "
             "SELECT 1 FROM note WHERE item = ? AND timestamp > ? LIMIT 1", (item, *OWNING, item, cutoff)).fetchone():
@@ -2168,10 +2173,86 @@ def _claim_held(connection, item: int, cutoff: str) -> bool:
     if lane_waits(connection, item):
         return True
     claim = connection.execute(
-        "SELECT body FROM note WHERE item = ? AND kind = 'status_change' AND body LIKE '%-> in_progress by %' "
-        "ORDER BY id DESC LIMIT 1", (item,)).fetchone()
+        "SELECT body, timestamp FROM note WHERE item = ? AND kind = 'status_change' "
+        "AND body LIKE '%-> in_progress by %' ORDER BY id DESC LIMIT 1", (item,)).fetchone()
     hand = HAND_CLAIM.search(claim["body"]) if claim else None
-    return bool(hand and hand[1] not in ("build", "runner", "sd-ship")) or _pull_waits(connection, item)
+    if hand and hand[1] not in MACHINE_CLAIMANTS and hand[2]:
+        return True
+    if _pull_waits(connection, item):
+        return True
+    if not hand or hand[1] in MACHINE_CLAIMANTS:
+        return False
+    # Strictly after, each: a build cancelled in the claim's second came before it (sd:12567).
+    # A build with no time reads as after the claim, and releases as before sd:12399.
+    return not _ended_after(connection, item, claim["timestamp"]) and not connection.execute(
+        "SELECT 1 FROM build WHERE item = ? AND (COALESCE(ended, started, queued_at) IS NULL "
+        "OR COALESCE(ended, started, queued_at) > ?) LIMIT 1", (item, claim["timestamp"])).fetchone()
+
+
+def _ended_after(connection, item: int, at: str) -> bool:
+    """Whether work of `item` that holds nothing now ended after `at`, a hand claim's time: one of its lane entries
+    took its present status since, or its linked pull request merged or closed since.
+
+    An end is dated by when its state began, not by its newest row: the lane stores a merged entry again when it
+    settles post-merge work, and the observer writes an ended state again on each sync. So a lane entry's end is
+    the oldest of the unbroken run of rows of its present status, and the pull request's the oldest of its
+    unbroken run of ended reads (checkpoints, else PR lane notes); the shadow's `merged_at` or `closed_at`, when
+    it reads, must be after `at` too, as a delayed sync first reads an old end late. A time that does not read is
+    after `at`: the end decides, as it did before the hand-claim hold."""
+    from . import contributions  # noqa: PLC0415 -- it imports this module
+
+    def after(stamp) -> bool:
+        try:
+            return datetime.fromisoformat(stamp) > datetime.fromisoformat(at)
+        except (TypeError, ValueError):
+            return True
+
+    def read(body, *path):
+        try:
+            value = json.loads(body)
+            for name in path:
+                value = value[name]
+            return value if isinstance(value, str) else None
+        except (TypeError, ValueError, KeyError, RecursionError):
+            return None
+
+    for key, _first, _entry in reads.item_lane_entries(connection, item):
+        rows = connection.execute("SELECT timestamp, body FROM state WHERE kind = 'checkpoint' AND key = ? "
+                                  "ORDER BY id DESC", (key,)).fetchall()
+        began = None
+        for row in rows:
+            if read(row["body"], "status") != read(rows[0]["body"], "status"):
+                break
+            began = row["timestamp"]
+        if after(began):
+            return True
+    try:
+        url = _pull_url(connection, item)
+    except SdDbError:
+        return False  # not reached: `_pull_waits` holds on a link that does not read
+    if url is None:
+        return False
+    seen = [(read(row["body"], "observation", "state"), row["timestamp"]) for row in connection.execute(
+        "SELECT timestamp, body FROM state WHERE kind = 'checkpoint' AND key = ? ORDER BY id DESC",
+        ("contribution:" + contributions._key("github:" + url),)).fetchall()]
+    if not seen or seen[0][0] is None:  # unread: the lane notes said it ended, as `_pull_waits` reads them
+        seen = [(note["state"], note["at"]) for note in reversed(contributions.lane_notes(connection, item, url))]
+    ended = None
+    for state, stamp in seen:
+        if state not in ("merged", "closed"):
+            break
+        ended = stamp
+    times = contributions._shadow_times(connection, url)
+    closed = times.get("merged_at") or times.get("closed_at")
+    return after(ended) and (not closed or after(closed))
+
+
+def _pull_url(connection, item: int) -> str | None:
+    """The item's contribution `pull_url`, normalised, or None when it links none; SdDbError when it does not read."""
+    from . import contributions  # noqa: PLC0415 -- it imports this module
+    row = connection.execute("SELECT fields FROM item WHERE id = ?", (item,)).fetchone()
+    linked = (contributions._metadata({"id": item, "fields": row["fields"]}) or {}).get("pull_url")
+    return contributions._url(linked) if linked else None
 
 
 def lane_waits(connection, item: int, lanes: dict | None = None) -> bool:
@@ -2186,20 +2267,18 @@ def lane_waits(connection, item: int, lanes: dict | None = None) -> bool:
                               or any(entry.get("status") in reads.LANE_LIVE for entry in standing)))
 
 
-def _pull_waits(connection, item: int) -> bool:
+def _pull_waits(connection, item: int) -> bool | None:
     """Whether the item's contribution `pull_url` is a pull request not yet merged or closed (sd:11521): a rebuild
     would open a second one. Its contribution observation, else its newest PR lane note, says the state; an unread
     pull request or metadata that does not read holds. Note text names no pull request: an unrelated PR a decision
-    cites, which no observer reads, would hold the claim for ever (lane review of sd:11521)."""
+    cites, which no observer reads, would hold the claim for ever (lane review of sd:11521). None: no linked PR."""
     from . import build_run, contributions  # noqa: PLC0415 -- both import this module
-    row = connection.execute("SELECT fields FROM item WHERE id = ?", (item,)).fetchone()
     try:
-        linked = (contributions._metadata({"id": item, "fields": row["fields"]}) or {}).get("pull_url")
-        if not linked:
-            return False
-        url = contributions._url(linked)
+        url = _pull_url(connection, item)
     except SdDbError:
         return True
+    if url is None:
+        return None
     state = build_run.pull_state(connection, url)
     if state is None:
         lanes = contributions.lane_notes(connection, item, url)
