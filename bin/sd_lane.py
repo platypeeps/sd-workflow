@@ -806,8 +806,8 @@ def add_entry(queue: Queue, entry: dict[str, Any],
         marks = hotfix_marks(hub["connection"], [row.get("item") for row in pending])
         for row in pending:
             row.pop("hotfix", None)
-            if marks.get(row.get("item")):
-                row["hotfix"] = marks[row.get("item")]
+            if mark := marks.get(row["item"]):
+                row["hotfix"] = mark
         if entry.get("hotfix"):
             place_hot(entries, entry)
         return entry
