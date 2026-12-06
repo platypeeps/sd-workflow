@@ -534,22 +534,28 @@ def record_accepted(operation: Any, proposal: dict, proposal_digest: str) -> int
 COMMIT_ID = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 
 
-def whole_finding(finding: dict) -> str:
-    """Every field of a finding but its reader's name, types kept: 1 is not True, a list is not its text."""
-    return json.dumps({name: value for name, value in finding.items() if name not in ("backend", "backends")},
-                      sort_keys=True, default=repr)
+#: What a finding is, for a carried rebuttal (sd:12739). The rest is wording: sd-review rewrites a repeat's
+#: `evidence` and `text`, adds `prior_blocker` and `prior_review`, and a reader may cite another `line`, so a
+#: match on every field never held. `same_blob` and `context_unchanged` fence the cited code instead.
+IDENTITY = ("path", "summary", "family", "severity", "instances")
+
+
+def finding_identity(finding: dict) -> str:
+    """The identity fields of a finding, types kept: 1 is not True, a list is not its text."""
+    return json.dumps({name: finding[name] for name in IDENTITY if name in finding}, sort_keys=True, default=repr)
 
 
 def same_finding(old: Any, new: Any) -> bool:
-    """sd:11974. One finding twice: every field equal, exactly, but the reader's name.
+    """sd:11974, sd:12739. One finding twice: path, summary, family, severity and instances equal, exactly.
 
-    A rebuttal answers the finding it was shown. A list of fields to compare left the others free to
-    differ, and folding whitespace made `f(' ')` equal `f('')`; either let a rebuttal clear a blocker
-    with another failing input (review rounds 4 and 5). A finding with no path or no summary is none."""
+    Folding whitespace made `f(' ')` equal `f('')` (review rounds 4 and 5), so the comparison is exact;
+    another failing input in the evidence of a finding on an unchanged file is the same rebutted finding
+    (sd:12739). A finding with no path or no summary is none.
+    """
     return (isinstance(old, dict) and isinstance(new, dict)
             and isinstance(new.get("path"), str) and bool(new["path"])
             and isinstance(new.get("summary"), str) and bool(new["summary"].strip())
-            and whole_finding(old) == whole_finding(new))
+            and finding_identity(old) == finding_identity(new))
 
 
 def same_blob(root: pathlib.Path, old: str, new: str, path: str) -> bool:
