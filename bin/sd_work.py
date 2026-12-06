@@ -298,13 +298,13 @@ def _edit_changes(args: argparse.Namespace) -> dict[str, Any]:
 
 
 def _park_changes(args: argparse.Namespace) -> dict:
-    """`--park` or `--unpark` as a `parked_at` change; `--reason` needs `--park` (sd:9520)."""
+    """`--park` or `--unpark` as a `parked` change; `--reason` needs `--park` (sd:9520, sd:11275)."""
     if getattr(args, "reason", None) is not None and not args.park:
         raise WorkRefusal("--reason needs --park")
     if args.unpark:
-        return {"parked_at": None}
+        return {"parked": False}
     if args.park:
-        return {"parked_at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")}
+        return {"parked": True}
     return {}
 
 
@@ -320,9 +320,9 @@ def _edit(workflow: Any, args: argparse.Namespace, connection: Any, who: str,
     reason = {"park_reason": args.reason} if args.reason is not None else {}
     result = workflow.edit_item(
         connection, args.item, changes, who=who, expected_revision=revision, **reason)
-    if before and before["parked_at"] and not args.json:
-        # `edit_item` keeps a parked item's first stamp (sd:5905).
-        print(f"already parked since {before['parked_at']}; not parked again")
+    if before and before["status"] == "parked" and not args.json:
+        # `edit_item` keeps a parked item's first park (sd:5905).
+        print("already parked; not parked again")
     if moved:
         _repo_landed(args, changes["repo"], result)
     return result, moved

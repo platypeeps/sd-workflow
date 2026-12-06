@@ -1053,7 +1053,7 @@ class LastRunLookup(unittest.TestCase):
         self.addCleanup(store.close)
         store.execute("UPDATE note SET timestamp = '2026-01-01T00:00:00+00:00' WHERE item = ?", (old,))
         for name in ("a parked item with no body line", "a parked item with its body line"):
-            store.execute("UPDATE item SET parked_at = '2026-01-01T00:00:00+00:00' WHERE id = ?", (cases[name],))
+            store.execute("UPDATE item SET status = 'parked', fields = json_set(COALESCE(fields, '{}'), '$.park', json_object('from', status, 'at', '2026-01-01T00:00:00+00:00')) WHERE id = ?", (cases[name],))
         store.commit()
         found = self.lookup()
         for name, item in cases.items():

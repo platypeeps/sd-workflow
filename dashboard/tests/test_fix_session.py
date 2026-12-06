@@ -283,7 +283,7 @@ class TheRefusals(FixCase):
         """Review round 3 of sd:11231: Fix starts a builder; like the Build it refuses a park by hand."""
         self.running()
         item = self.task()
-        workflow.edit_item(self.connection, item, {"parked_at": "2026-11-28T00:00:00+00:00"}, who="test",
+        workflow.edit_item(self.connection, item, {"parked": True}, who="test",
                            park_reason="hold")
         status, _, answer = self.fix(item)
         self.assertEqual(status, 400)

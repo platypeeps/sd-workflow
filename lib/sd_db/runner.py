@@ -102,8 +102,9 @@ def _item(connection, item: int, *, delivery=False) -> dict:
         raise RunnerRefused(f"item {item} needs a valid branch")
     if not result["remote"]:
         raise RunnerRefused(f"item {item} repository has no remote")
-    if result["status"] == "done" or (result["status"] == "ready_to_send" and not delivery):
-        raise RunnerRefused(f"item {item} is {result['status']}; reopen it explicitly before running")
+    status = writes.status_under_park(result)  # a park keeps the guard of the status it holds (sd:11275)
+    if status == "done" or (status == "ready_to_send" and not delivery):
+        raise RunnerRefused(f"item {item} is {status}; reopen it explicitly before running")
     return result
 
 
@@ -620,6 +621,9 @@ def requeue(connection, build: int, *, expected_revision: str, who) -> dict:
             raise RunnerRefused("build changed; refresh before requeuing")
         if why := requeue_refusal(current):
             raise RunnerRefused(why)
+        from . import build as builds  # build imports this module
+        # A requeue is a press: it lifts the park the cancel set, so its claim takes the item (sd:11275).
+        builds.unpark(connection, current["item"])
         connection.execute("UPDATE build SET status = 'queued', queued_at = ?, started = NULL, ended = NULL, result = ? WHERE id = ?",
                            (now(), f"requeued by {who}", build))
         return queue_state(connection, build)

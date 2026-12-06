@@ -522,10 +522,29 @@ class DropRound8(Repo):
 
     def test_a_member_moved_to_planning_stays_off_the_kept_branch(self):
         items, ids, run = self.bundle()
-        writes.transition(self.db, items[2], "planning", who="operator")
+        writes.transition(self.db, items[2], "planning", who="operator", unpark=True)
         work = self.drop(run, items[1])
         self.assertEqual(self.files(work), ["README", "a.txt"])
         self.assertNotIn(f"sd:{items[2]}", self.closes(work))
+
+
+class DropUnderAHandPark(Repo):
+    """Review of build/sd-3003: the drop sets aside a member that left the bundle; under a park by hand it read
+    `parked`, kept the status the build held and cleared the branch, so Unpark returned a blocked item no build
+    owns. It moves to ready under the park."""
+
+    def test_a_member_set_aside_under_a_hand_park_is_ready_under_it(self):
+        items, ids, run = self.bundle()
+        aside = items[2]
+        self.db.execute("UPDATE build SET status = 'cancelled', result = ? WHERE item = ?",
+                        (f"{build.ALONE}operator: {build.LEFT_OUT}{run['id']}", aside))
+        self.db.execute("UPDATE item SET status = 'parked', fields = json_set(COALESCE(fields, '{}'), '$.park', "
+                        "json_object('from', 'blocked', 'at', '2026-12-04T00:00:00+00:00', 'hand', "
+                        "'Parked by operator')) WHERE id = ?", (aside,))
+        self.drop(run, items[1])
+        row = self.db.execute("SELECT status, json_extract(fields, '$.park.from'), "
+                              "json_extract(fields, '$.park.hand') FROM item WHERE id = ?", (aside,)).fetchone()
+        self.assertEqual(tuple(row), ("parked", "ready", "Parked by operator"))
 
 
 class DropRound9(Repo):
@@ -585,8 +604,8 @@ class DropRound10(Repo):
         def moved(plan, done):
             real(plan, done)
             # Planning cancels its build; back to ready passes the press's own item check.
-            writes.transition(self.db, items[2], "planning", who="operator")
-            writes.transition(self.db, items[2], "ready", who="operator")
+            writes.transition(self.db, items[2], "planning", who="operator", unpark=True)
+            writes.transition(self.db, items[2], "ready", who="operator", unpark=True)
             return done
 
         with mock.patch.object(DROP, "split_branch", side_effect=moved), \
@@ -775,7 +794,7 @@ class DropRound15(Repo):
     def test_a_kept_member_whose_lead_left_the_queue_does_not_start_alone(self):
         items, ids, run = self.bundle()
         queued = DROP.drop_item(self.db, build, items[2], who="operator")
-        writes.transition(self.db, items[0], "planning", who="operator")
+        writes.transition(self.db, items[0], "planning", who="operator", unpark=True)
         for _ in range(4):  # the first claim refuses the planning lead and ends empty; the next ones go on
             claimed = self.claim()
             if claimed is None:
@@ -1280,7 +1299,7 @@ class Advisories(Repo):
     def test_a_member_gone_to_planning_stays_out_when_the_done_lead_drops(self):
         """Its transition cancels the member's blocked row too, the status the done lead's row now has."""
         items, ids, run = self.bundle()
-        writes.transition(self.db, items[2], "planning", who="operator", reason="not now")
+        writes.transition(self.db, items[2], "planning", who="operator", unpark=True, reason="not now")
         writes.transition(self.db, items[0], "done", who="operator", reason="landed by hand")
         self.delivers(items[0], "a.txt", "lead fixed\n")
         queued = DROP.drop_item(self.db, build, items[0], who="operator")
@@ -1290,8 +1309,8 @@ class Advisories(Repo):
         """Lead review: its old row stays cancelled after planning and back to ready, unqueued. The done lead's
         cancelled row must not admit it: the drop would replay its commits and queue it with the kept."""
         items, ids, run = self.bundle()
-        writes.transition(self.db, items[2], "planning", who="operator", reason="not now")
-        writes.transition(self.db, items[2], "ready", who="operator", reason="back")
+        writes.transition(self.db, items[2], "planning", who="operator", unpark=True, reason="not now")
+        writes.transition(self.db, items[2], "ready", who="operator", unpark=True, reason="back")
         writes.transition(self.db, items[0], "done", who="operator", reason="landed by hand")
         lead = self.next_lead()
         self.delivers(items[0], "a.txt", "lead fixed\n")
@@ -1304,8 +1323,8 @@ class Advisories(Repo):
         """No blocked member is left to keep: the old cancelled row is not one, so nothing replays."""
         items, ids, run = self.bundle()
         for item in items[1:]:
-            writes.transition(self.db, item, "planning", who="operator", reason="not now")
-            writes.transition(self.db, item, "ready", who="operator", reason="back")
+            writes.transition(self.db, item, "planning", who="operator", unpark=True, reason="not now")
+            writes.transition(self.db, item, "ready", who="operator", unpark=True, reason="back")
         writes.transition(self.db, items[0], "done", who="operator", reason="landed by hand")
         with self.assertRaisesRegex(DROP.DropRefused, "only open item"):
             DROP.drop_item(self.db, build, items[0], who="operator")
@@ -1423,7 +1442,7 @@ class DropWait(Repo):
         self.assertIsNone(self.claim(), "the lead waits")
         # The member it waits on leaves the bundle, unparked, as after a run (`_needed`); the lead holds, parked.
         self.assertTrue(runner.queue_state(self.db, member)["result"].startswith(build.ALONE))
-        self.assertIsNone(self.db.execute("SELECT parked_at FROM item WHERE id = ?", (items[2],)).fetchone()[0])
+        self.assertNotEqual(self.db.execute("SELECT status FROM item WHERE id = ?", (items[2],)).fetchone()[0], "parked")
         self.assertEqual(runner.queue_state(self.db, lead)["status"], "blocked")
         # Once the member is done, a Build of the lead is its Retry: the claim resumes the split branch. The Retry
         # lands a second after the drop, as it did under a loaded gate (sd:11471).
@@ -1472,7 +1491,7 @@ class DropWait(Repo):
                         (json.dumps({"blocked_by": [first]}), items[1]))
         self.assertIsNone(self.claim(), "the dropped item waits")
         self.assertEqual(runner.queue_state(self.db, alone)["status"], "blocked")
-        self.assertIsNone(self.db.execute("SELECT parked_at FROM item WHERE id = ?", (items[1],)).fetchone()[0],
+        self.assertNotEqual(self.db.execute("SELECT status FROM item WHERE id = ?", (items[1],)).fetchone()[0], "parked",
                           "a fresh build that waits is not parked")
         self.db.execute("UPDATE item SET status = 'done' WHERE id = ?", (first,))
         self.assertIn(items[1], [row["id"] for row in build.eligible(self.db)], "pickup takes it")
