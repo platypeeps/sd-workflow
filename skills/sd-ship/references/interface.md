@@ -56,7 +56,7 @@ Never allocate another review ID to reset spent passes or discard history.
   Under `repo.ci = local`, prepare runs its check as the local gate does, and its pass leaves a gate receipt.
   The merge gate at the same head and binding, within 30 minutes, reuses it, and the status says `(reused)`.
   Inputs outside the repository (external makefiles, tool files, machine state) are not bound; that window is the accepted residual risk.
-  The gate's bound is 7200 s in both, unless `--review-timeout` names one for prepare.
+  The gate's bound is `sd.gate_check_seconds` (unset 7200 s, at most 9000) in both, unless `--review-timeout` names one for prepare.
   A refusal returns `manualRequired: true`; it changes no protection and requests no reviewer.
 - `--watch --wait-seconds 900` starts one bounded fail-fast CI watcher.
   Its persisted start prevents another automatic watch on rerun.

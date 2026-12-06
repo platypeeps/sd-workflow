@@ -2355,7 +2355,7 @@ def gate_seconds(args: argparse.Namespace) -> int:
     `sd_lib.GATE_CHECK_SECONDS`; the reviewers' 1800-second default cut it
     short on a loaded machine where the merge gate would have passed.
     """
-    return getattr(args, "timeout", None) or sd_lib.GATE_CHECK_SECONDS
+    return getattr(args, "timeout", None) or sd_lib.gate_check_seconds()
 
 
 def run_gate_check(root: pathlib.Path, runner: Runner, env: Mapping[str, str], timeout: int, branch: str | None,
@@ -3325,7 +3325,7 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         default=None,
         metavar="SECONDS",
-        help=f"per phase (default: gate {sd_lib.GATE_CHECK_SECONDS}, provider {DEFAULT_TIMEOUT_SECONDS})",
+        help=f"per phase (default: gate sd.gate_check_seconds or {sd_lib.GATE_CHECK_SECONDS}, provider {DEFAULT_TIMEOUT_SECONDS})",
     )
     parser.add_argument("--slot-timeout", type=sd_lib.slot_bound_seconds, metavar="SECONDS", help="the gate's slot wait")
     return parser

@@ -812,7 +812,7 @@ class SharedReview:
                                       "adjudicated review and runs the gate at this head before clearance.")
         base = self.gate_check_base()
         check = adjudicated_check(self.root, head, base, self.database if base else None,
-                                  getattr(self.args, "review_timeout", None) or sd_lib.GATE_CHECK_SECONDS,
+                                  getattr(self.args, "review_timeout", None) or sd_lib.gate_check_seconds(),
                                   slot_timeout=getattr(self.args, "slot_timeout", None) or sd_lib.GATE_SLOT_SECONDS)
         self.save(adjudicated_gate={**check, "head": head, "recorded_at": self.runtime.clock()})
         if check["status"] != "pass":
@@ -837,7 +837,7 @@ class SharedReview:
         """
         base = self.gate_check_base()
         check = adjudicated_check(self.root, head, base, self.database if base else None,
-                                  getattr(self.args, "review_timeout", None) or sd_lib.GATE_CHECK_SECONDS,
+                                  getattr(self.args, "review_timeout", None) or sd_lib.gate_check_seconds(),
                                   slot_timeout=getattr(self.args, "slot_timeout", None) or sd_lib.GATE_SLOT_SECONDS)
         passes = self.history.native(self.state)
         flake = self.gate_flake(check, head) if check["status"] != "pass" else None
@@ -2196,7 +2196,7 @@ def gate_python(tree: pathlib.Path, environment: dict[str, str]) -> str | None:
     probe = "sd-rerun-python: $(GATE_ENV)\n\t@echo $(abspath $(VENV_PYTHON))\n"
     try:  # as a group: at the deadline no provisioning child outlives `make` into the removed worktree
         done = sd_lib.run_group(["make", "-s", "--no-print-directory", "-f", "Makefile", "-f", "-", "sd-rerun-python"],
-                                cwd=tree, env=environment, input_text=probe, timeout=sd_lib.GATE_CHECK_SECONDS)
+                                cwd=tree, env=environment, input_text=probe, timeout=sd_lib.gate_check_seconds())
     except (OSError, subprocess.SubprocessError, sd_lib.GroupTimeout):
         return None
     lines = done.stdout.strip().splitlines()
@@ -2249,7 +2249,7 @@ def rerun_tests(root: pathlib.Path, head: str, tests: list[str]) -> tuple[int | 
             for test in tests:  # one child per test, each with its own shard's path
                 ran, out, err = sd_gate_run.run_child([python, "-m", "unittest", test],
                                                       shard_environment(environment, tree, test), tree,
-                                                      sd_lib.GATE_CHECK_SECONDS)
+                                                      sd_lib.gate_check_seconds())
                 if ran is None:
                     # `out` says why it did not finish: it ends the errors. An earlier failure keeps its code.
                     outputs.append((err, out))

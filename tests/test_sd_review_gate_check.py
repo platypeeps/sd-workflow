@@ -27,6 +27,24 @@ class GateBound(ReviewFixture):
         """sd:12683: a repository's make check took 2536 s idle, and its lane gate timed out at 3600 s twice."""
         self.assertGreaterEqual(sd_review.sd_lib.GATE_CHECK_SECONDS, 2 * 2536)
 
+    def test_the_machine_setting_sets_the_gate_bound(self):
+        """sd:12683: the operator raises a slow repository's gate with `sd config set`, no pack change; a
+        malformed value reads the default."""
+        import tempfile
+
+        lib = sd_review.sd_lib
+        with tempfile.TemporaryDirectory() as folder:
+            config = pathlib.Path(folder) / "config.json"
+            environ = {"SD_CONFIG": str(config)}
+            config.write_text(json.dumps({"config": {"sd": {"gate_check_seconds": "8400"}}}))
+            with mock.patch.object(lib, "machine_config_path", return_value=config):
+                self.assertEqual(lib.gate_check_seconds(environ), 8400)
+                self.assertEqual(sd_review.gate_seconds(namespace(timeout=None)), 8400)
+                config.write_text(json.dumps({"config": {"sd": {"gate_check_seconds": "99999"}}}))
+                self.assertEqual(lib.gate_check_seconds(environ), lib.GATE_CHECK_MAX)
+                config.write_text(json.dumps({"config": {"sd": {"gate_check_seconds": "soon"}}}))
+                self.assertEqual(lib.gate_check_seconds(environ), lib.GATE_CHECK_SECONDS)
+
     def test_without_a_timeout_the_gate_gets_the_local_gates_bound(self) -> None:
         self.assertEqual(sd_review.gate_seconds(namespace(timeout=None)), sd_review.sd_lib.GATE_CHECK_SECONDS)
         self.assertEqual(sd_review.phase_seconds(namespace(timeout=None)), sd_review.DEFAULT_TIMEOUT_SECONDS)

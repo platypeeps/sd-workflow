@@ -265,6 +265,11 @@ CORE_CONFIG = {
                       "description": "The most gigabytes the local gate's warm Rust build folders may hold; past it the "
                                      "gate removes the least recently used free folders. 0 is no bound. Unset reads 40; "
                                      "SD_GATE_CACHE_GB overrides it for one run. It grants nothing."},
+    "gate_check_seconds": {"pattern": "[1-9][0-9]{1,5}",
+                           "description": "Seconds one repository gate run may take, the merge gate's and "
+                                          "sd-review's check alike, before it fails as a timeout. Unset reads "
+                                          "7200; past 9000 reads 9000, the lane job's bound (sd:12683). It "
+                                          "grants nothing."},
     "gate_settle_seconds": {"pattern": "[0-9]+",
                             "description": "Seconds between two gate starts, and of low load1 while load5 is high; "
                                            "0 is none. Unset reads 45; SD_GATE_SETTLE_SECONDS overrides it for one run."},
@@ -1468,6 +1473,22 @@ LOCAL_GATE_CONTEXT = "sd/local-gate"
 #: One repository's whole check took 2536 s on an idle machine, so the lane's
 #: fresh, loaded gate ran past 3600 s twice (sd:12683): twice that idle run.
 GATE_CHECK_SECONDS = 7200
+#: The most `sd.gate_check_seconds` reads: past it, the lane-run job's 180-minute TERM
+#: would stop an entry mid-merge (`sd_lane.run_budget_seconds`, sd:3481).
+GATE_CHECK_MAX = 9000
+
+
+def gate_check_seconds(environ: Mapping[str, str] | None = None) -> int:
+    """The gate's bound: this machine's `sd.gate_check_seconds`, else `GATE_CHECK_SECONDS`.
+
+    A setting, so a slow repository's gate is raised with `sd config set`, not a
+    pack change (sd:12683); a malformed or unreadable value reads the default.
+    """
+    try:
+        text = core_setting("gate_check_seconds", environ)
+    except ConfigError:
+        return GATE_CHECK_SECONDS
+    return min(int(text), GATE_CHECK_MAX) if text is not None else GATE_CHECK_SECONDS
 #: How long `sd gate check` queues for a gate slot, apart from that bound (sd:2607).
 GATE_SLOT_SECONDS = 4 * 3600
 

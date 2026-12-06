@@ -11554,7 +11554,7 @@ class HostedParallel(Lane):
         now = [0.0]
 
         def ship(argv: list[str], log: pathlib.Path) -> dict:
-            now[0] += sd_lane.RUN_BUDGET_SECONDS + 1
+            now[0] += sd_lane.run_budget_seconds() + 1
             return self.ship(argv, log)
         with mock.patch.object(sd_lane, "clock", lambda: now[0]):
             answer = sd_lane.run_hosted(self.environ, ship, start=self.threaded(ship))
@@ -11627,9 +11627,14 @@ class HostedParallel(Lane):
 
 class Bounds(unittest.TestCase):
     def test_an_entry_started_inside_the_budget_ends_before_the_job_limit(self) -> None:
-        """sd:3481. The longest entry seen took 64.3 minutes; the lane-run job TERMs its runner at 120."""
-        longest_seen, job_limit = 64.3 * 60, 120 * 60
-        self.assertLess(sd_lane.RUN_BUDGET_SECONDS + longest_seen + sd_lane.POST_MERGE_SECONDS, job_limit)
+        """sd:3481, sd:12683. An entry runs its gate's bound and five minutes; the lane-run job TERMs at 180
+        minutes. At every gate bound the setting reads, one claimed at the budget's end still ends first."""
+        job_limit = 180 * 60
+        for gate in (600, sd_lane.sd_lib.GATE_CHECK_SECONDS, sd_lane.sd_lib.GATE_CHECK_MAX, 10 ** 6 - 1):
+            with mock.patch.object(sd_lane.sd_lib, "core_setting", return_value=str(gate)):
+                budget = sd_lane.run_budget_seconds()
+                self.assertGreater(budget, 0, gate)
+                self.assertLess(budget + sd_lane.entry_seconds() + sd_lane.POST_MERGE_SECONDS, job_limit, gate)
 
     def test_prepare_and_merge_bounds_cover_a_gates_slot_wait(self) -> None:
         """sd:2611: the gate under them queues for up to `GATE_SLOT_SECONDS` before its check starts."""
