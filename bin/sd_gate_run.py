@@ -59,11 +59,6 @@ BIN = pathlib.Path(__file__).resolve().parent
 DESCRIPTION_LIMIT = 140
 #: What a failed summary ends with before the local file holding the whole output; a posted status leaves it out.
 WHOLE_OUTPUT = " whole output: "
-#: The gate's bound on each check, handed to `sd-check --timeout`. Its own
-#: 900-second default is for an interactive run; the gate's `make check` also
-#: builds a virtualenv (sd:1918) and shares the machine's test slots, and on a
-#: busy machine it ran past 900 s and failed as a timeout.
-CHECK_SECONDS = sd_lib.GATE_CHECK_SECONDS
 #: How much longer the child may take than `sd-check` needs to report its own timeout.
 REPORT_GRACE_SECONDS = 60
 #: The tail of `sd-check`'s own stderr the receipt keeps, as `sd-check` tails each check's.
@@ -165,7 +160,7 @@ def check_argv(tree: pathlib.Path, own: bool, timeout: int, base: str | None, sl
             *(["--only", only] if only else [])]
 
 
-def check_in_worktree(root: pathlib.Path, head: str, *, timeout: int = CHECK_SECONDS, base: str | None = None,
+def check_in_worktree(root: pathlib.Path, head: str, *, timeout: int | None = None, base: str | None = None,
                       database: pathlib.Path | None = None, run: Run | None = None,
                       environ: Mapping[str, str] | None = None, reuse: bool = True,
                       record: bool = True, slot_timeout: int = 0, only: str | None = None,
@@ -189,6 +184,7 @@ def check_in_worktree(root: pathlib.Path, head: str, *, timeout: int = CHECK_SEC
     does, and a pass is held for `sd_gate_receipts.hand_over`; `handover_refused` names a file that did not.
     """
     sd_gate_receipts._held = None  # a pass belongs to the gate that ran last
+    timeout = timeout or sd_lib.gate_check_seconds(environ)
     if only is not None and (base is not None or database is not None):
         raise GateError(f"--only {only} runs one check: no base scope and no receipt")
     with sd_gate_cache.gate_folder(root, head) as parent:  # sd:2739, sd:7557
