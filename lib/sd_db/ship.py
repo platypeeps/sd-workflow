@@ -133,6 +133,43 @@ def save(connection: sqlite3.Connection, key: str, previous: int, value: dict) -
         return cursor.lastrowid
 
 
+#: The review binding manifest schema a receipt stores today (`sd_ship_bindings.binding_manifest`).
+BINDING_SCHEMA = 2
+
+
+def old_shape(body: dict) -> bool:
+    """Whether a receipt holds a shape clean break 2 stops reading (sd:12323): a review binding manifest
+    missing or not `BINDING_SCHEMA` (`sd_ship_bindings.LEGACY_ENTRY`), or a pass whose `remote_reviews.copilot`
+    lacks `repository` (sd:1328)."""
+    manifest = body.get("binding_manifest")
+    if not isinstance(manifest, dict) or type(manifest.get("schema")) is not int \
+            or manifest["schema"] != BINDING_SCHEMA:
+        return True
+    for review_pass in body.get("passes") or []:
+        report = review_pass.get("report") if isinstance(review_pass, dict) else None
+        remote = report.get("remote_reviews") if isinstance(report, dict) else None
+        copilot = remote.get("copilot") if isinstance(remote, dict) else None
+        if isinstance(copilot, dict) and copilot and "repository" not in copilot:
+            return True
+    return False
+
+
+def drop_idle(connection: sqlite3.Connection, key: str, previous: int, *, before: str) -> bool:
+    """Delete every row of receipt `key` whose newest row is still `previous` and was written before `before`;
+    False, and nothing deleted, when that row is younger (sd:12323).
+
+    One transaction, so a save since the caller's read refuses the drop as it refuses a save, and a save after
+    it finds its revision gone and refuses too.
+    """
+    with transaction(connection):
+        if read(connection, key)[0] != previous:
+            raise WorkflowError("ship receipt changed concurrently; reconcile before continuing")
+        if connection.execute("SELECT 1 FROM state WHERE id = ? AND timestamp < ?", (previous, before)).fetchone() is None:
+            return False
+        connection.execute("DELETE FROM state WHERE kind = 'checkpoint' AND key = ?", (key,))
+        return True
+
+
 def for_item(connection: sqlite3.Connection, repository: str, item: int, branch: str | None) -> tuple[str, int, dict]:
     """Resolve a watcher receipt without borrowing the operator's current branch."""
     keys = connection.execute(

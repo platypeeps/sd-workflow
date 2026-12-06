@@ -3714,41 +3714,41 @@ class Ship(SharedReview):
         if (str(pull.get("html_url", "")).lower() != reference["url"] or pull.get("base", {}).get("ref") != reference["base"]
                 or pull.get("head", {}).get("sha") != self.state.get("reviewed_head")):
             raise Refusal("remote PR differs from the prepared receipt")
-        self.record_closed(pull, reference)
+        if self.drop_closed(pull):
+            return self.result("dropped", merged=False, observed_only=True, verified=False,
+                               remote_state=pull.get("state"), receipt=self.receipt_view())
         if pull.get("merged") is True:
             return self.result("merged", merged=True, observed_only=True, verified=False,
                                merge_commit=pull.get("merge_commit_sha"), receipt=self.receipt_view())
         return self.result("ready_to_send", merged=False, observed_only=True, verified=False,
                            remote_state=pull.get("state"), receipt=self.receipt_view())
 
-    def record_closed(self, pull: dict, reference: dict) -> None:
-        """Save GitHub's closed, unmerged reading on an old-shape item receipt, once (sd:12323).
+    def drop_closed(self, pull: dict) -> bool:
+        """Drop an idle old-shape item receipt whose pull request GitHub reads closed and unmerged (sd:12323).
 
-        The nightly prune drops such a receipt on that reading
-        (`retention.PULL_CLOSED`), so clean break 2 can delete the readers it
-        needs. Observe reads through a read-only connection, so a read verb
-        never rebinds (pack sd:7576); this one save opens its own writer, and
-        a receipt saved since this read refuses it as any save does.
+        Clean break 2 deletes the readers such a receipt needs. The drop
+        acts on this call's own GitHub read, never a stored one: a reading
+        kept for the nightly prune let a reopened pull request lose its
+        receipt (review of build/sd-3206). A receipt written in the last
+        `STALE_KEY_AGE` stays, so a pull request closed and reopened by
+        work in progress keeps it. A merged pull request is reconcile's to
+        record, and a no-item record is not a receipt. Observe reads
+        through a read-only connection, so a read verb never rebinds (pack
+        sd:7576); the drop opens its own writer.
         """
         sd_lib.import_sd_db()  # main() resolved it already; this keeps the gateway's order visible here
         from sd_db import retention
         from sd_db.database import Patient, connect
 
-        # A merged pull request is reconcile's to record, not a reading (sd:12323); a no-item record's key is
-        # one retention never drops, so a reading there is a write for nothing.
         if (pull.get("state") != "closed" or pull.get("merged") is not False or not self.key.startswith("ship:")
-                or not retention.old_shape(self.state)):
-            return
-        reading = {"state": "closed", "number": reference["number"], "head": self.state.get("reviewed_head")}
-        if self.state.get(retention.PULL_CLOSED) == reading:
-            return
-        state = {**self.state, retention.PULL_CLOSED: reading}
+                or not self.store.old_shape(self.state)):
+            return False
+        before = (datetime.now(timezone.utc) - retention.STALE_KEY_AGE).isoformat(timespec="seconds")
         writer = Patient(connect(self.database, write=True))
         try:
-            self.revision = self.store.save(writer, self.key, self.revision, self.history.stamp(state))
+            return self.store.drop_idle(writer, self.key, self.revision, before=before)
         finally:
             writer.close()
-        self.state[retention.PULL_CLOSED] = reading
 
     def observe_command(self) -> str:
         """The command that prints this identity's ship receipt."""

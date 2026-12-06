@@ -5193,41 +5193,52 @@ roles:
         self.assertEqual(_git(self.operator, "status", "--porcelain"), before_status)
         self.assertEqual(self.connection.execute("SELECT COUNT(*) FROM state").fetchone()[0], before_rows)
 
-    def test_observe_records_a_closed_pull_request_on_an_old_shape_receipt_once(self):
-        """sd:12323: retention drops an old-shape receipt once observe reads its pull request closed and
-        unmerged, so observe, a read verb on a read-only connection, saves that reading on such a receipt, once.
-        A current receipt, an open or merged pull request and a no-item record get no write, and any later
-        save drops the reading: a reopened pull request is in use again (review of build/sd-3206)."""
-        from sd_db import retention
+    def test_observe_drops_an_idle_old_shape_receipt_whose_pull_request_reads_closed(self):
+        """sd:12323: observe drops an old-shape receipt when its own GitHub read says closed and unmerged, in
+        one transaction, and stores no reading: a stored one let a reopened pull request lose its receipt
+        (review of build/sd-3206). A current receipt, a receipt written in the last `STALE_KEY_AGE`, an open or
+        merged pull request, a no-item record and a receipt saved since the read all stay."""
         self.prepare()
         key = self.operation("observe").key
         revision, state = receipts.read(self.connection, key)
         rows = lambda: self.connection.execute("SELECT COUNT(*) FROM state").fetchone()[0]  # noqa: E731
-        self.remote.pull(1).state = "CLOSED"
-        before = rows()
-        self.assertEqual(self.cli("observe").returncode, 0)
-        self.assertEqual(rows(), before, "a current receipt gets no reading")
-        old = receipts.save(self.connection, key, revision, {**state, "binding_manifest": {"schema": 1}})
-        for shown in ("OPEN", "MERGED"):
+
+        def age():
+            self.connection.execute("UPDATE state SET timestamp = '2026-01-01T00:00:00+00:00' WHERE key = ?", (key,))
+            self.connection.commit()
+
+        def observed(shown, phase):
             self.remote.pull(1).state = shown
-            self.assertEqual(self.cli("observe").returncode, 0)
-            self.assertEqual(receipts.read(self.connection, key)[0], old, shown)
-        self.remote.pull(1).state = "CLOSED"
-        operation = self.operation("observe")
-        operation.key = "ship-review-no-item:example"
-        operation.record_closed({"state": "closed", "merged": False}, operation.state["pull_request"])
-        self.assertEqual(rows(), before + 1, "a no-item record gets no reading")
-        for _ in range(2):
             result = self.cli("observe")
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        revision, state = receipts.read(self.connection, key)
-        self.assertEqual(rows(), before + 2, "one reading, saved once")
-        self.assertEqual(state[retention.PULL_CLOSED],
-                         {"state": "closed", "number": 1, "head": state["reviewed_head"]})
-        self.assertTrue(retention.closed_reading(state))
+            self.assertEqual(json.loads(result.stdout)["phase"], phase, shown)
+
+        age()
+        before = rows()
+        observed("CLOSED", "ready_to_send")
+        self.assertEqual(rows(), before, "a current receipt stays")
+        old = receipts.save(self.connection, key, revision, {**state, "binding_manifest": {"schema": 1}})
+        observed("CLOSED", "ready_to_send")
+        self.assertEqual(receipts.read(self.connection, key)[0], old, "a receipt written this month stays")
+        age()
+        observed("OPEN", "ready_to_send")
+        observed("MERGED", "merged")
+        self.assertEqual((rows(), receipts.read(self.connection, key)[0]), (before + 1, old))
+        self.remote.pull(1).state = "CLOSED"
+        closed = {"state": "closed", "merged": False}
         operation = self.operation("observe")
-        operation.save(note="reopened")
-        self.assertNotIn(retention.PULL_CLOSED, receipts.read(self.connection, key)[1])
+        operation.key = "ship-review-no-item:example"
+        self.assertFalse(operation.drop_closed(closed), "a no-item record stays")
+        stale = self.operation("observe")
+        newer = receipts.save(self.connection, key, old, {**state, "binding_manifest": {"schema": 1}, "note": "x"})
+        age()
+        with self.assertRaisesRegex(receipts.WorkflowError, "changed concurrently"):
+            stale.drop_closed(closed)
+        self.assertEqual(receipts.read(self.connection, key)[0], newer, "a receipt saved since the read stays")
+        observed("CLOSED", "dropped")
+        self.assertEqual(receipts.read(self.connection, key), (0, {}))
+        self.assertEqual(self.connection.execute("SELECT COUNT(*) FROM state WHERE key = ?", (key,)).fetchone()[0], 0)
+        self.assertEqual(self.cli("observe").returncode, 3, "a second observe finds no receipt")
 
     def test_observe_without_receipt_returns_cli_refusal_without_writes(self):
         before = list(self.connection.iterdump())

@@ -183,14 +183,6 @@ HISTORY_KEYS = ("passes", "superseded_reviews")
 #: either true keeps its newest row, or a retry with the default `auto` loses the direction (lead review of
 #: build/sd-3042).
 DIRECTION_KEYS = ("copilot_review_owed", "copilot_review_suppressed")
-#: The field `sd-ship observe` writes on an old-shape receipt (`old_shape`) once GitHub reads its pull request
-#: closed and unmerged (sd:12323): `{"state": "closed", "number": <pull>, "head": <reviewed head>}`. Every later
-#: `sd-ship` save drops it, and the receipt goes whole once that row sat `STALE_KEY_AGE`: a pull request reopened
-#: and worked on in that time moved the receipt. A merged pull request is reconcile's to record: its receipt then
-#: reads `merged` and goes by that rule. Clean break 2 deletes the readers these receipts need.
-PULL_CLOSED = "pull_closed"
-#: The review binding manifest schema a receipt stores today (`sd_ship_bindings.binding_manifest`).
-BINDING_SCHEMA = 2
 
 #: Checkpoint keys, whole keys and not prefixes, whose readers take the newest
 #: row and the newest resolved row: `contribution_sync._queue` and
@@ -539,12 +531,6 @@ def _victims(connection, *, now: datetime) -> list[tuple]:
     # A `ship:` row goes once merged and owing no close, or unmerged with no pull request opened or asked for
     # and no review pass (`_unsent`, sd:12283): idle is not finished while a pull request may exist (review of
     # sd:8879), and a pass still counts against the review cap (lane review of build/sd-3042).
-    # An old-shape receipt `sd-ship observe` read closed goes whole once that reading sat `STALE_KEY_AGE`
-    # (sd:12323), its older rows too, read off the key's newest row; `_delivered` checks the shape and the
-    # reading on that row. A merged-phase one keeps the rule above: it may still owe a close.
-    closed = ("substr(ranked.key, 1, 5) = 'ship:' AND EXISTS (SELECT 1 FROM state AS row WHERE row.id = ranked.last"
-              f" AND json_valid(row.body) AND json_type(row.body, '$.{PULL_CLOSED}') = 'object'"
-              " AND json_extract(row.body, '$.phase') IS NOT 'merged')")
     unsent = ", ".join("?" for _ in UNSENT_PHASES)
     opened = " AND ".join([*(f"json_type(row.body, '$.{key}') IS NULL" for key in OPENED_KEYS),
                            *(f"json_type(row.body, '$.{key}[0]') IS NULL" for key in HISTORY_KEYS),
@@ -564,12 +550,11 @@ def _victims(connection, *, now: datetime) -> list[tuple]:
         f"  WHEN {lane} THEN 3 END AS rule FROM state WHERE kind='checkpoint') WHERE rule IS NOT NULL) AS ranked"
         " WHERE (rank > 1 AND ((rule = 1 AND newest < ?) OR (rule = 2 AND id IS NOT resolved)"
         "  OR (rule = 3 AND newest < ? AND id != first)))"
-        f" OR (rank = 1 AND rule = 1 AND newest < ? AND ({stale}) AND NOT ({held}))"
-        f" OR (rule = 1 AND newest < ? AND ({stale}) AND ({closed})) ORDER BY id")
+        f" OR (rank = 1 AND rule = 1 AND newest < ? AND ({stale}) AND NOT ({held})) ORDER BY id")
     rows = [tuple(row) for row in connection.execute(sql, (
         *newest_args, *queue_args, *lane_args,
         _cutoff(now, CHECKPOINT_IDLE_AGE), _cutoff(now, LANE_IDLE_AGE), _cutoff(now, STALE_KEY_AGE),
-        *stale_args, *UNSENT_PHASES, _cutoff(now, STALE_KEY_AGE), *stale_args))]
+        *stale_args, *UNSENT_PHASES))]
     # A newest row here is a stale key's; a ship receipt's goes only once each item it closes is done.
     return [row for row in rows if row[0] != row[2] or _delivered(connection, row[0])]
 
@@ -586,34 +571,6 @@ def _unsent(body: dict) -> bool:
     return (body.get("phase") in UNSENT_PHASES and not any(key in body for key in OPENED_KEYS)
             and not any(isinstance(body.get(key), list) and body[key] for key in HISTORY_KEYS)
             and not any(body.get(key) is True for key in DIRECTION_KEYS))
-
-
-def old_shape(body: dict) -> bool:
-    """Whether a ship receipt holds a shape clean break 2 stops reading (sd:12323): a review binding manifest
-    missing or not `BINDING_SCHEMA` (`sd_ship_bindings.LEGACY_ENTRY`), or a pass whose `remote_reviews.copilot`
-    lacks `repository` (sd:1328)."""
-    manifest = body.get("binding_manifest")
-    if not isinstance(manifest, dict) or type(manifest.get("schema")) is not int \
-            or manifest["schema"] != BINDING_SCHEMA:
-        return True
-    for review_pass in body.get("passes") or []:
-        report = review_pass.get("report") if isinstance(review_pass, dict) else None
-        remote = report.get("remote_reviews") if isinstance(report, dict) else None
-        copilot = remote.get("copilot") if isinstance(remote, dict) else None
-        if isinstance(copilot, dict) and copilot and "repository" not in copilot:
-            return True
-    return False
-
-
-def closed_reading(body: dict) -> bool:
-    """Whether `body` is an old-shape receipt whose `PULL_CLOSED` reading is a closed, unmerged pull request and
-    still names its pull request and reviewed head (sd:12323)."""
-    reading, reference = body.get(PULL_CLOSED), body.get("pull_request")
-    if not isinstance(reading, dict) or not isinstance(reference, dict) or not old_shape(body):
-        return False
-    number, head = reading.get("number"), reading.get("head")
-    return (reading.get("state") == "closed" and type(number) is int and number == reference.get("number")
-            and isinstance(head, str) and head == body.get("reviewed_head"))
 
 
 def _delivered(connection, ident: int) -> bool:
@@ -637,9 +594,6 @@ def _delivered(connection, ident: int) -> bool:
             item = body.get("item")
             return type(item) is not int or connection.execute(
                 "SELECT 1 FROM item WHERE id = ? AND status != 'done'", (item,)).fetchone() is None
-        if body.get("phase") != "merged":
-            # Here only through `PULL_CLOSED` (sd:12323): a closed, unmerged pull request closed nothing.
-            return closed_reading(body)
         closing = body.get("closing")
         named = closing["items"] if isinstance(closing, dict) else [
             int(number) for number in TITLE_ID.findall(str(body.get("title") or ""))]
