@@ -129,6 +129,20 @@ class TheDocuments(ScreenCase):
                 said = {"allowed": False, "reason": str(refused)}
             self.assertEqual(row["edit"], said, f"item {item} ({row['kind']})")
 
+    def test_each_row_says_whether_edit_item_takes_a_hotfix_mark_and_why_not(self):
+        """Review of sd:12719, blocker 3's class: `hotfix_off` names the refusal `edit_item` gives a mark on fields
+        it cannot read back, checked against `edit_item` itself; a readable row has none."""
+        self.connection.execute("UPDATE item SET fields = '{' WHERE id = ?", (self.ids["plan"],))
+        rows = {row["id"]: row for row in tasks_screen.document(self.connection, now=NOW)["rows"]}
+        for item in (self.ids["plan"], self.ids["ask"]):
+            try:
+                workflow.edit_item(self.connection, item, {"hotfix": "hot"}, who="test")
+                refused = False
+            except workflow.WorkflowError:
+                refused = True
+            self.assertEqual(rows[item]["hotfix_off"] is not None, refused, f"item {item}")
+        self.assertIn("fields do not read", rows[self.ids["plan"]]["hotfix_off"])
+
     def test_the_rows_are_the_backlog_rows_with_revision_and_allowed_statuses(self):
         doc = tasks_screen.document(self.connection, now=NOW)
         self.assertEqual(doc["statuses"], ["planning", "ready", "in_progress", "blocked", "done"])
@@ -1381,6 +1395,35 @@ change('det-hotfix', 'off'); await flush();""", self.HOT_ECHO)
         self.assertEqual(bodies, [(f"/api/items/{plan}", {"hotfix": "hot"}), (f"/api/items/{plan}", {"hotfix": "off"})])
         msgs = [t[0] for t in out["toasts"]]
         self.assertIn(f"#{plan} hotfix → hot · sd task edit {plan} --hotfix hot", msgs)
+
+    FIELDS_ECHO = """(path, body) => { const row = DOC.rows.find(r => path.startsWith('/api/items/' + r.id)); window.WROTE = (window.WROTE || 0) + 1;
+  const fields = body.hotfix && body.hotfix !== 'off' ? JSON.stringify({ hotfix: body.hotfix }) : null;
+  const item = { id: row.id, status: row.status, priority: row.priority, due: row.due, recurrence: row.recurrence, title: row.title, kind: row.kind, repo: row.repo_path, fields };
+  return [200, { item, notes: [], revision: String(window.WROTE % 10).repeat(64) }]; }"""
+
+    def test_the_hotfix_field_shows_the_edit_readback_before_the_rows_are_read(self):
+        """Review of sd:12719, blocker 4: `absorb` folded the write's readback but not its `fields.hotfix`, so until
+        fresh rows came the control kept the old mark. The readback alone now sets it, Hot and then Off."""
+        plan = self.ids["plan"]
+        self.row("plan")["hotfix"] = "off"
+        out = self.run_page(self.CHANGE + f"""open({plan}); await flush();
+const A = ANSWER; ANSWER = (path, body) => path === '/api/tasks' ? new Promise(() => {{}}) : A(path, body);
+change('det-hotfix', 'hot'); await flush(); await flush(); R.hot = ELS.details.html;
+change('det-hotfix', 'off'); await flush(); await flush(); R.off = ELS.details.html;""", self.FIELDS_ECHO)
+        [hot] = re.findall(r'<select id="det-hotfix"[^>]*>.*?</select>', out["R"]["hot"], re.S)
+        self.assertIn('<option value="hot" selected>Hot</option>', hot)
+        [off] = re.findall(r'<select id="det-hotfix"[^>]*>.*?</select>', out["R"]["off"], re.S)
+        self.assertIn('<option value="off" selected>Off</option>', off)
+        self.assertEqual([p[1]["hotfix"] for p in out["posts"]], ["hot", "off"])
+
+    def test_the_hotfix_field_is_off_when_the_items_fields_do_not_read(self):
+        """Review of sd:12719, blocker 3's class: `edit_item` refuses a mark on fields it cannot read back, so the
+        Details control is off with that reason rather than failing on each pick."""
+        plan = self.ids["plan"]
+        self.row("plan")["hotfix_off"] = "the item's fields do not read, so its hotfix mark cannot be set"
+        out = self.run_page(f"open({plan}); await flush(); R.html = ELS.details.html;")
+        [select] = re.findall(r'<select id="det-hotfix"[^>]*>', out["R"]["html"])
+        self.assertIn('disabled title="the item&#39;s fields do not read', select.replace("'", "&#39;"))
 
     def test_the_area_field_lists_personal_and_each_realm(self):
         """pack sd:8062: Area offers None, Home, HOA, Personal and each dashboard.realms realm (SHELL_REALMS), and

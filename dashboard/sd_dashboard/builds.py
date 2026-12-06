@@ -343,18 +343,22 @@ def review_rounds(connection, items: list[int]) -> dict[int, int]:
 def hotfix_marks(connection, bundles: dict[int, list[int]]) -> dict[int, dict]:
     """The Hotfix control of each bundle row, by its lead item: `{item, mark, revision, bundle}`, `bundle` the
     items its note names, lead first. The mark is the lead's `fields.hotfix` (`off` for none), and the revision the
-    one the edit route checks. A lead that is gone or does not read gets `off_reason` and no write."""
+    one the edit route checks. A lead that is gone or does not read, or one `edit_item` refuses (a kind it does
+    not edit, fields that do not read), gets `off_reason` and no write."""
+    from .tasks_screen import _edit_capability, hotfix_unread  # noqa: PLC0415 -- the Tasks rows' checks
+
     leads = [lead for lead in bundles if isinstance(lead, int)]
     found: dict[int, dict] = {}
     try:
         rows = {row["id"]: row for row in connection.execute(
-            f"SELECT id, fields FROM item WHERE id IN ({', '.join('?' for _ in leads)})", leads)} if leads else {}
+            f"SELECT id, kind, fields FROM item WHERE id IN ({', '.join('?' for _ in leads)})", leads)} if leads else {}
         seen = reads.revisions(connection, list(rows)) if rows else {}
     except (SdDbError, sqlite3.Error) as failure:
         return {lead: {"item": lead, "off_reason": f"the item was not read: {failure}"} for lead in leads}
     for lead in leads:
-        if lead not in rows:
-            found[lead] = {"item": lead, "off_reason": "the item is not in the workflow database"}
+        refused = None if lead not in rows else (_edit_capability(rows[lead])["reason"] or hotfix_unread(rows[lead]))
+        if lead not in rows or refused:
+            found[lead] = {"item": lead, "off_reason": refused or "the item is not in the workflow database"}
             continue
         members = [lead, *(item for item in bundles[lead] if item != lead)]
         found[lead] = {"item": lead, "mark": workflow.item_hotfix(rows[lead]) or "off", "revision": seen[lead],

@@ -433,6 +433,24 @@ class BuildsPanel(Fixture):
         self.assertEqual(self.mark(lead), "hot", "the stale Off wrote nothing")
         self.assertEqual(builds.panel(self.connection, now=run["created_at"])["runs"][0]["hotfix"]["mark"], "hot")
 
+    def test_a_hotfix_control_the_edit_would_refuse_is_off_with_its_reason(self):
+        """Review of sd:12719, blocker 3: the control was on for a lead `edit_item` refuses, a report or a row
+        whose fields do not read, so every pick failed. It is off, naming the refusal, and offers no write."""
+        from sd_db.workflow import WorkflowError, edit_item
+
+        report = self.item("A report", kind="report", status="planning", repo=REPO)
+        broken = self.ready()
+        self.connection.execute("UPDATE item SET fields = '{' WHERE id = ?", (broken,))
+        for lead in (report, broken):
+            with self.subTest(lead=lead), self.assertRaises(WorkflowError):
+                edit_item(self.connection, lead, {"hotfix": "hot"}, who="dashboard")
+        marks = builds.hotfix_marks(self.connection, {report: [report], broken: [broken]})
+        self.assertIn("report items use their own editing workflow", marks[report]["off_reason"])
+        self.assertIn("fields do not read", marks[broken]["off_reason"])
+        self.assertEqual([key for key in ("revision", "mark") if key in marks[report] or key in marks[broken]], [])
+        plain = self.ready()
+        self.assertNotIn("off_reason", builds.hotfix_marks(self.connection, {plain: [plain]})[plain])
+
     def test_only_a_run_at_a_builder_step_holds_a_builder(self):
         """pack sd:10306 review 4: a run at a lane step (checking, cleaning) released its builder slot."""
         run = self.claimed([self.ready()])
