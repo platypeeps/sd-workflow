@@ -12,9 +12,9 @@ combining them are not.
 
 **It does not say who reviews.** The registry names the ordered provider chain;
 the tier records the change's risk classification. Every reviewing tier asks
-one local review, from the chain's first ready reader (`TIER_DEPTH`); a policy
-that asks more runs the first readers at once (sd:7519), cut to the eligible
-ones by `reader_depth`; skip requires none.
+two local reviews, the chain's first two ready readers, run at once (sd:7519,
+sd:12530; `TIER_DEPTH`), cut to the eligible ones by `reader_depth`; skip
+requires none.
 
 Policy shape (every key optional unless noted)::
 
@@ -40,13 +40,15 @@ from typing import Any, Mapping, NamedTuple, Sequence
 DEFAULT_TIER_ORDER: tuple[str, ...] = ("skip", "cheap", "standard", "deep")
 DEFAULT_LARGE_CHANGE_LINES = 800
 
-#: Every reviewing tier asks one reader, the chain's first eligible one:
-#: codex, or claude when codex is capped, metered out or unready. Codex raised
-#: 120 of 129 blockers in the 7 days to 2026-11-23, claude 2 codex missed
-#: (operator 2026-11-23; replaces sd:7239's two readers). Unknown tiers still
-#: require a local review rather than silently skipping it.
-TIER_DEPTH: dict[str, int] = {"skip": 0, "cheap": 1, "standard": 1, "deep": 1}
-DEFAULT_DEPTH = 1
+#: Every reviewing tier asks two readers at once, the chain's first two
+#: ready ones: codex and agy on the shipped order. Depth is best effort:
+#: findings are unioned and the review passes when every reader that
+#: answered passes (operator 2026-12-05, sd:12530; replaces 2026-11-23's one
+#: reader). A failed reader gives its slot to the next entry; with one ready,
+#: or one left after a runtime failure, that one is the review.
+#: Unknown tiers still require a local review rather than silently skip it.
+TIER_DEPTH: dict[str, int] = {"skip": 0, "cheap": 2, "standard": 2, "deep": 2}
+DEFAULT_DEPTH = 2
 
 
 def reader_depth(asked: int, eligible: int) -> int:
@@ -61,8 +63,8 @@ def reader_depth(asked: int, eligible: int) -> int:
 def review_shortfall(asked: int, eligible: int) -> dict[str, int] | None:
     """The result's record of a chain shorter than the asked depth (#43332).
 
-    At the shipped depth of 1 it fires only on an empty chain, which readiness
-    refuses; it stays for a depth over 1, the path the parallel tests pin."""
+    Called with the depth already cut to the ready readers, it fires only on
+    an empty chain, which readiness refuses: depth is best effort (sd:12530)."""
     return {"requested": asked, "eligible": eligible} if eligible < asked else None
 
 

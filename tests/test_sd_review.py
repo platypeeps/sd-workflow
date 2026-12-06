@@ -2240,7 +2240,7 @@ class ScopeProvidersOverASkipTier(unittest.TestCase):
 
     def test_planning_scope_asks_a_provider_even_at_tier_skip(self) -> None:
         self.assertEqual(
-            sd_review.review_depth(self.skip, challenge=False, scope="planning"), 1,
+            sd_review.review_depth(self.skip, challenge=False, scope="planning"), 2,
             "scope=planning earned no reviewer at tier skip. Either `review_depth`"
             " stopped honouring FLOOR_SCOPES, or `planning` left it -- and"
             " a planning review gates `planning -> ready` on a lane that now asks nobody.")
@@ -2249,7 +2249,7 @@ class ScopeProvidersOverASkipTier(unittest.TestCase):
         """The same seam, reached by the other role that uses it."""
 
         self.assertEqual(
-            sd_review.review_depth(self.skip, challenge=True, scope="worktree"), 1)  # one reader (operator 2026-11-23)
+            sd_review.review_depth(self.skip, challenge=True, scope="worktree"), 2)  # two readers (sd:12530)
 
     def test_an_ordinary_scope_at_tier_skip_asks_nobody(self) -> None:
         """The control. Without it the two above pass on a floor that is never
