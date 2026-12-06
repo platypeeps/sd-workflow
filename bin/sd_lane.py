@@ -2178,7 +2178,7 @@ def cancel(root: pathlib.Path, item: int, environ: dict[str, str], *,
     With neither, a prepared entry whose work merged outside the lane is
     cancelled (sd:5743); `merged_by_hand` reads the proof. Without that
     proof, one whose pull request GitHub shows closed unmerged, read
-    outside the write and bound to the entry's branch and head, is
+    outside the write and bound to the entry's branch and heads, is
     cancelled too (sd:12634): nothing can land from it. An item whose
     newest entry failed or was skipped has those entries cancelled
     (`reads.stale_lane_ended`, pack sd:5838): its work landed in another item's bundle,
@@ -2191,7 +2191,7 @@ def cancel(root: pathlib.Path, item: int, environ: dict[str, str], *,
     receipts: list[dict[str, Any]] = []
     order: dict[str, int] = {}
     done: list[bool] = [False]
-    closed: dict[str, tuple[str, str, int]] = {}  # entry id -> (branch, head, pull) closed unmerged at that head
+    closed: dict[str, tuple[str, tuple[str, ...], int, str]] = {}  # entry id -> its branch and heads, the pull, its head
 
     def read_first(connection: Any) -> None:
         import sd_ship_squash  # noqa: PLC0415
@@ -2229,9 +2229,9 @@ def cancel(root: pathlib.Path, item: int, environ: dict[str, str], *,
                     merge = merged_by_hand(root, row, receipts, done=done[0])
                 except LaneError:
                     proof = closed.get(str(row.get("id")))
-                    if proof is None or proof[:2] != (str(row.get("branch")), str(row.get("expected_head"))):
+                    if proof is None or proof[:2] != (str(row.get("branch")), entry_heads(row)):
                         raise
-                    merge = f"its pull request #{proof[2]} from {proof[0]} closed unmerged at {proof[1]}"
+                    merge = f"its pull request #{proof[2]} from {proof[0]} closed unmerged at {proof[3]}"
                 row.update(status="cancelled", finished_at=stamp_now(),
                            reason=f"cancelled by the operator on {this_host()}: {merge}")
             return prepared[-1]
@@ -2251,33 +2251,49 @@ def cancel(root: pathlib.Path, item: int, environ: dict[str, str], *,
     return {**row, "note": noted} if noted else row
 
 
-def closed_unmerged(root: pathlib.Path, entries: list[dict[str, Any]], item: int) -> dict[str, tuple[str, str, int]]:
+#: A full commit name, as a queue row or GitHub gives one; anything else is never handed to git as a revision.
+COMMIT_NAME = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+
+
+def entry_heads(row: dict[str, Any]) -> tuple[str, ...]:
+    """The commits that are a prepared entry's work: its queued head, and the head prepare published (sd:12634).
+
+    Prepare may rebase the queued head or merge the base into it, and the
+    pull request is at what it pushed, which the row keeps as `head`. A
+    value that is no full commit name is left out.
+    """
+    heads = [head for head in (row.get("expected_head"), row.get("head"))
+             if isinstance(head, str) and COMMIT_NAME.fullmatch(head)]
+    return tuple(dict.fromkeys(heads))
+
+
+def closed_unmerged(root: pathlib.Path, entries: list[dict[str, Any]],
+                    item: int) -> dict[str, tuple[str, tuple[str, ...], int, str]]:
     """`item`'s prepared entries whose own pull request GitHub shows closed unmerged (sd:12634).
 
-    Each answers its entry id with the branch, head and pull request read,
-    which `cancel` matches again in its write; `closed_pull` says what proves it.
+    Each answers its entry id with the branch and heads read, the pull
+    request and its head; `cancel` matches the branch and heads again in
+    its write, and `closed_pull` says what proves it.
     """
-    found: dict[str, tuple[str, str, int]] = {}
+    found: dict[str, tuple[str, tuple[str, ...], int, str]] = {}
     for row in stale_prepared(entries, item):
-        branch, head = row.get("branch"), row.get("expected_head")
-        if isinstance(branch, str) and branch and isinstance(head, str):
-            pull = closed_pull(root, branch, head)
+        branch, heads = row.get("branch"), entry_heads(row)
+        if isinstance(branch, str) and branch and heads:
+            pull = closed_pull(root, branch, heads)
             if pull is not None:
-                found[str(row.get("id"))] = (branch, head, pull)
+                found[str(row.get("id"))] = (branch, heads, *pull)
     return found
 
 
-def closed_pull(root: pathlib.Path, branch: str, head: str) -> int | None:
-    """The number of a pull request from `branch` closed unmerged at `head`, or at a head that holds it; else None.
+def closed_pull(root: pathlib.Path, branch: str, heads: tuple[str, ...]) -> tuple[int, str] | None:
+    """A pull request from `branch` closed unmerged at one of `heads` or at a head that holds one, with its head.
 
     Only proof answers (review of sd:12634): a closed pull request at a head
-    that does not hold the queued one is other work, such as an earlier
+    that holds none of the entry's is other work, such as an earlier
     one; a head this clone cannot read proves nothing; and any pull request
     from `branch` open or merged, a read that fails, or an element of
-    another shape leaves the entry as it is.
+    another shape, its head no full commit name, leaves the entry as it is.
     """
-    if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", head):
-        return None
     import sd_ship_remote  # noqa: PLC0415 -- the GitHub client loads only for this read
     try:
         api = sd_ship_remote.GitHub(root, sd_ship_remote.slug(lane_git(root, "config", "--get", "remote.origin.url")
@@ -2288,8 +2304,10 @@ def closed_pull(root: pathlib.Path, branch: str, head: str) -> int | None:
 
     def pull_shaped(pull: Any) -> bool:
         return isinstance(pull, dict) and isinstance(pull.get("number"), int) \
+            and not isinstance(pull["number"], bool) \
             and isinstance(pull.get("head"), dict) and isinstance(pull["head"].get("ref"), str) \
-            and isinstance(pull["head"].get("sha"), str) and pull.get("state") in ("open", "closed") \
+            and isinstance(pull["head"].get("sha"), str) and bool(COMMIT_NAME.fullmatch(pull["head"]["sha"])) \
+            and pull.get("state") in ("open", "closed") \
             and "merged_at" in pull and (pull["merged_at"] is None or
                                          (isinstance(pull["merged_at"], str) and bool(pull["merged_at"])))
     if not isinstance(found, list) or not all(pull_shaped(pull) for pull in found):
@@ -2299,11 +2317,12 @@ def closed_pull(root: pathlib.Path, branch: str, head: str) -> int | None:
         return None
     for pull in pulls:
         sha = pull["head"]["sha"]
-        try:
-            if sha == head or read_git(root, "merge-base", "--is-ancestor", head, sha, ok=(0, 1)).returncode == 0:
-                return int(pull["number"])
-        except LaneError:
-            continue
+        for head in heads:
+            try:
+                if sha == head or read_git(root, "merge-base", "--is-ancestor", head, sha, ok=(0, 1)).returncode == 0:
+                    return int(pull["number"]), sha
+            except LaneError:
+                continue
     return None
 
 
