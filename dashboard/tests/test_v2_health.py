@@ -3266,6 +3266,23 @@ R.posts = posts.length; R.second = second; answer({}); await flush(); R.kept = c
         self.assertIn("still pending", out["R"]["second"])
         self.assertEqual(out["R"]["kept"], "# Second\n")
 
+    def test_returning_to_a_hidden_tab_keeps_an_open_dialog(self):
+        """Lead review of sd:11887: the reload after five minutes hidden ran with Edit routine open and discarded the
+        typed prompt; with a dialog open it waits, and with none it still reloads."""
+        item, doc = self.doc()
+        shell_js = (Path(__file__).resolve().parents[1] / "sd_dashboard" / "v2" / "static" / "shell.js").read_text(encoding="utf-8")
+        block = re.search(r"  let hiddenAt = 0;\n  document\.addEventListener\('visibilitychange'.*?\n  \}\);\n", shell_js, re.S)
+        assert block is not None, "the shell's hidden-tab reload moved"
+        out = self.run_page(block.group(0) + """let reloads = 0; location.reload = () => { reloads += 1; };
+const realNow = Date.now; let now = realNow(); Date.now = () => now;
+const realQuery = document.querySelector; let open = true;
+document.querySelector = sel => sel === 'dialog[open]' ? (open ? { open: true } : null) : realQuery.call(document, sel);
+const flip = hidden => { document.hidden = hidden; (DOC_LISTENERS.visibilitychange || []).forEach(f => f()); };
+flip(true); now += 6 * 60 * 1000; flip(false); R.withDialog = reloads;
+open = false; flip(true); now += 6 * 60 * 1000; flip(false); R.without = reloads;""", doc, view="jobs")
+        self.assertEqual(out["R"]["withDialog"], 0)
+        self.assertEqual(out["R"]["without"], 1)
+
     def test_a_save_in_one_tab_leaves_another_tabs_draft(self):
         """Lane review: one stored map per page let a tab that read it earlier write over a draft another tab kept."""
         item, doc = self.doc()

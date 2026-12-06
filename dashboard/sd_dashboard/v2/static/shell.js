@@ -1916,7 +1916,8 @@
   let hiddenAt = 0;
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) hiddenAt = Date.now();
-    else if (hiddenAt && Date.now() - hiddenAt >= 5 * 60 * 1000) location.reload();
+    // An open dialog holds typed text a reload would discard; it waits for the next return (sd:11887 lead review).
+    else if (hiddenAt && Date.now() - hiddenAt >= 5 * 60 * 1000 && !document.querySelector('dialog[open]')) location.reload();
   });
 
   // usage:start
