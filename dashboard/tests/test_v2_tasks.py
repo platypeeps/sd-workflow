@@ -1249,7 +1249,7 @@ open({port}); await flush(); R.port = ELS.details.html;""")
         out = self.run_page(f"open({plan}); await flush(); R.plan = ELS.details.html; open({port}); await flush(); R.port = ELS.details.html;")
         fields = field_help(out["R"]["plan"]) + field_help(out["R"]["port"])
         self.assertEqual({name for name, _ in fields}, {"Id", "Title", "Status", "Kind", "Priority", "Due", "Repeat", "Lead", "Repo", "Area",
-                                                        "Urgent", "Quadrant", "Row", "Build"})
+                                                        "Hotfix", "Urgent", "Quadrant", "Row", "Build"})
         self.assertEqual([name for name, helped in fields if not helped], [])
 
     def test_status_priority_and_edit_leave_the_act_bar_to_the_details_fields(self):
