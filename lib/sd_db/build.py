@@ -2172,9 +2172,9 @@ def _ended_after(connection, item: int, at: str) -> bool:
     An end is dated by a time stored once, not by its newest row: the lane stores a merged entry again when it
     settles post-merge work, the observer writes an ended state again on each sync, and retention prunes the
     older rows, so the oldest row left can read after the claim (sd:12655). A lane entry's end is its stored
-    `finished_at`, which every path that ends an entry writes again. A pull request ended after `at` when any of
-    its records (its PR lane notes, which are not pruned, and its checkpoints) saw it open after `at`, or when
-    the shadow's `merged_at` or `closed_at` is after `at`. An entry with no `finished_at` is dated by the oldest of the
+    `finished_at`, which every path that ends an entry writes again. A pull request ended after `at` when an
+    observation in its checkpoints read it open after `at`, by its own `observed_at`, or when the shadow's
+    `merged_at` or `closed_at` is after `at`; a PR lane note or a row's time dates neither an open read nor an end. An entry with no `finished_at` is dated by the oldest of the
     unbroken run of its rows. A time that does not read is after `at`: the end decides, as before the hold."""
     from . import contributions  # noqa: PLC0415 -- it imports this module
 
@@ -2219,15 +2219,18 @@ def _ended_after(connection, item: int, at: str) -> bool:
         return False  # not reached: `_pull_waits` holds on a link that does not read
     if url is None:
         return False
-    # The three sources are read together, not first hit wins: an old end in one must not hide a later open read
-    # in another (a reopening no note recorded, a shadow not yet synced), or the claim would hold for ever.
-    seen = [(note["state"], note["at"]) for note in contributions.lane_notes(connection, item, url)]
-    seen += [(read(row["body"], "observation", "state"), row["timestamp"]) for row in connection.execute(
-        "SELECT timestamp, body FROM state WHERE kind = 'checkpoint' AND key = ?",
-        ("contribution:" + contributions._key("github:" + url),))]
+    # The sources are read together, not first hit wins: an old end in one must not hide a later open read in
+    # another (a reopening no note recorded, a shadow not yet synced), or the claim would hold for ever.
+    # An open read is dated by the observation's own `observed_at`, and one that names none is no read: a
+    # notification or an acknowledgement stores the cached observation again, and a lane note of its state, long
+    # after the observer read it, so neither a row's time nor a note's says when the pull request was open.
+    seen = [(read(row["body"], "observation", "state"), read(row["body"], "observation", "observed_at"))
+            for row in connection.execute("SELECT body FROM state WHERE kind = 'checkpoint' AND key = ?",
+                                          ("contribution:" + contributions._key("github:" + url),))]
     ended = ("merged", "closed")
-    if any(state is not None and state not in ended and after(stamp) for state, stamp in seen):
+    if any(state is not None and state not in ended and zoned(stamp) and after(stamp) for state, stamp in seen):
         return True  # seen open after `at`, and ended now (`_pull_waits`): it ended after `at`
+    seen += [(note["state"], None) for note in contributions.lane_notes(connection, item, url)]
     times = contributions._shadow_times(connection, url)
     closed = next((stamp for stamp in (times.get("merged_at"), times.get("closed_at")) if zoned(stamp)), None)
     if closed:
