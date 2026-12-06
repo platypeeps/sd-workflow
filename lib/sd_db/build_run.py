@@ -1404,6 +1404,12 @@ def _released(connection, path: Path) -> bool:
                                   (lead,)).fetchone()
         if last is not None and last[0] == build.RATE_LIMITED:
             return False
+        # A failed or skipped lane entry hands the bundle back: `lane enqueue --build` and Fix read its title and
+        # body, so they wait while its lead item is open (sd:12643); the merge or a cancel lets them go.
+        if last is not None and last[0] == "lane_failed" and owner and connection.execute(
+                "SELECT 1 FROM build JOIN item ON item.id = build.item WHERE build.id = ? "
+                "AND item.status != 'done'", (lead,)).fetchone():
+            return False
     return bool(released) and all(released)
 
 

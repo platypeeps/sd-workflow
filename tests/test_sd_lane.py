@@ -12504,7 +12504,7 @@ class EnqueueFromBuild(SharedQueue):
         self.body_path.write_text(self.body_text, encoding="utf-8")
         self.lead_pass(self.head)
 
-    def run_row(self, *, outcome: str | None) -> None:
+    def run_row(self, *, outcome: str | None, step: str = "fixing") -> None:
         import sd_db
         connection = sd_db.connect(home=self.tmp)
         try:
@@ -12514,9 +12514,9 @@ class EnqueueFromBuild(SharedQueue):
             connection.execute(
                 "INSERT INTO runner_run (id, build, run, repo, branch, owner, work_path, retained_path, "
                 "outcome, step, created_at, updated_at, released_at) "
-                "VALUES (?, ?, 1, ?, ?, 'fixture', ?, ?, ?, 'fixing', ?, ?, ?)",
+                "VALUES (?, ?, 1, ?, ?, 'fixture', ?, ?, ?, ?, ?, ?, ?)",
                 (f"run-{self.build}", self.build, str(self.repo), self.branch, str(self.tree),
-                 str(self.tree), outcome, "2026-11-30T00:00:00+00:00", "2026-11-30T00:00:00+00:00", released))
+                 str(self.tree), outcome, step, "2026-11-30T00:00:00+00:00", "2026-11-30T00:00:00+00:00", released))
             connection.execute("UPDATE build SET run_count = 1 WHERE id = ? OR parent = ?",
                                (self.build, self.build))
             connection.commit()
@@ -12554,6 +12554,17 @@ class EnqueueFromBuild(SharedQueue):
                          (self.lead, [self.member], self.head, "fix(lane): a build", self.body_text, "deliver",
                           self.branch, str(self.tree)))
         self.assertEqual(self.remote_tip(self.branch), self.head)
+
+    def test_an_open_run_whose_entry_the_lane_skipped_enqueues(self) -> None:
+        """sd:12643: the lane skipped the run's entry (head moved), and `--build` refused the run still open at
+        `enqueued` until a tick ended it; the lead wrote the body by hand. A live entry still refuses."""
+        self.run_row(outcome=None, step="enqueued")
+        answer = self.enqueue("--build", str(self.build))
+        self.assertTrue(answer["ok"], answer)
+        self.assertEqual([entry["expected_head"] for entry in self.entries()], [self.head])
+        again = self.enqueue("--build", str(self.build))
+        self.assertFalse(again["ok"], again)
+        self.assertEqual(len(self.entries()), 1)
 
     def test_a_head_moved_since_the_lead_pass_is_refused(self) -> None:
         git(self.tree, "commit", "-q", "--allow-empty", "-m", "fix: after the pass")

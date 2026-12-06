@@ -8270,6 +8270,23 @@ class Archive(Case):
         self.assertEqual(sorted(build_run.archive(self.db, self.root / "local", self.logs)),
                          sorted(str(target.with_name(each.name)) for each in paths))
 
+    def test_a_failed_lane_entrys_title_and_body_wait_while_its_item_is_open(self):
+        """sd:12643: the lane skipped a build's entry, the tick ended its run `lane_failed`, and the archive took
+        its title and body; `lane enqueue --build` then found none and the lead wrote the body by hand."""
+        path, target = self.ended("sd-{build}.title")
+        body = path.with_name(f"sd-{self.bundle['build']}.body.md")
+        body.write_text("x")
+        os.utime(body, (0, 0))
+        self.db.execute("UPDATE runner_run SET outcome = 'lane_failed' WHERE id = ?", (self.bundle["id"],))
+        self.db.commit()
+        self.assertEqual(build_run.archive(self.db, self.root / "local", self.logs), [])
+        self.assertTrue(path.exists() and body.exists(), "`lane enqueue --build` reads the local files")
+        self.db.execute("UPDATE item SET status = 'done' WHERE id = (SELECT item FROM build WHERE id = ?)",
+                        (self.bundle["build"],))
+        self.db.commit()
+        self.assertEqual(sorted(build_run.archive(self.db, self.root / "local", self.logs)),
+                         sorted(str(target.with_name(each.name)) for each in (path, body)))
+
     def test_notes_and_end_messages_name_the_archived_log(self):
         """sd:8275: the move rewrote only `log_path`; a note or end message still named the local file it removed."""
         path, target = self.ended("{run}.jsonl")

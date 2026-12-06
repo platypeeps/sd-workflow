@@ -938,7 +938,9 @@ def from_build(root: pathlib.Path, build_id: int, environ: dict[str, str],
         # A pass, or a blocking review whose every blocker is ruled (sd:11501), read in this one snapshot.
         return run, lead, sd_ship_review.passing_lead(connection, lead)
     run, lead, passing = on_hub(queue, newest_run, write=False)
-    if run.get("outcome") is None:
+    # An open run at `enqueued` already handed its branch to the lane; an entry the lane skipped or failed
+    # leaves it there until a tick reads it, and a live one refuses below (`refuse_live`, sd:12643).
+    if run.get("outcome") is None and run.get("step") != "enqueued":
         raise LaneError(f"build {build_id} has not ended (step {run.get('step')}); its run enqueues it itself, "
                         f"and `sd-ship lane watch --item N` follows it")
     if run.get("repo") is None:
