@@ -37,6 +37,7 @@ from sd_db.workflow import (
 from sd_db.writes import (
     TransitionRefused,
     add_note,
+    park,
     set_item_fields,
     set_setting,
     transition,
@@ -231,6 +232,20 @@ class StatusGuards(WorkflowCase):
         with self.assertRaises(TransitionRefused):
             change_status(self.db, state["item"]["id"], "shipped", who="operator")
         self.assertEqual(item_state(self.db, state["item"]["id"]), state)
+
+    def test_ready_names_an_open_waits_on_item(self):
+        """sd:12261, as ruled: the dashboard set an item ready while the item it waits on was open, with no
+        word that no build would start. Ready lands, as triage sets such items ready (sd:12338), and the reply
+        names the wait (`waits`); the press and auto-pickup hold the build. Once that item is done, it names
+        none."""
+        first, second = (self.capture()["item"]["id"] for _ in range(2))
+        edit_item(self.db, second, {"blocked_by": [first]}, who="operator")
+        moved = change_status(self.db, second, "ready", who="operator")
+        self.assertEqual((moved["item"]["status"], moved["waits"]), ("ready", f"waits on sd:{first}"))
+        change_status(self.db, second, "planning", who="operator")
+        change_status(self.db, first, "done", who="operator")
+        moved = change_status(self.db, second, "ready", who="operator")
+        self.assertEqual((moved["item"]["status"], moved.get("waits")), ("ready", None))
 
     def test_work_done_cannot_bypass_delivery_checks(self):
         upsert_repo(self.db, "/repos/work")
@@ -483,6 +498,50 @@ class BranchItemClose(WorkflowCase):
                                     "worked on branch fleet/fixture-sd1, and no merge of it is recorded"):
             change_status(self.db, item, "done", who="dashboard")
         self.assertEqual(item_state(self.db, item), before)
+
+    def in_checkout(self, branch, *, keep, owner="build-dispatch"):
+        """An item worked on `branch` in a real checkout that holds it only when `keep`, by a build run `owner`
+        dispatched; None for a branch no build made (sd:11623)."""
+        import subprocess
+        checkout = Path(tempfile.mkdtemp()) / "repo"
+        git = ["git", "-C", str(checkout), "-c", "user.name=operator", "-c", "user.email=operator@example.test"]
+        subprocess.run(["git", "init", "-q", str(checkout)], check=True)
+        subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "root"], check=True)
+        if keep:
+            subprocess.run([*git, "branch", branch], check=True)
+        upsert_repo(self.db, str(checkout))
+        item = create_item(self.db, kind="task", title="Chore", repo=str(checkout))
+        self.db.execute("UPDATE item SET branch = ? WHERE id = ?", (branch, item))
+        if owner is not None:
+            build = create_build(self.db, item=item, role="author", status="cancelled")
+            self.db.execute(
+                "INSERT INTO runner_run (id, build, run, repo, branch, owner, work_path, retained_path,"
+                " created_at, updated_at, released_at) VALUES ('r947', ?, 1, ?, ?, ?, '/w', '/r', 'now', 'now',"
+                " 'now')", (build, str(checkout), branch, owner))
+        self.db.commit()
+        return item
+
+    def test_a_branch_built_on_another_machine_is_refused(self):
+        # Review of build/sd-2887: a satellite's build branch is on the satellite, never on this checkout.
+        item = self.in_checkout("build/sd-947", keep=False, owner="build-dispatch@satellite-a")
+        with self.assertRaisesRegex(TransitionRefused, "worked on branch build/sd-947"):
+            change_status(self.db, item, "done", who="dashboard")
+
+    def test_a_branch_no_build_made_is_refused(self):
+        # A hand branch may live on any machine, so this checkout's git proves nothing about it.
+        item = self.in_checkout("feat/by-hand", keep=False, owner=None)
+        with self.assertRaisesRegex(TransitionRefused, "worked on branch feat/by-hand"):
+            change_status(self.db, item, "done", who="dashboard")
+
+    def test_a_branch_git_cannot_find_closes_plainly(self):
+        # sd:11623: a cancelled build removed build/sd-947, and Done still refused over it.
+        item = self.in_checkout("build/sd-947", keep=False)
+        self.assertEqual(change_status(self.db, item, "done", who="dashboard")["item"]["status"], "done")
+
+    def test_a_branch_the_checkout_still_holds_is_refused(self):
+        item = self.in_checkout("build/sd-947", keep=True)
+        with self.assertRaisesRegex(TransitionRefused, "worked on branch build/sd-947"):
+            change_status(self.db, item, "done", who="dashboard")
 
     def test_a_reason_closes_it_and_the_transition_records_it(self):
         item = self.on_branch("fleet/fixture-sd1")
@@ -802,11 +861,12 @@ class BranchClearing(WorkflowCase):
 
 
 class Unparking(WorkflowCase):
-    """sd:3007: `edit_item` clears `parked_at`, which the nightly prune sets."""
+    """sd:3007: `edit_item` unparks an item the nightly prune parked, to the status it left (sd:11275)."""
 
     def parked(self, piece=None, **columns):
         item = create_item(self.db, title="Old idea", priority=4, **{"kind": "task", **columns})
-        set_item_fields(self.db, item, parked_at="2026-10-09T08:10:00+00:00", piece=piece)
+        set_item_fields(self.db, item, piece=piece)
+        park(self.db, item, who="retention")
         self.db.commit()
         return item_state(self.db, item)
 
@@ -814,11 +874,11 @@ class Unparking(WorkflowCase):
         state = self.parked()
         item = state["item"]["id"]
         with self.assertRaises(StaleItem):
-            edit_item(self.db, item, {"parked_at": None}, who="operator", expected_revision="0" * 64)
+            edit_item(self.db, item, {"parked": False}, who="operator", expected_revision="0" * 64)
         self.assertEqual(item_state(self.db, item), state)
-        unparked = edit_item(self.db, item, {"parked_at": None}, who="operator",
+        unparked = edit_item(self.db, item, {"parked": False}, who="operator",
                              expected_revision=state["revision"])
-        self.assertIsNone(unparked["item"]["parked_at"])
+        self.assertEqual(unparked["item"]["status"], "planning")
         self.assertEqual(unparked["notes"][-1]["body"], "Unparked by operator")
 
     def test_any_kind_but_a_writing_piece_unparks(self):
@@ -826,61 +886,64 @@ class Unparking(WorkflowCase):
         for kind, columns in (("idea", {}), ("work", {"repo": "/repos/work"})):
             with self.subTest(kind=kind):
                 state = self.parked(kind=kind, **columns)
-                self.assertIsNone(edit_item(self.db, state["item"]["id"], {"parked_at": None},
-                                            who="operator")["item"]["parked_at"])
+                self.assertEqual(edit_item(self.db, state["item"]["id"], {"parked": False},
+                                           who="operator")["item"]["status"], "planning")
         state = self.parked(kind="idea", piece="drafts/old-idea.md")
         with self.assertRaisesRegex(WorkflowError, "revives through its own park control"):
-            edit_item(self.db, state["item"]["id"], {"parked_at": None}, who="operator")
+            edit_item(self.db, state["item"]["id"], {"parked": False}, who="operator")
         self.assertEqual(item_state(self.db, state["item"]["id"]), state)
 
     def test_an_unparked_item_is_left_alone(self):
         open_item = item_state(self.db, create_item(self.db, kind="task", title="Open"))
-        self.assertEqual(edit_item(self.db, open_item["item"]["id"], {"parked_at": None}, who="operator"), open_item)
+        self.assertEqual(edit_item(self.db, open_item["item"]["id"], {"parked": False}, who="operator"), open_item)
 
 
 class Parking(WorkflowCase):
-    """sd:5905: `edit_item` parks an item by hand when given an aware
-    timestamp, which the dashboard's Park control and `sd task edit --park`
-    send; the nightly prune is no longer the only parker."""
+    """sd:5905: `edit_item` parks an item by hand given `parked: true`, which
+    the dashboard's Park control and `sd task edit --park` send; the nightly
+    prune is no longer the only parker (sd:11275)."""
 
     def test_a_park_is_written_in_one_shape_and_noted(self):
         state = item_state(self.db, create_item(self.db, kind="task", title="Later"))
         item = state["item"]["id"]
         with self.assertRaises(StaleItem):
-            edit_item(self.db, item, {"parked_at": "2026-10-23T18:00:00Z"}, who="operator",
+            edit_item(self.db, item, {"parked": True}, who="operator",
                       expected_revision="0" * 64)
-        parked = edit_item(self.db, item, {"parked_at": "2026-10-23T18:00:00Z"}, who="operator",
+        parked = edit_item(self.db, item, {"parked": True}, who="operator",
                            expected_revision=state["revision"])
-        self.assertEqual(parked["item"]["parked_at"], "2026-10-23T18:00:00+00:00")
+        self.assertEqual(parked["item"]["status"], "parked")
+        held = json.loads(parked["item"]["fields"])["park"]
+        self.assertEqual({key: held[key] for key in ("from", "hand")},
+                         {"from": "planning", "hand": "Parked by operator"})
         self.assertEqual(parked["notes"][-1]["body"], "Parked by operator")
         self.assertTrue(is_audit_note(parked["notes"][-1]))
 
     def test_a_park_reason_rides_in_the_audit_line(self):
         """sd:9520: a job proves a park was its own by the reason it gave."""
         item = create_item(self.db, kind="task", title="Later")
-        parked = edit_item(self.db, item, {"parked_at": "2026-10-23T18:00:00Z"}, who="night-triage",
+        parked = edit_item(self.db, item, {"parked": True}, who="night-triage",
                            park_reason="untouched 30 days")
         self.assertEqual(parked["notes"][-1]["body"], "Parked by night-triage: untouched 30 days")
         self.assertTrue(is_audit_note(parked["notes"][-1]))
-        again = edit_item(self.db, item, {"parked_at": "2026-10-24T18:00:00Z"}, who="operator",
+        again = edit_item(self.db, item, {"parked": True}, who="operator",
                           park_reason="second")
         self.assertEqual(again["revision"], parked["revision"])
 
     def test_a_park_reason_without_a_park_or_on_two_lines_is_refused(self):
         state = item_state(self.db, create_item(self.db, kind="task", title="Later"))
         item = state["item"]["id"]
-        for changes, reason in (({"priority": 2}, "why"), ({"parked_at": None}, "why"),
-                                ({"parked_at": "2026-10-23T18:00:00Z"}, "one\ntwo"),
-                                ({"parked_at": "2026-10-23T18:00:00Z"}, "  ")):
+        for changes, reason in (({"priority": 2}, "why"), ({"parked": False}, "why"),
+                                ({"parked": True}, "one\ntwo"),
+                                ({"parked": True}, "  ")):
             with self.subTest(changes=changes, reason=reason), self.assertRaisesRegex(WorkflowError, "reason"):
                 edit_item(self.db, item, changes, who="operator", park_reason=reason)
         self.assertEqual(item_state(self.db, item), state)
 
-    def test_a_value_that_is_not_an_aware_timestamp_is_refused(self):
+    def test_a_value_that_is_not_true_or_false_is_refused(self):
         state = item_state(self.db, create_item(self.db, kind="task", title="Later"))
-        for value in ("2026-10-10", "2026-10-10T08:00:00", "soon", True, 1):
-            with self.subTest(value=value), self.assertRaisesRegex(WorkflowError, "parked_at"):
-                edit_item(self.db, state["item"]["id"], {"parked_at": value}, who="operator")
+        for value in ("2026-10-10", "true", None, 1, 0):
+            with self.subTest(value=value), self.assertRaisesRegex(WorkflowError, "parked must be"):
+                edit_item(self.db, state["item"]["id"], {"parked": value}, who="operator")
         self.assertEqual(item_state(self.db, state["item"]["id"]), state)
 
     def test_a_done_item_is_refused(self):
@@ -889,15 +952,15 @@ class Parking(WorkflowCase):
         self.db.commit()
         state = item_state(self.db, item)
         with self.assertRaisesRegex(WorkflowError, "is done"):
-            edit_item(self.db, item, {"parked_at": "2026-10-23T18:00:00+00:00"}, who="operator")
+            edit_item(self.db, item, {"parked": True}, who="operator")
         self.assertEqual(item_state(self.db, item), state)
 
     def test_an_already_parked_item_keeps_its_stamp_and_gets_no_note(self):
         item = create_item(self.db, kind="task", title="Old idea", priority=4)
-        set_item_fields(self.db, item, parked_at="2026-10-09T08:10:00+00:00")
+        park(self.db, item, who="retention")
         self.db.commit()
         state = item_state(self.db, item)
-        self.assertEqual(edit_item(self.db, item, {"parked_at": "2026-10-23T18:00:00+00:00"},
+        self.assertEqual(edit_item(self.db, item, {"parked": True},
                                    who="operator"), state)
 
     def test_a_writing_piece_parks_through_its_own_control(self):
@@ -906,7 +969,7 @@ class Parking(WorkflowCase):
         self.db.commit()
         state = item_state(self.db, item)
         with self.assertRaisesRegex(WorkflowError, "its own park control"):
-            edit_item(self.db, item, {"parked_at": "2026-10-23T18:00:00+00:00"}, who="operator")
+            edit_item(self.db, item, {"parked": True}, who="operator")
         self.assertEqual(item_state(self.db, item), state)
 
 class KindEditing(WorkflowCase):

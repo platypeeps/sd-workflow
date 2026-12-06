@@ -228,6 +228,8 @@ xpBody.addEventListener('click', e => { if (e.target.closest('a, .acts')) return
 // ---------- Data (build) ----------
 // The board reads through shell.read (the Start block); the ledger is read here, per project.
 // build: the ledger is read per project, when it is selected, and kept for the page's life.
+// sd:11630: a row's stored file opens through the server, which serves it only from the checkout or the bulk root.
+const sourceFile = (key, file) => `/research/source/${key.split('/').map(encodeURIComponent).join('/')}?file=${encodeURIComponent(file)}`;
 const sourcesPath = key => `/api/research/${key.split('/').map(encodeURIComponent).join('/')}`;
 // A refusal for a dead page session already says to reload (sd:5664): reselecting reads with the same session.
 const retry = e => (/^Reload the page/.test(e || '') ? '' : ' Reselect the project to retry.');
@@ -329,7 +331,7 @@ function drawReader(p, s) {
       return html`${head}<li class="src" data-i="${i}" aria-current="${String(curSource === i)}"${r.cited ? html` data-cited` : ''}${r.key && litKeys.includes(r.key) ? html` data-lit` : ''}>
         <button type="button"><span class="id" data-grade="${r.grade || r.id}">${r.id}</span><span class="t">${r.title}<span class="u">${r.c3}</span></span></button>
         ${r.cited ? html`<button class="cites" type="button" data-cites="${i}" aria-label="Show the ${plural(r.cited, 'claim')} citing ${r.title}" title="Claims citing it">◆ ${r.cited}</button>` : html`<span></span>`}
-        ${r.url ? html`<a class="icon-btn" href="${r.url}" target="_blank" rel="noopener" aria-label="Open source: ${r.title}" title="Open source">${I('arrow-up-right')}</a>` : html`<span></span>`}${latest(s, r)}</li>`;
+        ${r.url || r.file ? html`<a class="icon-btn" href="${r.url || sourceFile(key, r.file)}" target="_blank" rel="noopener" aria-label="Open source: ${r.title}" title="Open source">${I('arrow-up-right')}</a>` : html`<span></span>`}${latest(s, r)}</li>`;
     })}</ul>` : html`<p class="why">No table rows in the ledger: the reader reads Markdown tables.</p>`}${
     // build: the reader does not page; the document carries the first rows and the whole count.
     s.total > s.rows.length ? html`<p class="more">${s.rows.length} of ${s.total} rows shown. Open the ledger in the checkout for the rest.</p>` : ''}`);

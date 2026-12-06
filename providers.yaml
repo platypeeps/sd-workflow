@@ -28,6 +28,7 @@ bills:
   minimax:   { cost: plan, meter: "https://www.minimax.io/v1/token_plan/remains", meter_env: MINIMAX_API_KEY }
   baseten:   { cost: company }
   local:     { cost: local }
+  google:    { cost: subscription }
 
 providers:
   claude:  { start: "claude -p",  vendor: anthropic, bill: anthropic,
@@ -54,12 +55,18 @@ providers:
              bill: baseten, roles: [reviewer], max_tokens: 65536,
              price: { in: 1.32, out: 3.96 }, env: [BASETEN_API_KEY] }
 
+  # Antigravity's CLI, on a Google subscription login. It runs beside codex
+  # as the second primary reader (operator 2026-12-05, sd:12530). `vendor`
+  # names the model's maker, which the independence guard compares.
+  agy:     { start: "agy", model: gemini-4-hydrogen-high, vendor: google,
+             bill: google, roles: [reviewer], reader: agy-json, env: [] }
+
 roles:
   author:   [claude, codex]
   # A seed, not the order in force once a database exists: the rows
   # `sd providers configure` writes win, and `sd providers list` shows them.
   # Entries outside the order in force need an explicit --provider request.
-  reviewer: [codex, claude, opencode]
+  reviewer: [codex, agy, claude, opencode]
   # Scoring's Suggest labels (sd:12212): the first enabled entry here, the
   # next on failure. A file with no `fallback` list offers no suggestion.
   fallback: [minimax]

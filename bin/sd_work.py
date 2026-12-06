@@ -298,13 +298,13 @@ def _edit_changes(args: argparse.Namespace) -> dict[str, Any]:
 
 
 def _park_changes(args: argparse.Namespace) -> dict:
-    """`--park` or `--unpark` as a `parked_at` change; `--reason` needs `--park` (sd:9520)."""
+    """`--park` or `--unpark` as a `parked` change; `--reason` needs `--park` (sd:9520, sd:11275)."""
     if getattr(args, "reason", None) is not None and not args.park:
         raise WorkRefusal("--reason needs --park")
     if args.unpark:
-        return {"parked_at": None}
+        return {"parked": False}
     if args.park:
-        return {"parked_at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")}
+        return {"parked": True}
     return {}
 
 
@@ -320,9 +320,9 @@ def _edit(workflow: Any, args: argparse.Namespace, connection: Any, who: str,
     reason = {"park_reason": args.reason} if args.reason is not None else {}
     result = workflow.edit_item(
         connection, args.item, changes, who=who, expected_revision=revision, **reason)
-    if before and before["parked_at"] and not args.json:
-        # `edit_item` keeps a parked item's first stamp (sd:5905).
-        print(f"already parked since {before['parked_at']}; not parked again")
+    if before and before["status"] == "parked" and not args.json:
+        # `edit_item` keeps a parked item's first park (sd:5905).
+        print("already parked; not parked again")
     if moved:
         _repo_landed(args, changes["repo"], result)
     return result, moved
@@ -484,12 +484,20 @@ def _emit(value: Any, *, machine: bool, moved: bool = False, following: Any = No
           audit: bool = False, audited: Any = None, reviews: dict | None = None) -> None:
     _name_refs(value)
     if machine:
+        if isinstance(value, dict) and isinstance(value.get("item"), dict) and "fields" in value["item"]:
+            # The area lives in `fields`; a script checks an edit by it (sd:12276). Not part of the revision.
+            sd_lib.import_sd_db()  # the gateway first, as for every sd_db import here
+            from sd_db import workflow
+            value["item"]["area"] = workflow.item_area(value["item"])
         print(json.dumps(value, ensure_ascii=False))
         return
     rows = value if isinstance(value, list) else [value["item"]]
     if not rows:
         print("No items.")
     _print_rows(rows, moved=moved)
+    if isinstance(value, dict) and value.get("waits"):
+        # A Ready that lands while a waits-on item is open names it (`workflow.change_status`, sd:12261).
+        print(f"  ready; {value['waits']}: no build starts until it is done")
     if isinstance(value, dict) and "next_occurrence" in value:
         _occurrence_line(value, following)
     if isinstance(value, dict):
@@ -801,7 +809,8 @@ def _refuse_unlanded_branch(workflow: Any, connection: Any, args: argparse.Names
     row = state["item"]
     branch = row.get("branch") or ""
     if (row["kind"] == "work" or row["status"] == "done" or not branch
-            or branch.removeprefix("origin/") in DEFAULT_BRANCHES or _delivered_by(state)):
+            or branch.removeprefix("origin/") in DEFAULT_BRANCHES or _delivered_by(state)
+            or workflow.branch_gone(connection, row.get("repo"), branch)):
         return
     raise WorkRefusal(
         f"item {args.item} was worked on branch {branch}, and no merge of it is recorded; "

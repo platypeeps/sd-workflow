@@ -51,7 +51,7 @@ Resolve the one that holds it on the Reports page; `--resolve-actions` closes ev
 ## How work flows
 
 - An item starts in planning. Triage makes it ready. A builder takes it in progress. The lane merges it, and it is done.
-- An item that waits on another is blocked. A parked item waits until Unpark, and a recurring one until its opening day; no builds it. A due date is a deadline: it holds no build.
+- An item that waits on another is blocked. Parked is a status of its own: Park keeps the status it left, and Unpark brings that back. A parked item waits until Unpark, or until Retry when a build parked it; a recurring one waits until its opening day; no build takes either. A due date is a deadline: it holds no build.
 - An item closed without a build is done, with the reason in a note.
 
 ![An item's life: planning, ready, in progress, the lane, done; blocked and parked wait](/ui/help/work-lifecycle.svg)

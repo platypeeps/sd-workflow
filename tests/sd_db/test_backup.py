@@ -910,10 +910,10 @@ def one_migration_back(database):
     """
     raw = sqlite3.connect(database, isolation_level=None)
     try:
-        # The reverse of 057_provider_fallback_rank.sql, which its header carries as `--   ` lines:
-        # `provider.fallback_rank` goes, and the version goes to 56. The helper is rewritten with
-        # every migration: a migration that adds a table or a column would be refused if left in place.
-        text = (SCHEMA_DIR / "057_provider_fallback_rank.sql").read_text()
+        # The reverse of 057_item_status_parked.sql, which its header carries as `--   ` lines:
+        # `parked_at` comes back, `parked` leaves the CHECK, and the version goes to 56. The helper is rewritten
+        # with every migration: a migration that adds a table or a column would be refused if left in place.
+        text = (SCHEMA_DIR / "057_item_status_parked.sql").read_text()
         script = "\n".join(line[4:] for line in text.splitlines() if line.startswith("--   "))
         assert "PRAGMA user_version = 56" in script, \
             "057's reverse is not where this helper expects it"

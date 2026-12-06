@@ -230,6 +230,8 @@ class TheArchiveBoundary(unittest.TestCase):
 #: The eleventh, for sd:3032 too, removes an sd folder there whose named pid is dead.
 #: The twelfth, for sd:3560, removes `sd skill intake`'s own staging folder
 #: beside a skill root once an install ends: staged skill copies, never a work item.
+#: The thirteenth, for sd:11506, finishes a `git worktree remove` that dropped the tree's entry and stopped
+#: partway (a read-only folder): git removes only a clean worktree, so the rest is checkout files, never a work item.
 FROZEN_DELETION_SITES = frozenset({
     ("bin/sd_install.py", "Bounded by `rmdir` refusing a non-empty directory: the loop cannot escape"),
     ("bin/sd_install.py", "current.rmdir()"),
@@ -238,6 +240,7 @@ FROZEN_DELETION_SITES = frozenset({
     ("bin/sd_gate_cache.py", "shutil.rmtree(tree.parent, ignore_errors=True)  # and the check's `TMPDIR` beside it (sd:3032)"),
     ("bin/sd_gate_cache.py", "shutil.rmtree(entry.path, ignore_errors=True)"),
     ("bin/sd_skill_intake.py", "shutil.rmtree(top)  # the intake's own staging folder, never a work item (sd:3560)"),
+    ("bin/sd_lib.py", "shutil.rmtree(tree, onexc=unlock)"),
 })
 
 DELETION_VERBS = r"git rm|rmtree|rmdir"

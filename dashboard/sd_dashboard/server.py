@@ -704,7 +704,7 @@ def action_route(path, payload, *, principal, operations_backend=None, services_
                                    if _base_kind(connection, number) else
                                    workflow.edit_item(connection, number, values, **options))
     if entity == "items" and suffix == "/status":
-        if set(values) - {"status", "reason", "resolve_actions"} or "status" not in values:
+        if set(values) - {"status", "reason", "resolve_actions", "restore"} or "status" not in values:
             raise ValueError("A status and optional reason are required.")
         named = _shown_followups(values)
 
@@ -715,7 +715,8 @@ def action_route(path, payload, *, principal, operations_backend=None, services_
                 if named is not None:
                     _refuse_unseen(connection, number, revision, named)
                 return workflow.change_status(connection, number, values["status"],
-                                              reason=values.get("reason") or None, followups=named, **options)
+                                              reason=values.get("reason") or None, followups=named,
+                                              restore=values.get("restore"), **options)
         return move
     if entity == "items" and suffix == "/notes":
         if set(values) - {"body", "kind"} or "body" not in values:
@@ -983,6 +984,8 @@ class Dashboard(BaseHTTPRequestHandler):
             return self._lane_shot(path[len("/lane-shots/") :])
         if path.startswith("/research/deck/"):
             return self._research_deck(context, path[len("/research/deck/") :])
+        if path.startswith("/research/source/"):
+            return self._research_source(context, path[len("/research/source/") :], split.query)
         if path == "/home/assistant":
             return self._home_assistant(context)
         if path.startswith("/api/adversarial/") and not split.query:
@@ -1125,7 +1128,7 @@ class Dashboard(BaseHTTPRequestHandler):
                 # picker response. Full note history stays on the item page.
                 return self._json(200, {
                     "item": {key: state["item"][key]
-                             for key in ("id", "title", "kind", "status", "repo", "parked_at")},
+                             for key in ("id", "title", "kind", "status", "repo")},
                     "revision": state["revision"],
                 })
             body = route(connection, path, parameters, now=self.clock())
@@ -1448,6 +1451,31 @@ class Dashboard(BaseHTTPRequestHandler):
         if location is None:
             return self._send(503, error_page(503, f"Home Assistant cannot open: {why}.").encode("utf-8"), "text/html; charset=utf-8")
         return self._send(302, b"", "text/plain; charset=utf-8", overrides={"Location": location})
+
+    def _research_source(self, context, key: str, query: str) -> None:
+        """A ledger row's stored file, from its checkout or the bulk root, opened in its own tab (sd:11630)."""
+        from . import research_screen
+        from .research_deck import _root
+        from .source_intake import _bulk_root
+
+        if not self._session(context):
+            return self._send(403, error_page(403, f"Reload the page to open a source: {SESSION_ENDED}").encode("utf-8"),
+                              "text/html; charset=utf-8")
+        file = (parse_qs(query).get("file") or [""])[0]
+        try:
+            found = research_screen.source_file(_root(), key, file, _bulk_root() if file.startswith("/") else None)
+            if found is None:
+                return self._send(404, error_page(404, "No stored source at this address.").encode("utf-8"),
+                                  "text/html; charset=utf-8")
+            body = found.read_bytes()
+        except (OSError, subprocess.SubprocessError) as problem:
+            return self._send(503, error_page(503, str(problem)).encode("utf-8"), "text/html; charset=utf-8")
+        kind = research_screen.SOURCE_TYPES[found.suffix.lower()]
+        # A stored page is someone else's markup: it runs sandboxed, with no script and an opaque origin.
+        policy = ("sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'none'"
+                  if kind.startswith("text/html") else "default-src 'none'; object-src 'self'; frame-ancestors 'none'"
+                  if kind == "application/pdf" else None)
+        self._send(200, body, kind, policy=policy)
 
     def _research_deck(self, context, key: str) -> None:
         """One experiment's built status deck, `docs/dashboard/deck.pptx` in its checkout, as a download (pack sd:5525)."""

@@ -124,6 +124,8 @@ class ShipDouble(GitHubDouble):
         self.branch_documented = False
         self.moved = False
         self.lose_merge = False
+        #: Raised by the merge `PUT` before it merges anything: a GitHub fault, not a lost answer (sd:12215).
+        self.fail_merge = None
         self.lose_create = False
         self.no_create_result = False
         self.statuses = []
@@ -158,6 +160,9 @@ class ShipDouble(GitHubDouble):
         #: what it answers instead when a test sets one (sd:3098).
         self.review_threads = []
         self.threads_answer = None
+        #: The `reviewDecision` a `POST /graphql` readiness query answers, or the
+        #: refusal it raises: GitHub's own count under its stale-review rules.
+        self.review_decision = "REVIEW_REQUIRED"
 
     def _pull(self, pull):
         head = getattr(pull, "merged_head", None) or pull.head_sha(self.remote)
@@ -256,6 +261,16 @@ class ShipDouble(GitHubDouble):
                     if (wanted_sha is None or run.get("head_sha") == wanted_sha)
                     and (wanted_event is None or run.get("event") == wanted_event)]
             return 200, {"total_count": len(runs), "workflow_runs": runs}
+        if method == "POST" and path == "/graphql" and "reviewDecision" in body["query"]:
+            if isinstance(self.review_decision, RemoteRefusal):
+                raise self.review_decision
+            if isinstance(self.review_decision, dict):
+                return 200, {"data": {"repository": {"pullRequest": self.review_decision}}}
+            pull = self.remote.pull(body["variables"]["number"])
+            return 200, {"data": {"repository": {"pullRequest": {
+                "number": pull.number, "state": pull.state, "headRefOid": pull.head_sha(self.remote),
+                "reviewDecision": self.review_decision, "mergeStateStatus": pull.merge_state_status,
+                "commits": {"nodes": []}}}}}
         if method == "POST" and path == "/graphql":
             if isinstance(self.threads_answer, RemoteRefusal):
                 raise self.threads_answer
@@ -287,6 +302,8 @@ class ShipDouble(GitHubDouble):
             return 200, value
         if method == "PUT" and path.endswith("/merge"):
             number = int(path.split("/")[-2])
+            if self.fail_merge is not None:
+                raise self.fail_merge
             pull = self.remote.pull(number)
             if self.moved:
                 self.remote.commit_on(pull.head, "raced\n\nAuthored-with: human", files={"raced.py": "changed\n"})
@@ -2155,6 +2172,72 @@ roles:
                 self.merge()
         self.assertNotEqual(self.remote.pull(1).state, "MERGED")
 
+    def test_prepare_refuses_a_method_github_disables_before_it_publishes(self):
+        """sd:12251. A rebase-only repository whose policy said squash published a pull request, was
+        reviewed and approved, and refused only at merge; prepare now refuses first, naming the methods
+        GitHub allows."""
+        route = self.double._route
+        def rebase_only(method, path, body):
+            code, value = route(method, path, body)
+            if method == "GET" and path == f"/repos/{self.remote.slug}":
+                value.update(allow_squash_merge=False, allow_merge_commit=False)
+            return code, value
+        with patch.object(self.double, "_route", rebase_only):
+            with self.assertRaisesRegex(ship.Refusal, "allows only rebase") as caught:
+                self.delivering()
+        self.assertEqual(caught.exception.workflow["blocker"]["code"], "merge_method_not_allowed")
+        self.assertEqual(self.remote.pull_requests, {})
+
+    def test_a_guest_prepare_publishes_whatever_method_github_disables(self):
+        """Review of sd:12251: guest mode leaves the merge to the maintainer, so prepare's merge-method
+        check refused a guest pull request sd-ship never merges."""
+        self.set_written_mode("guest")
+        route = self.double._route
+        def no_method(method, path, body):
+            code, value = route(method, path, body)
+            if method == "GET" and path == f"/repos/{self.remote.slug}":
+                value.update(allow_squash_merge=False, allow_rebase_merge=False, allow_merge_commit=False)
+            return code, value
+        with patch.object(self.double, "_route", no_method):
+            self.assertEqual(self.prepare()["phase"], "ready_to_send")
+
+    def disabling(self, **fields):
+        """The remote, its repository answer saying GitHub disables `fields`' merge methods."""
+        route = self.double._route
+        def disabled(method, path, body):
+            code, value = route(method, path, body)
+            if method == "GET" and path == f"/repos/{self.remote.slug}":
+                value.update(fields)
+            return code, value
+        return patch.object(self.double, "_route", disabled)
+
+    def test_a_coowned_prepare_still_checks_the_merge_method(self):
+        """Review of sd:12251, round 3: the remote lowers a co-owned repository to guest, but its operator
+        administers it and merges there (sd:1347), so the skip for guests let the disabled method through."""
+        self.remote.collaborators = [{"login": "fixture", "permissions": {"push": True}},
+                                     {"login": "someone", "permissions": {"push": True}}]
+        with self.disabling(allow_squash_merge=False, allow_merge_commit=False):
+            with self.assertRaisesRegex(ship.Refusal, "allows only rebase") as caught:
+                self.prepare()
+        self.assertEqual(caught.exception.workflow["blocker"]["code"], "merge_method_not_allowed")
+        self.assertEqual(self.remote.pull_requests, {})
+
+    def test_a_coowned_prepare_under_a_manual_row_skips_the_merge_method(self):
+        """Review of sd:12251, round 4: merge refuses a co-owned repository whose row says `manual`
+        (`merge_ownership`), so its maintainer merges; prepare refused that pull request for a method
+        sd-ship never sends."""
+        set_runner_merge(self.connection, str(self.operator), "manual")
+        self.remote.collaborators = [{"login": "fixture", "permissions": {"push": True}},
+                                     {"login": "someone", "permissions": {"push": True}}]
+        with self.disabling(allow_squash_merge=False, allow_merge_commit=False):
+            self.assertEqual(self.prepare()["phase"], "ready_to_send")
+
+    def test_a_prepare_on_a_repository_not_administered_skips_the_merge_method(self):
+        """The other side of that rule: where this account is no admin, its maintainer merges."""
+        self.double.admin = False
+        with self.disabling(allow_squash_merge=False, allow_merge_commit=False):
+            self.assertEqual(self.prepare()["phase"], "ready_to_send")
+
     def test_the_squash_message_takes_the_declared_convention(self):
         """sd:6715, run 210 blocker. The squash subject's alias type is rewritten before GitHub writes it; a
         squash message the convention still refuses (no footer) refuses the merge, naming the rule."""
@@ -2259,6 +2342,68 @@ roles:
             {**review, "user": {"login": "reviewer-a", "type": "User"}, "commit_id": head})
         with patch.object(ship.time, "sleep"):
             self.assertEqual(self.merge()["phase"], "merged")
+
+    def test_github_required_approvals_hold_the_merge_as_waiting_on_review(self):
+        """sd:12011: a base whose protection requires an approving review, under no policy declaration, sent
+        the merge and GitHub refused it 405. The merge now holds as `approval_required`, waiting on review, and
+        names the reviewers GitHub requested; an approval, even of an earlier head when stale reviews stay,
+        merges."""
+        self.remote.protection["required_pull_request_reviews"] = {
+            "required_approving_review_count": 1, "dismiss_stale_reviews": False}
+        self.prepare()
+        head = _git(self.root, "rev-parse", "HEAD")
+        with patch.object(ship.time, "sleep"):
+            with self.assertRaisesRegex(ship.Refusal, r"^waits on review: GitHub's branch protection requires "
+                                                      r"1 human approval of .*; 0 approve it") as caught:
+                self.merge()
+        self.assertEqual(caught.exception.workflow["blocker"]["code"], "approval_required")
+        self.assertIn("CODEOWNERS", caught.exception.workflow["next_action"])
+        self.assertNotEqual(self.remote.pull(1).state, "MERGED")
+        self.double.review_payload["reviews"] = [
+            {"state": "APPROVED", "submitted_at": "2026-09-19T20:00:00Z", "body": "",
+             "user": {"login": "reviewer-a", "type": "User"}, "commit_id": "0" * 40}]
+        self.double.review_decision = "APPROVED"
+        self.assertNotEqual(head, "0" * 40)
+        with patch.object(ship.time, "sleep"):
+            self.assertEqual(self.merge()["phase"], "merged")
+
+    def test_an_approval_github_keeps_past_a_push_merges_under_stale_dismissal(self):
+        """Lane review of build/sd-2988: with stale reviews dismissed, GitHub keeps an approval of an earlier
+        commit while the diff is unchanged, such as a reworded tip. The lane asked for a new approval of the
+        exact head; GitHub's own rule is read from its review decision, and an unread decision is no pass."""
+        self.remote.protection["required_pull_request_reviews"] = {
+            "required_approving_review_count": 1, "dismiss_stale_reviews": True}
+        self.prepare()
+        self.double.review_payload["reviews"] = [
+            {"state": "APPROVED", "submitted_at": "2026-09-19T20:00:00Z", "body": "",
+             "user": {"login": "reviewer-a", "type": "User"}, "commit_id": "0" * 40}]
+        self.double.review_decision = RemoteRefusal(502, "graphql answer lost")
+        with patch.object(ship.time, "sleep"):
+            with self.assertRaises(ship.Refusal) as caught:
+                self.merge()
+        self.assertEqual(caught.exception.workflow["state"], "retryable_failure")
+        self.double.review_decision = {"no": "pull request"}  # an answer that names no pull request
+        with patch.object(ship.time, "sleep"):
+            with self.assertRaises(ship.Refusal) as caught:
+                self.merge()
+        self.assertEqual(caught.exception.workflow["blocker"]["code"], "readiness_unread")
+        self.double.review_decision = "REVIEW_REQUIRED"  # GitHub dismissed it: the diff changed
+        with patch.object(ship.time, "sleep"):
+            with self.assertRaisesRegex(ship.Refusal, r"^waits on review: .*review decision is REVIEW_REQUIRED"):
+                self.merge()
+        self.assertNotEqual(self.remote.pull(1).state, "MERGED")
+        self.double.review_decision = "APPROVED"
+        with patch.object(ship.time, "sleep"):
+            self.assertEqual(self.merge()["phase"], "merged")
+
+    def test_requested_reviewers_names_people_and_teams(self):
+        self.assertEqual(ship.requested_reviewers({"requested_reviewers": [{"login": "owner-a"}, "junk"],
+                                                   "requested_teams": [{"slug": "core"}]}), "@owner-a, team core")
+        self.assertEqual(ship.requested_reviewers({}), "")
+        self.assertEqual([ship.required_approvals(value) for value in (
+            None, {}, {"required_pull_request_reviews": None},
+            {"required_pull_request_reviews": {"required_approving_review_count": True}},
+            {"required_pull_request_reviews": {"required_approving_review_count": 2}})], [0, 0, 0, 0, 2])
 
     def test_a_jenkins_policy_holds_the_merge_until_the_head_build_is_green(self):
         """sd:6880, design § Failure table. A policy naming Jenkins makes its job the CI: an unreachable Jenkins
@@ -3437,6 +3582,11 @@ roles:
                     self.merge()
                 self.assertEqual(caught.exception.workflow["blocker"]["code"], "review_threads_unread")
                 self.assertIn("review threads on #1 could not be read", str(caught.exception))
+                # sd:12215: only the read GitHub failed (a 5xx) is the lane's to retry in place.
+                import sd_ship_workflow
+                self.assertEqual(sd_ship_workflow.transient_github(
+                    {"ok": False, "error": str(caught.exception), "workflow": caught.exception.workflow}),
+                    isinstance(answer, RemoteRefusal))
         self.assertEqual(self.remote.pull(1).state, "OPEN")
 
     def test_an_unresolved_thread_past_the_first_page_refuses_the_merge(self):
@@ -3708,6 +3858,34 @@ roles:
         self.assertEqual([call.body["sha"] for call in dispatched], [head])
         self.assertNotEqual(self.remote.pull(1).state, "MERGED")
         self.assertEqual(self.connection.execute("SELECT status FROM item WHERE id=?", (self.item,)).fetchone()[0], "in_progress")
+
+    def test_a_merge_put_github_failed_transiently_refuses_as_the_put_did(self):
+        """sd:12215: a 500 from the merge `PUT` answered "GitHub has not confirmed this pull request merged",
+        not retryable, so the lane's in-place retry never saw a transient fault. The refusal is the `PUT`'s
+        own, in the shape the lane reads, and a rerun at the same head lands."""
+        import sd_ship_workflow
+        self.prepare()
+        for fault in (RemoteRefusal(500, "diff temporarily unavailable"), RemoteRefusal(503, "service unavailable")):
+            with self.subTest(fault=fault.status):
+                self.double.fail_merge = fault
+                with self.assertRaises(ship.Refusal) as caught:
+                    self.merge()
+                answer = {"ok": False, "error": str(caught.exception), "workflow": caught.exception.workflow}
+                self.assertTrue(sd_ship_workflow.transient_github(answer), answer)
+                self.assertEqual(self.remote.pull(1).state, "OPEN")
+        self.double.fail_merge = None
+        self.assertEqual(self.merge()["phase"], "merged")
+        self.assertEqual(len([call for call in self.remote.calls if call.method == "PUT"]), 3)
+
+    def test_a_merge_put_github_refused_outright_is_not_transient(self):
+        """A 4xx is GitHub's word that it merged nothing: the refusal stays as it was, and the lane fails at once."""
+        import sd_ship_workflow
+        self.prepare()
+        self.double.fail_merge = RemoteRefusal(405, "Pull Request is not mergeable")
+        with self.assertRaisesRegex(ship.Refusal, "has not confirmed this pull request merged") as caught:
+            self.merge()
+        self.assertFalse(sd_ship_workflow.transient_github(
+            {"ok": False, "error": str(caught.exception), "workflow": caught.exception.workflow}))
 
     def test_lost_merge_response_reconciles_without_a_second_merge(self):
         self.prepare()
@@ -4102,6 +4280,22 @@ roles:
         (kept / "notes.tsbuildinfo.bak").write_text("data")
         self.assertEqual(ship.clean_up_merged(self.root, "nextbak", head)["kept"].get(str(kept)),
                          "it holds ignored notes.tsbuildinfo.bak")
+
+    def test_a_merge_cleanup_finishes_a_removal_git_stopped_at_a_read_only_folder(self):
+        """sd:11506. `git worktree remove` deleted the tracked files, stopped at a read-only folder in
+        `target/` and dropped its entry, so the merge left a half tree behind."""
+        head = _git(self.root, "rev-parse", "HEAD")
+        with (self.root / ".git/info/exclude").open("a") as stream:
+            stream.write("target/\n")
+        tree = self.merged_worktree("readonly")
+        locked = tree / "target/debug/locked"
+        locked.mkdir(parents=True)
+        (locked / "build.o").write_text("object")
+        locked.chmod(0o555)
+        self.addCleanup(lambda: locked.exists() and locked.chmod(0o755))
+        self.assertEqual(ship.clean_up_merged(self.root, "readonly", head),
+                         {"removed": [str(tree), "readonly", "origin/readonly"], "kept": {}})
+        self.assertFalse(tree.exists())
 
     def test_a_merge_cleanup_keeps_an_ignored_directory_named_like_typescript_build_state(self):
         """sd:10985 review. The suffix names a file TypeScript writes; a directory that only ends in it
@@ -7353,7 +7547,49 @@ roles:
         self.assert_other_subject("it names another subject", repository="fixture/other")
 
     def test_a_blocking_lead_record_is_not_reused(self):
-        self.assert_other_subject("it names another subject", status="blocking")
+        self.assert_other_subject("it blocks, and a ruling answers not every blocker", status="blocking")
+
+    def assert_unruled_refusal(self, head: str, calls: pathlib.Path, *extra: str) -> None:
+        """sd:12331. Prepare refuses `unruled_blockers` before any catch-up, review or gate."""
+        with self.assertRaises(ship.Refusal) as refused, contextlib.redirect_stderr(io.StringIO()):
+            self.prepare(*extra)
+        self.assertEqual(refused.exception.workflow["blocker"]["code"], "unruled_blockers", str(refused.exception))
+        self.assertIn(f"sd-ship adjudicate --item {self.item} --expected-head {head}",
+                      refused.exception.workflow["next_action"])
+        self.assertIn("src.py:1 new", str(refused.exception))
+        self.assertFalse(calls.exists(), "a reader reviewed a head the lead's review blocked")
+        self.assertEqual(_git(self.root, "rev-parse", "HEAD"), head, "prepare caught up past an unruled head")
+        with self.assertRaisesRegex(ship.Refusal, "no completed local review receipt"):
+            self.operation().check_review(head)
+
+    def test_an_unruled_blocking_lead_review_of_the_head_refuses_until_ruled(self):
+        """sd:12331: a later clean lane review merged a blocker the lead's review of that head had found."""
+        import sd_lane
+
+        calls = self.lead_reviewed_branch()
+        self.newer_unruled_review()
+        head = _git(self.root, "rev-parse", "HEAD")
+        self.remote.commit_on("main", "far work\n\nAuthored-with: human", files={"far/data.txt": "far\n"})
+        self.assertEqual(sd_lane.UNRULED, "unruled_blockers")
+        self.assert_unruled_refusal(head, calls, "--catch-up")
+        self.assert_unruled_refusal(head, calls, "--retry-review")
+        self.rule_lead_record()  # rules a review of the head, then a newer one blocks again
+        self.newer_unruled_review()
+        self.assert_unruled_refusal(head, calls)
+        self.rule_lead_record()
+        # ruled: prepare catches up, and the ruling covers that head alone, so the merge gets a full review
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            result = self.prepare("--catch-up")
+        self.assertEqual(result["phase"], "ready_to_send", said.getvalue())
+        self.assertIn(f"the pass of {head[:12]} settled on rulings", said.getvalue())
+        self.assertTrue(calls.exists())
+
+    def test_an_unruled_blocking_lead_review_of_an_older_head_does_not_refuse_a_fix(self):
+        calls = self.lead_reviewed_branch()
+        self.newer_unruled_review()
+        (self.root / "src.py").write_text("value = 3\n")
+        _git(self.root, "commit", "-qam", "fix\n\nAuthored-with: human")
+        self.assert_full_review(calls, "it blocks, and a ruling answers not every blocker")
 
     def rule_lead_record(self, **bindings) -> None:
         """sd:11501. The lead review turned blocking, and `sd-ship adjudicate`'s accepted ruling of its blocker."""
@@ -7397,8 +7633,8 @@ roles:
         # merge and publication read `review_inputs`: the cached pass no longer stands
         with self.assertRaisesRegex(ship.Refusal, "no completed local review receipt"):
             self.operation().check_review(head)
-        # a second prepare reads the lead record again, not its cached gate pass
-        self.assert_full_review(calls, "it names another subject")
+        # a second prepare reads the lead record again, not its cached gate pass, and refuses its blocker
+        self.assert_unruled_refusal(head, calls)
 
     def test_a_cached_ruled_lead_pass_yields_to_a_newer_unruled_review(self):
         self.assert_cached_lead_pass_is_reread(self.rule_lead_record)
@@ -7409,7 +7645,10 @@ roles:
     def test_a_lead_ruling_of_another_head_gets_a_full_review(self):
         calls = self.lead_reviewed_branch()
         self.rule_lead_record(head="0" * 40)
-        self.assert_full_review(calls, "it names another subject")
+        with self.assertRaises(ship.Refusal) as refused, contextlib.redirect_stderr(io.StringIO()):
+            self.prepare()
+        self.assertEqual(refused.exception.workflow["blocker"]["code"], "unruled_blockers")
+        self.assertFalse(calls.exists(), "a reader reviewed a head the lead's review blocked")
 
     def test_a_ruled_lead_review_is_not_carried_across_a_merge(self):
         calls = self.lead_reviewed_branch()
@@ -8135,8 +8374,10 @@ roles:
         """sd:2147. Every reviewer failed and none left a finding: the request stays unspent."""
         provider, working, prior = self.spent_reviews()
         head = _git(self.root, "rev-parse", "HEAD")
-        # The fixture registry holds two reviewers, so the pass asks both (sd:7519).
-        with self.assertRaisesRegex(ship.Refusal, "0/1 completed.*nothing was reviewed, so the operator request was not consumed"):
+        # The fixture registry holds two reviewers and the pass asks both at
+        # once (sd:12530), so each one's failure counts against two.
+        with self.assertRaisesRegex(ship.Refusal, "0/2 completed \\(reviewer .*; reviewer2 .*\\)"
+                                    "; nothing was reviewed, so the operator request was not consumed"):
             self.additional()
         state = self.operation().state
         self.assertEqual(state["passes"], prior)
@@ -8519,10 +8760,10 @@ roles:
         state = self.operation().state
         # sd:2611: the execution watchdog also counts the gate-slot phase.
         self.assertEqual(stages, [(True, 3600), (False, 10800 + sd_review.sd_lib.GATE_SLOT_SECONDS)])
-        # sd:2605: the reviewer runs before the gate; sd:10193: one of them.
-        self.assertEqual(trace, ["provider", "check"])
+        # sd:2605: the reviewers run before the gate; sd:12530: two of them.
+        self.assertEqual(trace, ["provider", "provider", "check"])
         self.assertEqual(len(state["passes"]), 1)
-        self.assertEqual(state["passes"][0]["report"]["completed_reviews"], 1)
+        self.assertEqual(state["passes"][0]["report"]["completed_reviews"], 2)
 
     def test_planning_timeout_saves_diagnostics_without_dispatch_or_reservation(self):
         diagnostic = {"kind": "watchdog_expired", "allowed_seconds": 3600,
@@ -9410,6 +9651,23 @@ roles:
         self.assertIn(tip, landed["reason"])
         self.assertEqual([call for call in self.remote.calls if call.method == "PUT"], [])
         self.assertEqual(_git(self.remote.path, "rev-parse", "main"), main)
+
+    def test_land_train_under_a_declared_gap_in_a_ci_local_repo_needs_no_actions_run(self):
+        """sd:12267: the train left the adapter at ci='github', so every_check
+        asked a `ci = local` repository for Actions runs it never makes."""
+        tip = self.joined_tip()
+        self.remote.protection = None
+        set_declaration(self.connection, str(self.operator), "status", DeclaredGapCase.DECLARATION)
+        patcher = patch.object(ship.sd_lib, "repo_ci", lambda connection, root: "local")
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.double.workflow_runs = []
+        self.double.statuses = [{"context": "sd/local-gate", "state": "success", "sha": tip,
+                                 "creator": {"login": "fixture"}}]
+        with patch.object(ship.GitHub, "expected_workflows",
+                          lambda api, head: [(".github/workflows/tests.yml", "Tests")]):
+            landed, _ = self.landed_by_lane(tip)
+        self.assertEqual(landed["status"], "merged", landed.get("reason"))
 
     def test_land_train_that_github_refuses_lands_nothing(self):
         tip = self.joined_tip()

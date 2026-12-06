@@ -284,16 +284,16 @@ class TaskCLI(unittest.TestCase):
                               " ".join(refused.stderr.split()))
 
     def test_store_items_parked_lists_the_parked_items_only(self):
-        """sd:9729: `store items` hid a parked item silently; `--parked` lists it, with parked_at."""
+        """sd:9729: `store items` hid a parked item silently; `--parked` lists it, parked."""
         kept = json.loads(self.call("task", "add", "--priority", "3", "Kept", "--json").stdout)["item"]["id"]
         parked = json.loads(self.call("task", "add", "--priority", "3", "Parked", "--json").stdout)["item"]["id"]
         with database(sd_db.default_path(self.home), write=True) as connection:
-            connection.execute("UPDATE item SET parked_at = '2026-01-02T00:00:00+00:00' WHERE id = ?", (parked,))
+            connection.execute("UPDATE item SET status = 'parked', fields = json_set(COALESCE(fields, '{}'), '$.park', json_object('from', status, 'at', '2026-01-02T00:00:00+00:00')) WHERE id = ?", (parked,))
             connection.commit()
         listed = json.loads(self.call("store", "items", "--json").stdout)
         self.assertEqual([row["id"] for row in listed], [kept])
         listed = json.loads(self.call("store", "items", "--parked", "--json").stdout)
-        self.assertEqual([(row["id"], row["parked_at"]) for row in listed], [(parked, "2026-01-02T00:00:00+00:00")])
+        self.assertEqual([(row["id"], row["status"]) for row in listed], [(parked, "parked")])
 
     def test_store_items_json_carries_the_latest_status_reason(self):
         """sd:9883: "blocked items whose reason says Parked" read a note per item; the row now carries it."""
@@ -994,6 +994,15 @@ class TaskCLI(unittest.TestCase):
         self.assertEqual(set_to["item"]["branch"], "feat/new")
         self.call("task", "edit", item, "--branch", "x", "--clear-branch", code=2)
 
+    def test_task_show_json_names_the_items_area(self):
+        """sd:12276. A script checks `--area` through `show --json`; the revision stays the row's."""
+        item = json.loads(self.call("task", "add", "--priority", "3", "Area shown", "--json").stdout)["item"]["id"]
+        self.assertIsNone(json.loads(self.call("task", "show", item, "--json").stdout)["item"]["area"])
+        tagged = json.loads(self.call("task", "edit", item, "--area", "home", "--json").stdout)
+        shown = json.loads(self.call("task", "show", item, "--json").stdout)
+        self.assertEqual(shown["item"]["area"], "home")
+        self.assertEqual(shown["revision"], tagged["revision"])
+
     def test_edit_area_sets_and_clears_the_items_own_area_and_refuses_another(self):
         """pack sd:8010. `--area home` keeps the area in `fields`; `--clear-area` drops it."""
         state = json.loads(self.call("task", "add", "--priority", "3", "Clean the gutters", "--json").stdout)
@@ -1029,6 +1038,13 @@ class TaskCLI(unittest.TestCase):
         self.assertIn(f"Waits on sd:{first}, sd:{second}; set by", shown)
         self.call("task", "status", first, "done")
         self.assertIn("  planning  Waits", self.call("task", "show", item).stdout, "a done moves no dependent")
+        # sd:12261 ruling: Ready lands while a waits-on item is open, and the reply names the wait.
+        self.assertEqual(json.loads(self.call("task", "status", item, "ready", "--json").stdout)["waits"],
+                         f"waits on sd:{second}")
+        self.call("task", "status", item, "planning")
+        moved = self.call("task", "status", item, "ready").stdout
+        self.assertIn("  ready  Waits", moved)
+        self.assertIn(f"  ready; waits on sd:{second}: no build starts until it is done\n", moved)
         cleared = json.loads(self.call("task", "edit", item, "--clear-blocked-by", "--json").stdout)
         self.assertIsNone(cleared["item"]["fields"])
         self.assertNotIn("waits on:", self.call("task", "show", item).stdout)
@@ -1083,7 +1099,7 @@ class TaskCLI(unittest.TestCase):
 
     # Stands in for the library's `edit_item` and records what it was handed:
     # the pin may predate the unpark (sd:3007), and the library's own tests
-    # cover what it does with `parked_at`.
+    # cover what it does with the park.
     RECORDING_EDIT = (
         "import json, os\n"
         "import sd_db.workflow as workflow\n"
@@ -1093,8 +1109,8 @@ class TaskCLI(unittest.TestCase):
         "    return workflow.item_state(connection, item)\n"
         "workflow.edit_item = edit_item\n")
 
-    def test_edit_unpark_hands_edit_item_a_parked_at_clear_and_the_revision(self):
-        """sd:3007. `--unpark` clears `parked_at`, checked against `--if-revision`."""
+    def test_edit_unpark_hands_edit_item_an_unpark_and_the_revision(self):
+        """sd:3007. `--unpark` ends the park, checked against `--if-revision`."""
         environment = self.shimmed(self.RECORDING_EDIT)
         record = self.home / "edit.json"
         environment["SD_TEST_EDIT"] = str(record)
@@ -1102,18 +1118,18 @@ class TaskCLI(unittest.TestCase):
         item = state["item"]["id"]
         self.call("task", "edit", item, "--unpark", "--if-revision", state["revision"], env=environment)
         self.assertEqual(json.loads(record.read_text()), {
-            "item": item, "changes": {"parked_at": None}, "who": getpass.getuser(),
+            "item": item, "changes": {"parked": False}, "who": getpass.getuser(),
             "expected_revision": state["revision"]})
         self.assertIn("--unpark", self.call("task", "edit", "--help").stdout)
 
     def test_edit_park_parks_once_and_refuses_unpark_and_a_done_item(self):
-        """sd:5905. `--park` stamps `parked_at` now, the reverse of `--unpark`."""
+        """sd:5905. `--park` moves the item to parked, the reverse of `--unpark` (sd:11275)."""
         item = json.loads(self.call("task", "add", "--priority", "3", "Not now", "--json").stdout)["item"]["id"]
         parked = json.loads(self.call("task", "edit", item, "--park", "--json").stdout)
-        self.assertRegex(parked["item"]["parked_at"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\+00:00$")
+        self.assertEqual(parked["item"]["status"], "parked")
         self.assertEqual(parked["notes"][-1]["body"], f"Parked by {getpass.getuser()}")
         again = self.call("task", "edit", item, "--park").stdout
-        self.assertIn(f"already parked since {parked['item']['parked_at']}; not parked again", again)
+        self.assertIn("already parked; not parked again", again)
         self.assertEqual(json.loads(self.call("task", "show", item, "--json").stdout)["revision"],
                          parked["revision"])
         self.assertIn("not allowed with argument",

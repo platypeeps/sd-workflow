@@ -44,7 +44,7 @@
   // ---------- Data (build) ----------
   // /api/tasks rows become the reference's task shape: p is priority, repo the short label v1 shows, key the id.
   const shape = r => ({ id: r.id, key: String(r.id), title: r.title, repo: r.repo || 'no repo', repo_path: r.repo_path, p: r.priority, due: r.due,
-    status: r.status, since: r.status_since, kind: r.kind, urgent: !!r.urgent, urgentOtherwise: !!r.urgent_otherwise, build: r.build, landing: !!r.landing, age: r.age, recurrence: r.recurrence, anchor: r.recurrence_anchor ?? null, lead: r.recurrence_lead ?? null, opensOn: r.opens_on ?? null, scheduled: !!r.scheduled, nextDue: r.next_due ?? null, revision: r.revision, allowed: r.allowed, edit: r.edit, run: r.run, parked: r.parked ?? null, split_held: !!r.split_held,
+    status: r.status, since: r.status_since, kind: r.kind, urgent: !!r.urgent, urgentOtherwise: !!r.urgent_otherwise, build: r.build, landing: !!r.landing, age: r.age, recurrence: r.recurrence, anchor: r.recurrence_anchor ?? null, lead: r.recurrence_lead ?? null, opensOn: r.opens_on ?? null, scheduled: !!r.scheduled, nextDue: r.next_due ?? null, revision: r.revision, allowed: r.allowed, edit: r.edit, run: r.run, parked: r.parked ?? null, split_held: !!r.split_held, park_builds: !!r.park_builds,
     base: r.base ?? null, stage: r.stage ?? null, score: r.score ?? null, area: r.area ?? null, area_set: !!r.area_set, realm: r.realm ?? null, issueTargets: r.issue_targets ?? null, issueLink: r.issue_link ?? null, advisory: !!r.advisory, real: true });
   const label = t => `#${t.id}`;
 
@@ -186,7 +186,8 @@
     }
     // The item edit route takes workflow field names: priority, due, recurrence, recurrence_anchor.
     const edit = (key, ch, opts) => write(key, t => `/api/items/${t.id}`, Object.fromEntries(Object.entries(ch).map(([k, v]) => [k === 'p' ? 'priority' : k, v])), { seconds: WRITE_SECONDS, ...opts });
-    const moveTo = (key, to, opts) => write(key, t => `/api/items/${t.id}/status`, { status: to }, { seconds: WRITE_SECONDS, ...opts });
+    // `restore` is the park a move out of one left (the move's `left_park`): its Undo sends it back, so Unpark returns the status the first park left (sd:11275).
+    const moveTo = (key, to, opts) => write(key, t => `/api/items/${t.id}/status`, { status: to, ...(opts?.restore ? { restore: opts.restore } : {}) }, { seconds: WRITE_SECONDS, ...opts });
     function failed(name, err) { toast(`${name ? name + ' ' : ''}not changed: ${err.message}`); }
     // A refused stale write loads the rows again (load(), not reread(): only a reread says a change landed), once however
     // many writes in a group were refused: a refusal joins the load it started. A landed write's reread never joins a read
@@ -322,7 +323,9 @@
       cli: o => rowOr(o, t => cliMove(t, s)),
       run: o => { const t = must(o); let from = t.status;
         return landing(moveTo(t.key, s, { sent: r => { from = r.status; }, check: r => moveOn(s, r) }).then(v => { host.landed?.(t.key); return v; }, e => { waits(t, s, e); throw e; }),
-          () => `${label(t)} ${slabel(from)} → ${name} · ${cliMove(t, s)}`, v => moveTo(t.key, from, { rev: v.revision })); },
+          // sd:12261: a Ready that lands while a waits-on item is open names it (`waits`, workflow.change_status).
+          v => `${label(t)} ${slabel(from)} → ${name} · ${v?.waits ? `ready; ${v.waits}: no build starts until it is done · ` : ''}${cliMove(t, s)}`,
+          v => moveTo(t.key, from, { rev: v.revision, restore: v.left_park })); },
       undo: undoOf,
     }]));
     // A repeating task's completion makes workflow.change_status open the next occurrence and clear the rule on this one. A
@@ -437,26 +440,27 @@
         consequence: () => 'Each task closes as done, marked cancelled, with your reason. This cannot be undone.',
         run: (o, v) => { const t = must(o);
           return landing(write(t.key, x => `/api/items/${x.id}/cancel-task`, { reason: v.reason }), () => `${label(t)} closed · sd task cancel ${t.id} --reason ${window.shell.shq(v.reason)}`); } },
-      // Park (sd:5906) sets parked_at to now through the item edit route, by hand, as the nightly prune does; its Undo
-      // unparks. The route takes a parked_at only from a pack with sd task edit --park (pack sd:5905).
+      // Park (sd:5906) moves the status to parked through the item edit route, by hand, as the nightly prune does; its
+      // Undo unparks to the status it left (sd:11275).
       { id: 'item.park', on: 'item', label: 'Park', risk: 'undo', executes: true, bulk: true, icon: 'archive',
         does: 'Sets the task aside; it leaves the open lists until you unpark it.',
         when: o => { const t = T(o); return !t ? 'the task is no longer listed' : t.parked ? 'it is already parked' : t.status === 'done' ? 'it is done' : EDITABLE(t) || noEdit(t); },
         cli: o => rowOr(o, t => `sd task edit ${t.id} --park`),
-        sends: o => `POST /api/items/${T(o).id} {parked_at: <now>}`,
+        sends: o => `POST /api/items/${T(o).id} {parked: true}`,
         run: o => { const t = must(o);
-          return landing(write(t.key, x => `/api/items/${x.id}`, { parked_at: new Date().toISOString() }), () => `${label(t)} parked · sd task edit ${t.id} --park`,
-            v => write(t.key, x => `/api/items/${x.id}`, { parked_at: null }, { rev: v.revision })); },
+          return landing(write(t.key, x => `/api/items/${x.id}`, { parked: true }), () => `${label(t)} parked · sd task edit ${t.id} --park`,
+            v => write(t.key, x => `/api/items/${x.id}`, { parked: false }, { rev: v.revision })); },
         undo: undoOf },
-      // Unpark (sd:3012) clears parked_at through the item edit route, as the item page's Unpark does (sd:3007). No Undo:
+      // Unpark (sd:3012) returns the status the park left through the item edit route, as the item page's Unpark does
+      // (sd:3007, sd:11275). No Undo:
       // Park is a separate command, so an unpark is taken back by Park.
       { id: 'item.unpark', on: 'item', label: 'Unpark', risk: 'safe', executes: true, bulk: true, icon: 'archive-restore',
         does: 'Brings a parked task back into the open lists.',
         when: o => { const t = T(o); return !t ? 'the task is no longer listed' : !t.parked ? 'it is not parked' : true; },
         cli: o => rowOr(o, t => `sd task edit ${t.id} --unpark`),
-        sends: o => `POST /api/items/${T(o).id} {parked_at: null}`,
+        sends: o => `POST /api/items/${T(o).id} {parked: false}`,
         run: o => { const t = must(o);
-          return landing(write(t.key, x => `/api/items/${x.id}`, { parked_at: null }), () => `${label(t)} unparked · sd task edit ${t.id} --unpark`); } },
+          return landing(write(t.key, x => `/api/items/${x.id}`, { parked: false }), () => `${label(t)} unparked · sd task edit ${t.id} --unpark`); } },
       { id: 'item.note', on: 'item', label: 'Note', key: 'n', risk: 'safe', icon: 'notebook-pen',
         does: 'Opens a form to add a note to this task.',
         when: o => !!T(o) || 'the task is no longer listed',

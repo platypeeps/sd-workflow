@@ -310,6 +310,54 @@ class TheSections(TodayCase):
         self.assertEqual([(row["id"], row["why"]) for row in today.blocked(self.connection)],
                          [(vendor, "Waits on the vendor"), (bare, ""), (waiting, "Waiting on Alex for the keys")])
 
+    def test_a_prepared_entry_waiting_on_a_person_lands_once_with_its_reason(self):
+        """sd:12275: a manual-merge repo's prepared entry, its PR waiting on a review, was one item in three
+        sections. The lane holds it (sd:12339), so Blocked leaves it out; its lane row keeps `prepared` and
+        names the wait, which a blocked item's reason gives too. A running entry's old wait is no reason."""
+        waiting = self.item("Waits on a review", repo=APP, status="in_progress")
+        add_note(self.connection, waiting, "comment", "Waiting on operator review of the PR")
+        self.lane("example-owner/app", "e-wait", item=waiting, status="prepared", step="prepare")
+        ready = self.item("Prepared, merge by hand", repo=APP, status="in_progress")
+        self.lane("example-owner/app", "e-ready", item=ready, status="prepared", step="prepare")
+        stuck = self.item("Blocked, prepared", repo=APP)
+        transition(self.connection, stuck, "blocked", who="operator", reason="Waits on the vendor sign-off")
+        self.lane("example-owner/app", "e-stuck", item=stuck, status="prepared", step="prepare")
+        moving = self.item("Running again", repo=APP, status="in_progress")
+        add_note(self.connection, moving, "comment", "Waiting on a rebase")
+        self.lane("example-owner/app", "e-moving", item=moving, status="running", step="gate")
+        found = today.sections(self.connection, now=NOW)
+        self.assertEqual(found["blocked"], [])
+        lane = {row["id"]: (row["status"], row["detail"]) for row in found["queues"] if row["queue"] == "lane"}
+        self.assertEqual(lane, {waiting: ("prepared", "Waiting on operator review of the PR"),
+                                ready: ("prepared", "prepare"),
+                                stuck: ("prepared", "Waits on the vendor sign-off"),
+                                moving: ("running", "gate")})
+        self.assertEqual({row["id"]: row["why"] for row in found["landing"]["entries"]},
+                         {waiting: "Waiting on operator review of the PR", ready: "",
+                          stuck: "Waits on the vendor sign-off", moving: ""})
+        self.assertEqual((found["summary"]["landing"], found["summary"]["blocked"]), (4, 0))
+
+    def test_a_prepared_entrys_reason_is_never_older_than_its_enqueue(self):
+        """sd:12275 lead review: a build blocked on `Review found blockers`, then the operator fixed the branch and
+        enqueued it by hand; its prepared entry showed that resolved reason as what the merge waits on. A wait
+        written before the entry's enqueue is no reason: the row keeps the step, as base did."""
+        earlier = "2026-09-03T09:00:00+00:00"  # before WHEN, the lane entry's enqueue
+        built = self.item("Blocked by an earlier build", repo=APP)
+        transition(self.connection, built, "blocked", who="build", reason="Review found blockers")
+        stale = self.item("Waited before the enqueue", repo=APP, status="in_progress")
+        add_note(self.connection, stale, "comment", "Waiting on Alex for the keys")
+        self.connection.execute("UPDATE note SET timestamp = ? WHERE item IN (?, ?)", (earlier, built, stale))
+        for number in (built, stale):
+            self.lane("example-owner/app", f"e-{number}", item=number, status="prepared", step="prepare")
+        found = today.sections(self.connection, now=NOW)
+        self.assertEqual({row["id"]: row["why"] for row in found["landing"]["entries"]}, {built: "", stale: ""})
+        self.assertEqual({row["id"]: row["detail"] for row in found["queues"] if row["queue"] == "lane"},
+                         {built: "prepare", stale: "prepare"})
+        # Blocked still reads the newest reason for an item no lane holds: only the entry's row is time-bound.
+        self.connection.execute("DELETE FROM state")
+        self.assertEqual([(row["id"], row["why"]) for row in today.blocked(self.connection)],
+                         [(built, "Review found blockers"), (stale, "Waiting on Alex for the keys")])
+
     def test_planned_and_blocked_leave_out_the_idea_kinds(self):
         """pack sd:6743: ideas show in the Writing and Vault views only, never in a work count."""
         work = self.item("Work", due="2026-09-30")
@@ -568,6 +616,72 @@ class TheLanedBlockedBuild(TodayCase):
         self.assertEqual(len(shown), 200)
         self.assertIn(notes[-1], shown)
 
+    def test_a_held_entry_lists_its_item_under_landing_until_cancelled(self):
+        """Sd:12339: a prepared entry, its gate passed and its merge held, showed in Landing now while its
+        blocked item stayed under Blocked. Pending, running and prepared all hold it as landing."""
+        for status in ("pending", "running", "prepared"):
+            with self.subTest(status=status):
+                number, _, _ = self.blocked_build(f"Held {status}")
+                self.lane("example-owner/app", f"h-{status}", item=number, status=status)
+                found = today.sections(self.connection, now=NOW)
+                self.assertIn(number, {row["id"] for row in found["landing"]["entries"]})
+                self.assertNotIn(number, {row["id"] for row in found["blocked"]})
+                self.lane("example-owner/app", f"h-{status}", item=number, status="cancelled")
+                found = today.sections(self.connection, now=NOW)
+                self.assertNotIn(number, {row["id"] for row in found["landing"]["entries"]})
+                self.assertIn(number, {row["id"] for row in found["blocked"]})
+
+    def test_a_newer_ended_entry_releases_a_superseded_prepared_one(self):
+        """Review of sd:12339: a retry adds a new entry and keeps the prepared one as history, so a failed
+        retry left the old prepared entry holding its lead and members in every `_laned` reader. Only
+        each item's newest entry, as item or `closes` member, holds it."""
+        lead, lead_build, _ = self.blocked_build("Retried lead")
+        member, member_build, _ = self.blocked_build("Retried member")
+        self.lane("example-owner/app", "e-old", item=lead, status="prepared", closes=[member])
+        self.lane("example-owner/app", "e-new", item=lead, status="failed", closes=[member])
+        builds, blocked, notes = self.shown()
+        self.assertEqual({lead, member} & builds, {lead, member}, "builds and queues")
+        self.assertEqual({lead, member} & blocked, {lead, member}, "blocked")
+        self.assertEqual({lead_build, member_build} & notes, {lead_build, member_build}, "followups")
+        rows = [{"id": lead, "status": "blocked"}, {"id": member, "status": "blocked"}]
+        self.assertEqual(today.landing_ids(self.connection, rows), set(), "landing_ids, work, planned")
+        self.assertNotIn(lead, {row["id"] for row in today.landing(self.connection)["entries"]
+                                if row["status"] == "prepared"})
+        loose = [self.item(f"Due {name}", repo=APP, status="blocked", due=NOW[:10]) for name in ("lead", "member")]
+        self.lane("example-owner/app", "s-old", item=loose[0], status="prepared", closes=[loose[1]])
+        self.lane("example-owner/app", "s-new", item=loose[0], status="failed", closes=[loose[1]])
+        # The lead's failed entry is Queue's lane row; the member only the superseded entry held.
+        self.assertIn(loose[1], {row["id"] for row in today.suggested(self.connection, now=NOW)}, "suggested")
+
+    def test_a_members_own_ended_entry_leaves_the_prepared_bundle_holding_it(self):
+        """Round 3 of sd:12339: a member's own failed entry, newer than the prepared bundle that closes it,
+        released the member though a retry of the bundle still delivers it. An entry is current while it is
+        its lead item's newest, as `sd_lane.newest_entry` reads it; a current one holds every member."""
+        for status in ("failed", "skipped", "cancelled"):
+            with self.subTest(status=status):
+                lead, _, _ = self.blocked_build(f"Bundle lead {status}")
+                member, member_build, _ = self.blocked_build(f"Bundle member {status}")
+                self.lane("example-owner/app", f"b-{status}", item=lead, status="prepared", closes=[member])
+                self.lane("example-owner/app", f"m-{status}", item=member, status=status)
+                builds, blocked, notes = self.shown()
+                self.assertFalse({lead, member} & builds, "builds and queues")
+                self.assertFalse({lead, member} & blocked, "blocked")
+                self.assertNotIn(member_build, notes, "followups")
+                rows = [{"id": lead, "status": "blocked"}, {"id": member, "status": "blocked"}]
+                self.assertEqual(today.landing_ids(self.connection, rows), {lead, member})
+
+    def test_a_cancelled_retry_supersedes_the_prepared_entry_it_retried(self):
+        """The lead's newest entry decides whatever its end: `retry` takes only that one (sd:3389)."""
+        lead, _, _ = self.blocked_build("Retried, then cancelled")
+        self.lane("example-owner/app", "c-old", item=lead, status="prepared")
+        self.lane("example-owner/app", "c-new", item=lead, status="cancelled")
+        self.assertIn(lead, self.shown()[1])
+        # The same lead in another repository's lane is another lane's entry: it supersedes nothing here.
+        other, _, _ = self.blocked_build("Two lanes")
+        self.lane("example-owner/app", "r-old", item=other, status="prepared")
+        self.lane("example-owner/lib", "r-new", item=other, status="failed")
+        self.assertNotIn(other, self.shown()[1])
+
     def test_an_ended_lane_entry_shows_the_blocked_build_again(self):
         for status in ("failed", "cancelled", "merged"):
             with self.subTest(status=status):
@@ -596,7 +710,7 @@ class TheLandingProjection(TodayCase):
         return number
 
     def test_a_blocked_member_of_a_live_entry_reads_landing_in_every_reader(self):
-        for status in ("pending", "running"):
+        for status in ("pending", "running", "prepared"):
             with self.subTest(status=status):
                 lead = self.blocked(f"Lead {status}", "2026-09-06")
                 member = self.blocked(f"Member {status}", "2026-09-10")
@@ -610,7 +724,7 @@ class TheLandingProjection(TodayCase):
                 self.assertEqual(stored, ["blocked", "blocked"], "the projection writes no status")
 
     def test_an_ended_entry_or_an_unblocked_member_reads_its_own_status(self):
-        for status in ("failed", "skipped", "cancelled", "merged", "prepared"):
+        for status in ("failed", "skipped", "cancelled", "merged"):
             with self.subTest(status=status):
                 number = self.blocked(f"Lane {status}", "2026-09-06")
                 self.lane("example-owner/app", f"e-{status}", item=number, status=status)

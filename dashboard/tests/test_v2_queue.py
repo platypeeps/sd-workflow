@@ -547,6 +547,17 @@ class TheRows(Lane, ScreenCase):
         # sd:3012 review: Retry and Approve name the entry they act on by its full head.
         self.assertEqual((prepared["head"], prepared["expected_head"]), ("5" * 12, "5" * 40))
 
+    def test_a_merge_held_for_approval_waits_on_reviewers(self):
+        # sd:12011: GitHub's protection held the merge for an approving review; reviewers act, not the lane.
+        self.list(self.entries() + [{"item": 5, "title": "Held", "status": "failed", "step": "merge",
+                                     "code": "approval_required", "expected_head": "f" * 40,
+                                     "reason": "waits on review: GitHub's branch protection requires 1 human "
+                                               "approval of ffffffffffff; 0 approve it",
+                                     "finished_at": "2026-09-06T11:00:00Z"}])
+        [held] = [row for row in self.doc()["lanes"][0]["rows"] if row.get("item") == 5]
+        self.assertEqual((held["state"], held["who"]), ("blocked", "reviewers"))
+        self.assertTrue(held["reason"].startswith("waits on review:"), held["reason"])
+
     def test_a_new_blocked_head_changes_the_revision(self):
         # sd:3012 review: a later run that ends blocked at another head leaves the pending order alone, so the
         # revision must read each blocked entry's head too, or Approve would grant a head the page never showed.
@@ -2896,7 +2907,7 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         (merging, working, next, blocked), then the PR tally, then parked."""
         from sd_dashboard import tasks_screen
         made = self.item("Parked one", kind="task", priority=4, repo=str(self.checkout))
-        self.connection.execute("UPDATE item SET parked_at = ? WHERE id = ?", (NOW, made))
+        self.connection.execute("UPDATE item SET status = 'parked', fields = json_set(COALESCE(fields, '{}'), '$.park', json_object('from', status, 'at', ?)) WHERE id = ?", (NOW, made))
         lanes = queue_screen.document(self.connection, now=NOW)
         lanes["prs"] = {"error": "", "rows": [
             {"item": 40, "title": "Live work", "repo": "~/repos/example/system",
@@ -2908,13 +2919,13 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         self.assertEqual(words, ["merging", "working", "next", "blocked", "PR", "parked"], out["R"]["tally"])
 
     def test_the_tally_counts_parked_tasks_and_opens_the_tasks_parked_chip(self):
-        """sd:8953: parked is the `parked_at` flag, not a status; the Queue tally counts the parked tasks Tasks reads
+        """sd:8953: parked was a flag, a status since sd:11275; the Queue tally counts the parked tasks Tasks reads
         (`backlog_items(parked=True)`) and links to Tasks' Parked chip."""
         from sd_dashboard import tasks_screen
         for title in ("Parked one", "Parked two", "Still open"):
             made = self.item(title, kind="task", priority=4, repo=str(self.checkout))
             if title.startswith("Parked"):
-                self.connection.execute("UPDATE item SET parked_at = ? WHERE id = ?", (NOW, made))
+                self.connection.execute("UPDATE item SET status = 'parked', fields = json_set(COALESCE(fields, '{}'), '$.park', json_object('from', status, 'at', ?)) WHERE id = ?", (NOW, made))
         answers = {"/api/tasks": [200, tasks_screen.document(self.connection, now=NOW)]}
         out = self.run_view("R.tally = ELS['queue-tally'].html;", answers=answers)
         self.assertIn('<a href="/tasks?parked=1&amp;realm=all">2 parked</a>', out["R"]["tally"])
@@ -2927,7 +2938,7 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         from sd_dashboard import tasks_screen
         for title in ("Parked plain", "Parked advisory"):
             made = self.item(title, kind="task", priority=4, repo=str(self.checkout))
-            self.connection.execute("UPDATE item SET parked_at = ? WHERE id = ?", (NOW, made))
+            self.connection.execute("UPDATE item SET status = 'parked', fields = json_set(COALESCE(fields, '{}'), '$.park', json_object('from', status, 'at', ?)) WHERE id = ?", (NOW, made))
             if title.endswith("advisory"):
                 self.connection.execute("UPDATE item SET source = 'task-ref', external_id = ? WHERE id = ?",
                                         (f"advisory:sd:{made}", made))
@@ -2944,7 +2955,7 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         for title, kind in (("Parked one", "task"), ("Parked two", "task"), ("Parked idea", "idea"), ("Still open", "task")):
             made = self.item(title, kind=kind, priority=4, repo=str(self.checkout))
             if title.startswith("Parked"):
-                self.connection.execute("UPDATE item SET parked_at = ? WHERE id = ?", (NOW, made))
+                self.connection.execute("UPDATE item SET status = 'parked', fields = json_set(COALESCE(fields, '{}'), '$.park', json_object('from', status, 'at', ?)) WHERE id = ?", (NOW, made))
         answers = {"/api/tasks": [200, tasks_screen.document(self.connection, now=NOW)]}
         out = self.run_view(self.TILE + " open('system'); R.kids = kids(); R.html = ELS.queue.html;"
                             " tile('system', 'parked'); R.parked = kids(); R.tiled = ELS.queue.html;", answers=answers)
@@ -3009,7 +3020,7 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         if repo != self.checkout:
             upsert_repo(self.connection, str(repo), remote=f"https://github.com/example/{repo.name}.git", managed=1)
         made = self.item("Set aside", kind="task", priority=4, repo=str(repo))
-        self.connection.execute("UPDATE item SET parked_at = ? WHERE id = ?", (NOW, made))
+        self.connection.execute("UPDATE item SET status = 'parked', fields = json_set(COALESCE(fields, '{}'), '$.park', json_object('from', status, 'at', ?)) WHERE id = ?", (NOW, made))
         return made, {"/api/tasks": [200, tasks_screen.document(self.connection, now=NOW)],
                       f"/api/tasks/{made}": [200, tasks_screen.details(self.connection, made, now=NOW)]}
 
@@ -3179,7 +3190,7 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
     def test_a_parked_task_with_no_repo_is_counted_and_never_adopted(self):
         from sd_dashboard import tasks_screen
         made = self.item("Loose", kind="task", priority=4)
-        self.connection.execute("UPDATE item SET parked_at = ? WHERE id = ?", (NOW, made))
+        self.connection.execute("UPDATE item SET status = 'parked', fields = json_set(COALESCE(fields, '{}'), '$.park', json_object('from', status, 'at', ?)) WHERE id = ?", (NOW, made))
         answers = {"/api/tasks": [200, tasks_screen.document(self.connection, now=NOW)]}
         out = self.run_view(f"R.tally = ELS['queue-tally'].html; R.adopted = OBJ.has('{made}');", answers=answers)
         self.assertIn('<a href="/tasks?parked=1&amp;realm=all">1 parked</a>', out["R"]["tally"])

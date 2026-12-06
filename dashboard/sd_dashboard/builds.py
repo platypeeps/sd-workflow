@@ -130,7 +130,8 @@ def plan(connection, items: list[int], *, now: str, sessions=None, gate=None) ->
     taken, refused = [], []
     for item in items:
         try:
-            taken.append(build._item(connection, item))  # the Build's own check, so the dialog never disagrees with it
+            # The Build's own check, so the dialog never disagrees with it; a build's park reads as the press lifts it.
+            taken.append(build._item(connection, item, lift=True))
         except build.BuildRefused as refusal:
             refused.append({"id": item, "why": str(refusal)})
     revisions = reads.revisions(connection, [row["id"] for row in taken]) if taken else {}
@@ -465,18 +466,22 @@ def panel(connection, *, now: str, show: str = "active") -> dict:
                 continue
             newest[items] = {"earlier": 0}
             recent.append(newest[items])
+            # A removed repository's run holds repo NULL and the old path in `detached_from` (sd:2581).
+            home = row["repo"] or row["detached_from"] or ""
             recent[-1].update({"run": row["id"], "build": row["build"], "repo": row["repo"],
                                "host": build.lane_of(connection, build.run_host(row["owner"])) or "",
-                               "name": Path(row["repo"]).name, "items": members,
-                               "pull": build.pull_url(connection, row["repo"], row["branch"], [m["item"] for m in members]),
+                               "name": Path(home).name, "items": members,
+                               "pull": build.pull_url(connection, home, row["branch"], [m["item"] for m in members])
+                               if home else "",
                                "outcome": row["outcome"], "detail": row["detail"] or "",
                                "ended": row["released_at"], "step": row["step"] or "claimed", "model": row["model"] or "",
                                "usd": round(build.run_spent(connection, row["id"]), 2), "log": row["log_path"] or "",
                                "worktree": row["work_path"] or "", "retry": build.retry_state(connection, row),
                                "prefill": build.parked_finding(row["detail"])})
     except (SdDbError, sqlite3.Error, ValueError, TypeError, KeyError) as failure:
+        # The repository Pause and Resume buttons read `pickup`, which needs no run: keep them on a failed read.
         return {"runs": [], "recent": [], "error": str(failure) or "the build runs could not be read", "read": now,
-                "show": show}
+                "show": show, "pickup": _pickup(connection, now)}
     return {"runs": rows, "recent": recent, "unclaimed": unclaimed, "error": "", "read": now, "quiet_seconds": QUIET_SECONDS,
             "stale_seconds": build.STALE_SECONDS, "show": show, "pickup": _pickup(connection, now)}
 

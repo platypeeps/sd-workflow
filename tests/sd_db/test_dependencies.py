@@ -98,7 +98,7 @@ class TheReopen(DependencyCase):
         self.wait(first, second, third)
         change_status(self.db, first, "done", who="operator")
         self.wait(second, first)
-        change_status(self.db, first, "ready", who="operator")
+        change_status(self.db, first, "planning", who="operator")
         self.assertEqual(self.fields(first), {"blocked_by": [third]})
 
 
@@ -144,7 +144,7 @@ class TheOtherStarts(DependencyCase):
         self.db.execute("UPDATE item SET branch = 'work/x' WHERE id = ?", (queued_item,))
         queued = runner.enqueue(self.db, [queued_item], who="operator")[0]["id"]
         for parked in (item, queued_item):
-            edit_item(self.db, parked, {"parked_at": "2026-11-28T00:00:00+00:00"}, who="operator", park_reason="hold")
+            edit_item(self.db, parked, {"parked": True}, who="operator", park_reason="hold")
         with self.assertRaisesRegex(teammate.TeammateRefused, f"item {item} is parked: Parked by operator: hold"):
             teammate.start(self.db, [item], worktree="/w/x", branch="feat/x", budget_minutes=30, owner="lead")
         roots = {"work_root": Path("/w/work"), "retention_root": Path("/w/retained")}
@@ -152,10 +152,10 @@ class TheOtherStarts(DependencyCase):
         self.assertEqual(runner.queue_state(self.db, queued)["status"], "queued")
         other = self.item()
         self.db.execute("UPDATE item SET branch = 'work/y' WHERE id = ?", (other,))
-        edit_item(self.db, other, {"parked_at": "2026-11-28T00:00:00+00:00"}, who="operator")
+        edit_item(self.db, other, {"parked": True}, who="operator")
         with self.assertRaisesRegex(runner.RunnerRefused, f"item {other} is parked: Parked by operator"):
             runner.enqueue(self.db, [other], who="operator")
-        edit_item(self.db, queued_item, {"parked_at": None}, who="operator")
+        edit_item(self.db, queued_item, {"parked": False}, who="operator")
         started = runner.claim(self.db, queued, owner="fixture", **roots)
         self.assertEqual(started and started["status"], "running", "Unpark lets it start")
 
@@ -631,8 +631,8 @@ class TheBuild(DependencyCase):
         build.retry(self.db, run["build"], who="operator")
         self.wait(lead, member)
         self.assertIsNone(self.claim())
-        self.assertIsNone(item_state(self.db, member)["item"]["parked_at"], "the prerequisite stays free")
-        self.assertIsNotNone(item_state(self.db, lead)["item"]["parked_at"], "the lead stays held")
+        self.assertNotEqual(item_state(self.db, member)["item"]["status"], "parked", "the prerequisite stays free")
+        self.assertEqual(item_state(self.db, lead)["item"]["status"], "parked", "the lead stays held")
         build.queue_again(self.db, [member], who="operator")
         started = self.claim()
         self.assertEqual([m["item"] for m in started["members"]], [member])
@@ -683,7 +683,7 @@ class TheBuild(DependencyCase):
         started = self.claim()
         self.assertEqual(started and [m["item"] for m in started["members"]], [third])
         self.assertNotEqual(started["branch"], run["branch"])
-        self.assertIsNone(item_state(self.db, second)["item"]["parked_at"], "B builds once C is done")
+        self.assertNotEqual(item_state(self.db, second)["item"]["status"], "parked", "B builds once C is done")
 
     def test_a_member_parked_by_hand_after_the_run_stays_in_its_bundle(self):
         """sd:11402: the lead waits on its member, which the operator parked once the run ended. Retry and a
@@ -692,7 +692,7 @@ class TheBuild(DependencyCase):
         lead, member = self.item(), self.item()
         run = self.blocked_bundle(lead, member)
         self.wait(lead, member)
-        edit_item(self.db, member, {"parked_at": "2026-11-28T00:00:00+00:00"}, who="operator",
+        edit_item(self.db, member, {"parked": True}, who="operator",
                   park_reason="hold")
         owned = "SELECT status FROM build WHERE item = ? AND parent = ?"
         with self.assertRaisesRegex(build.BuildRefused, f"sd:{member} .*is parked: Parked by operator: hold"):
@@ -701,7 +701,7 @@ class TheBuild(DependencyCase):
         with self.assertRaises(build.BuildRefused):
             build.queue_again(self.db, [lead], who="operator")
         self.assertEqual(self.count(owned, member, run["build"]), "blocked")
-        edit_item(self.db, member, {"parked_at": None}, who="operator")
+        edit_item(self.db, member, {"parked": False}, who="operator")
         build.retry(self.db, run["build"], who="operator")
         started = self.claim()
         self.assertEqual(started and [m["item"] for m in started["members"]], [member])

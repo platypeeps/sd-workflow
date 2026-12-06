@@ -11,7 +11,7 @@ from urllib.parse import quote
 
 import sd_lib
 import sd_protection
-from sd_ship_workflow import blocked
+from sd_ship_workflow import TRANSIENT_GITHUB, blocked
 
 COPILOT_REVIEWER = "copilot-pull-request-reviewer[bot]"
 COPILOT_LOGINS = frozenset({COPILOT_REVIEWER, "copilot-pull-request-reviewer", "copilot"})
@@ -62,6 +62,24 @@ def completed_process(root: Path, argv: list[str], *, input: str | None = None, 
                       code="command_failed", boundary="runtime", state="retryable_failure",
                       next_action="Inspect the command error, resolve its cause, then retry.")
     return result
+
+
+def transient_fields(text: str) -> dict:
+    """The refusal fields of a read GitHub failed, as a failed command's; `{}` when `text` names no such fault.
+
+    A 5xx on a protection or ruleset read refused as a policy block, so the
+    lane's in-place merge retry took GitHub's fault for the repository's (sd:12215).
+    """
+    if not TRANSIENT_GITHUB.search(text):
+        return {}
+    return {"code": "command_failed", "boundary": "runtime", "state": "retryable_failure"}
+
+
+def unobserved_fields(status: int, text: str) -> dict:
+    """The refusal fields of a protection read `gate` could not take: `protection_required` on a 404,
+    `prerequisite_failed` on any other status, retryable on a 5xx GitHub failed (sd:12215)."""
+    return {"code": "protection_required" if status == 404 else "prerequisite_failed",
+            **(transient_fields(text) if status >= 500 else {})}
 
 
 def unread_threads(number: int, reason: str) -> Refusal:
@@ -373,7 +391,8 @@ class GitHub:
         status, value = self.protection_observed(base)
         if status != 200:
             message = value.get("message") if isinstance(value, dict) else None
-            raise Refusal(f"{message or 'branch protection could not be observed'} (HTTP {status})")
+            text = f"{message or 'branch protection could not be observed'} (HTTP {status})"
+            raise Refusal(text, **transient_fields(text))
         return self.validate_protection(value)
 
     @staticmethod
@@ -636,7 +655,7 @@ class GitHub:
         if status == 404:
             read = self.rulesets_observed(base)
             if read["error"]:
-                raise Refusal(read["error"],
+                raise Refusal(read["error"], **transient_fields(read["error"]),
                               next_action="Restore read access to the repository's rulesets, then retry merge.")
             synthesized = sd_protection.synthesize(read["rules"], read["rulesets"])
             if synthesized is not None:
@@ -648,9 +667,9 @@ class GitHub:
             if declaration is not None:
                 return declaration
         detail = "; ".join(self.declaration_faults) if status == 404 else ""
-        raise Refusal(f"{message or 'branch protection could not be observed'} (HTTP {status})"
-                      + (f"; {detail}" if detail else ""),
-                      code="protection_required" if status == 404 else "prerequisite_failed",
+        text = f"{message or 'branch protection could not be observed'} (HTTP {status})"
+        raise Refusal(text + (f"; {detail}" if detail else ""),
+                      **unobserved_fields(status, text),
                       next_action="Restore branch protection, or declare the accepted gap in "
                                   f"{where}.")
 
