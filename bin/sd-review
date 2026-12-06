@@ -498,9 +498,9 @@ def resolve_subject(root: pathlib.Path, scope: str, item: str | None = None, bas
             raise UsageError(f"cannot find a merge base between HEAD and {base_ref}")
         head = sd_lib.git_output(["rev-parse", "HEAD"], root) or "HEAD"
         delta = sd_review_material.fix_delta(root, base, head, _default_base(root)) if base and verify else None
-        paths, lines = _numstat(root, [delta["tree"], head] if delta else [f"{merge_base}..{head}"])
-        said = (f"the fix since reviewed head {merge_base}: {delta['tree']}..{head}, less the base's commits merged in "
-                f"since (git's merge of {merge_base} with {delta['fork']})" if delta else
+        paths, lines = _numstat(root, [delta["tree"], head, "--", *sd_review_material.delta_scope(delta)] if delta else [f"{merge_base}..{head}"])
+        said = (f"the fix since reviewed head {merge_base}: {delta['tree']}..{head} in the branch's own files, "
+                f"less main's commits merged in since (fork {delta['fork']}) to any other file (sd:12629)" if delta else
                 f"committed change {merge_base}..{head} (base branch {base_ref})")
         return Subject(scope, merge_base, head, tuple(sorted(set(paths))), lines, said,
                        merge_base if base is None else _main_base(root), delta)
@@ -1125,7 +1125,8 @@ def build_prompt(subject: Subject, challenge: bool, conventions: str) -> str:
         )
     else:
         target = (
-            f"the committed change `git diff {subject.delta['tree'] + ' ' if subject.delta else subject.base + '..'}{subject.head}`; do not "
+            f"the committed change `git diff {subject.delta['tree'] + ' ' if subject.delta else subject.base + '..'}{subject.head}"
+            f"{' -- ' + ' '.join(subject.paths) if subject.delta else ''}`; do not "
             "review the working tree beyond those two refs"
         )
     if challenge:
