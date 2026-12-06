@@ -4315,6 +4315,15 @@ class StaleClaims(Case):
                 self.assertEqual(self.release(hours=48), [])
                 self.assertEqual(self.statuses([item]), ["in_progress"])
 
+    def test_a_hand_claim_of_an_item_parked_from_ready_holds(self):
+        """Lead review of build/sd-3003: `parked -> in_progress by operator` with no reason read as an Unpark that
+        restored an older claim, so the operator's own claim of a parked ready item was released after two quiet
+        hours and auto-pickup could build it again."""
+        held = self.item(status="ready")
+        workflow.edit_item(self.db, held, {"parked": True}, who="operator", park_reason="hold")
+        transition(self.db, held, "in_progress", who="operator", unpark=True)
+        self.assertEqual(self.release(), [])
+
     def test_a_hand_claim_after_a_cancelled_build_stays(self):
         """sd:12567: a build cancelled, then the item claimed by hand while its hand-opened PR waits on review."""
         item = self.claimed()

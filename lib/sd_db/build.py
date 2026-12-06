@@ -2210,10 +2210,14 @@ def _claim_held(connection, item: int, cutoff: str) -> bool:
             return True
     if lane_waits(connection, item):
         return True
-    claim = next((row for row in connection.execute(
-        "SELECT body, timestamp FROM note WHERE item = ? AND kind = 'status_change' "
-        "AND body LIKE '%-> in_progress by %' ORDER BY id DESC", (item,)) if not UNPARKED_CLAIM.match(row["body"])),
-        None)
+    # An Unpark that returns a claim its park left (`in_progress -> parked`, then `parked -> in_progress`) makes no
+    # claim, so the one before it is read; a claim of an item parked from another status is a claim of its own
+    # (lead review of build/sd-3003).
+    changes = connection.execute("SELECT body, timestamp FROM note WHERE item = ? AND kind = 'status_change' "
+                                 "ORDER BY id DESC", (item,)).fetchall()
+    claim = next((row for at, row in enumerate(changes) if "-> in_progress by " in (row["body"] or "")
+                  and not (UNPARKED_CLAIM.match(row["body"]) and at + 1 < len(changes)
+                           and (changes[at + 1]["body"] or "").startswith("in_progress -> parked"))), None)
     hand = HAND_CLAIM.search(claim["body"]) if claim else None
     if hand and hand[1] not in MACHINE_CLAIMANTS and hand[2]:
         return True

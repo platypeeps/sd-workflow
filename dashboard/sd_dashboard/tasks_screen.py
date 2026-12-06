@@ -174,6 +174,9 @@ def _rows(connection, rows, found, *, now: str) -> list[dict]:
             # blocked cases, so the row's Build is on exactly where the press takes the item.
             "split_held": row["status"] == "blocked" and (
                 build.split_held(connection, row["id"]) or build._rebuild_since(connection, row["id"]) is not None),
+            # A park a build or prune set lifts at the press to the status it left (`build._item(lift=True)`), so
+            # Build is on where that status takes one; a park by hand holds (lead review of build/sd-3003).
+            "park_builds": _park_builds(connection, row),
             # The place Tasks' Realm HOA and Home filter on: the HOA and Home pages' Tasks rule (`places.area_of`).
             # pack sd:8010: an item's own area (`fields.area`) wins, and `area_set` says so: such a row sits in its
             # area's tab alone, not in Personal or a realm tab.
@@ -577,3 +580,19 @@ def _base(state) -> dict | None:
         out["stages"] = list(graph.get(item["stage"], []) if graph is not None else
                              [stage for stage in rules.stages if stage != item["stage"]])
     return out
+
+
+def _park_builds(connection, row) -> bool:
+    """Whether a press lifts `row`'s park and builds it: parked by a build or prune, from ready or from a blocked
+    status the press takes (`build._item`)."""
+    from sd_db import build, writes  # noqa: PLC0415 -- as the row's other build reads
+
+    if row["status"] != writes.PARKED or build.hand_park(connection, row["id"]):
+        return False
+    record = writes.park_record(row)
+    if record is None:
+        return False
+    if record["from"] == "ready":
+        return True
+    return record["from"] == "blocked" and (
+        build.split_held(connection, row["id"]) or build._rebuild_since(connection, row["id"]) is not None)

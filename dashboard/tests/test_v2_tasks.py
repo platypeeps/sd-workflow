@@ -2481,6 +2481,22 @@ if (D) { D.returnValue = 'build'; D.onclose(); await flush(); }"""
         self.assertIs(out["R"]["on"], True)
         self.assertIn("a build takes a ready task", out["R"]["off"])
 
+    def test_build_is_on_for_an_item_a_build_parked_and_off_for_a_hand_park(self):
+        """Lead review of build/sd-3003: parked became a status, so the row's Build read `ready` alone and stayed off
+        for an item a build parked, which the press lifts (`build._item(lift=True)`); a park by hand holds."""
+        from sd_db import writes
+
+        lifted, held = self.ids["plan"], self.ids["port"]
+        for item in (lifted, held):
+            self.connection.execute("UPDATE item SET status = 'ready' WHERE id = ?", (item,))
+        writes.park(self.connection, lifted, who="build", reason="its build ended blocked")
+        workflow.edit_item(self.connection, held, {"parked": True}, who="operator", park_reason="hold")
+        self.doc = tasks_screen.document(self.connection, now=NOW)
+        out = self.run_page(f"R.on = cmd('item.build').when(C.get('{lifted}'));"
+                            f" R.off = cmd('item.build').when(C.get('{held}'));", "() => [404, {}]")
+        self.assertIs(out["R"]["on"], True)
+        self.assertIn("a build takes a ready task", out["R"]["off"])
+
     def test_build_is_on_for_a_blocked_item_its_own_build_left_behind(self):
         """Review of build/sd-1867: the press takes an item its own build blocked once its bundle shipped
         (`build._rebuild_since`), but the row's flag read a held split only, so Build stayed greyed out."""
