@@ -1065,26 +1065,31 @@ def long_lines(text: str) -> list[tuple[int, int]]:
             if len(line) > LINE_LIMIT and number not in fenced and not _BARE_URL.fullmatch(line)]
 
 
+#: A merge subject git or `sd-ship --catch-up` writes, which names the branch and so can run past
+#: `LINE_LIMIT`: a commit lint skips it, as commitlint's default ignores do, and so does the limit
+#: (sd:12256). Only a commit's first line; its other lines still count.
+_MERGE_SUBJECT = re.compile(r"Merge (?:(?:remote-tracking )?branch(?:es)? |tag |pull request )\S.*"
+                            r"|Merge \S.* into \S+")
+
+
 def refuse_long_lines(title: str, body: str, commits) -> None:
     """Refuse a title over `TITLE_LIMIT`, or a body or commit line over `LINE_LIMIT` (sd:5793).
 
-    `commits` is each `(sha, message)` the branch adds. The refusal names
+    `commits` is each `(sha, message)` the branch adds; a merge subject
+    (`_MERGE_SUBJECT`) is exempt. The refusal names
     every offending line: where it is, its length and the limit.
     """
     found = [f"the title is {len(title)} characters (limit {TITLE_LIMIT})"] if len(title) > TITLE_LIMIT else []
     found += [f"body line {number} is {length} characters (limit {LINE_LIMIT})"
               for number, length in long_lines(body)]
     found += [f"commit {sha[:12]} line {number} is {length} characters (limit {LINE_LIMIT})"
-              for sha, message in commits for number, length in long_lines(message)]
+              for sha, message in commits for number, length in long_lines(message)
+              if not (number == 1 and _MERGE_SUBJECT.fullmatch(message.split("\n", 1)[0].rstrip("\r")))]
     if found:
-        merge = any(message.startswith("Merge ") and long_lines(message.split("\n", 1)[0]) for _, message in commits)
         raise Refusal("lines too long: " + "; ".join(found),
                       code="line_too_long", boundary="input", state="operator_decision",
                       next_action=f"Keep the title at {TITLE_LIMIT} characters or less, wrap the named "
-                                  f"body and commit lines at {LINE_LIMIT}, then enqueue again."
-                                  + (' A merge subject names the branch: redo that merge with `git merge --no-ff -m '
-                                     '"chore: merge origin/main" origin/main`, or, when it is the head, '
-                                     '`git commit --amend -m "chore: merge origin/main"`.' if merge else ""))
+                                  f"body and commit lines at {LINE_LIMIT}, then enqueue again.")
 
 
 def refuse_unconventional_title(title: str) -> None:
