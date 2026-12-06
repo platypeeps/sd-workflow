@@ -28,6 +28,7 @@ import textwrap
 import threading
 import time
 import unittest
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -5329,8 +5330,8 @@ class Supervise(Case):
 
     def test_a_retry_briefs_the_lead_s_ruling_since_the_last_run(self):
         """sd:12644: the lead ruled a blocker FIX in a decision note and Retried; the brief carried only the
-        parked run's own blockers, and the run reported done without the ruled fix. A ruling the earlier run
-        already had in its brief is not replayed."""
+        parked run's own blockers, and the run reported done without the ruled fix. A ruling from before the
+        bundle's window is not replayed."""
         self.press()
         item = self.items[0]
         add_note(self.db, item, "decision", "Lead ruling: the earlier round's pin check is FIX")
@@ -5354,6 +5355,50 @@ class Supervise(Case):
         self.assertIn(f"- sd:{item}: Lead ruling, review of abc123: blocker FIX, the reuse email",
                       prompt[ruled:reviewer])
         self.assertNotIn("the earlier round's pin check", prompt)
+
+    def retried_brief(self, rulings: Callable[[int], None], *, before_run: str | None = None) -> str:
+        """The brief of a Retry's run after `rulings(item)` notes decisions; `before_run` dates the parked run."""
+        self.press()
+        item = self.items[0]
+        build.end(self.db, self.bundle["id"], "blocked", "3 review rounds left blockers: a.py:2 pin check; "
+                                                       "check the group, then requeue or cancel; worktree kept")
+        self.db.execute("UPDATE runner_run SET released_at = created_at WHERE id = ?", (self.bundle["id"],))
+        self.db.execute("UPDATE runner_lease SET released_at = (SELECT created_at FROM runner_run WHERE id = ?) "
+                        "WHERE run = ?", (self.bundle["id"], self.bundle["id"]))
+        rulings(item)
+        build.retry(self.db, self.bundle["build"], who="operator")
+        if before_run is not None:
+            self.db.execute("UPDATE runner_run SET created_at = ? WHERE id = ?", (before_run, self.bundle["id"]))
+        again = build.claim(self.db, owner="fixture", load=1.0, load_cap=40.0, interactive=[],
+                            root=self.root / "worktrees")
+        assert again is not None
+        return build_run.BRIEF.format(**self.supervisor(again["id"]).brief())
+
+    def test_a_withdrawn_or_reversed_ruling_is_not_briefed(self):
+        """Review of sd:12644: the brief listed every decision note, so a ruling the lead took back, and the
+        note that took it back, both reached the builder as rulings to carry out."""
+        def rulings(item: int) -> None:
+            pulled = add_note(self.db, item, "decision", "Ruling on note #1: FIX the pulled one")
+            reversed_ = add_note(self.db, item, "decision", "Lead ruling: FIX the reversed one")
+            add_note(self.db, item, "decision", f"Withdrawn: ruling #{pulled} on note #1")
+            add_note(self.db, item, "decision", f"Reversed ruling #{reversed_}: wrong blocker")
+            add_note(self.db, item, "decision", "Lead ruling: FIX the standing one")
+        prompt = self.retried_brief(rulings)
+        self.assertIn("Lead ruling: FIX the standing one", prompt)
+        for gone in ("the pulled one", "the reversed one", "Withdrawn: ruling", "Reversed ruling"):
+            self.assertNotIn(gone, prompt)
+
+    def test_a_ruling_before_a_run_that_never_briefed_still_briefs(self):
+        """Review of sd:12644: the window started at the last run's start, so a ruling written in that second,
+        or before a run that died or hit a usage limit before its builder read any brief, was dropped."""
+        stamp = "2026-01-01T00:00:05+00:00"
+
+        def rulings(item: int) -> None:
+            ruling = add_note(self.db, item, "decision", "Lead ruling: FIX the reuse email")
+            self.db.execute("UPDATE note SET timestamp = ? WHERE id = ?", (stamp, ruling))
+            self.db.execute("UPDATE note SET timestamp = '2026-01-01T00:00:00+00:00' WHERE item = ? AND id < ?",
+                            (item, ruling))
+        self.assertIn("Lead ruling: FIX the reuse email", self.retried_brief(rulings, before_run=stamp))
 
     def test_a_second_retry_briefs_only_the_latest_park_s_blockers(self):
         """Pack sd:9593: the brief replayed the REVIEWED notes of every earlier Retry under "the last review round"."""
