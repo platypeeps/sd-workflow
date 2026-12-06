@@ -469,7 +469,7 @@ def opencode_read(stdout: str) -> tuple[str | None, str]:
     and then failed is not a review that completed."""
     text: str | None = None
     error = ""
-    for line in stdout.splitlines():
+    for line in stdout.split("\n"):
         try:
             event = json.loads(line)
         except (ValueError, RecursionError):
