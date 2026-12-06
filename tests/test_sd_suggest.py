@@ -543,7 +543,14 @@ class TheShadowSync(SuggestCase):
         """`shadow` is keyed by url, and a mirror that grew every run is a log."""
         self.environment(GH_SEARCH=json.dumps(TWO_OPEN_ISSUES))
         self.run_verb(sd_shadow.shadow_sync, strict=True)
-        self.run_verb(sd_shadow.shadow_sync, strict=True)
+        # sd:12408: the second run must itself write its rows; a run that
+        # rejected the fixture left the first run's two rows and passed.
+        # The first run moved the cursor past the fixture's dates, so the
+        # second reads them back through a recovery window.
+        code, out = self.run_verb(sd_shadow.shadow_sync, strict=True,
+                                  since=_RECENT - timedelta(hours=1))
+        self.assertEqual(0, code, out)
+        self.assertIn("wrote 2 shadow row(s)", out)
         self.assertEqual(2, len(self.shadow_rows()))
 
 
