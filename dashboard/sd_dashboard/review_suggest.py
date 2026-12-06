@@ -136,6 +136,28 @@ def _names_path(text: str, path: str) -> bool:
     return re.search(r"(?<![\w./~-])" + re.escape(path) + r"(?![\w.~-])", text) is not None
 
 
+def item_repos(connection, items) -> dict | None:
+    """`{id: repository}` for each item in `items`, or None when any of them ever moved repository.
+
+    The one road an item id takes into a row's consent set (review of sd:12222, round 4): the batch, a priority row's
+    task, the item an adversarial batch reviewed and every `sd:N` the row's words cite. `sd task edit --belongs-to`
+    leaves a note that keeps no old path (`_MOVED`), so text written under the repository an item left has a source
+    no longer known. An id past SQLite's integers names no item and is dropped.
+    """
+    wanted = sorted({item for item in items if type(item) is int and 1 <= item <= MAX_ID})
+    found: dict = {}
+    for start in range(0, len(wanted), ITEMS_A_READ):
+        some = wanted[start:start + ITEMS_A_READ]
+        marks = ", ".join("?" for _ in some)
+        moves = connection.execute(f"SELECT body FROM note WHERE item IN ({marks}) AND kind = 'comment' "
+                                   "AND body LIKE '%repo%'", some)
+        if any(_MOVED.search(str(row[0] or "")) for row in moves):
+            return None
+        found.update((row[0], row[1]) for row in connection.execute(
+            f"SELECT id, repo FROM item WHERE id IN ({marks})", some))
+    return found
+
+
 def sources(connection, found: dict, question: dict) -> list[str] | None:
     """Every repository whose `reviewers` line the row must pass, as paths; None when its source is not known, so the
     row is not sent on the machine's policy alone (review at 091e67f2b; class passes of build/sd-3023).
@@ -152,9 +174,10 @@ def sources(connection, found: dict, question: dict) -> list[str] | None:
 
     Text is saved under the repository its item had when filed, which `sd task edit --belongs-to` can change later
     (review of sd:12222): a priority row's task title passes the `Repo:` line the sweep wrote as well as the task's
-    repository now, and that line must name a registered checkout or `none`. An item behind the row whose repository
-    ever moved -- the batch, a priority row's task, the item an adversarial review read -- names no old path, so the
-    source of text written before the move, before or after filing, is not known.
+    repository now, and that line must name a registered checkout or `none`. Any item the row names whose repository
+    ever moved -- the batch, a priority row's task, the item an adversarial review read, an `sd:N` the subject, text,
+    evidence or options cite -- names no old path, so the source of text written before the move, before or after
+    filing, is not known. Every such id passes `item_repos`.
     """
     from pathlib import Path
 
@@ -164,35 +187,25 @@ def sources(connection, found: dict, question: dict) -> list[str] | None:
     from .adversarial import QUEUE as ADVERSARIAL_QUEUE
 
     subject = str(question.get("subject") or "")
-    shown = [subject, str(question.get("text") or ""), *(str(line) for line in question.get("evidence") or [])]
+    # Everything `_prompt` sends: the subject, the text, the evidence and the options.
+    shown = [subject, str(question.get("text") or ""), *(str(line) for line in question.get("evidence") or []),
+             *(str(option) for option in question.get("options") or [])]
     registered = [row["path"] for row in repos.registered(connection)]
     origin, queue = str(found["header"].get("source") or ""), found["header"].get("queue")
     home = Path(origin.partition("@")[0].strip()).name if "@" in origin else ""
     if (home or queue == ADVERSARIAL_QUEUE) and not any(Path(path).name == home for path in registered):
         return None
 
-    def of_items(texts: list[str]) -> set:
-        # A number past SQLite's integers names no item; a longer run of digits is cut to one that is past them.
-        items = sorted({number for number in (int(digits[:20]) for text in texts for digits in _ITEM.findall(text))
-                        if number <= MAX_ID})
-        out: set = set()
-        for start in range(0, len(items), ITEMS_A_READ):
-            some = items[start:start + ITEMS_A_READ]
-            out.update(row[0] for row in connection.execute(
-                f"SELECT repo FROM item WHERE id IN ({', '.join('?' for _ in some)})", some))
-        return out
-
-    behind = {found["item"]["id"]}
-    if queue == PRIORITY_QUEUE and (named := _ITEM.fullmatch(subject.strip())):
-        behind.add(int(named[1][:20]))
-    if queue == ADVERSARIAL_QUEUE and (reviewed := _REVIEWED.match(str(found["item"].get("title") or ""))):
-        behind.add(int(reviewed[1]))
-    for item in sorted(number for number in behind if number <= MAX_ID):
-        moves = connection.execute("SELECT body FROM note WHERE item = ? AND kind = 'comment'", (item,))
-        if any(_MOVED.search(str(row[0] or "")) for row in moves):
-            return None
+    # A longer run of digits is cut to a number past SQLite's integers, which names no item.
+    cited = {int(digits[:20]) for text in shown for digits in _ITEM.findall(text)}
+    task = int(named[1][:20]) if queue == PRIORITY_QUEUE and (named := _ITEM.fullmatch(subject.strip())) else None
+    reviewed = _REVIEWED.match(str(found["item"].get("title") or "")) if queue == ADVERSARIAL_QUEUE else None
+    held = item_repos(connection, {found["item"]["id"], *cited, *([task] if task else []),
+                                   *([int(reviewed[1])] if reviewed else [])})
+    if held is None:
+        return None
     declared = {found["item"]["repo"], *(path for path in registered if home and Path(path).name == home)}
-    if queue == PRIORITY_QUEUE and _ITEM.fullmatch(subject.strip()):
+    if task is not None:
         filed = [str(line)[len(_FILED_REPO):].strip() for line in question.get("evidence") or []
                  if str(line).startswith(_FILED_REPO)]
         if len(filed) != 1:
@@ -201,11 +214,11 @@ def sources(connection, found: dict, question: dict) -> list[str] | None:
             if not any(filed[0] in {path, str(Path(path).expanduser())} for path in registered):
                 return None
             declared.add(filed[0])
-        declared |= of_items([subject])
+        declared.add(held.get(task))
     if not any(declared):
         return None
     mentioned = Path(subject.partition("@")[0].strip()).name if "@" in subject else None
-    paths = declared | of_items(shown)
+    paths = declared | set(held.values())
     paths.update(path for path in registered if Path(path).name == mentioned
                  or any(_names_path(text, form) for text in shown for form in {path, str(Path(path).expanduser())}))
     return sorted(str(Path(path).expanduser()) for path in paths if path)

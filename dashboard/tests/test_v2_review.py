@@ -1291,6 +1291,32 @@ class TheSuggestion(ScreenCase):
                 self.assertEqual(self.asked(filed_batch), [])
         self.assertEqual(self.judgments(), [])
 
+    def test_a_row_that_cites_an_item_that_ever_moved_is_never_sent(self):
+        """Review of sd:12222 at 450496733, round 4 of the class: an adversarial batch saves evidence quoting
+        sd:42 while sd:42 is in a repository that denies the entry; after `sd task edit 42 --belongs-to` to one
+        that allows it, the cited item resolved through its repository now. Every item id a row names (subject,
+        text, evidence, options) passes the one move check, as the batch and its reviewed item do."""
+        from sd_db import workflow as workflow_module
+
+        allow = self.checkout("allow", "first@first.example.test")
+        private = self.checkout("private", "second@second.example.test")
+        cited = self.item("A private task", kind="task", repo=str(private))
+        workflow_module.edit_item(self.connection, cited, {"repo": str(allow)}, who="test")
+        self.connection.commit()
+        row = {"subject": "task 7: a finding", "text": "A finding\n\nFrom the adversarial review.", "evidence": [],
+               "options": ["Approve", "Reject"]}
+        places = {"evidence": {**row, "evidence": [f"as sd:{cited} says"]},
+                  "text": {**row, "text": f"A finding about sd:{cited}"},
+                  "subject": {**row, "subject": f"task 7: sd:{cited} again"},
+                  "an option": {**row, "options": ["Approve", f"Reject: see sd:{cited}"]}}
+        for place, question in places.items():
+            with self.subTest(place):
+                filed = batch(f"Q-{place[-4:]}", queue="adversarial", source="allow@local-adversarial-gate; brief b",
+                              repo=str(allow), title="Adversarial review of repo allow: pick the recommendations",
+                              questions=[question])
+                self.assertEqual(self.asked(filed), [])
+        self.assertEqual(self.judgments(), [])
+
     def test_two_repositories_that_allow_different_entries_send_nothing(self):
         """sd:12212 review, round 3: a row of two repositories needs an entry both allow."""
         ours = self.checkout("ours", "first@first.example.test")
