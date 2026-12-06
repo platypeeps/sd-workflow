@@ -178,16 +178,13 @@ def document_view(fields: Any) -> str | None:
     return held if isinstance(held, str) and held else None
 
 
-def _has_parked_at(connection: sqlite3.Connection) -> bool:
-    return "parked_at" in {row[1] for row in connection.execute("PRAGMA table_info(item)")}
-
-
 def _unparked_clause(connection: sqlite3.Connection, *, parked: bool = False, documents: bool = False) -> str:
     """The rows the active lists show: not parked, and in no Documents view.
 
-    A schema-2 store remains readable until its explicit migration; it parks nothing.
-    `parked` selects the other side: the items the nightly prune parked, never a
-    writing piece, which revives through its own workflow (sd:3012).
+    A parked row is one whose status is `parked` (sd:11275), or a done one the
+    park flag hid and that keeps its park closed (`_CLOSED_PARK`). `parked` selects the
+    other side: the parked items, never a writing piece, which revives through its
+    own workflow (sd:3012).
 
     A row moved to a Documents view (`NOT_A_DOCUMENT`, pack sd:6262) shows only
     there: it leaves Tasks, its Parked view, Today and their counts.
@@ -195,11 +192,19 @@ def _unparked_clause(connection: sqlite3.Connection, *, parked: bool = False, do
     the open questions Decide shows.
     """
     shown = "1" if documents else NOT_A_DOCUMENT
-    if not _has_parked_at(connection):
-        return "0" if parked else shown
     if parked:
-        return f"(item.parked_at IS NOT NULL AND item.piece IS NULL AND {shown})"
-    return f"(item.parked_at IS NULL AND {shown})"
+        return f"(item.status = 'parked' AND item.piece IS NULL AND {shown})"
+    return f"(item.status != 'parked' AND NOT {_CLOSED_PARK} AND {shown})"
+
+
+#: SQL: a done row the old `parked_at` flag hid from the active lists and that stays done now: one closed from a
+#: park (`writes.closed_park`), a piece set aside (`writing.PIECE_PARK`) or cancelled (`writing.piece_parked`)
+#: (lead review round 5 of build/sd-3003).
+#: `IS`, not `=`: a NULL would make the whole test NULL, and `NOT` NULL drops every done row.
+_CLOSED_PARK = ("(item.status = 'done' AND CASE WHEN json_valid(item.fields) THEN "
+                "json_type(item.fields, '$.park') IS 'object' OR json_type(item.fields, '$.piece_park') IS NOT NULL "
+                "OR (item.piece IS NOT NULL AND json_extract(item.fields, '$.completion.outcome') IS 'cancelled') "
+                "ELSE 0 END)")
 
 
 def opens_on_clause(connection: sqlite3.Connection) -> str:
@@ -238,22 +243,12 @@ def capture_items(connection: sqlite3.Connection) -> list[sqlite3.Row]:
     Stable IDs keep duplicate titles and repositories distinct. Finished and
     parked items remain selectable because adding context must not reopen them.
     """
-    try:
-        rows = connection.execute("""
-            SELECT id, title, kind, status, repo, parked_at
-              FROM item
-             ORDER BY CASE WHEN status != 'done' AND parked_at IS NULL THEN 0 ELSE 1 END,
-                      updated_at DESC, id DESC
-        """)
-    except sqlite3.OperationalError as error:
-        if "no such column: parked_at" not in str(error):
-            raise
-        rows = connection.execute("""
-            SELECT id, title, kind, status, repo, NULL AS parked_at
-              FROM item
-             ORDER BY CASE WHEN status != 'done' THEN 0 ELSE 1 END,
-                      updated_at DESC, id DESC
-        """)
+    rows = connection.execute("""
+        SELECT id, title, kind, status, repo
+          FROM item
+         ORDER BY CASE WHEN status NOT IN ('done', 'parked') THEN 0 ELSE 1 END,
+                  updated_at DESC, id DESC
+    """)
     return list(rows.fetchall())
 
 

@@ -32,6 +32,7 @@ from typing import Any
 
 from .database import transaction
 from .errors import SdDbError
+from .writes import status_under_park
 
 #: The item field the designation lives in.
 FIELD = "experiments"
@@ -47,13 +48,15 @@ KEYS = ("as", "of", "since", "row", "url", "written", "writing", "creating", "co
 #: to one row say nothing about another.
 STATE = ("url", "written", "writing", "creating", "confirmed", "yielded")
 
-#: Item status to the `Status` select, both databases. A cancelled item is `done`.
+#: Item status to the `Status` select, both databases. A cancelled item is `done`. A parked one is read by the
+#: status its park left (`writes.status_under_park`), as the park flag left it; `parked` is one whose park record
+#: does not read, which waits as Todo.
 STATUS = {"planning": "Todo", "ready": "Todo", "in_progress": "In Progress",
-          "ready_to_send": "In Progress", "blocked": "Blocked", "done": "Done"}
+          "ready_to_send": "In Progress", "blocked": "Blocked", "parked": "Todo", "done": "Done"}
 
 #: Item status to the `Stage` select, seeded at create only (Q3). An `idea` is an Idea whatever its status.
 STAGE = {"planning": "Scoping", "ready": "Scoping", "in_progress": "Running",
-         "ready_to_send": "Running", "blocked": "Running", "done": "Evaluating"}
+         "ready_to_send": "Running", "blocked": "Running", "parked": "Scoping", "done": "Evaluating"}
 IDEA_KIND = "idea"
 IDEA_STAGE = "Idea"
 
@@ -441,7 +444,7 @@ def _live(target: str, name: str, value: Any) -> Any:
 
 def wanted(connection: sqlite3.Connection, row: sqlite3.Row, held: dict[str, Any]) -> dict[str, Any]:
     """The sd-owned values item `row` wants on its row, `_empty` spelled."""
-    values: dict[str, Any] = {"Status": status_value(row["status"])}
+    values: dict[str, Any] = {"Status": status_value(status_under_park(row))}
     if held["as"] == "task":
         _, parent_fields = _fields(connection, held["of"])
         parent = designation(parent_fields, held["of"])
@@ -655,7 +658,7 @@ def plan(connection: sqlite3.Connection, request: dict[str, Any], live: dict[str
             title = next(iter(PROPERTIES[target]))
             properties = {title: row["title"], **{name: given for name, given in values.items() if given is not None}}
             if target == "experiments":
-                properties["Stage"] = stage_value(row["kind"], row["status"])
+                properties["Stage"] = stage_value(row["kind"], status_under_park(row))
             elif priority_value(row["priority"]) is not None:
                 properties["Priority"] = priority_value(row["priority"])
             properties = {name: given for name, given in properties.items() if name not in skipped}

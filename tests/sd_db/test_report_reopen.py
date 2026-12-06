@@ -12,7 +12,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from sd_db import create_item, reporting, workflow
+from sd_db import build, create_item, reporting, workflow
 from sd_db.database import connect
 from sd_db.migrate import initialise
 from sd_db.writes import transition
@@ -60,6 +60,21 @@ class AReopenUndoesTheAcknowledgement(ReopenCase):
                                  reason="acknowledged by mistake")
         self.assertEqual(state["item"]["status"], "in_progress")
         self.assertEqual(self.statuses(item)[-1], "done -> in_progress by dashboard: reopened: acknowledged by mistake")
+
+    def test_a_parked_report_returns_to_its_park(self):
+        """Lead review round 3 of build/sd-3003 (sd:11275): an Undo of a parked report's acknowledgement put it back
+        in a park "from done", so an Unpark closed it again with no acknowledgement. It returns to its park, the
+        status the park left and its hand line kept, and an Unpark returns that status."""
+        item = self.report()
+        transition(self.db, item, "in_progress", who="runner")
+        workflow.edit_item(self.db, item, {"parked": True}, who="dashboard", park_reason="later")
+        reporting.acknowledge(self.db, item, expected_revision=self.revision(item), who="dashboard")
+        self.assertEqual(workflow.item_state(self.db, item)["item"]["status"], "done")
+        state = reporting.reopen(self.db, item, expected_revision=self.revision(item), who="dashboard")
+        self.assertEqual(state["item"]["status"], "parked")
+        self.assertEqual(build.hand_park(self.db, item), "Parked by dashboard: later")
+        workflow.edit_item(self.db, item, {"parked": False}, who="dashboard")
+        self.assertEqual(workflow.item_state(self.db, item)["item"]["status"], "in_progress")
 
     def test_a_report_with_no_readable_history_returns_to_planning(self):
         item = self.report(status="done")

@@ -58,6 +58,7 @@ from sd_db.writes import add_note, create_item, record_state, resolve_note, upse
 
 from . import support
 from .test_build import Probe as GoneProbe
+from .test_build import held_status
 
 BIN = Path(__file__).resolve().parents[2] / "bin"
 with mock.patch("sys.path", [str(BIN), *sys.path]):
@@ -722,7 +723,8 @@ class Case(unittest.TestCase):
         raise AssertionError("the builder never started")
 
     def statuses(self):
-        return [item_state(self.db, item)["item"]["status"] for item in self.items]
+        """Each item's status, a parked one's the status its park left (sd:11275)."""
+        return [held_status(item_state(self.db, item)["item"]) for item in self.items]
 
     def latest(self):
         return dict(self.db.execute("SELECT * FROM runner_run ORDER BY run DESC LIMIT 1").fetchone())
@@ -976,7 +978,7 @@ class Supervise(Case):
                                 (self.items[1],)).fetchone()["body"]
         self.assertIn(f"skipped by run {self.bundle['id']}", moved)
         self.assertNotIn("title", moved, "the run's blocker is not the skipped item's")
-        self.assertIsNone(item_state(self.db, self.items[1])["item"]["parked_at"])
+        self.assertNotEqual(item_state(self.db, self.items[1])["item"]["status"], "parked")
 
     def test_a_blocked_run_with_no_trailer_at_all_blocks_every_member(self):
         """sd:11248: a run that delivered nothing skipped nothing: each member keeps the run's block."""
@@ -1114,7 +1116,7 @@ class Supervise(Case):
         self.assertEqual(self.db.execute(followups, self.items).fetchone()[0], 0)
         build.reap(self.db, probe=GoneProbe(alive=False, group=False))
         self.assertIsNotNone(build.run(self.db, self.bundle["id"])["released_at"])
-        self.assertEqual([item_state(self.db, item)["item"]["parked_at"] for item in self.items], [None, None])
+        self.assertEqual([item_state(self.db, item)["item"]["status"] == "parked" for item in self.items], [False, False])
 
     def test_a_resolved_question_is_not_open(self):
         """sd:9219 review round 2: a question closed with `sd note resolve` asks nothing, so a run with no
@@ -1140,7 +1142,7 @@ class Supervise(Case):
                                   (item,)).fetchone()[0] for item in self.items]
         self.assertEqual(counts, [1, 1])
         build.reap(self.db, probe=GoneProbe(alive=False, group=False))
-        parked = [item_state(self.db, item)["item"]["parked_at"] is not None for item in self.items]
+        parked = [item_state(self.db, item)["item"]["status"] == "parked" for item in self.items]
         self.assertEqual(parked, [True, True])
 
     def test_a_builder_that_skips_one_item_with_a_question_blocks_the_other(self):
@@ -1154,7 +1156,7 @@ class Supervise(Case):
                                   (item,)).fetchone()[0] for item in self.items]
         self.assertEqual(counts, [1, 1])
         build.reap(self.db, probe=GoneProbe(alive=False, group=False))
-        parked = [item_state(self.db, item)["item"]["parked_at"] is not None for item in self.items]
+        parked = [item_state(self.db, item)["item"]["status"] == "parked" for item in self.items]
         self.assertEqual(parked, [True, True])
 
     def test_a_branch_that_delivers_nothing_blocks(self):
@@ -1423,7 +1425,7 @@ class Supervise(Case):
         rows = self.db.execute("SELECT status FROM build WHERE id IN (?, ?) ORDER BY id",
                                (self.bundle["build"], self.bundle["members"][1]["id"])).fetchall()
         self.assertEqual([row["status"] for row in rows], ["queued", "queued"])
-        self.assertEqual([item_state(self.db, item)["item"]["parked_at"] for item in self.items], [None, None])
+        self.assertEqual([item_state(self.db, item)["item"]["status"] == "parked" for item in self.items], [False, False])
         kinds = {row["kind"] for row in self.db.execute(
             f"SELECT kind FROM note WHERE item IN ({', '.join('?' for _ in self.items)})", self.items)}
         self.assertNotIn("action", kinds)
@@ -4166,7 +4168,7 @@ class Supervise(Case):
             self.plan(claude=["pass"] * 9, sd_review=["blocking"] * 9)
         self.assertEqual(self.supervisor().run()["outcome"], "cancelled" if cancelled else "blocked")
         self.release_all()
-        writes.transition(self.db, self.items[2], target, who="operator")
+        writes.transition(self.db, self.items[2], target, who="operator", unpark=True)  # as change_status
         if not cancelled:
             self.assertEqual(self.db.execute("SELECT status FROM build WHERE item = ?",
                                              (self.items[2],)).fetchone()[0], "cancelled")
@@ -4280,8 +4282,8 @@ class Supervise(Case):
         Retry ends the old membership only, never the newer block, and parks nothing."""
         self.blocked_elsewhere(2)
         build.retry(self.db, self.bundle["build"], who="operator", only=self.items[:2])
-        row = self.db.execute("SELECT status, parked_at FROM item WHERE id = ?", (self.items[2],)).fetchone()
-        self.assertEqual((row["status"], row["parked_at"]), ("blocked", None))
+        row = self.db.execute("SELECT status FROM item WHERE id = ?", (self.items[2],)).fetchone()
+        self.assertEqual(row["status"], "blocked")
 
     def test_a_subset_retry_refuses_a_kept_item_a_newer_build_owns(self):
         """Row 14: a kept member whose item a newer build owns would be queued twice; the Retry refuses."""
@@ -4846,7 +4848,8 @@ class Supervise(Case):
         self.db.execute("UPDATE runner_run SET released_at = ? WHERE id = ?", (stamp, first["id"]))
         self.db.execute("UPDATE runner_lease SET released_at = ? WHERE run = ?", (stamp, first["id"]))
         self.db.execute("UPDATE build SET status = 'queued' WHERE id = ?", (self.bundle["build"],))
-        self.db.execute("UPDATE item SET status = 'ready', parked_at = NULL WHERE id = ?", (self.items[0],))
+        self.db.execute("UPDATE item SET status = 'ready', fields = json_remove(fields, '$.park') WHERE id = ?",
+                        (self.items[0],))
         again = next(filter(None, (build.claim(self.db, owner="fixture", load=1.0, load_cap=40.0, interactive=[],
                                                root=self.root / "worktrees", hosts=hosts)
                                    for hosts in (frozenset({"work"}), None))), None)
@@ -4864,7 +4867,8 @@ class Supervise(Case):
                         "WHERE id = ?", (stamp, run))
         self.db.execute("UPDATE runner_lease SET released_at = ? WHERE run = ?", (stamp, run))
         self.db.execute("UPDATE build SET status = 'queued' WHERE id = ?", (self.bundle["build"],))
-        self.db.execute("UPDATE item SET status = 'ready', parked_at = NULL WHERE id = ?", (self.items[0],))
+        self.db.execute("UPDATE item SET status = 'ready', fields = json_remove(fields, '$.park') WHERE id = ?",
+                        (self.items[0],))
         self.db.execute("UPDATE repo SET lane_host = ? WHERE path = ?", (lane_host, str(self.repo)))
         if lane_host:
             record_state(self.db, "heartbeat", key=f"build-dispatch@{lane_host}", body={})
@@ -7255,12 +7259,42 @@ class Tick(Case):
         """sd:11402: the Build path's split (`_free`) cancelled a parked member out of the bundle and queued
         nothing. It refuses, names the park, and the member keeps its place."""
         self.lane_failed_bundle(0, 1)
-        workflow.edit_item(self.db, self.items[1], {"parked_at": "2026-11-28T00:00:00+00:00"}, who="operator",
+        workflow.edit_item(self.db, self.items[1], {"parked": True}, who="operator",
                            park_reason="hold")
         with self.assertRaisesRegex(build.BuildRefused, f"sd:{self.items[1]} .is parked: Parked by operator"):
             build.queue_again(self.db, [self.items[0]], who="operator")
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM build WHERE item = ? AND status = 'cancelled'",
                                          (self.items[1],)).fetchone()[0], 0)
+
+    def cancelled_builds(self, item):
+        return self.db.execute("SELECT COUNT(*) FROM build WHERE item = ? AND status = 'cancelled'",
+                               (item,)).fetchone()[0]
+
+    def test_fix_keeps_a_member_parked_by_hand_that_waits_on_its_lead(self):
+        """Review of build/sd-3003, the sd:11402 class: Fix's check read the pause of the members it sends back
+        only, so a member that waits on its lead (`behind`) left the bundle, cancelled, under a park by hand
+        the Fix cannot lift. It refuses, names the park, and the member keeps its place."""
+        run = self.lane_failed_bundle(1, 0)
+        workflow.edit_item(self.db, self.items[1], {"parked": True}, who="operator", park_reason="hold")
+        with self.assertRaisesRegex(build.BuildRefused, f"item {self.items[1]} is parked: Parked by operator: hold"):
+            build.lane_fix_check(self.db, run["id"])
+        with self.assertRaisesRegex(build.BuildRefused, "Parked by operator: hold"):
+            build.queue_again(self.db, [self.items[0]], who="operator")
+        self.assertEqual((self.cancelled_builds(self.items[1]), self.queued_builds(self.items[0])), (0, 0))
+        self.assertNotIn("handed_back", self.stored("e1"))
+
+    def test_a_conflict_rebuild_keeps_a_member_parked_by_hand_that_waits_on_its_lead(self):
+        """The same class at the conflict rebuild: no rebuild, a note on the lead, the member in its bundle."""
+        self.enqueued(2)
+        with self.db:
+            self.db.execute("UPDATE item SET fields = ? WHERE id = ?",
+                            (json.dumps({"blocked_by": [self.items[0]]}), self.items[1]))
+        workflow.edit_item(self.db, self.items[1], {"parked": True}, who="operator", park_reason="hold")
+        self.entries[self.items[0]] = {"id": "e1", "status": "failed", "reason": self.CONFLICT}
+        self.tick()
+        self.assertEqual((self.cancelled_builds(self.items[1]), self.queued_builds(self.items[0])), (0, 0))
+        notes = [row[0] for row in self.db.execute("SELECT body FROM note WHERE item = ?", (self.items[0],))]
+        self.assertTrue(any("no rebuild" in body and "Parked by operator: hold" in body for body in notes), notes)
 
     def test_a_build_of_the_lead_and_its_member_frees_the_member_in_either_order(self):
         """Review of build/sd-1306: selecting B then A freed B, then refused A as it waits on B, and rolled
@@ -7359,7 +7393,7 @@ class Tick(Case):
 
     def assert_newer_build_owns_member(self, newer):
         state = item_state(self.db, self.items[1])["item"]
-        self.assertEqual((state["status"], state.get("parked_at")), ("in_progress", None),
+        self.assertEqual(state["status"], "in_progress",
                          "the newer build owns B's status")
         self.assertEqual(self.db.execute("SELECT status FROM build WHERE id = ?", (newer,)).fetchone()[0],
                          "running")
@@ -7450,7 +7484,7 @@ class Tick(Case):
         build.queue_again(self.db, [self.items[0]], who="operator")
         self.assertEqual(self.queued_builds(self.items[0]), 1)
         self.assertEqual(self.statuses(), ["ready", "ready"])
-        self.assertIsNotNone(item_state(self.db, self.items[1])["item"]["parked_at"], "the member waits, parked")
+        self.assertEqual(item_state(self.db, self.items[1])["item"]["status"], "parked", "the member waits, parked")
 
     CONFLICT = ("merging origin/main into build/sd-1 conflicts; the branch is unchanged; "
                 "sd-ship lane retry --item 1 queues it again")
