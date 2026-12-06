@@ -3027,10 +3027,7 @@ def claim(connection, *, owner: str, load: float | None, load_cap: float | None,
                             f"work in {home}; Build it again there")
             strays = [one["item"] for one in found]
             if strays:
-                names = ", ".join(f"sd:{item}" for item in strays)
-                _refuse(connection, row, f"{names} left the bundle after it queued, and branch {branch(row['id'])} "
-                                         f"holds its commits; Build the other items again to build them fresh on "
-                                         f"a new branch")
+                _refuse(connection, row, left_with_commits(strays, branch(row["id"])))
         queued = [row for row in queued if connection.execute(
             "SELECT status FROM build WHERE id = ?", (row["id"],)).fetchone()[0] == "queued"]
         # A member whose lead is not in this claim's group (moved to planning, refused, or the member moved to another
@@ -3980,6 +3977,11 @@ def _rebuild(connection, read: dict, reason: str, stamp: str, base: str, entry: 
     members, behind = _sendable(connection, read)
     if not members:
         return
+    if away := _split_away(connection, read):
+        add_note(connection, members[0]["item"], "comment",
+                 f"Build run {read['id']}: no rebuild after the lane's merge of {base} conflicted, since "
+                 + left_with_commits([member["item"] for member in away], read["branch"]))
+        return
     done = connection.execute("SELECT COUNT(*) FROM note WHERE item = ? AND body LIKE ?",
                               (members[0]["item"], REBUILD + "%")).fetchone()[0]
     if done >= CONFLICT_REBUILDS:
@@ -4001,7 +4003,6 @@ def _rebuild(connection, read: dict, reason: str, stamp: str, base: str, entry: 
                  f"entry was not handed back: {refusal}. Retry or Fix it on Queue.")
         return
     _hand_back(connection, key, found, read["id"], who="build", by="a conflict rebuild", stamp=stamp)
-    _detach(connection, _split_away(connection, read), who="build", run=read["id"])
     _leave(connection, behind, who="build", run=read["id"], parked=True,
            note=f"left the rebuild of build run {read['id']}: it waits on an item of its bundle")
     _send_back(connection, members, finding, stamp, who="build",
@@ -4133,23 +4134,19 @@ def _send_back_candidates(connection, read: dict) -> list[dict]:
 
 
 def _split_away(connection, read: dict) -> list[dict]:
-    """The members of `read`'s bundle a hand split moved to a lane entry of their own (`held_elsewhere`): a send-back
-    leaves them out (`_sent_back`), and `_detach` takes them out of the bundle (lead review of sd:12374)."""
+    """The members of `read`'s bundle a hand split moved to a lane entry of their own (`held_elsewhere`): their
+    commits stay on the bundle's branch, so Fix and a conflict rebuild refuse the bundle (lead review round 3 of
+    sd:12374)."""
     return [member for member in _send_back_candidates(connection, read)
             if held_elsewhere(connection, member["item"], read["branch"])]
 
 
-def _detach(connection, members: list[dict], *, who: str, run: str) -> None:
-    """Each of `members` leaves its bundle (`ALONE`), so no later run of the bundle runs or delivers it; its item
-    stays as it is, the other lane entry's. No `LEFT_OUT`: that would hold the bundle's branch for good (`split`),
-    and the bundle's own work goes on there (lead review of sd:12374)."""
-    stamp = clock()
-    for member in members:
-        connection.execute("UPDATE build SET status = 'cancelled', ended = ?, result = ? WHERE id = ?",
-                           (stamp, f"{ALONE}{who}: split from build run {run} onto its own lane entry",
-                            member["id"]))
-        add_note(connection, member["item"], "comment",
-                 f"Build {member['id']} left its bundle: a lane entry on another branch holds its work")
+def left_with_commits(items: list[int], at: str) -> str:
+    """Why a bundle cannot go on on branch `at`: `items` left it, and the branch holds their commits, so a run there
+    would ship them again. The claim's guard (`_strays`) and a send-back of a hand-split bundle say it alike."""
+    names = ", ".join(f"sd:{item}" for item in items)
+    return (f"{names} left the bundle after it queued, and branch {at} holds its commits; Build the other items "
+            "again to build them fresh on a new branch")
 
 
 def rides_elsewhere(connection, item: int, branch: str | None) -> bool:
@@ -4309,6 +4306,8 @@ def lane_fix_check(connection, run: str) -> tuple[list[dict], str, dict]:
     members, behind = _sendable(connection, dict(read))
     if not members:
         raise BuildRefused("its lead item moved on since the lane failed; build it from Tasks")
+    if away := _split_away(connection, dict(read)):
+        raise BuildRefused(left_with_commits([member["item"] for member in away], read["branch"]))
     if waiting := _waiting(connection, members, behind):
         raise BuildRefused(f"{waiting}; Fix sends the bundle back once that is done")
     named = LANE_ENTRY.match(read["detail"] or "")
@@ -4321,9 +4320,8 @@ def lane_fix(connection, run: str, finding: str, *, who: str) -> list[int]:
     handed back to the builder first. The caller holds the transaction and checked the lead's revision. A state
     `lane_fix_check` refuses is `BuildRefused` and writes nothing."""
     members, key, entry = lane_fix_check(connection, run)
-    read = dict(connection.execute("SELECT * FROM runner_run WHERE id = ?", (run,)).fetchone())
-    _detach(connection, _split_away(connection, read), who=who, run=run)
-    _leave(connection, _sendable(connection, read)[1],
+    _leave(connection, _sendable(connection, dict(connection.execute("SELECT * FROM runner_run WHERE id = ?",
+                                                                     (run,)).fetchone()))[1],
            who=who, run=run, parked=True, note=f"left Fix of build run {run}: it waits on an item of its bundle")
     stamp = clock()
     _hand_back(connection, key, entry, run, who=who, by="Fix", stamp=stamp)
