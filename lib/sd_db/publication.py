@@ -194,7 +194,7 @@ def create_claim(connection, item, payload, context, *, expected_revision=None, 
             if held is None or json.loads(held["state"]) != recorded or json.loads(held["payload"]) != manifest["payload"]:
                 raise WorkflowError("external publication journal contains newer evidence; recover it before another claim")
         writing.preflight(connection, item)
-        if row["parked_at"]:
+        if writing.piece_parked(row):
             raise WorkflowError("parked pieces cannot be published")
         previous = connection.execute("SELECT state FROM publication_claim WHERE item=?", (item,)).fetchall()
         if any(json.loads(entry[0]).get("reconcile_required") for entry in previous):

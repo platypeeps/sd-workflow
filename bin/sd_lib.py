@@ -1325,11 +1325,12 @@ def demotion_note_key(marker: str) -> str:
 #: The pair is that table's unique index.
 ITEM_ROW_SOURCE = "docs/work"
 
-#: The six words a row may carry, two more than a `status:` line ever said.
-#: `ready_to_send` and `blocked` are states the file vocabulary had no word
-#: for; they pass through rather than being folded into one of the four,
-#: because folding is how `blocked` would become workable.
-ROW_STATUSES = ("planning", "ready", "in_progress", "ready_to_send", "blocked", "done")
+#: The seven words a row may carry, three more than a `status:` line ever said.
+#: `ready_to_send`, `blocked` and `parked` (sd:11275) are states the file
+#: vocabulary had no word for; they pass through rather than being folded
+#: into one of the four, because folding is how `blocked` would become
+#: workable.
+ROW_STATUSES = ("planning", "ready", "in_progress", "ready_to_send", "blocked", "parked", "done")
 
 
 @dataclass(frozen=True)

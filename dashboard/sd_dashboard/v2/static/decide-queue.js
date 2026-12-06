@@ -3,7 +3,7 @@
 // A done, parked or scheduled idea or followup is Tasks' again (tasks_screen.on_decide), where Unpark reaches it.
 // Ideas: one card at a time, the oldest first, every idea kind (a vault plugin row by its base), a chip per sub-kind.
 // The card is the item formatted to read (item-view.js, the item page's renderer), from /api/tasks/<id>, and its age.
-// Keys p Promote (kind task, the edit route), k Park (parked_at, the edit route) and d Decline (status done, the status
+// Keys p Promote (kind task, the edit route), k Park (parked, the edit route) and d Decline (status done, the status
 // route), each with Undo; a vault row moves by its stage, so its card offers none of the three: its page does. s Skip
 // moves past any card, writing nothing, so no idea hides the ones behind it.
 // An idea with a repository takes Promote → task instead (p too): it asks first and has no Undo, as no one edit undoes it.
@@ -74,8 +74,8 @@ addEventListener('DOMContentLoaded', () => {
       run: o => edit(o.row, { kind: 'task' }).then(leave(o.row, `Promoted to a task · ${o.label}`)) },
     { id: 'idea.park', on: 'idea', label: 'Park', does: 'Parks the idea; Undo unparks it.', key: 'k', risk: 'undo',
       when: o => pieceWhy(o.row), cli: o => `sd task edit ${o.row.id} --park`,
-      run: o => edit(o.row, { parked_at: new Date().toISOString() }).then(leave(o.row, `Parked · ${o.label}`)),
-      undo: o => edit(o.row, { parked_at: null }).then(back(o.row)) },
+      run: o => edit(o.row, { parked: true }).then(leave(o.row, `Parked · ${o.label}`)),
+      undo: o => edit(o.row, { parked: false }).then(back(o.row)) },
     { id: 'idea.decline', on: 'idea', label: 'Decline', does: 'Closes the idea as done; Undo opens it again.', key: 'd', risk: 'undo',
       when: o => vaultWhy(o.row) !== true ? vaultWhy(o.row) : repeats(o.row) ? 'it repeats: Done on its page opens the next occurrence' : closeOn(o.row),
       cli: o => `sd task status ${o.row.id} done`,

@@ -89,13 +89,13 @@ its snapshot restored and compared, and never before. What the table says:
                      touch it.
     untouched P4     thirty days, then parked (sd:3007).  An open priority-4
                      item whose newest `updated_at` or note is older than the
-                     age gets `parked_at` and a `comment` note by
+                     age moves to status `parked` and gets a `comment` note by
                      `retention`. Parked items leave Today and the backlog and
                      stay readable by id and in the capture list. Writing
                      pieces keep their own park; an item with a due date
                      waits on it; P1-P3 are never touched.
-                     `workflow.edit_item` clears `parked_at` to unpark one,
-                     and sets it to park an item by hand (sd:5905).
+                     `workflow.edit_item` unparks one to the status it left,
+                     and parks an item by hand (sd:5905, sd:11275).
     idle planning    ninety days, then parked (sd:6008, sd:11319).  An
                      open item in `planning` parks by the same touch rule,
                      any priority, whether or not a build ever ran it,
@@ -135,7 +135,7 @@ from .database import refuse_hub_only, transaction
 from .errors import SdDbError
 from .reads import NOT_A_DOCUMENT, lane_entries
 from .repos import item_refs
-from .writes import add_note, set_item_fields, transition
+from .writes import TransitionRefused, add_note, park, transition
 
 #: How long an `exec` note keeps its output file.
 EXEC_OUTPUT_AGE = timedelta(days=90)
@@ -224,7 +224,7 @@ CLEAN_REPORT_AGE = timedelta(days=7)
 #: How long an open P4 item may go untouched before retention parks it.
 P4_PARK_AGE = timedelta(days=30)
 
-#: How long a `planning` item that never ran may go untouched before retention parks it.
+#: How long a `planning` item may go untouched before retention parks it.
 PLANNING_PARK_AGE = timedelta(days=90)
 
 #: The `who` on the status_change note a settled report carries.
@@ -772,7 +772,7 @@ def settle_clean_reports(connection, *, now: datetime) -> int:
 #: (`draft.drafted`) lists it for the operator, parked or not.
 _UNTOUCHED = """
 SELECT id FROM item
- WHERE status != 'done' AND parked_at IS NULL AND piece IS NULL AND due IS NULL AND recurrence IS NULL
+ WHERE status NOT IN ('done', 'parked') AND piece IS NULL AND due IS NULL AND recurrence IS NULL
    AND NOT EXISTS (SELECT 1 FROM note AS asked
                     WHERE asked.item = item.id AND asked.kind IN ('question', 'action') AND asked.resolved_at IS NULL)
    AND NOT (status = 'planning' AND EXISTS (SELECT 1 FROM build AS drafted
@@ -802,15 +802,18 @@ def park_untouched(connection, *, now: datetime) -> list[int]:
     IMMEDIATE` transaction, as in `settle_clean_reports`, so a note landing
     mid-sweep is seen or waits.
     """
-    stamp = now.astimezone(UTC).isoformat(timespec="seconds")
     ids: list[int] = []
     with transaction(connection):
         for age, rule, note in _PARK_RULES:
             found = [row[0] for row in connection.execute(_UNTOUCHED.format(rule=rule), (_cutoff(now, age),))]
             for item in found:
-                set_item_fields(connection, item, parked_at=stamp)
+                # One row whose fields do not read is left for a person, not the whole night's sweep (lead review).
+                try:
+                    park(connection, item, who=RETENTION)
+                except TransitionRefused:
+                    continue
                 add_note(connection, item, "comment", note.format(days=age.days), session=RETENTION)
-            ids.extend(found)
+                ids.append(item)
     return ids
 
 

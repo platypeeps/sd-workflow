@@ -16,7 +16,7 @@ import subprocess
 from pathlib import Path
 
 from sd_dashboard import now_screen, tasks_screen, v2
-from sd_db import create_item
+from sd_db import create_item, workflow
 from support import NOW, ScreenCase  # type: ignore[import-not-found]
 from test_v2_tasks import SHELL, STAND_IN  # type: ignore[import-not-found]
 from test_v2_today import OSASCRIPT  # type: ignore[import-not-found]
@@ -139,8 +139,9 @@ await OUT.toasts[OUT.toasts.length - 1].undo(); await flush();""")
         bodies = [(path, {k: v for k, v in body.items() if k != "revision"}) for path, body, _ in out["posts"]]
         self.assertEqual(bodies[:2], [(f"/api/items/{self.old}", {"kind": "task"}), (f"/api/items/{self.old}", {"kind": "idea"})])
         self.assertEqual(bodies[2][0], f"/api/items/{self.new}")
-        self.assertRegex(bodies[2][1]["parked_at"], r"^\d{4}-\d\d-\d\dT")
-        self.assertEqual(bodies[3], (f"/api/items/{self.new}", {"parked_at": None}))
+        # The edit route parks by status (sd:11275): it takes `parked`, true or false, and no `parked_at`.
+        self.assertEqual(bodies[2:4], [(f"/api/items/{self.new}", {"parked": True}),
+                                       (f"/api/items/{self.new}", {"parked": False})])
 
     def test_promote_of_a_repository_linked_idea_asks_first_and_is_one_write(self):
         """Last class pass of sd:11216. Class: one action sent as several writes. An idea may carry a repository
@@ -237,7 +238,7 @@ await OUT.toasts[OUT.toasts.length - 1].undo(); await flush();""")
     def test_a_parked_idea_leaves_the_tab_for_tasks_and_the_tally_links_it(self):
         """Class pass of sd:11216: Park left an idea on no page. A parked idea is Tasks' again, where Unpark is; the
         Ideas tally links it, and the tab and its count leave it out."""
-        self.connection.execute("UPDATE item SET parked_at = '2026-09-01T00:00:00+00:00' WHERE id = ?", (self.old,))
+        workflow.edit_item(self.connection, self.old, {"parked": True}, who="operator")
         self.connection.commit()
         self.doc = tasks_screen.document(self.connection, now=NOW)
         self.assertEqual(self.doc["decide"]["ideas"], 1)

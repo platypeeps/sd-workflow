@@ -5172,8 +5172,9 @@ class WatchMine(SharedQueue):
         try:
             self.design_done(connection, item)
             build.queue_row(connection, item, who="design run x")
-            connection.execute("UPDATE item SET parked_at = '2026-11-30T12:30:00+00:00', fields = ? WHERE id = ?",
-                               ('{"work_kind": "design", "hand_park": "Parked by operator"}', item))
+            connection.execute("UPDATE item SET status = 'parked', fields = json_set(?, '$.park', json_object("
+                               "'from', status, 'at', '2026-11-30T12:30:00+00:00', 'hand', 'Parked by operator')) "
+                               "WHERE id = ?", ('{"work_kind": "design"}', item))
         finally:
             connection.close()
         lines: list[str] = []
@@ -5426,8 +5427,11 @@ class WatchMine(SharedQueue):
                                "WHERE id = ?", (self.build(lead)[0],))
             connection.execute("UPDATE build SET status = 'cancelled', ended = '2026-11-30T12:00:00+00:00', "
                                "result = ? WHERE id = ?", (result, self.build(member)[0]))
-            connection.execute("UPDATE item SET status = 'ready', parked_at = ? WHERE id = ?",
-                               ("2026-11-30T12:00:00+00:00" if parked else None, member))
+            connection.execute("UPDATE item SET status = 'ready' WHERE id = ?", (member,))
+            if parked:
+                connection.execute("UPDATE item SET status = 'parked', fields = json_set(COALESCE(fields, '{}'), "
+                                   "'$.park', json_object('from', 'ready', 'at', '2026-11-30T12:00:00+00:00')) "
+                                   "WHERE id = ?", (member,))
         finally:
             connection.close()
         sd_lane.add_entry(self.queue, {
