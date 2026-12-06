@@ -495,6 +495,9 @@ def _emit(value: Any, *, machine: bool, moved: bool = False, following: Any = No
     if not rows:
         print("No items.")
     _print_rows(rows, moved=moved)
+    if isinstance(value, dict) and value.get("waits"):
+        # A Ready that lands while a waits-on item is open names it (`workflow.change_status`, sd:12261).
+        print(f"  ready; {value['waits']}: no build starts until it is done")
     if isinstance(value, dict) and "next_occurrence" in value:
         _occurrence_line(value, following)
     if isinstance(value, dict):
