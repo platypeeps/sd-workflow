@@ -2608,18 +2608,19 @@ def _shared(named: set[str], files: set[str]) -> list[str]:
 
 
 #: Dashboard state and lane code: an item naming one of these builds alone, as bundles of them failed 3-8 review
-#: rounds each (sd:12662). Matched per path with `fnmatchcase`; a bare name only by an exact file name.
+#: rounds each (sd:12662). A named path matches a pattern's trailing parts, each part by `fnmatchcase`.
 STATE_CODE = ("dashboard/sd_dashboard/v2/static/*.js", "lib/sd_db/build*.py", "lib/sd_db/retention.py",
               "lib/sd_db/writing.py", "bin/sd_lane.py")
 
 
 def state_code(named: set[str]) -> list[str]:
-    """The files of `named` that are `STATE_CODE` (sd:12662): a path the pattern matches, or a bare name that is
-    a pattern's own file name, never a wildcard's."""
+    """The files of `named` that are `STATE_CODE` (sd:12662): the full path, or a bare or partial one such as
+    `home.js` or `static/home.js`, matched part by part against a pattern's last parts (review of sd:12662).
+    ponytail: a bare `*.js` name in any repository reads as state code; it only keeps that item alone."""
     def hit(name: str) -> bool:
-        if "/" in name:
-            return any(fnmatch.fnmatchcase(name, pattern) for pattern in STATE_CODE)
-        return any(name == pattern.rsplit("/", 1)[-1] for pattern in STATE_CODE if "*" not in pattern)
+        parts = name.split("/")
+        return any(len(parts) <= len(pattern) and all(map(fnmatch.fnmatchcase, parts, pattern[-len(parts):]))
+                   for pattern in (pattern.split("/") for pattern in STATE_CODE))
     return sorted(name for name in named if hit(name))
 
 

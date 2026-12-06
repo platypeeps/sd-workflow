@@ -690,6 +690,19 @@ class Claim(Case):
         self.assertIn(f"left out, sd:{lane} names bin/sd_lane.py, state code that builds alone",
                       self.notes(docs[0])[0])
 
+    def test_bare_and_partial_names_of_state_code_build_alone(self):
+        """Review of sd:12662: a bare `home.js` or `build_run.py`, or a partial `static/home.js`, skipped the
+        wildcard patterns, so an item naming dashboard JS or a build module that way still bundled."""
+        docs = [self.low(f"Edit docs/page{n}.md") for n in range(2)]
+        for text in ("Fix home.js", "Edit build_run.py", "Edit build.py", "Fix static/home.js",
+                     "Fix v2/static/home.js", "Edit sd_db/build_run.py", "Edit sd_db/retention.py",
+                     "Edit sd_lane.py"):
+            with self.subTest(text=text):
+                self.assertEqual(build.bundled(self.db, [self.low(text), *docs]), 1)
+        for text in ("Edit lib/other/build.py", "Edit other/home.js", "Edit rebuild.py", "Edit static/home.css"):
+            with self.subTest(text=text):
+                self.assertEqual(build.bundled(self.db, [self.low(text), *docs]), 3, "matched per path part")
+
     def test_a_subset_retry_charges_no_later_round_to_a_member_it_left_out(self):
         """Review of sd:11326: a member a subset Retry cancelled on its own was charged the lead's later blocking
         rounds, as `reads.review_costs` does not charge it."""
