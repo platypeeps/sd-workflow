@@ -1398,6 +1398,10 @@ class Dashboard(BaseHTTPRequestHandler):
                     invalidate = getattr(kept, "invalidate", None)
                     if invalidate is not None:
                         invalidate()
+                # Queue's shared document too: an item edit moves a lane entry and its revision (sd:12719).
+                from . import queue_screen
+
+                queue_screen.forget()
         except (workflow.MissingItem, workflow.MissingNote) as problem:
             return self._json(404, {"error": str(problem)})
         except workflow.StaleItem as problem:

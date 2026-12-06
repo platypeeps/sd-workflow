@@ -433,6 +433,33 @@ class BuildsPanel(Fixture):
         self.assertEqual(self.mark(lead), "hot", "the stale Off wrote nothing")
         self.assertEqual(builds.panel(self.connection, now=run["created_at"])["runs"][0]["hotfix"]["mark"], "hot")
 
+    def test_a_queue_read_right_after_a_hotfix_edit_shows_the_new_mark_and_order(self):
+        """Review of sd:12719 round 4: the item edit route left Queue's shared document, so the page's reload read
+        the old mark, lane order and revision for 3 s, and the next pick failed with 409 StaleItem."""
+        from sd_dashboard import queue_screen
+        from sd_db.workflow import lane_store, lane_stored
+
+        first, second = self.ready(), self.ready()
+        for position, (entry, item) in enumerate((("e1", first), ("e2", second)), start=1):
+            lane_store(self.connection, REPO, {"id": entry, "item": item, "status": "pending", "position": position})
+        self.connection.commit()
+        queue_screen.forget()
+        self.addCleanup(queue_screen.forget)
+
+        def document(connection, *, now=""):
+            return {"order": [row["item"] for row in lane_stored(connection, REPO)],
+                    "marks": {item: item_state(connection, item)["item"]["fields"] for item in (first, second)},
+                    "revision": item_state(connection, second)["revision"]}
+
+        with patch.object(queue_screen, "document", side_effect=document):
+            self.assertEqual(queue_screen.shared(self.connection)["order"], [first, second])
+            status, _, body = self.post(f"/api/items/{second}", {"hotfix": "hot", "revision": self.revision(second)})
+            self.assertEqual(status, 200, body)
+            seen = queue_screen.shared(self.connection)
+        self.assertEqual(seen["order"], [second, first], "Queue read the lane order from before the edit")
+        self.assertEqual(json.loads(seen["marks"][second]), {"hotfix": "hot"})
+        self.assertEqual(seen["revision"], self.revision(second), "Queue offered the revision the edit replaced")
+
     def test_a_hotfix_control_the_edit_would_refuse_is_off_with_its_reason(self):
         """Review of sd:12719, blocker 3: the control was on for a lead `edit_item` refuses, a report or a row
         whose fields do not read, so every pick failed. It is off, naming the refusal, and offers no write."""
