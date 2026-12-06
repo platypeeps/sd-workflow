@@ -10655,6 +10655,45 @@ class CancelMerged(SharedQueue):
             sd_lane.cancel(self.repo, 1, self.environ)
         self.assertEqual(self.rows(), before)
 
+    def test_a_prepared_entry_whose_pull_request_closed_unmerged_is_cancelled(self) -> None:
+        """sd:12634: no merged receipt, but GitHub shows the branch's pull request closed unmerged."""
+        self.prepared()
+        read: list[str] = []
+
+        def closed(root: pathlib.Path, branch: str) -> str:
+            read.append(branch)
+            return "closed"
+        with mock.patch.object(sd_lane, "train_state", closed):
+            cancelled = sd_lane.cancel(self.repo, 1, self.environ)
+        self.assertEqual((cancelled["status"], [row["status"] for row in self.entries()]), ("cancelled", ["cancelled"]))
+        self.assertIn("its pull request from topic-1 closed unmerged", cancelled["reason"])
+        self.assertEqual(read, ["topic-1"])
+
+    def test_a_prepared_entry_whose_pull_request_is_open_merged_or_unread_is_refused(self) -> None:
+        """sd:12634: an open or merged pull request, or a read with no answer, is no proof; nothing changes."""
+        self.prepared()
+
+        def unknown(root: pathlib.Path, branch: str) -> str:
+            raise sd_lane.LaneError("no answer", code=sd_lane.PUBLISH_UNKNOWN)
+        for fake in (lambda root, branch: "open", lambda root, branch: "merged", unknown):
+            before = self.rows()
+            with mock.patch.object(sd_lane, "train_state", fake), \
+                    self.assertRaisesRegex(sd_lane.LaneError, "no merged ship receipt"):
+                sd_lane.cancel(self.repo, 1, self.environ)
+            self.assertEqual(self.rows(), before)
+
+    def test_a_closed_read_for_another_head_is_not_used(self) -> None:
+        """sd:12634: the entry moved to another head after GitHub was read; the stale answer refuses."""
+        self.prepared()
+
+        def closed_then_moved(root: pathlib.Path, branch: str) -> str:
+            sd_lane.update(self.store(), lambda rows: rows[0].update(expected_head="4" * 40))
+            return "closed"
+        with mock.patch.object(sd_lane, "train_state", closed_then_moved), \
+                self.assertRaisesRegex(sd_lane.LaneError, "no merged ship receipt"):
+            sd_lane.cancel(self.repo, 1, self.environ)
+        self.assertEqual(self.entries()[0]["status"], "prepared")
+
     def test_an_unreadable_receipt_proves_no_merge_and_blocks_no_other_cancel(self) -> None:
         """Failures: a receipt that cannot be read is no proof, so it refuses, and a pending cancel is as before."""
         import sd_db

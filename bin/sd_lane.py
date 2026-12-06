@@ -15,8 +15,8 @@ database and runs it under one runner lock per repository:
            build N's record (sd:11250);
   list     print the queue, each body as its size;
   cancel   mark a pending entry cancelled, or release a stuck running one,
-           or clear a prepared entry merged by hand (sd:5743) or the
-           failed and skipped entries since the item's last merge
+           or clear a prepared entry merged by hand (sd:5743) or whose
+           pull request closed unmerged (sd:12634), or the failed and skipped entries since the item's last merge
            (pack sd:5838);
            `--expected-claim <holder token>:<step>` releases only the
            running claim the caller read (sd:3330);
@@ -2176,7 +2176,10 @@ def cancel(root: pathlib.Path, item: int, environ: dict[str, str], *,
     (`check_claim`), in the write's transaction.
 
     With neither, a prepared entry whose work merged outside the lane is
-    cancelled (sd:5743); `merged_by_hand` reads the proof. An item whose
+    cancelled (sd:5743); `merged_by_hand` reads the proof. Without that
+    proof, one whose pull request GitHub shows closed unmerged, read
+    outside the write and bound to the entry's branch and head, is
+    cancelled too (sd:12634): nothing can land from it. An item whose
     newest entry failed or was skipped has those entries cancelled
     (`reads.stale_lane_ended`, pack sd:5838): its work landed in another item's bundle,
     and Landing showed it for ever.
@@ -2188,6 +2191,7 @@ def cancel(root: pathlib.Path, item: int, environ: dict[str, str], *,
     receipts: list[dict[str, Any]] = []
     order: dict[str, int] = {}
     done: list[bool] = [False]
+    closed: dict[str, tuple[str, str]] = {}  # entry id -> (branch, head) whose pull request closed unmerged
 
     def read_first(connection: Any) -> None:
         import sd_ship_squash  # noqa: PLC0415
@@ -2221,7 +2225,12 @@ def cancel(root: pathlib.Path, item: int, environ: dict[str, str], *,
         prepared = stale_prepared(entries, item)
         if prepared:
             for row in prepared:
-                merge = merged_by_hand(root, row, receipts, done=done[0])
+                try:
+                    merge = merged_by_hand(root, row, receipts, done=done[0])
+                except LaneError:
+                    if closed.get(str(row.get("id"))) != (str(row.get("branch")), str(row.get("expected_head"))):
+                        raise
+                    merge = f"its pull request from {row.get('branch')} closed unmerged"
                 row.update(status="cancelled", finished_at=stamp_now(),
                            reason=f"cancelled by the operator on {this_host()}: {merge}")
             return prepared[-1]
@@ -2229,9 +2238,37 @@ def cancel(root: pathlib.Path, item: int, environ: dict[str, str], *,
         train_merging_stop(entries, row)
         row.update(status="cancelled", finished_at=stamp_now(), reason=f"cancelled by the operator on {this_host()}")
         return row
-    row = update(queue, mark, read_first)
+    try:
+        row = update(queue, mark, read_first)
+    except LaneError:
+        # GitHub is read outside the write's transaction; `mark` re-checks each entry's branch and head.
+        closed.update(closed_unmerged(root, read_queue(queue), item))
+        if not closed:
+            raise
+        row = update(queue, mark, read_first)
     noted = note_ended(row, root, queue=queue)  # a release at merge fails the entry
     return {**row, "note": noted} if noted else row
+
+
+def closed_unmerged(root: pathlib.Path, entries: list[dict[str, Any]], item: int) -> dict[str, tuple[str, str]]:
+    """`item`'s prepared entries whose branch's pull requests GitHub shows all closed and none merged (sd:12634).
+
+    Each answers its entry id with the branch and head read, which `cancel`
+    matches again in its write. A read that gives no answer, or a branch
+    with an open or merged pull request, leaves its entry out.
+    """
+    found: dict[str, tuple[str, str]] = {}
+    for row in stale_prepared(entries, item):
+        branch = row.get("branch")
+        if not isinstance(branch, str) or not branch:
+            continue
+        try:
+            state = train_state(root, branch)
+        except LaneError:
+            continue
+        if state == "closed":
+            found[str(row.get("id"))] = (branch, str(row.get("expected_head")))
+    return found
 
 
 def stale_prepared(entries: list[dict[str, Any]], item: int) -> list[dict[str, Any]]:
