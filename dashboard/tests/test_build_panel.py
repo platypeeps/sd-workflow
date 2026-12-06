@@ -4,6 +4,7 @@
 """
 
 import json
+import sqlite3
 from datetime import datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
@@ -670,6 +671,56 @@ class BuildsPanel(Fixture):
         build.end(self.connection, lone["id"], "done", "landed")
         recent = self.panel(clock())["recent"]
         self.assertEqual({row["run"]: row.get("earlier") for row in recent}, {runs[-1]["id"]: 2, lone["id"]: 0})
+
+    def test_a_run_its_repository_removal_detached_is_a_recent_row(self):
+        """A removed repository's ended runs hold repo NULL and the old path in `detached_from` (sd:2581); one such
+        run made the whole read fail, and with it the panel's pause controls."""
+        run = self.claimed([self.ready()])
+        build.end(self.connection, run["id"], "done", "landed")
+        self.connection.execute("UPDATE runner_run SET released_at = ?, detached_from = repo, repo = NULL WHERE id = ?",
+                                (clock(), run["id"]))
+        panel = self.panel(clock())
+        self.assertEqual(panel["error"], "")
+        self.assertEqual((panel["recent"][0]["run"], panel["recent"][0]["pull"]), (run["id"], ""))
+        self.assertEqual(panel["recent"][0]["name"], "alpha")
+
+    def test_a_detached_cancelled_run_offers_no_retry_and_retry_refuses_it(self):
+        """Retry or Send to builder on a removed repository's run would build where its item lives now, without the
+        old work: the panel offers neither, and the Retry it would post refuses (lead review of sd:12519)."""
+        run = self.claimed([self.ready()])
+        build.end(self.connection, run["id"], "cancelled", "cancelled by the operator")
+        self.connection.execute("UPDATE runner_run SET released_at = ?, detached_from = repo, repo = NULL WHERE id = ?",
+                                (clock(), run["id"]))
+        retry = self.panel(clock())["recent"][0]["retry"]
+        self.assertFalse(retry["allowed"])
+        self.assertIn("was removed", retry["reason"])
+        status, _, body = self.post("/api/queue/builds/retry", {"build": run["build"], "revision": retry["revision"]})
+        self.assertEqual(status, 400, body)
+        # Lane review of sd:12519: the reason says Build its items; the press builds them fresh, never through Retry.
+        item = self.connection.execute("SELECT item FROM build WHERE id = ?", (run["build"],)).fetchone()[0]
+        queued = build.queue_again(self.connection, [item], who="operator")
+        self.assertTrue(queued, queued)
+        self.assertNotEqual(self.connection.execute(
+            "SELECT COUNT(*) FROM build WHERE item = ? AND status = 'queued'", (item,)).fetchone()[0], 0)
+
+    def test_a_blocked_item_of_a_removed_repository_builds_fresh_from_tasks(self):
+        """Lead review of sd:12519: the Tasks Build dialog took a blocked lead as Retry's, which a removed repository's
+        run refuses; it builds fresh instead."""
+        items = [self.ready()]
+        run = self.blocked(items)
+        self.connection.execute("UPDATE runner_run SET detached_from = repo, repo = NULL WHERE id = ?", (run["id"],))
+        status, _, body = self.post("/api/tasks/build", {"items": items, "revisions": {
+            str(items[0]): self.revision(items[0])}})
+        self.assertEqual(status, 200, body)
+        self.assertNotEqual(self.connection.execute(
+            "SELECT COUNT(*) FROM build WHERE item = ? AND status = 'queued'", (items[0],)).fetchone()[0], 0)
+
+    def test_a_failed_run_read_still_carries_the_pickup_state(self):
+        """The repository Pause and Resume buttons read `pickup`; a run read that fails must not take them away."""
+        with patch.object(build, "open_runs", side_effect=sqlite3.OperationalError("disk I/O error")):
+            panel = self.panel(clock())
+        self.assertEqual(panel["error"], "disk I/O error")
+        self.assertEqual(panel["pickup"]["error"], "")
 
     def test_retry_refuses_a_run_that_did_not_block(self):
         run = self.claimed([self.ready()])

@@ -1064,6 +1064,10 @@ def retry_state(connection, run: dict, *, held: bool = False) -> dict:
         reason = f"run {latest['id']} is newer"
     elif latest["released_at"] is None:
         reason = "the run still holds its lease"
+    elif _detached(latest):
+        # A removed repository's run (sd:2581): a claim reads no repo from it, so it would skip the moved-repository
+        # guard and build wherever the item lives now, without the old work (lead review of sd:12519).
+        reason = f"its repository {latest['detached_from']} was removed; Build its items to build them fresh"
     elif current["status"] not in AGAIN:
         reason = f"the bundle ended {current['status']}; Retry takes a blocked or cancelled one"
     elif not held and split(connection, run["build"]) == "held":
@@ -1652,6 +1656,9 @@ def queue_again(connection, items: list[int], *, who: str, finding: str = "",
                     and (state["run"] is not None
                          or _resumable(connection, lead, state["item"], state["status"]) is not None)
                     and not (state["run"] and state["run"]["outcome"] is None and state["run"]["step"] in LANE_STEPS)
+                    # A removed repository's run (sd:2581) has no old work to resume: Retry refuses it, so a fresh
+                    # Build (lane review of sd:12519).
+                    and not _detached(state["run"])
                     and not _undesigned(connection, item)
                     # A lead with a newer build (its design run queued its code row) owns the lead; Retry
                     # refuses, so the member builds fresh (lead review of build/sd-2933).
@@ -1791,6 +1798,11 @@ def _last_move(connection, item: int) -> str | None:
     return None
 
 
+def _detached(run) -> bool:
+    """Whether `run` is a removed repository's (sd:2581): Retry has no old work to resume, so its items build fresh."""
+    return bool(run) and run["repo"] is None and bool(run["detached_from"])
+
+
 def _rebuild_since(connection, item: int) -> str | None:
     """`_build_blocked` for an item a fresh Build may take blocked: its bundle Retry no longer takes, as
     its lead ended otherwise or its lead's item is done (the code shipped without it, pack sd:10294).
@@ -1801,7 +1813,8 @@ def _rebuild_since(connection, item: int) -> str | None:
     row = connection.execute("SELECT id, parent FROM build WHERE item = ? AND scope = ? "
                              "ORDER BY id DESC LIMIT 1", (item, SCOPE)).fetchone()
     state = queue_state(connection, row["parent"] or row["id"])
-    if state["status"] == "blocked" and not _done(reads.items_by_ids(connection, [state["item"]]), state["item"]):
+    if (state["status"] == "blocked" and not _done(reads.items_by_ids(connection, [state["item"]]), state["item"])
+            and not _detached(state["run"])):
         return None  # Retry of the bundle resumes its branch
     return since
 

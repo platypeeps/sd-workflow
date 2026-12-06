@@ -8303,8 +8303,10 @@ roles:
         """sd:2147. Every reviewer failed and none left a finding: the request stays unspent."""
         provider, working, prior = self.spent_reviews()
         head = _git(self.root, "rev-parse", "HEAD")
-        # The fixture registry holds two reviewers, so the pass asks both (sd:7519).
-        with self.assertRaisesRegex(ship.Refusal, "0/1 completed.*nothing was reviewed, so the operator request was not consumed"):
+        # The fixture registry holds two reviewers and the pass asks both at
+        # once (sd:12530), so each one's failure counts against two.
+        with self.assertRaisesRegex(ship.Refusal, "0/2 completed \\(reviewer .*; reviewer2 .*\\)"
+                                    "; nothing was reviewed, so the operator request was not consumed"):
             self.additional()
         state = self.operation().state
         self.assertEqual(state["passes"], prior)
@@ -8687,10 +8689,10 @@ roles:
         state = self.operation().state
         # sd:2611: the execution watchdog also counts the gate-slot phase.
         self.assertEqual(stages, [(True, 3600), (False, 10800 + sd_review.sd_lib.GATE_SLOT_SECONDS)])
-        # sd:2605: the reviewer runs before the gate; sd:10193: one of them.
-        self.assertEqual(trace, ["provider", "check"])
+        # sd:2605: the reviewers run before the gate; sd:12530: two of them.
+        self.assertEqual(trace, ["provider", "provider", "check"])
         self.assertEqual(len(state["passes"]), 1)
-        self.assertEqual(state["passes"][0]["report"]["completed_reviews"], 1)
+        self.assertEqual(state["passes"][0]["report"]["completed_reviews"], 2)
 
     def test_planning_timeout_saves_diagnostics_without_dispatch_or_reservation(self):
         diagnostic = {"kind": "watchdog_expired", "allowed_seconds": 3600,
@@ -9578,6 +9580,23 @@ roles:
         self.assertIn(tip, landed["reason"])
         self.assertEqual([call for call in self.remote.calls if call.method == "PUT"], [])
         self.assertEqual(_git(self.remote.path, "rev-parse", "main"), main)
+
+    def test_land_train_under_a_declared_gap_in_a_ci_local_repo_needs_no_actions_run(self):
+        """sd:12267: the train left the adapter at ci='github', so every_check
+        asked a `ci = local` repository for Actions runs it never makes."""
+        tip = self.joined_tip()
+        self.remote.protection = None
+        set_declaration(self.connection, str(self.operator), "status", DeclaredGapCase.DECLARATION)
+        patcher = patch.object(ship.sd_lib, "repo_ci", lambda connection, root: "local")
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.double.workflow_runs = []
+        self.double.statuses = [{"context": "sd/local-gate", "state": "success", "sha": tip,
+                                 "creator": {"login": "fixture"}}]
+        with patch.object(ship.GitHub, "expected_workflows",
+                          lambda api, head: [(".github/workflows/tests.yml", "Tests")]):
+            landed, _ = self.landed_by_lane(tip)
+        self.assertEqual(landed["status"], "merged", landed.get("reason"))
 
     def test_land_train_that_github_refuses_lands_nothing(self):
         tip = self.joined_tip()
