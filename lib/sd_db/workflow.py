@@ -78,6 +78,15 @@ AREA_FIELDS = frozenset({"area"})
 #: orders work and grants no branch.
 URGENT = "urgent"
 URGENT_FIELDS = frozenset({URGENT})
+#: `hotfix`, kept as `item.fields.hotfix`: the operator's mark that a fix repairs the workflow itself. `hot` puts
+#: the item's lane entry at the top of pending (`sd_lane.add_entry`), and a retry whose head only cleanly merges
+#: the base reuses its review (`sd_ship_review.carry_forward`). `super` adds a hub pin, not built yet, so it is
+#: refused; `off` drops the key. The gate and the tests never skip.
+HOTFIX = "hotfix"
+HOTFIX_FIELDS = frozenset({HOTFIX})
+HOTFIX_MARKS = ("hot", "super")
+HOTFIX_VALUES = (*HOTFIX_MARKS, "off")
+SUPER_UNAVAILABLE = "super-hotfix is not available yet: its hub pin is not built; mark the item hot"
 #: `blocked_by`, the items an item waits on (pack sd:9570), kept as
 #: `item.fields.blocked_by`, a sorted list of ids. `edit_item` sets the whole
 #: set and clears it; a build reads it (`build._item`) and nothing writes on a done.
@@ -143,6 +152,16 @@ def item_area(item: Any) -> str | None:
         return None
     area = fields.get("area") if isinstance(fields, dict) else None
     return area if isinstance(area, str) and AREA_ID.fullmatch(area) else None
+
+def item_hotfix(item: Any) -> str | None:
+    """An item row's hotfix mark, `hot` or `super`, or None: no mark, unreadable fields, or another value."""
+    try:
+        fields = json.loads(item["fields"] or "{}")
+    except (TypeError, ValueError, RecursionError):
+        return None
+    mark = fields.get(HOTFIX) if isinstance(fields, dict) else None
+    return mark if mark in HOTFIX_MARKS else None
+
 
 def item_urgent(item: Any) -> bool:
     """Whether an item row carries `fields.urgent` true: it may open a second branch beside its repository's
@@ -364,7 +383,7 @@ def _fields(connection: sqlite3.Connection, changes: dict) -> dict:
     if not isinstance(changes, dict) or any(not isinstance(key, str) for key in changes):
         raise WorkflowError("changes must be an object with named fields")
     unknown = (set(changes) - USER_FIELDS - RECURRENCE_FIELDS - BRANCH_FIELDS - PARK_FIELDS - AREA_FIELDS
-               - DEPENDENCY_FIELDS - WORK_KIND_FIELDS - URGENT_FIELDS)
+               - DEPENDENCY_FIELDS - WORK_KIND_FIELDS - URGENT_FIELDS - HOTFIX_FIELDS)
     if unknown:
         raise WorkflowError(f"fields cannot be edited here: {', '.join(sorted(unknown))}")
     result = dict(changes)
@@ -380,6 +399,10 @@ def _fields(connection: sqlite3.Connection, changes: dict) -> dict:
             raise WorkflowError(f"area must be one of {', '.join(known)}, or null")
     if URGENT in result and type(result[URGENT]) is not bool:
         raise WorkflowError("urgent must be true or false")
+    if HOTFIX in result and result[HOTFIX] not in HOTFIX_VALUES:
+        raise WorkflowError(f"hotfix must be one of {', '.join(HOTFIX_VALUES)}")
+    if result.get(HOTFIX) == "super":
+        raise WorkflowError(SUPER_UNAVAILABLE)
     if "work_kind" in result and result["work_kind"] not in WORK_KINDS:
         raise WorkflowError(f"work_kind must be one of {', '.join(WORK_KINDS)}")
     if "blocked_by" in result and result["blocked_by"] is not None:
@@ -602,6 +625,7 @@ def capture_task(
 def edit_item(
     connection: sqlite3.Connection, item: int, changes: dict, *,
     who: str, expected_revision: str | None = None, park_reason: str | None = None,
+    bundle: list[int] | None = None,
 ) -> dict:
     """Edit user fields without exposing status or internal source metadata.
 
@@ -618,8 +642,15 @@ def edit_item(
     its kind, so a base row stays in its base and page, which `records` lists
     by kind and never by repository. A writing piece keeps its repository,
     which holds its file.
+
+    `bundle` rides on a hotfix mark alone: the items of the bundle whose lead `item` is, which its note names,
+    as the dashboard's bundle row sets the mark on its lead.
     """
     who = _text(who, "who")
+    if bundle is not None and (not isinstance(changes, dict) or set(changes) != HOTFIX_FIELDS
+                               or not isinstance(bundle, list) or not all(is_item_id(value) for value in bundle)
+                               or item not in bundle):
+        raise WorkflowError("a bundle names its items, the lead among them, and rides on a hotfix mark alone")
     if park_reason is not None:
         park_reason = _text(park_reason, "park reason")
         if "\n" in park_reason or "\r" in park_reason:
@@ -651,6 +682,7 @@ def edit_item(
         values, waits = _blocked_by(connection, item, row, values, who=who)
         values, kind_moved = _work_kind(connection, item, row, values)
         values, urgent_moved = _urgent(item, row, values)
+        values, hotfix_line = _hotfix(item, row, values, who=who, bundle=bundle)
         if "body" in values and row["kind"] not in ("task", "followup"):
             raise WorkflowError("body text can only be edited here for task and followup items")
         if "repo" in values and row["kind"] == "work" and values["repo"] != row["repo"]:
@@ -690,6 +722,8 @@ def edit_item(
                              | ({URGENT} if urgent_moved else set())) - {"kind"})
             if fields:
                 lines.append(f"Updated {', '.join(fields)} by {who}")
+            if hotfix_line is not None:
+                lines.append(hotfix_line)
             if waits is not None:
                 lines.append(waits)
                 from .runner import queue_contradiction  # runner imports this module
@@ -807,6 +841,35 @@ def _urgent(item: int, row: Any, values: dict) -> tuple[dict, bool]:
         del fields[URGENT]
     values["fields"] = json.dumps(fields, sort_keys=True) if fields else None
     return values, True
+
+
+def _hotfix(item: int, row: Any, values: dict, *, who: str,
+            bundle: list[int] | None) -> tuple[dict, str | None]:
+    """`values` with `hotfix` folded into the row's `fields`, and the note line, or None for no change.
+
+    `off` drops the key. Refused on unreadable fields, which a write would lose. A bundle's mark names its items.
+    """
+    if HOTFIX not in values:
+        return values, None
+    values = dict(values)
+    wanted = values.pop(HOTFIX)
+    base = values["fields"] if "fields" in values else row["fields"]
+    try:
+        fields = json.loads(base or "{}")
+    except (TypeError, ValueError, RecursionError):
+        fields = None
+    if not isinstance(fields, dict):
+        raise WorkflowError(f"item {item} has unreadable fields; its hotfix mark cannot be set here")
+    wanted = None if wanted == "off" else wanted
+    if fields.get(HOTFIX) == wanted:
+        return values, None  # no change: no write, no note, the revision holds
+    if wanted is None:
+        del fields[HOTFIX]
+    else:
+        fields[HOTFIX] = wanted
+    values["fields"] = json.dumps(fields, sort_keys=True) if fields else None
+    named = f" on bundle {', '.join(f'#{number}' for number in bundle)}" if bundle else ""
+    return values, f"Hotfix {wanted or 'off'} by {who}{named}"
 
 
 def _blocked_by(connection: sqlite3.Connection, item: int, row: Any, values: dict, *,
