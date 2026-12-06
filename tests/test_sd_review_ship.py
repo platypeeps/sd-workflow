@@ -311,6 +311,27 @@ class FixReviewTests(ReviewFixture):
                 self.assertIsNone(sd_review.sd_review_material.fix_delta(root, reviewed, head, "main"),
                                   "a dropped edit from main left the full review")
 
+    def test_a_dropped_main_edit_in_a_renamed_branch_file_reviews_the_whole_branch(self):
+        """Lane review of sd:12629: the branch renamed src.py to app.py; git's merge lands main's src.py edit in
+        app.py, and a head that keeps the reviewed app.py dropped it under a name main never touched."""
+        def git(*args):
+            subprocess.run(["git", *args], cwd=root, check=True, capture_output=True, env=clean_environment())
+        lines = "".join(f"line {number}\n" for number in range(12))
+        root = self.make_repo()
+        self.commit(root, "src.py", lines)
+        git("checkout", "-q", "-b", "topic")
+        git("mv", "src.py", "app.py")
+        git("commit", "-q", "-m", "rename")
+        reviewed = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True, env=clean_environment()).strip()
+        git("checkout", "-q", "main")
+        self.commit(root, "src.py", lines + "main\n")
+        git("checkout", "-q", "topic")
+        self.commit(root, "fix.py", "fix = True\n")
+        git("merge", "-q", "--no-commit", "main")
+        head = self.commit(root, "app.py", lines, "Merge main")
+        self.assertIsNone(sd_review.sd_review_material.fix_delta(root, reviewed, head, "main"),
+                          "main's edit dropped from the renamed file left the full review")
+
     def test_a_catch_up_does_not_renew_a_chain_that_covers_another_fork(self):
         """Review of sd:11510: a prior chain whose coverage is not its own head's fork gains no fork."""
         result, _first, _fork = self.caught_up_fix("far/main.py", covers_from=lambda first: first)

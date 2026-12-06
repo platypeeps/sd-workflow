@@ -56,8 +56,8 @@ def fix_delta(root: pathlib.Path, reviewed: str, head: str, base_ref: str) -> di
         reviewed_change = names("diff", old, reviewed)
         own = reviewed_change | names("diff", new, head) | names("log", "--format=", head, f"^{new}")
         paths = names("diff", reviewed, head) & own
-        touched = names("diff", old, new) & own  # a conflict, or head off git's clean merge there, may drop main's edit
-        if not (reviewed_change and paths) or touched and names("diff", read_git_material(root, ["merge-tree", "--write-tree", "--no-messages", reviewed, new]).split("\n", 1)[0], head) & touched:
+        touched = names("diff", old, new) & own  # a conflict, or head off git's clean merge where it lands main, may drop main's edit
+        if not (reviewed_change and paths) or touched and names("diff", (clean := read_git_material(root, ["merge-tree", "--write-tree", "--no-messages", reviewed, new]).split("\n", 1)[0]), head) & names("diff", reviewed, clean):
             return None
     except (ValueError, OSError, subprocess.SubprocessError):
         return None
