@@ -330,6 +330,22 @@ class SliceBuilderResultNote(unittest.TestCase):
         self.assertLess(step.index("sd task note N"), step.index("Report, then freeze"))
 
 
+class SliceBuilderFormatCheck(unittest.TestCase):
+    """sd:11507. A builder reported "clippy clean"; the lead's review gate
+    then failed on `cargo fmt --check`, costing a fix commit and a second
+    review at a moved head. The builder runs the repository's cheap format
+    and lint targets before its report, and the report quotes their pass."""
+
+    def test_the_slice_builder_runs_the_format_check_before_its_report(self) -> None:
+        _, body = (AGENTS / "sd-slice-builder.md").read_text(encoding="utf-8").split("\n---\n", 1)
+        step = body.split("\n5. ", 1)[1].split("\n6. ", 1)[0]
+        for needle in ("format check", "make fmt", "cargo fmt --check"):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, step)
+        report = body.split("## Report", 1)[1]
+        self.assertIn("format check", report)
+
+
 class RenderTests(unittest.TestCase):
     def setUp(self) -> None:
         scratch = tempfile.TemporaryDirectory()
