@@ -711,6 +711,7 @@ class SharedReview:
         if not self.binding_holds():
             raise self.binding_refusal()
         subject = self.carried_from(head, passes[-1])
+        self.carried_gate(head, subject)
         try:
             report = complete_report(passes[-1], subject, subject if subject != head else self.state.get("reviewed_head"))
         except Refusal as refusal:
@@ -792,9 +793,36 @@ class SharedReview:
         elif blocked:
             return self.carried_clearance(head, carried)
         else:
-            self.save(reviewed_head=head, review_carry_forward=carried)
+            self.save(reviewed_head=head, review_carry_forward=self.hot_gate(head, carried))
             self.check_review(head)
         return True
+
+    def hot_gate(self, head: str, carried: dict) -> dict:
+        """Round 4 of sd:12719. A hotfix carry covers the review only: the gate runs at `head` before the carry is
+        saved, and the carry records that check. A failed gate refuses and saves nothing, so no carry names `head`
+        and the next prepare runs the gate again. A carry the hotfix rule did not grant comes back unchanged."""
+        if not carried.get("hotfix"):
+            return carried
+        base = self.gate_check_base()
+        check = adjudicated_check(self.root, head, base, self.database if base else None,
+                                  getattr(self.args, "review_timeout", None) or sd_lib.gate_check_seconds(),
+                                  slot_timeout=getattr(self.args, "slot_timeout", None) or sd_lib.GATE_SLOT_SECONDS)
+        if check["status"] != "pass":
+            said = "\n".join(failing_check_tails(check.get("checks"))) or check.get("detail") or "no check output"
+            raise Refusal(f"the repository gate failed at {head[:12]}, the hotfix carry's head; no review pass was "
+                          f"spent: {said}", code=gate_code(check), boundary="runtime", state="retryable_failure",
+                          next_action="Fix the gate and prepare again; the carry runs the gate at the new head.")
+        return {**carried, "check": {**check, "head": head}}
+
+    def carried_gate(self, head: str, subject: str) -> None:
+        """Refuse a hotfix carry to `head` that holds no passing gate check of `head` itself (round 4 of sd:12719):
+        the receipt it reuses names the gate of the head it came from."""
+        carried = self.state.get("review_carry_forward") or {}
+        check = carried.get("check") or {}
+        if subject != head and carried.get("hotfix") and (check.get("head") != head or check.get("status") != "pass"):
+            raise Refusal(f"the hotfix carry to {head[:12]} covers the review only, and no gate passed at {head[:12]}",
+                          code=GATE_FAILED, boundary="review", state="retryable_failure",
+                          next_action="Prepare again; the carry runs the gate at this head.")
 
     def ruling_fenced(self, reviewed: str, head: str) -> bool:
         """Review of sd:12629. Whether main's merge comes beside a branch file: sd:1485's directory fence, which
@@ -919,8 +947,10 @@ class SharedReview:
         report = passes[-1]["report"]
         passes[-1].update(exit_code=0, report={**report, "status": report["cleared_status"], "check": check,
                                                "failed_check": report["check"]})
+        # The carry names the gate it ran, as a hotfix carry's check must name its head (sd:12719).
         self.save(passes=passes, reviewed_head=head, review_preflight_error=None,
-                  **({"review_carry_forward": carried} if carried else {}), **flake_record(check))
+                  **({"review_carry_forward": {**carried, "check": {**check, "head": head}}} if carried else {}),
+                  **flake_record(check))
         self.check_review(head)
 
     def flaked(self, report: dict, head: str, passes: list[dict], exit_code: int) -> dict:

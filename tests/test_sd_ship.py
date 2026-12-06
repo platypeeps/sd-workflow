@@ -7580,6 +7580,57 @@ roles:
         self.assertTrue(calls.exists(), "no reader reviewed the head the lapsed carry covered")
         self.assertIsNone(self.operation().check_review(head))
 
+    def test_a_hot_carry_runs_the_gate_at_the_head_it_publishes(self):
+        """Review of sd:12719 round 4: a hot retry after a clean lane pass and a failed publication, main then
+        editing a branch file cleanly. The carry took the new head M as reviewed and check_review read H's gate:
+        prepare pushed M with no gate run there. A hot carry covers the review only; the gate runs at M."""
+        gates = self.directory / "gate-heads"
+        self.remote.commit_on("main", "shared\n\nAuthored-with: human", files={"shared.py": self.SHARED})
+        calls = self.tiered_branch({"shared.py": self.SHARED.replace("top = 1", "top = 2")},
+                                   check=f"git rev-parse HEAD >> {gates}")
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(self.prepare()["phase"], "ready_to_send")
+        calls.unlink()
+        self.mark_hot()
+        self.remote.commit_on("main", "main work\n\nAuthored-with: human",
+                              files={"shared.py": self.SHARED.replace("bottom = 1", "bottom = 2")})
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            self.assertEqual(self.prepare("--catch-up")["phase"], "ready_to_send", said.getvalue())
+        self.assertIn("lead review reused across a clean merge of main: ", said.getvalue())
+        self.assertFalse(calls.exists(), "the hot carry called a reader")
+        head = _git(self.root, "rev-parse", "HEAD")
+        self.assertIn(head, gates.read_text().split(), "prepare published a hot carry's head the gate never ran at")
+        carried = self.operation().state["review_carry_forward"]
+        self.assertEqual((carried["check"]["head"], carried["check"]["status"]), (head, "pass"))
+        # A carry whose gate receipt names another head clears nothing: merge reads the receipt of this head.
+        operation = self.operation()
+        operation.state["review_carry_forward"] = {**carried, "check": {**carried["check"], "head": "f" * 40}}
+        with self.assertRaisesRegex(ship.Refusal, "no gate passed at"):
+            operation.check_review(head)
+
+    def test_a_hot_carrys_failed_gate_saves_no_carry(self):
+        """Round 4 of sd:12719: the gate a hot carry runs fails at the new head; nothing records that head as
+        reviewed, and the next prepare runs the gate again rather than publish."""
+        gates = self.directory / "gate-heads"
+        self.remote.commit_on("main", "shared\n\nAuthored-with: human", files={"shared.py": self.SHARED})
+        calls = self.tiered_branch({"shared.py": self.SHARED.replace("top = 1", "top = 2")},
+                                   check=f"git rev-parse HEAD >> {gates}; ! grep -q 'bottom = 2' shared.py")
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(self.prepare()["phase"], "ready_to_send")
+        reviewed = _git(self.root, "rev-parse", "HEAD")
+        calls.unlink()
+        self.mark_hot()
+        self.remote.commit_on("main", "main work\n\nAuthored-with: human",
+                              files={"shared.py": self.SHARED.replace("bottom = 1", "bottom = 2")})
+        with self.assertRaisesRegex(ship.Refusal, "gate failed"), contextlib.redirect_stderr(io.StringIO()):
+            self.prepare("--catch-up")
+        head = _git(self.root, "rev-parse", "HEAD")
+        self.assertNotEqual(head, reviewed)
+        state = self.operation().state
+        self.assertEqual(state["reviewed_head"], reviewed)
+        self.assertIsNone(state.get("review_carry_forward"))
+        self.assertFalse(calls.exists(), "a failed gate spent a review pass")
+
     def test_off_keeps_the_review_of_a_newer_head_that_passed_on_its_own(self):
         """Review of sd:12719 round 3: A reviewed; while hot, its review carried to the clean merge B; commit C was
         then reviewed on its own, which kept B's carry record. After Off, the lapsed carry cleared C's clearance
