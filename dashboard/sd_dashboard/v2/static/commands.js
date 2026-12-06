@@ -96,6 +96,23 @@
         err => { if (noted(err)) again(o); throw err.status ? err : new Error(`no answer (${err.message}), so whether a session started is not known; look in herdr before you press Apply review again`); }) };
   }
 
+  // Research and Fact-check on a piece (sd:11632): Fix with refresh: research or factcheck. claude runs the gate's skill
+  // line in the piece's repo and writes its report; the lamp turns when the page reads the report. `running(o)` is when
+  // a run started, or null; the server refuses a second while one runs. `ready(o)` is true or why not.
+  const REFRESH = { research: ['Refresh research', 'sd-research', 'research.md'], factcheck: ['Refresh fact-check', 'sd-fact-check', 'fact-check.md'] };
+  function refreshGate(on, gate, { item, ready, running, post, again = () => {} }) {
+    const [label, skill, file] = REFRESH[gate];
+    return { id: `${on}.${gate}`, on, label, does: `Asks first, then has Claude run ${skill} on the piece; it rewrites ${file}.`,
+      icon: 'rotate-ccw', risk: 'safe', askFirst: true, executes: true, busy: o => !!running(o),
+      when: o => noHerdr() || (running(o) ? `running since ${running(o)}; the lamp turns when ${file} lands` : ready(o)),
+      cli: () => 'no sd verb: the dashboard runs local-herdr/herdr.sh launch',
+      sends: o => `POST /api/items/${item(o)}/fix {refresh: "${gate}", revision}`,
+      consequence: o => `Opens a Claude session on #${item(o)} in the piece's repo (herdr). It runs ${skill} and rewrites ${file}; nothing is committed or published.`,
+      run: o => Promise.resolve().then(() => post(o, `/api/items/${item(o)}/fix`, { refresh: gate })).then(
+        out => `${label} started · #${item(o)} · herdr pane ${out.fix.pane}`,
+        err => { if (noted(err)) again(o); throw err.status ? err : new Error(`no answer (${err.message}), so whether a session started is not known; look in herdr before you press ${label} again`); }) };
+  }
+
   // Run now (jobs.retry): `sd jobs retry`, which sends the kickstart; the run-now pack allows an idle job's run too (sd:4982).
   // `job(o)` names the row's facts: { name, service, failed, exit,
   // capability }; capability is operations.inventory's retry answer, and its reason is the off text. Exit 127 is "command
@@ -491,5 +508,5 @@
 
   // The last answer runAction drew for an object: a caller that acts on success reads its exit (sd:11372).
   const ran = id => RAN.get(id);
-  window.commands = { answered, ran, fix, dependabotFix, grill, applyReview, retry, runAction, showLog, logLine, printJob, showBuild, queuedText, build, openPullRequest, syncCollector, adversarialReview, reviewPane, published, PUB_STATE, pubLegend, publishCommands, publishPane, decline, declineLabel, declinePick };
+  window.commands = { answered, ran, fix, dependabotFix, grill, applyReview, refreshGate, retry, runAction, showLog, logLine, printJob, showBuild, queuedText, build, openPullRequest, syncCollector, adversarialReview, reviewPane, published, PUB_STATE, pubLegend, publishCommands, publishPane, decline, declineLabel, declinePick };
 })();
