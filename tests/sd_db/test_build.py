@@ -427,6 +427,66 @@ class Queue(Case):
         self.assertEqual(sorted(found), sorted(items[1:]))
         self.assertEqual(len(scans), 1, scans)
 
+    def test_a_failed_bundle_entry_holds_no_member_once_its_lead_merged_later(self):
+        """sd:12472: a failed bundle entry stood for its member after the lead merged on a newer entry and every
+        newer member entry was cancelled; no command cleared it. A lead's later delivered merge ends it, but only
+        when the failed entry sent no merge: one that may have put the bundle on main still owes a reconcile."""
+        lead, member = self.item(), self.item()
+        count = iter(range(1000))
+
+        def entry(item, status, **fields):
+            ident = f"e{next(count)}"
+            body = {"id": ident, "item": item, "closes": [], "status": status} | fields
+            self.db.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
+                            (f"lane:v1:example/repo:{ident}", build.clock(), json.dumps(body)))
+
+        def holds(failed: dict, merged: dict | None = None, *, before=(), after=True, own=None) -> bool:
+            self.db.execute("DELETE FROM state WHERE key LIKE 'lane:v1:%'")
+            if own is not None:
+                entry(member, "merged", expected_head="m0", **own)
+            for older in before:
+                entry(lead, **{"status": "failed", "closes": [member], "expected_head": "h0", "step": "prepare",
+                               **older})
+            if not after:
+                entry(lead, "merged", expected_head="h2", **(merged or {}))
+            entry(lead, **{"status": "failed", "closes": [member], "expected_head": "h1", "step": "prepare", **failed})
+            entry(member, "cancelled")
+            if after:
+                entry(lead, "merged", expected_head="h2", **(merged or {}))
+            self.db.commit()
+            found = build.lane_waits(self.db, member)
+            self.assertEqual(found, build.lane_waits(self.db, member, build.reads.lane_entries_by_item(self.db)))
+            return found
+
+        self.assertFalse(holds({}))
+        self.assertFalse(holds({"step": "worktree", "status": "skipped"}))
+        self.assertFalse(holds({}, {"train_landing": "t1"}))  # a merge that landed on a train is delivered
+        self.assertFalse(holds({"train": {"items": [lead], "status": "skipped"}}))  # the incident's entry
+        self.assertFalse(holds({}, own={}))  # its own delivered merge behind it is history
+        held: list[tuple[str, dict, dict | None, dict]] = [
+            ("the lead merged before the failure", {}, None, {"after": False}),
+            ("a merge was sent", {"step": "merge"}, None, {}),
+            ("a train ran", {"step": "train"}, None, {}),
+            ("an unknown step", {"step": "later"}, None, {}),
+            ("prepare read the pull request merged", {"phase": "merged"}, None, {}),
+            ("a train code", {"code": "train_landed"}, None, {}),
+            ("a train mark", {"train_sent": True}, None, {}),
+            ("a landed train mark", {"train_landed": True}, None, {}),
+            ("an unread train code", {"code": "train_unread"}, None, {}),
+            ("a train that ran", {"train": {"items": [lead], "status": "sent"}}, None, {}),
+            ("a train record of no shape", {"train": "skipped"}, None, {}),
+            ("a merge commit", {"merge_commit": "c1"}, None, {}),
+            ("landed", {"landed": True}, None, {}),
+            ("no head", {"expected_head": None}, None, {}),
+            ("the lead merged the bundle's own head", {"expected_head": "h2"}, None, {}),
+            ("the lead's merge owes its delivery", {}, {"delivery_pending": True}, {}),
+            ("an older failed entry sent a merge", {}, None, {"before": [{"step": "merge"}]}),
+            ("the member's own merge behind it owes its delivery", {}, None, {"own": {"delivery_pending": True}}),
+        ]
+        for name, failed, merged, how in held:
+            with self.subTest(name):
+                self.assertTrue(holds(failed, merged, **how))
+
 
 class Claim(Case):
     def test_a_bundle_is_one_run_one_lease_and_its_items_in_progress(self):

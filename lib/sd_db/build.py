@@ -2235,12 +2235,55 @@ def lane_waits(connection, item: int, lanes: dict | None = None) -> bool:
     """Whether a lane entry of `item` still holds it: live, or its newest uncancelled one failed or skipped and
     waiting on Retry or Fix. The newest that is not cancelled, as Landing and `reads.stale_lane_ended` read it:
     a Retry cancelled while pending leaves the failed entry behind it standing. `lanes` is
-    `reads.lane_entries_by_item`, read once by a caller that judges many items (sd:12336)."""
-    found = reads.item_lane_entries(connection, item) if lanes is None else lanes.get(item, [])
-    standing = [entry for _key, _first, entry in found
+    `reads.lane_entries_by_item`, read once by a caller that judges many items (sd:12336).
+
+    A failed or skipped bundle entry holds no member once it is proved ended (`_bundle_ended`), nor does one
+    behind it back to the member's newest merge: Retry went with the lead's merge, and no command cleared it
+    (sd:12472)."""
+    if lanes is None:
+        lanes = reads.lane_entries_by_item(connection)
+    standing = [(first, entry) for _key, first, entry in lanes.get(item, [])
                 if entry.get("status") != "cancelled"]
-    return bool(standing and (standing[-1].get("status") in LANE_HOLDS
-                              or any(entry.get("status") in reads.LANE_LIVE for entry in standing)))
+    if not standing or any(entry.get("status") in reads.LANE_LIVE for _first, entry in standing):
+        return bool(standing)
+    if standing[-1][1].get("status") not in LANE_HOLDS:
+        return False
+    for first, entry in reversed(standing):
+        if entry.get("status") == "merged":
+            return bool(entry.get("delivery_pending"))  # its own merge, still owed its delivery, holds
+        if not _bundle_ended(item, first, entry, lanes):
+            return True
+    return False
+
+
+#: The steps a failed entry stops at before any merge of its work is sent (`_bundle_ended`).
+LANE_UNSENT_STEPS = ("prepare", "worktree")
+#: The fields of a failed entry that say a merge was sent, landed or is owed its delivery (`_bundle_ended`): the
+#: train marks `sd_lane.train_marked` reads among them. A `train` record alone names a train it joined, often
+#: one that was skipped, as on the entry of sd:12472.
+LANE_OWED = ("landed", "delivery_pending", "merge_commit", "merge_log", "train_sent", "train_landed")
+#: The prepare codes that say a train may have landed (`sd_lane.train_may_have_landed`).
+LANE_TRAIN_CODES = ("train_landed", "train_unread")
+
+
+def _bundle_ended(item: int, first: int, entry: dict, lanes: dict) -> bool:
+    """Whether a failed or skipped bundle entry is proved ended for its member `item` (sd:12472): an allow-list,
+    so an unknown step or field holds. The entry is another item's, names its head, stopped at a step that sends
+    no merge, and carries no read that main may hold its work (prepare read the pull request merged, a train
+    code or a train whose status is not skipped, or `LANE_OWED`); its lead then merged on a newer entry of another head with no
+    delivery owed (`sd_lane.merge_delivered`). A merge of the bundle's own head put the member on main, which a
+    reconcile closes, not a rebuild."""
+    lead, head = entry.get("item"), entry.get("expected_head")
+    if (entry.get("status") not in ("failed", "skipped") or lead is None or lead == item
+            or not (isinstance(head, str) and head) or entry.get("step") not in LANE_UNSENT_STEPS
+            or entry.get("phase") == "merged"
+            or any(key in entry for key in LANE_OWED) or entry.get("code") in LANE_TRAIN_CODES
+            or ("train" in entry and not (isinstance(entry["train"], dict)
+                                          and entry["train"].get("status") == "skipped"))):
+        return False
+    return any(later > first and merged.get("status") == "merged" and not merged.get("delivery_pending")
+               and isinstance(merged.get("expected_head"), str) and merged["expected_head"] not in ("", head)
+               for _key, later, merged in lanes.get(lead, []))
 
 
 def _pull_waits(connection, item: int) -> bool | None:
