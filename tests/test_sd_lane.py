@@ -512,6 +512,19 @@ class Enqueue(Lane):
         self.assertEqual([row["item"] for row in self.entries() if row["status"] == "pending"],
                          [items[0], *items[1:]])
 
+    def test_a_hot_entry_enqueued_behind_three_pending_is_claimed_next(self) -> None:
+        """Acceptance: a hot item's first enqueue, behind three pending entries, is the entry the runner claims."""
+        items = self.register_items(4)
+        for item in items[:3]:
+            other = self.worktree(f"other{item}")
+            git(other, "commit", "-q", "--allow-empty", "-m", f"fix: other {item}")
+            sd_lane.enqueue_entry(other, item, "fix: t", self.body, self.environ, claim="deliver")
+        self.mark_hot(items[3])
+        sd_lane.enqueue_entry(self.feature, items[3], "fix: t", self.body, self.environ, claim="deliver")
+        claimed = sd_lane.claim_entry(self.store(), "mine")
+        self.assertEqual((claimed["item"], claimed.get("hotfix")), (items[3], "hot"))
+        self.assertEqual([row["item"] for row in self.entries() if row["status"] == "pending"], items[:3])
+
     def test_an_ended_entry_on_the_branch_does_not_refuse(self) -> None:
         """sd:11087. Only a pending or running entry is live: a failed one leaves the branch free."""
         self.answers[(3, "prepare")] = {"ok": False, "phase": "reviewed", "error": "red"}

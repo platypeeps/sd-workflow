@@ -299,6 +299,16 @@ def carry_forward(root: pathlib.Path, reviewed: str, head: str, base_ref: str, *
 HOTFIX_REUSED = "lead review reused across a clean merge of main"
 
 
+def carried_line(head: str, base: str, carried: dict, *, kept: bool) -> str:
+    """The line prepare prints when the last review carries to `head`: a hot item's says `HOTFIX_REUSED`."""
+    again = "; the gate that failed after it runs again here" if kept else ""
+    if carried.get("hotfix"):
+        return (f"sd-ship: {HOTFIX_REUSED}: {head[:12]} adds only clean merges of origin/{base} to the lane's "
+                f"reviewed {carried['from'][:12]}, and the item is a hotfix; no provider called{again}")
+    return (f"sd-ship: {head[:12]} adds only clean merges of origin/{base} to reviewed {carried['from'][:12]}, "
+            f"and the branch's own patch-id is unchanged; its review carries forward, no provider called{again}")
+
+
 def hotfix_item(connection: Any, item: Any) -> bool:
     """Whether `item` carries the operator's hotfix mark (`fields.hotfix`). No item, or a read that fails, is no
     mark: the narrower carry and a full review are the safe answer."""
@@ -771,14 +781,7 @@ class SharedReview:
         if carried is None or cited is None or (blocked and self.ruling_fenced(carried["from"], head)):
             return False
         carried = {**carried, "recorded_at": self.runtime.clock(), **({"cited": cited} if blocked else {})}
-        if carried.get("hotfix"):
-            print(f"sd-ship: {HOTFIX_REUSED}: {head[:12]} adds only clean merges of origin/{base} to the lane's "
-                  f"reviewed {carried['from'][:12]}, and the item is a hotfix; no provider called"
-                  + ("; the gate that failed after it runs again here" if kept else ""), file=sys.stderr)
-        else:
-            print(f"sd-ship: {head[:12]} adds only clean merges of origin/{base} to reviewed {carried['from'][:12]}, "
-                  "and the branch's own patch-id is unchanged; its review carries forward, no provider called"
-                  + ("; the gate that failed after it runs again here" if kept else ""), file=sys.stderr)
+        print(carried_line(head, base, carried, kept=bool(kept)), file=sys.stderr)
         if kept:
             self.rerun_gate(head, carried)
         elif blocked:

@@ -42,6 +42,10 @@ class Fixture(BrowserSession):
     def revision(self, item):
         return item_state(self.connection, item)["revision"]
 
+    def mark(self, item):
+        """The item's `fields.hotfix`, or None (sd:12719)."""
+        return json.loads(item_state(self.connection, item)["item"]["fields"] or "{}").get("hotfix")
+
     def builds_of(self, item):
         return self.connection.execute("SELECT COUNT(*) FROM build WHERE item = ? AND scope = 'build'",
                                        (item,)).fetchone()[0]
@@ -405,6 +409,29 @@ class BuildsPanel(Fixture):
         # Review 5: notes carry no run, so a member inherits none; the lead's row says its count is the bundle's.
         self.assertEqual({m["item"]: (m["reviews"], m["bundle"]) for m in row["items"]},
                          {lead: (3, True), other: (1, False)})
+
+    def test_a_bundle_rows_hotfix_marks_its_lead_and_a_stale_revision_writes_nothing(self):
+        """sd:12719, failure table, mark set: a bundle's run row carries its lead's Hotfix control; the edit route
+        sets `hot` on the lead and names the bundle in its note, and a revision another edit moved is a 409."""
+        items = [self.ready(), self.ready()]
+        run = self.claimed(items)
+        lead = next(m["item"] for m in build.run(self.connection, run["id"])["members"] if m["id"] == run["build"])
+        other = next(item for item in items if item != lead)
+        control = builds.panel(self.connection, now=run["created_at"])["runs"][0]["hotfix"]
+        self.assertEqual((control["item"], control["mark"], control["bundle"], control["revision"]),
+                         (lead, "off", [lead, other], self.revision(lead)))
+        status, _, body = self.post(f"/api/items/{lead}", {"hotfix": "hot", "revision": control["revision"],
+                                                           "bundle": control["bundle"]})
+        self.assertEqual(status, 200, body)
+        self.assertEqual(self.mark(lead), "hot")
+        self.assertEqual(item_state(self.connection, lead)["notes"][-1]["body"],
+                         f"Hotfix hot by dashboard on bundle #{lead}, #{other}")
+        self.assertIsNone(self.mark(other), "a member carries no mark")
+        status, _, body = self.post(f"/api/items/{lead}", {"hotfix": "off", "revision": control["revision"],
+                                                           "bundle": control["bundle"]})
+        self.assertEqual((status, body.get("reload")), (409, True), body)
+        self.assertEqual(self.mark(lead), "hot", "the stale Off wrote nothing")
+        self.assertEqual(builds.panel(self.connection, now=run["created_at"])["runs"][0]["hotfix"]["mark"], "hot")
 
     def test_only_a_run_at_a_builder_step_holds_a_builder(self):
         """pack sd:10306 review 4: a run at a lane step (checking, cleaning) released its builder slot."""

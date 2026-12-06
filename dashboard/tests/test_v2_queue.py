@@ -2073,6 +2073,27 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         self.assertEqual([p[:2] for p in out["posts"]],
                          [["/api/items/7", {"hotfix": "off", "revision": "c" * 64, "bundle": [7, 8]}]])
 
+    def test_a_lane_rows_hotfix_sets_hot_on_its_entry_item_and_off_clears(self):
+        """sd:12719: a waiting lane entry, a bundle's lead, carries the Hotfix control: Hot posts the entry item's
+        edit with the bundle its merge closes, Super is off and says why, and Off clears the mark."""
+        doc = queue_screen.document(self.connection, now=NOW)
+        [row] = [r for lane in doc["lanes"] for r in lane["rows"] if (r.get("item"), r["state"]) == (9, "next")]
+        row["hotfix"] = {"item": 9, "mark": "off", "revision": "e" * 64, "bundle": [9, 4]}
+        change = self.HOT_CHANGE.replace("hot-run-r1", "hot-entry-9-next")
+        answers = {"/api/queue": [200, doc], "/api/items/9": [200, {"item": {"id": 9}, "notes": [], "revision": "f" * 64}]}
+        out = self.run_view(change + "open('system'); R.html = ELS.queue.html; hot('super'); await flush();"
+                            " R.superPosts = OUT.posts.length; hot('hot'); await flush(); await flush();", answers=answers)
+        [select] = re.findall(r'<select id="hot-entry-9-next"[^>]*>.*?</select>', out["R"]["html"], re.S)
+        self.assertIn('aria-label="Hotfix of bundle lead #9"', select)
+        self.assertRegex(select, r'<option value="super" disabled title="not available yet[^"]*">Super \(not available yet\)</option>')
+        self.assertEqual(out["R"]["superPosts"], 0, "Super wrote nothing")
+        self.assertEqual([p[:2] for p in out["posts"]],
+                         [["/api/items/9", {"hotfix": "hot", "revision": "e" * 64, "bundle": [9, 4]}]])
+        row["hotfix"]["mark"] = "hot"
+        out = self.run_view(change + "open('system'); hot('off'); await flush(); await flush();", answers=answers)
+        self.assertEqual([p[:2] for p in out["posts"]],
+                         [["/api/items/9", {"hotfix": "off", "revision": "e" * 64, "bundle": [9, 4]}]])
+
     def test_each_repo_is_one_closed_row_that_a_click_opens_and_a_second_click_closes(self):
         out = self.run_view("R.closed = [repos(), kids()]; open('system'); R.open = [repos(), kids()];"
                             " open('system'); R.again = [repos(), kids()];")
