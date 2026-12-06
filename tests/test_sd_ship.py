@@ -7483,18 +7483,42 @@ roles:
             _git(self.root, "add", name)
         _git(self.root, "commit", "-q", "-m", "Merge origin/main\n\nAuthored-with: human")
 
-    def test_a_hot_items_clean_merge_near_the_branch_reuses_the_lead_review(self):
+    #: A file on main the branch edits at its top; main edits its bottom, so git merges the two cleanly.
+    SHARED = "top = 1\n" + "\n".join(f"line{n} = {n}" for n in range(8)) + "\nbottom = 1\n"
+
+    def shared_reviewed_branch(self) -> pathlib.Path:
+        """A lead-reviewed branch that edits the top of `SHARED`, a file main holds."""
+        self.remote.commit_on("main", "shared\n\nAuthored-with: human", files={"shared.py": self.SHARED})
+        calls = self.tiered_branch({"shared.py": self.SHARED.replace("top = 1", "top = 2")})
+        self.assertEqual(self.lead_review()["status"], "clean")
+        calls.unlink()
+        return calls
+
+    def test_a_hot_items_clean_merge_into_a_branch_file_reuses_the_lead_review(self):
         """Failure table, clean-merge reuse: a hot item's retry head that only cleanly merges main into the head a
-        lead review passed reuses that pass, though main touched the branch's directory; the gate still runs."""
-        calls = self.lead_reviewed_branch()
+        lead review passed reuses that pass, though main edited a file the branch edits; the gate still runs."""
+        calls = self.shared_reviewed_branch()
         self.mark_hot()
-        self.merge_main({"other.py": "near = 1\n"})
+        self.merge_main({"shared.py": self.SHARED.replace("bottom = 1", "bottom = 2")})
+        self.assertEqual((self.root / "shared.py").read_text(),
+                         self.SHARED.replace("top = 1", "top = 2").replace("bottom = 1", "bottom = 2"))
         with contextlib.redirect_stderr(io.StringIO()) as said:
             result = self.prepare()
         self.assertEqual(result["review_skipped"], "lead-review")
         self.assertIn("sd-ship: lead review reused across a clean merge of main\n", said.getvalue())
         self.assertFalse(calls.exists(), "a reader was called for a clean merge of a hot item's reviewed head")
         self.assertEqual(self.operation().state["review_skipped"]["check"]["status"], "pass", "the gate did not run")
+
+    def test_an_unmarked_items_clean_merge_into_a_branch_file_is_not_reused(self):
+        """The same merge on an item with no hotfix mark keeps the narrow carry: the lead's pass is not reused."""
+        calls = self.shared_reviewed_branch()
+        self.merge_main({"shared.py": self.SHARED.replace("bottom = 1", "bottom = 2")})
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            result = self.prepare()
+        self.assertNotIn("review_skipped", result)
+        self.assertIn("lead review not reused: it changed more than a clean merge of origin/main", said.getvalue())
+        self.assertNotIn("reused across a clean merge", said.getvalue())
+        self.assertTrue(calls.exists(), "no reader reviewed the merge of an unmarked item")
 
     def test_a_hot_items_conflicted_merge_gets_a_full_review(self):
         """Failure table: a merge whose conflict was resolved by hand is no clean merge, hot or not."""
