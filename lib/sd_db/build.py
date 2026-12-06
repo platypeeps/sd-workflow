@@ -3818,6 +3818,7 @@ def end(connection, ident: str, outcome: str, detail: str, *, question: str | No
                                (stamp, stamp, ident))
             connection.execute("UPDATE runner_lease SET released_at = ? WHERE run = ? AND released_at IS NULL",
                                (stamp, ident))
+            _cancel_unwanted(connection, row["build"], ident, stamp)
             return {"run": ident, "outcome": "done", "retry": None, "blocked": None}
         return _settle(connection, row, block=detail if outcome == "blocked" else None, skipped=skipped)
 
@@ -3893,6 +3894,7 @@ def lane_failed(connection, read: dict, reason: str, *, entry: str | None = None
             return False
         connection.execute("UPDATE runner_lease SET released_at = ? WHERE run = ? AND released_at IS NULL",
                            (stamp, read["id"]))
+        _cancel_unwanted(connection, read["build"], read["id"], stamp)
         if conflict := CONFLICT.search(reason):
             _rebuild(connection, read, reason, stamp, conflict.group(1), entry)
         return True
@@ -4615,6 +4617,15 @@ def _reap(connection, runs, settle, *, now: str | None, probe, kill,
     return settled
 
 
+def _cancel_unwanted(connection, lead: int, ident: str, stamp: str) -> None:
+    """Once run `ident` is released, cancel each blocked build of its bundle whose item is done or in planning: the
+    lease kept it the runner's (`cancel_unwanted_blocked`). Every release calls it; one that did not left a done
+    member's build blocked, and its item in the queue, for days (sd:12272)."""
+    for member in _members(connection, lead, "blocked"):
+        cancel_unwanted_blocked(connection, member["item"], stamp,
+                                f"build run {ident} released; item is done or in planning")
+
+
 def _release(connection, read: dict, *, probe=Probe) -> bool:
     """Release a held run (`blocked` or `abandoned`), and its lease, once `verdict` reads it gone; True if released.
 
@@ -4631,9 +4642,7 @@ def _release(connection, read: dict, *, probe=Probe) -> bool:
             return False
         connection.execute("UPDATE runner_lease SET released_at = ? WHERE run = ? AND released_at IS NULL",
                            (stamp, read["id"]))
-        for member in _members(connection, read["build"], "blocked"):
-            cancel_unwanted_blocked(connection, member["item"], stamp,
-                                    f"build run {read['id']} released; item is done or in planning")
+        _cancel_unwanted(connection, read["build"], read["id"], stamp)
         if read["outcome"] == "blocked":
             _park(connection, read["id"], read["build"], stamp)
         return True
@@ -4696,6 +4705,7 @@ def _settle(connection, read: dict, *, block: str | None = None, skipped: Collec
             return {"run": ident, "outcome": "blocked", "retry": None, "blocked": block}
         connection.execute("UPDATE runner_run SET released_at = ?, updated_at = ? WHERE id = ?", (stamp, stamp, ident))
         connection.execute("UPDATE runner_lease SET released_at = ? WHERE run = ? AND released_at IS NULL", (stamp, ident))
+        _cancel_unwanted(connection, lead, ident, stamp)
         retry = None
         if row["outcome"] == "cancelled" or row["cancel_requested"]:
             for member in members:
