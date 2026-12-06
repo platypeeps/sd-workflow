@@ -785,8 +785,8 @@ def classify_failure(result: Completed) -> str:
 
 # Prompt
 
-#: The block key naming the repository's threat model, and the most of it a prompt carries (pack sd:9270).
-THREAT_MODEL_KEY, THREAT_MODEL_CHARS = "threat-model", 1000
+#: The threat-model block key, the most of it a prompt carries (pack sd:9270), and the rule every prompt carries (sd:12660).
+THREAT_MODEL_KEY, THREAT_MODEL_CHARS, OUT_OF_MODEL_RULE = "threat-model", 1000, ("A finding that needs an odd setup, rare timing or a hypothetical environment, and loses no data and leaks no secret, is outside the threat model: low severity at most, never high, and it blocks nothing.")
 
 
 def local_conventions(root: pathlib.Path) -> str:
@@ -1154,7 +1154,7 @@ def build_prompt(subject: Subject, challenge: bool, conventions: str) -> str:
         "simplest change that works: a finding that matters only with several "
         "users or a team process, or that asks for more mechanism than the defect "
         "needs, is low severity at most. Security, data loss and correctness "
-        "defects still block. Do not report style, "
+        f"defects still block. {OUT_OF_MODEL_RULE} Do not report style, "
         "wording, or observations that are not defects. Do not report cosmetic "
         "findings, whose fix changes no behaviour or reader action (wording, "
         "comments, naming, formatting, drifted counts in prose); contract text, "
