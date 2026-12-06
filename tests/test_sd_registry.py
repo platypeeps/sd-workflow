@@ -107,7 +107,7 @@ class TheShippedRegistry(unittest.TestCase):
     def test_only_the_local_clients_enter_the_default_reviewer_order(self) -> None:
         self.assertEqual(
             [provider.name for provider in self.registry.order("reviewer")],
-            ["codex", "claude", "opencode"],
+            ["codex", "agy", "claude", "opencode"],
         )
         for name in ("minimax", "baseten"):
             with self.subTest(provider=name):
@@ -269,8 +269,8 @@ class TheTwoReadersAgree(unittest.TestCase):
         from sd_db.workflow import StaleItem  # noqa: PLC0415
 
         original = SHIPPED.read_text()
-        legacy = original.replace("reviewer: [codex, claude, opencode]",
-            "reviewer: [codex, claude, opencode, minimax, baseten]")
+        legacy = original.replace("reviewer: [codex, agy, claude, opencode]",
+            "reviewer: [codex, agy, claude, opencode, minimax, baseten]")
         self.assertNotEqual(legacy, original)
         with tempfile.TemporaryDirectory() as directory:
             path = pathlib.Path(directory) / "providers.yaml"
@@ -280,7 +280,7 @@ class TheTwoReadersAgree(unittest.TestCase):
             with closing(connect(database)) as connection:
                 baseline = provider_controls.snapshot(connection, path=path)
                 enabled = {entry["name"]: entry["enabled"] for entry in baseline["providers"]}
-                orders = {**baseline["orders"], "reviewer": ["codex", "claude", "opencode"]}
+                orders = {**baseline["orders"], "reviewer": ["codex", "agy", "claude", "opencode"]}
                 changed = provider_controls.configure(connection, enabled=enabled, orders=orders,
                     expected_revision=baseline["revision"], path=path, who="fixture")
                 adapted = sd_registry.read(path, connection=connection)
@@ -290,7 +290,7 @@ class TheTwoReadersAgree(unittest.TestCase):
                 with (unittest.mock.patch.object(sd_registry._OPENER, "open", side_effect=AssertionError("no provider calls")),
                       unittest.mock.patch.object(sd_registry._DIRECT_OPENER, "open", side_effect=AssertionError("no provider calls"))):
                     self.assertEqual([entry.name for entry in sd_registry.select_reviewers(adapted, consent=consent)],
-                        ["codex", "claude", "opencode"])
+                        ["codex", "agy", "claude", "opencode"])
                     for name in ("minimax", "baseten"):
                         with self.subTest(provider=name):
                             self.assertTrue(adapted.providers[name].enabled)
@@ -308,7 +308,7 @@ class TheTwoReadersAgree(unittest.TestCase):
                     expected_revision=fresh["revision"], path=path, who="fixture")
                 self.assertEqual(restored["providers"], baseline["providers"])
                 self.assertEqual([entry.name for entry in sd_registry.read(path, connection=connection).order("reviewer")],
-                    ["codex", "claude", "opencode", "minimax", "baseten"])
+                    ["codex", "agy", "claude", "opencode", "minimax", "baseten"])
 
 
 class TheReasoningControls(unittest.TestCase):
@@ -1077,14 +1077,14 @@ class TheReviewerChain(unittest.TestCase):
         ]
 
     def test_with_everything_allowed_the_chain_is_the_registry_order(self) -> None:
-        self.assertEqual(self.names(), ["codex", "claude", "opencode"])
+        self.assertEqual(self.names(), ["codex", "agy", "claude", "opencode"])
 
     def test_unranked_reviewers_never_enter_automatic_fallback(self) -> None:
         self.assertEqual(
             [candidate.provider.name for candidate in sd_registry.reviewer_chain(
                 self.registry, consent=self.all,
             )],
-            ["codex", "claude", "opencode"],
+            ["codex", "agy", "claude", "opencode"],
         )
 
     def test_a_bill_at_its_cap_is_passed_over(self) -> None:
@@ -1107,7 +1107,7 @@ class TheReviewerChain(unittest.TestCase):
         )
         skipped = {c.provider.name: c.reason for c in chain if not c.eligible}
         self.assertEqual(skipped["baseten"], f"baseten is billed to baseten: {AT_CAP}")
-        self.assertEqual(len(chain), 4)
+        self.assertEqual(len(chain), 5)
 
     def test_consent_bounds_the_chain_absolutely(self) -> None:
         """Two allowed: two candidates, and the fallthrough does not reach a
