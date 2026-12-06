@@ -1671,24 +1671,54 @@ class LifecycleTests(PluginFixture):
             done = self.run_sd("config", "set", key, value)
             self.assertEqual(done.returncode, 0, done.stderr)
 
+    def with_file_key(self) -> None:
+        """One `config.aa` key in this machine's file beside the database's rows."""
+        self.write_config({**self.config(), "config": {"aa": {"drive_writing_folder": "mine"}}})
+
     def test_remove_asks_before_it_deletes_the_settings(self) -> None:
+        """The prompt counts this machine's file keys alone; the database's rows stay (review of sd:12211)."""
         self.with_rows()
+        self.with_file_key()
         kept = self.run_in("plugin", "remove", "aa", stdin="n\n")
         self.assertEqual(kept.returncode, 0, kept.stderr)
-        self.assertIn("delete 2 settings for aa? [y/N]", kept.stderr)
-        self.assertIn("kept 2 settings for aa", kept.stdout)
-        self.assertEqual(self.settings_row("aa.google_account"), "alias")
+        self.assertIn("delete 1 settings for aa from this machine's config? [y/N]", kept.stderr)
+        self.assertIn("kept 1 settings for aa", kept.stdout)
+        self.assertEqual(self.config()["config"], {"aa": {"drive_writing_folder": "mine"}})
         self.assertEqual(self.config()["plugins"], [str(self.beta)])
         self.assertEqual(self.run_sd("plugin", "add", str(self.alpha)).returncode, 0)
         self.assertEqual(self.run_sd("config", "get", "aa.google_account").stdout.strip(), "alias",
                          "kept rows come back with the plugin")
         deleted = self.run_in("plugin", "remove", "aa", stdin="y\n")
         self.assertEqual(deleted.returncode, 0, deleted.stderr)
-        self.assertIn("deleted 2 settings for aa", deleted.stdout)
-        self.assertIsNone(self.settings_row("aa.google_account"))
+        self.assertIn("deleted 1 settings for aa", deleted.stdout)
+        self.assertNotIn("config", self.config())
+        self.assertEqual(self.settings_row("aa.google_account"), "alias")
         listed = self.run_sd("config", "list", "aa")
         self.assertEqual(listed.returncode, 1)
         self.assertIn("no plugin registered", listed.stderr)
+
+    def test_the_named_unset_deletes_a_shared_row_while_the_plugin_is_registered(self) -> None:
+        """The way the kept-rows line names to delete a shared row works, and it is the operator's act."""
+        self.with_rows()
+        unset = self.run_sd("config", "unset", "aa.google_account")
+        self.assertEqual(unset.returncode, 0, unset.stderr)
+        self.assertIsNone(self.settings_row("aa.google_account"))
+        removed = self.run_in("plugin", "remove", "aa", stdin="y\n")
+        self.assertIn("kept 1 shared settings for aa", removed.stdout)
+        self.assertEqual(self.settings_row("aa.drive_writing_folder"), "folder")
+
+    def test_remove_keeps_the_shared_rows_another_machine_may_read(self) -> None:
+        """Review of sd:12211: the rows are the fleet's, in the one workflow database, while a registration is
+        one machine's. Removing a satellite's registration with `y` deleted the rows the hub's registration of
+        the same plugin still reads. No record says which machines register a plugin, so the rows stay."""
+        self.with_rows()
+        removed = self.run_in("plugin", "remove", "aa", stdin="y\n")
+        self.assertEqual(removed.returncode, 0, removed.stderr)
+        self.assertEqual(self.settings_row("aa.google_account"), "alias")
+        self.assertEqual(self.settings_row("aa.drive_writing_folder"), "folder")
+        self.assertNotIn("[y/N]", removed.stderr, "nothing on this machine to delete, so nothing to ask")
+        self.assertIn("kept 2 shared settings for aa", removed.stdout)
+        self.assertIn("sd config unset aa.drive_writing_folder", removed.stdout)
 
     def test_no_answer_keeps_the_settings(self) -> None:
         self.with_rows()
@@ -1696,20 +1726,26 @@ class LifecycleTests(PluginFixture):
         self.assertEqual(kept.returncode, 0, kept.stderr)
         self.assertEqual(self.settings_row("aa.google_account"), "alias")
 
-    def test_a_remove_cut_off_after_the_rows_is_finished_by_a_re_run(self) -> None:
+    def test_a_remove_cut_off_before_its_write_changes_nothing(self) -> None:
+        """The file keys go in the write that drops the registration, and no row is deleted: a cut-off remove
+        leaves everything as it was, and a re-run asks again."""
         self.with_rows()
+        self.with_file_key()
         sd = load_sd()
         with mock.patch.dict(os.environ, self.environ()), mock.patch.object(sd, "write_config",
                                                                             side_effect=OSError("disk full")), \
-                mock.patch.object(sys, "stdin", io.StringIO("y\n")), contextlib.redirect_stderr(io.StringIO()):
+                mock.patch.object(sys, "stdin", io.StringIO("y\n")), contextlib.redirect_stderr(io.StringIO()), \
+                contextlib.redirect_stdout(io.StringIO()):
             with self.assertRaises(OSError):
                 sd.plugin_remove(argparse.Namespace(name="aa"))
-        self.assertIsNone(self.settings_row("aa.google_account"))
+        self.assertEqual(self.settings_row("aa.google_account"), "alias")
+        self.assertEqual(self.config()["config"], {"aa": {"drive_writing_folder": "mine"}})
         self.assertIn(str(self.alpha), self.config()["plugins"])
-        again = self.run_in("plugin", "remove", "aa")
+        again = self.run_in("plugin", "remove", "aa", stdin="y\n")
         self.assertEqual(again.returncode, 0, again.stderr)
-        self.assertNotIn("delete", again.stderr, "no row is left to ask about")
+        self.assertIn("[y/N]", again.stderr)
         self.assertEqual(self.config()["plugins"], [str(self.beta)])
+        self.assertNotIn("config", self.config())
 
     def test_remove_keeps_a_setting_the_core_dashboard_reads(self) -> None:
         """Review of sd:12087: removing a plugin whose prefix core reads (`hoa`, until sd:11260 moves HOA
@@ -1723,10 +1759,10 @@ class LifecycleTests(PluginFixture):
             self.assertEqual(self.run_sd("config", "set", key, "alias").returncode, 0)
         removed = self.run_in("plugin", "remove", "hoa", stdin="y\n")
         self.assertEqual(removed.returncode, 0, removed.stderr)
-        self.assertIn("delete 1 settings for hoa? [y/N]", removed.stderr)
         self.assertIn("keeps hoa.google_account: the core dashboard reads it", removed.stderr)
+        self.assertIn("kept 1 shared settings for hoa", removed.stdout)
+        self.assertNotIn("sd config unset hoa.google_account", removed.stdout)
         self.assertEqual(self.settings_row("hoa.google_account"), "alias")
-        self.assertIsNone(self.settings_row("hoa.drive_writing_folder"))
 
     def test_remove_keeps_a_core_key_in_the_config_file_too(self) -> None:
         """With no database, settings sit in config.json's `config.<prefix>`; the core's key stays there."""

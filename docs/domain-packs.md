@@ -25,7 +25,7 @@ present and malformed.
 sd plugin add ~/repos/<repo>      # the checkout, or its sd-plugin.json
 sd plugin list                    # what every registered root declares, read now
 sd plugin update [<prefix>]       # move its checkout to its upstream; validate, or go back
-sd plugin remove <prefix|root>    # drop it; asks before deleting its settings
+sd plugin remove <prefix|root>    # drop it; asks before deleting this machine's settings
 ```
 
 Plugins in one checkout share its `HEAD`, so an update moves every one of them
@@ -46,7 +46,8 @@ Two consequences worth knowing before you go looking for a re-register verb:
   dropped silently.
 - **A root already registered refuses** (`source:bin/sd::add`), as does a prefix
   another root holds. A root leaves with `sd plugin remove`, which keeps a
-  setting the core reads and a prefix another root names.
+  setting the core reads and a prefix another root names. It keeps the
+  workflow database's rows too: another machine may register the plugin.
 
 ## The manifest
 

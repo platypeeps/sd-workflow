@@ -19,7 +19,7 @@ Today a plugin can be registered (`sd plugin add PATH`), listed (`sd plugin list
 
 1. `sd plugin add PATH` registers the plugin whose `sd-plugin.json` is at `PATH`, a subfolder of a checkout (`<checkout>/koi`). This already works; it stays path-only.
 2. `sd plugin update [NAME]` moves the plugin's checkout to a new commit. It validates every registered plugin in that checkout and puts the checkout back on any refusal. With no `NAME`, it updates each registered checkout once.
-3. `sd plugin remove NAME` takes a prefix or a registered root. It drops the registration, which also drops the plugin's pages and routes. It asks before deleting the plugin's settings rows.
+3. `sd plugin remove NAME` takes a prefix or a registered root. It drops the registration, which also drops the plugin's pages and routes. It asks before deleting the plugin's keys in this machine's config; the shared database rows stay, since another machine may register the plugin (review of sd:12211).
 4. `sd plugin list` stays as it is and adds `checkout` and `head` to each entry.
 5. Settings gets a Plugins section. It reads each registered prefix's `sd config list <prefix> --json`, writes through `sd config set`, and shows a refused value's reason.
 6. The dashboard builds its plugin pages and routes from each manifest. This is the mechanism sd:11260 needs to move HOA out of core.
@@ -49,9 +49,9 @@ Today a plugin can be registered (`sd plugin add PATH`), listed (`sd plugin list
 **`remove NAME`:**
 
 1. Resolve `NAME` as a prefix or a registered root. A root whose manifest no longer reads is removable by path.
-2. Count the settings rows: database rows `<prefix>.*` plus `config.<prefix>` in `config.json`.
-3. Ask `delete N settings for <prefix>? [y/N]`. With no TTY, the answer is no, and the command prints how to delete them later.
-4. Delete the rows first, then drop the root from `plugins` with the existing atomic `write_config`. In that order, an interrupted remove leaves a registration that a re-run finishes. The other order would leave rows that no `sd config` prefix can reach.
+2. Count this machine's settings: `config.<prefix>` in `config.json`. The database rows `<prefix>.*` are the fleet's and stay: no record says which other machines register the plugin (review of sd:12211). The command names each kept row and its `sd config unset`.
+3. Ask `delete N settings for <prefix> from this machine's config? [y/N]`. With no TTY, the answer is no, and the command prints how to delete them later.
+4. Drop the file keys and the root from `plugins` in one atomic `write_config`, so an interrupted remove changes nothing.
 5. Leave the checkout on disk. Kept rows come back with the plugin on a later `add`.
 
 **Manifest pages replace `tile` and `tabs`.** `dashboard.pages` names a folder inside the plugin, checked by the existing `safe_relative` path rule. The folder holds page modules that define `PAGE`, their HTML and their `static/` files.
@@ -90,7 +90,7 @@ Today a plugin can be registered (`sd plugin add PATH`), listed (`sd plugin list
 | update: dirty tree | none | uncommitted changes in the checkout | refuse before moving | fixture with a modified file; asserts refusal and unchanged `HEAD` |
 | update: fast-forward the branch | branch and checkout `HEAD` | the branch has commits its upstream lacks, or HEAD is detached with no `--commit` | refuse before moving; a refused update puts the branch back with `HEAD` | `test_sd_plugin` fast-forward, pin and cut-off cases |
 | update: re-run after a target deleted a sibling | none (read) | the cut-off target removed a registered root's folder, so the listing names no checkout for it | every root the journal records, and every registered root gone from under the checkout, is validated; a missing one refuses and the checkout goes back | `test_sd_plugin` deleted-root cases |
-| remove: delete rows | database `<prefix>.*` rows, `config.<prefix>` | crash after the rows, before the registration drop | re-run `remove` finds 0 rows and drops the registration | test stops between the two writes and re-runs |
+| remove: one write | `config.<prefix>` and `plugins` in `config.json`; no database row | crash before the write | nothing moved; a re-run asks again | `test_a_remove_cut_off_before_its_write_changes_nothing` |
 | remove: drop registration | `config.json` `plugins` | crash before the rename | registration unchanged; re-run | atomic-write test (existing `write_config`) |
 | remove: operator answers no or has no TTY | registration only | rows left without a registration | re-`add` restores them; the printed command deletes them | stdin `n` and no-TTY cases; asserts the rows are still present |
 | plugin repo moved | none | registered root missing | `list` shows UNREADABLE; `remove <old path>`, then `add <new path>`; settings rows carry over by prefix | fixture moves the checkout; asserts remove by path works and re-add reads the old row |

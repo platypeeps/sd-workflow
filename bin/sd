@@ -1696,11 +1696,15 @@ def asked(question: str) -> bool:
 
 
 def plugin_remove(args: argparse.Namespace) -> int:
-    """Drop one registration; ask before deleting its settings, rows first (sd:12087).
+    """Drop one registration; ask before deleting this machine's settings for it (sd:12087).
 
-    The rows go before the registration: a remove cut off between the two
-    leaves a registration that a re-run finishes with nothing left to ask.
-    The other order would leave rows no `sd config` prefix can reach.
+    The `config.<prefix>` keys in this machine's file go in the same write
+    that drops the registration, so a cut-off remove changes nothing. The
+    workflow database's rows stay (review of sd:12211): they are the fleet's,
+    and a registration is one machine's. No record says which other machines
+    register the plugin, so a remove here cannot know it is the last one; it
+    names each row and `sd config unset`, which deletes one while a machine
+    still registers the plugin.
     """
 
     config_path = sd_lib.machine_config_path()
@@ -1708,10 +1712,8 @@ def plugin_remove(args: argparse.Namespace) -> int:
     entry = resolve_plugin(args.name, entries)
     root, prefix = str(entry["root"]), entry.get("prefix")
     rows, filed = removable_settings(entry, entries, sd_lib.machine_config(config_path))
-    count = len(rows) + len(filed)
-    delete = bool(count) and asked(f"delete {count} settings for {prefix}?")
-    for key in rows if delete else []:
-        sd_lib.set_database_setting(key, None)
+    count = len(filed)
+    delete = bool(count) and asked(f"delete {count} settings for {prefix} from this machine's config?")
     config = sd_lib.machine_config(config_path)
     config["plugins"] = [r for r in registry(config) if r != root]
     held = config.get(SETTINGS_KEY)
@@ -1729,6 +1731,10 @@ def plugin_remove(args: argparse.Namespace) -> int:
     elif count:
         print(f"kept {count} settings for {prefix}: they come back with `sd plugin add {shlex.quote(str(root))}`; "
               f"to delete them, add it again and run `sd plugin remove {prefix}` at a terminal")
+    if rows:
+        print(f"kept {len(rows)} shared settings for {prefix} in the workflow database: another machine may "
+              f"register {prefix} and read them. To delete them, run on a machine that registers {prefix}: "
+              + "; ".join(f"`sd config unset {key}`" for key in rows))
     print(RESTART)
     return 0
 
