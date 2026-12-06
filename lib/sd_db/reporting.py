@@ -11,10 +11,14 @@ from pathlib import Path
 from . import reads, runner, ship, workflow
 from .database import transaction
 from .writes import (
+    PARKED,
     STATUSES,
+    UNDER_PARK,
     add_note,
+    closed_park,
     create_item,
     now,
+    park,
     record_state,
     resolve_note,
     set_item_fields,
@@ -922,7 +926,9 @@ def acknowledge(connection, item, *, expected_revision, who, resolve_actions=Fal
 def reopen(connection, item, *, expected_revision, who, reason=None):
     """Undo `acknowledge`: move one `done` report back, naming the operator (sd:2395).
 
-    The report returns to the status its newest `<status> -> done` history
+    A report acknowledged from a park returns to that park
+    (`writes.closed_park`). Any other returns to the status its newest
+    `<status> -> done` history
     note names, which is the status it was acknowledged from; with no such
     note, or one naming no known status, it returns to `planning`, the
     status every report is filed in. A report that is not `done` is
@@ -943,20 +949,26 @@ def reopen(connection, item, *, expected_revision, who, reason=None):
         _refuse_brief(state["item"])
         if state["item"]["status"] != "done":
             return state
-        target = "planning"
-        for note in reversed(state["notes"]):
+        # Acknowledged from a park, whose record the close kept (migration 56 kept one acknowledged on 55): the
+        # report returns to the status the park left, then parks again, its hand line kept (lead review rounds 3
+        # and 4 of build/sd-3003).
+        held = closed_park(state["item"])
+        target = held["from"] if held is not None else "planning"
+        for note in reversed(state["notes"] if held is None else ()):
             match = note["kind"] == "status_change" and re.match(r"(\w+) -> done by ", note["body"])
             if match:
-                if match[1] in STATUSES and match[1] != "done":
+                if match[1] in STATUSES and match[1] not in ("done", PARKED):
                     target = match[1]
                 break
         transition(connection, item, target, who=who, reason="reopened" + (f": {reason}" if reason else ""))
+        if held is not None:
+            park(connection, item, who=who, reason="reopened into its park", hand=held.get("hand"))
         return workflow.item_state(connection, item)
 
 def clean_candidates(connection, *, before):
     """The reports retention's rule calls clean at `before`, in id order.
 
-    `kind='report'`, `status='planning'`, `fields.attention` exactly 0 (JSON
+    `kind='report'`, `status='planning'` under any park (`writes.UNDER_PARK`), `fields.attention` exactly 0 (JSON
     false, or the number), `created_at` earlier than `before`, no
     unresolved followup, and no build in `runner.OWNING`: a runner or
     a teammate run still owns the report (pack sd:7284). Retention settles
@@ -973,7 +985,7 @@ def clean_candidates(connection, *, before):
     """
     owning = ", ".join("?" for _ in runner.OWNING)
     return [row["id"] for row in connection.execute(
-        "SELECT id FROM item WHERE kind='report' AND status='planning'"
+        f"SELECT id FROM item WHERE kind='report' AND {UNDER_PARK}='planning'"
         " AND CASE WHEN json_valid(fields) THEN json_extract(fields, '$.attention') END = 0"
         " AND created_at < ?"
         " AND NOT EXISTS (SELECT 1 FROM note WHERE note.item = item.id"
@@ -1128,7 +1140,7 @@ def clean_reports(connection, *, before, now=None):
             "         AND note.kind = 'action' AND note.resolved_at IS NULL) AS followup,"
             " EXISTS (SELECT 1 FROM build WHERE build.item = item.id"
             f"         AND build.status IN ({active})) AS build"
-            " FROM item WHERE kind='report' AND status='planning' AND created_at < ? ORDER BY id",
+            f" FROM item WHERE kind='report' AND {UNDER_PARK}='planning' AND created_at < ? ORDER BY id",
             (*runner.OWNING, before)).fetchall()
         beats = {}
         selected, declined = [], []
