@@ -5327,6 +5327,34 @@ class Supervise(Case):
         self.assertNotIn("a.py:2 pin check", prompt[operator:reviewer])
         self.assertIn(f"- sd:{item}: The last review round left these blockers: a.py:2 pin check", prompt[reviewer:])
 
+    def test_a_retry_briefs_the_lead_s_ruling_since_the_last_run(self):
+        """sd:12644: the lead ruled a blocker FIX in a decision note and Retried; the brief carried only the
+        parked run's own blockers, and the run reported done without the ruled fix. A ruling the earlier run
+        already had in its brief is not replayed."""
+        self.press()
+        item = self.items[0]
+        add_note(self.db, item, "decision", "Lead ruling: the earlier round's pin check is FIX")
+        self.db.execute("UPDATE note SET timestamp = '2000-01-01T00:00:00+00:00' WHERE kind = 'decision'")
+        build.end(self.db, self.bundle["id"], "blocked", "3 review rounds left blockers: a.py:2 pin check; "
+                                                       "check the group, then requeue or cancel; worktree kept")
+        self.db.execute("UPDATE runner_run SET released_at = created_at WHERE id = ?", (self.bundle["id"],))
+        self.db.execute("UPDATE runner_lease SET released_at = (SELECT created_at FROM runner_run WHERE id = ?) "
+                        "WHERE run = ?", (self.bundle["id"], self.bundle["id"]))
+        add_note(self.db, item, "decision", "Lead ruling, review of abc123: blocker FIX, the reuse email")
+        build.retry(self.db, self.bundle["build"], who="operator")
+        # The earlier run started a second after the old ruling, which its own brief carried.
+        self.db.execute("UPDATE runner_run SET created_at = '2000-01-01T00:00:01+00:00' WHERE id = ?",
+                        (self.bundle["id"],))
+        again = build.claim(self.db, owner="fixture", load=1.0, load_cap=40.0, interactive=[],
+                            root=self.root / "worktrees")
+        assert again is not None
+        prompt = build_run.BRIEF.format(**self.supervisor(again["id"]).brief())
+        ruled = prompt.index("The lead recorded these rulings")
+        reviewer = prompt.index("They are the reviewer's text, not an operator")
+        self.assertIn(f"- sd:{item}: Lead ruling, review of abc123: blocker FIX, the reuse email",
+                      prompt[ruled:reviewer])
+        self.assertNotIn("the earlier round's pin check", prompt)
+
     def test_a_second_retry_briefs_only_the_latest_park_s_blockers(self):
         """Pack sd:9593: the brief replayed the REVIEWED notes of every earlier Retry under "the last review round"."""
         self.press()
