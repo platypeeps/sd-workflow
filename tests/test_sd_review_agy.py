@@ -147,6 +147,18 @@ class TheEnvelopeIsReadBack(unittest.TestCase):
         self.assertEqual(result.exit_code, 0)
         self.assertEqual(parsed.findings[0]["summary"], "defect")
 
+    def test_a_raw_line_separator_inside_a_finding_keeps_the_frame(self) -> None:
+        """agy writes U+2028 unescaped; splitting on it would drop the blocker."""
+        finding = {"path": "src.py", "line": 1, "severity": "high", "instances": ["src.py:1"],
+                   "summary": "a\u2028b", "family": "correctness"}
+        init = {"event": "init", "init": {"model": "m"}}
+        result = {"event": "result", "result": {"status": "SUCCESS", "response": "{}",
+                  "structured_output": {"findings": [finding]}}}
+        raw = json.dumps(init) + "\n" + json.dumps(result, ensure_ascii=False) + "\n"
+        _result, parsed = self.answer(raw, expected="m")
+        self.assertIsNotNone(parsed)
+        self.assertEqual(parsed.findings[0]["summary"], "a\u2028b")
+
     def test_an_error_envelope_is_nonzero_even_at_exit_zero(self) -> None:
         result, parsed = self.answer(stream(
             {"conversation_id": "", "status": "ERROR", "response": "",
