@@ -534,9 +534,10 @@ def record_accepted(operation: Any, proposal: dict, proposal_digest: str) -> int
 COMMIT_ID = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 
 
-#: What a finding is, for a carried rebuttal (sd:12739). The rest is wording: sd-review rewrites a repeat's
-#: `evidence` and `text`, adds `prior_blocker` and `prior_review`, and a reader may cite another `line`, so a
-#: match on every field never held. `same_blob` and `context_unchanged` fence the cited code instead.
+#: What a finding is, for a carried rebuttal (sd:12739). The rest is wording: sd-review adds `prior_blocker`
+#: and `prior_review` and rewrites `text`, and a reader may cite another `line`, so a match on every field
+#: never held. `evidence` is the failing input: `seen_inputs` matches it. `same_blob` and `context_unchanged`
+#: fence the cited code.
 IDENTITY = ("path", "summary", "family", "severity", "instances")
 
 
@@ -545,17 +546,35 @@ def finding_identity(finding: dict) -> str:
     return json.dumps({name: finding[name] for name in IDENTITY if name in finding}, sort_keys=True, default=repr)
 
 
-def same_finding(old: Any, new: Any) -> bool:
-    """sd:11974, sd:12739. One finding twice: path, summary, family, severity and instances equal, exactly.
+def evidence_lines(value: Any) -> set[str] | None:
+    """The non-blank lines of `evidence`, exact; none for no evidence; None for a value that is not text."""
+    if value is None:
+        return set()
+    return {line for line in value.splitlines() if line.strip()} if isinstance(value, str) else None
 
-    Folding whitespace made `f(' ')` equal `f('')` (review rounds 4 and 5), so the comparison is exact;
-    another failing input in the evidence of a finding on an unchanged file is the same rebutted finding
-    (sd:12739). A finding with no path or no summary is none.
+
+def seen_inputs(old: dict, new: dict) -> bool:
+    """sd:12739 review. Whether every evidence line of `new` is one of `old`'s, exactly: sd-review merges a
+    repeat's evidence from the lines a rebuttal saw, while a new line is a failing input it never answered.
+    Evidence that is not text matches only itself."""
+    before, after = evidence_lines(old.get("evidence")), evidence_lines(new.get("evidence"))
+    if before is None or after is None:
+        return json.dumps(old.get("evidence"), sort_keys=True, default=repr) == json.dumps(
+            new.get("evidence"), sort_keys=True, default=repr)
+    return after <= before
+
+
+def same_finding(old: Any, new: Any) -> bool:
+    """sd:11974, sd:12739. One finding twice: path, summary, family, severity and instances equal, exactly,
+    and no failing input the first did not show (`seen_inputs`).
+
+    Folding whitespace made `f(' ')` equal `f('')` (review rounds 4 and 5), so each comparison is exact.
+    A finding with no path or no summary is none.
     """
     return (isinstance(old, dict) and isinstance(new, dict)
             and isinstance(new.get("path"), str) and bool(new["path"])
             and isinstance(new.get("summary"), str) and bool(new["summary"].strip())
-            and finding_identity(old) == finding_identity(new))
+            and finding_identity(old) == finding_identity(new) and seen_inputs(old, new))
 
 
 def same_blob(root: pathlib.Path, old: str, new: str, path: str) -> bool:
