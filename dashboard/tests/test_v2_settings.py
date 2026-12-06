@@ -212,7 +212,7 @@ class ThePluginSettings(BrowserSession):
 
     def setUp(self):
         super().setUp()
-        tmp = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        tmp = self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         (tmp / "bin").mkdir()
         sd = pack_library().parent / "bin" / "sd"
         (tmp / "bin" / "sd").write_text(f'#!/bin/sh\nexec python3 "{sd}" "$@"\n', encoding="utf-8")
@@ -242,6 +242,19 @@ class ThePluginSettings(BrowserSession):
                          [("aa.folder", "aa", None, "database", None), ("aa.mode", "aa", None, "database", ["fast", "slow"]),
                           ("bb.folder", "bb", None, "database", None), ("bb.mode", "bb", None, "database", ["fast", "slow"])])
         self.assertEqual(doc["plugins"][0]["description"], "Where alpha writes.")
+
+    def test_one_plugins_stale_value_leaves_the_other_plugins_keys(self):
+        """Lead review of sd:12211: a stored value a plugin's updated manifest refuses blanked every plugin's keys."""
+        status, _, answer = self.post("/api/settings/plugin", {"key": "aa.mode", "value": "fast"})
+        self.assertEqual(status, 200, answer)
+        root = self.tmp / "alpha"
+        manifest = json.loads((root / "sd-plugin.json").read_text())
+        manifest["config"]["mode"]["pattern"] = "quick|slow"
+        (root / "sd-plugin.json").write_text(json.dumps(manifest), encoding="utf-8")
+        subprocess.run(["sd", "plugin", "update", str(root)], capture_output=True, text=True)
+        doc = self.read()
+        self.assertEqual(sorted({k["prefix"] for k in doc["plugins"] or []}), ["bb"])
+        self.assertIn("aa:", doc["plugins_reason"])
 
     def test_a_value_the_pattern_refuses_is_a_400_and_a_good_one_reads_back(self):
         status, _, answer = self.post("/api/settings/plugin", {"key": "aa.folder", "value": "Not-Lower"})

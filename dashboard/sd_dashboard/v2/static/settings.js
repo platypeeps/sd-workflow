@@ -64,7 +64,9 @@ function sections(S) {
     for (const [id, section] of Object.entries(SECTIONS)) {
       KEYS[id] = doc[id] || [];
       put(document.getElementById(id), html`${KEYS[id].map(k => row(k, section.name(k)))}`);
-      document.getElementById(`${id}-note`).textContent = doc[id] ? section.ok : `Not read: ${doc[`${id}_reason`] || doc.reason}.`;
+      // A read section can still name a part it skipped (one plugin's keys): the note says both.
+      document.getElementById(`${id}-note`).textContent = doc[id] ? section.ok + (doc[`${id}_reason`] ? ` Not read: ${doc[`${id}_reason`]}.` : '')
+        : `Not read: ${doc[`${id}_reason`] || doc.reason}.`;
     }
     for (const [key, text] of Object.entries(said)) { const out = document.getElementById(`f-${key}-out`); if (out) out.textContent = text; }
   }

@@ -96,17 +96,25 @@ def _row(key: str, spec: dict) -> dict:
             "choices": pattern.split("|") if CHOICES.fullmatch(pattern) else None}
 
 
-def _plugins() -> list[dict]:
-    """Each registered plugin's declared keys, by prefix then key, each named `<prefix>.<key>` (sd:12087)."""
-    rows = []
+def _plugins() -> tuple[list[dict], str]:
+    """Each registered plugin's declared keys, by prefix then key, each named `<prefix>.<key>` (sd:12087), and why
+    any plugin's keys were not read: one plugin's unreadable list (a stored value its new manifest refuses) leaves
+    the others' controls, as a bad one blanked every plugin's (sd:12211 lead review)."""
+    rows, failed = [], []
     entries = [e for e in _listed("plugin", "list", shape=list) if isinstance(e, dict)]
     for prefix in sorted({e["prefix"] for e in entries if isinstance(e.get("prefix"), str) and e.get("config")}):
-        listed = _listed("config", "list", prefix)
-        for key, spec in sorted(listed.items()):
-            if not isinstance(spec, dict) or spec.get("source") not in ("database", "file", "default"):
-                raise ValueError(f"sd config list {prefix} --json gives no {prefix}.{key} with its source")
-            rows.append({**_row(f"{prefix}.{key}", spec), "prefix": prefix})
-    return rows
+        try:
+            listed = _listed("config", "list", prefix)
+            found = []
+            for key, spec in sorted(listed.items()):
+                if not isinstance(spec, dict) or spec.get("source") not in ("database", "file", "default"):
+                    raise ValueError(f"sd config list {prefix} --json gives no {prefix}.{key} with its source")
+                found.append({**_row(f"{prefix}.{key}", spec), "prefix": prefix})
+        except ValueError as error:
+            failed.append(f"{prefix}: {error}; fix it with `sd config set {prefix}.<key> <value>`")
+            continue
+        rows += found
+    return rows, "; ".join(failed)
 
 
 def _fleet() -> list[dict]:
@@ -127,7 +135,8 @@ def document(*, now: str) -> dict:
     except ValueError as failed:
         doc = {"read": now, "fleet": None, "reason": str(failed)}
     try:
-        return {**doc, "plugins": _plugins(), "plugins_reason": ""}
+        plugins, reason = _plugins()
+        return {**doc, "plugins": plugins, "plugins_reason": reason}
     except ValueError as failed:
         return {**doc, "plugins": None, "plugins_reason": str(failed)}
 
