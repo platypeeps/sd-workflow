@@ -297,10 +297,9 @@ MERGE_WAIT_SECONDS = 2100
 #: The pauses before each in-place retry of a merge GitHub failed transiently (sd:12215):
 #: a merge sent to the queue's back for an HTTP 500 waited hours behind eight entries.
 MERGE_RETRY_PAUSES = (30, 90, 180)
-#: The lane-run cron job's JOB_TIMEOUT, at which it TERMs the runner (sd:3287).
-JOB_SECONDS = 120 * 60
-#: The longest entry seen, claim to end: a gate that timed out at one hour took 61 to 64 minutes (sd:3481).
-ENTRY_SECONDS = 65 * 60
+#: The lane-run cron job's JOB_TIMEOUT, at which it TERMs the runner (sd:3287); 180m since the gate's
+#: bound became a setting up to `sd_lib.GATE_CHECK_MAX` (sd:12683).
+JOB_SECONDS = 180 * 60
 #: How long a stopped run waits for its cancelled speculative gate, once after
 #: SIGTERM and once after SIGKILL (sd:3361).
 CANCEL_SECONDS = 10
@@ -439,7 +438,15 @@ BUSY_REFUSAL = re.compile(r"^repo-sync\.sh refresh: refused, nothing moved: stil
 #: After this long a run starts no new entry (sd:3287): one started just inside it, the longest entry seen,
 #: then `make post-merge` and five minutes of the run's own reads and landings end before the job TERMs the
 #: runner. A 55-minute budget assumed 30 to 45 minutes an entry, and runners died mid-merge (sd:3481).
-RUN_BUDGET_SECONDS = JOB_SECONDS - ENTRY_SECONDS - POST_MERGE_SECONDS - 5 * 60
+def entry_seconds(environ: Mapping[str, str] | None = None) -> int:
+    """The longest entry, claim to end: its gate's bound and five minutes. A gate that timed out at one hour
+    took 61 to 64 minutes (sd:3481); the bound is the setting `sd.gate_check_seconds` (sd:12683)."""
+    return sd_lib.gate_check_seconds(environ) + 5 * 60
+
+
+def run_budget_seconds(environ: Mapping[str, str] | None = None) -> int:
+    """After this long a run claims no new entry; above 0 while the gate's bound is at most `GATE_CHECK_MAX`."""
+    return JOB_SECONDS - entry_seconds(environ) - POST_MERGE_SECONDS - 5 * 60
 #: A claim's lease beyond its prepare's bound: the checkout before it and the writes after (sd:3481).
 LEASE_SLACK_SECONDS = 1800
 #: The bound on the screenshots of a branch's changed dashboard pages, inside that slack (sd:6728).
@@ -6331,7 +6338,7 @@ def run_lane(root: pathlib.Path, environ: dict[str, str], ship: Ship = default_s
     it tries the lane root once: `other_lanes_idle` holds that root while
     the serving tree or the tools checkout moves, and then the runner runs
     nothing (sd:3273). Once `clock` passes `deadline`, by default
-    `RUN_BUDGET_SECONDS` from now, it claims no next entry and says so in
+    `run_budget_seconds()` from now, it claims no next entry and says so in
     `stopped`; an entry it started still finishes (sd:3287). So does a run
     a refresh waits on (`refresh_waiting`, sd:11207). A stopped run
     cancels its speculative gates (`SpeculativeGate.cancel_gate`) rather than wait
@@ -6354,7 +6361,7 @@ def run_lane(root: pathlib.Path, environ: dict[str, str], ship: Ship = default_s
         ran: list[dict[str, Any]] = []
         answer: dict[str, Any] = {"ran": ran, **settle_checkout(root, queue)}
         gates: list[SpeculativeGate] = []
-        deadline = clock() + RUN_BUDGET_SECONDS if deadline is None else deadline
+        deadline = clock() + run_budget_seconds(environ) if deadline is None else deadline
 
         def term_gate() -> None:
             for held in gates:
@@ -6529,8 +6536,8 @@ def remaining(deadline: float, cap: float) -> float:
 def slot_wait_seconds(deadline: float, now: float) -> int:
     """Prepare's `--slot-timeout`: the whole seconds from `now` to the run's `deadline`, 1 to `GATE_SLOT_SECONDS`.
 
-    An entry claimed by `deadline` still has `ENTRY_SECONDS` to end before
-    the job's TERM (`RUN_BUDGET_SECONDS`), so a slot wait inside the budget
+    An entry claimed by `deadline` still has `entry_seconds()` to end before
+    the job's TERM (`run_budget_seconds()`), so a slot wait inside the budget
     left keeps it there (pack sd:7412). `sd-check` takes no 0; an unknown or
     spent budget (NaN, past, infinite clock) waits 1 s.
     """
@@ -6734,7 +6741,7 @@ def run_hosted(environ: dict[str, str], ship: Ship = default_ship, gate: Gate = 
     (`run_lane` answers `busy`), and a refusal in one lane leaves the next to run.
     Every other checkout here, hosted or not, has its dead holders reclaimed
     under its runner lock (sd:3282). The lanes share
-    one run budget, `RUN_BUDGET_SECONDS` from the start (sd:3287), and the
+    one run budget, `run_budget_seconds()` from the start (sd:3287), and the
     lane that waited longest runs first (`longest_waiting_first`, sd:3481).
     `start` starts each lane (`run_parallel`): the CLI passes `child_lane`; by
     default a lane runs here, to its end, before the next starts. While the
@@ -6749,7 +6756,7 @@ def run_hosted(environ: dict[str, str], ship: Ship = default_ship, gate: Gate = 
     kept this run alive past its budget, and launchd starts no tick of a
     job while a run lives, so every other lane waited (pack sd:9668).
     """
-    deadline = clock() + RUN_BUDGET_SECONDS
+    deadline = clock() + run_budget_seconds(environ)
     skipped = {pathlib.Path(path).expanduser().resolve() for path in skip}
     imported = sd_lib.import_sd_db()
     if imported.module is None:
@@ -7342,7 +7349,7 @@ def mine(connection: Any, repository: str, keys: list[str], session: str
          ) -> dict[int, tuple[Any, Any, dict[str, Any]]]:
     """Each item of this repository whose build `session` started last, or that a lane entry `session` enqueued
     carries, with its newest delivering entry, a cancelled one too, whoever enqueued it, this session's newest
-    build of it, and the item's `status` and `parked_at` (`finished`).
+    build of it, and the item's `status` (`finished`).
 
     The session picks the items; each item's entry is then read as `watch_items` reads it: a Retry on Today
     runs `lane retry` with no session, and its merge is the item's end (lead review round 4 of sd:11249).
@@ -7389,7 +7396,7 @@ def mine(connection: Any, repository: str, keys: list[str], session: str
             builds[item] = dict(newest)
     found: dict[int, tuple[Any, Any, dict[str, Any]]] = {}
     for item in dict.fromkeys([*assigned, *queued]):
-        held = connection.execute("SELECT status, parked_at FROM item WHERE id = ?", (item,)).fetchone()
+        held = connection.execute("SELECT status FROM item WHERE id = ?", (item,)).fetchone()
         found[item] = (delivering_entry(connection, repository, item, cancelled=True), builds.get(item),
                        dict(held) if held else {})
     return found
@@ -7463,7 +7470,7 @@ def design_holds(entry: dict[str, Any] | None, build: dict[str, Any] | None) -> 
 
 def finished(entry: dict[str, Any] | None, build: dict[str, Any] | None, item: dict[str, Any]) -> str | None:
     """What ended an item `--mine` follows with nothing for the lead to do, or None when `item_end` speaks for it
-    (lead review round 6 of sd:11249). `item` holds the item's `status` and `parked_at`.
+    (lead review round 6 of sd:11249). `item` holds the item's `status`, `parked` when parked (sd:11275).
 
     - An item done by hand needs nothing more, whatever its build did; a merge still speaks as a merge.
     - A design's queued row with no code build queued to lead it (`RIDES`) waits on the next one (sd:11813).
@@ -7487,7 +7494,7 @@ def finished(entry: dict[str, Any] | None, build: dict[str, Any] | None, item: d
             return None
         if not result.startswith(ALONE):
             return f"build cancelled: {result or 'no reason recorded'}; finished, not a failure"
-        if result.startswith(SKIPPED_ALONE) or (LEFT_OUT in result and not item.get("parked_at")):
+        if result.startswith(SKIPPED_ALONE) or (LEFT_OUT in result and item.get("status") != "parked"):
             return f"{result}; left its bundle, not a failure"
         return None
     if status == "cancelled":

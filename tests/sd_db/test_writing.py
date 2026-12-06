@@ -204,7 +204,7 @@ class SharedTransitions(WritingCase):
             change_stage(self.db, self.item, "drafting", correct=True, reason="Correction", require_row=True, who="operator")
         with self.assertRaisesRegex(WorkflowError, "ownership"):
             park_piece(self.db, self.item, require_row=True, who="operator")
-        self.assertIsNone(piece_state(self.db, self.item)["item"]["parked_at"])
+        self.assertFalse(piece_state(self.db, self.item)["writing"]["parked"])
         self.assertEqual(self.index.read_bytes(), before)
 
     def test_import_is_idempotent_and_piece_identity_unique(self):
@@ -634,6 +634,28 @@ writing.cutover_pieces(c, sys.argv[2], expected_fingerprint=p['fingerprint'], wh
         self.assertEqual(len(list_pieces(self.db, str(self.repo), include_parked=True)), 2)
         self.cutover()
         self.assertTrue(parked.exists())
+
+    def test_an_import_of_a_parked_piece_to_published_keeps_it_done_and_set_aside(self):
+        """Lead review round 2 of build/sd-3003: a done item does not park, so a parked piece its file moves to
+        published becomes done with its park mark, and one moved back off published parks again."""
+        parked = self.repo / "content-parked/2026/parked/index.md"
+        parked.parent.mkdir(parents=True)
+        parked.write_bytes(self.index.read_bytes())
+        relative = "content-parked/2026/parked/index.md"
+        item = import_piece(self.db, str(self.repo), "2026/parked", path=relative, who="operator")["item"]["id"]
+
+        def row():
+            return self.db.execute("SELECT * FROM item WHERE id = ?", (item,)).fetchone()
+
+        self.assertEqual(row()["status"], "parked")
+        parked.write_text(parked.read_text().replace("status: review", "status: published"))
+        import_piece(self.db, str(self.repo), "2026/parked", path=relative, who="operator")
+        self.assertEqual((row()["status"], writing.piece_parked(row())), ("done", True))
+        parked.write_text(parked.read_text().replace("status: published", "status: review"))
+        import_piece(self.db, str(self.repo), "2026/parked", path=relative, who="operator")
+        self.assertEqual((row()["status"], writing.piece_parked(row()), "piece_park" in (row()["fields"] or "")),
+                         ("parked", True, False))
+        self.assertEqual(json.loads(row()["fields"])["park"]["from"], "in_progress")
 
 
 TEMPLATE = ('---\ntitle: ""\ntype: blog        # blog | research | article\nstatus: idea       # idea | drafting\n'

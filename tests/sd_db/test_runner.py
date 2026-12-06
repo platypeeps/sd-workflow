@@ -49,6 +49,17 @@ class Queue(unittest.TestCase):
             self.claim(legacy)
         self.assertEqual(runner.active_runs(self.db), [])
 
+    def test_a_parked_item_keeps_the_guard_of_the_status_it_holds(self):
+        """sd:11275 review: parking a ready_to_send item let a run queue against work awaiting delivery
+        without the explicit reopen; the guard reads the status the park holds."""
+        from sd_db import build
+        item = self.items[0]
+        self.db.execute("UPDATE item SET status = 'ready_to_send' WHERE id = ?", (item,))
+        self.assertTrue(build.park(self.db, item, ("ready_to_send",), "2026-12-04T00:00:00+00:00", "Parked: hold"))
+        with self.assertRaisesRegex(runner.RunnerRefused, 'is ready_to_send; reopen it explicitly'):
+            runner.enqueue(self.db, [item], who='operator')
+        self.assertEqual(self.db.execute('SELECT COUNT(*) FROM build').fetchone()[0], 0)
+
     def test_duplicate_branch_selection_is_atomic(self):
         self.db.execute('UPDATE item SET branch = ? WHERE id = ?', ('work/0',self.items[1]))
         with self.assertRaisesRegex(runner.RunnerRefused, 'share'):
