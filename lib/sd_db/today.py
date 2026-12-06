@@ -455,7 +455,8 @@ def landing(connection: sqlite3.Connection, *, repos: Iterable[str | None] | Non
     and `gate`, the machine's gate slots.
 
     An entry carries `entry` (its lane id), `repository` (GitHub `owner/name`),
-    `status`, `step`, `place` and `since`. Newest is by the order the hub took
+    `status`, `step`, `place`, `since` and `why`: what a prepared entry's item
+    waits on (`_wait_reason`), written after the entry's enqueue, else "". Newest is by the order the hub took
     the entries in, as `sd_lane.newest_entry` reads it; an entry of a done
     item shows only while it is still queued. `place` counts the
     repository's running and pending entries by position. `since` is when
@@ -509,8 +510,8 @@ def landing(connection: sqlite3.Connection, *, repos: Iterable[str | None] | Non
             if entry.get("status") != "merged"
             and (entry.get("status") not in FAILED_LANE or closed.get(key, 0) < first)]
     items = {row["id"]: row for row in connection.execute(
-        f"SELECT id, title, status FROM item WHERE id IN ({', '.join('?' for _ in live)})",
-        [entry.get("item") for entry in live]).fetchall()}
+        f"SELECT item.id, item.title, item.status, {_WAIT_COLUMNS} FROM item "
+        f"WHERE item.id IN ({', '.join('?' for _ in live)})", [entry.get("item") for entry in live]).fetchall()}
     queued = LANE_ORDER[:2]
     live = [entry for entry in live
             if entry.get("status") in queued or items.get(entry.get("item"), {"status": ""})["status"] != "done"]
@@ -525,7 +526,11 @@ def landing(connection: sqlite3.Connection, *, repos: Iterable[str | None] | Non
         found.append({"id": entry.get("item"), "repo": keys.get(repository.lower()), "entry": entry["id"],
                       "repository": repository, "status": entry.get("status"), "step": entry.get("step"),
                       "place": place, "since": entry.get("started_at") or entry["queued_at"],
-                      "title": row["title"] if row is not None else entry.get("title", "")})
+                      "title": row["title"] if row is not None else entry.get("title", ""),
+                      # A prepared entry waits on its merge: what the item waits on, which Blocked leaves to this
+                      # row (sd:12275). A moving entry's older wait is stale.
+                      "why": (_wait_reason(row, after=entry["queued_at"]) or "")
+                      if row is not None and entry.get("status") == "prepared" else ""})
     rank = {status: index for index, status in enumerate(LANE_ORDER)}
     found.sort(key=lambda entry: rank.get(str(entry["status"]), len(rank)))
     return {"entries": found, "gate": _gate(gate), "unread": unread}
@@ -545,7 +550,7 @@ def queues(connection: sqlite3.Connection, *, repos: Iterable[str | None] | None
     operator's step, which Suggested offers instead (sd:12010). Build is each queued, running or blocked build:
     `detail` is its newest run's step, or the reason the run ended. Lane is
     `landing`'s entries (`lane`, when the caller read it already), with the
-    step a stopped entry stopped at and `place` for a queued one.
+    entry's `why`, else the step a stopped entry stopped at, and `place` for a queued one.
     """
     keep = _keep(repos)
     built = builds(connection, repos=keep)
@@ -563,7 +568,8 @@ def queues(connection: sqlite3.Connection, *, repos: Iterable[str | None] | None
                "since": row["since"]} for row in built]
     entries = (lane if lane is not None else landing(connection, repos=keep))["entries"]
     found += [{"queue": "lane", "id": entry["id"], "repo": entry["repo"], "title": entry["title"],
-               "status": entry["status"], "detail": entry.get("step") or "-", "since": entry["since"],
+               "status": entry["status"], "detail": entry.get("why") or entry.get("step") or "-",
+               "since": entry["since"],
                "place": entry["place"]} for entry in entries]
     return found
 
@@ -720,6 +726,37 @@ def suggested(connection: sqlite3.Connection, *, repos: Iterable[str | None] | N
     return found
 
 
+#: An item's newest move to blocked and its newest comment, each with when, which `_wait_reason` reads.
+_WAIT_COLUMNS = """(SELECT body FROM note WHERE note.item = item.id AND note.kind = 'status_change'
+                      AND note.body LIKE '%-> blocked%' ORDER BY note.id DESC LIMIT 1) AS moved,
+                   (SELECT timestamp FROM note WHERE note.item = item.id AND note.kind = 'status_change'
+                      AND note.body LIKE '%-> blocked%' ORDER BY note.id DESC LIMIT 1) AS blocked_at,
+                   (SELECT body FROM note WHERE note.item = item.id AND note.kind = 'comment'
+                     ORDER BY note.id DESC LIMIT 1) AS comment,
+                   (SELECT timestamp FROM note WHERE note.item = item.id AND note.kind = 'comment'
+                     ORDER BY note.id DESC LIMIT 1) AS comment_at"""
+
+
+def _wait_reason(row: Any, after: Any = None) -> str | None:
+    """What an item (`status` and `_WAIT_COLUMNS`) waits on: the reason on its newest move to blocked, else its
+    newest comment when that says it waits; "" for a blocked one that names nothing; None when it waits on nothing.
+
+    With `after`, a source written at or before it, or at no time it can read, names nothing: a lane entry's
+    reason must be newer than its enqueue, or a build's resolved block reads as the merge's wait (sd:12275)."""
+    bound = None if after is None else _parse(after)
+
+    def fresh(stamp: Any) -> bool:
+        written = _parse(stamp) if after is not None else None
+        return after is None or (bound is not None and written is not None and written > bound)
+
+    waiting = row["comment"] if row["comment"] and _WAITING.match(row["comment"]) and fresh(row["comment_at"]) else ""
+    if row["status"] != "blocked" and not waiting:
+        return None
+    moved = row["moved"] if fresh(row["blocked_at"]) else None
+    because = _BLOCKED_BECAUSE.search(moved or "") if row["status"] == "blocked" else None
+    return _first_line(because.group(1) if because and because.group(1).strip() else waiting)
+
+
 def blocked(connection: sqlite3.Connection, *, repos: Iterable[str | None] | None = None) -> list[dict]:
     """Open work items (`reads.WORK_KIND`) that are blocked or whose newest comment says they wait on someone:
     `status`, `why` (the reason on the newest move to blocked, else that comment), `since`. One a live lane
@@ -727,13 +764,9 @@ def blocked(connection: sqlite3.Connection, *, repos: Iterable[str | None] | Non
     where, values = repo_in("item.repo", _keep(repos))
     rows = connection.execute(
         f"""
-        SELECT item.id, item.title, item.status, item.repo,
-               (SELECT body FROM note WHERE note.item = item.id AND note.kind = 'status_change'
-                  AND note.body LIKE '%-> blocked%' ORDER BY note.id DESC LIMIT 1) AS moved,
+        SELECT item.id, item.title, item.status, item.repo, {_WAIT_COLUMNS},
                (SELECT timestamp FROM note WHERE note.item = item.id AND note.kind = 'status_change'
                  ORDER BY note.id DESC LIMIT 1) AS moved_at,
-               (SELECT body FROM note WHERE note.item = item.id AND note.kind = 'comment'
-                 ORDER BY note.id DESC LIMIT 1) AS comment,
                item.updated_at
           FROM item
          WHERE item.status != 'done' AND {WORK_KIND} AND {_unparked_clause(connection)} AND {where}
@@ -744,15 +777,11 @@ def blocked(connection: sqlite3.Connection, *, repos: Iterable[str | None] | Non
     laned = _laned(connection) if rows else set()
     found = []
     for row in rows:
-        if row["id"] in laned:
+        why = None if row["id"] in laned else _wait_reason(row)
+        if why is None:
             continue
-        waiting = row["comment"] if row["comment"] and _WAITING.match(row["comment"]) else ""
-        if row["status"] != "blocked" and not waiting:
-            continue
-        because = _BLOCKED_BECAUSE.search(row["moved"] or "") if row["status"] == "blocked" else None
-        why = because.group(1) if because and because.group(1).strip() else waiting
         found.append({"id": row["id"], "repo": row["repo"], "status": row["status"], "title": row["title"],
-                      "why": _first_line(why), "since": row["moved_at"] or row["updated_at"]})
+                      "why": why, "since": row["moved_at"] or row["updated_at"]})
     return found
 
 
