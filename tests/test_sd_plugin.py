@@ -1726,6 +1726,24 @@ class LifecycleTests(PluginFixture):
         self.assertEqual(kept.returncode, 0, kept.stderr)
         self.assertEqual(self.settings_row("aa.google_account"), "alias")
 
+    def test_remove_on_a_satellite_whose_hub_is_down_still_removes(self) -> None:
+        """Lead review of sd:12211: the completion message read the shared rows from the hub before the local
+        write, so a satellite with its hub down exited 1 and kept the registration. The remove writes first; the
+        rows are read for the message only, and an unanswered read says so and names `sd config unset`."""
+        self.registered()
+        with contextlib.closing(__import__("socket").socket()) as probe:  # a loopback port no one listens on
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
+        hub = self.tmp / "home" / ".config" / "sd" / "hub.json"
+        hub.parent.mkdir(parents=True, exist_ok=True)
+        hub.write_text(json.dumps({"hub": "127.0.0.1", "port": port}), encoding="utf-8")
+        removed = self.run_in("plugin", "remove", "aa", stdin="n\n")
+        self.assertEqual(removed.returncode, 0, removed.stderr)
+        self.assertEqual(self.config()["plugins"], [str(self.beta)])
+        self.assertIn("removed aa", removed.stdout)
+        self.assertIn("could not list the shared settings for aa", removed.stdout)
+        self.assertIn("sd config unset aa.<key>", removed.stdout)
+
     def test_a_remove_cut_off_before_its_write_changes_nothing(self) -> None:
         """The file keys go in the write that drops the registration, and no row is deleted: a cut-off remove
         leaves everything as it was, and a re-run asks again."""

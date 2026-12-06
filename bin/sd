@@ -1652,8 +1652,9 @@ def setting_keys(prefix: str) -> list[str]:
 
 
 def removable_settings(entry: dict[str, object], entries: list[dict[str, object]],
-                       config: dict[str, object]) -> tuple[list[str], dict[str, object]]:
-    """The database rows and `config.<prefix>` keys `remove` may delete for `entry`; it says what it keeps.
+                       config: dict[str, object]) -> tuple[bool, dict[str, object]]:
+    """Whether `entry`'s prefix names settings of its own, and the `config.<prefix>` keys `remove` may delete;
+    it says what it keeps. It reads no database: the remove's write must not wait on the hub (review of sd:12211).
 
     Review of sd:12087: the prefix is read from the manifest now, which may
     have changed since `add`. A prefix another registered root names, or a
@@ -1663,26 +1664,35 @@ def removable_settings(entry: dict[str, object], entries: list[dict[str, object]
     root, prefix = str(entry["root"]), entry.get("prefix")
     if not isinstance(prefix, str):
         print(f"sd: {root}'s manifest does not read, so no settings can be named for it", file=sys.stderr)
-        return [], {}
+        return False, {}
     if not PREFIX_PATTERN.fullmatch(prefix) or prefix in RESERVED_PREFIXES:
         # As `add` refuses it: `sd` would name the core's rows, and `%` every row.
         print(f"sd: {root}'s prefix {prefix!r} is not a plugin prefix, so it names no settings", file=sys.stderr)
-        return [], {}
+        return False, {}
     silent = next((str(e["root"]) for e in entries if e is not entry and not isinstance(e.get("prefix"), str)), None)
     if silent:
         # As `registered` refuses for `add`: a root that names no prefix may own this one.
         print(f"sd: {root} keeps the settings for {prefix}: {silent} does not read, so it may own that prefix; "
               f"remove or repair it first", file=sys.stderr)
-        return [], {}
+        return False, {}
     sharer = next((str(e["root"]) for e in entries if e is not entry and e.get("prefix") == prefix), None)
     if sharer:
         print(f"sd: {root} keeps the settings for {prefix}: {sharer} names that prefix too", file=sys.stderr)
-        return [], {}
+        return False, {}
     for key in sorted(k for k in CORE_SETTINGS if k.startswith(f"{prefix}.")):
         print(f"sd: remove keeps {key}: the core dashboard reads it", file=sys.stderr)
-    rows = [k for k in setting_keys(prefix) if k not in CORE_SETTINGS]
     filed = {k: v for k, v in settings(config, prefix).items() if f"{prefix}.{k}" not in CORE_SETTINGS}
-    return rows, filed
+    return True, filed
+
+
+def shared_rows(prefix: str) -> list[str] | str:
+    """The workflow database's `<prefix>.*` rows `remove` names and keeps, or why they could not be read: the
+    message reads them after the remove's write, best effort, so a hub that does not answer fails no remove."""
+
+    try:
+        return [k for k in setting_keys(prefix) if k not in CORE_SETTINGS]
+    except Exception as error:  # noqa: BLE001 - the remove landed; an unread list is unknown, and said so
+        return f"{type(error).__name__}: {error}" if not isinstance(error, sd_lib.ConfigError) else str(error)
 
 
 def asked(question: str) -> bool:
@@ -1711,7 +1721,7 @@ def plugin_remove(args: argparse.Namespace) -> int:
     entries = described(registry(sd_lib.machine_config(config_path)))
     entry = resolve_plugin(args.name, entries)
     root, prefix = str(entry["root"]), entry.get("prefix")
-    rows, filed = removable_settings(entry, entries, sd_lib.machine_config(config_path))
+    owned, filed = removable_settings(entry, entries, sd_lib.machine_config(config_path))
     count = len(filed)
     delete = bool(count) and asked(f"delete {count} settings for {prefix} from this machine's config?")
     config = sd_lib.machine_config(config_path)
@@ -1726,17 +1736,28 @@ def plugin_remove(args: argparse.Namespace) -> int:
             config.pop(SETTINGS_KEY, None)
     write_config(config, config_path)
     print(f"removed {prefix or root} ({root}); its checkout stays on disk")
+    removed_settings(root, prefix, count=count, delete=delete, owned=owned)
+    print(RESTART)
+    return 0
+
+
+def removed_settings(root: str, prefix: object, *, count: int, delete: bool, owned: bool) -> None:
+    """What `remove`, its write done, did with `prefix`'s settings: the file keys, and the shared rows it keeps,
+    read now, after the write (`shared_rows`)."""
+
     if count and delete:
         print(f"deleted {count} settings for {prefix}")
     elif count:
         print(f"kept {count} settings for {prefix}: they come back with `sd plugin add {shlex.quote(str(root))}`; "
               f"to delete them, add it again and run `sd plugin remove {prefix}` at a terminal")
-    if rows:
+    rows = shared_rows(str(prefix)) if owned else []
+    if isinstance(rows, str):
+        print(f"could not list the shared settings for {prefix} in the workflow database ({rows}); any there "
+              f"stay. To delete one, run on a machine that registers {prefix}: `sd config unset {prefix}.<key>`")
+    elif rows:
         print(f"kept {len(rows)} shared settings for {prefix} in the workflow database: another machine may "
               f"register {prefix} and read them. To delete them, run on a machine that registers {prefix}: "
               + "; ".join(f"`sd config unset {key}`" for key in rows))
-    print(RESTART)
-    return 0
 
 
 # Plugin settings live under one machine-config key, namespaced by prefix,
