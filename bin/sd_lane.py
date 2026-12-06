@@ -587,19 +587,19 @@ def _key_range(prefix: str) -> tuple[str, str]:
 
 
 def stored(connection: Any, repository: str) -> list[dict[str, Any]]:
-    """The latest row of each of `repository`'s entry keys, in queue order; older rows are each entry's history."""
-    prefix = f"{KEY_PREFIX}{repository}:"
-    rows = connection.execute(
-        "SELECT body FROM state WHERE id IN (SELECT MAX(id) FROM state WHERE kind = 'checkpoint' "
-        "AND key >= ? AND key < ? GROUP BY key)", _key_range(prefix)).fetchall()
-    return sorted((json.loads(row["body"]) for row in rows), key=lambda row: (row.get("position") or 0, row["id"]))
+    """The latest row of each of `repository`'s entry keys, in queue order; older rows are each entry's history.
+
+    `sd_db.workflow.lane_stored` reads them, so an edit of a hotfix mark reads the lane the same way."""
+    require_sd_db()
+    from sd_db.workflow import lane_stored  # noqa: PLC0415
+    return lane_stored(connection, repository)
 
 
 def store(connection: Any, repository: str, entry: dict[str, Any]) -> None:
+    """A new row of `entry` under its key (`sd_db.workflow.lane_store`)."""
     require_sd_db()
-    from sd_db.writes import now  # noqa: PLC0415
-    connection.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
-                       (f"{KEY_PREFIX}{repository}:{entry['id']}", now(), json.dumps(entry, sort_keys=True)))
+    from sd_db.workflow import lane_store  # noqa: PLC0415
+    lane_store(connection, repository, entry)
 
 
 def update(queue: Queue, change: Callable[[list[dict[str, Any]]], Any],
@@ -783,7 +783,8 @@ def add_entry(queue: Queue, entry: dict[str, Any],
 
     `guard` reads the entries, `check(connection)` the hub database (`update`). An entry whose item carries a
     hotfix mark, read in the same transaction, records it and goes first among the pending entries, behind the
-    hot entries already there in their order (`place_hot`); a running entry is not pending and keeps its claim.
+    hot entries already there in their order (`sd_db.workflow.place_marked`, which an edit of the mark also runs);
+    a running entry is not pending and keeps its claim.
     Every pending entry's mark is read again there, so one whose mark was turned off no longer leads.
     """
     hub: dict[str, Any] = {}
@@ -802,43 +803,11 @@ def add_entry(queue: Queue, entry: dict[str, Any],
             if row.get("item") == entry["item"] and TRAIN_SENT in row:
                 entry[TRAIN_SENT] = row.pop(TRAIN_SENT)
         entries.append(entry)
-        pending = [row for row in entries if row.get("status") == "pending"]
-        marks = hotfix_marks(hub["connection"], [row.get("item") for row in pending])
-        for row in pending:
-            row.pop("hotfix", None)
-            if mark := marks.get(row["item"]):
-                row["hotfix"] = mark
-        if entry.get("hotfix"):
-            place_hot(entries, entry)
+        from sd_db.workflow import place_marked  # noqa: PLC0415 -- `read_mark` required sd_db
+
+        place_marked(hub["connection"], entries, entry)
         return entry
     return update(queue, append_last, read_mark)
-
-
-def hotfix_marks(connection: Any, items: list[Any]) -> dict[int, str]:
-    """Each item's hotfix mark, `hot` or `super`, from the hub's item rows; an item with no row or no mark is
-    absent. A read that fails raises, as every hub read in the transaction does: the entry is not queued."""
-    require_sd_db()
-    from sd_db.workflow import item_hotfix  # noqa: PLC0415
-
-    ids = sorted({item for item in items if type(item) is int})
-    rows = connection.execute(f"SELECT id, fields FROM item WHERE id IN ({', '.join('?' for _ in ids)})",
-                              ids).fetchall() if ids else []
-    return {row["id"]: mark for row in rows if (mark := item_hotfix(row))}
-
-
-def place_hot(entries: list[dict[str, Any]], entry: dict[str, Any]) -> None:
-    """Move pending `entry` behind the hot entries that lead the pending ones, keeping their positions as slots.
-
-    The pending entries are reordered among their own positions, as `move` does; finished and running ones
-    keep theirs. A hot entry an operator moved down no longer leads, so a later one goes ahead of it."""
-    rows = sorted((row for row in entries if row.get("status") == "pending"),
-                  key=lambda row: (int(row.get("position") or 0), str(row.get("id"))))
-    slots = [row.get("position") for row in rows]
-    rows.remove(entry)
-    lead = next((index for index, row in enumerate(rows) if not row.get("hotfix")), len(rows))
-    rows.insert(lead, entry)
-    for row, slot in zip(rows, slots, strict=True):
-        row["position"] = slot
 
 
 def enqueue_entry(worktree: pathlib.Path, item: int, title: str, body_file: pathlib.Path, environ: dict[str, str], *,

@@ -496,6 +496,26 @@ class Enqueue(Lane):
         self.assertEqual([row["item"] for row in rows], [items[2], items[0], items[1]])
         self.assertEqual([row.get("hotfix") for row in rows], ["hot", None, None])
 
+    def pending(self) -> list[tuple[int, str | None]]:
+        return [(row["item"], row.get("hotfix")) for row in self.entries() if row["status"] == "pending"]
+
+    def test_marking_an_item_whose_entry_is_pending_places_that_entry(self) -> None:
+        """Review of sd:12719 round 2: Hot on an item already in the lane confirmed the mark, but its entry stayed
+        behind ordinary work until the next enqueue. The edit places it as `add_entry` does: behind the hot
+        entries that lead; Off moves a leading entry behind the hot ones still marked."""
+        items = self.register_items(4)
+        queue = self.store()
+        sd_lane.add_entry(queue, {"id": "r", "status": "running", "item": items[3], "branch": "run"})
+        for number, item in enumerate(items[:3]):
+            sd_lane.add_entry(queue, {"id": f"p{number}", "status": "pending", "item": item, "branch": f"b{item}"})
+        self.mark_hot(items[2])
+        self.assertEqual(self.pending(), [(items[2], "hot"), (items[0], None), (items[1], None)])
+        self.mark_hot(items[1])
+        self.assertEqual(self.pending(), [(items[2], "hot"), (items[1], "hot"), (items[0], None)])
+        self.mark_hot(items[2], mark="off")
+        self.assertEqual(self.pending(), [(items[1], "hot"), (items[2], None), (items[0], None)])
+        self.assertEqual(next(row for row in self.entries() if row["id"] == "r")["status"], "running")
+
     def test_hot_entries_go_first_behind_a_running_one_in_enqueue_order(self) -> None:
         """Failure table, enqueue to top: two hot entries keep their enqueue order, ahead of the plain pending
         ones and behind the running one, which keeps its claim and position."""
