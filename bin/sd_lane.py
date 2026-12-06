@@ -2191,7 +2191,7 @@ def cancel(root: pathlib.Path, item: int, environ: dict[str, str], *,
     receipts: list[dict[str, Any]] = []
     order: dict[str, int] = {}
     done: list[bool] = [False]
-    closed: dict[str, tuple[str, str]] = {}  # entry id -> (branch, head) whose pull request closed unmerged
+    closed: dict[str, tuple[str, str, int]] = {}  # entry id -> (branch, head, pull) closed unmerged at that head
 
     def read_first(connection: Any) -> None:
         import sd_ship_squash  # noqa: PLC0415
@@ -2228,9 +2228,10 @@ def cancel(root: pathlib.Path, item: int, environ: dict[str, str], *,
                 try:
                     merge = merged_by_hand(root, row, receipts, done=done[0])
                 except LaneError:
-                    if closed.get(str(row.get("id"))) != (str(row.get("branch")), str(row.get("expected_head"))):
+                    proof = closed.get(str(row.get("id")))
+                    if proof is None or proof[:2] != (str(row.get("branch")), str(row.get("expected_head"))):
                         raise
-                    merge = f"its pull request from {row.get('branch')} closed unmerged"
+                    merge = f"its pull request #{proof[2]} from {proof[0]} closed unmerged at {proof[1]}"
                 row.update(status="cancelled", finished_at=stamp_now(),
                            reason=f"cancelled by the operator on {this_host()}: {merge}")
             return prepared[-1]
@@ -2250,25 +2251,60 @@ def cancel(root: pathlib.Path, item: int, environ: dict[str, str], *,
     return {**row, "note": noted} if noted else row
 
 
-def closed_unmerged(root: pathlib.Path, entries: list[dict[str, Any]], item: int) -> dict[str, tuple[str, str]]:
-    """`item`'s prepared entries whose branch's pull requests GitHub shows all closed and none merged (sd:12634).
+def closed_unmerged(root: pathlib.Path, entries: list[dict[str, Any]], item: int) -> dict[str, tuple[str, str, int]]:
+    """`item`'s prepared entries whose own pull request GitHub shows closed unmerged (sd:12634).
 
-    Each answers its entry id with the branch and head read, which `cancel`
-    matches again in its write. A read that gives no answer, or a branch
-    with an open or merged pull request, leaves its entry out.
+    Each answers its entry id with the branch, head and pull request read,
+    which `cancel` matches again in its write; `closed_pull` says what proves it.
     """
-    found: dict[str, tuple[str, str]] = {}
+    found: dict[str, tuple[str, str, int]] = {}
     for row in stale_prepared(entries, item):
-        branch = row.get("branch")
-        if not isinstance(branch, str) or not branch:
-            continue
+        branch, head = row.get("branch"), row.get("expected_head")
+        if isinstance(branch, str) and branch and isinstance(head, str):
+            pull = closed_pull(root, branch, head)
+            if pull is not None:
+                found[str(row.get("id"))] = (branch, head, pull)
+    return found
+
+
+def closed_pull(root: pathlib.Path, branch: str, head: str) -> int | None:
+    """The number of a pull request from `branch` closed unmerged at `head`, or at a head that holds it; else None.
+
+    Only proof answers (review of sd:12634): a closed pull request at a head
+    that does not hold the queued one is other work, such as an earlier
+    one; a head this clone cannot read proves nothing; and any pull request
+    from `branch` open or merged, a read that fails, or an element of
+    another shape leaves the entry as it is.
+    """
+    if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", head):
+        return None
+    import sd_ship_remote  # noqa: PLC0415 -- the GitHub client loads only for this read
+    try:
+        api = sd_ship_remote.GitHub(root, sd_ship_remote.slug(lane_git(root, "config", "--get", "remote.origin.url")
+                                                              or ""))
+        found = api.api(f"{api.prefix}/pulls?head={api.repository.split('/')[0]}:{branch}&state=all")
+    except Exception:  # noqa: BLE001 -- any failure is no answer
+        return None
+
+    def pull_shaped(pull: Any) -> bool:
+        return isinstance(pull, dict) and isinstance(pull.get("number"), int) \
+            and isinstance(pull.get("head"), dict) and isinstance(pull["head"].get("ref"), str) \
+            and isinstance(pull["head"].get("sha"), str) and pull.get("state") in ("open", "closed") \
+            and "merged_at" in pull and (pull["merged_at"] is None or
+                                         (isinstance(pull["merged_at"], str) and bool(pull["merged_at"])))
+    if not isinstance(found, list) or not all(pull_shaped(pull) for pull in found):
+        return None
+    pulls = [pull for pull in found if pull["head"]["ref"] == branch]
+    if any(pull["state"] == "open" or pull["merged_at"] for pull in pulls):
+        return None
+    for pull in pulls:
+        sha = pull["head"]["sha"]
         try:
-            state = train_state(root, branch)
+            if sha == head or read_git(root, "merge-base", "--is-ancestor", head, sha, ok=(0, 1)).returncode == 0:
+                return int(pull["number"])
         except LaneError:
             continue
-        if state == "closed":
-            found[str(row.get("id"))] = (branch, str(row.get("expected_head")))
-    return found
+    return None
 
 
 def stale_prepared(entries: list[dict[str, Any]], item: int) -> list[dict[str, Any]]:
