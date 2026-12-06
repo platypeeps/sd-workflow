@@ -358,7 +358,7 @@ def _read(reviewed: str | None, snapshot: dict, artifact: str) -> tuple[str | No
         raise WorkflowError("index.md bytes changed after the caller read them; nothing was recorded or stamped")
     if held != snapshot["hashes"].get(artifact, ""):
         raise WorkflowError(f"{REPORTS[artifact]} changed after the run saved it; nothing was recorded or stamped. "
-                            "Merge the run's candidate by hand, or refresh again")
+                            "Merge the run's candidate by hand or delete it, then refresh again")
     return digest, True
 
 
@@ -417,7 +417,7 @@ def _install(candidate: Path | None, report: Path, data: bytes, held: str) -> No
         _write_report(report, data, held=held)
     except WorkflowError:
         raise WorkflowError(f"{report.name} changed while it was recorded; it is kept, and {candidate.name} too. "
-                            f"Merge {candidate.name} by hand, or refresh again") from None
+                            f"Merge {candidate.name} by hand or delete it, then refresh again") from None
     candidate.unlink(missing_ok=True)
 
 

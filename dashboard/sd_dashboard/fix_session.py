@@ -296,7 +296,7 @@ def start(connection, item: int, *, expected_revision: str, who: str, grill: str
         # A builder session builds the item, so it waits as the Build does (pack sd:9570, sd:11231).
         if session == "builder" and (waiting := build.paused(connection, item)):
             raise workflow.WorkflowError(f"item {item} {waiting}; Fix starts no builder until then")
-        folder = "content-parked" if (row.get("path") or "").startswith("content-parked/") else "content"
+        folder = _folder(row)
         # Before any session can write: the last report, which may hold the operator's corrections, is kept.
         backup, held = _save_report(row, refresh) if refresh else ("", "")
         pane = _launch(directory, f"sd-{item}", prompt(row["kind"], item, grill=grill, apply=apply, refresh=refresh,
@@ -370,6 +370,20 @@ def _refreshable(connection, row: dict, notes: list[dict], gate: str) -> tuple[s
     if started := refreshing(notes, files, gate):
         raise workflow.WorkflowError(f"a {gate} refresh is running since {started}; wait for its session to finish "
                                      f"or close it, or {RUNNING // 60} minutes after the start")
+    # A refused install keeps the run's candidate for the operator to merge, and every run writes the same path, so a
+    # new run would overwrite it (build/sd-3113 lane review). A probe that fails is not an absent file.
+    name = REFRESH[gate][0]
+    shown = f"{_folder(row)}/{row['piece']}/.{name}.refresh"
+    try:
+        os.lstat(writing._path(row["repo"], row["piece"], row.get("path")).with_name(f".{name}.refresh"))
+    except (FileNotFoundError, NotADirectoryError):
+        pass
+    except OSError as problem:
+        raise workflow.WorkflowError(f"{shown} was not read, so whether it holds an earlier run's {name} is not "
+                                     f"known; nothing started: {problem}") from problem
+    else:
+        raise workflow.WorkflowError(f"{shown} holds an earlier run's {name}, which a new run would overwrite; "
+                                     f"merge it into the report or delete it, then refresh again")
     snapshot = writing._snapshot(row)
     digest = snapshot["digest"]
     if gate == "factcheck" and not digest:
@@ -380,6 +394,11 @@ def _refreshable(connection, row: dict, notes: list[dict], gate: str) -> tuple[s
     title = writing._headline(row, fields)
     return digest, (f"<!-- reconciled-with-draft: {digest} on {day} gen={row['gate_generation']} index={index} "
                     f"title={title} -->" if digest else ""), index, writing._title(row, fields)
+
+
+def _folder(row: dict) -> str:
+    """The content folder that holds the piece, as the brief names it."""
+    return "content-parked" if (row.get("path") or "").startswith("content-parked/") else "content"
 
 
 def _save_report(row: dict, gate: str) -> tuple[str, str]:

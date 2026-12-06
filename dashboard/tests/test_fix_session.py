@@ -851,6 +851,29 @@ class TheGateRefresh(FixCase):
         self.herdr_lists()
         self.assertEqual(self.fix(item, refresh="research")[0], 200, "an exited session holds no gate")
 
+    def test_a_kept_candidate_refuses_a_new_refresh_of_its_gate(self):
+        """Lane review of build/sd-3113: a refused install keeps the run's `.<report>.refresh` for the operator to
+        merge, and a Retry's session writes that same path. The press is refused, the file named, and its bytes
+        kept, until the operator merges or deletes it."""
+        self.running()
+        item = self.piece()
+        folder = self.work / "content" / "2026" / "fixture"
+        (folder / "research.md").write_text("Research fixture report\n")
+        for gate, name in (("research", "research.md"), ("factcheck", "fact-check.md")):
+            with self.subTest(gate=gate):
+                candidate = folder / f".{name}.refresh"
+                candidate.write_bytes(b"<!-- stamp -->\n\nThe first run's ledger\n")
+                launched = len(self.calls())
+                status, _, said = self.fix(item, refresh=gate)
+                self.assertEqual(status, 400, said)
+                self.assertIn(f"content/2026/fixture/.{name}.refresh holds an earlier run's {name}", said["error"])
+                self.assertIn("merge it into the report or delete it", said["error"])
+                self.assertEqual(candidate.read_bytes(), b"<!-- stamp -->\n\nThe first run's ledger\n")
+                self.assertEqual(len(self.calls()), launched)
+                candidate.unlink()  # the operator merged it: the gate is free again
+                with patch.object(fix_session, "refreshing", lambda *_, **__: None):
+                    self.assertEqual(self.fix(item, refresh=gate)[0], 200)
+
     def test_a_refresh_herdr_cannot_confirm_ended_still_holds_its_gate(self):
         """A failed read is unknown, not an ended session: the gate holds, under `RUNNING`, as before."""
         self.running()
