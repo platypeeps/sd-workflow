@@ -14,7 +14,7 @@
 | `--json` | Emit structured results. |
 | `--reuse-check` | Explicitly reuse eligible full-check evidence; otherwise run the deterministic gate. Never reuses in sd-workflow itself, which tracks no reuse declaration (`.github/sd-check-reuse.json`). |
 | `--gate-check BRANCH` | Branch scope: run the gate as the local gate does against `origin/BRANCH`, leaving a gate receipt for the merge gate; `sd-ship prepare` passes it under `repo.ci = local`. |
-| `--timeout SECONDS` | Set the per-phase timeout for the gate and each provider; unset, the gate gets 3600 and each provider 1800. |
+| `--timeout SECONDS` | Set the per-phase timeout for the gate and each provider; unset, the gate gets 7200 and each provider 1800. |
 
 | Exit | Meaning |
 |---|---|

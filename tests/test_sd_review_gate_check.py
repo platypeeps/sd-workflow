@@ -23,6 +23,10 @@ def git(root: pathlib.Path, *args: str) -> str:
 
 
 class GateBound(ReviewFixture):
+    def test_the_gate_bound_covers_the_slowest_measured_check_twice(self):
+        """sd:12683: a repository's make check took 2536 s idle, and its lane gate timed out at 3600 s twice."""
+        self.assertGreaterEqual(sd_review.sd_lib.GATE_CHECK_SECONDS, 2 * 2536)
+
     def test_without_a_timeout_the_gate_gets_the_local_gates_bound(self) -> None:
         self.assertEqual(sd_review.gate_seconds(namespace(timeout=None)), sd_review.sd_lib.GATE_CHECK_SECONDS)
         self.assertEqual(sd_review.phase_seconds(namespace(timeout=None)), sd_review.DEFAULT_TIMEOUT_SECONDS)

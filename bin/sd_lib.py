@@ -1465,7 +1465,9 @@ LOCAL_GATE_CONTEXT = "sd/local-gate"
 #: gate and `sd-review`'s check both hand it to `sd-check --timeout` (sd:2041).
 #: `sd-check`'s own 900-second default is for an interactive run; a gate that
 #: builds its environment on a loaded machine ran past 900 s, and past 1800 s.
-GATE_CHECK_SECONDS = 3600
+#: One repository's whole check took 2536 s on an idle machine, so the lane's
+#: fresh, loaded gate ran past 3600 s twice (sd:12683): twice that idle run.
+GATE_CHECK_SECONDS = 7200
 #: How long `sd gate check` queues for a gate slot, apart from that bound (sd:2607).
 GATE_SLOT_SECONDS = 4 * 3600
 
