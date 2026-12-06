@@ -113,6 +113,18 @@ class ThreatModelTests(RepeatFixture):
                     self.assertNotIn("Threat model:", prompt)
                     self.assertNotIn("outside this threat model", prompt)
 
+    def test_every_prompt_rates_rare_timing_and_odd_setups_advisory(self) -> None:
+        # sd:12660: with or without a threat-model line, a rare-timing or
+        # odd-setup finding that loses no data and leaks no secret blocks nothing.
+        for lines in ((), (f'threat-model: "{THREAT}"',)):
+            with self.subTest(lines=lines):
+                self.local_block(self.root, *lines)
+                prompts, _result, _stderr = self.prompts()
+                for prompt in prompts:
+                    self.assertIn(sd_review.OUT_OF_MODEL_RULE, prompt)
+                    self.assertIn("rare timing", prompt)
+                    self.assertIn("odd setup", prompt)
+
     def test_a_huge_threat_model_is_cut_to_its_bound(self) -> None:
         self.local_block(self.root, "threat-model: " + "word " * 5000 + "TAIL")
         rendered = sd_review.local_conventions(self.root)
