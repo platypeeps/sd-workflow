@@ -4160,20 +4160,17 @@ def rides_elsewhere(connection, item: int, branch: str | None) -> bool:
 
 
 def held_elsewhere(connection, item: int, branch: str) -> bool:
-    """Whether a lane entry on a branch other than `branch` holds `item`'s work: a live one, or that branch's newest
-    uncancelled entry failed or skipped, which waits on its Retry or Fix (lead review of sd:12374). `branch`'s own
-    entries are the bundle's: its failed one is the split's and holds nothing here. An entry whose branch does not
-    read holds while its status does (fails closed)."""
-    newest: dict[str, str | None] = {}
-    for _key, _first, entry in reads.item_lane_entries(connection, item):
-        status, on = entry.get("status"), entry.get("branch")
-        if not isinstance(on, str):
-            if status in LANE_HOLDS:
-                return True
-            continue
-        if on != branch and status != "cancelled":
-            newest[on] = status
-    return any(status in LANE_HOLDS for status in newest.values())
+    """Whether a lane entry on a branch other than `branch` holds `item`'s work (lead review of sd:12374): only the
+    item's newest uncancelled entry decides, in the lane's own order (`reads.item_lane_entries`, oldest first by the
+    hub's first row). On `branch` itself it is the bundle's, and nothing elsewhere holds: an older entry on another
+    branch ended before it. Elsewhere it holds while live, failed or skipped, waiting on its Retry or Fix. An
+    entry whose branch does not read counts as elsewhere (fails closed)."""
+    standing = [entry for _key, _first, entry in reads.item_lane_entries(connection, item)
+                if entry.get("status") != "cancelled"]
+    if not standing:
+        return False
+    newest = standing[-1]
+    return newest.get("branch") != branch and newest.get("status") in LANE_HOLDS
 
 
 def _send_back(connection, members: list[dict], finding: str, stamp: str, *, who: str, why: str, result: str,

@@ -1082,6 +1082,46 @@ class LaneFix(Fixture):
         self.assertTrue((row["result"] or "").startswith(build.ALONE), dict(row))
         self.assertEqual(item_state(self.connection, rider)["item"]["status"], "in_progress")
 
+    def test_an_older_ended_entry_on_another_branch_holds_nothing(self):
+        """Lead review of sd:12374, order: the lane skipped the bundle on branch A, then took the same items on
+        branch B, which failed. A's skipped entry is older; only the newest uncancelled entry decides, and it is
+        B's own. Fix and a conflict rebuild send the whole bundle back; neither reads A as a hold."""
+        for conflict in (False, True):
+            with self.subTest(conflict=conflict):
+                with self.connection:  # each pass claims a bundle of its own
+                    self.connection.execute("UPDATE build SET status = 'cancelled' WHERE status = 'queued'")
+                items = [self.ready(), self.ready()]
+                self.hand_entry(f"e-old-{items[0]}", items[0], f"old/sd-{items[0]}", "skipped", items)
+                run = self.claimed(items)
+                build.write(self.connection, run["id"], step="enqueuing")
+                self.assertTrue(build.enqueued(self.connection, run["id"]))
+                self.hand_entry(f"e-failed-{items[0]}", items[0], run["branch"], "failed", items)
+                reason = (f"lane entry e-failed-{items[0]} failed: merging origin/main into {run['branch']} conflicts"
+                          if conflict else "local review blocking: 1/1 completed")
+                self.assertTrue(build.lane_failed(self.connection, build.run(self.connection, run["id"]), reason))
+                if not conflict:
+                    self.assertEqual(sorted(build.lane_fix(self.connection, run["id"], "fix it", who="operator")),
+                                     items)
+                self.assertEqual(sorted(row["item"] for row in self.connection.execute(
+                    "SELECT item FROM build WHERE status = 'queued' AND scope = 'build'")), items)
+
+    def test_a_split_member_whose_older_entry_ended_elsewhere_builds_alone(self):
+        """Lead review of sd:12374, order, the press: the member left behind once sat in a bundle the lane skipped
+        on another branch, and its newest entry is the failed bundle's own. That older entry holds nothing, so the
+        press builds it alone, as when it had no older entry."""
+        lead, rider, left = items = [self.ready(), self.ready(), self.ready()]
+        self.hand_entry(f"e-old-{left}", left, f"old/sd-{left}", "skipped")
+        run = self.claimed(items)
+        build.write(self.connection, run["id"], step="enqueuing")
+        self.assertTrue(build.enqueued(self.connection, run["id"]))
+        self.hand_entry(f"e-failed-{lead}", lead, run["branch"], "failed", items)
+        self.assertTrue(build.lane_failed(self.connection, build.run(self.connection, run["id"]),
+                                          "local review blocking: 1/1 completed"))
+        self.hand_entry(f"e-split-{lead}", lead, f"lead/sd-{lead}", "pending", [lead, rider])
+        queued = build.queue_again(self.connection, [left], who="operator", finding="")
+        self.assertEqual([row["item"] for row in queued], [left])
+        self.assertNotIn(run["build"], [row["id"] for row in queued], "a fresh build, not the bundle's")
+
     def test_fix_is_off_for_a_branch_no_build_run_holds_and_for_a_lead_that_moved_on(self):
         self.assertEqual(builds.lane_fix_state(self.connection, "build/night"),
                          {"allowed": False, "reason": "no build run holds branch build/night; send the finding to the "
