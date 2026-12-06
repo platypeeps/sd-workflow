@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 import pathlib
+import posixpath
 import re
 import socket
 import sqlite3
@@ -238,7 +239,7 @@ def untouched_citations(root: pathlib.Path, report: dict, reviewed: str, head: s
     return None if cited is None or changed is None or changed & set(cited) else cited
 
 
-def base_near_branch(root: pathlib.Path, reviewed: str, head: str, base_ref: str) -> bool:
+def base_near_branch(root: pathlib.Path, reviewed: str, head: str, base_ref: str, *, directories: bool = False) -> bool:
     """Whether the base's new commits touch a file the branch touches (sd:1485, sd:12629).
 
     An unchanged patch-id does not show the branch's own files still read
@@ -248,6 +249,11 @@ def base_near_branch(root: pathlib.Path, reviewed: str, head: str, base_ref: str
     (sd:12629), and in a repository whose code sits in one directory every
     merge of main read as near and paid a full re-review. Unanswerable
     reads as near.
+
+    `directories` keeps sd:1485's wider fence, a file in a directory that
+    holds a branch file, for a carry that rests on a ruling: a ruling
+    judged callers a reviewer never read again, and no text match on main's
+    files proves none was added (review of sd:12629, round 3).
     """
     old = sd_lib.git_output(["merge-base", reviewed, base_ref], root)
     new = sd_lib.git_output(["merge-base", head, base_ref], root)
@@ -255,6 +261,9 @@ def base_near_branch(root: pathlib.Path, reviewed: str, head: str, base_ref: str
     own = paths_between(root, new, head) if new else None
     if brought is None or own is None:
         return True
+    if directories:
+        beside = {posixpath.dirname(path) for path in own}
+        return any(path in own or posixpath.dirname(path) in beside for path in brought)
     return bool(brought & own)
 
 
@@ -353,25 +362,6 @@ def passing_lead(connection: Any, record: Any) -> bool:
     return isinstance(record, dict) and (record.get("status") in PASSING_LEAD_REVIEWS or lead_ruled(connection, record))
 
 
-def rulings_hold(root: pathlib.Path, record: dict, reviewed: str, head: str) -> bool:
-    """sd:12629. Whether the rulings a lead pass settled on still judge `head`, a clean merge of main past `reviewed`.
-
-    Only a record that lists its ruled blockers can say: a build's settled pass (`lead_pass`) lists none, so it
-    stays at its head (sd:10919). Main's merge must leave every cited file alone (`untouched_citations`) and add
-    or drop no file naming one (`names_any`): a caller main brings can make a ruled finding true. As the ship's
-    cleared pass is read (`carried_review`, pack sd:10999).
-    """
-    findings = record.get("findings")
-    if not isinstance(findings, list) or not any(
-            isinstance(row, dict) and row.get("disposition") == "blocking" for row in findings):
-        return False
-    cited = untouched_citations(root, record, reviewed, head)
-    changed = paths_between(root, reviewed, head)
-    if not cited or changed is None:
-        return False
-    return not sd_ship_dispositions.names_any(root, (reviewed, head), changed, cited)
-
-
 def lead_review(connection: Any, root: pathlib.Path, repository: str, branch: str, head: str, base: str,
                 binding: dict | None) -> tuple[dict | None, str]:
     """sd:5988. The passing `sd-review --scope branch` pass recorded for `branch` that covers `head`, and why.
@@ -381,8 +371,8 @@ def lead_review(connection: Any, root: pathlib.Path, repository: str, branch: st
     `sd-ship adjudicate` alone (sd:10926) and covers nothing.
 
     It covers `head` when it reviewed `head`, or when `carry_forward` carries
-    it across clean merges of `origin/<base>` alone, a pass settled on rulings
-    only while `rulings_hold` (sd:12629), and only when it diffed
+    it across clean merges of `origin/<base>` alone, never a pass settled on
+    rulings (sd:10919; review of sd:12629), and only when it diffed
     from the reviewed head's fork from `origin/<base>`, as prepare does. A
     record of another subject, of other review tools, or one that selected an automatic Copilot
     review (which only a lane pass requests) covers nothing. A read or a git
@@ -417,16 +407,16 @@ def lead_review(connection: Any, root: pathlib.Path, repository: str, branch: st
         return None, f"it reviewed from {str(record.get('base'))[:12]}, not the fork from origin/{base}"
     if reviewed == head:
         return record, f"the {record['status']} pass of {head[:12]} covers it"
+    # Its rulings judged that tree alone (sd:10919): main's merge may add the caller one said was missing,
+    # and nothing read from the merge proves it did not (review of sd:12629, round 3).
+    if record.get("head_only"):
+        return None, f"the pass of {reviewed[:12]} settled on rulings, which cover that head alone"
     try:
         carried = carry_forward(root, reviewed, head, f"refs/remotes/origin/{base}")
-        ruled = carried is not None and record.get("head_only") and not rulings_hold(root, record, reviewed, head)
     except Refusal:
         return None, f"git could not compare {reviewed[:12]} with {head[:12]}"
     if carried is None:
         return None, f"it changed more than a clean merge of origin/{base} since {reviewed[:12]}"
-    if ruled:
-        return None, (f"the pass of {reviewed[:12]} settled on rulings, and main's merge since may reach what they "
-                      "judged: a file they cite, a file naming one, or blockers the record does not list")
     return ({**record, "carry_forward": carried},
             f"the {record['status']} pass of {reviewed[:12]} covers it; {head[:12]} only merges origin/{base} since")
 
@@ -724,8 +714,8 @@ class SharedReview:
 
         A clean or advisory receipt, or a blocking one its recorded
         dispositions cleared (pack sd:10999) when the merge-in leaves every
-        file its blockers cite alone (`cited_files`) and no file it changes
-        names one (`names_any`, sd:12629: a caller main brought): the rebuttal
+        file its blockers cite alone (`cited_files`) and stays behind the
+        rulings' fence (`ruling_fenced`): the rebuttal
         then answers the same finding at the same lines. Its clearance is read
         again at the new head, each row's test run there. `carry_forward`
         decides; the receipt records what it found, and the output names it.
@@ -744,8 +734,7 @@ class SharedReview:
         carried = carry_forward(self.root, passes[-1]["head"], head, f"refs/remotes/origin/{base}")
         blocked = report.get("status") == "blocking" and not kept
         cited = untouched_citations(self.root, report, carried["from"], head) if carried and blocked else []
-        if carried is None or cited is None or (cited and sd_ship_dispositions.names_any(  # a caller main brought
-                self.root, (carried["from"], head), paths_between(self.root, carried["from"], head) or {""}, cited)):
+        if carried is None or cited is None or (blocked and self.ruling_fenced(carried["from"], head)):
             return False
         carried = {**carried, "recorded_at": self.runtime.clock(), **({"cited": cited} if blocked else {})}
         print(f"sd-ship: {head[:12]} adds only clean merges of origin/{base} to reviewed {carried['from'][:12]}, "
@@ -759,6 +748,13 @@ class SharedReview:
             self.save(reviewed_head=head, review_carry_forward=carried)
             self.check_review(head)
         return True
+
+    def ruling_fenced(self, reviewed: str, head: str) -> bool:
+        """Review of sd:12629. Whether main's merge comes beside a branch file: sd:1485's directory fence, which
+        sd:12629 lifts only for a pass with no ruling. A cleared blocking pass rests on rulings, and they judged
+        callers no reviewer reads again; it carries exactly as far as before sd:12629."""
+        return base_near_branch(self.root, reviewed, head, f"refs/remotes/origin/{self.state.get('base')}",
+                                directories=True)
 
     def carried_clearance(self, head: str, carried: dict | None = None) -> bool:
         """Clear a carried blocking pass at `head` (pack sd:10999); False, and a fresh review, when it fails there.

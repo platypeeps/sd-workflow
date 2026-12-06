@@ -7533,12 +7533,12 @@ roles:
         self.newer_unruled_review()
         self.assert_unruled_refusal(head, calls)
         self.rule_lead_record()
-        # ruled: prepare catches up, and the ruling carries across main's far/ merge (sd:12629)
+        # ruled: prepare catches up, and the ruling covers that head alone, so the merge gets a full review
         with contextlib.redirect_stderr(io.StringIO()) as said:
             result = self.prepare("--catch-up")
-        self.assertEqual(result["review_skipped"], "lead-review", said.getvalue())
-        self.assertIn(f"the ruled pass of {head[:12]} covers it", said.getvalue())
-        self.assertFalse(calls.exists())
+        self.assertEqual(result["phase"], "ready_to_send", said.getvalue())
+        self.assertIn(f"the pass of {head[:12]} settled on rulings", said.getvalue())
+        self.assertTrue(calls.exists())
 
     def test_an_unruled_blocking_lead_review_of_an_older_head_does_not_refuse_a_fix(self):
         calls = self.lead_reviewed_branch()
@@ -7606,19 +7606,16 @@ roles:
         self.assertEqual(refused.exception.workflow["blocker"]["code"], "unruled_blockers")
         self.assertFalse(calls.exists(), "a reader reviewed a head the lead's review blocked")
 
-    def test_a_ruled_lead_review_is_carried_across_a_merge_that_leaves_its_files_alone(self):
-        """sd:12629: the lead's rulings stay with the branch across a merge of main; sd:12211's lane reviewed
-        the merge in full and raised a blocker the lead had ruled, a third time."""
+    def test_a_ruled_lead_review_is_not_carried_across_a_merge(self):
+        """sd:10919; review of sd:12629, round 3: main's far/data.txt names nothing the ruling cites, yet no
+        read of the merge proves it is not the caller the ruling said was missing, so the lane reviews."""
         calls = self.lead_reviewed_branch()
         self.rule_lead_record()
         reviewed = _git(self.root, "rev-parse", "HEAD")
         self.remote.commit_on("main", "far work\n\nAuthored-with: human", files={"far/data.txt": "far\n"})
         _git(self.root, "fetch", "-q", "origin")
         _git(self.root, "merge", "-q", "--no-ff", "-m", "Merge origin/main\n\nAuthored-with: human", "origin/main")
-        with contextlib.redirect_stderr(io.StringIO()) as said:
-            self.assertEqual(self.prepare()["review_skipped"], "lead-review", said.getvalue())
-        self.assertIn(f"the ruled pass of {reviewed[:12]} covers it", said.getvalue())
-        self.assertFalse(calls.exists(), "a reader reviewed again what the lead's rulings cover")
+        self.assert_full_review(calls, f"the pass of {reviewed[:12]} settled on rulings, which cover that head alone")
 
     def test_a_ruled_lead_review_is_not_carried_past_a_merge_into_a_file_it_cites(self):
         calls = self.lead_reviewed_branch()
@@ -7627,8 +7624,7 @@ roles:
         self.remote.commit_on("main", "far work\n\nAuthored-with: human", files={"far/data.txt": "far\n"})
         _git(self.root, "fetch", "-q", "origin")
         _git(self.root, "merge", "-q", "--no-ff", "-m", "Merge origin/main\n\nAuthored-with: human", "origin/main")
-        self.assert_full_review(calls, f"the pass of {reviewed[:12]} settled on rulings, and main's merge since "
-                                       "may reach what they judged")
+        self.assert_full_review(calls, f"the pass of {reviewed[:12]} settled on rulings")
 
     def test_a_build_settled_pass_is_not_carried_across_a_merge(self):
         """sd:12629 review: a build's settled pass lists none of the blockers it ruled, so a merge cannot be

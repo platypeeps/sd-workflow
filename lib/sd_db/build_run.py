@@ -3197,8 +3197,7 @@ class Supervisor:
         pass lane prepare reuses at the same head (sd:10919, pack sd:5988), in the record `sd-review` writes
         for a pass of its own (`sd_lib.lead_review_key`, `record_lead_review`). The lane checks the binding,
         the fork and the head itself, so a report that lacks one records nothing: the lane reviews in full. The record
-        covers `head` alone: it lists none of the blockers it ruled, so no merge can show it leaves them alone
-        (`sd_ship_review.rulings_hold`, sd:10919, sd:12629)."""
+        covers `head` alone: the lane carries no ruled pass across a merge (review of sd:10919)."""
         try:
             report = json.loads(self.out("review").read_text(encoding="utf-8"))
         except (OSError, ValueError):
