@@ -232,6 +232,20 @@ class StatusGuards(WorkflowCase):
             change_status(self.db, state["item"]["id"], "shipped", who="operator")
         self.assertEqual(item_state(self.db, state["item"]["id"]), state)
 
+    def test_ready_names_an_open_waits_on_item(self):
+        """sd:12261, as ruled: the dashboard set an item ready while the item it waits on was open, with no
+        word that no build would start. Ready lands, as triage sets such items ready (sd:12338), and the reply
+        names the wait (`waits`); the press and auto-pickup hold the build. Once that item is done, it names
+        none."""
+        first, second = (self.capture()["item"]["id"] for _ in range(2))
+        edit_item(self.db, second, {"blocked_by": [first]}, who="operator")
+        moved = change_status(self.db, second, "ready", who="operator")
+        self.assertEqual((moved["item"]["status"], moved["waits"]), ("ready", f"waits on sd:{first}"))
+        change_status(self.db, second, "planning", who="operator")
+        change_status(self.db, first, "done", who="operator")
+        moved = change_status(self.db, second, "ready", who="operator")
+        self.assertEqual((moved["item"]["status"], moved.get("waits")), ("ready", None))
+
     def test_work_done_cannot_bypass_delivery_checks(self):
         upsert_repo(self.db, "/repos/work")
         item = create_item(self.db, kind="work", title="Code delivery", repo="/repos/work")

@@ -263,6 +263,19 @@ class AFileTheRepositoryHoldsIsLocated(ReviewRunFixture):
         self.assertIn("codex", result["reviewed_by"], "the premise: the URL reader completed")
         self.assertIsNone(result["covers_from"], "a patch-only pass covers the branch")
 
+    def test_a_url_reader_beside_a_checkout_reader_leaves_the_branch_covered(self) -> None:
+        """sd:12530: at two readers a patch-only second answer voided the pass the checkout reader
+        alone would have recorded. Whoever answered is the review: one whole-file reader covers it."""
+        self.one_reader_per_tier(2)
+        registry = self.registry_home / ".local/share/sd/providers.yaml"
+        registry.write_text(FIXTURE_REGISTRY.replace('codex:  { start: "codex exec", vendor: openai, bill: first,',
+                                                     'codex:  { url: "https://codex.example.test/v1", model: fixture, '
+                                                     'vendor: openai, bill: first, env: [REMOTE_KEY],', 1))
+        client = FakeClient({"codex": chat_answer(json.dumps({"findings": []}))})
+        result = self.review(None, client=client, scope="branch")
+        self.assertEqual(result["reviewed_by"], ["codex", "second"], result["outcomes"])
+        self.assertEqual(result["covers_from"], result["subject"]["base"])
+
     def test_only_a_reader_launched_in_the_checkout_reads_it(self) -> None:
         def entry(**fields) -> sd_review.sd_registry.Provider:
             return sd_review.sd_registry.Provider(name="p", vendor="v", bill="b", **fields)

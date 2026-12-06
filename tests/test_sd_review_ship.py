@@ -379,8 +379,8 @@ class FixReviewTests(ReviewFixture):
                                         self.environment(), self.chatgpt_home())
                 self.assertIsNone(full["covers_from"], "an unrecordable pass covers the branch")
 
-    def test_a_blocking_pass_short_of_its_depth_covers_nothing(self):
-        """Review of sd:9769: a pass one reader short must not seed a chain the lane trusts."""
+    def test_a_blocking_pass_by_the_reader_that_answered_covers_the_branch(self):
+        """sd:12530 replaces sd:9769 here: depth is best effort, so whoever answered is the review."""
         blocker = {"path": "src.py", "line": 1, "summary": "defect", "family": "correctness",
                    "severity": "high", "instances": ["src.py:1"]}
         answered = sd_review.Outcome("codex", sd_review.FINDINGS, (blocker,), "", (), ())
@@ -388,7 +388,8 @@ class FixReviewTests(ReviewFixture):
         result = sd_review.finish_review({"severity_floor": "medium", "requested_reviews": 2, "covers_from": "a" * 40},
                                          [answered, missing], ["codex"])
         self.assertEqual(result["status"], "blocking")
-        self.assertIsNone(result["covers_from"], "a pass one reader short still covers the branch")
+        self.assertEqual((result["requested_reviews"], result["completed_reviews"]), (1, 1))
+        self.assertEqual(result["covers_from"], "a" * 40)
 
     def test_a_pass_short_of_its_policy_depth_covers_nothing(self):
         """Review of sd:9769: `requested_reviews` is capped to the readers left; the shortfall is not a full pass."""
