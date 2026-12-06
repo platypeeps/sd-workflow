@@ -22,6 +22,7 @@ import tempfile
 import threading
 import time
 import unittest
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -157,7 +158,7 @@ class ShipDouble(GitHubDouble):
         head = getattr(pull, "merged_head", None) or pull.head_sha(self.remote)
         return {"number": pull.number, "title": pull.title, "body": pull.body, "user": {"login": pull.author},
                 "state": "closed" if pull.state == "MERGED" else pull.state.lower(),
-                "merged": pull.state == "MERGED", "draft": pull.draft,
+                "merged": pull.state == "MERGED", "draft": pull.draft, "closed_at": getattr(pull, "closed_at", None),
                 "html_url": f"https://github.com/{self.remote.slug}/pull/{pull.number}",
                 "head": {"ref": pull.head, "sha": head, "repo": {"full_name": self.remote.slug}},
                 "base": {"ref": pull.base},
@@ -5197,7 +5198,9 @@ roles:
         """sd:12323: observe drops an old-shape receipt when its own GitHub read says closed and unmerged, in
         one transaction, and stores no reading: a stored one let a reopened pull request lose its receipt
         (review of build/sd-3206). A current receipt, a receipt written in the last `STALE_KEY_AGE`, an open or
-        merged pull request, a no-item record and a receipt saved since the read all stay."""
+        merged pull request, a no-item record and a receipt saved since the read all stay. So does one whose
+        pull request GitHub closed in the last `STALE_KEY_AGE`, by GitHub's own `closed_at`, or with no readable
+        `closed_at`: a closure the operator may still undo (review of build/sd-3206, round 4)."""
         self.prepare()
         key = self.operation("observe").key
         revision, state = receipts.read(self.connection, key)
@@ -5207,8 +5210,9 @@ roles:
             self.connection.execute("UPDATE state SET timestamp = '2026-01-01T00:00:00+00:00' WHERE key = ?", (key,))
             self.connection.commit()
 
-        def observed(shown, phase):
+        def observed(shown, phase, closed_at="2026-01-01T00:00:00Z"):
             self.remote.pull(1).state = shown
+            self.remote.pull(1).closed_at = closed_at if shown == "CLOSED" else None
             result = self.cli("observe")
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertEqual(json.loads(result.stdout)["phase"], phase, shown)
@@ -5224,8 +5228,11 @@ roles:
         observed("OPEN", "ready_to_send")
         observed("MERGED", "merged")
         self.assertEqual((rows(), receipts.read(self.connection, key)[0]), (before + 1, old))
-        self.remote.pull(1).state = "CLOSED"
-        closed = {"state": "closed", "merged": False}
+        today = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+        for recent in (today, None, "soon", "2026-01-01T00:00:00", 20260101):
+            observed("CLOSED", "ready_to_send", closed_at=recent)
+            self.assertEqual(receipts.read(self.connection, key)[0], old, f"closed_at {recent!r} stays")
+        closed = {"state": "closed", "merged": False, "closed_at": "2026-01-01T00:00:00Z"}
         operation = self.operation("observe")
         operation.key = "ship-review-no-item:example"
         self.assertFalse(operation.drop_closed(closed), "a no-item record stays")
