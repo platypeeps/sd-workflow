@@ -287,18 +287,29 @@ class FixReviewTests(ReviewFixture):
         self.assertEqual(result["subject"]["paths"], ["shared.txt"])
 
     def test_a_resolution_that_drops_main_s_edit_reviews_the_whole_branch(self):
-        """Lane review of sd:12629: a conflict on src.py resolved to the branch's side leaves src.py as
-        reviewed, so a delta of changed files would hide that main's edit was dropped."""
-        root, reviewed = self.branch()
-        subprocess.run(["git", "checkout", "-q", "main"], cwd=root, check=True, env=clean_environment())
-        self.commit(root, "src.py", "main_edit = True\n")
-        subprocess.run(["git", "checkout", "-q", "topic"], cwd=root, check=True, env=clean_environment())
-        self.commit(root, "fix.py", "fix = True\n")
-        subprocess.run(["git", "merge", "-q", "-X", "ours", "-m", "Merge main", "main"], cwd=root, check=True,
-                       env=clean_environment())
-        head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True, env=clean_environment()).strip()
-        self.assertIsNone(sd_review.sd_review_material.fix_delta(root, reviewed, head, "main"),
-                          "a dropped edit from main left the full review")
+        """Lane reviews of sd:12629: a merge that drops main's edit to a branch file shows no line of it from
+        the reviewed head, whether the file is otherwise unchanged, edited elsewhere, or merged clean."""
+        lines = [f"line {number}\n" for number in range(12)]
+        cases = {"conflict, branch side": (["branch\n", *lines[1:]], ["main\n", *lines[1:]], None),
+                 "conflict, edited elsewhere": (["branch\n", *lines[1:]], ["main\n", *lines[1:]], ["branch\n", *lines[1:11], "extra\n"]),
+                 "clean, main's hunk reverted": (["branch\n", *lines[1:]], [*lines[:11], "main\n"], ["branch\n", *lines[1:]])}
+        for name, (branch, main, resolved) in cases.items():
+            with self.subTest(name), patch.object(self, "tmp", self.tmp / name.replace(" ", "-").replace(",", "").replace("'", "")):
+                root = self.make_repo()
+                self.commit(root, "src.py", "".join(lines))
+                subprocess.run(["git", "checkout", "-q", "-b", "topic"], cwd=root, check=True, env=clean_environment())
+                reviewed = self.commit(root, "src.py", "".join(branch))
+                subprocess.run(["git", "checkout", "-q", "main"], cwd=root, check=True, env=clean_environment())
+                self.commit(root, "src.py", "".join(main))
+                subprocess.run(["git", "checkout", "-q", "topic"], cwd=root, check=True, env=clean_environment())
+                self.commit(root, "fix.py", "fix = True\n")
+                subprocess.run(["git", "merge", "-q", "--no-commit", "-X", "ours", "main"], cwd=root, check=True,
+                               env=clean_environment())
+                if resolved is not None:
+                    (root / "src.py").write_text("".join(resolved))
+                head = self.commit(root, "src.py", (root / "src.py").read_text(), "Merge main")
+                self.assertIsNone(sd_review.sd_review_material.fix_delta(root, reviewed, head, "main"),
+                                  "a dropped edit from main left the full review")
 
     def test_a_catch_up_does_not_renew_a_chain_that_covers_another_fork(self):
         """Review of sd:11510: a prior chain whose coverage is not its own head's fork gains no fork."""

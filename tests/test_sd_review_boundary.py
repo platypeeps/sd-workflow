@@ -1314,12 +1314,13 @@ class LineBudgetTests(unittest.TestCase):
         # 5459 -> 5460: a bare-string instance is kept; measured 5460.
         # 5460 -> 5468 is sd:12629: `fix_delta` reads the branch's files
         # from the reviewed head (`delta_scope`), the merge delta; measured
-        # 5468 lines (2026-12-05).
+        # 5468 lines (2026-12-05). 5468 -> 5469: its lane fix falls back to
+        # the full review when head leaves git's clean merge; measured 5469.
         lane = sorted(REVIEW_LANE)
         total = sum(_lines(path) for path in lane)
         self.assertLessEqual(
             total,
-            5468,
+            5469,
             f"the review lane is {total} lines across {[p.name for p in lane]}",
         )
 
