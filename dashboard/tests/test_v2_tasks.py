@@ -1358,6 +1358,30 @@ change('det-area', 'hoa'); await flush(); change('det-area', ''); await flush();
         self.assertIn(f"#{plan} area → Home · sd task edit {plan} --area home", msgs)
         self.assertIn(f"#{plan} area → none · sd task edit {plan} --clear-area", msgs)
 
+    HOT_ECHO = """(path, body) => { const row = DOC.rows.find(r => path.startsWith('/api/items/' + r.id)); window.WROTE = (window.WROTE || 0) + 1;
+  if ('hotfix' in body) row.hotfix = body.hotfix;
+  const item = { id: row.id, status: row.status, priority: row.priority, due: row.due, recurrence: row.recurrence, title: row.title, kind: row.kind, repo: row.repo_path };
+  return [200, { item, notes: [], revision: String(window.WROTE % 10).repeat(64) }]; }"""
+
+    def test_the_hotfix_field_sets_hot_keeps_super_off_and_off_clears(self):
+        """Details' Hotfix control writes what `sd task edit --hotfix` writes: Hot sets the mark, Off clears it;
+        Super is off, naming why, and a pick of it writes nothing."""
+        plan = self.ids["plan"]
+        self.row("plan")["hotfix"] = "off"
+        out = self.run_page(self.CHANGE + f"""open({plan}); await flush(); R.html = ELS.details.html;
+change('det-hotfix', 'super'); await flush(); R.superPosts = OUT.posts.length;
+change('det-hotfix', 'hot'); await flush(); R.set = ELS.details.html;
+change('det-hotfix', 'off'); await flush();""", self.HOT_ECHO)
+        [select] = re.findall(r'<select id="det-hotfix"[^>]*>.*?</select>', out["R"]["html"], re.S)
+        self.assertIn('<option value="off" selected>Off</option><option value="hot">Hot</option>', select)
+        self.assertRegex(select, r'<option value="super" disabled title="not available yet[^"]*">Super \(not available yet\)</option>')
+        self.assertEqual(out["R"]["superPosts"], 0, "Super wrote nothing")
+        self.assertIn('<option value="hot" selected>Hot</option>', out["R"]["set"])
+        bodies = [(p[0], {k: v for k, v in p[1].items() if k != "revision"}) for p in out["posts"]]
+        self.assertEqual(bodies, [(f"/api/items/{plan}", {"hotfix": "hot"}), (f"/api/items/{plan}", {"hotfix": "off"})])
+        msgs = [t[0] for t in out["toasts"]]
+        self.assertIn(f"#{plan} hotfix → hot · sd task edit {plan} --hotfix hot", msgs)
+
     def test_the_area_field_lists_personal_and_each_realm(self):
         """pack sd:8062: Area offers None, Home, HOA, Personal and each dashboard.realms realm (SHELL_REALMS), and
         a realm pick writes `sd task edit --area <id>`."""

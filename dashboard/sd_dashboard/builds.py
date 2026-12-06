@@ -340,6 +340,28 @@ def review_rounds(connection, items: list[int]) -> dict[int, int]:
     return rounds
 
 
+def hotfix_marks(connection, bundles: dict[int, list[int]]) -> dict[int, dict]:
+    """The Hotfix control of each bundle row, by its lead item: `{item, mark, revision, bundle}`, `bundle` the
+    items its note names, lead first. The mark is the lead's `fields.hotfix` (`off` for none), and the revision the
+    one the edit route checks. A lead that is gone or does not read gets `off_reason` and no write."""
+    leads = [lead for lead in bundles if isinstance(lead, int)]
+    found: dict[int, dict] = {}
+    try:
+        rows = {row["id"]: row for row in connection.execute(
+            f"SELECT id, fields FROM item WHERE id IN ({', '.join('?' for _ in leads)})", leads)} if leads else {}
+        seen = reads.revisions(connection, list(rows)) if rows else {}
+    except (SdDbError, sqlite3.Error) as failure:
+        return {lead: {"item": lead, "off_reason": f"the item was not read: {failure}"} for lead in leads}
+    for lead in leads:
+        if lead not in rows:
+            found[lead] = {"item": lead, "off_reason": "the item is not in the workflow database"}
+            continue
+        members = [lead, *(item for item in bundles[lead] if item != lead)]
+        found[lead] = {"item": lead, "mark": workflow.item_hotfix(rows[lead]) or "off", "revision": seen[lead],
+                       "bundle": members}
+    return found
+
+
 def _members(connection, run: dict) -> list[dict]:
     rows = build.run(connection, run["id"])["members"]
     titles = reads.items_by_ids(connection, [row["item"] for row in rows])
@@ -382,7 +404,10 @@ def _open_row(connection, run: dict, now: str) -> dict:
     if cancel["allowed"] and step not in build.CANCELLABLE:
         cancel.update(allowed=False, reason=f"the run is at {step}; " + build.stop_step(
             connection, run["id"], members[0]["item"] if members else "<item>"))
+    # The bundle's lead item: the member whose build is the run's own, the item its lane entry names.
+    lead = next((m["item"] for m in members if m["build"] == run["build"]), members[0]["item"] if members else None)
     return {"run": run["id"], "attempt": run["run"], "repo": run["repo"], "name": Path(run["repo"]).name, "host": host,
+            "hotfix": None if lead is None else hotfix_marks(connection, {lead: [m["item"] for m in members]}).get(lead),
             "items": members, "model": run["model"] or "", "step": step, "state": state, "why": waiting,
             # pack sd:10306: a run at a lane step released its builder slot (`build.LANE_STEPS`).
             "builder": state in ("working", "stalled") and step not in build.LANE_STEPS,
@@ -405,7 +430,9 @@ def _teammate_row(connection, run: dict, now: str) -> dict:
     late = bool(due and clock and clock >= due)
     overdue = teammate.overdue(run, now)
     first = members[0]["item"] if members else "<item>"
+    lead = next((m["item"] for m in members if m["build"] == run["build"]), members[0]["item"] if members else None)
     return {"run": run["id"], "attempt": run["run"], "teammate": True, "repo": run["repo"],
+            "hotfix": None if lead is None else hotfix_marks(connection, {lead: [m["item"] for m in members]}).get(lead),
             "name": Path(run["repo"]).name, "items": members, "model": "", "step": "building",
             "state": "stalled" if late else "working", "why": overdue or ("past its budget" if late else ""),
             "outcome": run["outcome"], "started": run["created_at"], "elapsed": _seconds(run["created_at"], now),

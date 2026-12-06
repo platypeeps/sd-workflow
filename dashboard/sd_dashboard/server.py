@@ -700,9 +700,11 @@ def action_route(path, payload, *, principal, operations_backend=None, services_
     options = {"who": "dashboard", "expected_revision": revision}
     number = int(number)
     if entity == "items" and suffix is None:
+        # A bundle row's Hotfix names the bundle's items; `edit_item` takes them on a hotfix mark alone.
+        bundle = {"bundle": values.pop("bundle")} if "bundle" in values else {}
         return lambda connection: (_edit_base_row(connection, number, revision, values)
-                                   if _base_kind(connection, number) else
-                                   workflow.edit_item(connection, number, values, **options))
+                                   if _base_kind(connection, number) and not bundle else
+                                   workflow.edit_item(connection, number, values, **options, **bundle))
     if entity == "items" and suffix == "/status":
         if set(values) - {"status", "reason", "resolve_actions", "restore"} or "status" not in values:
             raise ValueError("A status and optional reason are required.")

@@ -182,6 +182,8 @@ def _rows(connection, rows, found, *, now: str) -> list[dict]:
             # area's tab alone, not in Personal or a realm tab.
             "area": area_of(row["repo"], row["kind"], hoa, own := workflow.item_area(state["item"])),
             "area_set": bool(own) and row["kind"] != "report",
+            # The operator's hotfix mark (`fields.hotfix`), `off` for none: Details' Hotfix control sets it.
+            "hotfix": workflow.item_hotfix(state["item"]) or "off",
             # The realm Tasks' Realm filter narrows to: Personal, Work and the others (sd:5064, `places.realm_of`).
             "realm": (report_realm(*_job_basis(state["item"]), rules, hoa, **sources) if row["kind"] == "report"
                       else realm_of(row["repo"], row["kind"], rules, hoa)),
