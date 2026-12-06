@@ -3266,6 +3266,18 @@ R.posts = posts.length; R.second = second; answer({}); await flush(); R.kept = c
         self.assertIn("still pending", out["R"]["second"])
         self.assertEqual(out["R"]["kept"], "# Second\n")
 
+    def test_a_refused_older_save_leaves_the_newer_draft(self):
+        """Lead review of sd:11887: a second run while the first save was pending kept its text, then the first save's
+        refusal wrote its own older body over it."""
+        item, doc = self.doc()
+        out = self.run_page("""const c = cmd('routine.edit'), o = C.get('cron:digest'); let fail;
+window.shell.post = () => new Promise((res, rej) => { fail = rej; });
+c.run(o, { body: '# First\\n' }).catch(() => {});
+Promise.resolve().then(() => c.run(o, { body: '# Second\\n' })).catch(() => {}); await flush();
+fail(Object.assign(new Error('changed'), { status: 409 })); await flush(); R.kept = c.fields(o)[0].value;""", doc,
+                            view="jobs", pre=TheScript.STORE)
+        self.assertEqual(out["R"]["kept"], "# Second\n")
+
     def test_a_save_still_pending_is_already_kept_for_a_reload(self):
         """Lead review of sd:11887: a reload before a refused save answered lost the text, as the draft was kept only in
         the refusal handler."""

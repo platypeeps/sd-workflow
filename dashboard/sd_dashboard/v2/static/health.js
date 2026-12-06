@@ -582,7 +582,9 @@ function human(schedule) {
       const known = e.status >= 400 && e.status < 500;
       const why = e.status === 409 ? `The stored prompt changed since you opened it (${e.message}); Health was read again: saving replaces the new text with yours.`
         : known ? `Not saved: ${e.message}.` : `Not known whether it was saved: ${e.message}; Health was read again.`;
-      return reopen(o, body, why).then(() => {
+      // A draft kept while this save was pending is newer than its body: it stays, and only the page is read again.
+      const newer = JSON.stringify(draft(o) ?? null) !== before;
+      return (newer ? load() : reopen(o, body, why)).then(() => {
         if (known) throw e;
         return `Not known whether ${r.name} was saved: ${e.message}. Health was read again; check its body before you edit again.`;
       });
