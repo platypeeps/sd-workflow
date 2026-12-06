@@ -324,6 +324,31 @@ class AClearedReviewOutlivesItsGate(unittest.TestCase):
         self.assertEqual((process.call_count, gate.call_args.args[1]), (0, head))
         self.assertEqual(review.state["review_carry_forward"]["hotfix"], True)
 
+    def test_a_hotfix_mark_that_does_not_read_is_no_mark(self):
+        """A failed or empty read of the item, or no item, is no hotfix: the narrow carry or a full review runs."""
+        import sqlite3
+
+        class Broken:
+            def execute(self, *args):
+                raise sqlite3.OperationalError("database is locked")
+
+        class Row:
+            def __init__(self, fields):
+                self.fields = fields
+
+            def execute(self, *args):
+                return self
+
+            def fetchone(self):
+                return None if self.fields is None else {"fields": self.fields}
+
+        self.assertFalse(sd_ship_review.hotfix_item(Broken(), 7))
+        self.assertFalse(sd_ship_review.hotfix_item(Row(None), 7))
+        self.assertFalse(sd_ship_review.hotfix_item(Row("{"), 7))
+        self.assertFalse(sd_ship_review.hotfix_item(Row('{"hotfix": "hot"}'), None))
+        self.assertFalse(sd_ship_review.hotfix_item(Row('{"hotfix": "hot"}'), True))
+        self.assertTrue(sd_ship_review.hotfix_item(Row('{"hotfix": "hot"}'), 7))
+
     def test_a_catch_up_that_does_not_carry_is_reviewed(self):
         """A base change beside the branch's files, or a merge with content of its own: `carry_forward` says no."""
         head = "d" * 40
