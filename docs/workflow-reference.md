@@ -385,6 +385,8 @@ Workers:
 - **Keep one open bundle branch per repository**, one commit per row; rows that change the same files always group.
   Open a second pull request only for a change that moves state in steps, when the bundle is already in the lane, or for an urgent item, alone or with items of its own area.
   `--start` refuses a second open branch of the repository, naming the open one; `--into <branch>` starts a side branch that merges into it, and `--reason state-move|in-lane|urgent` opens a second one and notes why; `urgent` takes an urgent item first and only items of its area after it.
+  Exception: an item naming dashboard state or lane code (`build.STATE_CODE`: `v2/static/*.js`, `lib/sd_db/build*.py`, `retention.py`, `writing.py`, `bin/sd_lane.py`) builds alone, as its own bundle under the same repository slot; docs, skills and simple changes still bundle.
+  Why: bundles of 2-4 such items gave reviewers a large surface and failed 3-8 rounds each.
   Name every grouped row in the pull request. Where goldens exist, bless them once per bundle.
   Add a bundle's shadow columns in one schema migration, not one per feature.
   Bundling comes before parallel lanes: revisit them only when Metrics' Lane times median wait passes 30 min.
@@ -688,7 +690,8 @@ The reserved `sd` namespace declares these settings:
 - `sd.bundle_max_low`: how many items one build bundle takes while every member reads low risk: marked
   `risk=low` in its fields, or its area averaged 0.5 blocking build rounds per item or fewer over 30 days.
   A low item that names a file already in the bundle stops it; `risk=normal`, an item naming a `docs/work/`
-  design, or an area with no build history caps it at `sd.bundle_max`. Absence reads 8. The claim notes on
+  design, or an area with no build history caps it at `sd.bundle_max`; an item naming `build.STATE_CODE`
+  builds alone, whatever the cap. Absence reads 8. The claim notes on
   each item why it joined or was left out. It grants nothing.
 - `sd.build_model`: the model every build bundle this machine claims runs its builder on, as the builder's
   `--model` takes it (`opus`, `sonnet`, `fable` or a model id). Absence runs opus, and sonnet for an
