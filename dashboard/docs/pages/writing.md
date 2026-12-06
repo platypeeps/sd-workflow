@@ -55,9 +55,25 @@ the column unknown with its reason; the pieces still read.
 
 Each gate row in Details has a refresh and a view icon (pack sd:7242).
 Draft's refresh reads the pieces again and its view is Show draft.
-Adversarial's refresh is Refresh review. No route runs research or a
-fact-check, so their refresh copies the line that does, to run in the
-content repository. A report's view opens it in the editor's evidence
+Adversarial's refresh is Refresh review. Research's and Fact-check's
+are Refresh research and Refresh fact-check (sd:11632): each asks, then
+posts Fix with `{"refresh": "research"}` or `{"refresh": "factcheck"}`,
+and claude runs the skill in the piece's repository. Fix first saves
+the last report outside the repository. The session never writes the
+report: it writes `.research.md.refresh` or `.fact-check.md.refresh`
+beside it, opened by a stamp of the draft digest and `index.md` bytes
+at launch. `sd writing reconcile` (Research) or `sd writing gate`
+(Fact-check), given `--reviewed-digest <digest>:<index.md sha256>:<launch report sha256>`,
+then checks that file against the piece as it is and installs it, in
+one transaction. A command that names the digest alone is no refresh
+run's: it reads the installed report and leaves that file alone. It refuses, and the report stays as
+it was, when the draft or the `index.md` bytes changed during the run
+or a publication claim owns the piece. Research runs before a
+draft exists and then stamps nothing. Fact-check is off until a draft
+and `research.md` exist: its gate record needs both. The piece's
+`refreshing` says when a run started; it is off until the report lands,
+its session ends as herdr lists it (gone from the pane, or done with its
+turn), or an hour after the start, whatever the run recorded. A report's view opens it in the editor's evidence
 pane, read only from `GET /api/writing/<id>/<gate>`
 (`writing_screen.report`) and cut at `REPORT_CHARS`; a missing report's
 view is off and says so.
