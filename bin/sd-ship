@@ -2088,8 +2088,9 @@ class Ship(SharedReview):
         passes = self.history.native(self.state)
         if not passes or self.history.requires_continuation(self.state):
             return False
+        # The item's hotfix mark, read now, decides the carry, as the lead-review tier reads it (sd:12719).
         record, _why = lead_review(self.connection, self.root, self.repository, self.branch, head,
-                                   self.state["base"], sd_lib.lead_review_binding(self.root))
+                                   self.state["base"], sd_lib.lead_review_binding(self.root), hot=self.hot())
         lead, last = (record or {}).get("head"), passes[-1].get("head")
         if not isinstance(lead, str) or not isinstance(last, str) or lead == last \
                 or not self.lane_blockers_ruled(passes[-1]) or not is_ancestor(self.root, last, lead):

@@ -7520,6 +7520,36 @@ roles:
         self.assertNotIn("reused across a clean merge", said.getvalue())
         self.assertTrue(calls.exists(), "no reader reviewed the merge of an unmarked item")
 
+    def lane_pass_then_hot_lead_pass(self) -> tuple[pathlib.Path, str, str]:
+        """The lane passes H on `SHARED`'s top; the lead fixes a middle line and passes H2; the item is marked
+        hot; main then edits `SHARED`'s bottom, a file the branch edits. Returns the calls file, H and H2."""
+        self.remote.commit_on("main", "shared\n\nAuthored-with: human", files={"shared.py": self.SHARED})
+        top = self.SHARED.replace("top = 1", "top = 2")
+        calls = self.tiered_branch({"shared.py": top})
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(self.prepare()["phase"], "ready_to_send")
+        lane = _git(self.root, "rev-parse", "HEAD")
+        (self.root / "shared.py").write_text(top.replace("line3 = 3", "line3 = 33"))
+        _git(self.root, "commit", "-qam", "lead fix\n\nAuthored-with: human")
+        self.assertEqual(self.lead_review()["status"], "clean")
+        lead = _git(self.root, "rev-parse", "HEAD")
+        calls.unlink()
+        self.mark_hot()
+        self.remote.commit_on("main", "main work\n\nAuthored-with: human",
+                              files={"shared.py": self.SHARED.replace("bottom = 1", "bottom = 2")})
+        return calls, lane, lead
+
+    def test_a_hot_items_newer_lead_pass_supersedes_across_a_merge_into_a_branch_file(self):
+        """Review of sd:12719, blocker 1: `lead_supersedes` asked `lead_review` without the item's hotfix mark, so
+        a hot retry whose catch-up cleanly merged main into a branch file kept the lane's older pass."""
+        calls, lane, lead = self.lane_pass_then_hot_lead_pass()
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            result = self.prepare("--catch-up")
+        self.assertEqual(result.get("review_skipped"), "lead-review", said.getvalue())
+        self.assertIn(f"the lead's passing review of {lead[:12]} supersedes the lane's of {lane[:12]}",
+                      said.getvalue())
+        self.assertFalse(calls.exists(), "a reader reviewed a head the lead's newer pass covers")
+
     def test_a_hot_items_conflicted_merge_gets_a_full_review(self):
         """Failure table: a merge whose conflict was resolved by hand is no clean merge, hot or not."""
         calls = self.lead_reviewed_branch()
