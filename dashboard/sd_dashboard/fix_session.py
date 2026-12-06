@@ -146,7 +146,8 @@ UNDRAFTED = ("{saved}Use the sd-research skill with `piece={piece}` on piece sd:
 #: What a refresh's session is told of the report `start` saved.
 SAVED = "The last {name} is saved at {backup}, a copy for the operator; leave it. "
 PIECE = re.compile(r"[0-9]{4}/[A-Za-z0-9][A-Za-z0-9._-]*")
-#: How long a started refresh counts as running at most when its report has not landed and herdr cannot say it ended.
+#: How long a started refresh counts as running at most when its report has not landed and herdr cannot say whether
+#: its session lives; a session herdr lists alive holds its gate past it.
 RUNNING = 3600
 #: How long after the start an idle agent is still taking its prompt (`herdr.sh launch` waits for no work), not done.
 SETTLE = 60
@@ -211,12 +212,13 @@ def prompt(kind: str, item: int, *, grill: str | None = None, apply: bool = Fals
 
 
 def refreshing(notes: list[dict], files: dict, gate: str, *, now: datetime | None = None, agents=None) -> str | None:
-    """When the piece's running `gate` refresh started, or None: its newest start note, under `RUNNING` seconds old,
-    and its session not ended. Its session ending ends the run whatever it recorded: a refused write leaves the report
-    as it was (build/sd-3113 lane review). While herdr lists the session alive, the run holds whatever the report's
-    mtime: an operator's save during the run is no landed report (lead review at a6b9fccc6). Only when herdr cannot
-    say does a report newer than the start end the run. `agents` is `herdr_once()`, the launcher's own state, read
-    once for a page of pieces."""
+    """When the piece's running `gate` refresh started, or None: its newest start note, while its session has not
+    ended. Its session ending ends the run whatever it recorded: a refused write leaves the report as it was
+    (build/sd-3113 lane review). While herdr lists the session alive, nothing else ends the run, since it can still
+    write the one candidate path: not the report's mtime, as an operator's save during the run is no landed report
+    (lead review at a6b9fccc6), and not `RUNNING`. Only when herdr cannot say do a report newer than the start and
+    the `RUNNING` bound end it (lead review at b11215d7e). `agents` is `herdr_once()`, the launcher's own state,
+    read once for a page of pieces."""
     head = NOTE.split("{session}", 1)[0] + f"refresh-{gate} "
     newest = max(((note["timestamp"], note["body"]) for note in notes
                   if note["kind"] == "comment" and note["body"].startswith(head)), default=None)
@@ -227,11 +229,9 @@ def refreshing(notes: list[dict], files: dict, gate: str, *, now: datetime | Non
     report = files.get(REFRESH[gate][0])
     landed = report and datetime.fromisoformat(report["mtime"].replace("Z", "+00:00")) > since
     age = ((now or datetime.now(timezone.utc)) - since).total_seconds()
-    if age >= RUNNING:
-        return None
     ended = _ended(body, agents or herdr_once(), age)
     if ended is None:
-        return None if landed else started
+        return None if landed or age >= RUNNING else started
     return None if ended else started
 
 
@@ -375,7 +375,7 @@ def _refreshable(connection, row: dict, notes: list[dict], gate: str) -> tuple[s
         raise workflow.WorkflowError(f"{row['piece']} research.md is missing; run Refresh research first")
     if started := refreshing(notes, files, gate):
         raise workflow.WorkflowError(f"a {gate} refresh is running since {started}; wait for its session to finish "
-                                     f"or close it, or {RUNNING // 60} minutes after the start")
+                                     f"or close it; when herdr cannot say, {RUNNING // 60} minutes after the start")
     # A refused install keeps the run's candidate for the operator to merge, and every run writes the same path, so a
     # new run would overwrite it (build/sd-3113 lane review). A probe that fails is not an absent file.
     name = REFRESH[gate][0]
