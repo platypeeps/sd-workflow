@@ -1232,7 +1232,7 @@ class TheRerunRunsAtTheReviewedHead(unittest.TestCase):
         tree = pathlib.Path(scratch.name)
         (tree / "Makefile").write_text("GATE_ENV = slow\nVENV_PYTHON = /usr/bin/true\n"
                                        "slow:\n\tsleep 30 & echo $$! > pid; wait\n", encoding="utf-8")
-        with unittest.mock.patch.object(sd_ship_review.sd_lib, "GATE_CHECK_SECONDS", 2):
+        with unittest.mock.patch.object(sd_ship_review.sd_lib, "gate_check_seconds", return_value=2):
             self.assertIsNone(sd_ship_review.gate_python(tree, dict(os.environ)))
         pid = int((tree / "pid").read_text(encoding="utf-8"))
         alive = True

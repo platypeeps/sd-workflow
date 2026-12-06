@@ -23,8 +23,30 @@ def git(root: pathlib.Path, *args: str) -> str:
 
 
 class GateBound(ReviewFixture):
+    def test_the_gate_bound_covers_the_slowest_measured_check_twice(self):
+        """sd:12683: a repository's make check took 2536 s idle, and its lane gate timed out at 3600 s twice."""
+        self.assertGreaterEqual(sd_review.sd_lib.GATE_CHECK_SECONDS, 2 * 2536)
+
+    def test_the_machine_setting_sets_the_gate_bound(self):
+        """sd:12683: the operator raises a slow repository's gate with `sd config set`, no pack change; a
+        malformed value reads the default."""
+        import tempfile
+
+        lib = sd_review.sd_lib
+        with tempfile.TemporaryDirectory() as folder:
+            config = pathlib.Path(folder) / "config.json"
+            environ = {"SD_CONFIG": str(config)}
+            config.write_text(json.dumps({"config": {"sd": {"gate_check_seconds": "8400"}}}))
+            with mock.patch.object(lib, "machine_config_path", return_value=config):
+                self.assertEqual(lib.gate_check_seconds(environ), 8400)
+                self.assertEqual(sd_review.gate_seconds(namespace(timeout=None)), 8400)
+                config.write_text(json.dumps({"config": {"sd": {"gate_check_seconds": "99999"}}}))
+                self.assertEqual(lib.gate_check_seconds(environ), lib.GATE_CHECK_MAX)
+                config.write_text(json.dumps({"config": {"sd": {"gate_check_seconds": "soon"}}}))
+                self.assertEqual(lib.gate_check_seconds(environ), lib.GATE_CHECK_SECONDS)
+
     def test_without_a_timeout_the_gate_gets_the_local_gates_bound(self) -> None:
-        self.assertEqual(sd_review.gate_seconds(namespace(timeout=None)), sd_review.sd_lib.GATE_CHECK_SECONDS)
+        self.assertEqual(sd_review.gate_seconds(namespace(timeout=None)), sd_review.sd_lib.gate_check_seconds())
         self.assertEqual(sd_review.phase_seconds(namespace(timeout=None)), sd_review.DEFAULT_TIMEOUT_SECONDS)
 
     def test_an_explicit_timeout_still_bounds_both(self) -> None:
@@ -39,7 +61,7 @@ class GateBound(ReviewFixture):
                                    self.chatgpt_home())
         timing = report["timing"]
         self.assertEqual((timing["check_seconds"], timing["phase_seconds"]),
-                         (sd_review.sd_lib.GATE_CHECK_SECONDS, sd_review.DEFAULT_TIMEOUT_SECONDS))
+                         (sd_review.sd_lib.gate_check_seconds(), sd_review.DEFAULT_TIMEOUT_SECONDS))
         # sd:2611: the gate-slot wait is its own phase, so a queued gate is not cut at the check's bound.
         self.assertEqual(timing["slot_seconds"], sd_review.sd_lib.GATE_SLOT_SECONDS)
         self.assertEqual(timing["execution_seconds"], timing["setup_seconds"] + timing["slot_seconds"]
@@ -52,10 +74,10 @@ class GateBound(ReviewFixture):
         report = sd_review.review(root, namespace(timeout=None), runner, self.environment(), self.chatgpt_home())
         self.assertEqual(report["status"], "gate_failed")
         [call] = [call for call in runner.calls if any("sd-check" in word for word in call["argv"])]
-        self.assertEqual(call["argv"][call["argv"].index("--timeout") + 1], str(sd_review.sd_lib.GATE_CHECK_SECONDS))
+        self.assertEqual(call["argv"][call["argv"].index("--timeout") + 1], str(sd_review.sd_lib.gate_check_seconds()))
         # sd:2611: it queues on its own bound, and the runner's limit adds that bound to the check's.
         self.assertEqual(call["argv"][call["argv"].index("--slot-timeout") + 1], str(sd_review.sd_lib.GATE_SLOT_SECONDS))
-        self.assertEqual(call["timeout"], sd_review.sd_lib.GATE_CHECK_SECONDS + sd_review.sd_lib.GATE_SLOT_SECONDS)
+        self.assertEqual(call["timeout"], sd_review.sd_lib.gate_check_seconds() + sd_review.sd_lib.GATE_SLOT_SECONDS)
 
 
     def test_a_slot_bound_reaches_the_plan_and_the_check(self) -> None:
@@ -69,7 +91,7 @@ class GateBound(ReviewFixture):
         sd_review.review(root, namespace(timeout=None, slot_timeout=600), runner, self.environment(), self.chatgpt_home())
         [call] = [call for call in runner.calls if any("sd-check" in word for word in call["argv"])]
         self.assertEqual(call["argv"][call["argv"].index("--slot-timeout") + 1], "600")
-        self.assertEqual(call["timeout"], sd_review.sd_lib.GATE_CHECK_SECONDS + 600)
+        self.assertEqual(call["timeout"], sd_review.sd_lib.gate_check_seconds() + 600)
 
     def test_the_parser_takes_a_slot_bound_up_to_the_gates_own(self) -> None:
         cap = sd_review.sd_lib.GATE_SLOT_SECONDS
