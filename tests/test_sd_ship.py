@@ -8688,7 +8688,9 @@ roles:
             self.operation().review(_git(self.root, "rev-parse", "HEAD"))
         state = self.operation().state
         # sd:2611: the execution watchdog also counts the gate-slot phase.
-        self.assertEqual(stages, [(True, 3600), (False, 10800 + sd_review.sd_lib.GATE_SLOT_SECONDS)])
+        # sd:12683: the gate's own bound is `sd.gate_check_seconds`, between two hours of provider and setup time.
+        self.assertEqual(stages, [(True, 3600), (False, 7200 + sd_review.sd_lib.gate_check_seconds()
+                                                       + sd_review.sd_lib.GATE_SLOT_SECONDS)])
         # sd:2605: the reviewers run before the gate; sd:12530: two of them.
         self.assertEqual(trace, ["provider", "provider", "check"])
         self.assertEqual(len(state["passes"]), 1)
