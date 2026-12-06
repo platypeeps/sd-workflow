@@ -184,9 +184,10 @@ HISTORY_KEYS = ("passes", "superseded_reviews")
 #: build/sd-3042).
 DIRECTION_KEYS = ("copilot_review_owed", "copilot_review_suppressed")
 #: The field `sd-ship observe` writes on an old-shape receipt (`old_shape`) once GitHub reads its pull request
-#: closed or merged (sd:12323): `{"state": "closed"|"merged", "number": <pull>, "head": <reviewed head>}`. Such a
-#: receipt goes at the next prune, idle or not, once the reading still names its pull request and head; a merged
-#: one still waits for the items it closes (`_delivered`). Clean break 2 deletes the readers these need.
+#: closed and unmerged (sd:12323): `{"state": "closed", "number": <pull>, "head": <reviewed head>}`. Every later
+#: `sd-ship` save drops it, and the receipt goes whole once that row sat `STALE_KEY_AGE`: a pull request reopened
+#: and worked on in that time moved the receipt. A merged pull request is reconcile's to record: its receipt then
+#: reads `merged` and goes by that rule. Clean break 2 deletes the readers these receipts need.
 PULL_CLOSED = "pull_closed"
 #: The review binding manifest schema a receipt stores today (`sd_ship_bindings.binding_manifest`).
 BINDING_SCHEMA = 2
@@ -538,9 +539,9 @@ def _victims(connection, *, now: datetime) -> list[tuple]:
     # A `ship:` row goes once merged and owing no close, or unmerged with no pull request opened or asked for
     # and no review pass (`_unsent`, sd:12283): idle is not finished while a pull request may exist (review of
     # sd:8879), and a pass still counts against the review cap (lane review of build/sd-3042).
-    # An old-shape receipt `sd-ship observe` read closed or merged goes whole at any age (sd:12323), its older
-    # rows too, read off the key's newest row; `_delivered` checks the shape and the reading on that row. A
-    # merged-phase one keeps the rule above: it may still owe a close.
+    # An old-shape receipt `sd-ship observe` read closed goes whole once that reading sat `STALE_KEY_AGE`
+    # (sd:12323), its older rows too, read off the key's newest row; `_delivered` checks the shape and the
+    # reading on that row. A merged-phase one keeps the rule above: it may still owe a close.
     closed = ("substr(ranked.key, 1, 5) = 'ship:' AND EXISTS (SELECT 1 FROM state AS row WHERE row.id = ranked.last"
               f" AND json_valid(row.body) AND json_type(row.body, '$.{PULL_CLOSED}') = 'object'"
               " AND json_extract(row.body, '$.phase') IS NOT 'merged')")
@@ -564,11 +565,11 @@ def _victims(connection, *, now: datetime) -> list[tuple]:
         " WHERE (rank > 1 AND ((rule = 1 AND newest < ?) OR (rule = 2 AND id IS NOT resolved)"
         "  OR (rule = 3 AND newest < ? AND id != first)))"
         f" OR (rank = 1 AND rule = 1 AND newest < ? AND ({stale}) AND NOT ({held}))"
-        f" OR (rule = 1 AND ({stale}) AND ({closed})) ORDER BY id")
+        f" OR (rule = 1 AND newest < ? AND ({stale}) AND ({closed})) ORDER BY id")
     rows = [tuple(row) for row in connection.execute(sql, (
         *newest_args, *queue_args, *lane_args,
         _cutoff(now, CHECKPOINT_IDLE_AGE), _cutoff(now, LANE_IDLE_AGE), _cutoff(now, STALE_KEY_AGE),
-        *stale_args, *UNSENT_PHASES, *stale_args))]
+        *stale_args, *UNSENT_PHASES, _cutoff(now, STALE_KEY_AGE), *stale_args))]
     # A newest row here is a stale key's; a ship receipt's goes only once each item it closes is done.
     return [row for row in rows if row[0] != row[2] or _delivered(connection, row[0])]
 
@@ -604,17 +605,15 @@ def old_shape(body: dict) -> bool:
     return False
 
 
-def closed_reading(body: dict) -> str | None:
-    """`closed` or `merged` when `body` is an old-shape receipt whose `PULL_CLOSED` reading still names its pull
-    request and reviewed head, else None: a re-prepare since the reading moved one of them (sd:12323)."""
+def closed_reading(body: dict) -> bool:
+    """Whether `body` is an old-shape receipt whose `PULL_CLOSED` reading is a closed, unmerged pull request and
+    still names its pull request and reviewed head (sd:12323)."""
     reading, reference = body.get(PULL_CLOSED), body.get("pull_request")
     if not isinstance(reading, dict) or not isinstance(reference, dict) or not old_shape(body):
-        return None
+        return False
     number, head = reading.get("number"), reading.get("head")
-    if (reading.get("state") not in ("closed", "merged") or type(number) is not int
-            or number != reference.get("number") or not isinstance(head, str) or head != body.get("reviewed_head")):
-        return None
-    return reading["state"]
+    return (reading.get("state") == "closed" and type(number) is int and number == reference.get("number")
+            and isinstance(head, str) and head == body.get("reviewed_head"))
 
 
 def _delivered(connection, ident: int) -> bool:
@@ -639,11 +638,8 @@ def _delivered(connection, ident: int) -> bool:
             return type(item) is not int or connection.execute(
                 "SELECT 1 FROM item WHERE id = ? AND status != 'done'", (item,)).fetchone() is None
         if body.get("phase") != "merged":
-            # Here only through `PULL_CLOSED` (sd:12323): a closed pull request closed nothing, and a merged one
-            # still needs reconcile until its items are done.
-            reading = closed_reading(body)
-            if reading != "merged":
-                return reading == "closed"
+            # Here only through `PULL_CLOSED` (sd:12323): a closed, unmerged pull request closed nothing.
+            return closed_reading(body)
         closing = body.get("closing")
         named = closing["items"] if isinstance(closing, dict) else [
             int(number) for number in TITLE_ID.findall(str(body.get("title") or ""))]

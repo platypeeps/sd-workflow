@@ -3722,7 +3722,7 @@ class Ship(SharedReview):
                            remote_state=pull.get("state"), receipt=self.receipt_view())
 
     def record_closed(self, pull: dict, reference: dict) -> None:
-        """Save GitHub's closed or merged reading on an old-shape receipt, once (sd:12323).
+        """Save GitHub's closed, unmerged reading on an old-shape item receipt, once (sd:12323).
 
         The nightly prune drops such a receipt on that reading
         (`retention.PULL_CLOSED`), so clean break 2 can delete the readers it
@@ -3734,10 +3734,12 @@ class Ship(SharedReview):
         from sd_db import retention
         from sd_db.database import Patient, connect
 
-        if pull.get("state") != "closed" or not retention.old_shape(self.state):
+        # A merged pull request is reconcile's to record, not a reading (sd:12323); a no-item record's key is
+        # one retention never drops, so a reading there is a write for nothing.
+        if (pull.get("state") != "closed" or pull.get("merged") is not False or not self.key.startswith("ship:")
+                or not retention.old_shape(self.state)):
             return
-        reading = {"state": "merged" if pull.get("merged") is True else "closed",
-                   "number": reference["number"], "head": self.state.get("reviewed_head")}
+        reading = {"state": "closed", "number": reference["number"], "head": self.state.get("reviewed_head")}
         if self.state.get(retention.PULL_CLOSED) == reading:
             return
         state = {**self.state, retention.PULL_CLOSED: reading}

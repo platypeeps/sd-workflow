@@ -802,11 +802,12 @@ class TheCheckpointRows(PruneCase):
         self.assertEqual(ship.for_item(self.db, "example/repo", 9, "b-ci_passed-pull_request")[1],
                          kept["ci_passed", "pull_request"])
 
-    def test_an_old_shape_receipt_observe_read_closed_goes_at_any_age(self):
-        """sd:12323: `sd-ship observe` records GitHub's closed or merged reading on an old-shape receipt
-        (`PULL_CLOSED`), and the next prune drops it, idle or not. A merged one waits for the items it
-        delivers; a new-shape one, a reading of another pull request or head, or a merged phase stays."""
-        done = create_item(self.db, kind="task", title="Done", status="done")
+    def test_an_old_shape_receipt_observe_read_closed_goes_once_the_reading_sat_the_age(self):
+        """sd:12323: `sd-ship observe` records GitHub's closed, unmerged reading on an old-shape receipt
+        (`PULL_CLOSED`), and the prune drops it whole once that row sat `STALE_KEY_AGE`. A younger reading
+        stays, as a pull request reopened since may still use it (review of build/sd-3206); so does a merged
+        reading, reconcile's to record, a new-shape receipt, a reading of another pull request or head, and a
+        merged phase."""
         open_ = create_item(self.db, kind="task", title="Open", status="ready")
         pull = {"number": 7, "repository": "example/repo", "base": "main",
                 "url": "https://github.com/example/repo/pull/7"}
@@ -815,29 +816,28 @@ class TheCheckpointRows(PruneCase):
                    "passes": [{"report": {"remote_reviews": {"copilot": {"automatic": True}}}}]}
         current = {**copilot, "passes": [{"report": {"remote_reviews": {"copilot": {"repository": None}}}}]}
 
-        def reading(state, number=7, head="a" * 40):
+        def reading(state="closed", number=7, head="a" * 40):
             return {"pull_closed": {"state": state, "number": number, "head": head}}
 
         self.rows("ship:closed", days=40, count=2)
-        self.receipt("ship:closed", days=0, phase="ready_to_send", item=open_, **legacy, **reading("closed"))
-        self.receipt("ship:copilot", days=0, phase="ci_passed", item=open_, **copilot, **reading("closed"))
-        self.receipt("ship:landed", days=0, phase="ci_passed", item=done, deliver=True, **legacy,
-                     **reading("merged"))
+        self.receipt("ship:closed", days=31, phase="ready_to_send", item=open_, **legacy, **reading())
+        self.receipt("ship:copilot", days=31, phase="ci_passed", item=open_, **copilot, **reading())
         kept = {
-            "owing": self.receipt("ship:owing", days=0, phase="ci_passed", item=open_, deliver=True, **legacy,
-                                  **reading("merged")),
-            "current": self.receipt("ship:current", days=0, phase="ci_passed", item=open_, **current,
-                                    **reading("closed")),
-            "other": self.receipt("ship:other", days=0, phase="ci_passed", item=open_, **legacy,
-                                  **reading("closed", number=8)),
-            "moved": self.receipt("ship:moved", days=0, phase="reviewing", item=open_, **legacy,
-                                  **reading("closed", head="b" * 40)),
-            "open": self.receipt("ship:open", days=0, phase="ci_passed", item=open_, **legacy),
-            "merged": self.receipt("ship:merged", days=0, phase="merged", item=open_, deliver=True,
-                                   closing_owed={"item": 7}, **legacy, **reading("merged")),
+            "young": self.receipt("ship:young", days=29, phase="ci_passed", item=open_, **legacy, **reading()),
+            "landed": self.receipt("ship:landed", days=31, phase="ci_passed", item=open_, **legacy,
+                                   **reading("merged")),
+            "current": self.receipt("ship:current", days=31, phase="ci_passed", item=open_, **current,
+                                    **reading()),
+            "other": self.receipt("ship:other", days=31, phase="ci_passed", item=open_, **legacy,
+                                  **reading(number=8)),
+            "moved": self.receipt("ship:moved", days=31, phase="reviewing", item=open_, **legacy,
+                                  **reading(head="b" * 40)),
+            "open": self.receipt("ship:open", days=31, phase="ci_passed", item=open_, **legacy),
+            "merged": self.receipt("ship:merged", days=31, phase="merged", item=open_, deliver=True,
+                                   closing_owed={"item": 7}, **legacy, **reading()),
         }
-        self.assertEqual(self.compact(), 3 + 1 + 1)
-        for key in ("closed", "copilot", "landed"):
+        self.assertEqual(self.compact(), 3 + 1)
+        for key in ("closed", "copilot"):
             self.assertEqual(ship.read(self.db, f"ship:{key}"), (0, {}))
         for key, ident in kept.items():
             with self.subTest(key=key):

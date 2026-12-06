@@ -610,6 +610,9 @@ class SharedReview:
         self.identity, self.history, self.runtime = identity, history, runtime
 
     def save(self, **updates) -> None:
+        # Any save after `sd-ship observe` read the pull request closed drops that reading (`retention.PULL_CLOSED`,
+        # sd:12323): a prepare, merge or reconcile means the receipt is in use again, as after a reopen.
+        self.state.pop("pull_closed", None)
         self.state.update(updates)
         self.revision = self.store.save(self.connection, self.key, self.revision, self.history.stamp(self.state))
 
