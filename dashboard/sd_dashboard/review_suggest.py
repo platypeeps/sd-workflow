@@ -122,6 +122,11 @@ def allowances(registry, repo, environ=None) -> tuple[dict, str]:
 _ITEM = re.compile(r"\b(?:sd|item):([0-9]+)", re.I)
 #: Item ids one query reads, under SQLite's bound on variables.
 ITEMS_A_READ = 500
+#: The line `sd task edit --belongs-to` writes when an item's repository moves (`workflow.edit_item`): the note keeps
+#: no old path, so a batch that moved after filing has a source no longer known.
+_MOVED = re.compile(r"^Updated (?:[\w-]+, )*repo(?:, [\w-]+)* by ", re.M)
+#: The priority sweep's evidence line naming the task's repository when the row was filed (`priority_sweep.sweep`).
+_FILED_REPO = "Repo: "
 
 
 def _names_path(text: str, path: str) -> bool:
@@ -142,6 +147,11 @@ def sources(connection, found: dict, question: dict) -> list[str] | None:
 
     A mention only adds a line to pass: the checkout a subject names (`name@commit`), each work item named `sd:N` in
     the subject, text or evidence, and each registered path written whole in them. A name two checkouts share is both.
+
+    Text is saved under the repository its item had when filed, which `sd task edit --belongs-to` can change later
+    (review of sd:12222): a priority row's task title passes the `Repo:` line the sweep wrote as well as the task's
+    repository now, and that line must name a registered checkout or `none`; a batch whose repository moved after
+    filing names no old path, so its source is not known.
     """
     from pathlib import Path
 
@@ -169,8 +179,19 @@ def sources(connection, found: dict, question: dict) -> list[str] | None:
                 f"SELECT repo FROM item WHERE id IN ({', '.join('?' for _ in some)})", some))
         return out
 
+    moves = connection.execute("SELECT body FROM note WHERE item = ? AND kind = 'comment'", (found["item"]["id"],))
+    if any(_MOVED.search(str(row[0] or "")) for row in moves):
+        return None
     declared = {found["item"]["repo"], *(path for path in registered if home and Path(path).name == home)}
     if queue == PRIORITY_QUEUE and _ITEM.fullmatch(subject.strip()):
+        filed = [str(line)[len(_FILED_REPO):].strip() for line in question.get("evidence") or []
+                 if str(line).startswith(_FILED_REPO)]
+        if len(filed) != 1:
+            return None
+        if filed[0] != "none":
+            if not any(filed[0] in {path, str(Path(path).expanduser())} for path in registered):
+                return None
+            declared.add(filed[0])
         declared |= of_items([subject])
     if not any(declared):
         return None

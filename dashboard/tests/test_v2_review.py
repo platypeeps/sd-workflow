@@ -1196,7 +1196,7 @@ class TheSuggestion(ScreenCase):
         plain = str(Path(self.tmp.name) / "system")
         cases = {
             "the subject is an item of that repository": batch("S1", queue="priority", source="sweep", questions=[
-                {**row, "subject": f"sd:{task}"}]),
+                {**row, "subject": f"sd:{task}", "evidence": ["Kind: task", f"Repo: {root}"]}]),
             "the text names an item of that repository": batch("S2", source="sweep", repo=plain, questions=[
                 {**row, "subject": "none", "text": f"Priority for sd:{task}: a title"}]),
             "the evidence names an item of that repository": batch("S3", source="sweep", repo=plain, questions=[
@@ -1213,12 +1213,54 @@ class TheSuggestion(ScreenCase):
         cases["the item is the 51st reference"] = batch("S7", source="sweep", repo=plain, questions=[
             {**row, "subject": "none", "evidence": [f"{many} sd:{task}"]}])
         cases["the item is named item:N"] = batch("S8", queue="priority", source="sweep", questions=[
-            {**row, "subject": f"item:{task}"}])
+            {**row, "subject": f"item:{task}", "evidence": ["Kind: task", f"Repo: {root}"]}])
         cases["the item is named SD:N"] = batch("S9", source="sweep", repo=plain, questions=[
             {**row, "subject": "none", "text": f"Priority for SD:{task}"}])
         for label, filed in cases.items():
             with self.subTest(label):
                 self.assertEqual(self.asked(filed), ["second.example.test"])
+
+    def test_text_filed_under_a_repository_an_item_left_needs_that_repositorys_consent(self):
+        """Review of sd:12222 at 8accf5013, class pass: consent was read from an item's current repository while the
+        row carries text filed under the one it left. A priority row saves its task's title under the `Repo:` the
+        sweep wrote; a batch saves its rows under the repository it was filed in. Moving either with
+        `sd task edit --belongs-to` sent that text under the new repository's consent alone, and once the old
+        checkout was unregistered nothing named it."""
+        from sd_db import workflow as workflow_module
+
+        def moved(name, line):
+            return self.checkout(f"{name}-filed", line), self.checkout(f"{name}-now", "first@first.example.test")
+
+        row = {"options": ["P1", "P2"]}
+        cases: dict[str, tuple] = {}
+        # The priority sweep's row, as `priority_sweep.sweep` files it: the task's title and its repository then.
+        for label, unregister in (("its old repository allows another entry", False),
+                                  ("its old repository is no longer registered", True)):
+            filed, now = moved(f"p{int(unregister)}", "second@second.example.test")
+            task = self.item("A private title", kind="task", repo=str(filed))
+            cases[f"a priority row whose task moved: {label}"] = (batch(
+                f"P{int(unregister)}", queue="priority", source="sweep", questions=[
+                    {**row, "subject": f"sd:{task}", "text": f"Priority for sd:{task}: A private title",
+                     "evidence": ["Kind: task", f"Repo: {filed}"]}]), task, now, filed if unregister else None)
+        no_line = self.item("A private title", kind="task", repo=str(self.checkout("p-none", "first@first.example.test")))
+        cases["a priority row with no Repo line"] = (batch("P9", queue="priority", source="sweep", questions=[
+            {**row, "subject": f"sd:{no_line}", "text": "Priority?", "evidence": ["Kind: task"]}]), None, None, None)
+        filed, now = moved("b", "second@second.example.test")
+        cases["a batch moved after filing"] = (batch("B9", source="sweep", repo=str(filed), questions=[
+            {"subject": "none", "text": "Right?", "evidence": [], "options": ["yes", "no"]}]), "batch", now, None)
+        for label, (found, mover, now, gone) in cases.items():
+            with self.subTest(label):
+                item = review.file(self.connection, found, who="test")["item"]
+                if mover is not None:
+                    workflow_module.edit_item(self.connection, item if mover == "batch" else mover,
+                                              {"repo": str(now)}, who="test")
+                if gone is not None:
+                    self.connection.execute("DELETE FROM repo WHERE path = ?", (str(gone),))
+                self.connection.commit()
+                _, sent = self.suggest(item, questions_of(self.connection, item)[0], '{"option": 1, "reason": "r"}',
+                                       names=("first", "second"))
+                self.assertEqual([host for host, _ in sent], [])
+        self.assertEqual(self.judgments(), [])
 
     def test_two_repositories_that_allow_different_entries_send_nothing(self):
         """sd:12212 review, round 3: a row of two repositories needs an entry both allow."""
