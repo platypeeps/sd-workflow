@@ -867,6 +867,22 @@ class TheReviewerAccuracy(Fixture):
                              "status": "clean", "reviewed_by": ["codex"], "findings": []}}]})
         self.assertEqual(self.counts(), {"lane codex": (0, 0, 1)})
 
+    def test_a_shared_blocker_a_failed_reader_still_raises_is_not_fixed(self):
+        """sd:12581: codex and agy raise one blocker. Next pass codex drops it; agy's answer fails (unlocated or
+        partial), so it is not in `reviewed_by`, yet its kept blocker is in the findings. The fix check read
+        only readers in `reviewed_by`, so the blocker read fixed while agy still reported it."""
+        from sd_db.writes import record_state
+
+        both = ["codex", "agy"]
+        record_state(self.connection, "checkpoint", key="ship:failed", timestamp="2026-09-05T10:00:00+00:00",
+                     body={"item": 20, "repository": "example/repo", "branch": "build/sd-20", "passes": [
+                         {"started_at": "2026-09-05T09:00:00+00:00", "report": {
+                             "status": "blocking", "reviewed_by": both,
+                             "findings": [dict(self.blocker("codex"), backends=both)]}},
+                         {"started_at": "2026-09-05T09:20:00+00:00", "report": {
+                             "status": "blocking", "reviewed_by": ["codex"], "findings": [self.blocker("agy")]}}]})
+        self.assertEqual(self.counts(), {"lane codex": (0, 0, 1)})
+
     def test_a_rebuttal_of_one_twin_covers_that_copy_alone(self):
         """sd:11369 lane review (reads.py:2207, :2241): twins at lines 5 and 9 share backend and summary.
         Line 5 is rebutted; a later pass raises line 9 alone. The ruling dropped the line, so it covered
