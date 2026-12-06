@@ -312,6 +312,48 @@ class FixReviewTests(ReviewFixture):
                 self.assertEqual(result["requested_reviews"], 1 if reader else 2)
                 self.assertEqual(result["reviewed_by"], result["providers"])
 
+    def merge_only_setup(self, findings=()):
+        """A full pass of a branch that edits shared.txt (its report's `findings` replaced when given), then main's
+        edit to shared.txt; returns (root, reviewed head, report path) with main not yet merged."""
+        root, _first = self.branch()
+        lines = [f"line {number}\n" for number in range(12)]
+        self.merge_main(root, ("shared.txt", "".join(lines)))
+        reviewed = self.commit(root, "shared.txt", "".join(["branch edit\n", *lines[1:]]))
+        full = sd_review.review(root, namespace(scope="branch"), FakeRunner(), self.environment(), self.chatgpt_home())
+        report = self.tmp / "prior.json"
+        report.write_text(json.dumps({**full, "status": "blocking", "findings": list(findings)} if findings else full))
+        subprocess.run(["git", "checkout", "-q", "main"], cwd=root, check=True, env=clean_environment())
+        self.commit(root, "shared.txt", "".join([*lines[:11], "main edit\n"]))
+        subprocess.run(["git", "checkout", "-q", "topic"], cwd=root, check=True, env=clean_environment())
+        return root, reviewed, report
+
+    def test_a_merge_that_adds_its_own_edit_is_read_by_both(self):
+        """Review of sd:12661: code a merge commit adds past git's clean merge is the branch's own change,
+        so the head is not merge-only and both primaries read it."""
+        root, reviewed, report = self.merge_only_setup()
+        subprocess.run(["git", "merge", "-q", "--no-commit", "main"], cwd=root, check=True, env=clean_environment())
+        head = self.commit(root, "src.py", "the_original_defect = True\nsmuggled = 1\n", "Merge main")
+        delta = sd_review.sd_review_material.fix_delta(root, reviewed, head, "main")
+        self.assertFalse(delta["merge_only"], "an edit inside the merge commit read as merge-only")
+        result = sd_review.review(root, namespace(scope="branch", base=reviewed, verify_report=str(report)),
+                                  FakeRunner(), self.environment(), self.chatgpt_home())
+        self.assertEqual(result["providers"], ["codex", "second"])
+
+    def test_a_held_blocker_on_a_merge_only_head_is_read_by_both(self):
+        """Review of sd:12661: a prior blocker is verified by both readers at any tier (pack sd:9769); a
+        merge-only head neither cuts that to one reader nor hands it to the other primary."""
+        blocker = {"path": "shared.txt", "line": 1, "summary": "original unresolved defect", "family": "correctness",
+                   "severity": "high", "instances": ["shared.txt:1"], "evidence": "python3 x: Traceback",
+                   "disposition": "blocking"}
+        root, reviewed, report = self.merge_only_setup([blocker])
+        subprocess.run(["git", "merge", "-q", "--no-ff", "-m", "Merge main", "main"], cwd=root, check=True,
+                       env=clean_environment())
+        head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True, env=clean_environment()).strip()
+        self.assertTrue(sd_review.sd_review_material.fix_delta(root, reviewed, head, "main")["merge_only"])
+        result = sd_review.review(root, namespace(scope="branch", base=reviewed, verify_report=str(report)),
+                                  FakeRunner(), self.environment(), self.chatgpt_home())
+        self.assertEqual(result["providers"], ["codex", "second"], "a held blocker was verified by one reader")
+
     def test_a_resolution_that_drops_main_s_edit_reviews_the_whole_branch(self):
         """Lane reviews of sd:12629: a merge that drops main's edit to a branch file shows no line of it from
         the reviewed head, whether the file is otherwise unchanged, edited elsewhere, or merged clean."""
