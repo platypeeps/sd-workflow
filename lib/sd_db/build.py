@@ -2172,9 +2172,10 @@ def _ended_after(connection, item: int, at: str) -> bool:
     An end is dated by a time stored once, not by its newest row: the lane stores a merged entry again when it
     settles post-merge work, the observer writes an ended state again on each sync, and retention prunes the
     older rows, so the oldest row left can read after the claim (sd:12655). A lane entry's end is its stored
-    `finished_at`; the pull request's is the shadow's `merged_at` or `closed_at`, else its PR lane notes (notes
-    are not pruned). Only an entry or pull request with neither is dated by the oldest of the unbroken run of its
-    ended checkpoint rows. A time that does not read is after `at`: the end decides, as before the hold."""
+    `finished_at`; the pull request's is the shadow's `merged_at` or `closed_at`. Without one, a pull request's
+    records (its PR lane notes, which are not pruned, else its checkpoints) date an end after `at` only when the
+    record before the ended run saw it open after `at`. An entry with no `finished_at` is dated by the oldest of the
+    unbroken run of its rows. A time that does not read is after `at`: the end decides, as before the hold."""
     from . import contributions  # noqa: PLC0415 -- it imports this module
 
     def after(stamp) -> bool:
@@ -2223,20 +2224,25 @@ def _ended_after(connection, item: int, at: str) -> bool:
     if closed:
         return after(closed)
 
-    def first_end(seen) -> str | None:
-        ended = None
-        for state, stamp in seen:
-            if state not in ("merged", "closed"):
-                break
-            ended = stamp
-        return ended
+    def seen_open(seen) -> tuple[bool, str | None]:
+        """Whether `seen`, newest first, ends in merged or closed; and when the record before that run read the
+        pull request open. A first record is when the store saw it, not when it ended: a pull request linked
+        already closed, or a late sync's first read, dates no end; one seen open after `at` ended after it."""
+        seen = list(seen)
+        if not seen or seen[0][0] not in ("merged", "closed"):
+            return False, None
+        return True, next((stamp for state, stamp in seen if state not in ("merged", "closed")), None)
 
-    ended = first_end((note["state"], note["at"]) for note in reversed(contributions.lane_notes(connection, item, url)))
-    if ended is None:
-        ended = first_end((read(row["body"], "observation", "state"), row["timestamp"]) for row in connection.execute(
-            "SELECT timestamp, body FROM state WHERE kind = 'checkpoint' AND key = ? ORDER BY id DESC",
-            ("contribution:" + contributions._key("github:" + url),)).fetchall())
-    return after(ended)
+    ended, opened = seen_open((note["state"], note["at"])
+                              for note in reversed(contributions.lane_notes(connection, item, url)))
+    if not ended:
+        ended, opened = seen_open((read(row["body"], "observation", "state"), row["timestamp"]) for row in
+                                  connection.execute("SELECT timestamp, body FROM state WHERE kind = 'checkpoint' "
+                                                     "AND key = ? ORDER BY id DESC",
+                                                     ("contribution:" + contributions._key("github:" + url),)))
+    if not ended:
+        return True  # nothing records the end `_pull_waits` read: it decides, as before the hold
+    return opened is not None and after(opened)
 
 
 def _pull_url(connection, item: int) -> str | None:

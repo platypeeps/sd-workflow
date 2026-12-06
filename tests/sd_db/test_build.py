@@ -4427,6 +4427,8 @@ class StaleClaims(Case):
         item = self.item(fields={"contribution": {"pull_url": self.PULL}})
         transition(self.db, item, "in_progress", who="dashboard")
         self.assertEqual(self.release(), [])
+        add_note(self.db, item, "comment", f"PR lane: awaiting_them · open · {self.PULL}", session="lead",
+                 timestamp=later(build.clock(), 30))  # seen open after the claim, so its merge is after it
         add_note(self.db, item, "comment", f"PR lane: merged · merged · {self.PULL}", session="lead",
                  timestamp=later(build.clock(), 60))
         self.assertEqual(self.release(), [item])
@@ -4513,6 +4515,37 @@ class StaleClaims(Case):
         self.observed(noted_url, "closed")
         self.assertEqual(self.release(hours=48), [])
         self.assertEqual(self.statuses([merged, shadowed, noted]), ["in_progress"] * 3)
+
+    def test_a_pull_request_first_recorded_ended_after_a_hand_claim_holds_it(self):
+        """Review of sd:12655: an already closed pull request linked after the claim gets its first lane note and
+        checkpoint then; a late sync first reads an old close after it. A record dates an end after the claim only
+        when the pull request was seen open after the claim; with no shadow time, nothing else proves it."""
+        hour = -3600
+
+        def linked(item):  # linked after the claim: the first note and checkpoint read closed
+            add_note(self.db, item, "comment", f"PR lane: closed · closed · {self.PULL}", session="lead",
+                     timestamp=later(build.clock(), 60))
+            self.observed(self.PULL, "closed")
+
+        def late(item):  # seen open before the claim, first read closed after it
+            self.observed(self.PULL, "open", after=hour)
+            self.observed(self.PULL, "closed")
+
+        def seen(item):  # seen open after the claim, then closed: an end after it
+            add_note(self.db, item, "comment", f"PR lane: awaiting_them · open · {self.PULL}", session="lead",
+                     timestamp=later(build.clock(), 30))
+            linked(item)
+
+        for name, ended, released in (("linked", linked, False), ("late", late, False), ("seen", seen, True)):
+            with self.subTest(end=name):
+                self.db.execute("DELETE FROM state")
+                self.db.commit()
+                item = self.item(fields={"contribution": {"pull_url": self.PULL}})
+                transition(self.db, item, "in_progress", who="operator")
+                ended(item)
+                self.assertEqual(self.release(hours=48), [item] if released else [])
+                with self.db:
+                    self.db.execute("UPDATE item SET status = 'done' WHERE id = ?", (item,))
 
     def test_an_end_whose_time_does_not_read_releases_a_hand_claim(self):
         """A lane row with no readable time reads as after the claim: the end decides, as before sd:12399."""
