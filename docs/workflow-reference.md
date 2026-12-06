@@ -539,7 +539,7 @@ A reader that fails gives its slot to the next entry; the receipt keeps the regi
 With one ready reader, or one left after a runtime failure, that reader is the review.
 Claude's reader also gets the ranked addition: trace callers and config readers, rank by production impact.
 Skip requires none; planning, lensed and challenged reviews ask the same two readers.
-A head whose only new commits merge main into branch files asks one reader, the two primaries in turn (sd:12661).
+A head whose only new commits merge main into branch files asks one reader, the two primaries in turn.
 Tier selection still follows repository policy; the tier never adds a third reader.
 Complete local review before any Copilot request; [Standing authorization](#standing-authorization) holds the policy.
 A completed Copilot review must cover the merge head, or an ancestor whose diff to it touches only skippable `docs/` paths.
