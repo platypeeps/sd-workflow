@@ -212,9 +212,11 @@ def prompt(kind: str, item: int, *, grill: str | None = None, apply: bool = Fals
 
 def refreshing(notes: list[dict], files: dict, gate: str, *, now: datetime | None = None, agents=None) -> str | None:
     """When the piece's running `gate` refresh started, or None: its newest start note, under `RUNNING` seconds old,
-    newer than the gate's report, and its session not ended. A report that lands after the start ends the run, and so
-    does its session ending whatever it recorded: a refused write leaves the report as it was (build/sd-3113 lane
-    review). `agents` is `herdr_once()`, the launcher's own state, read once for a page of pieces."""
+    and its session not ended. Its session ending ends the run whatever it recorded: a refused write leaves the report
+    as it was (build/sd-3113 lane review). While herdr lists the session alive, the run holds whatever the report's
+    mtime: an operator's save during the run is no landed report (lead review at a6b9fccc6). Only when herdr cannot
+    say does a report newer than the start end the run. `agents` is `herdr_once()`, the launcher's own state, read
+    once for a page of pieces."""
     head = NOTE.split("{session}", 1)[0] + f"refresh-{gate} "
     newest = max(((note["timestamp"], note["body"]) for note in notes
                   if note["kind"] == "comment" and note["body"].startswith(head)), default=None)
@@ -225,9 +227,12 @@ def refreshing(notes: list[dict], files: dict, gate: str, *, now: datetime | Non
     report = files.get(REFRESH[gate][0])
     landed = report and datetime.fromisoformat(report["mtime"].replace("Z", "+00:00")) > since
     age = ((now or datetime.now(timezone.utc)) - since).total_seconds()
-    if landed or age >= RUNNING:
+    if age >= RUNNING:
         return None
-    return None if _ended(body, agents or herdr_once(), age) else started
+    ended = _ended(body, agents or herdr_once(), age)
+    if ended is None:
+        return None if landed else started
+    return None if ended else started
 
 
 def herdr_once():
@@ -246,15 +251,16 @@ def herdr_once():
     return read
 
 
-def _ended(body: str, agents, age: float) -> bool:
+def _ended(body: str, agents, age: float) -> bool | None:
     """Whether the session a start note names has ended: herdr lists no agent in its pane, or one that finished its
-    turn (`idle`, `done`) after `SETTLE`. A pane not recorded, or herdr not read, is not known to have ended."""
+    turn (`idle`, `done`) after `SETTLE`; False while it lives. None when not known: a pane not recorded, or herdr
+    not read."""
     found = PANE.search(body)
     if not found or found[1] == "unknown":
-        return False
+        return None
     listed = agents()
     if listed is None:
-        return False
+        return None
     agent = next((agent for agent in listed if agent.get("pane_id") == found[1]), None)
     return agent is None or (agent.get("agent_status") in ("idle", "done") and age >= SETTLE)
 

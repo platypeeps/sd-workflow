@@ -817,11 +817,15 @@ class TheGateRefresh(FixCase):
         self.assertEqual(launches(), launched)
         # The other gate is its own run.
         self.assertEqual(self.fix(item, refresh="factcheck")[0], 200)
-        # A report written after the start ends the run, and so does the bound.
+        # A report written after the start ends the run only when herdr cannot say the session lives (lead review at
+        # a6b9fccc6: an operator's save is no landed report); the bound ends it too.
         report.write_text("Research fixture report\n")
         future = __import__("time").time() + 60
         os.utime(report, (future, future))
+        self.assertEqual(self.fix(item, refresh="research")[0], 400)
+        (self.fixture / "agent-list.json").write_text("not json\n")
         self.assertEqual(self.fix(item, refresh="research")[0], 200)
+        self.herdr_lists(("w9:p1", "working"))
         with patch.object(fix_session, "RUNNING", 0):
             self.assertEqual(self.fix(item, refresh="factcheck")[0], 200)
 
@@ -850,6 +854,29 @@ class TheGateRefresh(FixCase):
         self.assertEqual(self.fix(item, refresh="research")[0], 400)
         self.herdr_lists()
         self.assertEqual(self.fix(item, refresh="research")[0], 200, "an exited session holds no gate")
+
+    def test_a_report_saved_while_the_session_lives_holds_its_gate(self):
+        """Lead review of build/sd-3113 at a6b9fccc6: the operator saves the report while the first session still
+        researches, before it writes a candidate. That mtime ended the run, so a second session wrote the same
+        candidate path. While herdr lists the pane alive, the gate is running whatever the report's mtime."""
+        self.running()
+        item = self.piece()
+        folder = self.work / "content" / "2026" / "fixture"
+        (folder / "research.md").write_text("Research fixture report\n")
+        os.utime(folder / "research.md", (1, 1))
+        self.herdr_lists(("w9:p1", "working"))
+        future = __import__("time").time() + 60
+        for gate, name in (("research", "research.md"), ("factcheck", "fact-check.md")):
+            with self.subTest(gate=gate):
+                self.assertEqual(self.fix(item, refresh=gate)[0], 200)
+                (folder / name).write_text(f"Operator correction to {name}\n")
+                os.utime(folder / name, (future, future))
+                launches = lambda: sum(call[:2] == ["workspace", "create"] for call in self.calls())  # noqa: E731
+                launched = launches()
+                status, _, said = self.fix(item, refresh=gate)
+                self.assertEqual(status, 400, said)
+                self.assertIn(f"{gate} refresh is running", said["error"])
+                self.assertEqual(launches(), launched)
 
     def test_a_kept_candidate_refuses_a_new_refresh_of_its_gate(self):
         """Lane review of build/sd-3113: a refused install keeps the run's `.<report>.refresh` for the operator to
