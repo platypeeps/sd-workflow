@@ -1197,6 +1197,42 @@ class DispositionTests(unittest.TestCase):
         provider.write_text(text)
         self.remote.commit_on("main", "far\n\nAuthored-with: human", files={"far/away.txt": "main\n"})
 
+    def findings_reviewed(self, *summaries):
+        """The fixture reviewer reports the fixture's blocker on src.py once per summary."""
+        one = {"path": "src.py", "line": 1, "severity": "high", "instances": ["src.py:1"],
+               "family": "correctness", "evidence": "python3 src.py: Traceback"}
+        found = {"type": "result", "subtype": "success",
+                 "structured_output": {"findings": [{**one, "summary": text} for text in summaries]}}
+        (self.programs / "review-fixture").write_text(
+            "#!/usr/bin/env python3\nprint(" + repr(json.dumps(found)) + ")\n")
+
+    def test_matched_rebuttals_carry_and_only_the_new_finding_blocks(self):
+        """sd:12740: one new blocker beside two rebutted repeats failed the whole carry, so the lead ruled
+        each repeat again. The repeats carry; the refusal names the new finding alone, and a rebuttal
+        of it records the whole proposal, the two carried rows filled in."""
+        self.findings_reviewed("fixture repeat one", "fixture repeat two")
+        with self.assertRaises(ship.Refusal):
+            self.prepare()
+        self.head = fixture._git(self.root, "rev-parse", "HEAD")
+        self.proposal_file = self.directory / "dispositions.json"
+        self.accepted()
+        self.findings_reviewed("fixture repeat one", "fixture new finding", "fixture repeat two")
+        self.remote.commit_on("main", "far\n\nAuthored-with: human", files={"far/away.txt": "main\n"})
+        with self.assertRaises(ship.Refusal) as caught:
+            self.prepare("--catch-up")
+        self.head = fixture._git(self.root, "rev-parse", "HEAD")
+        named = caught.exception.details["findings"]
+        self.assertEqual([row["summary"] for row in named], ["fixture new finding"])
+        self.assertEqual(len(caught.exception.details["finding_digests"]), 1)
+        self.assertIn("2 carried", str(caught.exception))
+        result = self.command("--reject", caught.exception.details["finding_digests"][0], "the new one is wrong")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        rows = self.carried_proposal()["findings"]
+        self.assertEqual([row["response_disposition"] for row in rows], ["rebutted"] * 3)
+        self.assertEqual([row["reason"].startswith("Carried from the review of") for row in rows],
+                         [True, False, True])
+        self.assertEqual(self.prepare()["phase"], "ready_to_send")
+
     def test_a_rejection_does_not_carry_to_a_finding_at_another_line(self):
         """sd:12739 review round 3: the cited file is unchanged, so another line is another place in the
         same code; the rebuttal answered the first. Nothing carries."""
