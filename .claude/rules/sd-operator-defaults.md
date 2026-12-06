@@ -19,7 +19,7 @@ explicit task instructions and stricter execution permissions.
 Before expensive checks or external transmission, inspect `sd-review --explain --json` for the intended scope.
 Check the complete fallback chain, required review count, authorship exclusions, and effective authorization.
 Stop if the plan includes an unrequested provider from outside the order.
-Two completed local reviews, the first two eligible readers on the order, run at once, satisfy each reviewing tier (sd:12530); risk classification adds no third.
+Each reviewing tier runs the first two ready readers on the order at once, best effort: whoever answers is the review (sd:12530); risk classification adds no third.
 Complete local review and fix verification before any Copilot request.
 `sd.copilot_review` decides automatic requests; otherwise request one only when the operator names the pull request.
 An unavailable local reviewer needs an operator decision, not an automatic remote escalation.

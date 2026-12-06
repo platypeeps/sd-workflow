@@ -79,7 +79,7 @@ Do not substitute another diff or copy a cap into this procedure.
    A failing gate fails the review.
 
 Reviewing tiers ask two local reviews at once: the first two eligible entries on the reviewer order.
-Their findings are unioned, and the review passes only when both pass.
+Depth is best effort: the readers that answer are the review; it passes when each one passes.
 The `claude-json` reader's prompt adds the ranked instruction: trace callers and config readers, findings in production-impact order.
 Skip requires none; planning, lens and challenge reviews ask the same two readers.
 Enabled reviewers outside the order `sd providers list` shows require explicit `--provider NAME` selection and the same eligibility checks.

@@ -31,10 +31,8 @@ def review_readiness(result: Mapping[str, Any], chosen: Sequence[sd_registry.Pro
     runnable, material = 0, result.get("input_manifest", {})
     for provider in chosen:
         issues = provider_issues(provider, result["codex_preflight"], env, result.get("repo", ""), material)
-        if issues:
-            warnings.extend(issues)
-        else:
-            runnable += 1
+        warnings.extend(issues)
+        runnable += not issues
     if runnable < result["requested_reviews"]:
         blockers.extend(warnings)
         if not warnings:

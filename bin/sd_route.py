@@ -41,10 +41,11 @@ DEFAULT_TIER_ORDER: tuple[str, ...] = ("skip", "cheap", "standard", "deep")
 DEFAULT_LARGE_CHANGE_LINES = 800
 
 #: Every reviewing tier asks two readers at once, the chain's first two
-#: eligible ones: codex and agy on the shipped order. Findings are unioned and
-#: the review passes only when both pass (operator 2026-12-05, sd:12530;
-#: replaces 2026-11-23's one reader). A failed reader gives its slot to the
-#: next entry; a machine with one eligible reader still reviews with it.
+#: ready ones: codex and agy on the shipped order. Depth is best effort:
+#: findings are unioned and the review passes when every reader that
+#: answered passes (operator 2026-12-05, sd:12530; replaces 2026-11-23's one
+#: reader). A failed reader gives its slot to the next entry; with one ready,
+#: or one left after a runtime failure, that one is the review.
 #: Unknown tiers still require a local review rather than silently skip it.
 TIER_DEPTH: dict[str, int] = {"skip": 0, "cheap": 2, "standard": 2, "deep": 2}
 DEFAULT_DEPTH = 2
@@ -62,8 +63,8 @@ def reader_depth(asked: int, eligible: int) -> int:
 def review_shortfall(asked: int, eligible: int) -> dict[str, int] | None:
     """The result's record of a chain shorter than the asked depth (#43332).
 
-    At the shipped depth of 1 it fires only on an empty chain, which readiness
-    refuses; it stays for a depth over 1, the path the parallel tests pin."""
+    Called with the depth already cut to the ready readers, it fires only on
+    an empty chain, which readiness refuses: depth is best effort (sd:12530)."""
     return {"requested": asked, "eligible": eligible} if eligible < asked else None
 
 

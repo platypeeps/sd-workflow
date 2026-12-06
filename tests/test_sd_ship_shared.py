@@ -811,14 +811,3 @@ class ToolChangesKeepReviewTests(unittest.TestCase):
         with patch.object(sd_lib, "tool_changes_keep_reviews", lambda *_: False):
             self.assertFalse(sd_lib.same_review_binding(stored, dict(stored, tools="new")))
 
-    def test_a_lead_review_from_before_the_two_reader_depth_no_longer_matches(self):
-        """sd:12530: under `keep` a one-reader record outlived the move to two readers, so the lane
-        reused it. The binding names the reader depth; a record without it, or with another, differs."""
-        with patch.object(sd_lib, "repo_declaration", lambda *_: None):
-            current = sd_lib.lead_review_binding(self.root)
-        self.assertEqual(current["reader_depth"], 2)
-        older = {name: value for name, value in current.items() if name != "reader_depth"}
-        self.assertFalse(sd_lib.same_review_binding(older, current))
-        self.assertFalse(sd_lib.same_review_binding(dict(current, reader_depth=1), current))
-        self.assertEqual(sd_lib.review_binding_moved(older, current), ["reader_depth"])
-

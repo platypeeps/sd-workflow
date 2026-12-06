@@ -532,9 +532,9 @@ Reusable skill procedures name roles; operator policy owns preferred entries.
 
 Cheap, standard, and deep changes ask two local reviews, run at once.
 The readers are the first two eligible entries on the reviewer order: with the shipped order, codex and agy.
-The findings are unioned; the review passes only when both readers pass, and the receipt names both.
+Depth is best effort: the findings are unioned, and the review passes when every reader that answered passes.
 A reader that fails gives its slot to the next entry; the receipt keeps the registry order.
-A machine with one eligible reader still reviews with that one.
+With one ready reader, or one left after a runtime failure, that reader is the review.
 Claude's reader also gets the ranked addition: trace callers and config readers, rank by production impact.
 Skip requires none; planning, lensed and challenged reviews ask the same two readers.
 Tier selection still follows repository policy; the tier never adds a third reader.
