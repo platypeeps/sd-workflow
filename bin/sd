@@ -1293,7 +1293,8 @@ def plugin_git(checkout: pathlib.Path, *args: str, timeout: float = GIT_SECONDS)
     except subprocess.TimeoutExpired:
         with contextlib.suppress(ProcessLookupError, PermissionError):
             os.killpg(process.pid, signal.SIGKILL)
-        process.communicate()
+        with contextlib.suppress(subprocess.TimeoutExpired):  # a grandchild may hold the pipes
+            process.communicate(timeout=5)
         return 124, f"git {' '.join(args)} did not finish within {timeout:.0f}s"
     return process.returncode, (out + err).strip()
 
