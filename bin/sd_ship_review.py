@@ -367,8 +367,9 @@ def rulings_hold(root: pathlib.Path, record: dict, reviewed: str, head: str) -> 
         return False
     cited = untouched_citations(root, record, reviewed, head)
     changed = paths_between(root, reviewed, head)
-    return bool(cited) and changed is not None and not sd_ship_dispositions.names_any(
-        root, (reviewed, head), changed, cited)
+    if not cited or changed is None:
+        return False
+    return not sd_ship_dispositions.names_any(root, (reviewed, head), changed, cited)
 
 
 def lead_review(connection: Any, root: pathlib.Path, repository: str, branch: str, head: str, base: str,
