@@ -1858,7 +1858,7 @@ class TheScript(Collectors, ScreenCase):
         return out
 
     #: The viewer's localStorage, which the stand-in page lacks: the Machine chooser keeps its pick there (sd:9757).
-    STORE = "var STORE = {}; var localStorage = { getItem: k => k in STORE ? STORE[k] : null, setItem: (k, v) => { STORE[k] = String(v); } };\n"
+    STORE = "var STORE = {}; var localStorage = { getItem: k => k in STORE ? STORE[k] : null, setItem: (k, v) => { STORE[k] = String(v); }, removeItem: k => { delete STORE[k]; } };\n"
 
     def machine_docs(self):
         """The hub's document with its chooser, and sat-a's stored reading as `/api/health/machine?host=sat-a` answers it."""
@@ -3251,17 +3251,32 @@ answer({}); await flush(); R.after = c.when(C.get('cron:digest'));""", doc, view
         self.assertIn("a save of this routine is still pending", out["R"]["during"])
         self.assertIs(out["R"]["after"], True)
 
-    def test_a_direct_second_run_while_a_save_is_pending_posts_nothing(self):
+    def test_a_direct_second_run_while_a_save_is_pending_posts_nothing_and_keeps_its_text(self):
         """Lane review: a still-rendered button and the palette call run() without `when`, so the save itself refuses
-        while one of that routine is in flight."""
+        while one of that routine is in flight; the editor has closed, so the refused text stays as the draft, and the
+        first save's success does not drop it."""
         item, doc = self.doc()
         out = self.run_page("""const c = cmd('routine.edit'), o = C.get('cron:digest'); let answer; const posts = [];
 window.shell.post = (p, b) => { posts.push(p); return new Promise(res => { answer = res; }); };
 c.run(o, { body: '# First\\n' }); let second = null;
 Promise.resolve().then(() => c.run(o, { body: '# Second\\n' })).catch(e => { second = e.message; }); await flush();
-R.posts = posts.length; R.second = second; answer({}); await flush();""", doc, view="jobs")
+R.posts = posts.length; R.second = second; answer({}); await flush(); R.kept = c.fields(o)[0].value;""", doc,
+                            view="jobs", pre=TheScript.STORE)
         self.assertEqual(out["R"]["posts"], 1)
         self.assertIn("still pending", out["R"]["second"])
+        self.assertEqual(out["R"]["kept"], "# Second\n")
+
+    def test_a_save_in_one_tab_leaves_another_tabs_draft(self):
+        """Lane review: one stored map per page let a tab that read it earlier write over a draft another tab kept."""
+        item, doc = self.doc()
+        out = self.run_page("""const c = cmd('routine.edit'), o = C.get('cron:digest');
+STORE['health.routine-draft.999999'] = JSON.stringify({ body: '# Other tab\\n', why: 'refused' });
+STORE['health.routine-drafts'] = JSON.stringify({ '999999': { body: '# Other tab\\n', why: 'refused' } });
+const others = () => JSON.stringify(Object.keys(STORE).filter(k => !k.endsWith('-draft.' + o.routine.item)).sort().map(k => [k, STORE[k]]));
+const before = others(); await c.run(o, { body: '# Landed\\n' }); R.other = others() === before;""",
+                            doc, view="jobs", pre=TheScript.STORE
+                            + "ANSWER = (path, body) => HEALTH_READ(path) ? HEALTH(path) : [200, {}];\n")
+        self.assertTrue(out["R"]["other"])
 
     def test_a_draft_stays_with_its_routine_when_the_job_names_another(self):
         """Lane review: a failed save's draft, keyed by job, overwrote the prompt of the routine the job named next."""

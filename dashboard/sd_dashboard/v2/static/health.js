@@ -538,27 +538,41 @@ function human(schedule) {
   // A save the server refused, or whose outcome is not known, keeps what was typed: the next Edit routine opens on it,
   // with the reason. Nothing opens the dialog by itself: a late refusal could replace another open editor and discard
   // its text (sd:11887 lane review). A save that lands drops it.
-  // Kept in localStorage, keyed by the routine's item (a job may name another routine next): an expired session
-  // refuses the save and the Health read, and the reload that recovers must not lose the text (sd:11887 lane review).
-  const DRAFT_KEY = 'health.routine-drafts';
-  const DRAFTS = (() => { try { return new Map(Object.entries(JSON.parse(localStorage.getItem(DRAFT_KEY) || '{}'))); }
-    catch (_) { return new Map(); } })();
-  const keepDrafts = () => { try { localStorage.setItem(DRAFT_KEY, JSON.stringify(Object.fromEntries(DRAFTS))); }
-    catch (_) { /* blocked: the draft lasts this page */ } };
-  const draft = o => DRAFTS.get(String(o.routine?.item));
-  const reopen = (o, body, why) => { DRAFTS.set(String(o.routine.item), { body, why }); keepDrafts(); return load(); };
+  // Kept in localStorage, one key per routine item (a job may name another routine next): an expired session refuses
+  // the save and the Health read, and the reload that recovers must not lose the text; one key each, so a tab that
+  // read its drafts earlier never writes over another tab's (sd:11887 lane review). Blocked storage keeps this page's.
+  const DRAFTS = new Map();
+  const draftKey = item => `health.routine-draft.${item}`;
+  const draft = o => {
+    const item = String(o.routine?.item);
+    try { const kept = localStorage.getItem(draftKey(item)); if (kept) return JSON.parse(kept); } catch (_) { /* blocked */ }
+    return DRAFTS.get(item);
+  };
+  const keep = (item, value) => {
+    item = String(item);
+    if (value) DRAFTS.set(item, value); else DRAFTS.delete(item);
+    try { if (value) localStorage.setItem(draftKey(item), JSON.stringify(value)); else localStorage.removeItem(draftKey(item)); }
+    catch (_) { /* blocked: the draft lasts this page */ }
+  };
+  const reopen = (o, body, why) => { keep(o.routine.item, { body, why }); return load(); };
   const editRoutine = (o, values) => {
     // The field is raw: what was typed is the body. A textarea turns CR LF and CR into LF, so the stored body is
     // compared after the same step: an untouched confirm posts nothing (sd:11887 review).
     const r = o.routine, body = values?.body ?? '';
     // A still-rendered button and the palette call run() without `when`: the save itself refuses a second (lane review).
-    if (SAVING.has(r.item)) return Promise.reject(Object.assign(new Error('a save of this routine is still pending: wait for its answer'), { status: 409 }));
+    // The editor has closed by then, so its text is kept as the draft before the refusal (lane review).
+    if (SAVING.has(r.item)) {
+      const pending = 'a save of this routine is still pending: wait for its answer';
+      return reopen(o, body, `Not saved: ${pending}; Edit routine opens on this text.`)
+        .then(() => { throw Object.assign(new Error(pending), { status: 409 }); });
+    }
     if (body === r.body.replace(/\r\n?/g, '\n')) return Promise.reject(Object.assign(new Error('the body is the same'), { status: 400 }));
     const big = tooLarge(r, body);
     if (big) return reopen(o, body, big).then(() => { throw Object.assign(new Error(big), { status: 413 }); });
     SAVING.add(r.item);
+    const before = JSON.stringify(draft(o) ?? null);
     return shell.post(`/api/items/${encodeURIComponent(r.item)}`, { revision: r.revision, body }).finally(() => SAVING.delete(r.item)).then(() => {
-      DRAFTS.delete(String(r.item)); keepDrafts();
+      if (JSON.stringify(draft(o) ?? null) === before) keep(r.item, null); // a draft kept while it was pending stays
       load();
       return `Routine saved · ${r.name}`;
     }, e => {
