@@ -1093,6 +1093,14 @@ class TheGateRefresh(FixCase):
                                         "WHERE id=?", (item,))
                 self.connection.commit()
 
+    def test_the_fact_check_brief_audits_every_claim(self):
+        """Lead review at 334eddc0d: sd-fact-check audits material claims only by default, and the brief's ledger
+        becomes a recorded pass, so it must ask for `scope=all` in the form the skill documents."""
+        text = fix_session.prompt("idea", 7, refresh="factcheck", piece="2026/fixture", digest="0" * 12,
+                                  stamp="<!-- s -->", index="1" * 64, headline="Fixture piece")
+        self.assertIn("`input=content/2026/fixture/index.md` and `scope=all`", text)
+        self.assertLess(text.index("scope=all"), text.index("`headline=`"), "headline= takes the rest, so it is last")
+
     def test_a_headline_with_quotes_backticks_or_a_newline_is_quoted_whole(self):
         for headline in ('A "quoted" `code` {x}', "Two\nlines", "Caf\u00e9 \u2014 na\u00efve"):
             with self.subTest(headline=headline):

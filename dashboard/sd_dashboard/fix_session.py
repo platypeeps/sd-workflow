@@ -122,7 +122,8 @@ REFRESH = {
         "--note-file <file> --reviewed-digest {digest}:{index}:{held}`: it checks {candidate} against the piece as it is then, "
         "and installs and stamps it in one step. " + REFUSED + "Commit nothing, stage nothing and publish nothing.")),
     "factcheck": ("fact-check.md", (
-        "{saved}Use the sd-fact-check skill with `input={folder}/{piece}/index.md` on piece sd:{id}, and pass it "
+        "{saved}Use the sd-fact-check skill with `input={folder}/{piece}/index.md` and `scope=all` on piece sd:{id}: "
+        "the ledger becomes the gate's record, so it audits every claim, not only material ones. Pass it last "
         "`headline=` with this value, JSON-quoted here (pass the text inside the quotes, byte for byte): {argument}. "
         "Save its whole claim ledger to {candidate}, not to {report}: no step of yours writes {report}, so where the "
         "skill writes fact-check.md, write {candidate}. " + STAMPED +
