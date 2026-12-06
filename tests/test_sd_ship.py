@@ -9579,6 +9579,23 @@ roles:
         self.assertEqual([call for call in self.remote.calls if call.method == "PUT"], [])
         self.assertEqual(_git(self.remote.path, "rev-parse", "main"), main)
 
+    def test_land_train_under_a_declared_gap_in_a_ci_local_repo_needs_no_actions_run(self):
+        """sd:12267: the train left the adapter at ci='github', so every_check
+        asked a `ci = local` repository for Actions runs it never makes."""
+        tip = self.joined_tip()
+        self.remote.protection = None
+        set_declaration(self.connection, str(self.operator), "status", DeclaredGapCase.DECLARATION)
+        patcher = patch.object(ship.sd_lib, "repo_ci", lambda connection, root: "local")
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.double.workflow_runs = []
+        self.double.statuses = [{"context": "sd/local-gate", "state": "success", "sha": tip,
+                                 "creator": {"login": "fixture"}}]
+        with patch.object(ship.GitHub, "expected_workflows",
+                          lambda api, head: [(".github/workflows/tests.yml", "Tests")]):
+            landed, _ = self.landed_by_lane(tip)
+        self.assertEqual(landed["status"], "merged", landed.get("reason"))
+
     def test_land_train_that_github_refuses_lands_nothing(self):
         tip = self.joined_tip()
         saved = self.double._route
