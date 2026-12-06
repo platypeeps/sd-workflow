@@ -33,8 +33,8 @@ query of the store:
 Every write the page makes goes through a route `server.action_route`
 already answered for v1: status, edit (priority, due, recurrence), note
 resolve, work relink and cancel, task cancel (`/cancel-task`, the bulk
-Close of sd:3012), Unpark (the edit route with `parked_at: null`, sd:3012), and Park (the
-same route with `parked_at` as now, sd:5906, which needs pack sd:5905).
+Close of sd:3012), Unpark (the edit route with `parked: false`, sd:3012), and Park (the
+same route with `parked: true`, sd:5906, sd:11275).
 Fix (`/fix`, sd:3456) is new, and Reports and Today post it too: `fix_session`
 starts a herdr session for the item and adds a note. Draft email (`/draft-email`, sd:3463) is Tasks' alone:
 `email_draft` has claude write an email about a task or followup and saves it as a Gmail draft, never sent, with a note
@@ -54,6 +54,7 @@ from sd_db.protection import github_slug
 from sd_db.records import DOCUMENT_VIEWS
 from sd_db.sources.vault import SOURCE as VAULT
 from sd_db.workflow import WorkflowError
+from sd_db.writes import parked_since
 
 from . import issue_filing, sweep
 from .markup import href
@@ -167,12 +168,15 @@ def _rows(connection, rows, found, *, now: str) -> list[dict]:
             # The row's own `item_state`, so each row reads its history once (sd:2380).
             "allowed": workflow.allowed_statuses(connection, row["id"], state=state),
             "edit": _edit_capability(row),
-            "parked": row["parked_at"],
+            "parked": parked_since(row),
             # Build takes a blocked item whose bundle a split holds (pack sd:9581); its Retry refuses. And one
             # its own build blocked whose bundle Retry no longer takes (pack sd:10294): `build._item`'s two
             # blocked cases, so the row's Build is on exactly where the press takes the item.
             "split_held": row["status"] == "blocked" and (
                 build.split_held(connection, row["id"]) or build._rebuild_since(connection, row["id"]) is not None),
+            # A park a build or prune set lifts at the press to the status it left (`build._item(lift=True)`), so
+            # Build is on where that status takes one; a park by hand holds (lead review of build/sd-3003).
+            "park_builds": _park_builds(connection, row),
             # The place Tasks' Realm HOA and Home filter on: the HOA and Home pages' Tasks rule (`places.area_of`).
             # pack sd:8010: an item's own area (`fields.area`) wins, and `area_set` says so: such a row sits in its
             # area's tab alone, not in Personal or a realm tab.
@@ -268,7 +272,7 @@ def _left_out(row, *, now: str) -> str | None:
     cutoff = (datetime.fromisoformat(now.replace("Z", "+00:00")) - timedelta(days=7)).strftime("%Y-%m-%d")
     if row["status"] == "done" and not (row["status_since"] and row["status_since"] >= cutoff):
         return "done before the week"
-    if row["parked_at"] and row["piece"] is not None:
+    if row["status"] == "parked" and row["piece"] is not None:
         return "a parked writing piece, which revives through its own workflow"
     return None
 
@@ -576,3 +580,19 @@ def _base(state) -> dict | None:
         out["stages"] = list(graph.get(item["stage"], []) if graph is not None else
                              [stage for stage in rules.stages if stage != item["stage"]])
     return out
+
+
+def _park_builds(connection, row) -> bool:
+    """Whether a press lifts `row`'s park and builds it: parked by a build or prune, from ready or from a blocked
+    status the press takes (`build._item`)."""
+    from sd_db import build, writes  # noqa: PLC0415 -- as the row's other build reads
+
+    if row["status"] != writes.PARKED or build.hand_park(connection, row["id"]):
+        return False
+    record = writes.park_record(row)
+    if record is None:
+        return False
+    if record["from"] == "ready":
+        return True
+    return record["from"] == "blocked" and (
+        build.split_held(connection, row["id"]) or build._rebuild_since(connection, row["id"]) is not None)

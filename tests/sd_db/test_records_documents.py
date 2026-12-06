@@ -160,11 +160,10 @@ class TheMove(DocumentsCase):
         self.assertEqual(again.moves, ())
         self.assertEqual({row[0] for row in again.moved}, {self.video, self.named, self.book})
 
-    def test_a_store_before_parked_at_still_leaves_documents_out(self):
+    def test_the_unparked_clause_leaves_documents_out(self):
         plan = plan_documents(self.db, books=[])
         move_documents(self.db, books=[], plan=plan.digest, who="operator")
-        with mock.patch("sd_db.reads._has_parked_at", return_value=False):
-            clause = reads._unparked_clause(self.db)
+        clause = reads._unparked_clause(self.db)
         found = {row[0] for row in self.db.execute(f"SELECT id FROM item WHERE {clause}")}
         self.assertNotIn(self.video, found)
         self.assertIn(self.book, found)
