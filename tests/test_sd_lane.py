@@ -471,6 +471,47 @@ class Enqueue(Lane):
                                                  "closes": 5})
         self.assertEqual(added["position"], 1)
 
+    def mark_hot(self, *items: int) -> None:
+        import sd_db
+        from sd_db import workflow
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            for item in items:
+                workflow.edit_item(connection, item, {"hotfix": "hot"}, who="t")
+        finally:
+            connection.close()
+
+    def test_hot_entries_go_first_behind_a_running_one_in_enqueue_order(self) -> None:
+        """Failure table, enqueue to top: two hot entries keep their enqueue order, ahead of the plain pending
+        ones and behind the running one, which keeps its claim and position."""
+        items = self.register_items(6)
+        self.mark_hot(items[3], items[4])
+        queue = self.store()
+        running = sd_lane.add_entry(queue, {"id": "r", "status": "running", "item": items[0], "branch": "b0"})
+        for number, item in enumerate((items[1], items[2], items[3], items[5], items[4]), start=1):
+            sd_lane.add_entry(queue, {"id": f"p{number}", "status": "pending", "item": item, "branch": f"b{item}"})
+        rows = self.entries()
+        self.assertEqual([row["item"] for row in rows if row["status"] == "pending"],
+                         [items[3], items[4], items[1], items[2], items[5]])
+        self.assertEqual(next(row for row in rows if row["id"] == "r")["position"], running["position"])
+        self.assertEqual([row.get("hotfix") for row in rows if row["status"] == "pending"],
+                         ["hot", "hot", None, None, None])
+
+    def test_a_retried_hot_entry_runs_next_behind_three_pending(self) -> None:
+        """Acceptance: a hot entry retried behind three pending entries is the next the runner takes."""
+        items = self.register_items(4)
+        self.answers[(items[0], "prepare")] = {"ok": False, "phase": "reviewed", "error": "red"}
+        sd_lane.enqueue_entry(self.feature, items[0], "fix: t", self.body, self.environ, claim="deliver")
+        sd_lane.run_lane(self.repo, self.environ, self.ship)
+        for item in items[1:]:
+            other = self.worktree(f"other{item}")
+            git(other, "commit", "-q", "--allow-empty", "-m", f"fix: other {item}")
+            sd_lane.enqueue_entry(other, item, "fix: t", self.body, self.environ, claim="deliver")
+        self.mark_hot(items[0])
+        sd_lane.retry(self.repo, items[0], self.environ)
+        self.assertEqual([row["item"] for row in self.entries() if row["status"] == "pending"],
+                         [items[0], *items[1:]])
+
     def test_an_ended_entry_on_the_branch_does_not_refuse(self) -> None:
         """sd:11087. Only a pending or running entry is live: a failed one leaves the branch free."""
         self.answers[(3, "prepare")] = {"ok": False, "phase": "reviewed", "error": "red"}
