@@ -127,6 +127,8 @@ ITEMS_A_READ = 500
 _MOVED = re.compile(r"^Updated (?:[\w-]+, )*repo(?:, [\w-]+)* by ", re.M)
 #: The priority sweep's evidence line naming the task's repository when the row was filed (`priority_sweep.sweep`).
 _FILED_REPO = "Repo: "
+#: An adversarial batch's title, naming the item whose body and notes the review read (`adversarial._file_done`).
+_REVIEWED = re.compile(r"Adversarial review of (?:task|brief|piece) ([0-9]{1,19}): ")
 
 
 def _names_path(text: str, path: str) -> bool:
@@ -150,8 +152,9 @@ def sources(connection, found: dict, question: dict) -> list[str] | None:
 
     Text is saved under the repository its item had when filed, which `sd task edit --belongs-to` can change later
     (review of sd:12222): a priority row's task title passes the `Repo:` line the sweep wrote as well as the task's
-    repository now, and that line must name a registered checkout or `none`; a batch whose repository moved after
-    filing names no old path, so its source is not known.
+    repository now, and that line must name a registered checkout or `none`. An item behind the row whose repository
+    ever moved -- the batch, a priority row's task, the item an adversarial review read -- names no old path, so the
+    source of text written before the move, before or after filing, is not known.
     """
     from pathlib import Path
 
@@ -179,9 +182,15 @@ def sources(connection, found: dict, question: dict) -> list[str] | None:
                 f"SELECT repo FROM item WHERE id IN ({', '.join('?' for _ in some)})", some))
         return out
 
-    moves = connection.execute("SELECT body FROM note WHERE item = ? AND kind = 'comment'", (found["item"]["id"],))
-    if any(_MOVED.search(str(row[0] or "")) for row in moves):
-        return None
+    behind = {found["item"]["id"]}
+    if queue == PRIORITY_QUEUE and (named := _ITEM.fullmatch(subject.strip())):
+        behind.add(int(named[1][:20]))
+    if queue == ADVERSARIAL_QUEUE and (reviewed := _REVIEWED.match(str(found["item"].get("title") or ""))):
+        behind.add(int(reviewed[1]))
+    for item in sorted(number for number in behind if number <= MAX_ID):
+        moves = connection.execute("SELECT body FROM note WHERE item = ? AND kind = 'comment'", (item,))
+        if any(_MOVED.search(str(row[0] or "")) for row in moves):
+            return None
     declared = {found["item"]["repo"], *(path for path in registered if home and Path(path).name == home)}
     if queue == PRIORITY_QUEUE and _ITEM.fullmatch(subject.strip()):
         filed = [str(line)[len(_FILED_REPO):].strip() for line in question.get("evidence") or []

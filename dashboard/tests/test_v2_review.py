@@ -1262,6 +1262,35 @@ class TheSuggestion(ScreenCase):
                 self.assertEqual([host for host, _ in sent], [])
         self.assertEqual(self.judgments(), [])
 
+    def test_text_written_before_an_item_moved_is_never_sent(self):
+        """Review of sd:12222 at 9b62dc985: the move came before filing. An adversarial review of a moved task quotes
+        its body and notes, written under the repository it left, but files under the one it is in, with that
+        checkout as Source; a priority row quotes the title beside the repository the task is in when the sweep runs.
+        The old repository is not recorded, so the row is not sent."""
+        from sd_db import workflow as workflow_module
+
+        rows: dict[str, dict] = {}
+        for label in ("an adversarial review of the task", "a priority row of the task"):
+            filed = self.checkout(f"before-{len(rows)}", "second@second.example.test")
+            now = self.checkout(f"after-{len(rows)}", "first@first.example.test")
+            task = self.item("A private title", kind="task", repo=str(filed))
+            workflow_module.edit_item(self.connection, task, {"repo": str(now)}, who="test")
+            if label.startswith("an adversarial"):
+                rows[label] = batch(f"V{task}", queue="adversarial", source=f"{now.name}@local-adversarial-gate; brief b",
+                                    repo=str(now), title=f"Adversarial review of task {task}: pick the recommendations "
+                                                         f"to file as tasks", questions=[
+                        {"subject": f"task {task}: a finding", "text": "A finding\n\nFrom the adversarial review.",
+                         "evidence": [], "options": ["Approve", "Reject"]}])
+            else:
+                rows[label] = batch(f"V{task}", queue="priority", source="sweep", questions=[
+                    {"subject": f"sd:{task}", "text": f"Priority for sd:{task}: A private title",
+                     "evidence": ["Kind: task", f"Repo: {now}"], "options": ["P1", "P2"]}])
+        self.connection.commit()
+        for label, filed_batch in rows.items():
+            with self.subTest(label):
+                self.assertEqual(self.asked(filed_batch), [])
+        self.assertEqual(self.judgments(), [])
+
     def test_two_repositories_that_allow_different_entries_send_nothing(self):
         """sd:12212 review, round 3: a row of two repositories needs an entry both allow."""
         ours = self.checkout("ours", "first@first.example.test")
