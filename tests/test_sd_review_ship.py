@@ -286,6 +286,32 @@ class FixReviewTests(ReviewFixture):
                                   FakeRunner(), self.environment(), self.chatgpt_home())
         self.assertEqual(result["subject"]["paths"], ["shared.txt"])
 
+    def test_a_merge_only_head_is_read_by_one_reader_in_turn(self):
+        """sd:12661: a head that only merges main into a branch file is read by one reader, the primaries in
+        turn across such heads; a head that also carries a fix is read by both."""
+        root, _first = self.branch()
+        lines = [f"line {number}\n" for number in range(12)]
+        self.merge_main(root, ("shared.txt", "".join(lines)))
+        head = self.commit(root, "shared.txt", "".join(["branch edit\n", *lines[1:]]))
+        report = self.tmp / "prior.json"
+        result = sd_review.review(root, namespace(scope="branch"), FakeRunner(), self.environment(), self.chatgpt_home())
+        self.assertEqual(result["providers"], ["codex", "second"])
+        for turn, (reader, fix) in enumerate((("codex", False), ("second", False), ("codex", False),
+                                              (None, True))):
+            report.write_text(json.dumps(result))
+            if fix:
+                self.commit(root, "fix.py", "fix = True\n")
+            lines[11] = f"main edit {turn}\n"
+            self.merge_main(root, ("shared.txt", "".join(lines)))
+            result = sd_review.review(root, namespace(scope="branch", base=head, verify_report=str(report)),
+                                      FakeRunner(), self.environment(), self.chatgpt_home())
+            head = result["subject"]["head"]
+            with self.subTest(turn=turn):
+                self.assertEqual(result["subject"]["paths"], ["fix.py", "shared.txt"] if fix else ["shared.txt"])
+                self.assertEqual(result["providers"], [reader] if reader else ["codex", "second"])
+                self.assertEqual(result["requested_reviews"], 1 if reader else 2)
+                self.assertEqual(result["reviewed_by"], result["providers"])
+
     def test_a_resolution_that_drops_main_s_edit_reviews_the_whole_branch(self):
         """Lane reviews of sd:12629: a merge that drops main's edit to a branch file shows no line of it from
         the reviewed head, whether the file is otherwise unchanged, edited elsewhere, or merged clean."""

@@ -1316,11 +1316,13 @@ class LineBudgetTests(unittest.TestCase):
         # from the reviewed head (`delta_scope`), the merge delta; measured
         # 5468 lines (2026-12-05). 5468 -> 5469: its lane fix falls back to
         # the full review when head leaves git's clean merge; measured 5469.
+        # 5469 -> 5474 is sd:12661: a merge-only head is read by one
+        # reader, the primaries in turn; measured 5474 (2026-12-06).
         lane = sorted(REVIEW_LANE)
         total = sum(_lines(path) for path in lane)
         self.assertLessEqual(
             total,
-            5469,
+            5474,
             f"the review lane is {total} lines across {[p.name for p in lane]}",
         )
 

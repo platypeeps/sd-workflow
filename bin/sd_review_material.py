@@ -43,7 +43,7 @@ def fix_delta(root: pathlib.Path, reviewed: str, head: str, base_ref: str) -> di
     of main is not the whole branch again. `fork` is where the chain then covers the branch from, `from`
     `reviewed`'s own fork. None, and the caller reads main's commits too, when the base did not move,
     `reviewed` is no ancestor, no branch file changed or git cannot answer. The branch's paths come from
-    its own commits too: an edit main also made leaves no tree diff (review of sd:11510).
+    its own commits too: an edit main also made leaves no tree diff (review of sd:11510). `merge_only`: no commit since `reviewed` but merges of main.
     """
     def names(*args: str) -> set[str]:
         return set(filter(None, read_git_material(root, [*args[:-2], "--name-only", "-z", "--no-renames", "--end-of-options", *args[-2:]]).split("\0")))
@@ -59,9 +59,10 @@ def fix_delta(root: pathlib.Path, reviewed: str, head: str, base_ref: str) -> di
         touched = names("diff", old, new) & own  # a conflict, or head off git's clean merge where it lands main, may drop main's edit
         if not (reviewed_change and paths) or touched and names("diff", (clean := read_git_material(root, ["merge-tree", "--write-tree", "--no-messages", reviewed, new]).split("\n", 1)[0]), head) & names("diff", reviewed, clean):
             return None
+        merge_only = not read_git_material(root, ["rev-list", "--no-merges", head, f"^{reviewed}", f"^{new}"]).strip()  # sd:12661
     except (ValueError, OSError, subprocess.SubprocessError):
         return None
-    return {"tree": reviewed, "fork": new, "from": old, "paths": sorted(paths)}
+    return {"tree": reviewed, "fork": new, "from": old, "paths": sorted(paths), "merge_only": merge_only}
 
 
 def delta_scope(delta: dict | None) -> list[str]:
