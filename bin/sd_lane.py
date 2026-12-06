@@ -7342,7 +7342,7 @@ def mine(connection: Any, repository: str, keys: list[str], session: str
          ) -> dict[int, tuple[Any, Any, dict[str, Any]]]:
     """Each item of this repository whose build `session` started last, or that a lane entry `session` enqueued
     carries, with its newest delivering entry, a cancelled one too, whoever enqueued it, this session's newest
-    build of it, and the item's `status` and `parked_at` (`finished`).
+    build of it, and the item's `status` (`finished`).
 
     The session picks the items; each item's entry is then read as `watch_items` reads it: a Retry on Today
     runs `lane retry` with no session, and its merge is the item's end (lead review round 4 of sd:11249).
@@ -7389,7 +7389,7 @@ def mine(connection: Any, repository: str, keys: list[str], session: str
             builds[item] = dict(newest)
     found: dict[int, tuple[Any, Any, dict[str, Any]]] = {}
     for item in dict.fromkeys([*assigned, *queued]):
-        held = connection.execute("SELECT status, parked_at FROM item WHERE id = ?", (item,)).fetchone()
+        held = connection.execute("SELECT status FROM item WHERE id = ?", (item,)).fetchone()
         found[item] = (delivering_entry(connection, repository, item, cancelled=True), builds.get(item),
                        dict(held) if held else {})
     return found
@@ -7463,7 +7463,7 @@ def design_holds(entry: dict[str, Any] | None, build: dict[str, Any] | None) -> 
 
 def finished(entry: dict[str, Any] | None, build: dict[str, Any] | None, item: dict[str, Any]) -> str | None:
     """What ended an item `--mine` follows with nothing for the lead to do, or None when `item_end` speaks for it
-    (lead review round 6 of sd:11249). `item` holds the item's `status` and `parked_at`.
+    (lead review round 6 of sd:11249). `item` holds the item's `status`, `parked` when parked (sd:11275).
 
     - An item done by hand needs nothing more, whatever its build did; a merge still speaks as a merge.
     - A design's queued row with no code build queued to lead it (`RIDES`) waits on the next one (sd:11813).
@@ -7487,7 +7487,7 @@ def finished(entry: dict[str, Any] | None, build: dict[str, Any] | None, item: d
             return None
         if not result.startswith(ALONE):
             return f"build cancelled: {result or 'no reason recorded'}; finished, not a failure"
-        if result.startswith(SKIPPED_ALONE) or (LEFT_OUT in result and not item.get("parked_at")):
+        if result.startswith(SKIPPED_ALONE) or (LEFT_OUT in result and item.get("status") != "parked"):
             return f"{result}; left its bundle, not a failure"
         return None
     if status == "cancelled":

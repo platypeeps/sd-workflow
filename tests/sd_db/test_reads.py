@@ -14,6 +14,7 @@ from sd_db.migrate import initialise
 from sd_db.testing.wire import hub_only
 from sd_db.writes import (
     add_note,
+    park,
     record_state,
     resolve_state,
     set_item_fields,
@@ -127,7 +128,7 @@ class ParkedWritingReads(unittest.TestCase):
             connection = connect(path)
             self.addCleanup(connection.close)
             item = create_item(connection, kind="idea", title="Parked due idea", status="planning", due="2026-09-01")
-            set_item_fields(connection, item, parked_at=WHEN)
+            park(connection, item, who="test")
             self.assertEqual(reads.today_items(connection, now=NOW), [])
             self.assertEqual(reads.backlog_items(connection, now=NOW), [])
 
@@ -239,7 +240,9 @@ class TheUnscopedBacklog(unittest.TestCase):
     def test_parked_reads_the_open_items_the_prune_parked_and_nothing_else(self):
         """sd:3012. The default read hides a parked item, so nothing listed one to unpark.
         `parked=True` reads the open parked items: not a parked piece, which revives
-        through its own workflow, and not a done one, which has nothing to come back to."""
+        through its own workflow, and not a done one, which has nothing to come back to.
+        A done one closed from a park keeps it closed (sd:11275) and stays out of the
+        week of finished work, as the flag kept it (lead review round 5 of build/sd-3003)."""
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / "sd.db"
             initialise(path)
@@ -248,9 +251,9 @@ class TheUnscopedBacklog(unittest.TestCase):
             parked = create_item(writer, kind="task", title="Parked by the prune", status="planning")
             piece = create_item(writer, kind="idea", title="A parked piece", status="planning")
             finished = create_item(writer, kind="task", title="Parked, then done", status="planning")
-            set_item_fields(writer, parked, parked_at="2026-09-01T02:00:00Z")
-            set_item_fields(writer, piece, piece="a-parked-piece", parked_at="2026-09-01T02:00:00Z")
-            set_item_fields(writer, finished, parked_at="2026-09-01T02:00:00Z")
+            set_item_fields(writer, piece, piece="a-parked-piece")
+            for item in (parked, piece, finished):
+                park(writer, item, who="test")
             transition(writer, finished, "done", who="test")
             writer.commit()
             writer.close()
@@ -467,7 +470,8 @@ class CaptureItems(unittest.TestCase):
                 item = create_item(writer, kind=kind, title="Same title", status=status,
                                    repo=repo, body={"text": "Private body omitted from selector"})
                 ids.append(item)
-                writer.execute("UPDATE item SET updated_at=?, parked_at=? WHERE id=?", (updated, parked, item))
+                writer.execute("UPDATE item SET updated_at = ?, status = CASE WHEN ? IS NOT NULL AND status != 'done' "
+                               "THEN 'parked' ELSE status END WHERE id = ?", (updated, parked, item))
             writer.commit()
             writer.close()
             connection = connect(path, write=False)
@@ -481,7 +485,7 @@ class CaptureItems(unittest.TestCase):
             self.assertTrue(statements[0].lstrip().startswith("SELECT"))
             self.assertEqual([row["id"] for row in rows], [ids[i] for i in (2, 1, 0, 8, 7, 6, 4, 3, 5)])
             self.assertEqual({row["repo"] for row in rows}, {*repositories, None})
-            self.assertTrue(all(row.keys() == ["id", "title", "kind", "status", "repo", "parked_at"] for row in rows))
+            self.assertTrue(all(row.keys() == ["id", "title", "kind", "status", "repo"] for row in rows))
             self.assertEqual(connection.total_changes, 0)
             self.assertEqual(tuple(connection.iterdump()), before)
 
