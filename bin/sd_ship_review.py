@@ -353,6 +353,24 @@ def passing_lead(connection: Any, record: Any) -> bool:
     return isinstance(record, dict) and (record.get("status") in PASSING_LEAD_REVIEWS or lead_ruled(connection, record))
 
 
+def rulings_hold(root: pathlib.Path, record: dict, reviewed: str, head: str) -> bool:
+    """sd:12629. Whether the rulings a lead pass settled on still judge `head`, a clean merge of main past `reviewed`.
+
+    Only a record that lists its ruled blockers can say: a build's settled pass (`lead_pass`) lists none, so it
+    stays at its head (sd:10919). Main's merge must leave every cited file alone (`untouched_citations`) and add
+    or drop no file naming one (`names_any`): a caller main brings can make a ruled finding true. As the ship's
+    cleared pass is read (`carried_review`, pack sd:10999).
+    """
+    findings = record.get("findings")
+    if not isinstance(findings, list) or not any(
+            isinstance(row, dict) and row.get("disposition") == "blocking" for row in findings):
+        return False
+    cited = untouched_citations(root, record, reviewed, head)
+    changed = paths_between(root, reviewed, head)
+    return bool(cited) and changed is not None and not sd_ship_dispositions.names_any(
+        root, (reviewed, head), changed, cited)
+
+
 def lead_review(connection: Any, root: pathlib.Path, repository: str, branch: str, head: str, base: str,
                 binding: dict | None) -> tuple[dict | None, str]:
     """sd:5988. The passing `sd-review --scope branch` pass recorded for `branch` that covers `head`, and why.
@@ -363,8 +381,7 @@ def lead_review(connection: Any, root: pathlib.Path, repository: str, branch: st
 
     It covers `head` when it reviewed `head`, or when `carry_forward` carries
     it across clean merges of `origin/<base>` alone, a pass settled on rulings
-    only while those merges leave every file its blockers cite alone
-    (`untouched_citations`, sd:12629), and only when it diffed
+    only while `rulings_hold` (sd:12629), and only when it diffed
     from the reviewed head's fork from `origin/<base>`, as prepare does. A
     record of another subject, of other review tools, or one that selected an automatic Copilot
     review (which only a lane pass requests) covers nothing. A read or a git
@@ -401,15 +418,14 @@ def lead_review(connection: Any, root: pathlib.Path, repository: str, branch: st
         return record, f"the {record['status']} pass of {head[:12]} covers it"
     try:
         carried = carry_forward(root, reviewed, head, f"refs/remotes/origin/{base}")
-        # sd:12629: a pass settled on rulings carries too, as the ship's adjudicated pass does (pack sd:10999),
-        # while main's merge leaves every file a ruled blocker cites alone (sd:10919 kept it to its head).
-        ruled = carried is not None and record.get("head_only") and untouched_citations(root, record, reviewed, head) is None
+        ruled = carried is not None and record.get("head_only") and not rulings_hold(root, record, reviewed, head)
     except Refusal:
         return None, f"git could not compare {reviewed[:12]} with {head[:12]}"
     if carried is None:
         return None, f"it changed more than a clean merge of origin/{base} since {reviewed[:12]}"
     if ruled:
-        return None, f"the pass of {reviewed[:12]} settled on rulings, and main's merge since touches a file they cite"
+        return None, (f"the pass of {reviewed[:12]} settled on rulings, and main's merge since may reach what they "
+                      "judged: a file they cite, a file naming one, or blockers the record does not list")
     return ({**record, "carry_forward": carried},
             f"the {record['status']} pass of {reviewed[:12]} covers it; {head[:12]} only merges origin/{base} since")
 

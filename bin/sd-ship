@@ -69,6 +69,7 @@ from sd_ship_review import (
     lead_review,
     named_commits,
     restart_reason,
+    ruled_findings,
     unruled_lead_blockers,
 )
 from sd_ship_workflow import (
@@ -2078,7 +2079,8 @@ class Ship(SharedReview):
         The lead's pass is the newer evidence when the lane's last reviewed
         head is a strict ancestor of the lead's and `lead_review` carries it
         to `head` (that head, or clean merges of main since that leave the
-        branch's files alone). The passes go under `superseded_reviews` and
+        branch's files alone), and only when the lane's last pass left no
+        blocker open (`lane_blockers_ruled`). The passes go under `superseded_reviews` and
         still count against the cap, as a restart's do. The same head, or a
         lead pass the lane's history already passed, leaves the history alone.
         """
@@ -2089,7 +2091,7 @@ class Ship(SharedReview):
                                    self.state["base"], sd_lib.lead_review_binding(self.root))
         lead, last = (record or {}).get("head"), passes[-1].get("head")
         if not isinstance(lead, str) or not isinstance(last, str) or lead == last \
-                or not is_ancestor(self.root, last, lead):
+                or not self.lane_blockers_ruled(passes[-1]) or not is_ancestor(self.root, last, lead):
             return False
         superseded = {"reason": f"the lead's passing review of {lead[:12]} supersedes the lane's of {last[:12]}",
                       "recorded_at": self.runtime.clock(), "head": head, "lead_review_head": lead,
@@ -2099,6 +2101,29 @@ class Ship(SharedReview):
                   superseded_reviews=[*(self.state.get("superseded_reviews") or []), superseded])
         print(f"sd-ship: {superseded['reason']}; {len(passes)} lane pass(es) set aside", file=sys.stderr)
         return True
+
+    def lane_blockers_ruled(self, last: dict) -> bool:
+        """sd:12629. Whether the lane's last pass left no blocker open: clean or advisory, or every blocking
+        finding rebutted or parked by the accepted adjudication of that very head. A newer lead pass must not
+        set aside a blocker nothing answered; a pass with no complete report answers nothing either."""
+        report = last.get("report") if isinstance(last.get("report"), dict) else {}
+        if report.get("status") in ("clean", "advisory"):
+            return True
+        findings = report.get("findings")
+        if report.get("status") != "blocking" or not isinstance(findings, list):
+            return False
+        try:
+            blockers = {sd_ship_dispositions.digest(row) for row in findings
+                        if isinstance(row, dict) and row.get("disposition") == "blocking"}
+        except Refusal:
+            return False
+        revision, value = self.store.read(self.connection, sd_ship_dispositions.key(self))
+        proposal = value.get("proposal") if revision and isinstance(value, dict) \
+            and value.get("decision") == "accepted" else None
+        if not isinstance(proposal, dict) or not isinstance(proposal.get("bindings"), dict) \
+                or proposal["bindings"].get("head") != last.get("head") or not isinstance(proposal.get("findings"), list):
+            return False
+        return bool(blockers) and blockers <= ruled_findings(proposal["findings"])
 
     def refuse_unruled_lead(self, head: str) -> None:
         """sd:12331. Refuse `unruled_blockers` while the lead's blocking review of `head` has a blocker no ruling

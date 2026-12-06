@@ -7628,7 +7628,28 @@ roles:
         _git(self.root, "fetch", "-q", "origin")
         _git(self.root, "merge", "-q", "--no-ff", "-m", "Merge origin/main\n\nAuthored-with: human", "origin/main")
         self.assert_full_review(calls, f"the pass of {reviewed[:12]} settled on rulings, and main's merge since "
-                                       "touches a file they cite")
+                                       "may reach what they judged")
+
+    def test_a_build_settled_pass_is_not_carried_across_a_merge(self):
+        """sd:12629 review: a build's settled pass lists none of the blockers it ruled, so a merge cannot be
+        shown to leave them alone; it stays at its head (sd:10919)."""
+        calls = self.lead_reviewed_branch()
+        self.rewrite_lead_record(head_only=True, settled_by="build run fixture")
+        reviewed = _git(self.root, "rev-parse", "HEAD")
+        self.remote.commit_on("main", "far work\n\nAuthored-with: human", files={"far/data.txt": "far\n"})
+        _git(self.root, "fetch", "-q", "origin")
+        _git(self.root, "merge", "-q", "--no-ff", "-m", "Merge origin/main\n\nAuthored-with: human", "origin/main")
+        self.assert_full_review(calls, f"the pass of {reviewed[:12]} settled on rulings")
+
+    def test_a_ruled_lead_review_is_not_carried_past_a_merge_that_adds_a_caller(self):
+        """sd:12629 review: main brings far/caller.py importing the ruled src.py; the ruling may no longer hold."""
+        calls = self.lead_reviewed_branch()
+        self.rule_lead_record()
+        reviewed = _git(self.root, "rev-parse", "HEAD")
+        self.remote.commit_on("main", "caller\n\nAuthored-with: human", files={"far/caller.py": "import src\n"})
+        _git(self.root, "fetch", "-q", "origin")
+        _git(self.root, "merge", "-q", "--no-ff", "-m", "Merge origin/main\n\nAuthored-with: human", "origin/main")
+        self.assert_full_review(calls, f"the pass of {reviewed[:12]} settled on rulings")
 
     def test_a_lead_pass_of_a_later_head_supersedes_the_lane_s_own(self):
         """sd:12629: the lane reviewed H; the lead fixed it, passed H2; the lane's catch-up then verified H..head
@@ -7653,6 +7674,47 @@ roles:
         self.assertEqual(([entry["head"] for entry in superseded["passes"]], superseded["lead_review_head"]),
                          ([lane], lead))
         self.assertIsNone(self.operation().check_review(_git(self.root, "rev-parse", "HEAD")))
+
+    def lane_blocker_then_lead_pass(self, ruled: bool) -> pathlib.Path:
+        """sd:12629 review: the lane's pass blocks on src.py, ruled or not; the lead then fixes and passes."""
+        calls = self.tiered_branch({"src.py": "value = 2\n"})
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(self.prepare()["phase"], "ready_to_send")
+        operation = self.operation()
+        passes = operation.state["passes"]
+        finding = {"disposition": "blocking", "severity": "high", "path": "src.py", "line": 1, "summary": "lane"}
+        passes[-1]["report"] = {**passes[-1]["report"], "status": "blocking", "findings": [finding]}
+        operation.save(passes=passes)
+        if ruled:
+            digest = ship.sd_ship_dispositions.digest(finding)
+            key = ship.sd_ship_dispositions.key(operation)
+            revision, _value = operation.store.read(operation.connection, key)
+            operation.store.save(operation.connection, key, revision, {"decision": "accepted", "proposal": {
+                "bindings": {"head": passes[-1]["head"]}, "findings": [
+                    {"finding_digest": digest, "raw_finding": finding, "response_disposition": "rebutted",
+                     "reason": "a reason"}]}})
+        (self.root / "src.py").write_text("value = 3\n")
+        _git(self.root, "commit", "-qam", "lead fix\n\nAuthored-with: human")
+        self.assertEqual(self.lead_review()["status"], "clean")
+        calls.unlink()
+        self.remote.commit_on("main", "far work\n\nAuthored-with: human", files={"far/data.txt": "far\n"})
+        return calls
+
+    def test_a_lead_pass_does_not_supersede_an_unruled_lane_blocker(self):
+        """sd:12629 review: a newer lead pass set aside the lane's open blocker though nothing answered it."""
+        self.lane_blocker_then_lead_pass(ruled=False)
+        with contextlib.suppress(ship.Refusal), contextlib.redirect_stderr(io.StringIO()):
+            self.prepare("--catch-up")
+        state = self.operation().state
+        self.assertNotIn("superseded_reviews", state, "an unruled lane blocker was set aside")
+        self.assertNotEqual(state.get("passes") or [], [])
+
+    def test_a_lead_pass_supersedes_a_ruled_lane_blocker(self):
+        calls = self.lane_blocker_then_lead_pass(ruled=True)
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            self.assertEqual(self.prepare("--catch-up")["review_skipped"], "lead-review", said.getvalue())
+        self.assertFalse(calls.exists())
+        self.assertEqual(len(self.operation().state["superseded_reviews"]), 1)
 
     def test_a_lead_pass_of_the_lane_s_own_head_leaves_its_passes(self):
         calls = self.tiered_branch({"src.py": "value = 2\n"})
