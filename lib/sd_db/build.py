@@ -2169,12 +2169,12 @@ def _ended_after(connection, item: int, at: str) -> bool:
     """Whether work of `item` that holds nothing now ended after `at`, a hand claim's time: one of its lane entries
     took its present status since, or its linked pull request merged or closed since.
 
-    An end is dated by when its state began, not by its newest row: the lane stores a merged entry again when it
-    settles post-merge work, and the observer writes an ended state again on each sync. So a lane entry's end is
-    the oldest of the unbroken run of rows of its present status, and the pull request's the oldest of its
-    unbroken run of ended reads (checkpoints, else PR lane notes); the shadow's `merged_at` or `closed_at`, when
-    it reads, must be after `at` too, as a delayed sync first reads an old end late. A time that does not read is
-    after `at`: the end decides, as it did before the hand-claim hold."""
+    An end is dated by a time stored once, not by its newest row: the lane stores a merged entry again when it
+    settles post-merge work, the observer writes an ended state again on each sync, and retention prunes the
+    older rows, so the oldest row left can read after the claim (sd:12655). A lane entry's end is its stored
+    `finished_at`; the pull request's is the shadow's `merged_at` or `closed_at`, else its PR lane notes (notes
+    are not pruned). Only an entry or pull request with neither is dated by the oldest of the unbroken run of its
+    ended checkpoint rows. A time that does not read is after `at`: the end decides, as before the hold."""
     from . import contributions  # noqa: PLC0415 -- it imports this module
 
     def after(stamp) -> bool:
@@ -2192,7 +2192,17 @@ def _ended_after(connection, item: int, at: str) -> bool:
         except (TypeError, ValueError, KeyError, RecursionError):
             return None
 
-    for key, _first, _entry in reads.item_lane_entries(connection, item):
+    def zoned(stamp) -> bool:
+        try:
+            return datetime.fromisoformat(stamp).tzinfo is not None
+        except (TypeError, ValueError):
+            return False
+
+    for key, _first, entry in reads.item_lane_entries(connection, item):
+        if zoned(entry.get("finished_at")):
+            if after(entry["finished_at"]):
+                return True
+            continue
         rows = connection.execute("SELECT timestamp, body FROM state WHERE kind = 'checkpoint' AND key = ? "
                                   "ORDER BY id DESC", (key,)).fetchall()
         began = None
@@ -2208,19 +2218,25 @@ def _ended_after(connection, item: int, at: str) -> bool:
         return False  # not reached: `_pull_waits` holds on a link that does not read
     if url is None:
         return False
-    seen = [(read(row["body"], "observation", "state"), row["timestamp"]) for row in connection.execute(
-        "SELECT timestamp, body FROM state WHERE kind = 'checkpoint' AND key = ? ORDER BY id DESC",
-        ("contribution:" + contributions._key("github:" + url),)).fetchall()]
-    if not seen or seen[0][0] is None:  # unread: the lane notes said it ended, as `_pull_waits` reads them
-        seen = [(note["state"], note["at"]) for note in reversed(contributions.lane_notes(connection, item, url))]
-    ended = None
-    for state, stamp in seen:
-        if state not in ("merged", "closed"):
-            break
-        ended = stamp
     times = contributions._shadow_times(connection, url)
-    closed = times.get("merged_at") or times.get("closed_at")
-    return after(ended) and (not closed or after(closed))
+    closed = next((stamp for stamp in (times.get("merged_at"), times.get("closed_at")) if zoned(stamp)), None)
+    if closed:
+        return after(closed)
+
+    def first_end(seen) -> str | None:
+        ended = None
+        for state, stamp in seen:
+            if state not in ("merged", "closed"):
+                break
+            ended = stamp
+        return ended
+
+    ended = first_end((note["state"], note["at"]) for note in reversed(contributions.lane_notes(connection, item, url)))
+    if ended is None:
+        ended = first_end((read(row["body"], "observation", "state"), row["timestamp"]) for row in connection.execute(
+            "SELECT timestamp, body FROM state WHERE kind = 'checkpoint' AND key = ? ORDER BY id DESC",
+            ("contribution:" + contributions._key("github:" + url),)).fetchall())
+    return after(ended)
 
 
 def _pull_url(connection, item: int) -> str | None:

@@ -4483,6 +4483,37 @@ class StaleClaims(Case):
         self.lane("settled", rewritten, "cancelled")
         self.assertEqual(self.release(hours=48), [rewritten], "a status that changed after the claim is an end")
 
+    def test_a_pruned_first_row_does_not_date_an_old_end_after_a_hand_claim(self):
+        """sd:12655: retention prunes the rows that dated an end before the claim, so the oldest left reads
+        after it. The entry's stored `finished_at`, the shadow's end time or the PR lane note still date it."""
+        hour = -3600
+        merged = self.item()
+        self.lane("pruned", merged, "merged", after=hour)
+        with self.db:  # the lane stores `finished_at` once, at the merge
+            self.db.execute("UPDATE state SET body = json_set(body, '$.finished_at', ?) WHERE key LIKE '%pruned'",
+                            (later(build.clock(), hour).replace("+00:00", "Z"),))
+        shadowed = self.item(fields={"contribution": {"pull_url": self.PULL}})
+        noted_url = "https://github.com/example/repo/pull/9"
+        noted = self.item(fields={"contribution": {"pull_url": noted_url}})
+        with self.db:
+            self.db.execute(
+                "INSERT INTO shadow (tracker, url, first_seen, last_seen, merged_at) VALUES ('github', ?, ?, ?, ?)",
+                (self.PULL, build.clock(), build.clock(), later(build.clock(), hour).replace("+00:00", "Z")))
+        add_note(self.db, noted, "comment", f"PR lane: closed · closed · {noted_url}", session="lead",
+                 timestamp=later(build.clock(), hour))
+        for item in (merged, shadowed, noted):
+            transition(self.db, item, "in_progress", who="operator")
+        merged_body = self.db.execute("SELECT body FROM state WHERE key LIKE '%pruned'").fetchone()[0]
+        with self.db:  # post-merge settlement stores the entry again, then retention prunes the merge's row
+            self.db.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
+                            ("lane:v1:example/repo:pruned", later(build.clock(), 60), merged_body))
+            self.db.execute("DELETE FROM state WHERE key LIKE '%pruned' AND id = (SELECT MIN(id) FROM state "
+                            "WHERE key LIKE '%pruned')")
+        self.observed(self.PULL, "merged")  # only the latest checkpoint is kept, after the claim
+        self.observed(noted_url, "closed")
+        self.assertEqual(self.release(hours=48), [])
+        self.assertEqual(self.statuses([merged, shadowed, noted]), ["in_progress"] * 3)
+
     def test_an_end_whose_time_does_not_read_releases_a_hand_claim(self):
         """A lane row with no readable time reads as after the claim: the end decides, as before sd:12399."""
         item = self.claimed()
