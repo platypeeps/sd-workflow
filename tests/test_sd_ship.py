@@ -2232,9 +2232,27 @@ roles:
         with self.disabling(allow_squash_merge=False, allow_merge_commit=False):
             self.assertEqual(self.prepare()["phase"], "ready_to_send")
 
-    def test_a_prepare_on_a_repository_not_administered_skips_the_merge_method(self):
-        """The other side of that rule: where this account is no admin, its maintainer merges."""
+    def test_a_push_only_prepare_under_an_auto_row_checks_the_merge_method(self):
+        """Review of sd:12222: a push user under an `auto` row merges (`merge_ownership`), so prepare
+        must refuse a method GitHub disables there too; it skipped the check and refused only at merge."""
         self.double.admin = False
+        with self.disabling(allow_squash_merge=False, allow_merge_commit=False):
+            with self.assertRaisesRegex(ship.Refusal, "allows only rebase") as caught:
+                self.prepare()
+        self.assertEqual(caught.exception.workflow["blocker"]["code"], "merge_method_not_allowed")
+        self.assertEqual(self.remote.pull_requests, {})
+
+    def test_a_prepare_on_a_repository_not_administered_skips_the_merge_method(self):
+        """The other side of that rule: with no admin and no push, or push under a `manual` row, the
+        maintainer merges (a `--manual` merge meets merge's own method check)."""
+        self.double.admin = False
+        self.double.push = False
+        with self.disabling(allow_squash_merge=False, allow_merge_commit=False):
+            self.assertEqual(self.prepare()["phase"], "ready_to_send")
+
+    def test_a_push_only_prepare_under_a_manual_row_skips_the_merge_method(self):
+        self.double.admin = False
+        set_runner_merge(self.connection, str(self.operator), "manual")
         with self.disabling(allow_squash_merge=False, allow_merge_commit=False):
             self.assertEqual(self.prepare()["phase"], "ready_to_send")
 
