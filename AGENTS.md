@@ -22,8 +22,6 @@ Instructions for AI assistants working in this repository.
 - At the planning convergence boundary, follow
   [.claude/rules/sd-planning-adversarial-review.md](.claude/rules/sd-planning-adversarial-review.md).
   That file holds the rule and the review table every review point reads its cap from.
-- Before dispatching a worker or opening a second checkout, follow
-  [WORKFLOW.md § Parallel work](docs/workflow-reference.md#parallel-work).
 - `skills/**` holds the one copy of the payload; nothing renders into this repository.
 
 ## Companion Repository Scope
@@ -80,7 +78,7 @@ Shell commands remain separate; not every skill has an executable.
 ## Pinned Checkout
 
 - The hub's serving checkout sits on a detached HEAD on purpose: it is pinned, so it moves only when the lane or `repo-sync.sh refresh` moves it (system sd:3097).
-- Do not switch it to a branch or report the detached HEAD as a fault; make changes in a worktree.
+- Do not switch it to a branch or report the detached HEAD as a fault.
 
 ## When the Git Wrapper Is Refused
 
