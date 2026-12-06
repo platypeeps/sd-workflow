@@ -171,6 +171,17 @@ class Main(Served):
         self.assertIn("/no-such-page answered 404", err)
         self.assertEqual(list(self.out.glob("*.png")), [])
 
+    def test_health_passes_the_probe_as_the_page_a_browser_sees(self) -> None:
+        # /health answers a client that does not ask for text/html with its JSON check (sd:11304),
+        # which answers 503 on a copied store (sd:12291): the probe must ask for the page.
+        def unhealthy(handler):
+            handler._json(503, {"ok": False})
+
+        with mock.patch.object(shots.server.Dashboard, "_health", unhealthy):
+            code, out, err = self.run_main("/health")
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(len(out.splitlines()), 4)
+
     def test_a_missing_database_fails_rather_than_drawing_empty_pages(self) -> None:
         self.database.unlink()
         code, out, err = self.run_main("/tasks")

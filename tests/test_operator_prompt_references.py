@@ -438,6 +438,50 @@ class ReviewRoundFixes(unittest.TestCase):
         triage = reference("sd-next", "triage.md")
         self.assertIn("Press each item alone, one `sd builds build N` per item", triage)
 
+    def test_triage_moves_every_planning_item_it_can_to_ready(self):
+        """sd:12338: triage set ready only a suggested planning item that already had an acceptance check, so
+        items with an empty body stayed planning. An item with a code title and an empty body ends ready with a
+        drafted check; one with an open question stays planning."""
+        triage = reference("sd-next", "triage.md")
+        decide = triage.split("\n2. Decide", 1)[1].split("\n3. Build\n", 1)[0]
+        self.assertNotIn("A suggested planning item that waits on nothing", decide)
+        self.assertIn("Every planning item", decide)
+        self.assertIn("draft one from its title, its notes and the code it names", decide)
+        self.assertIn("--kind decision", decide)
+        self.assertIn("veto table", decide)
+        self.assertIn("only hold is an unfinished waits-on item is set ready too", decide)
+        planning = decide.split("Leave planning only", 1)[1].split("\n", 1)[0]
+        for hold in ("an open question", "new spend", "an operator-only step", "no runnable kind"):
+            with self.subTest(hold=hold):
+                self.assertIn(hold, planning)
+
+    def test_triage_names_the_queued_design_ride_as_the_waits_on_exception(self):
+        """Lane review of sd:12338: the text promised no build before a waits-on item is done, but a queued
+        written design rides its dependent's bundle and builds with it (`build._riding`)."""
+        triage = reference("sd-next", "triage.md")
+        decide = triage.split("\n2. Decide", 1)[1].split("\n3. Build\n", 1)[0]
+        waits = decide.split("only hold is an unfinished waits-on item", 1)[1].split("\n", 1)[0]
+        self.assertIn("no press or auto-pickup builds it before that item is done", waits)
+        self.assertIn("queued written design", waits)
+        self.assertIn("the two build together", waits)
+
+    def test_triage_saves_a_drafted_check_any_kind_takes_and_no_shell_runs(self):
+        """sd:12338 review: the drafted check went to `sd task edit --body`, which edit_item refuses for any
+        kind but task and followup, and into double quotes, where a backtick in the check runs as a command.
+        The check goes in a decision note alone, ANSI-C quoted; that quoting keeps markup literal."""
+        triage = reference("sd-next", "triage.md")
+        decide = triage.split("\n2. Decide", 1)[1].split("\n3. Build\n", 1)[0]
+        drafted = decide.split("lacks only the acceptance check", 1)[1].split("\n   - ", 1)[0]
+        self.assertNotIn("sd task edit N --body", drafted)
+        [template] = re.findall(r"`(sd task note N \$'[^`]*' --kind decision)`", drafted)
+        check = "`touch pwned` $(id) passes; it's \\ done"
+        escaped = check.replace("\\", "\\\\").replace("'", "\\'")
+        line = template.replace("<the check>", escaped).replace("<reason>", "a <b>reason</b>")
+        argv = subprocess.run(
+            ["bash", "-c", "printf '%s\\0' " + line.split(" ", 4)[4]],
+            capture_output=True, text=True, check=True).stdout.split("\0")
+        self.assertEqual(argv[0], f"Check: {check}\nReason: a <b>reason</b>")
+
     def test_triage_collects_failed_lane_entries_from_queues(self):
         """sd:11185: two triages missed four failed lane entries the Queues table listed."""
         triage = reference("sd-next", "triage.md")
@@ -514,7 +558,7 @@ class ReviewRoundFixes(unittest.TestCase):
         decide = triage.split("\n2. Decide", 1)[1].split("\n3. Build\n", 1)[0]
         self.assertIn("every suggested item", collect)
         self.assertIn("sd today --here --all", collect)
-        self.assertIn("A suggested planning item that waits on nothing", decide)
+        self.assertIn("Every planning item a build can finish unattended, suggested or not", decide)
         self.assertIn("so step 3 builds it", decide)
 
     def test_triage_collects_and_reports_filed_advisory_items(self):
@@ -894,7 +938,8 @@ class PrescribedCommandsMatchTheCli(unittest.TestCase):
             for command in prescribed_commands(text):
                 if "--kind decision" in command:
                     with self.subTest(path=path, command=command):
-                        self.assertRegex(command, r'note N (["\'])<[^>]+>\1 --kind decision')
+                        # `$'...'` holds drafted text a double quote would run (sd:12338 review).
+                        self.assertRegex(command, r"note N (([\"'])<[^>]+>\2|\$'[^']*<[^>]+>[^']*') --kind decision")
 
     def test_no_reference_looks_a_ref_up_by_wildcard(self):
         """`sd store items --ref` matches one exact reference; `--grep` reads the body."""
