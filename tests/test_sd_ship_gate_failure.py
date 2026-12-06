@@ -324,6 +324,44 @@ class AClearedReviewOutlivesItsGate(unittest.TestCase):
         self.assertEqual((process.call_count, gate.call_args.args[1]), (0, head))
         self.assertEqual(review.state["review_carry_forward"]["hotfix"], True)
 
+    def test_a_kept_passs_hot_carry_after_off_reviews_the_head_and_does_not_refuse(self):
+        """Review of sd:12719 round 2, save path `rerun_gate`: the gate rerun saved `reviewed_head` and a hotfix carry
+        at the merge head; after Off, prepare at that head refused before dispatch on every retry. It now drops
+        the lapsed carry and reviews the head."""
+        head = "d" * 40
+        review, _process = self.context(state={**self.kept(), "base": "main"}, head=head)
+        carried = {"from": HEAD, "to": head, "patch_id": None, "merges": [head], "hotfix": True}
+        with self.gate("pass"), unittest.mock.patch.object(sd_ship_review, "carry_forward", return_value=carried), \
+                unittest.mock.patch("sd_ship_review.is_ancestor", return_value=True), \
+                unittest.mock.patch.object(type(review), "hot", return_value=True), \
+                contextlib.redirect_stderr(io.StringIO()):
+            review.review(head)
+        self.assertEqual((review.state["reviewed_head"], review.state["review_carry_forward"]["hotfix"]), (head, True))
+        again, process = self.context(state=copy.deepcopy(review.state), head=head)
+        with self.gate("pass"), unittest.mock.patch.object(sd_ship_review, "carry_forward", return_value=None), \
+                unittest.mock.patch("sd_ship_review.is_ancestor", return_value=True), \
+                unittest.mock.patch.object(type(again), "hot", return_value=False), \
+                contextlib.redirect_stderr(io.StringIO()) as said:
+            again.review(head)
+        self.assertEqual(process.call_count, 2, "no reviewer was asked for the head the lapsed carry covered")
+        self.assertIn("the item is no longer a hotfix", said.getvalue())
+        self.assertNotIn("review_carry_forward", {k: v for k, v in again.state.items() if v})
+
+    def test_a_cleared_blocking_pass_never_saves_a_hotfix_carry(self):
+        """Review of sd:12719 round 2, save path `carried_clearance`: a blocking pass cleared by rulings carries by
+        the narrow rule alone, `carry_forward` asked with `hot` False though the item is hot, so that path saves
+        no hotfix carry that an Off could leave behind."""
+        head = "d" * 40
+        state = copy.deepcopy({**self.kept(), "base": "main", "reviewed_head": HEAD,
+                               "review_clearance": {"kind": "adjudicated"}})
+        state["passes"][-1]["report"] = {**state["passes"][-1]["report"], "status": "blocking"}
+        review, _process = self.context(state=state, head=head)
+        with unittest.mock.patch.object(sd_ship_review, "carry_forward", return_value=None) as carry, \
+                unittest.mock.patch.object(type(review), "hot", return_value=True), \
+                unittest.mock.patch.object(type(review), "carriable", return_value=True):
+            self.assertFalse(review.carried_review(head))
+        self.assertEqual(carry.call_args.kwargs, {"hot": False})
+
     def test_a_hotfix_mark_that_does_not_read_is_no_mark(self):
         """A failed or empty read of the item, or no item, is no hotfix: the narrow carry or a full review runs."""
         import sqlite3

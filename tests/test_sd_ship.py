@@ -7571,6 +7571,14 @@ roles:
         set_item_fields(self.connection, self.item, fields=None)
         with self.assertRaises(ship.Refusal):
             self.operation().check_review(head)
+        # Review of sd:12719 round 2, save path `carried_review`: the retry at that head refused before dispatch on
+        # every prepare. It drops the lapsed carry and reviews the head.
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            result = self.prepare()
+        self.assertEqual(result["phase"], "ready_to_send", said.getvalue())
+        self.assertIn("the item is no longer a hotfix", said.getvalue())
+        self.assertTrue(calls.exists(), "no reader reviewed the head the lapsed carry covered")
+        self.assertIsNone(self.operation().check_review(head))
 
     def test_a_hot_items_conflicted_merge_gets_a_full_review(self):
         """Failure table: a merge whose conflict was resolved by hand is no clean merge, hot or not."""

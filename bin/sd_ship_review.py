@@ -1181,6 +1181,7 @@ class SharedReview:
                 return None
 
     def reusable_review(self, head: str, prior: dict, retry: bool, additional: bool) -> bool:
+        self.drop_lapsed_hotfix_carry()
         if additional:
             return False
         requested = getattr(self.args, "provider", None)
@@ -1212,6 +1213,19 @@ class SharedReview:
             self.check_review(head)
             return True
         return not retry and self.carried_review(head)
+
+    def drop_lapsed_hotfix_carry(self) -> None:
+        """Set aside a carry the hotfix rule granted once the item is no longer hot (sd:12719).
+
+        `carried_from` no longer counts it, so the head it reached is unreviewed: its `reviewed_head` and
+        clearance go with it, and prepare reviews that head as any other rather than refusing on the saved
+        receipt. The passes stay, so the review that follows verifies the merge as a fix."""
+        carried = self.state.get("review_carry_forward") or {}
+        if not carried.get("hotfix") or self.hot():
+            return
+        print(f"sd-ship: the hotfix carry to {str(carried.get('to') or '')[:12]} lapsed: the item is no longer a "
+              "hotfix, so that head is reviewed", file=sys.stderr)
+        self.save(reviewed_head=None, review_carry_forward=None, review_clearance=None)
 
     def blocking_reuse(self, head: str, covered: str) -> bool:
         """Reuse the cleared blocking pass of `covered`; a recorded carry whose rebuttal now fails at `head`
