@@ -56,7 +56,7 @@ def fix_delta(root: pathlib.Path, reviewed: str, head: str, base_ref: str) -> di
         reviewed_change = names("diff", old, reviewed)
         own = reviewed_change | names("diff", new, head) | names("log", "--format=", head, f"^{new}")
         paths = names("diff", reviewed, head) & own
-        if not (reviewed_change and paths):
+        if not (reviewed_change and paths) or names("diff", old, new) & own - paths:  # a resolution dropped main's edit
             return None
     except (ValueError, OSError, subprocess.SubprocessError):
         return None

@@ -286,6 +286,20 @@ class FixReviewTests(ReviewFixture):
                                   FakeRunner(), self.environment(), self.chatgpt_home())
         self.assertEqual(result["subject"]["paths"], ["shared.txt"])
 
+    def test_a_resolution_that_drops_main_s_edit_reviews_the_whole_branch(self):
+        """Lane review of sd:12629: a conflict on src.py resolved to the branch's side leaves src.py as
+        reviewed, so a delta of changed files would hide that main's edit was dropped."""
+        root, reviewed = self.branch()
+        subprocess.run(["git", "checkout", "-q", "main"], cwd=root, check=True, env=clean_environment())
+        self.commit(root, "src.py", "main_edit = True\n")
+        subprocess.run(["git", "checkout", "-q", "topic"], cwd=root, check=True, env=clean_environment())
+        self.commit(root, "fix.py", "fix = True\n")
+        subprocess.run(["git", "merge", "-q", "-X", "ours", "-m", "Merge main", "main"], cwd=root, check=True,
+                       env=clean_environment())
+        head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True, env=clean_environment()).strip()
+        self.assertIsNone(sd_review.sd_review_material.fix_delta(root, reviewed, head, "main"),
+                          "a dropped edit from main left the full review")
+
     def test_a_catch_up_does_not_renew_a_chain_that_covers_another_fork(self):
         """Review of sd:11510: a prior chain whose coverage is not its own head's fork gains no fork."""
         result, _first, _fork = self.caught_up_fix("far/main.py", covers_from=lambda first: first)
