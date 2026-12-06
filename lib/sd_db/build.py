@@ -1053,6 +1053,10 @@ def retry_state(connection, run: dict, *, held: bool = False) -> dict:
         reason = f"run {latest['id']} is newer"
     elif latest["released_at"] is None:
         reason = "the run still holds its lease"
+    elif _detached(latest):
+        # A removed repository's run (sd:2581): a claim reads no repo from it, so it would skip the moved-repository
+        # guard and build wherever the item lives now, without the old work (lead review of sd:12519).
+        reason = f"its repository {latest['detached_from']} was removed; Build its items to build them fresh"
     elif current["status"] not in AGAIN:
         reason = f"the bundle ended {current['status']}; Retry takes a blocked or cancelled one"
     elif not held and split(connection, run["build"]) == "held":
@@ -1617,6 +1621,9 @@ def queue_again(connection, items: list[int], *, who: str, finding: str = "",
                     and (state["run"] is not None
                          or _resumable(connection, lead, state["item"], state["status"]) is not None)
                     and not (state["run"] and state["run"]["outcome"] is None and state["run"]["step"] in LANE_STEPS)
+                    # A removed repository's run (sd:2581) has no old work to resume: Retry refuses it, so a fresh
+                    # Build (lane review of sd:12519).
+                    and not _detached(state["run"])
                     and not _undesigned(connection, item)
                     # A lead with a newer build (its design run queued its code row) owns the lead; Retry
                     # refuses, so the member builds fresh (lead review of build/sd-2933).
@@ -1734,6 +1741,11 @@ def _build_blocked(connection, item: int) -> str | None:
     return asked_since(connection, lead, number) if number is not None else ""
 
 
+def _detached(run) -> bool:
+    """Whether `run` is a removed repository's (sd:2581): Retry has no old work to resume, so its items build fresh."""
+    return bool(run) and run["repo"] is None and bool(run["detached_from"])
+
+
 def _rebuild_since(connection, item: int) -> str | None:
     """`_build_blocked` for an item a fresh Build may take blocked: its bundle Retry no longer takes, as
     its lead ended otherwise or its lead's item is done (the code shipped without it, pack sd:10294).
@@ -1744,7 +1756,8 @@ def _rebuild_since(connection, item: int) -> str | None:
     row = connection.execute("SELECT id, parent FROM build WHERE item = ? AND scope = ? "
                              "ORDER BY id DESC LIMIT 1", (item, SCOPE)).fetchone()
     state = queue_state(connection, row["parent"] or row["id"])
-    if state["status"] == "blocked" and not _done(reads.items_by_ids(connection, [state["item"]]), state["item"]):
+    if (state["status"] == "blocked" and not _done(reads.items_by_ids(connection, [state["item"]]), state["item"])
+            and not _detached(state["run"])):
         return None  # Retry of the bundle resumes its branch
     return since
 
@@ -1903,20 +1916,23 @@ def eligible(connection, *, now: str | None = None) -> list[dict]:
     # satellite its lane left (round 4 of sd:9774).
     waiting = {row["item"] for row in _recoverable(connection)}
     halted = paused_repos(connection)["paused"]  # a paused repository's items wait for Resume (sd:11820)
+    lanes: dict | None = None
     for row in reads.backlog_items(connection, status="ready", now=now):
         if row["recurrence"] or row["id"] in waiting:  # a scheduled occurrence recurs too
             continue
         if is_paused(halted, row["repo"]):
             continue
-        # Its work already waits in the lane or on its pull request: a fresh build from main is empty and
-        # blocks the item (sd:11980).
-        if lane_waits(connection, row["id"]) or _pull_waits(connection, row["id"]):
-            continue
         try:
             taken = _item(connection, row["id"])
         except BuildRefused:
             continue
-        if lane_of(connection, taken["lane_host"]) not in hosts:
+        if lane_of(connection, taken["lane_host"]) not in hosts:  # first: another host's items cost no reads
+            continue
+        # Its work already waits in the lane or on its pull request: a fresh build from main is empty and
+        # blocks the item (sd:11980). The lane is read once per call, not once per item (sd:12336).
+        if lanes is None:
+            lanes = reads.lane_entries_by_item(connection)
+        if lane_waits(connection, row["id"], lanes) or _pull_waits(connection, row["id"]):
             continue
         if work_kind(connection, row["id"]) == DESIGN_KIND and connection.execute(
                 "SELECT 1 FROM build WHERE id = (SELECT MAX(id) FROM build WHERE item = ? AND scope = ?) "
@@ -2134,11 +2150,13 @@ def _claim_held(connection, item: int, cutoff: str) -> bool:
     return bool(hand and hand[1] not in ("build", "runner", "sd-ship")) or _pull_waits(connection, item)
 
 
-def lane_waits(connection, item: int) -> bool:
+def lane_waits(connection, item: int, lanes: dict | None = None) -> bool:
     """Whether a lane entry of `item` still holds it: live, or its newest uncancelled one failed or skipped and
     waiting on Retry or Fix. The newest that is not cancelled, as Landing and `reads.stale_lane_ended` read it:
-    a Retry cancelled while pending leaves the failed entry behind it standing."""
-    standing = [entry for _key, _first, entry in reads.item_lane_entries(connection, item)
+    a Retry cancelled while pending leaves the failed entry behind it standing. `lanes` is
+    `reads.lane_entries_by_item`, read once by a caller that judges many items (sd:12336)."""
+    found = reads.item_lane_entries(connection, item) if lanes is None else lanes.get(item, [])
+    standing = [entry for _key, _first, entry in found
                 if entry.get("status") != "cancelled"]
     return bool(standing and (standing[-1].get("status") in LANE_HOLDS
                               or any(entry.get("status") in reads.LANE_LIVE for entry in standing)))
