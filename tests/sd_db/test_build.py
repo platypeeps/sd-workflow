@@ -1282,6 +1282,25 @@ class PausedRide(Case):
         self.assertEqual(sorted(member["item"] for member in build.run(self.db, bundle["id"])["members"]),
                          sorted([code, design]))
 
+    def test_ready_takes_code_whose_only_hold_is_a_queued_ride(self):
+        """Lane review of sd:12256: the ready guard read `waiting_on` without the rides, so the dashboard's
+        status route refused Ready for code that waits only on a queued written design, and the suggested
+        Build (`_item`, ready only) refused too. The guard reads the press's rule; a parked ride still waits.
+        Since the sd:12261 ruling the guard warns (`waits`) instead of refusing."""
+        design, _ = self.written()
+        code = self.item(status="planning", fields={"blocked_by": [design]})
+        workflow.edit_item(self.db, design, {"parked_at": "2026-11-28T00:00:00+00:00"}, who="operator",
+                           park_reason="hold")
+        self.assertIn(f"waits on sd:{design}", workflow.change_status(self.db, code, "ready", who="dashboard")["waits"])
+        workflow.change_status(self.db, code, "planning", who="dashboard")
+        workflow.edit_item(self.db, design, {"parked_at": None}, who="operator")
+        moved = workflow.change_status(self.db, code, "ready", who="dashboard")
+        self.assertEqual((moved["item"]["status"], moved.get("waits")), ("ready", None))
+        build.queue(self.db, [code], who="operator")
+        bundle = self.claim()
+        self.assertEqual(sorted(member["item"] for member in build.run(self.db, bundle["id"])["members"]),
+                         sorted([code, design]))
+
 
 class DesignRulings(Case):
     """Class pass of sd:10096: every reader of a design's rulings reads the standing one, so a ruling Decide
@@ -3288,6 +3307,19 @@ class Park(Case):
         build.reap(self.db, probe=Probe(alive=False, group=False), kill=Kill(self.db))
         self.assertEqual(self.db.execute(rows, (self.items[0],)).fetchone()[0], "cancelled")
         self.assertEqual(self.db.execute(rows, (self.items[1],)).fetchone()[0], "blocked")
+
+    def test_a_run_that_ends_done_cancels_a_done_members_blocked_build(self):
+        """sd:12272. Delivery blocked one member and the run went on to merge; the member was closed by hand while
+        the run held the lease, and the run's own done release left its build blocked, in the queue for days."""
+        rows = "SELECT status FROM build WHERE item = ? AND scope = 'build'"
+        member = self.items[1]
+        self.db.execute("UPDATE build SET status = 'blocked' WHERE item = ? AND scope = 'build'", (member,))
+        transition(self.db, member, "blocked", who="build")
+        transition(self.db, member, "done", who="operator")
+        self.assertEqual(self.db.execute(rows, (member,)).fetchone()[0], "blocked")
+        build.end(self.db, self.bundle["id"], "done", "worktree kept: not clean")
+        self.assertEqual(self.db.execute(rows, (member,)).fetchone()[0], "cancelled")
+        self.assertEqual(self.db.execute(rows, (self.items[0],)).fetchone()[0], "running")
 
     def test_a_block_that_quotes_the_asked_reason_keeps_its_followups_and_park(self):
         """sd:9219 review round 2: a review failure whose text quotes `ASKED` is no question block. Each item
