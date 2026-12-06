@@ -3266,6 +3266,16 @@ R.posts = posts.length; R.second = second; answer({}); await flush(); R.kept = c
         self.assertIn("still pending", out["R"]["second"])
         self.assertEqual(out["R"]["kept"], "# Second\n")
 
+    def test_a_save_still_pending_is_already_kept_for_a_reload(self):
+        """Lead review of sd:11887: a reload before a refused save answered lost the text, as the draft was kept only in
+        the refusal handler."""
+        item, doc = self.doc()
+        out = self.run_page("""const c = cmd('routine.edit'), o = C.get('cron:digest');
+window.shell.post = () => new Promise(() => {});
+c.run(o, { body: '# Pending\\n' }); await flush(); R.stored = JSON.stringify(STORE);""", doc, view="jobs",
+                            pre=TheScript.STORE)
+        self.assertIn("# Pending", out["R"]["stored"])
+
     def test_returning_to_a_hidden_tab_keeps_an_open_dialog(self):
         """Lead review of sd:11887: the reload after five minutes hidden ran with Edit routine open and discarded the
         typed prompt; with a dialog open it waits, and with none it still reloads."""

@@ -570,6 +570,9 @@ function human(schedule) {
     const big = tooLarge(r, body);
     if (big) return reopen(o, body, big).then(() => { throw Object.assign(new Error(big), { status: 413 }); });
     SAVING.add(r.item);
+    // Kept before the request goes, so a reload while it is pending (the Reload control, a hidden-tab return) keeps
+    // the text; a save that lands drops it unless another was kept meanwhile (sd:11887 lead review).
+    keep(r.item, { body, why: 'Not known whether it was saved: the page closed while it was saving; check its body.' });
     const before = JSON.stringify(draft(o) ?? null);
     return shell.post(`/api/items/${encodeURIComponent(r.item)}`, { revision: r.revision, body }).finally(() => SAVING.delete(r.item)).then(() => {
       if (JSON.stringify(draft(o) ?? null) === before) keep(r.item, null); // a draft kept while it was pending stays
