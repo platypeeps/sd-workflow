@@ -11,7 +11,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from sd_dashboard import builds
-from sd_db import build, runner, ship, upsert_repo
+from sd_db import build, runner, ship, upsert_repo, workflow
 from sd_db.workflow import item_state
 from sd_db.writes import now as clock
 from sd_db.writes import park_record, record_state, transition
@@ -1089,6 +1089,57 @@ class LaneFix(Fixture):
         again = build.claim(self.connection, owner="fixture", root=self.path.parent / "worktrees", **IDLE)
         self.assertNotEqual(again["branch"], run["branch"], "a new branch, not the one that holds sd:2's commits")
         self.assertEqual(self.builds_of(rider), 1)
+
+    def test_tasks_build_takes_the_members_a_hand_split_left_as_fixs_refusal_names(self):
+        """Lead review round 5 of sd:12374, B1: Fix's refusal names "Build the other items again", but the members
+        are in_progress, so Tasks disabled Build and its plan and POST refused them (`_item`'s ready check). Tasks
+        offers Build for them, the plan takes them, and the POST queues them fresh, by `build.split_left`."""
+        from sd_dashboard import tasks_screen
+
+        lead, rider, left = items = [self.ready(), self.ready(), self.ready()]
+        run = self.lane_failed(items, ident=f"e-failed-{lead}")
+        self.hand_entry(f"e-split-{rider}", rider, f"lead/sd-{rider}", "pending")
+        with self.assertRaisesRegex(build.BuildRefused, re.escape(self.split_refusal(rider, run))):
+            build.lane_fix(self.connection, run["id"], "fix the lane's blocker", who="operator")
+        rows = {row["id"]: row for row in tasks_screen.document(self.connection, now=NOW)["rows"]}
+        self.assertEqual([rows[item]["split_held"] for item in items], [True, False, True])
+        with patch.object(builds, "_room", lambda connection, **_: {"machine": 6, "used": {}, "held": [], "why": ""}):
+            status, _, body = self.request(f"/api/tasks/build/plan?items={lead},{left}",
+                                           headers={"Cookie": self.cookie})
+        self.assertEqual((status, json.loads(body)["refused"]), (200, []), body)
+        status, _, body = self.post("/api/tasks/build", {"items": [lead, left], "revisions": {
+            str(lead): self.revision(lead), str(left): self.revision(left)}})
+        self.assertEqual(status, 200, body)
+        self.assertEqual(sorted(row["item"] for row in body["queued"]), [lead, left])
+        self.assertNotIn(run["build"], [row["id"] for row in body["queued"]], "a fresh build, not the bundle's")
+        self.assertEqual(self.builds_of(rider), 1)
+
+    def test_a_waiting_member_holds_only_itself_once_a_split_left_the_bundle(self):
+        """Lead review round 5 of sd:12374, B2: with a member parked by hand, the press re-raised Fix's refusal for
+        every member, so the lead a split left could not build. The waiting one holds only itself: the lead builds
+        fresh, and the waiting member's own press names its park."""
+        lead, rider, waiter = items = [self.ready(), self.ready(), self.ready()]
+        run = self.lane_failed(items, ident=f"e-failed-{lead}")
+        self.hand_entry(f"e-split-{rider}", rider, f"lead/sd-{rider}", "pending")
+        workflow.edit_item(self.connection, waiter, {"parked": True}, who="operator", park_reason="hold")
+        with self.assertRaisesRegex(build.BuildRefused, re.escape(self.split_refusal(rider, run))):
+            build.lane_fix(self.connection, run["id"], "fix the lane's blocker", who="operator")
+        with self.assertRaisesRegex(build.BuildRefused, "Parked by operator: hold"):
+            build.queue_again(self.connection, [waiter], who="operator")
+        queued = build.queue_again(self.connection, [lead], who="operator")
+        self.assertEqual([row["item"] for row in queued], [lead])
+        self.assertNotIn(run["build"], [row["id"] for row in queued], "a fresh build, not the bundle's")
+
+    def test_fixs_wait_refusal_names_a_fix_that_succeeds_once_the_wait_ends(self):
+        """Lead review round 5 of sd:12374, class pass: Fix's wait refusal says it sends the bundle back once the
+        wait is done; with the park lifted, that Fix succeeds."""
+        lead, member = items = [self.ready(), self.ready()]
+        run = self.lane_failed(items, ident=f"e-failed-{lead}")
+        workflow.edit_item(self.connection, member, {"parked": True}, who="operator", park_reason="hold")
+        with self.assertRaisesRegex(build.BuildRefused, "Fix sends the bundle back once that is done"):
+            build.lane_fix(self.connection, run["id"], "fix it", who="operator")
+        workflow.edit_item(self.connection, member, {"parked": False}, who="operator")
+        self.assertEqual(sorted(build.lane_fix(self.connection, run["id"], "fix it", who="operator")), items)
 
     def test_a_member_left_behind_after_its_leads_split_entry_merged_builds_alone(self):
         """Lead review round 4 of sd:12374: a lead split by hand whose own entry merged left the bundle as surely

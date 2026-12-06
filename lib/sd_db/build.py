@@ -648,7 +648,12 @@ def _item(connection, item: int, *, lead: int | None = None, riding: Collection[
         if record is None:
             raise BuildRefused(f"item {item} {parked_why(connection, item)}")
         status = record["from"]
-    if status != "ready" and not (status == "blocked" and split_held(connection, item)):
+    if status == "in_progress" and (away := split_left(connection, item)) is not None:
+        # A member a hand split left behind builds fresh, as Fix's refusal names, from every Build: Tasks, its
+        # plan and `queue_again` (lead review round 5 of sd:12374); its own held work still refuses it.
+        if _split_holds(connection, item, away):
+            raise BuildRefused(HELD_WORK.format(item=item))
+    elif status != "ready" and not (status == "blocked" and split_held(connection, item)):
         if status != "blocked" or (since := _rebuild_since(connection, item)) is None:
             raise BuildRefused(f"item {item} is {status}; a build takes a ready item")
         _answered(connection, item, since)
@@ -927,10 +932,14 @@ def queue(connection, items: list[int], *, who: str, expected_revisions: dict | 
             _item(connection, item, riding=riding)
         created = []
         for item in items:
-            if reads.items_by_ids(connection, [item])[item]["status"] == "blocked":  # `_item` took it blocked
+            status = reads.items_by_ids(connection, [item])[item]["status"]
+            if status == "blocked":  # `_item` took it blocked
                 transition(connection, item, "ready", who=who,
                            reason="its bundle's branch is held after a split" if split_held(connection, item)
                            else "Build after its bundle ended")
+            elif status == "in_progress":  # `_item` took it as a member a hand split left (`split_left`)
+                transition(connection, item, "ready", who=who,
+                           reason="Build after a hand split of its lane-failed bundle")
             if work_kind(connection, item) == DESIGN_KIND and draft_design(connection, item) is None:
                 # A design item with no design yet runs a design run first, beside the code (sd:10096).
                 from . import draft  # noqa: PLC0415 -- draft imports this module
@@ -1638,17 +1647,14 @@ def queue_again(connection, items: list[int], *, who: str, finding: str = "",
                 try:
                     members = lane_fix_check(connection, state["run"]["id"])[0]
                 except BuildRefused:
-                    if _waiting(connection, _sent_back(connection, state["run"])):
-                        raise  # a Fix that waits on a dependency is no fresh Build either
                     members = []
-                    # A member of it left after a hand split, its lead or another (`left_bundle`): this item builds
-                    # fresh on a new branch, its in_progress the failed bundle's, not that entry's (sd:12374). Fix
-                    # refuses such a bundle and names this Build (lead review round 4 of sd:12374).
-                    if (any(left_bundle(connection, member["item"], state["run"]["branch"])
-                            for member in _members(connection, state["run"]["build"], "done")
-                            if member["item"] != item)
-                            and not rides_elsewhere(connection, item, state["run"]["branch"])):
-                        split_off[item] = state["run"]["branch"]
+                    # A member of it left after a hand split (`split_left`): this item builds fresh on a new
+                    # branch, as Fix's refusal names. A member that waits holds only itself: its own press
+                    # refuses with its wait (lead review round 5 of sd:12374).
+                    if (away := split_left(connection, item, items)) is not None:
+                        split_off[item] = away
+                    elif _waiting(connection, _sent_back(connection, state["run"])):
+                        raise  # a Fix that waits on a dependency is no fresh Build either
                 if item in [member["item"] for member in members]:
                     fixes += [] if state["run"] in fixes else [state["run"]]
                     continue
@@ -1748,13 +1754,10 @@ def queue_again(connection, items: list[int], *, who: str, finding: str = "",
                 # elsewhere that failed and waits on Retry or Fix. The old bundle's failed entry is the split's and
                 # holds nothing (lead review of sd:12374).
                 if state["item"]["status"] == "in_progress" and (
-                        (item in split_off and (rides_elsewhere(connection, item, None)
-                                                or held_elsewhere(connection, item, split_off[item])
-                                                or _pull_waits(connection, item)))
+                        (item in split_off and _split_holds(connection, item, split_off[item]))
                         or (finding and item not in split_off
                             and (lane_waits(connection, item) or _pull_waits(connection, item)))):
-                    raise BuildRefused(f"sd:{item} is in_progress and its lane entry or open pull request holds "
-                                       "its work; Fix or Retry it from the lane, or note the finding on it")
+                    raise BuildRefused(HELD_WORK.format(item=item))
                 if state["item"]["status"] == "planning" or (
                         (finding or item in split_off) and state["item"]["status"] == "in_progress"):
                     change_status(connection, item, "ready", who=who, expected_revision=state["revision"])
@@ -2205,6 +2208,9 @@ UNPARKED_CLAIM = re.compile(r"^parked -> in_progress by [^:]+$")
 MACHINE_CLAIMANTS = ("build", "runner", "sd-ship")
 #: The lane entry ends that still hold an item: live, or failed or skipped and waiting on Retry or Fix.
 LANE_HOLDS = (*reads.LANE_LIVE, "failed", "skipped")
+#: Why a Build refuses an in_progress item whose own lane entry or open pull request holds its work (sd:11980).
+HELD_WORK = ("sd:{item} is in_progress and its lane entry or open pull request holds its work; Fix or Retry it "
+             "from the lane, or note the finding on it")
 
 
 def _claim_held(connection, item: int, cutoff: str) -> bool:
@@ -4171,6 +4177,33 @@ def left_bundle(connection, item: int, branch: str) -> bool:
     """Whether `item` left the bundle on `branch` for a lane entry of its own: one that holds its work
     (`held_elsewhere`), or one that merged it (lead review round 4 of sd:12374)."""
     return _newest_elsewhere(connection, item, branch) in (*LANE_HOLDS, "merged")
+
+
+def split_left(connection, item: int, selected: Collection[int] = ()) -> str | None:
+    """The branch of `item`'s lane-failed bundle when another member left it for a lane entry of its own
+    (`left_bundle`) and `item` rides no live entry elsewhere, else None. Fix refuses that bundle
+    (`left_with_commits`), and every Build takes `item` fresh on a new branch (`queue_again`, `_item`, the Tasks
+    row): the one rule, so the step Fix names is the one each Build takes (lead review round 5 of sd:12374)."""
+    row = _retry_row(connection, item, selected)
+    if row is None or (row["parent"] is not None and _alone(connection, row["id"])):
+        return None
+    lead = row["parent"] or row["id"]
+    run = queue_state(connection, lead)["run"] or {}
+    if run.get("outcome") != "lane_failed" or not isinstance(run.get("branch"), str):
+        return None
+    if rides_elsewhere(connection, item, run["branch"]):
+        return None
+    left = any(left_bundle(connection, member["item"], run["branch"])
+               for member in _members(connection, lead, "done") if member["item"] != item)
+    return run["branch"] if left else None
+
+
+def _split_holds(connection, item: int, branch: str) -> bool:
+    """Whether a split-left item's own work is held, so no Build takes it fresh: its open pull request, a live lane
+    entry on any branch, the old bundle's included (a lane Retry), or its own entry elsewhere that failed and waits
+    on Retry or Fix. The old bundle's failed entry is the split's and holds nothing (lead review of sd:12374)."""
+    return bool(rides_elsewhere(connection, item, None) or held_elsewhere(connection, item, branch)
+                or _pull_waits(connection, item))
 
 
 def _newest_elsewhere(connection, item: int, branch: str) -> object:
