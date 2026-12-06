@@ -2250,7 +2250,9 @@ def lane_waits(connection, item: int, lanes: dict | None = None) -> bool:
         return False
     for first, entry in reversed(standing):
         if entry.get("status") == "merged":
-            return bool(entry.get("delivery_pending"))  # its own merge, still owed its delivery, holds
+            # Its own merge ends the walk only as a delivery: an associate-only merge is an earlier pull
+            # request, its work still owed (`sd_lane.build_ended_last`), so it holds.
+            return not _delivered(entry)
         if not _bundle_ended(item, first, entry, lanes):
             return True
     return False
@@ -2270,9 +2272,9 @@ def _bundle_ended(item: int, first: int, entry: dict, lanes: dict) -> bool:
     """Whether a failed or skipped bundle entry is proved ended for its member `item` (sd:12472): an allow-list,
     so an unknown step or field holds. The entry is another item's, names its head, stopped at a step that sends
     no merge, and carries no read that main may hold its work (prepare read the pull request merged, a train
-    code or a train whose status is not skipped, or `LANE_OWED`); its lead then merged on a newer entry of another head with no
-    delivery owed (`sd_lane.merge_delivered`). A merge of the bundle's own head put the member on main, which a
-    reconcile closes, not a rebuild."""
+    code or a train whose status is not skipped, or `LANE_OWED`); then an entry of the lead's own delivered
+    it (`_delivered`), newer and of another head. A merge of the bundle's own head put the member on main, which
+    a reconcile closes, not a rebuild; another item's merge that closes the lead is not the lead's delivery."""
     lead, head = entry.get("item"), entry.get("expected_head")
     if (entry.get("status") not in ("failed", "skipped") or lead is None or lead == item
             or not (isinstance(head, str) and head) or entry.get("step") not in LANE_UNSENT_STEPS
@@ -2281,9 +2283,15 @@ def _bundle_ended(item: int, first: int, entry: dict, lanes: dict) -> bool:
             or ("train" in entry and not (isinstance(entry["train"], dict)
                                           and entry["train"].get("status") == "skipped"))):
         return False
-    return any(later > first and merged.get("status") == "merged" and not merged.get("delivery_pending")
+    return any(later > first and merged.get("item") == lead and _delivered(merged)
                and isinstance(merged.get("expected_head"), str) and merged["expected_head"] not in ("", head)
                for _key, later, merged in lanes.get(lead, []))
+
+
+def _delivered(entry: dict) -> bool:
+    """Whether a merged lane entry delivered its work: a `deliver` claim, no delivery owed
+    (`sd_lane.merge_delivered`). An `associate-only` merge, or one that names no claim, is not proof."""
+    return entry.get("status") == "merged" and entry.get("claim") == "deliver" and not entry.get("delivery_pending")
 
 
 def _pull_waits(connection, item: int) -> bool | None:

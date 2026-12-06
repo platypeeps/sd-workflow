@@ -443,16 +443,18 @@ class Queue(Case):
         def holds(failed: dict, merged: dict | None = None, *, before=(), after=True, own=None) -> bool:
             self.db.execute("DELETE FROM state WHERE key LIKE 'lane:v1:%'")
             if own is not None:
-                entry(member, "merged", expected_head="m0", **own)
+                entry(member, **{"status": "merged", "expected_head": "m0", "claim": "deliver", **own})
             for older in before:
                 entry(lead, **{"status": "failed", "closes": [member], "expected_head": "h0", "step": "prepare",
                                **older})
+            done = {"status": "merged", "expected_head": "h2", "claim": "deliver", **(merged or {})}
+            merger = done.pop("item", lead)
             if not after:
-                entry(lead, "merged", expected_head="h2", **(merged or {}))
+                entry(merger, **done)
             entry(lead, **{"status": "failed", "closes": [member], "expected_head": "h1", "step": "prepare", **failed})
             entry(member, "cancelled")
             if after:
-                entry(lead, "merged", expected_head="h2", **(merged or {}))
+                entry(merger, **done)
             self.db.commit()
             found = build.lane_waits(self.db, member)
             self.assertEqual(found, build.lane_waits(self.db, member, build.reads.lane_entries_by_item(self.db)))
@@ -476,6 +478,10 @@ class Queue(Case):
             ("a train that ran", {"train": {"items": [lead], "status": "sent"}}, None, {}),
             ("a train record of no shape", {"train": "skipped"}, None, {}),
             ("a merge commit", {"merge_commit": "c1"}, None, {}),
+            ("the lead's merge is associate-only", {}, {"claim": "associate-only"}, {}),
+            ("the lead's merge names no claim", {}, {"claim": None}, {}),
+            ("the merge is another item's that closes the lead", {}, {"item": member + 1000, "closes": [lead]}, {}),
+            ("the member's own merge behind it is associate-only", {}, None, {"own": {"claim": "associate-only"}}),
             ("landed", {"landed": True}, None, {}),
             ("no head", {"expected_head": None}, None, {}),
             ("the lead merged the bundle's own head", {"expected_head": "h2"}, None, {}),
