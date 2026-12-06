@@ -307,6 +307,23 @@ class AClearedReviewOutlivesItsGate(unittest.TestCase):
         self.assertIsNone(review.state.get("reviewed_head"))
         self.assertNotIn("review_carry_forward", review.state)
 
+    def test_a_hot_items_kept_pass_carries_by_the_hotfix_rule_and_says_so(self):
+        """Failure table, clean-merge reuse: a hot item's retry at a clean merge of main reuses the lane's own
+        cleared pass, `carry_forward` asked with `hot`, logs the reuse and runs only the gate."""
+        head = "d" * 40
+        review, process = self.context(state={**self.kept(), "base": "main"}, head=head)
+        carried = {"from": HEAD, "to": head, "patch_id": None, "merges": [head], "hotfix": True}
+        with self.gate("pass") as gate, \
+                unittest.mock.patch.object(sd_ship_review, "carry_forward", return_value=carried) as carry, \
+                unittest.mock.patch("sd_ship_review.is_ancestor", return_value=True), \
+                unittest.mock.patch.object(type(review), "hot", return_value=True), \
+                contextlib.redirect_stderr(io.StringIO()) as said:
+            review.review(head)
+        self.assertEqual(carry.call_args.kwargs, {"hot": True})
+        self.assertIn("sd-ship: lead review reused across a clean merge of main: ", said.getvalue())
+        self.assertEqual((process.call_count, gate.call_args.args[1]), (0, head))
+        self.assertEqual(review.state["review_carry_forward"]["hotfix"], True)
+
     def test_a_catch_up_that_does_not_carry_is_reviewed(self):
         """A base change beside the branch's files, or a merge with content of its own: `carry_forward` says no."""
         head = "d" * 40

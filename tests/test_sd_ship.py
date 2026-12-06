@@ -7442,6 +7442,54 @@ roles:
         _git(self.root, "merge", "-q", "--no-ff", "-m", "Merge origin/main\n\nAuthored-with: human", "origin/main")
         self.assert_full_review(calls, "it changed more than a clean merge of origin/main")
 
+    def mark_hot(self) -> None:
+        from sd_db.writes import set_item_fields
+        set_item_fields(self.connection, self.item, fields=json.dumps({"hotfix": "hot"}))
+
+    def merge_main(self, files: dict[str, str], *, extra: dict[str, str] | None = None) -> None:
+        """A commit on main changing `files`, merged into the branch; `extra` files ride in the merge commit."""
+        self.remote.commit_on("main", "main work\n\nAuthored-with: human", files=files)
+        _git(self.root, "fetch", "-q", "origin")
+        _git(self.root, "merge", "-q", "--no-ff", "--no-commit", "origin/main")
+        for name, text in (extra or {}).items():
+            (self.root / name).write_text(text)
+            _git(self.root, "add", name)
+        _git(self.root, "commit", "-q", "-m", "Merge origin/main\n\nAuthored-with: human")
+
+    def test_a_hot_items_clean_merge_near_the_branch_reuses_the_lead_review(self):
+        """Failure table, clean-merge reuse: a hot item's retry head that only cleanly merges main into the head a
+        lead review passed reuses that pass, though main touched the branch's directory; the gate still runs."""
+        calls = self.lead_reviewed_branch()
+        self.mark_hot()
+        self.merge_main({"other.py": "near = 1\n"})
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            result = self.prepare()
+        self.assertEqual(result["review_skipped"], "lead-review")
+        self.assertIn("sd-ship: lead review reused across a clean merge of main\n", said.getvalue())
+        self.assertFalse(calls.exists(), "a reader was called for a clean merge of a hot item's reviewed head")
+        self.assertEqual(self.operation().state["review_skipped"]["check"]["status"], "pass", "the gate did not run")
+
+    def test_a_hot_items_conflicted_merge_gets_a_full_review(self):
+        """Failure table: a merge whose conflict was resolved by hand is no clean merge, hot or not."""
+        calls = self.lead_reviewed_branch()
+        self.mark_hot()
+        self.remote.commit_on("main", "main work\n\nAuthored-with: human", files={"src.py": "value = 9\n"})
+        _git(self.root, "fetch", "-q", "origin")
+        conflict = subprocess.run(["git", "-C", str(self.root), "merge", "-q", "--no-ff", "origin/main"],
+                                  capture_output=True, text=True, check=False, env=clean_environment())
+        self.assertNotEqual(conflict.returncode, 0, "the fixture merge did not conflict")
+        (self.root / "src.py").write_text("value = 2\n")
+        _git(self.root, "add", "src.py")
+        _git(self.root, "commit", "-q", "-m", "Merge origin/main\n\nAuthored-with: human")
+        self.assert_full_review(calls, "it changed more than a clean merge of origin/main")
+
+    def test_a_hot_items_merge_with_an_extra_file_gets_a_full_review(self):
+        """Failure table: a merge commit that also adds a file of its own is no clean merge, hot or not."""
+        calls = self.lead_reviewed_branch()
+        self.mark_hot()
+        self.merge_main({"far/data.txt": "far\n"}, extra={"extra.py": "added = 1\n"})
+        self.assert_full_review(calls, "it changed more than a clean merge of origin/main")
+
     def test_a_lead_review_under_other_review_tools_stands_for_the_lane_review(self):
         """Operator 2026-11-27: a tool change alone keeps the lead's pass; the lane does not review again."""
         calls = self.lead_reviewed_branch()

@@ -260,7 +260,7 @@ def base_near_branch(root: pathlib.Path, reviewed: str, head: str, base_ref: str
     return any(path in own or posixpath.dirname(path) in directories for path in brought)
 
 
-def carry_forward(root: pathlib.Path, reviewed: str, head: str, base_ref: str) -> dict | None:
+def carry_forward(root: pathlib.Path, reviewed: str, head: str, base_ref: str, *, hot: bool = False) -> dict | None:
     """sd:1485. Why a review of `reviewed` still covers `head`, or None.
 
     A catch-up merge moves the head, and a review of the old head used to
@@ -270,16 +270,40 @@ def carry_forward(root: pathlib.Path, reviewed: str, head: str, base_ref: str) -
     and directories (`base_near_branch`), and the branch's own patch-id
     against the base is unchanged. A rebase is not carried: no merge commit
     shows that nothing else changed.
+
+    `hot`, an item the operator marked hotfix, drops the nearness and
+    patch-id conditions: `clean_merges` alone decides, so every commit
+    since is a conflict-free merge of the base whose tree is git's own
+    three-way merge, and adds nothing. Such a carry says `hotfix`.
     """
     if reviewed == head or not is_ancestor(root, reviewed, head):
         return None
     merges = clean_merges(root, reviewed, head, base_ref)
-    if merges is None or base_near_branch(root, reviewed, head, base_ref):
+    if merges is None:
         return None
-    before = own_patch_id(root, reviewed, base_ref)
-    if before is None or before != own_patch_id(root, head, base_ref):
-        return None
-    return {"from": reviewed, "to": head, "patch_id": before, "merges": merges}
+    if not base_near_branch(root, reviewed, head, base_ref):
+        before = own_patch_id(root, reviewed, base_ref)
+        if before is not None and before == own_patch_id(root, head, base_ref):
+            return {"from": reviewed, "to": head, "patch_id": before, "merges": merges}
+    return {"from": reviewed, "to": head, "patch_id": None, "merges": merges, "hotfix": True} if hot else None
+
+
+#: What prepare logs when a hot item's review carries across a clean merge of the base.
+HOTFIX_REUSED = "lead review reused across a clean merge of main"
+
+
+def hotfix_item(connection: Any, item: Any) -> bool:
+    """Whether `item` carries the operator's hotfix mark (`fields.hotfix`). No item, or a read that fails, is no
+    mark: the narrower carry and a full review are the safe answer."""
+    if not isinstance(item, int) or isinstance(item, bool):
+        return False
+    from sd_db.workflow import item_hotfix  # noqa: PLC0415
+
+    try:
+        row = connection.execute("SELECT fields FROM item WHERE id = ?", (item,)).fetchone()
+    except Exception:  # unknown, so no mark
+        return False
+    return row is not None and item_hotfix(row) is not None
 
 
 #: The `sd-review` statuses a lead record may carry: no blocking finding (sd:9767).
@@ -356,7 +380,7 @@ def passing_lead(connection: Any, record: Any) -> bool:
 
 
 def lead_review(connection: Any, root: pathlib.Path, repository: str, branch: str, head: str, base: str,
-                binding: dict | None) -> tuple[dict | None, str]:
+                binding: dict | None, *, hot: bool = False) -> tuple[dict | None, str]:
     """sd:5988. The passing `sd-review --scope branch` pass recorded for `branch` that covers `head`, and why.
 
     A pass is clean or advisory only (sd:9767): a build's review that cleared
@@ -402,11 +426,14 @@ def lead_review(connection: Any, root: pathlib.Path, repository: str, branch: st
     if record.get("head_only"):  # a build's settled pass: its rulings judged that tree alone (sd:10919)
         return None, f"the pass of {reviewed[:12]} settled on rulings, which cover that head alone"
     try:
-        carried = carry_forward(root, reviewed, head, f"refs/remotes/origin/{base}")
+        carried = carry_forward(root, reviewed, head, f"refs/remotes/origin/{base}", hot=hot)
     except Refusal:
         return None, f"git could not compare {reviewed[:12]} with {head[:12]}"
     if carried is None:
         return None, f"it changed more than a clean merge of origin/{base} since {reviewed[:12]}"
+    if carried.get("hotfix"):
+        return ({**record, "carry_forward": carried}, f"the {record['status']} pass of {reviewed[:12]} covers it; "
+                f"{head[:12]} only cleanly merges origin/{base} since, and the item is a hotfix")
     return ({**record, "carry_forward": carried},
             f"the {record['status']} pass of {reviewed[:12]} covers it; {head[:12]} only merges origin/{base} since")
 
@@ -682,12 +709,17 @@ class SharedReview:
         if skipped.get("tier") != "lead-review":
             return True
         record, _why = lead_review(self.connection, self.root, self.repository, self.branch, head,
-                                   self.state["base"], sd_lib.lead_review_binding(self.root))
+                                   self.state["base"], sd_lib.lead_review_binding(self.root), hot=self.hot())
         try:
             return record is not None and (
                 sd_ship_dispositions.digest(record) == sd_ship_dispositions.digest(skipped.get("lead_review")))
         except Refusal:
             return False
+
+    def hot(self) -> bool:
+        """Whether this prepare's item carries the operator's hotfix mark (`hotfix_item`)."""
+        item = getattr(getattr(self, "args", None), "item", None)
+        return hotfix_item(getattr(self, "connection", None), item)
 
     def carried_from(self, head: str, last: dict) -> str:
         """The head the last pass reviewed, when a recorded carry covers `head` (sd:1485), else `head`."""
@@ -720,15 +752,22 @@ class SharedReview:
         kept = kept_gate_failure(report)
         if not passes or not base or not (self.state.get("reviewed_head") or kept) or not self.carriable(report, kept):
             return False
-        carried = carry_forward(self.root, passes[-1]["head"], head, f"refs/remotes/origin/{base}")
         blocked = report.get("status") == "blocking" and not kept
+        # A hotfix widens the carry of a pass that cleared on its own; a rebuttal keeps its narrow carry.
+        carried = carry_forward(self.root, passes[-1]["head"], head, f"refs/remotes/origin/{base}",
+                                hot=not blocked and self.hot())
         cited = untouched_citations(self.root, report, carried["from"], head) if carried and blocked else []
         if carried is None or cited is None:
             return False
         carried = {**carried, "recorded_at": self.runtime.clock(), **({"cited": cited} if blocked else {})}
-        print(f"sd-ship: {head[:12]} adds only clean merges of origin/{base} to reviewed {carried['from'][:12]}, "
-              "and the branch's own patch-id is unchanged; its review carries forward, no provider called"
-              + ("; the gate that failed after it runs again here" if kept else ""), file=sys.stderr)
+        if carried.get("hotfix"):
+            print(f"sd-ship: {HOTFIX_REUSED}: {head[:12]} adds only clean merges of origin/{base} to the lane's "
+                  f"reviewed {carried['from'][:12]}, and the item is a hotfix; no provider called"
+                  + ("; the gate that failed after it runs again here" if kept else ""), file=sys.stderr)
+        else:
+            print(f"sd-ship: {head[:12]} adds only clean merges of origin/{base} to reviewed {carried['from'][:12]}, "
+                  "and the branch's own patch-id is unchanged; its review carries forward, no provider called"
+                  + ("; the gate that failed after it runs again here" if kept else ""), file=sys.stderr)
         if kept:
             self.rerun_gate(head, carried)
         elif blocked:
