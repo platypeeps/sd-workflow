@@ -802,6 +802,47 @@ class TheCheckpointRows(PruneCase):
         self.assertEqual(ship.for_item(self.db, "example/repo", 9, "b-ci_passed-pull_request")[1],
                          kept["ci_passed", "pull_request"])
 
+    def test_an_old_shape_receipt_observe_read_closed_goes_at_any_age(self):
+        """sd:12323: `sd-ship observe` records GitHub's closed or merged reading on an old-shape receipt
+        (`PULL_CLOSED`), and the next prune drops it, idle or not. A merged one waits for the items it
+        delivers; a new-shape one, a reading of another pull request or head, or a merged phase stays."""
+        done = create_item(self.db, kind="task", title="Done", status="done")
+        open_ = create_item(self.db, kind="task", title="Open", status="ready")
+        pull = {"number": 7, "repository": "example/repo", "base": "main",
+                "url": "https://github.com/example/repo/pull/7"}
+        legacy = {"pull_request": pull, "reviewed_head": "a" * 40, "binding_manifest": {"schema": 1}}
+        copilot = {**legacy, "binding_manifest": {"schema": 2},
+                   "passes": [{"report": {"remote_reviews": {"copilot": {"automatic": True}}}}]}
+        current = {**copilot, "passes": [{"report": {"remote_reviews": {"copilot": {"repository": None}}}}]}
+
+        def reading(state, number=7, head="a" * 40):
+            return {"pull_closed": {"state": state, "number": number, "head": head}}
+
+        self.rows("ship:closed", days=40, count=2)
+        self.receipt("ship:closed", days=0, phase="ready_to_send", item=open_, **legacy, **reading("closed"))
+        self.receipt("ship:copilot", days=0, phase="ci_passed", item=open_, **copilot, **reading("closed"))
+        self.receipt("ship:landed", days=0, phase="ci_passed", item=done, deliver=True, **legacy,
+                     **reading("merged"))
+        kept = {
+            "owing": self.receipt("ship:owing", days=0, phase="ci_passed", item=open_, deliver=True, **legacy,
+                                  **reading("merged")),
+            "current": self.receipt("ship:current", days=0, phase="ci_passed", item=open_, **current,
+                                    **reading("closed")),
+            "other": self.receipt("ship:other", days=0, phase="ci_passed", item=open_, **legacy,
+                                  **reading("closed", number=8)),
+            "moved": self.receipt("ship:moved", days=0, phase="reviewing", item=open_, **legacy,
+                                  **reading("closed", head="b" * 40)),
+            "open": self.receipt("ship:open", days=0, phase="ci_passed", item=open_, **legacy),
+            "merged": self.receipt("ship:merged", days=0, phase="merged", item=open_, deliver=True,
+                                   closing_owed={"item": 7}, **legacy, **reading("merged")),
+        }
+        self.assertEqual(self.compact(), 3 + 1 + 1)
+        for key in ("closed", "copilot", "landed"):
+            self.assertEqual(ship.read(self.db, f"ship:{key}"), (0, {}))
+        for key, ident in kept.items():
+            with self.subTest(key=key):
+                self.assertEqual(self.ids(f"ship:{key}"), [ident])
+
     def test_an_unfinished_or_owing_ship_receipt_keeps_its_newest_row_at_any_age(self):
         """Review of sd:8879: idle is not finished. An interrupted push, create or merge must still resume,
         and `ship.for_item` must still find it; a merged receipt that owes a close waits for its carrier.

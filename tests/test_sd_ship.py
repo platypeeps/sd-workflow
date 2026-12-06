@@ -5193,6 +5193,33 @@ roles:
         self.assertEqual(_git(self.operator, "status", "--porcelain"), before_status)
         self.assertEqual(self.connection.execute("SELECT COUNT(*) FROM state").fetchone()[0], before_rows)
 
+    def test_observe_records_a_closed_pull_request_on_an_old_shape_receipt_once(self):
+        """sd:12323: retention drops an old-shape receipt once observe reads its pull request closed or merged,
+        so observe, a read verb on a read-only connection, saves that reading on such a receipt, once. A current
+        receipt and an open pull request get no write."""
+        from sd_db import retention
+        self.prepare()
+        revision, state = receipts.read(self.connection, self.operation("observe").key)
+        rows = lambda: self.connection.execute("SELECT COUNT(*) FROM state").fetchone()[0]  # noqa: E731
+        self.remote.pull(1).state = "CLOSED"
+        before = rows()
+        self.assertEqual(self.cli("observe").returncode, 0)
+        self.assertEqual(rows(), before, "a current receipt gets no reading")
+        old = receipts.save(self.connection, self.operation("observe").key, revision,
+                              {**state, "binding_manifest": {"schema": 1}})
+        self.remote.pull(1).state = "OPEN"
+        self.assertEqual(self.cli("observe").returncode, 0)
+        self.assertEqual(receipts.read(self.connection, self.operation("observe").key)[0], old)
+        self.remote.pull(1).state = "CLOSED"
+        for _ in range(2):
+            result = self.cli("observe")
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        revision, state = receipts.read(self.connection, self.operation("observe").key)
+        self.assertEqual(rows(), before + 2, "one reading, saved once")
+        self.assertEqual(state[retention.PULL_CLOSED],
+                         {"state": "closed", "number": 1, "head": state["reviewed_head"]})
+        self.assertEqual(retention.closed_reading(state), "closed")
+
     def test_observe_without_receipt_returns_cli_refusal_without_writes(self):
         before = list(self.connection.iterdump())
         refs = _git(self.root, "show-ref")
