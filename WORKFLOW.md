@@ -102,6 +102,7 @@ Full section: [Mutation checks](docs/workflow-reference.md#mutation-checks).
 
 One writer per checkout, readers fan out, one serial lane lands the work.
 Builder caps, gate slots, the lane verbs and the hub's role are there.
+Exception to one bundle per repository's grouping: an item naming dashboard state or lane code builds alone, as such bundles failed 3-8 review rounds each.
 Full section: [Parallel work](docs/workflow-reference.md#parallel-work).
 
 ## Modes
