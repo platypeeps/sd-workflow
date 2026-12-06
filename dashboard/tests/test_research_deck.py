@@ -18,6 +18,7 @@ import time
 import unittest
 from pathlib import Path
 from unittest import mock
+from urllib.parse import quote
 
 from sd_dashboard import research_deck, research_screen
 from test_workflow_actions import BrowserSession
@@ -395,6 +396,55 @@ class TheDownload(BrowserSession):
         for path in ("/research/deck/research/beta", "/research/deck/research/gone", "/research/deck/..%2Fetc"):
             with self.subTest(path=path):
                 self.assertEqual(self.request(path, headers={"Cookie": self.cookie})[0], 404)
+
+
+
+class TheStoredSource(BrowserSession):
+    """`/research/source/<key>?file=`: a ledger row's stored file, from the checkout or `<bulk>/<checkout>/`, nowhere
+    else (sd:11630). A stored HTML page is someone else's markup, so it runs sandboxed."""
+
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.bulk = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.enterContext(mock.patch.dict(os.environ, {"REPO_ROOT": str(self.root)}))
+        self.enterContext(mock.patch("sd_dashboard.source_intake._bulk_root", return_value=self.bulk))
+        super().setUp()
+        repo = brief(self.root, "research/alpha")
+        (repo / "10-sources" / "files").mkdir(parents=True)
+        (repo / "10-sources" / "files" / "note x&y.pdf").write_bytes(b"%PDF-1.4 note")
+        (repo / "10-sources" / "files" / "page.html").write_text("<script>alert(1)</script>", encoding="utf-8")
+        (repo / "10-sources" / "files" / "tool.sh").write_text("echo", encoding="utf-8")
+        (repo / "10-sources" / "files" / "out.pdf").symlink_to(self.root / "outside.pdf")
+        (self.root / "outside.pdf").write_bytes(b"%PDF outside")
+        (self.bulk / "alpha" / "sources").mkdir(parents=True)
+        (self.bulk / "alpha" / "sources" / "big.pdf").write_bytes(b"%PDF-1.4 big")
+        (self.bulk / "other.pdf").write_bytes(b"%PDF other")
+
+    def get(self, key, file, cookie=True):
+        return self.request(f"/research/source/{key}?file={quote(file, safe='')}",
+                            headers={"Cookie": self.cookie} if cookie else None)
+
+    def test_a_checkout_file_and_a_bulk_file_open_inline(self):
+        status, headers, body = self.get("research/alpha", "10-sources/files/note x&y.pdf")
+        self.assertEqual((status, body, headers["Content-Type"]), (200, "%PDF-1.4 note", "application/pdf"))
+        self.assertNotIn("attachment", headers.get("Content-Disposition") or "")
+        status, _, body = self.get("research/alpha", str(self.bulk / "alpha" / "sources" / "big.pdf"))
+        self.assertEqual((status, body), (200, "%PDF-1.4 big"))
+
+    def test_a_stored_page_runs_sandboxed(self):
+        status, headers, _ = self.get("research/alpha", "10-sources/files/page.html")
+        self.assertEqual(status, 200)
+        self.assertTrue(headers["Content-Security-Policy"].startswith("sandbox; default-src 'none'"))
+
+    def test_no_session_and_every_path_outside_the_two_roots_are_refused(self):
+        self.assertEqual(self.get("research/alpha", "10-sources/files/note x&y.pdf", cookie=False)[0], 403)
+        for key, file in (("research/alpha", "../../outside.pdf"), ("research/alpha", str(self.root / "outside.pdf")),
+                          ("research/alpha", str(self.bulk / "other.pdf")), ("research/alpha", "10-sources/files/out.pdf"),
+                          ("research/alpha", "10-sources/files/tool.sh"), ("research/alpha", "10-sources/files/gone.pdf"),
+                          ("research/alpha", ""), ("research/gone", "10-sources/files/note x&y.pdf"),
+                          ("research/alpha", "research.conf.py")):
+            with self.subTest(file=file, key=key):
+                self.assertEqual(self.get(key, file)[0], 404)
 
 
 if __name__ == "__main__":
