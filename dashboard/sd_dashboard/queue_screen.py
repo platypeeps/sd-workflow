@@ -611,8 +611,8 @@ def rows(entries: list[dict], *, path: str, lane: Path, now: float, done: frozen
         elif status in BLOCKED and latest.get(item) is entry and item not in done:
             finished = _when(entry.get("finished_at"))
             if finished and now - finished <= BLOCKED_DAYS * 86400:
-                who = "reviewers" if entry.get("code") == "approval_required" else \
-                    WHO.get((status, entry.get("step"))) or WHO.get((status, None), "lane")  # sd:12011
+                who = reads.lane_reviewers(entry) or \
+                    WHO.get((status, entry.get("step"))) or WHO.get((status, None), "lane")  # sd:12011, sd:12463
                 reason = (str(entry.get("reason") or "").strip().splitlines() or [status])[0]
                 head = str(entry.get("expected_head") or "")
                 # The log of the step that failed: a merge failure's prepare log is of a prepare that passed (sd:8601).
