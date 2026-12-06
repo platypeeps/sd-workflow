@@ -243,6 +243,14 @@ class TheStreamIsReadBack(unittest.TestCase):
         self.assertEqual(parsed.findings[0]["line"], 3)
         self.assertEqual(parsed.findings[0]["severity"], "high")
 
+    def test_a_raw_line_separator_inside_the_answer_keeps_the_event(self) -> None:
+        """opencode writes U+2028 unescaped; splitting on it would drop the blocker."""
+        finding = {"findings": [dict(FINDING["findings"][0], summary="a\u2028b")]}
+        stream = finding_stream(json.dumps(finding, ensure_ascii=False))
+        _result, parsed = self.answer(stream.replace("\\u2028", "\u2028"))
+        self.assertIsNotNone(parsed)
+        self.assertEqual(len(parsed.findings), 1)
+
     def test_a_fenced_answer_is_still_read(self) -> None:
         fenced = "```json\n" + json.dumps(FINDING) + "\n```"
         _result, parsed = self.answer(finding_stream(fenced))

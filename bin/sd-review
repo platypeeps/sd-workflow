@@ -1371,7 +1371,7 @@ def agy_answer(result: Completed, expected: str | None) -> tuple[Completed, Pars
     if len(result.stdout.encode("utf-8")) > MAX_OUTPUT_BYTES:
         return result._replace(exit_code=result.exit_code or 1), oversized_findings()
     frames: dict[str, dict[str, Any]] = {}
-    for line in result.stdout.splitlines():
+    for line in result.stdout.split("\n"):
         try:
             frame = json.loads(line)
         except (ValueError, RecursionError):
