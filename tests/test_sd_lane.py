@@ -1307,6 +1307,24 @@ class Runner(Lane):
         sd_lane.run_lane(self.repo, self.environ, self.ship)
         self.assertEqual([row["status"] for row in self.entries()], ["prepared"] * 3)
 
+    def test_a_run_reads_its_budget_from_the_environment_it_was_given(self) -> None:
+        """Lead review of sd:12683: `run_lane` read `sd.gate_check_seconds` from the process's own config, not the
+        environment it was given. At 9000 s there the budget is 600 s, so a 30-minute entry leaves room for one."""
+        config = sd_lane.sd_lib.machine_config_path(self.environ)
+        config.parent.mkdir(parents=True, exist_ok=True)
+        config.write_text(json.dumps({"config": {"sd": {"gate_check_seconds": "9000"}}}))
+        for item in (1, 2):
+            sd_lane.enqueue_entry(self.worktree(f"b{item}"), item, f"fix: {item}", self.body, self.environ, claim="deliver")
+        now = [0.0]
+
+        def slow(argv: list[str], log: pathlib.Path) -> dict:
+            now[0] += 30 * 60
+            return self.ship(argv, log)
+
+        with mock.patch.object(sd_lane, "clock", lambda: now[0]):
+            sd_lane.run_lane(self.repo, self.environ, slow)
+        self.assertEqual([call[4] for call in self.calls], ["1"])
+
     def test_a_refresh_waiting_during_an_entry_gets_the_lock_before_the_next(self) -> None:
         """sd:11207: a busy lane kept runner.lock across entries, so a waiting refresh timed out twice."""
         for item in (1, 2):

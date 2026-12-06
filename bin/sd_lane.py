@@ -6361,7 +6361,7 @@ def run_lane(root: pathlib.Path, environ: dict[str, str], ship: Ship = default_s
         ran: list[dict[str, Any]] = []
         answer: dict[str, Any] = {"ran": ran, **settle_checkout(root, queue)}
         gates: list[SpeculativeGate] = []
-        deadline = clock() + run_budget_seconds() if deadline is None else deadline
+        deadline = clock() + run_budget_seconds(environ) if deadline is None else deadline
 
         def term_gate() -> None:
             for held in gates:
@@ -6756,7 +6756,7 @@ def run_hosted(environ: dict[str, str], ship: Ship = default_ship, gate: Gate = 
     kept this run alive past its budget, and launchd starts no tick of a
     job while a run lives, so every other lane waited (pack sd:9668).
     """
-    deadline = clock() + run_budget_seconds()
+    deadline = clock() + run_budget_seconds(environ)
     skipped = {pathlib.Path(path).expanduser().resolve() for path in skip}
     imported = sd_lib.import_sd_db()
     if imported.module is None:
