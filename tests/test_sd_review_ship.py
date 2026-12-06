@@ -252,16 +252,39 @@ class FixReviewTests(ReviewFixture):
         self.assertEqual(result["subject"]["base"], first, "the verification no longer links to its prior pass")
         self.assertEqual(result["covers_from"], fork, "the chain does not cover the branch from its new fork")
 
-    def test_a_verify_after_a_catch_up_near_the_branch_reads_main_s_change_too(self):
-        result, first, _fork = self.caught_up_fix("near.py")  # beside src.py: the reviewed code may break
-        self.assertEqual(result["subject"]["paths"], ["fix.py", "near.py"])
+    def test_a_verify_after_a_catch_up_beside_the_branch_reads_the_fix_alone(self):
+        """sd:12629: main's file beside src.py is no branch file, so the verification leaves it out."""
+        result, first, _fork = self.caught_up_fix("near.py")
+        self.assertEqual(result["subject"]["paths"], ["fix.py"], "main's sibling file reached the verification")
         self.assertEqual(result["subject"]["base"], first)
 
-    def test_a_verify_after_a_catch_up_beside_the_fix_reads_main_s_change_too(self):
-        """Review of sd:11510: main's commit beside a file only the fix touches may break the fix."""
+    def test_a_verify_after_a_catch_up_beside_the_fix_reads_the_fix_alone(self):
+        """sd:12629: main's commit beside a file only the fix touches stays out, as a sibling of src.py does."""
         result, first, _fork = self.caught_up_fix("far/main.py", fix_path="far/fix.py")
-        self.assertEqual(result["subject"]["paths"], ["far/fix.py", "far/main.py"], "main's change beside the fix was hidden")
+        self.assertEqual(result["subject"]["paths"], ["far/fix.py"], "main's sibling file reached the verification")
         self.assertEqual(result["subject"]["base"], first)
+
+    def test_a_merge_of_main_into_a_branch_file_reviews_the_merge_delta(self):
+        """sd:12629: a head that only merges main, whose edit reaches a branch file, reviews that file's delta
+        from the reviewed head: main's change there, and not main's other files or the whole branch."""
+        root, _first = self.branch()
+        lines = [f"line {number}\n" for number in range(12)]
+        self.merge_main(root, ("shared.txt", "".join(lines)))
+        reviewed = self.commit(root, "shared.txt", "".join(["branch edit\n", *lines[1:]]))
+        full = sd_review.review(root, namespace(scope="branch"), FakeRunner(), self.environment(), self.chatgpt_home())
+        report = self.tmp / "prior.json"
+        report.write_text(json.dumps(full))
+        self.merge_main(root, ("shared.txt", "".join([*lines[:11], "main edit\n"])), ("far/main.py", "main_work = 1\n"))
+        subject = sd_review.resolve_subject(root, "branch", base=reviewed, verify=True)
+        self.assertEqual(subject.paths, ("shared.txt",), "main's other file, or none of the merge, reached the subject")
+        self.assertEqual(subject.delta["tree"], reviewed)
+        material, inventory = sd_review.sd_review_material.collect_review_material(root, subject)
+        self.assertEqual([row["path"] for row in inventory], ["shared.txt"])
+        self.assertIn("+main edit", material, "main's change to the branch's file is not in the delta")
+        self.assertNotIn("+branch edit", material, "the reviewed change was sent again")
+        result = sd_review.review(root, namespace(scope="branch", base=reviewed, verify_report=str(report)),
+                                  FakeRunner(), self.environment(), self.chatgpt_home())
+        self.assertEqual(result["subject"]["paths"], ["shared.txt"])
 
     def test_a_catch_up_does_not_renew_a_chain_that_covers_another_fork(self):
         """Review of sd:11510: a prior chain whose coverage is not its own head's fork gains no fork."""
@@ -306,8 +329,9 @@ class FixReviewTests(ReviewFixture):
                                   FakeRunner(), self.environment(), self.chatgpt_home())
         self.assertEqual(result["subject"]["paths"], ["far/main.py"], "an empty fix delta became the subject")
 
-    def test_a_fix_that_matches_an_upstream_edit_still_overlaps_main(self):
-        """Review of sd:11510: the fix adds main's own far/fix.py, so main's far/config.py is beside the fix."""
+    def test_a_fix_that_matches_an_upstream_edit_is_still_the_branch_s(self):
+        """Review of sd:11510: the fix adds main's own far/fix.py, which stays the branch's file; main's
+        far/config.py beside it is not one (sd:12629)."""
         root, first = self.branch()
         full = sd_review.review(root, namespace(scope="branch"), FakeRunner(), self.environment(), self.chatgpt_home())
         report = self.tmp / "prior.json"
@@ -316,20 +340,22 @@ class FixReviewTests(ReviewFixture):
         self.commit(root, "far/fix.py", "fixed = True\n")
         self.commit(root, "src.py", "from far.fix import fixed\n")
         head = self.merge_main(root, ("far/fix.py", "fixed = True\n"), ("far/config.py", "config = 1\n"))
-        self.assertIsNone(sd_review.sd_review_material.fix_delta(root, first, head, "main"), "the identical edit hid the overlap")
+        delta = sd_review.sd_review_material.fix_delta(root, first, head, "main")
+        self.assertEqual(delta["paths"], ["far/fix.py", "src.py"], "the identical edit hid the branch's file")
         result = sd_review.review(root, namespace(scope="branch", base=first, verify_report=str(report)),
                                   FakeRunner(), self.environment(), self.chatgpt_home())
-        self.assertEqual(result["subject"]["paths"], ["far/config.py", "far/fix.py", "src.py"])
+        self.assertEqual(result["subject"]["paths"], ["far/fix.py", "src.py"])
 
-    def test_a_reviewed_edit_that_main_also_made_still_overlaps_main(self):
-        """Review of sd:11510: the reviewed head merged main's identical far/fix.py, so far/ stays the branch's."""
+    def test_a_reviewed_edit_that_main_also_made_stays_the_branch_s(self):
+        """Review of sd:11510: the reviewed head merged main's identical far/fix.py, which stays the branch's;
+        main's far/config.py beside it is not the branch's file (sd:12629)."""
         root, _first = self.branch()
         (root / "far").mkdir()
         self.commit(root, "far/fix.py", "fixed = True\n")
         reviewed = self.merge_main(root, ("far/fix.py", "fixed = True\n"))
         self.commit(root, "src.py", "the_fix = True\n")
         head = self.merge_main(root, ("far/config.py", "config = 1\n"))
-        self.assertIsNone(sd_review.sd_review_material.fix_delta(root, reviewed, head, "main"), "the identical edit hid the overlap")
+        self.assertEqual(sd_review.sd_review_material.fix_delta(root, reviewed, head, "main")["paths"], ["src.py"])
 
     def test_a_verify_pass_under_another_binding_covers_nothing(self):
         """Review of sd:9769: a policy changed between rounds never reviewed the branch the chain stands for."""

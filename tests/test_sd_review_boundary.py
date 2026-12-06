@@ -1312,11 +1312,14 @@ class LineBudgetTests(unittest.TestCase):
         # 5454 -> 5458: a design doc edited past HEAD blocks; measured 5458.
         # 5458 -> 5459: a typed local for mypy (lane precheck); measured 5459.
         # 5459 -> 5460: a bare-string instance is kept; measured 5460.
+        # 5460 -> 5468 is sd:12629: `fix_delta` reads the branch's files
+        # from the reviewed head (`delta_scope`), the merge delta; measured
+        # 5468 lines (2026-12-05).
         lane = sorted(REVIEW_LANE)
         total = sum(_lines(path) for path in lane)
         self.assertLessEqual(
             total,
-            5460,
+            5468,
             f"the review lane is {total} lines across {[p.name for p in lane]}",
         )
 

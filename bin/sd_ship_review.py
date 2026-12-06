@@ -10,7 +10,6 @@ import hashlib
 import json
 import os
 import pathlib
-import posixpath
 import re
 import socket
 import sqlite3
@@ -240,15 +239,15 @@ def untouched_citations(root: pathlib.Path, report: dict, reviewed: str, head: s
 
 
 def base_near_branch(root: pathlib.Path, reviewed: str, head: str, base_ref: str) -> bool:
-    """Whether the base's new commits touch a file, or a directory, the branch touches (sd:1485).
+    """Whether the base's new commits touch a file the branch touches (sd:1485, sd:12629).
 
-    An unchanged patch-id does not show the branch still works on the new
-    base: main can change a callee's contract while the branch adds a
-    caller in another file. The operator's ruling narrows the carry to base
-    commits that stay out of every file the branch changes and every
-    directory holding one. A directory is a path's own parent, so a
-    top-level file shares the root with every other top-level file.
-    Unanswerable reads as near.
+    An unchanged patch-id does not show the branch's own files still read
+    the same: main can edit one of them. A sibling file in the same
+    directory no longer counts: the operator ruled on 2026-12-05 that a
+    merge of main reviews main's changes to the branch's files alone
+    (sd:12629), and in a repository whose code sits in one directory every
+    merge of main read as near and paid a full re-review. Unanswerable
+    reads as near.
     """
     old = sd_lib.git_output(["merge-base", reviewed, base_ref], root)
     new = sd_lib.git_output(["merge-base", head, base_ref], root)
@@ -256,8 +255,7 @@ def base_near_branch(root: pathlib.Path, reviewed: str, head: str, base_ref: str
     own = paths_between(root, new, head) if new else None
     if brought is None or own is None:
         return True
-    directories = {posixpath.dirname(path) for path in own}
-    return any(path in own or posixpath.dirname(path) in directories for path in brought)
+    return bool(brought & own)
 
 
 def carry_forward(root: pathlib.Path, reviewed: str, head: str, base_ref: str) -> dict | None:
@@ -267,7 +265,7 @@ def carry_forward(root: pathlib.Path, reviewed: str, head: str, base_ref: str) -
     count as stale. It still covers the branch when `reviewed` is an
     ancestor, every commit since is a clean merge-in of the base
     (`clean_merges`), the base's new commits stay out of the branch's files
-    and directories (`base_near_branch`), and the branch's own patch-id
+    (`base_near_branch`), and the branch's own patch-id
     against the base is unchanged. A rebase is not carried: no merge commit
     shows that nothing else changed.
     """
@@ -364,7 +362,9 @@ def lead_review(connection: Any, root: pathlib.Path, repository: str, branch: st
     `sd-ship adjudicate` alone (sd:10926) and covers nothing.
 
     It covers `head` when it reviewed `head`, or when `carry_forward` carries
-    it across clean merges of `origin/<base>` alone, and only when it diffed
+    it across clean merges of `origin/<base>` alone, a pass settled on rulings
+    only while those merges leave every file its blockers cite alone
+    (`untouched_citations`, sd:12629), and only when it diffed
     from the reviewed head's fork from `origin/<base>`, as prepare does. A
     record of another subject, of other review tools, or one that selected an automatic Copilot
     review (which only a lane pass requests) covers nothing. A read or a git
@@ -399,14 +399,17 @@ def lead_review(connection: Any, root: pathlib.Path, repository: str, branch: st
         return None, f"it reviewed from {str(record.get('base'))[:12]}, not the fork from origin/{base}"
     if reviewed == head:
         return record, f"the {record['status']} pass of {head[:12]} covers it"
-    if record.get("head_only"):  # a build's settled pass: its rulings judged that tree alone (sd:10919)
-        return None, f"the pass of {reviewed[:12]} settled on rulings, which cover that head alone"
     try:
         carried = carry_forward(root, reviewed, head, f"refs/remotes/origin/{base}")
+        # sd:12629: a pass settled on rulings carries too, as the ship's adjudicated pass does (pack sd:10999),
+        # while main's merge leaves every file a ruled blocker cites alone (sd:10919 kept it to its head).
+        ruled = carried is not None and record.get("head_only") and untouched_citations(root, record, reviewed, head) is None
     except Refusal:
         return None, f"git could not compare {reviewed[:12]} with {head[:12]}"
     if carried is None:
         return None, f"it changed more than a clean merge of origin/{base} since {reviewed[:12]}"
+    if ruled:
+        return None, f"the pass of {reviewed[:12]} settled on rulings, and main's merge since touches a file they cite"
     return ({**record, "carry_forward": carried},
             f"the {record['status']} pass of {reviewed[:12]} covers it; {head[:12]} only merges origin/{base} since")
 
@@ -704,8 +707,9 @@ class SharedReview:
 
         A clean or advisory receipt, or a blocking one its recorded
         dispositions cleared (pack sd:10999) when the merge-in leaves every
-        file its blockers cite alone (`cited_files`): the rebuttal then
-        answers the same finding at the same lines. Its clearance is read
+        file its blockers cite alone (`cited_files`) and no file it changes
+        names one (`names_any`, sd:12629: a caller main brought): the rebuttal
+        then answers the same finding at the same lines. Its clearance is read
         again at the new head, each row's test run there. `carry_forward`
         decides; the receipt records what it found, and the output names it.
 
@@ -723,7 +727,8 @@ class SharedReview:
         carried = carry_forward(self.root, passes[-1]["head"], head, f"refs/remotes/origin/{base}")
         blocked = report.get("status") == "blocking" and not kept
         cited = untouched_citations(self.root, report, carried["from"], head) if carried and blocked else []
-        if carried is None or cited is None:
+        if carried is None or cited is None or (cited and sd_ship_dispositions.names_any(  # a caller main brought
+                self.root, (carried["from"], head), paths_between(self.root, carried["from"], head) or {""}, cited)):
             return False
         carried = {**carried, "recorded_at": self.runtime.clock(), **({"cited": cited} if blocked else {})}
         print(f"sd-ship: {head[:12]} adds only clean merges of origin/{base} to reviewed {carried['from'][:12]}, "

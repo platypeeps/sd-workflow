@@ -1210,6 +1210,16 @@ class DispositionTests(unittest.TestCase):
         self.assertIn("findings", caught.exception.details)
         self.assertEqual(self.carried_proposal()["bindings"]["head"], self.head, "nothing new is recorded")
 
+    def test_a_cleared_rejection_does_not_carry_once_main_adds_a_caller_beside_the_cited_file(self):
+        """sd:12629: a sibling file no longer stops the carry of a cleared pass, so a caller main brings
+        beside the cited file is read by name, as `context_unchanged` reads one (sd:11974 review)."""
+        self.rebutted_and_cleared()
+        self.remote.commit_on("main", "caller\n\nAuthored-with: human", files={"caller.py": "import src\n"})
+        with self.assertRaises(ship.Refusal) as caught:
+            self.prepare("--catch-up")
+        self.assertIn("findings", caught.exception.details)
+        self.assertIsNone(self.operation().state.get("review_carry_forward"))
+
     def main_brings_after_a_rebuttal(self, files):
         """A rebutted blocker on src.py, then main commits `files` and the lane's prepare catches up."""
         self.blocked()

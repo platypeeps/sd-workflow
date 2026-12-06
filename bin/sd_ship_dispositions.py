@@ -584,8 +584,10 @@ def context_unchanged(operation: Any, old: str, head: str) -> bool:
 
     The cited file alone is not enough: a caller of it can change while it stays the same. So the
     branch's own change, fork..head against origin/<base>, keeps one patch-id; the base's new commits
-    stay out of the branch's files and directories (`base_near_branch`, the sd:1485 ruling); and nothing
-    between the heads touches a directory holding a file the blockers cite, by `path` or `instances`.
+    stay out of the branch's files (`base_near_branch`, sd:1485 as narrowed by sd:12629); nothing
+    between the heads touches a file the blockers cite, by `path` or `instances`; and no changed file
+    names one (`names_any`). A sibling in the cited file's directory no longer counts on its own: in a
+    repository whose code sits in one directory, every merge of main dropped the rebuttal (sd:12629).
     An unread base, diff or citation is a change.
     """
     import sd_ship_review  # noqa: PLC0415 -- it imports this module
@@ -602,8 +604,7 @@ def context_unchanged(operation: Any, old: str, head: str) -> bool:
     changed = sd_ship_review.paths_between(root, old, head)
     if not cited or changed is None:
         return False
-    beside = {posixpath.dirname(path) for path in cited}
-    if any(posixpath.dirname(path) in beside for path in changed):
+    if changed & set(cited):
         return False
     return not names_any(root, (old, head), changed, cited)
 
