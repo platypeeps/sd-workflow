@@ -56,7 +56,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Collection
+from collections.abc import Collection, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable
@@ -1075,6 +1075,32 @@ def statement(lines: list[str], index: int) -> list[str]:
     while end > stop and not lines[end - 1].strip():  # the blank lines after it are not its own
         end -= 1
     return lines[start:end]
+
+
+def standing_rulings(decisions: Iterable[Any]) -> list[Any]:
+    """The `decision` notes of `decisions`, in id order, that still stand (sd:12644): what a builder carries out.
+
+    One rule for every way a ruling stops standing, read as `needs_sweep.standing_ruling` reads a question's:
+    a reversal or withdrawal (`needs_sweep.UNDONE`) cancels the earlier ruling of its own item that it names,
+    and is no ruling itself; a later answer to the same question (`needs_sweep.RULING`) replaces the earlier
+    one. A take-back that names a note of another item, a later note or none cancels nothing.
+    """
+    from . import needs_sweep  # noqa: PLC0415
+    standing: dict[tuple[int, int], Any] = {}
+    answers: dict[tuple[int, int], int] = {}
+    for note in sorted(decisions, key=lambda note: note["id"]):
+        body = note["body"] or ""
+        if undone := needs_sweep.UNDONE.match(body):
+            standing.pop((note["item"], int(undone[1] or undone[2])), None)
+            continue
+        if not body.strip():
+            continue
+        if ruled := needs_sweep.RULING.match(body):
+            asked = (note["item"], int(ruled[1]))
+            standing.pop((note["item"], answers.get(asked, 0)), None)
+            answers[asked] = note["id"]
+        standing[note["item"], note["id"]] = note
+    return list(standing.values())
 
 
 def callable_words(text: str) -> set[str]:
@@ -3759,17 +3785,12 @@ class Supervisor:
         # The lead's and operator's standing rulings in the bundle's window (sd:12644): a Retry briefed only the
         # parked run's own blockers, and a run ended done without a blocker the lead had ruled FIX in a decision
         # note. The whole window, not since the last run: no record says a run's builder read its brief, and a run
-        # lost before its builder started dropped the ruling. A ruling taken back is no ruling, and neither is the
-        # note that took it back (`needs_sweep.UNDONE`).
-        from . import needs_sweep  # noqa: PLC0415
-        decisions = [note for note in self.db.execute(
+        # lost before its builder started dropped the ruling. Every decision note of the items is read as it is
+        # when the brief is written, with no bound at the run's start and before the window is applied: a
+        # take-back written after the claim, or one the window leaves out, still cancels its ruling.
+        ruled = "\n".join(f"- sd:{note['item']}: {note['body'].strip()}" for note in standing_rulings(self.db.execute(
             f"SELECT id, item, body, timestamp FROM note WHERE item IN ({', '.join('?' for _ in items)}) "
-            f"AND kind = 'decision' AND timestamp <= ? ORDER BY timestamp, id",
-            (*items, self.row["created_at"])).fetchall() if inside(note)]
-        undone = {int(match[1] or match[2]) for note in decisions
-                  if (match := needs_sweep.UNDONE.match(note["body"] or ""))}
-        ruled = "\n".join(f"- sd:{note['item']}: {note['body'].strip()}" for note in decisions
-                           if note["id"] not in undone and not needs_sweep.UNDONE.match(note["body"] or ""))
+            f"AND kind = 'decision' ORDER BY id", items).fetchall()) if inside(note))
         if not sent and not reviewed and not ruled:
             return ""
         out = f"\nThe worktree already holds the commits of an earlier run on {self.row['branch']}: build on them.\n"

@@ -5356,7 +5356,8 @@ class Supervise(Case):
                       prompt[ruled:reviewer])
         self.assertNotIn("the earlier round's pin check", prompt)
 
-    def retried_brief(self, rulings: Callable[[int], None], *, before_run: str | None = None) -> str:
+    def retried_brief(self, rulings: Callable[[int], None], *, before_run: str | None = None,
+                      claimed: Callable[[int], None] = lambda item: None) -> str:
         """The brief of a Retry's run after `rulings(item)` notes decisions; `before_run` dates the parked run."""
         self.press()
         item = self.items[0]
@@ -5372,7 +5373,54 @@ class Supervise(Case):
         again = build.claim(self.db, owner="fixture", load=1.0, load_cap=40.0, interactive=[],
                             root=self.root / "worktrees")
         assert again is not None
+        claimed(item)
         return build_run.BRIEF.format(**self.supervisor(again["id"]).brief())
+
+    def test_a_ruling_taken_back_after_the_claim_is_not_briefed(self):
+        """Review round 3 of sd:12644: the take-backs were read up to the run's start, so a reversal or withdrawal
+        written between the claim and the brief left its cancelled ruling in the brief."""
+        held: list[int] = []
+
+        def rulings(item: int) -> None:
+            held.append(add_note(self.db, item, "decision", "Ruling on note #1: FIX the pulled one"))
+            held.append(add_note(self.db, item, "decision", "Lead ruling: FIX the reversed one"))
+            add_note(self.db, item, "decision", "Lead ruling: FIX the standing one")
+
+        def claimed(item: int) -> None:
+            late = [add_note(self.db, item, "decision", f"Withdrawn: ruling #{held[0]} on note #1; sd:9 stays filed"),
+                    add_note(self.db, item, "decision", f"Reversed ruling #{held[1]}: question #1 asks again.")]
+            self.db.execute("UPDATE note SET timestamp = '2999-01-01T00:00:00+00:00' WHERE id IN (?, ?)", late)
+        prompt = self.retried_brief(rulings, claimed=claimed)
+        self.assertIn("Lead ruling: FIX the standing one", prompt)
+        for gone in ("the pulled one", "the reversed one", "Withdrawn: ruling", "Reversed ruling"):
+            self.assertNotIn(gone, prompt)
+
+    def test_only_the_newest_answer_to_a_question_is_briefed(self):
+        """Class pass, round 3 of sd:12644: a second `Ruling on note #Q:` replaces the first (as
+        `needs_sweep.standing_ruling` reads it), yet the brief listed both as rulings to carry out. An answer
+        ruled again after its reversal stands; one on another question is untouched."""
+        def rulings(item: int) -> None:
+            add_note(self.db, item, "decision", "Ruling on note #1: FIX the replaced answer")
+            add_note(self.db, item, "decision", "Ruling on note #2: FIX the other question")
+            add_note(self.db, item, "decision", "Ruling on note #1: REJECT, the newest answer")
+            first = add_note(self.db, item, "decision", "Ruling on note #3: FIX before the reversal")
+            add_note(self.db, item, "decision", f"Reversed ruling #{first}: question #3 asks again.")
+            add_note(self.db, item, "decision", "Ruling on note #3: FIX ruled again")
+        prompt = self.retried_brief(rulings)
+        for kept in ("REJECT, the newest answer", "FIX the other question", "FIX ruled again"):
+            self.assertIn(kept, prompt)
+        for gone in ("the replaced answer", "before the reversal", "Reversed ruling"):
+            self.assertNotIn(gone, prompt)
+
+    def test_a_take_back_cancels_only_an_earlier_ruling_of_its_own_item(self):
+        """Class pass, round 3 of sd:12644: a take-back matched by number alone would cancel a ruling it does
+        not name: one on another item of the bundle, or one written after it."""
+        rows = [{"id": 5, "item": 1, "body": "Reversed ruling #7: question #2 asks again."},
+                {"id": 6, "item": 2, "body": "Lead ruling: FIX on the other item"},
+                {"id": 7, "item": 1, "body": "Lead ruling: FIX written after the note that names it"},
+                {"id": 8, "item": 1, "body": "Reversed ruling #6: question #2 asks again."},
+                {"id": 9, "item": 1, "body": None}]
+        self.assertEqual([row["id"] for row in build_run.standing_rulings(rows)], [6, 7])
 
     def test_a_withdrawn_or_reversed_ruling_is_not_briefed(self):
         """Review of sd:12644: the brief listed every decision note, so a ruling the lead took back, and the
