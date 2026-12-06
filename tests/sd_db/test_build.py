@@ -662,6 +662,42 @@ class Claim(Case):
             with self.subTest(first=first, second=second):
                 self.assertEqual(build.bundled(self.db, [self.low(first), self.low(second)]), size)
 
+    def test_state_code_items_build_alone_and_docs_still_bundle(self):
+        """sd:12662: bundles of dashboard JS and database state code failed 3-8 review rounds each. An item
+        naming a `STATE_CODE` file builds alone; docs and simple changes still bundle, and the claim notes why."""
+        docs = [self.low(f"Edit docs/page{n}.md") for n in range(3)]
+        lane = self.low("Change bin/sd_lane.py")
+        js = self.low("Fix dashboard/sd_dashboard/v2/static/home.js")
+        bare = self.low("Touch writing.py and retention.py")
+        builds = self.low("Edit lib/sd_db/build_run.py")
+        for item in (lane, js, bare, builds):
+            with self.subTest(item=item):
+                self.assertEqual(build.bundled(self.db, [item, *docs]), 1, "a state-code lead takes nobody")
+                self.assertEqual(build.bundled(self.db, [*docs, item]), 3, "a state-code item joins no bundle")
+        self.assertEqual(build.bundled(self.db, docs), 3, "docs still bundle")
+        for loose in ("Edit lib/other/build.py", "Edit dashboard/other.js", "Edit docs/sd_lane.py.md"):
+            with self.subTest(loose=loose):
+                self.assertEqual(build.bundled(self.db, [self.low(loose), *docs]), 4, "matched exactly")
+        plan = build.bundle_plan(self.db, [*docs[:1], lane, *docs[1:]])
+        self.assertEqual(plan[1], (lane, False, "it names bin/sd_lane.py, state code that builds alone"))
+        build.queue(self.db, [lane, *docs], who="operator")
+        self.assertEqual([member["item"] for member in self.claim()["members"]], [lane])
+        self.assertIn(f"left out, sd:{lane} names bin/sd_lane.py, state code that builds alone",
+                      self.notes(docs[0])[0])
+
+    def test_bare_and_partial_names_of_state_code_build_alone(self):
+        """Review of sd:12662: a bare `home.js` or `build_run.py`, or a partial `static/home.js`, skipped the
+        wildcard patterns, so an item naming dashboard JS or a build module that way still bundled."""
+        docs = [self.low(f"Edit docs/page{n}.md") for n in range(2)]
+        for text in ("Fix home.js", "Edit build_run.py", "Edit build.py", "Fix static/home.js",
+                     "Fix v2/static/home.js", "Edit sd_db/build_run.py", "Edit sd_db/retention.py",
+                     "Edit sd_lane.py"):
+            with self.subTest(text=text):
+                self.assertEqual(build.bundled(self.db, [self.low(text), *docs]), 1)
+        for text in ("Edit lib/other/build.py", "Edit other/home.js", "Edit rebuild.py", "Edit static/home.css"):
+            with self.subTest(text=text):
+                self.assertEqual(build.bundled(self.db, [self.low(text), *docs]), 3, "matched per path part")
+
     def test_a_subset_retry_charges_no_later_round_to_a_member_it_left_out(self):
         """Review of sd:11326: a member a subset Retry cancelled on its own was charged the lead's later blocking
         rounds, as `reads.review_costs` does not charge it."""
