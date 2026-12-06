@@ -742,9 +742,14 @@ class SharedReview:
         return hotfix_item(getattr(self, "connection", None), item)
 
     def carried_from(self, head: str, last: dict) -> str:
-        """The head the last pass reviewed, when a recorded carry covers `head` (sd:1485), else `head`."""
+        """The head the last pass reviewed, when a recorded carry covers `head` (sd:1485), else `head`.
+
+        A carry the hotfix rule granted holds only while the item is hot now: after Off, the head is its own
+        subject, so the merge, the dispositions and a reused receipt all ask for a review of it (sd:12719)."""
         carried = self.state.get("review_carry_forward") or {}
         status = (last.get("report") or {}).get("status")
+        if carried.get("hotfix") and not self.hot():
+            return head
         if (carried.get("to") == head and carried.get("from") == last.get("head")
                 and self.state.get("reviewed_head") == head
                 and (status in ("clean", "advisory") or (status == "blocking" and "cited" in carried))):

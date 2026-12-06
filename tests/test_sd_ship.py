@@ -7550,6 +7550,28 @@ roles:
                       said.getvalue())
         self.assertFalse(calls.exists(), "a reader reviewed a head the lead's newer pass covers")
 
+    def test_a_hot_carry_does_not_cover_the_head_once_hotfix_is_off(self):
+        """Review of sd:12719, blocker 2: the lane's own pass carried to a hot item's clean merge into a branch
+        file; after Off, the saved carry still covered the head, and merge took it. The mark is read now."""
+        from sd_db.writes import set_item_fields
+        self.remote.commit_on("main", "shared\n\nAuthored-with: human", files={"shared.py": self.SHARED})
+        calls = self.tiered_branch({"shared.py": self.SHARED.replace("top = 1", "top = 2")})
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(self.prepare()["phase"], "ready_to_send")
+        calls.unlink()
+        self.mark_hot()
+        self.remote.commit_on("main", "main work\n\nAuthored-with: human",
+                              files={"shared.py": self.SHARED.replace("bottom = 1", "bottom = 2")})
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            self.assertEqual(self.prepare("--catch-up")["phase"], "ready_to_send", said.getvalue())
+        self.assertIn("lead review reused across a clean merge of main: ", said.getvalue())
+        self.assertFalse(calls.exists(), "the hot carry called a reader")
+        head = _git(self.root, "rev-parse", "HEAD")
+        self.assertIsNone(self.operation().check_review(head), "the hot carry does not cover its own head")
+        set_item_fields(self.connection, self.item, fields=None)
+        with self.assertRaises(ship.Refusal):
+            self.operation().check_review(head)
+
     def test_a_hot_items_conflicted_merge_gets_a_full_review(self):
         """Failure table: a merge whose conflict was resolved by hand is no clean merge, hot or not."""
         calls = self.lead_reviewed_branch()
