@@ -2106,7 +2106,9 @@ class Ship(SharedReview):
         """sd:12629. Whether the lane's last pass left no blocker open: clean or advisory, or every blocking
         finding rebutted or parked by the accepted adjudication of that very head. A newer lead pass must not
         set aside a blocker nothing answered; a pass with no complete report answers nothing either."""
-        report = last.get("report") if isinstance(last.get("report"), dict) else {}
+        report = last.get("report")
+        if not isinstance(report, dict):
+            report = {}
         if report.get("status") in ("clean", "advisory"):
             return True
         findings = report.get("findings")
