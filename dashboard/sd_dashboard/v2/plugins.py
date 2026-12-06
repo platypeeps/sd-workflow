@@ -113,8 +113,10 @@ def _static(prefix: str, folder: Path, types: dict, core: dict) -> tuple[dict[st
             if path.suffix not in types:
                 continue
             resolved = path.resolve()
-            if root.resolve() not in resolved.parents:
-                return {}, f"static file {path} resolves outside {root}"
+            # Held to the plugin's own folder, not `static/`'s target: a linked `static/` served a shared folder's
+            # private files (lane review of sd:12211).
+            if folder.resolve() not in resolved.parents:
+                return {}, f"static file {path} resolves outside {folder}"
             # A dangling link or an alias to a type it does not serve raised at install (lane review of sd:12211).
             if not resolved.is_file() or resolved.suffix not in types:
                 return {}, f"static file {path} is not a file it serves"

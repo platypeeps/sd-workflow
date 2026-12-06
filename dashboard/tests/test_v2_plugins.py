@@ -149,6 +149,27 @@ class ThePluginPages(BrowserSession):
                 self.assertIn(expected, why[0])
                 self.assertIsNotNone(v2.page("/tasks"))
 
+    def test_a_static_directory_linked_outside_the_plugin_is_skipped(self):
+        """Lane review of sd:12211: a `static/` that links to a shared folder passed the check, which compared each
+        file with the link's own target, and served a private file from outside the plugin."""
+        folder = Path(plugins.LOADED[0]["root"]) / "pages"
+        (folder / "ex.py").write_text(PAGE.format(prefix="ex", section="Example", route="/ex", more="ex.html"),
+                                      encoding="utf-8")
+        with tempfile.TemporaryDirectory() as shared:
+            (Path(shared) / "private.js").write_text("secret", encoding="utf-8")
+            static = folder / "static"
+            moved = folder / "static.real"
+            static.rename(moved)
+            static.symlink_to(shared, target_is_directory=True)
+            try:
+                plugins.install()
+            finally:
+                static.unlink()
+                moved.rename(static)
+        why = [p["why"] for p in plugins.SKIPPED if p["prefix"] == "ex"]
+        self.assertEqual(len(why), 1, plugins.SKIPPED)
+        self.assertIn("resolves outside", why[0])
+
     def test_an_unreadable_page_or_static_file_skips_that_plugin_alone(self):
         """Lane review of build/sd-3014: an unreadable static file raised PermissionError out of install, so
         the dashboard did not start; an unreadable page HTML passed the file-type check and failed per
