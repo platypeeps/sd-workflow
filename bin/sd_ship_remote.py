@@ -501,6 +501,10 @@ class GitHub:
         which is no administrator, and its refusal of the `PUT` is a stop; this reader makes up what it cannot
         see by requiring every check at the head and a fresh base (`unchecked`), as under a declared gap. A branch
         read that fails is not an answer. A declaration beside either kind of protection is the same contradiction.
+
+        `protected` and `protection.enabled` are no merge gate: a ruleset of `deletion` rules sets them, and so
+        does classic protection that only blocks force pushes. Classic-unseen passes only when the branch read
+        names a required check it enforces (`classic_gates`), the one classic rule GitHub shows this token.
         """
         declaration, where = self.declared_gap(head), sd_lib.ACKNOWLEDGEMENT_SOURCE
         read = self.rulesets_observed(base)
@@ -522,6 +526,12 @@ class GitHub:
         if declaration is not None and enabled:
             raise Refusal(f"{where} declares main unprotected, but classic protection gates it; the declaration "
                           "does not match the observed state")
+        if enabled and not self.classic_gates(branch):
+            raise Refusal(f"branch {base} reads as protected, but nothing this token can see gates a merge: no "
+                          "active ruleset requires a pull request or checks, and the branch read names no "
+                          "required check", code="protection_required",
+                          next_action="Add a ruleset with pull_request and required_status_checks rules, or "
+                                      "merge with a token that administers the repository.")
         if enabled:
             return {"source": CLASSIC_UNSEEN, "push_only": True}
         if declaration is not None:
@@ -536,7 +546,8 @@ class GitHub:
 
         GitHub's documented Get-a-branch body carries `protected` and a `protection` object that may omit
         `enabled`; `protection.enabled` wins when it is a boolean, else `protected` answers. `protected` also
-        counts rulesets, so a branch whose rulesets gate nothing reads as classic-unseen: stricter, not looser."""
+        counts rulesets that gate nothing, so this says protection is on, not that a merge is gated:
+        `classic_gates` says that."""
         if not isinstance(branch, dict):
             return None
         summary = branch.get("protection")
@@ -544,6 +555,15 @@ class GitHub:
             return summary["enabled"]
         protected = branch.get("protected")
         return protected if type(protected) is bool else None
+
+    @staticmethod
+    def classic_gates(branch: Any) -> bool:
+        """Whether a branch read shows a classic merge gate (sd:12222 review): required checks it enforces,
+        named. The only classic rule GitHub shows a token that does not administer the repository."""
+        summary = branch.get("protection") if isinstance(branch, dict) else None
+        checks = summary.get("required_status_checks") if isinstance(summary, dict) else None
+        return (isinstance(checks, dict) and checks.get("enforcement_level") in ("non_admins", "everyone")
+                and bool(checks.get("contexts") or checks.get("checks")))
 
     @staticmethod
     def push_rulesets(value: dict, rulesets: dict) -> dict:

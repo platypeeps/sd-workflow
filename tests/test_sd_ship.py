@@ -11140,6 +11140,29 @@ class DeclaredGapCase(unittest.TestCase):
         self.push_only(rules=False)
         self.refuse("not protected", "protection_required")
 
+    def test_a_push_only_branch_read_with_no_merge_gate_in_sight_refuses(self):
+        """sd:12222 review at b4f320c67: `protected` (or `protection.enabled`) is no merge gate. A ruleset of
+        `deletion` and `non_fast_forward` alone sets it, and classic protection that names no required check
+        shows none this token can see; each read as classic-unseen and merged."""
+        deletion = [{"type": "deletion", "ruleset_id": 42}, {"type": "non_fast_forward", "ruleset_id": 42}]
+        no_checks = {key: value for key, value in self.CLASSIC.items() if key != "required_status_checks"}
+        for case in ("ruleset protected", "ruleset enabled", "classic without checks"):
+            with self.subTest(case=case):
+                self.push_only("never", rules=False, classic=no_checks if case.startswith("classic") else None)
+                if case.startswith("ruleset"):
+                    self.double.rules = deletion
+                self.double.branch_documented = case != "ruleset enabled"
+                route = self.double._route
+                def enabled(method, path, body, route=route, case=case):
+                    code, value = route(method, path, body)
+                    if case == "ruleset enabled" and method == "GET" and re.fullmatch(
+                            re.escape(f"/repos/{self.remote.slug}") + r"/branches/[^/]+", path):
+                        value["protection"]["enabled"] = True
+                    return code, value
+                with patch.object(self.double, "_route", enabled):
+                    self.refuse("nothing this token can see gates a merge", "protection_required")
+            self.restart()
+
     def test_a_push_only_token_that_cannot_read_the_branch_refuses(self):
         self.push_only(rules=False, classic=self.CLASSIC)
         self.double.branch_refusal = RemoteRefusal(502, "bad gateway")
