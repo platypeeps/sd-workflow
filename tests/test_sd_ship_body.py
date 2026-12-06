@@ -229,15 +229,23 @@ class LineLengthTests(unittest.TestCase):
                       "(limit 72); commit 111111111111 line 4 is 90 characters (limit 72)", message)
         self.assertNotIn("222222222222", message)
 
-    def test_a_long_default_merge_subject_is_told_the_short_form(self) -> None:
-        """sd:6342: git's own merge subject runs past 72 on a long branch name."""
-        subject = "Merge remote-tracking branch 'origin/main' into " + "b" * 30
-        for commits, named in (([("1" * 40, subject + "\n")], True), ([("1" * 40, "s" * 80 + "\n")], False)):
-            with self.subTest(named=named):
+    def test_a_long_merge_subject_git_or_sd_ship_wrote_passes(self) -> None:
+        """sd:12256: git's own merge subject names the branch and runs past 72 on a
+        long name; enqueue refused it, and the redo moved the reviewed head. A commit
+        lint skips a merge subject, so the limit does too; its other lines still count."""
+        branch = "docs/" + "b" * 60
+        for subject in (f"Merge remote-tracking branch 'origin/main' into {branch}",
+                        f"Merge branch 'main' into {branch}", f"Merge origin/main into {branch}",
+                        f"Merge reviewed {'1' * 12} into {branch}"):
+            with self.subTest(subject=subject):
+                sd_ship_body.refuse_long_lines("t", "", [("1" * 40, subject + "\n")])
+        for message, line in ((f"Merge origin/main into {branch}\n\n" + "w" * 73, 3),
+                              ("fix: " + "s" * 70, 1), ("Merge " + "s" * 70, 1),
+                              (f"x\nMerge origin/main into {branch}", 2)):
+            with self.subTest(message=message):
                 with self.assertRaises(ship.Refusal) as caught:
-                    sd_ship_body.refuse_long_lines("t", "", commits)
-                action = caught.exception.workflow["next_action"]
-                self.assertEqual('git merge --no-ff -m "chore: merge origin/main"' in action, named)
+                    sd_ship_body.refuse_long_lines("t", "", [("1" * 40, message)])
+                self.assertIn(f"commit 111111111111 line {line} ", str(caught.exception))
 
     def test_only_a_fenced_line_or_one_bare_url_is_exempt(self) -> None:
         url = "https://example.test/" + "p" * 80
