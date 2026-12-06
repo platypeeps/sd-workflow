@@ -1141,6 +1141,10 @@ def change_status(
     A move out of a park answers with it as `left_park`; the Undo of that move sends it back as `restore`, with the
     target `parked`, so Unpark returns the status the first park left (sd:11275).
 
+    A move to ready lands while an item `fields.blocked_by` names is not done, and its result's `waits`
+    names that wait (`build.waiting_on`, sd:12261): the press and auto-pickup hold the build until it is
+    done. A queued written design that rides the item's bundle is no wait (`build._riding`).
+
     `session` is the status note's session, `who` when not given (pack sd:6046).
     A move to done always resolves the machine's followups, and never the
     lane's post-merge one (`lane_post_merge`, sd:10407). `followups` names the others a delivery settles; the rest stay
@@ -1271,6 +1275,15 @@ def change_status(
         else:
             transition(connection, item, target, who=who, reason=reason, session=session, unpark=True)
         left = {"left_park": left_park} if left_park is not None else {}
+        if target == "ready":
+            # After the move, so a reopen's dropped cycle entry (`reopen_waits`) names nothing. A warning, not
+            # a refusal: triage sets such items ready, and the press and auto-pickup hold their build (sd:12261
+            # ruling). A queued written design rides its dependent's bundle, so it is no wait (`build._riding`,
+            # lane review of sd:12256).
+            from .build import _riding, waiting_on
+            riding = _riding(connection, row["repo"])
+            if waiting := waiting_on(connection, item_by_id(connection, item), riding=riding):
+                return {**item_state(connection, item), **left, "waits": waiting}
         if target != "done" or row.get("recurrence") is None:
             return {**item_state(connection, item), **left}
         spawned, ended = _next_occurrence(connection, row, who=who)

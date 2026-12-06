@@ -1277,6 +1277,25 @@ class PausedRide(Case):
         self.assertEqual(sorted(member["item"] for member in build.run(self.db, bundle["id"])["members"]),
                          sorted([code, design]))
 
+    def test_ready_takes_code_whose_only_hold_is_a_queued_ride(self):
+        """Lane review of sd:12256: the ready guard read `waiting_on` without the rides, so the dashboard's
+        status route refused Ready for code that waits only on a queued written design, and the suggested
+        Build (`_item`, ready only) refused too. The guard reads the press's rule; a parked ride still waits.
+        Since the sd:12261 ruling the guard warns (`waits`) instead of refusing."""
+        design, _ = self.written()
+        code = self.item(status="planning", fields={"blocked_by": [design]})
+        workflow.edit_item(self.db, design, {"parked": True}, who="operator",
+                           park_reason="hold")
+        self.assertIn(f"waits on sd:{design}", workflow.change_status(self.db, code, "ready", who="dashboard")["waits"])
+        workflow.change_status(self.db, code, "planning", who="dashboard")
+        workflow.edit_item(self.db, design, {"parked": False}, who="operator")
+        moved = workflow.change_status(self.db, code, "ready", who="dashboard")
+        self.assertEqual((moved["item"]["status"], moved.get("waits")), ("ready", None))
+        build.queue(self.db, [code], who="operator")
+        bundle = self.claim()
+        self.assertEqual(sorted(member["item"] for member in build.run(self.db, bundle["id"])["members"]),
+                         sorted([code, design]))
+
 
 class DesignRulings(Case):
     """Class pass of sd:10096: every reader of a design's rulings reads the standing one, so a ruling Decide
@@ -3284,6 +3303,19 @@ class Park(Case):
         self.assertEqual(self.db.execute(rows, (self.items[0],)).fetchone()[0], "cancelled")
         self.assertEqual(self.db.execute(rows, (self.items[1],)).fetchone()[0], "blocked")
 
+    def test_a_run_that_ends_done_cancels_a_done_members_blocked_build(self):
+        """sd:12272. Delivery blocked one member and the run went on to merge; the member was closed by hand while
+        the run held the lease, and the run's own done release left its build blocked, in the queue for days."""
+        rows = "SELECT status FROM build WHERE item = ? AND scope = 'build'"
+        member = self.items[1]
+        self.db.execute("UPDATE build SET status = 'blocked' WHERE item = ? AND scope = 'build'", (member,))
+        transition(self.db, member, "blocked", who="build")
+        transition(self.db, member, "done", who="operator")
+        self.assertEqual(self.db.execute(rows, (member,)).fetchone()[0], "blocked")
+        build.end(self.db, self.bundle["id"], "done", "worktree kept: not clean")
+        self.assertEqual(self.db.execute(rows, (member,)).fetchone()[0], "cancelled")
+        self.assertEqual(self.db.execute(rows, (self.items[0],)).fetchone()[0], "running")
+
     def test_a_block_that_quotes_the_asked_reason_keeps_its_followups_and_park(self):
         """sd:9219 review round 2: a review failure whose text quotes `ASKED` is no question block. Each item
         still gets the followup, and the release parks it."""
@@ -4247,6 +4279,7 @@ class StaleClaims(Case):
     """sd:11251: an in_progress item no live build holds and no note touched for 2 h returns to ready."""
 
     def claimed(self, reason=None, who="dashboard"):
+        """A hand claim by default: one no build followed holds until what it links ends (sd:12399)."""
         item = self.item()
         transition(self.db, item, "in_progress", who=who, reason=reason)
         return item
@@ -4256,20 +4289,48 @@ class StaleClaims(Case):
 
     def test_a_claim_whose_build_was_cancelled_returns_to_ready_naming_it(self):
         item = self.claimed()
-        build = create_build(self.db, role="builder", status="cancelled", item=item)
+        ended = create_build(self.db, role="builder", status="cancelled", item=item)
+        with self.db:  # cancelled after the claim's second, as a queued build is
+            self.db.execute("UPDATE build SET ended = ? WHERE id = ?",
+                            (later(build.clock(), 60), ended))
         self.assertEqual(self.release(hours=1), [], "under 2 h it stays")
         self.assertEqual(self.release(), [item])
         self.assertEqual(self.statuses([item]), ["ready"])
         last = self.db.execute("SELECT body FROM note WHERE item = ? ORDER BY id DESC LIMIT 1", (item,)).fetchone()[0]
         self.assertIn("in_progress -> ready by auto-pickup", last)
-        self.assertIn(f"last build {build} (cancelled)", last)
+        self.assertIn(f"last build {ended} (cancelled)", last)
         self.assertEqual(self.release(), [], "a second tick writes nothing")
 
     def test_a_claim_with_no_build_names_none(self):
-        item = self.claimed()
+        item = self.claimed(who="build")
         self.assertEqual(self.release(), [item])
         self.assertIn("last build none", self.db.execute(
             "SELECT body FROM note WHERE item = ? ORDER BY id DESC LIMIT 1", (item,)).fetchone()[0])
+
+    def test_a_hand_claim_no_build_followed_stays(self):
+        """sd:12399: a study claimed by hand, with no build ever, is held by its owner, reason or not."""
+        for who in ("operator", "dashboard"):
+            with self.subTest(who=who):
+                item = self.claimed(who=who)
+                self.assertEqual(self.release(hours=48), [])
+                self.assertEqual(self.statuses([item]), ["in_progress"])
+
+    def test_a_hand_claim_after_a_cancelled_build_stays(self):
+        """sd:12567: a build cancelled, then the item claimed by hand while its hand-opened PR waits on review."""
+        item = self.claimed()
+        create_build(self.db, role="builder", status="cancelled", item=item)
+        transition(self.db, item, "blocked", who="build", reason="the builder left no commit")
+        transition(self.db, item, "in_progress", who="operator")
+        self.assertEqual(self.release(hours=48), [])
+        self.assertEqual(self.statuses([item]), ["in_progress"])
+
+    def test_a_build_after_a_hand_claim_ends_its_hold(self):
+        """A build queued after the hand claim took the item over; once it ends, the claim is stale again."""
+        item = self.claimed(who="operator")
+        ident = create_build(self.db, role="builder", status="cancelled", item=item)
+        with self.db:
+            self.db.execute("UPDATE build SET ended = ? WHERE id = ?", (later(build.clock(), 60), ident))
+        self.assertEqual(self.release(), [item])
 
     def test_a_running_build_keeps_its_claim(self):
         item = self.item()
@@ -4308,19 +4369,20 @@ class StaleClaims(Case):
                 body = {"id": f"entry-{status}", "item": item, "closes": [item], "status": status}
                 with self.db:
                     self.db.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
-                                    (key, build.clock(), json.dumps(body)))
+                                    (key, later(build.clock(), 60), json.dumps(body)))
                 self.assertEqual(self.release(), [])
                 body["status"] = "cancelled"
                 with self.db:
                     self.db.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
-                                    (key, build.clock(), json.dumps(body)))
+                                    (key, later(build.clock(), 60), json.dumps(body)))
                 self.assertEqual(self.release(), [item], "a cancelled entry holds nothing")
 
-    def lane(self, ident, item, status):
+    def lane(self, ident, item, status, after=60):
+        """A lane row `after` seconds from now: past the claim's second by default, as a lane's end is."""
         body = {"id": ident, "item": item, "closes": [item], "status": status}
         with self.db:
             self.db.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
-                            (f"lane:v1:example/repo:{ident}", build.clock(), json.dumps(body)))
+                            (f"lane:v1:example/repo:{ident}", later(build.clock(), after), json.dumps(body)))
 
     def test_a_cancelled_retry_leaves_the_failed_entry_holding(self):
         """Round 3 of sd:11251: a Retry cancelled while pending owns nothing; the older failed entry is the item's
@@ -4355,12 +4417,12 @@ class StaleClaims(Case):
         body = {"id": "entry-1", "item": item, "closes": [item], "status": "pending"}
         with self.db:
             self.db.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
-                            ("lane:v1:example/repo:entry-1", build.clock(), json.dumps(body)))
+                            ("lane:v1:example/repo:entry-1", later(build.clock(), 60), json.dumps(body)))
         self.assertEqual(self.release(), [])
         body["status"] = "merged"
         with self.db:
             self.db.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
-                            ("lane:v1:example/repo:entry-1", build.clock(), json.dumps(body)))
+                            ("lane:v1:example/repo:entry-1", later(build.clock(), 60), json.dumps(body)))
         self.assertEqual(self.release(), [item], "an ended entry holds nothing")
 
     def test_a_recent_note_or_a_hand_claim_with_a_reason_stays(self):
@@ -4374,10 +4436,10 @@ class StaleClaims(Case):
 
     PULL = "https://github.com/example/repo/pull/7"
 
-    def observed(self, url, state):
+    def observed(self, url, state, after=60):
         with self.db:
             self.db.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
-                            (f"contribution:github:{url}", build.clock(),
+                            (f"contribution:github:{url}", later(build.clock(), after),
                              json.dumps({"observation": {"state": state}})))
 
     def test_an_open_linked_pull_request_keeps_its_claim(self):
@@ -4397,13 +4459,74 @@ class StaleClaims(Case):
         item = self.item(fields={"contribution": {"pull_url": self.PULL}})
         transition(self.db, item, "in_progress", who="dashboard")
         self.assertEqual(self.release(), [])
-        add_note(self.db, item, "comment", f"PR lane: merged · merged · {self.PULL}", session="lead")
+        add_note(self.db, item, "comment", f"PR lane: merged · merged · {self.PULL}", session="lead",
+                 timestamp=later(build.clock(), 60))
+        self.assertEqual(self.release(), [item])
+
+    def test_an_end_older_than_a_hand_claim_does_not_release_it(self):
+        """Review round 2: a pull request or lane entry that ended before the claim says nothing of the new work;
+        the same end, seen again after the claim, still says nothing; a build's claim it never held."""
+        hour = -3600
+
+        def observation(item):
+            self.observed(self.PULL, "open", after=2 * hour)
+            self.observed(self.PULL, "merged", after=hour)
+            self.observed(self.PULL, "merged", after=60)  # the observer writes the merged state again
+
+        def note(item):
+            add_note(self.db, item, "comment", f"PR lane: closed · closed · {self.PULL}", session="lead",
+                     timestamp=later(build.clock(), hour))
+
+        def entry(item):
+            self.lane(f"old-{item}", item, "merged", after=hour)
+
+        for name, ended, fields in (("observation", observation, {"contribution": {"pull_url": self.PULL}}),
+                                    ("lane note", note, {"contribution": {"pull_url": self.PULL}}),
+                                    ("lane entry", entry, None)):
+            for who, released in (("operator", False), ("build", True)):
+                with self.subTest(end=name, who=who):
+                    self.db.execute("DELETE FROM state")
+                    self.db.commit()
+                    item = self.item(fields=fields)
+                    ended(item)
+                    transition(self.db, item, "in_progress", who=who)
+                    self.assertEqual(self.release(hours=48), [item] if released else [])
+                    with self.db:
+                        self.db.execute("UPDATE item SET status = 'done' WHERE id = ?", (item,))
+
+    def test_a_late_record_of_an_old_end_does_not_release_a_hand_claim(self):
+        """Ruling after round 3: the lane stores a merged entry again when it settles post-merge work, and a
+        delayed sync first reads a pull request closed long after it closed; neither is an end after the claim."""
+        hour = -3600
+        rewritten = self.item()
+        self.lane("settled", rewritten, "merged", after=hour)
+        polled = self.item(fields={"contribution": {"pull_url": self.PULL}})
+        with self.db:
+            self.db.execute(
+                "INSERT INTO shadow (tracker, url, first_seen, last_seen, closed_at) VALUES ('github', ?, ?, ?, ?)",
+                (self.PULL, build.clock(), build.clock(),
+                 later(build.clock(), hour).replace("+00:00", "Z")))
+        for item in (rewritten, polled):
+            transition(self.db, item, "in_progress", who="operator")
+        self.lane("settled", rewritten, "merged")  # the same end, stored again after the claim
+        self.observed(self.PULL, "closed")  # first read after the claim; closed an hour before it
+        self.assertEqual(self.release(hours=48), [])
+        self.lane("settled", rewritten, "pending")
+        self.lane("settled", rewritten, "cancelled")
+        self.assertEqual(self.release(hours=48), [rewritten], "a status that changed after the claim is an end")
+
+    def test_an_end_whose_time_does_not_read_releases_a_hand_claim(self):
+        """A lane row with no readable time reads as after the claim: the end decides, as before sd:12399."""
+        item = self.claimed()
+        self.lane("timeless", item, "merged")
+        with self.db:
+            self.db.execute("UPDATE state SET timestamp = 'soon' WHERE key LIKE '%timeless'")
         self.assertEqual(self.release(), [item])
 
     def test_a_pull_request_only_a_note_names_holds_nothing(self):
         """Lane review of sd:11521: a decision citing an unrelated pull request no observer reads would hold the
         claim for ever; only the item's own `pull_url` holds."""
-        decided, commented = self.claimed(), self.claimed()
+        decided, commented = self.claimed(who="build"), self.claimed(who="build")
         add_note(self.db, decided, "decision", f"Keep waiting on review of {self.PULL}", session="lead")
         add_note(self.db, commented, "comment", f"Saw {self.PULL}", session="lead")
         self.assertEqual(self.release(), [decided, commented])

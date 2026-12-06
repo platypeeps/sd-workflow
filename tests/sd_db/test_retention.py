@@ -14,6 +14,7 @@ nothing sleeps.
 """
 
 import hashlib
+import importlib
 import json
 import os
 import re
@@ -60,6 +61,7 @@ from sd_db.writes import (
     record_cost,
     record_state,
     resolve_note,
+    transition,
     upsert_repo,
 )
 
@@ -176,7 +178,8 @@ class TheSeededExcess(PruneCase):
 
         pruned = prune(self.db, snapshot, now=NOW)
 
-        self.assertEqual(pruned.counts, {"exec_outputs": 1, "heartbeats": 6, "checkpoints": 0, "clean_reports": 0, "parked": 0, "build_logs": 0})
+        self.assertEqual(pruned.counts, {"exec_outputs": 1, "heartbeats": 6, "checkpoints": 0, "clean_reports": 0, "parked": 0, "build_logs": 0,
+                         "journals": 0})
         self.assertFalse(old_log.exists())
         self.assertFalse(old_log.with_suffix(".receipt.json").exists())
         self.assertTrue(young_log.exists())
@@ -195,7 +198,8 @@ class TheSeededExcess(PruneCase):
         self.assertEqual(report["kind"], "report")
         self.assertEqual(report["external_id"], f"{JOB}:{snapshot.run_id}")
         provenance = json.loads(report["fields"])["report"]
-        self.assertEqual(provenance["removed"], {"exec_outputs": 1, "heartbeats": 6, "checkpoints": 0, "clean_reports": 0, "parked": 0, "build_logs": 0})
+        self.assertEqual(provenance["removed"], {"exec_outputs": 1, "heartbeats": 6, "checkpoints": 0, "clean_reports": 0, "parked": 0, "build_logs": 0,
+                         "journals": 0})
         self.assertEqual(provenance["source_path"], str(snapshot.directory))
         self.assertIn(report["id"], [row["id"] for row in reporting.reports(self.db)])
         self.assertIn("1 exec output(s) expired, 6 stale heartbeat row(s) removed, 0 superseded checkpoint row(s) removed, 0 clean report(s) settled",
@@ -208,7 +212,8 @@ class TheSeededExcess(PruneCase):
         # The expired note has no file now; the next backup's evidence check must know why.
         later = run(home=self.home, when=NOW + timedelta(days=1))
         self.assertEqual(prune(self.db, later, now=NOW + timedelta(days=1)).counts,
-                         {"exec_outputs": 0, "heartbeats": 0, "checkpoints": 0, "clean_reports": 0, "parked": 0, "build_logs": 0})
+                         {"exec_outputs": 0, "heartbeats": 0, "checkpoints": 0, "clean_reports": 0, "parked": 0, "build_logs": 0,
+                         "journals": 0})
 
 
 @hub_only
@@ -320,7 +325,7 @@ class TheJob(PruneCase):
                                    input="", env=environment, check=False)
         self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
         self.assertIn("pruned: 0 exec output(s) expired, 2 stale heartbeat row(s) removed, "
-                      "0 superseded checkpoint row(s) removed, 0 clean report(s) settled, 0 untouched item(s) parked, 0 old build log file(s) removed (report #", completed.stdout)
+                      "0 superseded checkpoint row(s) removed, 0 clean report(s) settled, 0 untouched item(s) parked, 0 old build log file(s) removed, 0 old runner journal file(s) rewritten (report #", completed.stdout)
         self.assertEqual(stubs.calls("notify"), [])
         self.assertEqual(len(self.heartbeat_rows()), 1)
         self.assertEqual(self.db.execute("SELECT count(*) FROM item WHERE kind='report' AND source='cron-report'").fetchone()[0], 1)
@@ -470,7 +475,8 @@ class TheCleanReport(PruneCase):
         pruned = prune(self.db, snapshot, now=NOW)
 
         self.assertEqual(pruned.clean_reports, 1)
-        self.assertEqual(pruned.counts, {"exec_outputs": 0, "heartbeats": 0, "checkpoints": 0, "clean_reports": 1, "parked": 0, "build_logs": 0})
+        self.assertEqual(pruned.counts, {"exec_outputs": 0, "heartbeats": 0, "checkpoints": 0, "clean_reports": 1, "parked": 0, "build_logs": 0,
+                         "journals": 0})
         self.assertEqual([self.status_of(item) for item in (old, young, flagged)], ["done", "planning", "planning"])
         report = self.db.execute("SELECT * FROM item WHERE id=?", (pruned.report,)).fetchone()
         self.assertEqual(json.loads(report["fields"])["report"]["removed"]["clean_reports"], 1)
@@ -478,7 +484,8 @@ class TheCleanReport(PruneCase):
         # The prune's own report is clean and opened tonight, so it waits its week too.
         self.assertEqual(report["status"], "planning")
         self.assertEqual(str(pruned), "0 exec output(s) expired, 0 stale heartbeat row(s) removed, 0 superseded checkpoint row(s) removed, 1 clean report(s) settled, "
-                                      "0 untouched item(s) parked, 0 old build log file(s) removed")
+                                      "0 untouched item(s) parked, 0 old build log file(s) removed, "
+                                      "0 old runner journal file(s) rewritten")
 
     def test_the_age_is_the_table_s(self):
         self.assertEqual(CLEAN_REPORT_AGE, timedelta(days=7))
@@ -568,7 +575,7 @@ class AnUnreadableReport(PruneCase):
         pruned = prune(self.db, snapshot, now=NOW)
         row = self.db.execute("SELECT * FROM item WHERE id=?", (pruned.report,)).fetchone()
         text = (f"sd-db prune after backup {snapshot.directory.name} ({snapshot.run_id}): 0 exec output(s) expired, "
-                f"0 stale heartbeat row(s) removed, 0 superseded checkpoint row(s) removed, 1 clean report(s) settled, 0 untouched item(s) parked, 0 old build log file(s) removed; "
+                f"0 stale heartbeat row(s) removed, 0 superseded checkpoint row(s) removed, 1 clean report(s) settled, 0 untouched item(s) parked, 0 old build log file(s) removed, 0 old runner journal file(s) rewritten; "
                 f"cost rows and exec notes are never pruned.\n")
         stamp = NOW.isoformat(timespec="seconds")
         self.assertEqual(json.loads(row["body"])["text"], text)
@@ -576,7 +583,8 @@ class AnUnreadableReport(PruneCase):
             "job": JOB, "run_id": snapshot.run_id, "started": stamp, "ended": stamp, "exit_code": 0,
             "source_path": str(snapshot.directory), "truncated": False,
             "text_sha256": hashlib.sha256(text.encode()).hexdigest(), "attention_basis": "explicit report",
-            "removed": {"exec_outputs": 0, "heartbeats": 0, "checkpoints": 0, "clean_reports": 1, "parked": 0, "build_logs": 0}}})
+            "removed": {"exec_outputs": 0, "heartbeats": 0, "checkpoints": 0, "clean_reports": 1, "parked": 0, "build_logs": 0,
+                         "journals": 0}}})
         self.assertEqual(row["title"], f"{JOB}: run report")
         self.assertEqual(self.status_of(clean), "done")
 
@@ -666,11 +674,142 @@ class TheCheckpointRows(PruneCase):
         self.assertEqual(ship.read(self.db, "ship:stale"), (0, {}))
         self.assertEqual(retention.STALE_KEY_AGE, timedelta(days=30))
 
-    def test_an_unfinished_or_owing_ship_receipt_keeps_its_newest_row_at_any_age(self):
-        """Review of sd:8879: idle is not finished. A paused prepare or an interrupted merge must still resume,
-        and `ship.for_item` must still find it; a merged receipt that owes a close waits for its carrier."""
+    def test_an_unmerged_receipt_idle_past_the_age_goes_whole_before_any_side_effect(self):
+        """sd:12283 (ruling on sd:12175): an unmerged receipt idle past `STALE_KEY_AGE` that opened no pull
+        request goes whole, old shapes included (a binding before manifest schema 2); a younger one stays, and a
+        new prepare starts fresh. One with a review pass, such as a request before sd:10008, keeps its newest
+        row: the review cap counts it (lane review of build/sd-3042)."""
+        old = {"binding": {"head": "a" * 40}, "binding_manifest": {"schema": 1}}
+        request = {"passes": [{"review_request": {"verify": "x"}}]}
+        for phase, shape in (("new", old), ("reviewing", {}), ("reviewed", {"passes": []}),
+                             ("requested", {**request, "phase": "reviewed"})):
+            self.rows(f"ship:{phase}", days=40, count=2)
+            self.receipt(f"ship:{phase}", days=31, **{"phase": phase, "item": 9, **shape})
+        recent = self.receipt("ship:recent", days=29, phase="reviewed", item=9, **old)
+        self.assertEqual(self.compact(), 3 * 3 + 2)
+        for phase in ("new", "reviewing", "reviewed"):
+            with self.subTest(phase=phase):
+                self.assertEqual((self.ids(f"ship:{phase}"), ship.read(self.db, f"ship:{phase}")), ([], (0, {})))
+        self.assertEqual(ship.read(self.db, "ship:requested")[1]["passes"], request["passes"])
+        self.assertEqual(self.ids("ship:recent"), [recent])
+
+    def test_an_idle_receipt_with_review_history_keeps_its_newest_row_and_the_cap_still_counts(self):
+        """Lane review of build/sd-3042: a branch left in `reviewed` after a blocked prepare and resumed after
+        `STALE_KEY_AGE` must still see its spent passes, or the review cap (`ItemHistory.spent`) reads zero and
+        grants a fresh budget. A receipt with `passes` or `superseded_reviews` keeps its newest row; only its
+        superseded rows go. One whose history is empty still ages out."""
+        # The bin module the review cap reads, found as `make test` and the gate run it, with bin on the path.
+        with mock.patch("sys.path", [str(Path(__file__).resolve().parents[2] / "bin"), *sys.path]):
+            history = importlib.import_module("sd_ship_history").ItemHistory()
+        passes = [{"head": "a" * 40, "report": {"status": "blocking"}}, {"head": "b" * 40, "report": {}}]
+        restart = {"reason": "privacy amend", "passes": [{"head": "c" * 40}]}
         kept = {}
-        for phase in ("new", "push_dispatch", "ready_to_send", "reviewed", "ci_passed", "merge_dispatch", None):
+        for name, shape in (("passes", {"passes": passes}),
+                            ("restart", {"passes": [], "superseded_reviews": [restart]})):
+            self.rows(f"ship:{name}", days=40, count=2)
+            kept[name] = self.receipt(f"ship:{name}", days=31, phase="reviewed", item=9, **shape)
+        self.rows("ship:empty", days=40, count=2)
+        self.receipt("ship:empty", days=31, phase="reviewing", item=9, passes=[], superseded_reviews=[])
+        self.assertEqual(self.compact(), 2 + 2 + 3)
+        self.assertEqual([self.ids("ship:passes"), self.ids("ship:restart"), self.ids("ship:empty")],
+                         [[kept["passes"]], [kept["restart"]], []])
+        spent = [history.spent(ship.read(self.db, f"ship:{name}")[1])
+                 for name in ("passes", "restart")]
+        self.assertEqual(spent, [2, 1])
+        shapes: list[dict] = [{"passes": passes}, {"superseded_reviews": [restart]}, {"passes": []}]
+        self.assertEqual([retention._unsent({"phase": "reviewed", **shape}) for shape in shapes],
+                         [False, False, True])
+
+    def test_an_idle_receipt_with_a_copilot_direction_keeps_its_newest_row(self):
+        """Lead review of build/sd-3042: prepare saves `--copilot-review request` or `skip` before lint runs, so a
+        failed lint leaves a `new` receipt holding that direction and no pass. Pruned, a retry with the default
+        `auto` loses it. A receipt with either flag true keeps its newest row; one with both false still goes."""
+        kept = {}
+        for name in ("copilot_review_owed", "copilot_review_suppressed"):
+            self.rows(f"ship:{name}", days=40, count=2)
+            kept[name] = self.receipt(f"ship:{name}", days=31, phase="new", item=9, **{name: True})
+        self.rows("ship:auto", days=40, count=2)
+        self.receipt("ship:auto", days=31, phase="new", item=9, copilot_review_owed=False,
+                     copilot_review_suppressed=False)
+        self.assertEqual(self.compact(), 2 + 2 + 3)
+        self.assertEqual([self.ids("ship:copilot_review_owed"), self.ids("ship:copilot_review_suppressed"),
+                          self.ids("ship:auto")],
+                         [[kept["copilot_review_owed"]], [kept["copilot_review_suppressed"]], []])
+        flags = ("copilot_review_owed", "copilot_review_suppressed")
+        self.assertEqual([retention._unsent({"phase": "new", key: True}) for key in flags]
+                         + [retention._unsent({"phase": "new", "copilot_review_owed": False})], [False, False, True])
+
+    def test_an_idle_unsent_receipt_goes_only_once_its_item_is_done(self):
+        """Lead review of build/sd-3042, round 4: prepare saves its title, body, delivery flag and acceptance before
+        lint runs, so a failed lint leaves a `new` receipt a retry reads its inputs from: pruned, a retry with only
+        `--item` lost the body and turned a delivery into an association. Each round found another saved input, so
+        the class rule: an unsent receipt waits for its item to be done, when no retry can need it."""
+        open_item = create_item(self.db, kind="task", title="open", status="ready")
+        done_item = create_item(self.db, kind="task", title="shipped", status="ready")
+        transition(self.db, done_item, "done", who="operator")
+        inputs = {"phase": "new", "deliver": True, "title": "fix: x", "body": "## Summary"}
+        self.rows("ship:open", days=40, count=2)
+        kept = self.receipt("ship:open", days=31, item=open_item, **inputs)
+        self.rows("ship:done", days=40, count=2)
+        self.receipt("ship:done", days=31, item=done_item, **inputs)
+        self.assertEqual(self.compact(), 2 + 3)
+        self.assertEqual([self.ids("ship:open"), self.ids("ship:done")], [[kept], []])
+
+    def test_a_receipt_whose_item_reopens_after_the_scan_stays(self):
+        """Lead review of build/sd-3042: the victims are read before the write lock, and the re-check under it
+        compared row metadata only. An item reopened between the two lost the receipt prepare reads its saved
+        body from. Under the lock each newest `ship:` row asks `_delivered` again."""
+        unsent, merged = (create_item(self.db, kind="task", title=title, status="ready") for title in "ab")
+        for item in (unsent, merged):
+            transition(self.db, item, "done", who="operator")
+        kept = [self.receipt("ship:unsent", days=31, phase="new", item=unsent, title="fix: x", body="## Summary"),
+                self.receipt("ship:merged", days=31, phase="merged", item=merged, deliver=True,
+                             closing={"items": [merged]})]
+        scan = retention._victims
+
+        def reopened_after(connection, *, now):
+            found = scan(connection, now=now)
+            self.assertEqual([row[0] for row in found], kept, "both go while their items are done")
+            for item in (unsent, merged):
+                transition(self.db, item, "ready", who="operator", reason="reopened")
+            return found
+
+        with mock.patch.object(retention, "_victims", reopened_after):
+            self.assertEqual(self.compact(), 0)
+        self.assertEqual([self.ids("ship:unsent"), self.ids("ship:merged")], [kept[:1], kept[1:]])
+
+    def test_a_receipt_whose_pull_request_exists_or_may_keeps_its_newest_row_at_any_age(self):
+        """Review of build/sd-3042: merge and reconcile read the receipt of a prepared pull request. Once a create
+        was dispatched, a pull request opened or recorded, the receipt stays, whatever its phase: a re-review
+        after the create goes back to `reviewing` and `reviewed` with its pull request still recorded."""
+        pull = {"number": 7, "repository": "example/repo", "base": "main",
+                "url": "https://github.com/example/repo/pull/7"}
+        kept: dict[tuple[str, str | None], int] = {}
+        for phase in ("new", "reviewing", "reviewed", "ready_to_send", "ci_passed"):
+            for key, value in (("pull_request", pull), ("opened_pull_request", pull), ("create_dispatched", True)):
+                kept[phase, key] = self.receipt(f"ship:{phase}:{key}", days=90, phase=phase, item=9,
+                                                branch=f"b-{phase}-{key}", repository="example/repo", **{key: value})
+        for phase in ("ready_to_send", "ci_passed"):
+            kept[phase, None] = self.receipt(f"ship:{phase}", days=90, phase=phase, item=9)
+        kept["reviewed", "null"] = self.receipt("ship:reviewed:null", days=90, phase="reviewed", pull_request=None)
+        self.assertEqual(self.compact(), 0)
+        unsent = {"phase": "reviewed", "item": 9}
+        self.assertEqual([retention._unsent(body) for body in (unsent, {**unsent, "pull_request": None},
+                                                                {**unsent, "phase": "ci_passed"})],
+                         [True, False, False])
+        for (shown, field), ident in kept.items():
+            with self.subTest(phase=shown, key=field):
+                self.assertEqual(self.ids(f"ship:{shown}" + (f":{field}" if field else "")), [ident])
+        self.assertEqual(ship.for_item(self.db, "example/repo", 9, "b-ci_passed-pull_request")[1],
+                         kept["ci_passed", "pull_request"])
+
+    def test_an_unfinished_or_owing_ship_receipt_keeps_its_newest_row_at_any_age(self):
+        """Review of sd:8879: idle is not finished. An interrupted push, create or merge must still resume,
+        and `ship.for_item` must still find it; a merged receipt that owes a close waits for its carrier.
+        An unmerged one that dispatched nothing ages out (sd:12283)."""
+        kept = {}
+        for phase in ("push_dispatch", "create_dispatch", "ready_to_send", "ci_passed", "merge_dispatch",
+                      "train_joined", "held", None):
             body = {"repository": "example/repo", "branch": f"b-{phase}", "item": 9}
             kept[phase] = self.receipt(f"ship:{phase}", days=90, **body, **({"phase": phase} if phase else {}))
         owed = self.receipt("ship:owed", days=60, phase="merged", closing_owed={"item": 7})
@@ -746,6 +885,22 @@ class TheCheckpointRows(PruneCase):
         pruned = prune(self.db, snapshot, now=NOW)
         self.assertEqual((pruned.counts["checkpoints"], self.ids("ship:idle")), (0, [kept]))
         self.assertTrue(pruned.report)
+
+
+@hub_only
+class TheRunnerJournal(PruneCase):
+    def test_the_prune_rewrites_an_old_released_journal_and_counts_it(self):
+        """sd:12283: a released run's journal written before 042 takes today's shape; the next backup passes."""
+        ident, _ = self.kept_worktree()
+        path = runner_journal.directory(self.state / "sd.db") / f"{ident}.json"
+        record = {name: value for name, value in json.loads(path.read_text())["record"].items()
+                  if name not in runner_journal.LATER_COLUMNS}
+        body = json.dumps(record, sort_keys=True, separators=(",", ":")).encode()
+        path.write_text(json.dumps({"record": record, "sha256": hashlib.sha256(body).hexdigest()}) + "\n")
+        pruned = prune(self.db, self.backup(), now=NOW)
+        self.assertEqual(pruned.counts["journals"], 1)
+        self.assertTrue(set(runner_journal.LATER_COLUMNS) <= set(json.loads(path.read_text())["record"]))
+        self.assertTrue(passed(self.db, run(home=self.home, when=NOW + timedelta(hours=1))))
 
 
 class EveryCheckpointWriter(unittest.TestCase):

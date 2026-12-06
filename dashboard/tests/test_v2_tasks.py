@@ -1662,6 +1662,15 @@ lastToast().undo(); await flush();""", answer)
         self.assertEqual(out["toasts"][0], [f"#{ask} Planning → Ready · sd task status {ask} ready", True])
         self.assertEqual(out["toasts"][1], [f"Status → Ready undone · #{ask} Answer the question", False])
 
+    def test_a_ready_that_waits_names_the_wait_in_its_toast(self):
+        # sd:12261 ruling: Ready lands while a waits-on item is open; the reply's `waits` names it.
+        ask = self.ids["ask"]
+        answer = f"""(path, body) => [200, {{ item: {{ id: {ask}, status: body.status, priority: 3, due: null, recurrence: null }},
+  notes: [], revision: 'b'.repeat(64), waits: 'waits on sd:7' }}]"""
+        out = self.run_page(f"shellRun(cmd('item.status.ready'), C.get('{ask}')); await flush();", answer)
+        self.assertEqual(out["toasts"][0], [f"#{ask} Planning → Ready · ready; waits on sd:7: no build starts until "
+                                            f"it is done · sd task status {ask} ready", True])
+
     def test_a_refused_move_posts_nothing(self):
         port = self.ids["port"]
         out = self.run_page(f"shellRun(cmd('item.status.ready'), C.get('{port}')); await flush();")

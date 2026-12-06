@@ -323,7 +323,9 @@
       cli: o => rowOr(o, t => cliMove(t, s)),
       run: o => { const t = must(o); let from = t.status;
         return landing(moveTo(t.key, s, { sent: r => { from = r.status; }, check: r => moveOn(s, r) }).then(v => { host.landed?.(t.key); return v; }, e => { waits(t, s, e); throw e; }),
-          () => `${label(t)} ${slabel(from)} → ${name} · ${cliMove(t, s)}`, v => moveTo(t.key, from, { rev: v.revision, restore: v.left_park })); },
+          // sd:12261: a Ready that lands while a waits-on item is open names it (`waits`, workflow.change_status).
+          v => `${label(t)} ${slabel(from)} → ${name} · ${v?.waits ? `ready; ${v.waits}: no build starts until it is done · ` : ''}${cliMove(t, s)}`,
+          v => moveTo(t.key, from, { rev: v.revision, restore: v.left_park })); },
       undo: undoOf,
     }]));
     // A repeating task's completion makes workflow.change_status open the next occurrence and clear the rule on this one. A

@@ -1038,6 +1038,13 @@ class TaskCLI(unittest.TestCase):
         self.assertIn(f"Waits on sd:{first}, sd:{second}; set by", shown)
         self.call("task", "status", first, "done")
         self.assertIn("  planning  Waits", self.call("task", "show", item).stdout, "a done moves no dependent")
+        # sd:12261 ruling: Ready lands while a waits-on item is open, and the reply names the wait.
+        self.assertEqual(json.loads(self.call("task", "status", item, "ready", "--json").stdout)["waits"],
+                         f"waits on sd:{second}")
+        self.call("task", "status", item, "planning")
+        moved = self.call("task", "status", item, "ready").stdout
+        self.assertIn("  ready  Waits", moved)
+        self.assertIn(f"  ready; waits on sd:{second}: no build starts until it is done\n", moved)
         cleared = json.loads(self.call("task", "edit", item, "--clear-blocked-by", "--json").stdout)
         self.assertIsNone(cleared["item"]["fields"])
         self.assertNotIn("waits on:", self.call("task", "show", item).stdout)

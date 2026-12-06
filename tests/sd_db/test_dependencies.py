@@ -98,7 +98,7 @@ class TheReopen(DependencyCase):
         self.wait(first, second, third)
         change_status(self.db, first, "done", who="operator")
         self.wait(second, first)
-        change_status(self.db, first, "ready", who="operator")
+        change_status(self.db, first, "planning", who="operator")
         self.assertEqual(self.fields(first), {"blocked_by": [third]})
 
 
