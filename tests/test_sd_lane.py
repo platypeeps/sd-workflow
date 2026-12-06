@@ -529,6 +529,34 @@ class Enqueue(Lane):
         self.mark_hot(items[1], mark="off")
         self.assertEqual(self.pending(), [(items[0], None), (items[1], None), (items[2], None)])
 
+    def test_undoing_hot_puts_the_entry_back_at_the_slot_it_left(self) -> None:
+        """Review of sd:12719 round 5: A, B and C wait; C was moved to the top; B was marked Hot, then Undo. Off
+        placed B by enqueue order, ahead of C, so it undid the operator's move: [B, C, A]. B goes back to the
+        slot it held before the mark: [C, A, B]."""
+        items = self.register_items(3)
+        queue = self.store()
+        for number, item in enumerate(items):
+            sd_lane.add_entry(queue, {"id": f"p{number}", "status": "pending", "item": item, "branch": f"b{item}"})
+        sd_lane.move(self.repo, items[2], "top", self.environ)
+        self.mark_hot(items[1])
+        self.assertEqual(self.pending(), [(items[1], "hot"), (items[2], None), (items[0], None)])
+        self.mark_hot(items[1], mark="off")
+        self.assertEqual(self.pending(), [(items[2], None), (items[0], None), (items[1], None)])
+        self.assertNotIn("hotfix_slot", next(row for row in self.entries() if row["item"] == items[1]))
+
+    def test_off_with_no_recorded_slot_places_the_entry_by_enqueue_order(self) -> None:
+        """Round 5 of sd:12719: an entry marked before slots were recorded has none; Off keeps the earlier rule,
+        behind the leading hot entries among ordinary work by the order the hub took the entries."""
+        items = self.register_items(3)
+        queue = self.store()
+        for number, item in enumerate(items):
+            sd_lane.add_entry(queue, {"id": f"p{number}", "status": "pending", "item": item, "branch": f"b{item}"})
+        self.mark_hot(items[2])
+        self.assertEqual(self.pending(), [(items[2], "hot"), (items[0], None), (items[1], None)])
+        sd_lane.update(queue, lambda entries: [row.pop("hotfix_slot", None) for row in entries])
+        self.mark_hot(items[2], mark="off")
+        self.assertEqual(self.pending(), [(items[0], None), (items[1], None), (items[2], None)])
+
     def test_hot_entries_go_first_behind_a_running_one_in_enqueue_order(self) -> None:
         """Failure table, enqueue to top: two hot entries keep their enqueue order, ahead of the plain pending
         ones and behind the running one, which keeps its claim and position."""

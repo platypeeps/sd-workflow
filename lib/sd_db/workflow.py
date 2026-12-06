@@ -163,6 +163,8 @@ def item_hotfix(item: Any) -> str | None:
     return mark if mark in HOTFIX_MARKS else None
 
 
+#: A hot entry's index among the pending entries just before its mark promoted it: Off puts it back there.
+HOTFIX_SLOT = "hotfix_slot"
 #: The lane's entry keys, `sd_lane.KEY_PREFIX`: `lane:v1:<repository>:<entry id>`, one checkpoint row per change.
 LANE_PREFIX = "lane:v1:"
 
@@ -198,8 +200,8 @@ def place_marked(connection: sqlite3.Connection, entries: list[dict[str, Any]], 
 
     `sd_lane.add_entry` runs it on the entry it appends, and an edit of the mark, Undo's too, on the item whose
     entry is pending (`_replace_lane_entries`), which passes the hub's enqueue `order`. A hot entry goes behind
-    the hot entries that lead (`place_hot`); one no longer hot goes back behind them, among the ordinary
-    entries by that order (`place_unmarked`). A read that fails raises: nothing is written."""
+    the hot entries that lead (`place_hot`); one no longer hot goes back to the slot it left, or with none
+    recorded among the ordinary entries by that order (`place_unmarked`). A read that fails raises."""
     pending = [row for row in entries if row.get("status") == "pending"]
     ids = sorted({item for row in pending if type(item := row.get("item")) is int})
     marks = {row["id"]: mark for row in connection.execute(
@@ -214,20 +216,24 @@ def place_marked(connection: sqlite3.Connection, entries: list[dict[str, Any]], 
         return
     if entry.get(HOTFIX):
         place_hot(entries, entry)
-    elif order is not None and entry.get("id") in order:
-        place_unmarked(entries, entry, order)
+    elif type(entry.get(HOTFIX_SLOT)) is int or (order is not None and entry.get("id") in order):
+        place_unmarked(entries, entry, order or {})
 
 
 def place_unmarked(entries: list[dict[str, Any]], entry: dict[str, Any], order: dict[str, int]) -> None:
-    """Move pending `entry`, no longer hot, behind the leading hot entries and before the first ordinary entry the
-    hub took after it (`order`), keeping the pending positions as slots, as `place_hot` does."""
+    """Move pending `entry`, no longer hot, back to the index it held before its mark (`HOTFIX_SLOT`), behind the
+    leading hot entries; with none recorded, before the first ordinary entry the hub took after it (`order`).
+    The pending positions stay the slots, as `place_hot` keeps them."""
     rows = _pending_order(entries)
     slots = [row.get("position") for row in rows]
     rows.remove(entry)
     lead = next((index for index, row in enumerate(rows) if not row.get(HOTFIX)), len(rows))
-    mine = order[entry["id"]]
-    at = next((index for index in range(lead, len(rows))
-               if not rows[index].get(HOTFIX) and order.get(str(rows[index].get("id")), mine + 1) > mine), len(rows))
+    if type(left := entry.pop(HOTFIX_SLOT, None)) is int:
+        at = max(lead, min(left, len(rows)))
+    else:
+        mine = order[entry["id"]]
+        at = next((index for index in range(lead, len(rows)) if not rows[index].get(HOTFIX)
+                   and order.get(str(rows[index].get("id")), mine + 1) > mine), len(rows))
     rows.insert(at, entry)
     for row, slot in zip(rows, slots, strict=True):
         row["position"] = slot
@@ -242,9 +248,11 @@ def place_hot(entries: list[dict[str, Any]], entry: dict[str, Any]) -> None:
     """Move pending `entry` behind the hot entries that lead the pending ones, keeping their positions as slots.
 
     The pending entries are reordered among their own positions, as `sd_lane.move` does; finished and running
-    ones keep theirs. A hot entry an operator moved down no longer leads, so a later one goes ahead of it."""
+    ones keep theirs. A hot entry an operator moved down no longer leads, so a later one goes ahead of it. The
+    first promotion records the index the entry left (`HOTFIX_SLOT`); a later one keeps it."""
     rows = _pending_order(entries)
     slots = [row.get("position") for row in rows]
+    entry.setdefault(HOTFIX_SLOT, rows.index(entry))
     rows.remove(entry)
     lead = next((index for index, row in enumerate(rows) if not row.get(HOTFIX)), len(rows))
     rows.insert(lead, entry)
