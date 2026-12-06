@@ -534,47 +534,35 @@ def record_accepted(operation: Any, proposal: dict, proposal_digest: str) -> int
 COMMIT_ID = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 
 
-#: What a finding is, for a carried rebuttal (sd:12739). The rest is wording: sd-review adds `prior_blocker`
-#: and `prior_review` and rewrites `text`, and a reader may cite another `line`, so a match on every field
-#: never held. `evidence` is the failing input: `seen_inputs` matches it. `same_blob` and `context_unchanged`
-#: fence the cited code.
-IDENTITY = ("path", "summary", "family", "severity", "instances")
+#: The fields of a finding no reader writes (sd:12739): the merge of readers names them in `backend` and
+#: `backends` (sd_lib.distinct_findings), the ship history marks each prior row with `prior_review`, and
+#: sd-review marks a repeat with `prior_blocker` and `deleted_since_review`. A repeat always differs in
+#: them, so a match that compared them never held. Every other field, known here or not, is the reader's.
+PIPELINE_FIELDS = ("backend", "backends", "prior_blocker", "prior_review", "deleted_since_review")
 
 
-def finding_identity(finding: dict) -> str:
-    """The identity fields of a finding, types kept: 1 is not True, a list is not its text."""
-    return json.dumps({name: finding[name] for name in IDENTITY if name in finding}, sort_keys=True, default=repr)
-
-
-def evidence_lines(value: Any) -> set[str] | None:
-    """The non-blank lines of `evidence`, exact; none for no evidence; None for a value that is not text."""
-    if value is None:
-        return set()
-    return {line for line in value.splitlines() if line.strip()} if isinstance(value, str) else None
-
-
-def seen_inputs(old: dict, new: dict) -> bool:
-    """sd:12739 review. Whether every evidence line of `new` is one of `old`'s, exactly: sd-review merges a
-    repeat's evidence from the lines a rebuttal saw, while a new line is a failing input it never answered.
-    Evidence that is not text matches only itself."""
-    before, after = evidence_lines(old.get("evidence")), evidence_lines(new.get("evidence"))
-    if before is None or after is None:
-        return json.dumps(old.get("evidence"), sort_keys=True, default=repr) == json.dumps(
-            new.get("evidence"), sort_keys=True, default=repr)
-    return after <= before
+def reader_content(finding: dict) -> str:
+    """What a reader wrote of a finding, types kept: 1 is not True, a list is not its text. Evidence loses
+    only the whitespace at its two ends, which sd-review strips from a repeat's; inside, it is exact."""
+    kept = {name: value for name, value in finding.items() if name not in PIPELINE_FIELDS}
+    if isinstance(kept.get("evidence"), str):
+        kept["evidence"] = kept["evidence"].strip()
+    return json.dumps(kept, sort_keys=True, default=repr)
 
 
 def same_finding(old: Any, new: Any) -> bool:
-    """sd:11974, sd:12739. One finding twice: path, summary, family, severity and instances equal, exactly,
-    and no failing input the first did not show (`seen_inputs`).
+    """sd:11974, sd:12739. One finding twice: every field a reader wrote equal, exactly (`reader_content`).
 
-    Folding whitespace made `f(' ')` equal `f('')` (review rounds 4 and 5), so each comparison is exact.
-    A finding with no path or no summary is none.
+    A rebuttal answers the finding it was shown. A list of fields to compare left the others free to
+    differ, folding whitespace made `f(' ')` equal `f('')`, and matching evidence by its lines let a
+    reordered, cut or recombined input through; each let a rebuttal clear a blocker with another failing
+    input or place (sd:11974 rounds 4 and 5, sd:12739 rounds 1 to 3). A finding with no path or no
+    summary is none.
     """
     return (isinstance(old, dict) and isinstance(new, dict)
             and isinstance(new.get("path"), str) and bool(new["path"])
             and isinstance(new.get("summary"), str) and bool(new["summary"].strip())
-            and finding_identity(old) == finding_identity(new) and seen_inputs(old, new))
+            and reader_content(old) == reader_content(new))
 
 
 def same_blob(root: pathlib.Path, old: str, new: str, path: str) -> bool:

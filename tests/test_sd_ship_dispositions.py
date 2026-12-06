@@ -1197,15 +1197,14 @@ class DispositionTests(unittest.TestCase):
         provider.write_text(text)
         self.remote.commit_on("main", "far\n\nAuthored-with: human", files={"far/away.txt": "main\n"})
 
-    def test_a_rejection_carries_to_a_repeat_at_another_line(self):
-        """sd:12739: a repeat is never byte-equal: a reader may cite another line, and sd-review adds
-        prior_* fields (the unit tests below). The rebuttal answers path, summary, family, severity and
-        the inputs it was shown, on an unchanged file; the rest is wording, so it carries."""
+    def test_a_rejection_does_not_carry_to_a_finding_at_another_line(self):
+        """sd:12739 review round 3: the cited file is unchanged, so another line is another place in the
+        same code; the rebuttal answered the first. Nothing carries."""
         self.repeat_after_a_far_merge(('"line": 1,', '"line": 2,'))
-        self.assertEqual(self.prepare("--catch-up")["phase"], "ready_to_send")
-        [row] = self.carried_proposal()["findings"]
-        self.assertEqual(row["response_disposition"], "rebutted")
-        self.assertTrue(row["reason"].startswith(f"Carried from the review of {self.head[:12]}"), row["reason"])
+        with self.assertRaises(ship.Refusal) as caught:
+            self.prepare("--catch-up")
+        self.assertIn("findings", caught.exception.details)
+        self.assertEqual(self.carried_proposal()["bindings"]["head"], self.head, "nothing new is recorded")
 
     def test_a_rejection_does_not_carry_to_a_finding_with_another_failing_input(self):
         """sd:11974 review round 4, kept by sd:12739's review: the fresh review blocks at the same place
@@ -1312,12 +1311,11 @@ class DispositionTests(unittest.TestCase):
         self.assertIn("findings", caught.exception.details)
         self.assertEqual(self.carried_proposal()["bindings"]["head"], self.head, "nothing new is recorded")
 
-    def test_a_finding_matches_only_on_its_exact_path_and_summary(self):
+    def test_a_finding_matches_only_on_its_exact_path_line_and_summary(self):
         same = sd_ship_review.sd_ship_dispositions.same_finding
         old = {"path": "a.py", "line": 3, "summary": "x y z"}
         self.assertTrue(same(old, dict(old)))
-        self.assertTrue(same(old, {**old, "line": 4}), "sd:12739: a reader's line is its wording")
-        for new in ({"path": "b/a.py", "line": 3, "summary": "x y z"},
+        for new in ({"path": "a.py", "line": 4, "summary": "x y z"}, {"path": "b/a.py", "line": 3, "summary": "x y z"},
                     {"path": "a.py", "line": 3, "summary": "x y"}, {"path": "", "line": 3, "summary": "x y z"},
                     {"path": "a.py", "line": 3, "summary": ""}, {"path": "a.py", "line": 3, "summary": " "},
                     {"path": None, "line": 3, "summary": "x y z"}, {"path": "a.py", "line": 3, "summary": ["x"]}):
@@ -1328,42 +1326,45 @@ class DispositionTests(unittest.TestCase):
         self.assertTrue(same(cited, dict(cited)))
         self.assertFalse(same(cited, {**cited, "instances": ["a.py:3", "c.py:1"]}), "another place is cited")
 
-    def test_a_repeat_matches_on_its_identity_not_its_wording(self):
-        """sd:12739: sd-review rewrites a repeat's evidence, text and prior_* fields, so a match on every
-        field never held. Path, summary, family, severity and instances are the finding; exactly, types kept."""
-        same = sd_ship_review.sd_ship_dispositions.same_finding
-        old = {"severity": "high", "path": "a.py", "line": 3, "family": "correctness", "disposition": "blocking",
-               "summary": "x fails", "evidence": "run f('') -> crash", "backend": "one"}
-        repeat = {**old, "line": 7, "evidence": "run f('') -> crash\n\nrun f('') -> crash", "text": "x fails",
-                  "prior_blocker": "B2", "prior_review": {"pass": 3, "head": "f" * 40}, "base": "main",
-                  "trigger": "repeat", "deleted_since_review": ["b.py"], "backend": "two", "backends": ["two", "one"]}
+    OLD = {"severity": "high", "path": "a.py", "line": 3, "family": "correctness", "disposition": "blocking",
+           "summary": "x fails", "evidence": "run f('') -> crash\nrun g() -> crash", "backend": "one"}
+
+    def test_a_repeat_differs_only_in_what_the_pipeline_wrote(self):
+        """sd:12739: sd-review marks a repeat with prior_blocker and deleted_since_review, the ship history
+        with prior_review, and the merge of readers with backend and backends, and it strips the ends of
+        the evidence it keeps. None is the reader's, so a match on every field never held; these alone
+        may differ."""
+        same, old = sd_ship_review.sd_ship_dispositions.same_finding, self.OLD
+        repeat = {**old, "evidence": old["evidence"] + "\n", "prior_blocker": "B2",
+                  "prior_review": {"pass": 3, "head": "f" * 40}, "deleted_since_review": ["b.py"],
+                  "backend": "two", "backends": ["two", "one"]}
         self.assertTrue(same(old, repeat))
         self.assertTrue(same(repeat, old))
-        for change in ({"summary": "x  fails"}, {"severity": "critical"}, {"family": "security"},
-                       {"severity": None}, {"path": "a.py "}, {"instances": ["a.py:3"]}):
-            with self.subTest(change=change):
-                self.assertFalse(same(old, {**repeat, **change}))
-                self.assertFalse(same({**old, **change}, repeat))
-        self.assertFalse(same({**old, "severity": 1}, {**old, "severity": True}), "1 is not True")
+        self.assertTrue(same({**old, "evidence": None}, {**repeat, "evidence": None}), "no evidence twice")
 
-    def test_a_repeat_with_an_input_its_rebuttal_never_saw_is_another_finding(self):
-        """sd:12739 review: a rebuttal answers the inputs it was shown. A repeat whose evidence holds a
-        line the rebutted finding's did not, by one space, a character or a type, is another finding;
-        sd-review's merge of the same lines, or fewer of them, is not."""
-        same = sd_ship_review.sd_ship_dispositions.same_finding
-        old = {"severity": "high", "path": "a.py", "line": 3, "family": "correctness",
-               "summary": "x fails", "evidence": "run f('') -> crash\nrun g() -> crash"}
-        self.assertTrue(same(old, {**old, "evidence": "run g() -> crash"}), "fewer inputs it saw")
-        self.assertTrue(same(old, {**old, "evidence": None}), "no input")
-        self.assertTrue(same(old, {**old, "evidence": "run g() -> crash\nrun f('') -> crash\n"}), "same, reordered")
-        for evidence in ("run f(' ') -> crash", "run f('') -> crash\nrun f(None) -> crash",
-                         "run f('\u00e9') -> crash", "run f('')\n-> crash", " run g() -> crash",
-                         ["run g() -> crash"], {"run": "g()"}):
-            with self.subTest(evidence=evidence):
-                self.assertFalse(same(old, {**old, "evidence": evidence}))
+    def test_a_repeat_that_differs_in_what_a_reader_wrote_is_another_finding(self):
+        """sd:11974 rounds 4 and 5, sd:12739 rounds 1 to 3: a rebuttal answers the finding it was shown.
+        Each field a reader writes is compared whole and exact, types kept, and so is one this code does
+        not know: evidence reordered, cut, recombined, re-split or indented is another failing input."""
+        same, old = sd_ship_review.sd_ship_dispositions.same_finding, self.OLD
+        for change in ({"evidence": "run g() -> crash\nrun f('') -> crash"}, {"evidence": "run g() -> crash"},
+                       {"evidence": None}, {"evidence": ""}, {"evidence": "run f('') -> crash\n\nrun g() -> crash"},
+                       {"evidence": "run f(' ') -> crash\nrun g() -> crash"},
+                       {"evidence": old["evidence"] + "\nrun f(None) -> crash"},
+                       {"evidence": old["evidence"] + "\nrun g() -> crash"},
+                       {"evidence": "run f('\u00e9') -> crash\nrun g() -> crash"},
+                       {"evidence": "run f('') -> crash\n run g() -> crash"},
+                       {"evidence": [old["evidence"]]}, {"evidence": {"run": "g()"}},
+                       {"line": 7}, {"line": 3.0}, {"line": None}, {"summary": "x  fails"}, {"severity": "critical"},
+                       {"family": "security"}, {"path": "a.py "}, {"instances": ["a.py:3"]},
+                       {"trigger": "synthetic"}, {"base": "has"}, {"disposition": "advisory"}, {"repro": "f(None)"}):
+            with self.subTest(change=change):
+                self.assertFalse(same(old, {**old, **change}))
+                self.assertFalse(same({**old, **change}, old))
         odd = {**old, "evidence": ["run f('')"]}
         self.assertTrue(same(odd, dict(odd)), "a value of another shape matches only itself")
         self.assertFalse(same(odd, {**old, "evidence": {"run": "f(None)"}}))
+        self.assertFalse(same({**old, "line": 1}, {**old, "line": True}), "1 is not True")
 
 
 sd_ship_review = importlib.import_module("sd_ship_review")
