@@ -4547,6 +4547,47 @@ class StaleClaims(Case):
                 with self.db:
                     self.db.execute("UPDATE item SET status = 'done' WHERE id = ?", (item,))
 
+    def test_an_old_end_in_one_source_does_not_hide_an_open_read_after_a_hand_claim(self):
+        """Review round 3 of sd:12655: the shadow, the PR lane notes and the checkpoints are read together. A pull
+        request any of them saw open after the claim, and ended now, ended after it, whatever an older end in
+        another source says; else the claim would hold for ever."""
+        hour = -3600
+
+        def old_note(item):  # the note of the reopening was never written; the observer saw it
+            add_note(self.db, item, "comment", f"PR lane: closed · closed · {self.PULL}", session="lead",
+                     timestamp=later(build.clock(), hour))
+
+        def old_shadow(item):  # closed, reopened and closed again before the shadow's next sync
+            with self.db:
+                self.db.execute(
+                    "INSERT INTO shadow (tracker, url, first_seen, last_seen, closed_at) VALUES ('github', ?, ?, ?, ?)",
+                    (self.PULL, build.clock(), build.clock(), later(build.clock(), hour).replace("+00:00", "Z")))
+
+        def checkpoints(item):
+            self.observed(self.PULL, "open", after=30)
+            self.observed(self.PULL, "merged")
+
+        def notes(item):
+            for lane, state, after in (("awaiting_them", "open", 30), ("closed", "closed", 60)):
+                add_note(self.db, item, "comment", f"PR lane: {lane} · {state} · {self.PULL}", session="lead",
+                         timestamp=later(build.clock(), after))
+            self.observed(self.PULL, "closed")
+
+        for name, before, since in (("note hides checkpoint", old_note, checkpoints),
+                                    ("shadow hides checkpoint", old_shadow, checkpoints),
+                                    ("shadow hides note", old_shadow, notes)):
+            with self.subTest(end=name):
+                with self.db:
+                    self.db.execute("DELETE FROM state")
+                    self.db.execute("DELETE FROM shadow")
+                item = self.item(fields={"contribution": {"pull_url": self.PULL}})
+                before(item)
+                transition(self.db, item, "in_progress", who="operator")
+                since(item)
+                self.assertEqual(self.release(hours=48), [item])
+                with self.db:
+                    self.db.execute("UPDATE item SET status = 'done' WHERE id = ?", (item,))
+
     def test_an_end_whose_time_does_not_read_releases_a_hand_claim(self):
         """A lane row with no readable time reads as after the claim: the end decides, as before sd:12399."""
         item = self.claimed()

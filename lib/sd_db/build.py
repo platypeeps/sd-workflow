@@ -2172,9 +2172,9 @@ def _ended_after(connection, item: int, at: str) -> bool:
     An end is dated by a time stored once, not by its newest row: the lane stores a merged entry again when it
     settles post-merge work, the observer writes an ended state again on each sync, and retention prunes the
     older rows, so the oldest row left can read after the claim (sd:12655). A lane entry's end is its stored
-    `finished_at`; the pull request's is the shadow's `merged_at` or `closed_at`. Without one, a pull request's
-    records (its PR lane notes, which are not pruned, else its checkpoints) date an end after `at` only when the
-    record before the ended run saw it open after `at`. An entry with no `finished_at` is dated by the oldest of the
+    `finished_at`, which every path that ends an entry writes again. A pull request ended after `at` when any of
+    its records (its PR lane notes, which are not pruned, and its checkpoints) saw it open after `at`, or when
+    the shadow's `merged_at` or `closed_at` is after `at`. An entry with no `finished_at` is dated by the oldest of the
     unbroken run of its rows. A time that does not read is after `at`: the end decides, as before the hold."""
     from . import contributions  # noqa: PLC0415 -- it imports this module
 
@@ -2219,30 +2219,22 @@ def _ended_after(connection, item: int, at: str) -> bool:
         return False  # not reached: `_pull_waits` holds on a link that does not read
     if url is None:
         return False
+    # The three sources are read together, not first hit wins: an old end in one must not hide a later open read
+    # in another (a reopening no note recorded, a shadow not yet synced), or the claim would hold for ever.
+    seen = [(note["state"], note["at"]) for note in contributions.lane_notes(connection, item, url)]
+    seen += [(read(row["body"], "observation", "state"), row["timestamp"]) for row in connection.execute(
+        "SELECT timestamp, body FROM state WHERE kind = 'checkpoint' AND key = ?",
+        ("contribution:" + contributions._key("github:" + url),))]
+    ended = ("merged", "closed")
+    if any(state is not None and state not in ended and after(stamp) for state, stamp in seen):
+        return True  # seen open after `at`, and ended now (`_pull_waits`): it ended after `at`
     times = contributions._shadow_times(connection, url)
     closed = next((stamp for stamp in (times.get("merged_at"), times.get("closed_at")) if zoned(stamp)), None)
     if closed:
         return after(closed)
-
-    def seen_open(seen) -> tuple[bool, str | None]:
-        """Whether `seen`, newest first, ends in merged or closed; and when the record before that run read the
-        pull request open. A first record is when the store saw it, not when it ended: a pull request linked
-        already closed, or a late sync's first read, dates no end; one seen open after `at` ended after it."""
-        seen = list(seen)
-        if not seen or seen[0][0] not in ("merged", "closed"):
-            return False, None
-        return True, next((stamp for state, stamp in seen if state not in ("merged", "closed")), None)
-
-    ended, opened = seen_open((note["state"], note["at"])
-                              for note in reversed(contributions.lane_notes(connection, item, url)))
-    if not ended:
-        ended, opened = seen_open((read(row["body"], "observation", "state"), row["timestamp"]) for row in
-                                  connection.execute("SELECT timestamp, body FROM state WHERE kind = 'checkpoint' "
-                                                     "AND key = ? ORDER BY id DESC",
-                                                     ("contribution:" + contributions._key("github:" + url),)))
-    if not ended:
-        return True  # nothing records the end `_pull_waits` read: it decides, as before the hold
-    return opened is not None and after(opened)
+    # A record of the end is when the store first saw it, not when it happened (a pull request linked already
+    # closed, a late sync's first read): it dates nothing. With no record at all, the end decides, as before.
+    return not any(state in ended for state, _stamp in seen)
 
 
 def _pull_url(connection, item: int) -> str | None:
