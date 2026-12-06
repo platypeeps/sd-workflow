@@ -1223,6 +1223,10 @@ class SharedReview:
         carried = self.state.get("review_carry_forward") or {}
         if not carried.get("hotfix") or self.hot():
             return
+        if not carried.get("to") or carried.get("to") != self.state.get("reviewed_head"):
+            # A later head passed its own review: its clearance stands, and only the stale record goes.
+            self.save(review_carry_forward=None)
+            return
         print(f"sd-ship: the hotfix carry to {str(carried.get('to') or '')[:12]} lapsed: the item is no longer a "
               "hotfix, so that head is reviewed", file=sys.stderr)
         self.save(reviewed_head=None, review_carry_forward=None, review_clearance=None)

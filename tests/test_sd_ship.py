@@ -7580,6 +7580,40 @@ roles:
         self.assertTrue(calls.exists(), "no reader reviewed the head the lapsed carry covered")
         self.assertIsNone(self.operation().check_review(head))
 
+    def test_off_keeps_the_review_of_a_newer_head_that_passed_on_its_own(self):
+        """Review of sd:12719 round 3: A reviewed; while hot, its review carried to the clean merge B; commit C was
+        then reviewed on its own, which kept B's carry record. After Off, the lapsed carry cleared C's clearance
+        and prepare refused: this head was already reviewed. Only the stale record goes now."""
+        from sd_db.writes import set_item_fields
+        self.remote.commit_on("main", "shared\n\nAuthored-with: human", files={"shared.py": self.SHARED})
+        top = self.SHARED.replace("top = 1", "top = 2")
+        calls = self.tiered_branch({"shared.py": top})
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(self.prepare()["phase"], "ready_to_send")
+        self.mark_hot()
+        self.remote.commit_on("main", "main work\n\nAuthored-with: human",
+                              files={"shared.py": self.SHARED.replace("bottom = 1", "bottom = 2")})
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            self.assertEqual(self.prepare("--catch-up")["phase"], "ready_to_send", said.getvalue())
+        self.assertIn("lead review reused across a clean merge of main: ", said.getvalue())
+        (self.root / "shared.py").write_text((self.root / "shared.py").read_text().replace("line3 = 3", "line3 = 33"))
+        _git(self.root, "commit", "-qam", "fix C\n\nAuthored-with: human")
+        head = _git(self.root, "rev-parse", "HEAD")
+        calls.unlink(missing_ok=True)
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            self.assertEqual(self.prepare()["phase"], "ready_to_send", said.getvalue())
+        self.assertTrue(calls.exists(), "C was not reviewed on its own")
+        state = self.operation().state
+        self.assertEqual((state["reviewed_head"], state["review_carry_forward"]["hotfix"]), (head, True))
+        calls.unlink()
+        set_item_fields(self.connection, self.item, fields=None)
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            self.assertEqual(self.prepare()["phase"], "ready_to_send", said.getvalue())
+        self.assertFalse(calls.exists(), "C's own pass was reviewed again")
+        state = self.operation().state
+        self.assertEqual((state["reviewed_head"], state.get("review_carry_forward")), (head, None))
+        self.assertIsNone(self.operation().check_review(head))
+
     def test_a_hot_items_conflicted_merge_gets_a_full_review(self):
         """Failure table: a merge whose conflict was resolved by hand is no clean merge, hot or not."""
         calls = self.lead_reviewed_branch()
