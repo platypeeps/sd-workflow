@@ -1419,6 +1419,29 @@ class RefreshedReports(WritingCase):
                 self.refused(name, "is not a plain file")
                 (self.folder / f".{name}.refresh").unlink()
 
+    def test_a_candidate_with_no_report_body_is_refused(self):
+        """Lane review of build/sd-3113: a candidate empty once its stamp and any reconcile note are stripped was
+        installed as research, and a stamp-only fact-check ledger recorded a passing gate. Each is refused before
+        the verdict or the report moves."""
+        drafted = self.index.read_text()
+        gates = lambda: json.loads(self.db.execute(  # noqa: E731
+            "SELECT fields FROM item WHERE id=?", (self.item,)).fetchone()["fields"]).get("writing_gates")
+        for case, name, body, stamp, digest in (
+                ("(a) empty undrafted research", "research.md", "", False, ""),
+                ("(a) whitespace undrafted research", "research.md", "\n  \n", False, ""),
+                ("(b) stamp-only drafted research", "research.md", "", True, None),
+                ("(b) stamp and reconcile note only", "research.md",
+                 "## Reconciled with the draft — 2026-12-04\n\nSourced.\n", True, None),
+                ("(c) stamp-only fact-check", "fact-check.md", "\n", True, None)):
+            with self.subTest(case=case):
+                self.index.write_text(drafted if digest is None else drafted.split("## Draft", 1)[0] + "Notes only.\n")
+                before = gates()
+                self.candidate(name, body, stamp=stamp)
+                self.refused(name, "holds no report", digest=digest)
+                self.assertEqual(gates(), before)
+                (self.folder / f".{name}.refresh").unlink()
+        self.index.write_text(drafted)
+
     def test_research_with_no_draft_installs_unstamped_and_only_while_no_claim_owns_the_piece(self):
         drafted = self.index.read_text()
         self.index.write_text(drafted.split("## Draft", 1)[0] + "Notes only.\n")

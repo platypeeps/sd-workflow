@@ -362,6 +362,10 @@ def _read(reviewed: str | None, snapshot: dict, artifact: str) -> tuple[str | No
     return digest, True
 
 
+#: A reconcile's note, which `reconcile_companion` appends under this heading: no report body of its own.
+_RECONCILED_NOTE = re.compile(r"(?ms)^## (?:Reconciled with the draft|Resolution ledger)\b.*?(?=^## |\Z)")
+
+
 def _refreshed(snapshot: dict, artifact: str, row, *, bound: bool = True) -> Path:
     """The report a refresh session left to be accepted, `.<report>.refresh` beside the report; refused when absent.
 
@@ -381,6 +385,11 @@ def _refreshed(snapshot: dict, artifact: str, row, *, bound: bool = True) -> Pat
         text = data.decode("utf-8")
     except UnicodeDecodeError as error:
         raise WorkflowError(f"{path.name} is not UTF-8 text; remove it, then record again") from error
+    # A run that wrote only its stamp, or a reconcile note, left no report: installed, it would read as research, and
+    # a stamp-only ledger would record a passing fact-check gate (build/sd-3113 lane review).
+    if not _RECONCILED_NOTE.sub("", STAMP.sub("", text)).strip():
+        raise WorkflowError(f"{path.name} holds no report, only its stamp; nothing was recorded or stamped. "
+                            "Remove it, then refresh again")
     if bound:
         stamped = _STAMP_LINE.search(text)
         if stamped and stamped.group(1) != snapshot["digest"]:
