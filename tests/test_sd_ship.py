@@ -4385,6 +4385,22 @@ roles:
         self.assertEqual(ship.clean_up_merged(self.root, "nextbak", head)["kept"].get(str(kept)),
                          "it holds ignored notes.tsbuildinfo.bak")
 
+    def test_a_merge_cleanup_finishes_a_removal_git_stopped_at_a_read_only_folder(self):
+        """sd:11506. `git worktree remove` deleted the tracked files, stopped at a read-only folder in
+        `target/` and dropped its entry, so the merge left a half tree behind."""
+        head = _git(self.root, "rev-parse", "HEAD")
+        with (self.root / ".git/info/exclude").open("a") as stream:
+            stream.write("target/\n")
+        tree = self.merged_worktree("readonly")
+        locked = tree / "target/debug/locked"
+        locked.mkdir(parents=True)
+        (locked / "build.o").write_text("object")
+        locked.chmod(0o555)
+        self.addCleanup(lambda: locked.exists() and locked.chmod(0o755))
+        self.assertEqual(ship.clean_up_merged(self.root, "readonly", head),
+                         {"removed": [str(tree), "readonly", "origin/readonly"], "kept": {}})
+        self.assertFalse(tree.exists())
+
     def test_a_merge_cleanup_keeps_an_ignored_directory_named_like_typescript_build_state(self):
         """sd:10985 review. The suffix names a file TypeScript writes; a directory that only ends in it
         holds whatever the builder put there, at the top or below a folder, and keeps the worktree."""
@@ -9737,6 +9753,23 @@ roles:
         self.assertIn(tip, landed["reason"])
         self.assertEqual([call for call in self.remote.calls if call.method == "PUT"], [])
         self.assertEqual(_git(self.remote.path, "rev-parse", "main"), main)
+
+    def test_land_train_under_a_declared_gap_in_a_ci_local_repo_needs_no_actions_run(self):
+        """sd:12267: the train left the adapter at ci='github', so every_check
+        asked a `ci = local` repository for Actions runs it never makes."""
+        tip = self.joined_tip()
+        self.remote.protection = None
+        set_declaration(self.connection, str(self.operator), "status", DeclaredGapCase.DECLARATION)
+        patcher = patch.object(ship.sd_lib, "repo_ci", lambda connection, root: "local")
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.double.workflow_runs = []
+        self.double.statuses = [{"context": "sd/local-gate", "state": "success", "sha": tip,
+                                 "creator": {"login": "fixture"}}]
+        with patch.object(ship.GitHub, "expected_workflows",
+                          lambda api, head: [(".github/workflows/tests.yml", "Tests")]):
+            landed, _ = self.landed_by_lane(tip)
+        self.assertEqual(landed["status"], "merged", landed.get("reason"))
 
     def test_land_train_that_github_refuses_lands_nothing(self):
         tip = self.joined_tip()

@@ -29,10 +29,19 @@ Budget: about 45 minutes. Follow `references/decide-ask-record.md` to decide, as
    - Nothing it needs is missing (the item it waits on is done, the date has passed, the measurement now passes), and no operator keep-parked ruling in its notes and no operator pause of its repository (`sd builds pickup` lists them) holds it: unpark it if parked (`sd task edit N --unpark`), and set it ready (`sd task status N ready`).
      Add `--if-revision <revision>` to the item's first write, the `revision:` line of the `sd task show N` you decided from:
      a refusal means the item changed since, so read it again and decide again.
-   - A suggested planning item that waits on nothing (no unfinished waits-on item, no future date, no failed review or build) and that a build can finish unattended: set it ready (`sd task status N ready`), with `--if-revision` as above, so step 3 builds it.
+   - Every planning item a build can finish unattended, suggested or not, with no failed review or build and no hold its notes or fields name (a future date, a measurement, a waits-on item it lacks, an operator ruling to wait): set it ready (`sd task status N ready`), with `--if-revision` as above, so step 3 builds it.
+     Record its holds first: a waits-on item that a note names, or a lane or building branch its change touches, goes on with `--blocked-by` before the ready move, or auto-pickup can take it in between; name every item `sd task show N` lists under `waits on:` plus the new one, as `--blocked-by` replaces the set.
+     Each write moves the revision: take `--if-revision` from the `revision:` line the last write printed.
+     In a repository step 0 holds, set nothing ready until step 4's answers: auto-pickup takes a ready item without that hold.
      A build can finish it when it has a concrete acceptance check, a runnable kind (code or docs in a repository, not a chore or an outside party's step), no open question and no new spend,
      and its repository runs on this machine's lanes, is not paused by the operator, and its `runner_merge` is not `manual` (`sd-db repo list`).
-     Leave any other one planning, with a note naming what it still lacks; auto-pickup takes ready items only.
+     One that lacks only the acceptance check: draft one from its title, its notes and the code it names, a falsifiable test a builder can write fail-first,
+     record it with `sd task note N $'Check: <the check>\nReason: <reason>' --kind decision` as a routine ruling for the report's veto table, then set it ready.
+     The note moves the item's revision: take `--if-revision` from the `revision:` line the note write prints, not the earlier read.
+     The note is where the check lives, as the builder reads it with `sd task show N`: a body edit refuses every kind but task and followup.
+     Keep the `$'...'` quoting and write each `\` in the text as `\\` and each `'` as `\'`: inside double quotes a backtick or `$(` in a check runs as a command.
+     One whose only hold is an unfinished waits-on item is set ready too, its `waits on:` line kept: no press or auto-pickup builds it before that item is done, and auto-pickup takes it once it is; the one exception is a queued written design, which rides the item's bundle, so the two build together.
+     Leave planning only an item with an open question, new spend, an operator-only step, a date or measurement hold, or no runnable kind, with a note naming which; auto-pickup takes ready items only.
    - It failed review or a build: fix it or split it, then retry it with `sd builds build N`, the dashboard's Retry; do not set it ready first, which would start a fresh build.
      Past round 3, or parked or blocked by the round cap, record fix, file or reject for each build or review blocker with `sd task note N "<fix, file or reject: reason>" --kind decision`,
      name the blockers' class in a note the retried builder reads with `sd task show N`, and ask in it for a class pass: every instance of that class, enumerated from the code.
@@ -67,7 +76,7 @@ Budget: about 45 minutes. Follow `references/decide-ask-record.md` to decide, as
      A member of a live bundle waits for its run to end, with a note naming that run.
    - A filed advisory item: if it touches a branch still in the lane or building, it waits on that item: `sd task edit N --blocked-by K ... --blocked-by M`,
      naming every item `sd task show N` lists under `waits on:` plus M, as `--blocked-by` replaces the set.
-     One that waits on nothing is decided as a suggested planning item above: set ready and built in step 3, or left planning with a note naming what it lacks.
+     One that waits on nothing is decided as a planning item above: set ready and built in step 3, or left planning with a note naming what it lacks.
    - An advisory finding no item holds yet: file it as an item for the repo's next PR, with that file's filing command and `--ref advisory:<date>:<slug>`, or close it with a reason a reader can check. Never treat one as a blocker.
    - It waits on a reply to a nudge (a Slack DM or channel, a mail thread): read every message since the nudge, top-level and in threads, before you call it unanswered.
      In Slack, read the conversation with `slack_read_channel`, `oldest` set to the nudge's timestamp, then each thread it shows: a top-level DM reply sat unread 14 days while two triages read only the nudge's thread.
@@ -97,7 +106,7 @@ Budget: about 45 minutes. Follow `references/decide-ask-record.md` to decide, as
    Then one table: item, kind (item, parked, build, lane entry, advisory, question), old state, park reason, new state, build, reason.
    Then an unstick table for every item of these repos that will not build tonight: item, holds on (a lane entry, an item, a round cap, a ruling, the load, the operator), the next action, who does it (lane, auto-pickup, this session, operator) and when, in the local zone.
    Order it so the lane entries that free the most waiting items come first.
-   Under it, put the veto table, naming each advisory item left planning and why, and the line `RESULT: filed <n>, built <n>, asked <n>`.
+   Under it, put the veto table, naming each advisory item left planning and why and each acceptance check this run drafted, and the line `RESULT: filed <n>, built <n>, asked <n>`.
 
 ## Park review
 
