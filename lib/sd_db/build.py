@@ -1641,10 +1641,12 @@ def queue_again(connection, items: list[int], *, who: str, finding: str = "",
                     if _waiting(connection, _sent_back(connection, state["run"])):
                         raise  # a Fix that waits on a dependency is no fresh Build either
                     members = []
-                    # Its lead rides another lane entry after a hand split: this item builds alone, fresh, its
-                    # in_progress the failed bundle's, not that entry's (sd:12374).
-                    # Its lead's own entry holds its work, live or waiting on Retry (`held_elsewhere`).
-                    if (held_elsewhere(connection, state["item"], state["run"]["branch"])
+                    # A member of it left after a hand split, its lead or another (`left_bundle`): this item builds
+                    # fresh on a new branch, its in_progress the failed bundle's, not that entry's (sd:12374). Fix
+                    # refuses such a bundle and names this Build (lead review round 4 of sd:12374).
+                    if (any(left_bundle(connection, member["item"], state["run"]["branch"])
+                            for member in _members(connection, state["run"]["build"], "done")
+                            if member["item"] != item)
                             and not rides_elsewhere(connection, item, state["run"]["branch"])):
                         split_off[item] = state["run"]["branch"]
                 if item in [member["item"] for member in members]:
@@ -4162,12 +4164,23 @@ def held_elsewhere(connection, item: int, branch: str) -> bool:
     hub's first row). On `branch` itself it is the bundle's, and nothing elsewhere holds: an older entry on another
     branch ended before it. Elsewhere it holds while live, failed or skipped, waiting on its Retry or Fix. An
     entry whose branch does not read counts as elsewhere (fails closed)."""
+    return _newest_elsewhere(connection, item, branch) in LANE_HOLDS
+
+
+def left_bundle(connection, item: int, branch: str) -> bool:
+    """Whether `item` left the bundle on `branch` for a lane entry of its own: one that holds its work
+    (`held_elsewhere`), or one that merged it (lead review round 4 of sd:12374)."""
+    return _newest_elsewhere(connection, item, branch) in (*LANE_HOLDS, "merged")
+
+
+def _newest_elsewhere(connection, item: int, branch: str) -> object:
+    """The status of `item`'s newest uncancelled lane entry when that entry is on a branch other than `branch`,
+    else None."""
     standing = [entry for _key, _first, entry in reads.item_lane_entries(connection, item)
                 if entry.get("status") != "cancelled"]
-    if not standing:
-        return False
-    newest = standing[-1]
-    return newest.get("branch") != branch and newest.get("status") in LANE_HOLDS
+    if not standing or standing[-1].get("branch") == branch:
+        return None
+    return standing[-1].get("status")
 
 
 def _send_back(connection, members: list[dict], finding: str, stamp: str, *, who: str, why: str, result: str,
