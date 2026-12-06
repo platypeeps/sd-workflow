@@ -504,8 +504,9 @@ class GitHub:
         """
         declaration, where = self.declared_gap(head), sd_lib.ACKNOWLEDGEMENT_SOURCE
         read = self.rulesets_observed(base)
-        if read["error"]:
-            raise Refusal(read["error"], next_action="Restore read access to the repository's rulesets, then retry merge.")
+        if read["error"]:  # a 5xx is GitHub's fault, the lane's to retry, as under `gate` (sd:12215)
+            raise Refusal(read["error"], **transient_fields(read["error"]),
+                          next_action="Restore read access to the repository's rulesets, then retry merge.")
         synthesized = sd_protection.synthesize(read["rules"], read["rulesets"])
         if synthesized is not None:
             if declaration is not None:
@@ -516,7 +517,8 @@ class GitHub:
         status, branch = self.api_status(f"{self.prefix}/branches/{quote(base, safe='')}")
         enabled = self.classic_enabled(branch) if status == 200 else None
         if enabled is None:
-            raise Refusal(f"branch protection could not be observed: the read of {base} did not say (HTTP {status})")
+            text = f"branch protection could not be observed: the read of {base} did not say (HTTP {status})"
+            raise Refusal(text, **transient_fields(text))
         if declaration is not None and enabled:
             raise Refusal(f"{where} declares main unprotected, but classic protection gates it; the declaration "
                           "does not match the observed state")

@@ -11008,6 +11008,28 @@ class DeclaredGapCase(unittest.TestCase):
         self.double.branch_refusal = RemoteRefusal(502, "bad gateway")
         self.refuse("could not be observed")
 
+    def test_a_push_only_read_github_failed_is_retryable(self):
+        """sd:12222 review: `push_gate` refused a 5xx on its ruleset or branch read as a policy block, so
+        the lane did not retry GitHub's fault in place as it does under `gate` (sd:12215). A 4xx stays a
+        block."""
+        import sd_ship_workflow
+        for read, status, transient in (("rules", 502, True), ("rules", 404, False),
+                                         ("branch", 502, True), ("branch", 403, False)):
+            with self.subTest(read=read, status=status):
+                self.push_only(rules=False, classic=self.CLASSIC)
+                route = self.double._route
+                def failing(method, path, body, route=route, read=read, status=status):
+                    if read == "rules" and method == "GET" and "/rules/branches/" in path:
+                        raise RemoteRefusal(status, "Bad Gateway" if status >= 500 else "Not Found")
+                    return route(method, path, body)
+                if read == "branch":
+                    self.double.branch_refusal = RemoteRefusal(status, "Forbidden" if status < 500 else "Bad Gateway")
+                with patch.object(self.double, "_route", failing):
+                    refusal = self.refuse(f"HTTP {status}")
+                self.assertEqual(sd_ship_workflow.transient_github(
+                    {"ok": False, "error": str(refusal), "workflow": refusal.workflow}), transient)
+            self.restart()
+
     def test_a_push_only_token_reads_the_documented_branch_response(self):
         """sd:12222 review at 661c06aaa: GitHub's documented Get-a-branch body has `protected` and a
         `protection` object with no `enabled`; it is an answer, not a failed read."""
