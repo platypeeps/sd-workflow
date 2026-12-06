@@ -471,15 +471,30 @@ class Enqueue(Lane):
                                                  "closes": 5})
         self.assertEqual(added["position"], 1)
 
-    def mark_hot(self, *items: int) -> None:
+    def mark_hot(self, *items: int, mark: str = "hot") -> None:
         import sd_db
         from sd_db import workflow
         connection = sd_db.connect(home=self.tmp)
         try:
             for item in items:
-                workflow.edit_item(connection, item, {"hotfix": "hot"}, who="t")
+                workflow.edit_item(connection, item, {"hotfix": mark}, who="t")
         finally:
             connection.close()
+
+    def test_an_entry_whose_hotfix_was_turned_off_no_longer_leads(self) -> None:
+        """Review of sd:12719, class pass: the lane read an earlier entry's saved mark, so after Off it still led
+        and a later hot entry queued behind it. The marks are read when the entry is placed."""
+        items = self.register_items(3)
+        self.mark_hot(items[0])
+        queue = self.store()
+        for number, item in enumerate(items[:2]):
+            sd_lane.add_entry(queue, {"id": f"p{number}", "status": "pending", "item": item, "branch": f"b{item}"})
+        self.mark_hot(items[0], mark="off")
+        self.mark_hot(items[2])
+        sd_lane.add_entry(queue, {"id": "p2", "status": "pending", "item": items[2], "branch": f"b{items[2]}"})
+        rows = [row for row in self.entries() if row["status"] == "pending"]
+        self.assertEqual([row["item"] for row in rows], [items[2], items[0], items[1]])
+        self.assertEqual([row.get("hotfix") for row in rows], ["hot", None, None])
 
     def test_hot_entries_go_first_behind_a_running_one_in_enqueue_order(self) -> None:
         """Failure table, enqueue to top: two hot entries keep their enqueue order, ahead of the plain pending

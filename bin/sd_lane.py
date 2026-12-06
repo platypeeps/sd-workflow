@@ -777,13 +777,14 @@ def add_entry(queue: Queue, entry: dict[str, Any],
     `guard` reads the entries, `check(connection)` the hub database (`update`). An entry whose item carries a
     hotfix mark, read in the same transaction, records it and goes first among the pending entries, behind the
     hot entries already there in their order (`place_hot`); a running entry is not pending and keeps its claim.
+    Every pending entry's mark is read again there, so one whose mark was turned off no longer leads.
     """
-    marked: dict[str, str | None] = {}
+    hub: dict[str, Any] = {}
 
     def read_mark(connection: Any) -> None:
         if check is not None:
             check(connection)
-        marked["hotfix"] = hotfix_mark(connection, entry["item"])
+        hub["connection"] = connection
 
     def append_last(entries: list[dict[str, Any]]) -> dict[str, Any]:
         if guard is not None:
@@ -793,25 +794,29 @@ def add_entry(queue: Queue, entry: dict[str, Any],
         for row in entries:  # an unsettled train of the item's earlier entry guards this one now (sd:9923)
             if row.get("item") == entry["item"] and TRAIN_SENT in row:
                 entry[TRAIN_SENT] = row.pop(TRAIN_SENT)
-        entry.pop("hotfix", None)
-        if marked.get("hotfix"):
-            entry["hotfix"] = marked["hotfix"]
         entries.append(entry)
+        pending = [row for row in entries if row.get("status") == "pending"]
+        marks = hotfix_marks(hub["connection"], [row.get("item") for row in pending])
+        for row in pending:
+            row.pop("hotfix", None)
+            if marks.get(row.get("item")):
+                row["hotfix"] = marks[row.get("item")]
         if entry.get("hotfix"):
             place_hot(entries, entry)
         return entry
     return update(queue, append_last, read_mark)
 
 
-def hotfix_mark(connection: Any, item: Any) -> str | None:
-    """The item's hotfix mark, `hot` or `super`, from the hub's item row; None for no row or no mark.
-
-    A read that fails raises, as every hub read in the transaction does: the entry is not queued."""
+def hotfix_marks(connection: Any, items: list[Any]) -> dict[int, str]:
+    """Each item's hotfix mark, `hot` or `super`, from the hub's item rows; an item with no row or no mark is
+    absent. A read that fails raises, as every hub read in the transaction does: the entry is not queued."""
     require_sd_db()
     from sd_db.workflow import item_hotfix  # noqa: PLC0415
 
-    row = connection.execute("SELECT fields FROM item WHERE id = ?", (item,)).fetchone()
-    return None if row is None else item_hotfix(row)
+    ids = sorted({item for item in items if type(item) is int})
+    rows = connection.execute(f"SELECT id, fields FROM item WHERE id IN ({', '.join('?' for _ in ids)})",
+                              ids).fetchall() if ids else []
+    return {row["id"]: mark for row in rows if (mark := item_hotfix(row))}
 
 
 def place_hot(entries: list[dict[str, Any]], entry: dict[str, Any]) -> None:
