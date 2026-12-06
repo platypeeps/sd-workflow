@@ -331,6 +331,20 @@ class OneStatementOfTheRule(unittest.TestCase):
         self.assertNotIn("concern ledger", agents)
 
 
+class AgentsMdStaysLocal(unittest.TestCase):
+    """AGENTS.md keeps repo facts; the operator's global block owns the rest (sd:12340)."""
+
+    # Copies of the global "Parallel work" worktree rule (system sd:11322).
+    GLOBAL_COPIES = ("§ Parallel work", "make changes in a worktree")
+
+    def test_agents_md_is_under_its_cap_and_copies_no_global_rule(self):
+        text = (REPO_ROOT / "AGENTS.md").read_text(encoding="utf-8")
+        self.assertLess(len(text.splitlines()), 150)
+        for phrase in self.GLOBAL_COPIES:
+            with self.subTest(phrase=phrase):
+                self.assertFalse(phrase in text, f"AGENTS.md copies a global rule: {phrase!r}")
+
+
 class ConditionalObligations(unittest.TestCase):
     """Criterion 8: the ledger and the sweep are gated on a `sensitive` path."""
 
