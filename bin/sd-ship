@@ -1357,7 +1357,7 @@ class Ship(SharedReview):
 
     def open_pull_number(self) -> int | None:
         """The one open pull request from this branch of this repository, or None."""
-        pulls = self.api.pages(f"{self.api.prefix}/pulls?state=open&head={quote_branch(self.repository, self.branch)}")
+        pulls = self.api.pages(f"{self.api.prefix}/pulls?state=all&head={quote_branch(self.repository, self.branch)}")
         numbers = [pull.get("number") for pull in pulls
                    if pull.get("state") == "open" and pull.get("head", {}).get("ref") == self.branch
                    and str(pull.get("head", {}).get("repo", {}).get("full_name", "")).lower() == self.repository]
@@ -3780,57 +3780,54 @@ class Ship(SharedReview):
         if (str(pull.get("html_url", "")).lower() != reference["url"] or pull.get("base", {}).get("ref") != reference["base"]
                 or pull.get("head", {}).get("sha") != self.state.get("reviewed_head")):
             raise Refusal("remote PR differs from the prepared receipt")
-        if self.drop_closed(pull):
-            return self.result("dropped", merged=False, observed_only=True, verified=False,
-                               remote_state=pull.get("state"), receipt=self.receipt_view())
         if pull.get("merged") is True:
             return self.result("merged", merged=True, observed_only=True, verified=False,
                                merge_commit=pull.get("merge_commit_sha"), receipt=self.receipt_view())
         return self.result("ready_to_send", merged=False, observed_only=True, verified=False,
                            remote_state=pull.get("state"), receipt=self.receipt_view())
 
-    def drop_closed(self, pull: dict) -> bool:
-        """Drop an idle old-shape item receipt whose pull request GitHub reads closed and unmerged (sd:12323).
+    def drop_closed(self) -> bool:
+        """Drop an idle old-shape item receipt once every pull request from its branch is closed for good (sd:12323).
 
-        Clean break 2 deletes the readers such a receipt needs. The drop
-        acts on this call's own GitHub read, never a stored one: a reading
-        kept for the nightly prune let a reopened pull request lose its
-        receipt (review of build/sd-3206). A receipt written in the last
-        `STALE_KEY_AGE` stays, and so does one whose pull request GitHub
-        closed in that time: the operator has that long to reopen it. So
-        does one whose branch has an open replacement pull request. A merged pull request is reconcile's to
-        record, and a no-item record is not a receipt. Observe reads
-        through a read-only connection, so a read verb never rebinds (pack
-        sd:7576); the drop opens its own writer.
+        Clean break 2 deletes the readers such a receipt needs. Reconcile
+        runs this under the ship lock on its writer; observe stays read-only
+        (triage 2026-12-07). It acts on this call's own GitHub reads, never a
+        stored one: a reading kept for the nightly prune let a reopened pull
+        request lose its receipt. The receipt sat `STALE_KEY_AGE`, and every
+        pull request from the branch, the receipt's own and any replacement
+        that would bind it at its next prepare (`matching("open")`), reads
+        closed, unmerged, by a `closed_at` older than that: any one open,
+        merged, closed since or of no readable time keeps it, as one may
+        still reopen. A merged one is reconcile's to record, and a no-item
+        record is not a receipt.
         """
         sd_lib.import_sd_db()  # main() resolved it already; this keeps the gateway's order visible here
         from sd_db import retention
-        from sd_db.database import Patient, connect
 
-        if (pull.get("state") != "closed" or pull.get("merged") is not False or not self.key.startswith("ship:")
-                or not self.store.old_shape(self.state)):
+        reference = self.state.get("pull_request") or self.state.get("opened_pull_request")
+        if not reference or not self.key.startswith("ship:") or not self.store.old_shape(self.state):
             return False
         cutoff = datetime.now(timezone.utc) - retention.STALE_KEY_AGE
-        # GitHub's own closing time, from this read: a pull request closed in the last `STALE_KEY_AGE`, or with
-        # no readable time, may still be reopened, and its receipt holds the review history (round 4).
-        closed_at = pull.get("closed_at")
-        try:
-            closed = datetime.fromisoformat(closed_at.replace("Z", "+00:00")) if isinstance(closed_at, str) else None
-        except ValueError:
-            closed = None
-        if closed is None or closed.tzinfo is None or closed >= cutoff:
+
+        def gone(pull: object) -> bool:
+            if not isinstance(pull, dict) or pull.get("state") != "closed" or pull.get("merged") \
+                    or pull.get("merged_at") is not None:
+                return False
+            closed_at = pull.get("closed_at")
+            try:
+                closed = datetime.fromisoformat(closed_at.replace("Z", "+00:00")) if isinstance(closed_at, str) else None
+            except ValueError:
+                return False
+            return closed is not None and closed.tzinfo is not None and closed < cutoff
+
+        pull = self.api.pull(reference["number"])
+        if str(pull.get("html_url", "")).lower() != reference["url"] or not gone(pull):
             return False
-        # An open replacement from this branch binds this receipt at its next prepare (`matching("open")`), so
-        # the closed one's state is not the branch's (review of build/sd-3206, round 5). A failed read refuses.
-        pulls = self.api.pages(f"{self.api.prefix}/pulls?state=open&head={quote_branch(self.repository, self.branch)}")
-        if any(isinstance(other, dict) and other.get("head", {}).get("ref") == self.branch for other in pulls):
+        # Every state, not only open: a replacement closed this month can still reopen (triage 2026-12-07).
+        pulls = self.api.pages(f"{self.api.prefix}/pulls?state=all&head={quote_branch(self.repository, self.branch)}")
+        if not all(gone(other) for other in pulls):
             return False
-        before = cutoff.isoformat(timespec="seconds")
-        writer = Patient(connect(self.database, write=True))
-        try:
-            return self.store.drop_idle(writer, self.key, self.revision, before=before)
-        finally:
-            writer.close()
+        return self.store.drop_idle(self.connection, self.key, self.revision, before=cutoff.isoformat(timespec="seconds"))
 
     def observe_command(self) -> str:
         """The command that prints this identity's ship receipt."""
@@ -3876,6 +3873,8 @@ class Ship(SharedReview):
         return reference, pull, commit
 
     def reconcile(self) -> dict:
+        if self.drop_closed():
+            return self.result("dropped", merged=False, receipt=self.receipt_view())
         reference, pull, commit = self.merged_pull()
         metadata = self.api.api(self.api.prefix)
         if metadata.get("default_branch") != reference["base"]:

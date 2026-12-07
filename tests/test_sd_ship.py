@@ -5205,66 +5205,89 @@ roles:
         self.assertEqual(_git(self.operator, "status", "--porcelain"), before_status)
         self.assertEqual(self.connection.execute("SELECT COUNT(*) FROM state").fetchone()[0], before_rows)
 
-    def test_observe_drops_an_idle_old_shape_receipt_whose_pull_request_reads_closed(self):
-        """sd:12323: observe drops an old-shape receipt when its own GitHub read says closed and unmerged, in
-        one transaction, and stores no reading: a stored one let a reopened pull request lose its receipt
-        (review of build/sd-3206). A current receipt, a receipt written in the last `STALE_KEY_AGE`, an open or
-        merged pull request, a no-item record and a receipt saved since the read all stay. So does one whose
-        pull request GitHub closed in the last `STALE_KEY_AGE`, by GitHub's own `closed_at`, or with no readable
-        `closed_at`: a closure the operator may still undo (review of build/sd-3206, round 4)."""
+    def test_observe_never_drops_a_receipt(self):
+        """Triage 2026-12-07 (sd:12323): observe is read-only, so an idle old-shape receipt whose pull
+        request GitHub closed long ago stays; `sd-ship reconcile` drops it."""
         self.prepare()
         key = self.operation("observe").key
         revision, state = receipts.read(self.connection, key)
+        old = receipts.save(self.connection, key, revision, {**state, "binding_manifest": {"schema": 1}})
+        self.connection.execute("UPDATE state SET timestamp = '2026-01-01T00:00:00+00:00' WHERE key = ?", (key,))
+        self.connection.commit()
+        self.remote.pull(1).state, self.remote.pull(1).closed_at = "CLOSED", "2026-01-01T00:00:00Z"
+        before = list(self.connection.iterdump())
+        result = self.cli("observe")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(json.loads(result.stdout)["phase"], "ready_to_send")
+        self.assertEqual(receipts.read(self.connection, key)[0], old)
+        self.assertEqual(list(self.connection.iterdump()), before, "observe writes nothing")
+
+    def test_reconcile_drops_an_idle_old_shape_receipt_whose_branch_pull_requests_all_closed(self):
+        """sd:12323: reconcile, a writing verb under the ship lock, drops an old-shape item receipt in one
+        transaction once every pull request from its branch reads closed, unmerged, by GitHub's `closed_at`
+        more than `STALE_KEY_AGE` ago, and the receipt sat that long. A current receipt, one written this
+        month, a pull request open, merged or closed recently or at an unreadable time, a replacement from
+        the branch open, merged or closed recently, a no-item record and a receipt saved since the read
+        all stay (triage 2026-12-07: keep it while a replacement can reopen)."""
+        self.prepare()
+        key = self.operation("reconcile").key
+        branch = self.operation("reconcile").branch
+        revision, state = receipts.read(self.connection, key)
         rows = lambda: self.connection.execute("SELECT COUNT(*) FROM state").fetchone()[0]  # noqa: E731
+        long_ago = "2026-01-01T00:00:00Z"
+        today = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
 
         def age():
             self.connection.execute("UPDATE state SET timestamp = '2026-01-01T00:00:00+00:00' WHERE key = ?", (key,))
             self.connection.commit()
 
-        def observed(shown, phase, closed_at="2026-01-01T00:00:00Z"):
-            self.remote.pull(1).state = shown
-            self.remote.pull(1).closed_at = closed_at if shown == "CLOSED" else None
-            result = self.cli("observe")
-            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertEqual(json.loads(result.stdout)["phase"], phase, shown)
-            return json.loads(result.stdout)
+        def close(pull, shown="CLOSED", closed_at=long_ago):
+            pull.state = shown
+            pull.closed_at = closed_at if shown == "CLOSED" else None
+
+        def reconciled(shown, closed_at=long_ago):
+            close(self.remote.pull(1), shown, closed_at)
+            result = self.cli("reconcile")
+            return result.returncode, json.loads(result.stdout)
+
+        def kept(why, shown="CLOSED", closed_at=long_ago):
+            code, answer = reconciled(shown, closed_at)
+            self.assertEqual(code, 3, answer)
+            self.assertNotEqual(answer.get("phase"), "dropped", why)
+            self.assertEqual(receipts.read(self.connection, key)[0], current, why)
 
         age()
-        before = rows()
-        observed("CLOSED", "ready_to_send")
-        self.assertEqual(rows(), before, "a current receipt stays")
-        old = receipts.save(self.connection, key, revision, {**state, "binding_manifest": {"schema": 1}})
-        observed("CLOSED", "ready_to_send")
-        self.assertEqual(receipts.read(self.connection, key)[0], old, "a receipt written this month stays")
+        current, before = revision, rows()
+        kept("a current receipt stays")
+        self.assertEqual(rows(), before)
+        current = receipts.save(self.connection, key, revision, {**state, "binding_manifest": {"schema": 1}})
+        kept("a receipt written this month stays")
         age()
-        observed("OPEN", "ready_to_send")
-        observed("MERGED", "merged")
-        self.assertEqual((rows(), receipts.read(self.connection, key)[0]), (before + 1, old))
-        today = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+        kept("an open pull request keeps it", "OPEN")
         for recent in (today, None, "soon", "2026-01-01T00:00:00", 20260101):
-            observed("CLOSED", "ready_to_send", closed_at=recent)
-            self.assertEqual(receipts.read(self.connection, key)[0], old, f"closed_at {recent!r} stays")
-        closed = {"state": "closed", "merged": False, "closed_at": "2026-01-01T00:00:00Z"}
-        operation = self.operation("observe")
+            kept(f"closed_at {recent!r} keeps it", closed_at=recent)
+        operation = self.operation("reconcile")
         operation.key = "ship-review-no-item:example"
-        self.assertFalse(operation.drop_closed(closed), "a no-item record stays")
-        stale = self.operation("observe")
-        newer = receipts.save(self.connection, key, old, {**state, "binding_manifest": {"schema": 1}, "note": "x"})
+        self.assertFalse(operation.drop_closed(), "a no-item record stays")
+        close(self.remote.pull(1))
+        stale = self.operation("reconcile")
+        current = receipts.save(self.connection, key, current, {**state, "binding_manifest": {"schema": 1}, "n": 1})
         age()
         with self.assertRaisesRegex(receipts.WorkflowError, "changed concurrently"):
-            stale.drop_closed(closed)
-        self.assertEqual(receipts.read(self.connection, key)[0], newer, "a receipt saved since the read stays")
-        # Review of build/sd-3206, round 5: an open replacement on the same branch binds this receipt at its
-        # next prepare, so the closed pull request's state is not the branch's.
-        replacement = self.remote.open_pull_request(self.operation("observe").branch, title="replacement")
-        observed("CLOSED", "ready_to_send")
-        self.assertEqual(receipts.read(self.connection, key)[0], newer, "an open replacement keeps the receipt")
-        replacement.state = "CLOSED"
-        dropped = observed("CLOSED", "dropped")
+            stale.drop_closed()
+        self.assertEqual(receipts.read(self.connection, key)[0], current, "a receipt saved since the read stays")
+        replacement = self.remote.open_pull_request(branch, title="replacement")
+        kept("an open replacement keeps it")
+        close(replacement, closed_at=today)
+        kept("a replacement closed this month can reopen, so it keeps it")
+        close(replacement, "MERGED")
+        kept("a merged replacement keeps it")
+        close(replacement)
+        code, dropped = reconciled("CLOSED")
+        self.assertEqual((code, dropped["phase"]), (0, "dropped"), dropped)
         self.assertIn("sd-ship prepare", dropped["workflow"]["next_action"], "a drop names the way back")
-        self.assertEqual(receipts.read(self.connection, key), (0, {}))
         self.assertEqual(self.connection.execute("SELECT COUNT(*) FROM state WHERE key = ?", (key,)).fetchone()[0], 0)
-        self.assertEqual(self.cli("observe").returncode, 3, "a second observe finds no receipt")
+        self.assertEqual(self.cli("reconcile").returncode, 3, "a second reconcile finds no receipt")
 
     def test_old_shape_reads_a_missing_manifest_as_old_only_after_a_review_dispatch(self):
         """Review of build/sd-3206, round 5: only a review dispatch stores `binding_manifest`, so a current
