@@ -3168,6 +3168,16 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         self.assertIn("working", out["R"]["after"])
         self.assertIn("parked", out["R"]["after"])
 
+    def test_a_press_on_a_count_releases_a_pressed_tile(self):
+        """Lead review of sd:12211: a Working tile pressed before a press on Parked's count kept showing Working rows
+        and hid the Parked rows the count selects; the count press releases the tile."""
+        made, answers = self.parked_answers(self.checkout)
+        count = ("const count = v => ELS['queue-filters'].listeners.click[0]({ target: { closest: s =>"
+                 " s === 'button[data-f=\"qshow\"]' ? { dataset: { v } } : s === '.n' ? {} : null } });")
+        out = self.run_view(self.TILE + " " + count + " open('system'); tile('system', 'working'); count('parked');"
+                            " R.only = kids();", search="?show=parked", answers=answers)
+        self.assertEqual(out["R"]["only"], ["parked"])
+
     def test_a_press_on_suggesteds_count_turns_all_items_off(self):
         """sd:12211 (operator 2026-12-04): with All items on, a press on Suggested's count shows suggested rows
         alone; All items and Parked go off, so no other item shows."""

@@ -1536,7 +1536,8 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
       const b = e.target.closest('button[data-f="qshow"]'); if (!b) return;
       const v = b.dataset.v;
       if (e.target.closest('.n')) {
-        qOnly = v; qShow.clear(); if (v !== 'advisory') qShow.add(v); qUrl();
+        // Lead review of sd:12211: a count press shows its type alone, so a pressed tile lets go.
+        qOnly = v; qTile = null; qShow.clear(); if (v !== 'advisory') qShow.add(v); qUrl();
         // Advisories is the setting row: on for its own count, off for another's.
         if ((v === 'advisory') === advOff()) advToggle();
         if (v === 'open' || !QV.tasks) loadQueue(); else qAdopt();
