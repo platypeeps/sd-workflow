@@ -1057,9 +1057,6 @@ class InterruptedRunTests(unittest.TestCase):
             self.assertRegex(output, r'File "[^"]*test_aaa_slow\.py", line \d+ in test_slow')
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 GH_CALLER = """import subprocess
 import unittest
@@ -1115,3 +1112,7 @@ class GhGuardTests(unittest.TestCase):
         run = self._run(GH_STUBBED)
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
         self.assertNotIn("real gh calls:", run.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()
