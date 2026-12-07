@@ -185,6 +185,8 @@ GATE_NOT_STARTED = "sd gate run: the command did not start (exit 125)"
 HUB_FAULTS = (remote.RemoteError, SchemaTooNew)
 #: The `sd-ship lane enqueue` refusal code of a hub that did not answer (`sd_ship_workflow.HUB_UNAVAILABLE`).
 HUB_UNAVAILABLE = "hub_unavailable"
+#: The `sd-ship lane enqueue` refusal code of a body with no failure table (`sd_lane.UNTABLED`, sd:12832).
+UNTABLED = "no_failure_table"
 #: How often a run asks `sd-ship lane enqueue` when each refusal is `HUB_UNAVAILABLE` (sd:11504): a hub drop
 #: ended two MWS runs blocked at enqueuing with their work done.
 ENQUEUE_TRIES = 3
@@ -3102,8 +3104,27 @@ class Supervisor:
             return [f"the title at {self.title} or the body at {self.body} is not UTF-8 text"]
         refused = self.checked(self.work, self.base(), head, title.strip(), body) if self.checked else []
         # What enqueue refuses `no_failure_table` comes back here first, before a review is spent (sd:12832).
-        rounds = untabled_rounds(self.db, [self.lead, *self.others], body)
+        # An unmanaged build reaches no lane, so nothing asks it for the table.
+        rounds = None if build.unmanaged(self.db, self.row["repo"]) else untabled_rounds(
+            self.db, self.delivering(head, body), body)
         return refused + self.untabled(head, body) + self.undesigned(head, body) + ([rounds] if rounds else [])
+
+    def delivering(self, head: str, body: str) -> list[int]:
+        """The items the lane's failure-table rule will read at enqueue (class pass of sd:12832): the members
+        the run delivers (`build.delivery_hold`), so not one the builder skipped or asked about, and each open
+        item outside the bundle a trailer cites, which the lane's merge closes, less those a `Refs:` line will
+        keep open (`outside`). Unread citations read as every member; `enqueuing` refuses those itself. A
+        citation only the lane reads (a review-fix line) comes back from its refusal (`enqueuing`)."""
+        members = [self.lead, *self.others]
+        cited = self.cited(self.work, self.base(), head, body)
+        if cited is None:
+            return members
+        delivered, asked, outside, _ = build.delivery_hold(self.db, self.row["build"], members, cited,
+                                                           self.row["asked_since"])
+        kept = {*members, *asked, *outside}
+        others = [item for item in sorted(cited) if item not in kept and self.db.execute(
+            "SELECT 1 FROM item WHERE id = ? AND status NOT IN ('done', 'cancelled')", (item,)).fetchone()]
+        return [*delivered, *others]
 
     def undesigned(self, head: str, body: str) -> list[str]:
         """The refusal for a design item the branch closes with no design.md of its own, or none (review of
@@ -3398,6 +3419,10 @@ class Supervisor:
                     raise Cancelled
                 raise Lost
         reason = answer.get("error") if isinstance(answer, dict) else "no JSON answer"
+        if isinstance(answer, dict) and answer.get("code") == UNTABLED:
+            # The lane read an item the precheck did not (`delivering`): the builder adds the table, as for a
+            # precheck refusal, and the head is reviewed again; nothing was queued (class pass of sd:12832).
+            return self.blocked_round([{"path": "enqueue check", "line": "-", "summary": str(reason)}], head)
         return self.finish("blocked", f"sd-ship lane enqueue refused: {reason}; see {out}")
 
     def hub_back(self) -> bool:

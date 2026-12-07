@@ -385,7 +385,7 @@ HANDED_BACK = "handed_back"
 ROUND_CAP, UNRULED = 3, "unruled_blockers"
 #: sd:12832. From `build_run.TABLE_ROUNDS` blocking review rounds of an item, enqueue and retry refuse a body with
 #: no failure table.
-UNTABLED = "no_failure_table"
+UNTABLED = "no_failure_table"  # `build_run.UNTABLED` is the same word: a build's enqueue reads it
 #: An entry on a build bundle's branch would deliver a member the operator cancelled on its own (sd:9222).
 MEMBER_LEFT = "member_cancelled_alone"
 #: A `Closes:` trailer cites a blocked item that no `--item` names and no `Refs:` keeps (sd:9918).

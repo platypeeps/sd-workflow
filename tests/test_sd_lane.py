@@ -826,6 +826,10 @@ class FailureTableAfterBlocking(Lane):
         self.assertEqual(caught.exception.code, sd_lane.UNTABLED)
         self.assertEqual([row["status"] for row in self.entries()], ["failed"])
 
+    def test_the_build_reads_the_refusal_code_the_lane_writes(self) -> None:
+        from sd_db import build_run
+        self.assertEqual(build_run.UNTABLED, sd_lane.UNTABLED)
+
     def test_prose_naming_the_columns_is_no_table(self) -> None:
         self.lane_rounds("blocking", "blocking")
         self.body.write_text("Step, state moved, failure, recovery, test: none apply.\n", encoding="utf-8")

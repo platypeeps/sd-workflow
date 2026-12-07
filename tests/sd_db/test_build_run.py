@@ -377,6 +377,10 @@ FAKE = textwrap.dedent('''
         except sd_ship_remote.Refusal as error:
             print(json.dumps({"ok": False, "error": f"{error}; nothing was queued"}))
             sys.exit(3)
+        if mode == "untabled":  # sd:12832: the lane's failure-table rule, for an item the precheck did not read
+            print(json.dumps({"ok": False, "code": "no_failure_table", "error": "sd:9 has had 2 blocking review "
+                              "rounds, and the body carries no failure table; nothing was queued"}))
+            sys.exit(3)
         if mode in ("hub_down", "refused"):  # sd:11504: a hub that dropped, or another refusal; nothing queued
             print(json.dumps({"ok": False, "error": "HubUnreachable: peer closed the session" if mode == "hub_down"
                               else "the fixture refuses", **({"code": "hub_unavailable"} if mode == "hub_down"
@@ -2578,6 +2582,60 @@ class Supervise(Case):
         self.assertEqual(len(self.calls("sd-review")), 2, "no third review ran")
         fix = self.calls("claude")[3]["argv"]
         self.assertIn("2 blocking review rounds", fix[fix.index("-p") + 1])
+
+    def lane_blocked_twice(self, item):
+        """Two blocking lane passes of `item`, in a ship receipt of an earlier branch."""
+        record_state(self.db, "checkpoint", key=f"ship:fixture/repo:old:{item}", body={
+            "item": item, "passes": [{"head": "a" * 40, "report": {"status": "blocking"}}] * 2})
+        self.db.commit()
+
+    def test_a_skipped_members_blocking_rounds_ask_no_table_of_the_work_that_ships(self):
+        """Class pass of sd:12832: the precheck reads the items enqueue delivers, not every member. A member
+        the builder skipped is not delivered, so its rounds refuse nothing."""
+        self.press(2)
+        self.write_pr()
+        self.lane_blocked_twice(self.items[1])
+        self.plan(claude=["skip"], sd_review=["clean"])
+        with mock.patch.object(build_run, "TABLE_ROUNDS", 2):
+            ended = self.supervisor().run()
+        self.assertEqual(ended.get("step"), "enqueued", ended)
+        self.assertEqual(len(self.calls("sd-review")), 1)
+
+    def cited_outside(self, status):
+        """A run whose branch also cites an item outside the bundle, in `status`, with two blocking rounds."""
+        self.press()
+        self.write_pr()
+        other = create_item(self.db, kind="task", title="Cited", repo=str(self.repo), status=status)
+        self.lane_blocked_twice(other)
+        self.plan(claude=["pass", "fix", "fix", "fix"], sd_review=["clean"])
+        with mock.patch.object(build_run, "TABLE_ROUNDS", 2):
+            return other, self.supervisor(cited=lambda *a, **k: ADAPTER.cited(*a, **k) | {other}).run()
+
+    def test_a_cited_item_outside_the_bundle_asks_for_the_table_before_review(self):
+        """Class pass of sd:12832: the lane closes an open item a trailer cites, and its table rule reads it;
+        so the precheck does too, before a review is spent."""
+        other, ended = self.cited_outside("in_progress")
+        self.assertNotEqual(ended.get("step"), "enqueued", ended)
+        self.assertEqual(self.calls("sd-review"), [], "no review ran")
+        fix = self.calls("claude")[1]["argv"]
+        self.assertIn(f"sd:{other} has had 2 blocking review rounds", fix[fix.index("-p") + 1])
+
+    def test_a_cited_done_item_outside_the_bundle_asks_for_no_table(self):
+        """The lane closes no done item, so its rounds refuse nothing."""
+        _, ended = self.cited_outside("done")
+        self.assertEqual(ended.get("step"), "enqueued", ended)
+
+    def test_an_enqueue_that_refuses_for_the_table_goes_back_to_the_builder(self):
+        """Class pass of sd:12832: the lane reads citations the precheck cannot (a review-fix line), so its
+        `no_failure_table` is a fix round for the builder, not a build blocked after a clean review."""
+        self.press()
+        self.write_pr()
+        self.plan(claude=["pass", "fix"], sd_review=["clean", "clean"], sd_ship=["default", "untabled"])
+        ended = self.supervisor().run()
+        self.assertEqual(ended.get("step"), "enqueued", ended)
+        fix = self.calls("claude")[1]["argv"]
+        self.assertIn("the body carries no failure table", fix[fix.index("-p") + 1])
+        self.assertEqual(len([call for call in self.calls("sd-ship") if "enqueue" in call["argv"]]), 2)
 
     def test_from_the_second_blocking_round_a_body_with_a_table_is_reviewed_and_enqueued(self):
         ended = self.blocked_twice(f"## Summary\n\nx\n\n```\n{self.TABLE}```\n\n## Test plan\n\ny\n")
@@ -5971,6 +6029,20 @@ class Unmanaged(Case):
         notes = [r["body"] for r in self.db.execute("SELECT body FROM note WHERE item = ?", (self.items[0],))]
         self.assertTrue(any(f"`{sd_quote(PASS)}` passed at" in body for body in notes), notes)
         self.assertTrue(any(url in body and "owners merge" in body for body in notes), notes)
+
+    def test_no_lane_asks_an_unmanaged_build_for_a_failure_table(self):
+        """Ruling round of sd:12832: the table rule is the lane's enqueue's, which an unmanaged build never
+        reaches; its precheck asks for none."""
+        self.press()
+        self.write_pr()
+        record_state(self.db, "checkpoint", key="ship:fixture/repo:old:1", body={
+            "item": self.items[0], "passes": [{"head": "a" * 40, "report": {"status": "blocking"}}] * 2})
+        self.db.commit()
+        self.plan(claude=["pass", "fix", "fix"], sd_review=["clean"])
+        with mock.patch.object(build_run, "TABLE_ROUNDS", 2):
+            ended = self.supervisor(checks=lambda work: [PASS]).run()
+        self.assertEqual(ended.get("step"), "enqueued", ended)
+        self.assertEqual(len(self.calls("claude")), 1)
 
     def test_a_failing_check_goes_back_to_the_builder(self):
         self.press()
