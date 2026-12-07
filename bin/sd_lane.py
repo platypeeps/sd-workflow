@@ -9,8 +9,9 @@ database and runs it under one runner lock per repository:
            63 characters or a body or commit line over 72 (sd:5793), a
            title that is not a Conventional Commits header (sd:6059),
            a head the lane would skip as moved, or a docs lint failure
-           (sd:5989), publish the head, then add a worktree, its item, branch and
-           head, a title and the body text to the repository's queue;
+           (sd:5989), or from the item's 2nd blocking review round a
+           body with no failure table (sd:12832), publish the head,
+           then add a worktree, its item, branch and head, a title and the body text to the repository's queue;
            `--build N`, from any folder, reads all of it from build
            build N's record (sd:11250);
   list     print the queue, each body as its size;
@@ -382,6 +383,9 @@ HANDED_BACK = "handed_back"
 #: sd:10287. Past `ROUND_CAP` counted review rounds of an item (`reads.review_costs`: build and lane rounds
 #: together), a re-prepare of the head a lane review blocked waits on the lead's rulings: refused `UNRULED`.
 ROUND_CAP, UNRULED = 3, "unruled_blockers"
+#: sd:12832. From this many blocking review rounds of an item, build and lane together, enqueue refuses a body
+#: with no failure table: 34 of 82 blocking rounds repeated a prior blocker, and the table is the class pass.
+TABLE_ROUNDS, UNTABLED = 2, "no_failure_table"
 #: An entry on a build bundle's branch would deliver a member the operator cancelled on its own (sd:9222).
 MEMBER_LEFT = "member_cancelled_alone"
 #: A `Closes:` trailer cites a blocked item that no `--item` names and no `Refs:` keeps (sd:9918).
@@ -863,6 +867,7 @@ def enqueue_entry(worktree: pathlib.Path, item: int, title: str, body_file: path
     def checked(connection: Any) -> str | None:
         check_item(connection, worktree, item, body, claim, closes, title, branch)
         refuse_unruled(connection, queue.repository, item, newest_entry(connection, queue.repository, item), head)
+        refuse_untabled(connection, (item, *closes), body)
         return forwarded_to(connection, queue)
     forwarded = on_hub(queue, checked)
     entry = {"id": entry_id(), "repository": queue.repository, "item": item, "branch": branch, "expected_head": head,
@@ -1106,6 +1111,25 @@ def refuse_unruled(connection: Any, repository: str, item: int, last: dict[str, 
         raise LaneError(f"sd:{item} has had {rounds} review rounds, past {ROUND_CAP}, and its lane review blocked "
                         f"at {reviewed}; nothing was queued. Rule each blocker with `sd-ship adjudicate --item "
                         f"{item} --expected-head {reviewed} --json`, or fix it on a new head", code=UNRULED)
+
+
+def refuse_untabled(connection: Any, items: tuple[int, ...], body: str) -> None:
+    """Refuse `UNTABLED` a body with no failure table (`build_run.failure_table`) once any of `items` has had
+    `TABLE_ROUNDS` blocking review rounds: its build rounds that left blockers and its lane passes that
+    blocked (`reads.review_costs`, sd:12832). Read on the hub before anything is pushed."""
+    require_sd_db()
+    from sd_db import build_run, reads  # noqa: PLC0415
+    if build_run.failure_table(body):
+        return
+    costs = reads.review_costs(connection, items)
+    for item in items:
+        row = costs.get(item, {})
+        blocking = row.get("blocking", 0) + row.get("lane_blocking", 0)
+        if blocking >= TABLE_ROUNDS:
+            raise LaneError(f"sd:{item} has had {blocking} blocking review rounds, and the body carries no failure "
+                            "table; nothing was queued. Add one (step | state moved | failure | recovery | test, "
+                            "a header and a row per instance of the blocker class) to the body, fenced, and "
+                            "enqueue again", code=UNTABLED)
 
 
 def ruled(connection: Any, repository: str, item: int, branch: str, head: str) -> tuple[str, bool]:
