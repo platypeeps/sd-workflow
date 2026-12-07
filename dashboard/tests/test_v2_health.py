@@ -3278,6 +3278,47 @@ fail(Object.assign(new Error('changed'), { status: 409 })); await flush(); R.kep
                             view="jobs", pre=TheScript.STORE)
         self.assertEqual(out["R"]["kept"], "# Second\n")
 
+    #: A localStorage that refuses writes once FULL is set, as a browser over its quota throws QuotaExceededError.
+    FULL = ("var FULL = false; var STORE = {}; var localStorage = { getItem: k => k in STORE ? STORE[k] : null,"
+            " setItem: (k, v) => { if (FULL) throw new Error('QuotaExceededError'); STORE[k] = String(v); },"
+            " removeItem: k => { delete STORE[k]; } };\n")
+
+    def test_a_newer_draft_the_storage_refused_outlasts_the_older_saves_answer(self):
+        """Lane review at 67168ac22 (sd:11887 class pass): the draft was read from storage before this page's memory.
+        Storage that refused the newer text left the older one there, so the editor opened on the older text, and the
+        older save's success erased the newer draft and its failure wrote the older one over it."""
+        item, doc = self.doc()
+        for ends in ("answer({})", "fail(Object.assign(new Error('changed'), { status: 409 }))"):
+            with self.subTest(ends=ends):
+                out = self.run_page("""const c = cmd('routine.edit'), o = C.get('cron:digest'); let answer, fail;
+window.shell.post = () => new Promise((res, rej) => { answer = res; fail = rej; });
+c.run(o, { body: '# First\\n' }).catch(() => {}); FULL = true;
+Promise.resolve().then(() => c.run(o, { body: '# Second\\n' })).catch(() => {}); await flush();
+R.during = c.fields(o)[0].value; ENDS; await flush(); R.after = c.fields(o)[0].value;""".replace("ENDS", ends),
+                                    doc, view="jobs", pre=self.FULL)
+                self.assertEqual((out["R"]["during"], out["R"]["after"]), ("# Second\n", "# Second\n"))
+
+    def test_a_draft_only_this_page_holds_asks_before_the_page_unloads(self):
+        """Lane review at 67168ac22 (sd:11887 class pass): a draft the storage refused lives in this page alone, and the
+        reload after five minutes hidden discarded it. The page asks before it unloads while one is held; a stored
+        draft, or none, lets it go."""
+        item, doc = self.doc()
+        unload = ("const leave = () => { const e = { prevented: false, preventDefault() { e.prevented = true; } };"
+                  " (WIN_LISTENERS.beforeunload || []).forEach(f => f(e)); return e.prevented; };\n")
+        refused = "ANSWER = (path, body) => HEALTH_READ(path) ? HEALTH(path) : [409, { error: 'state changed' }];\n"
+        out = self.run_page(unload + """const c = cmd('routine.edit'), o = C.get('cron:digest');
+R.none = leave(); await c.run(o, { body: '# Stored\\n' }).catch(() => {}); R.stored = leave();
+FULL = true; await c.run(o, { body: '# Only here\\n' }).catch(() => {}); R.held = leave();""",
+                            doc, view="jobs", pre=self.FULL + refused)
+        self.assertEqual((out["R"]["none"], out["R"]["stored"], out["R"]["held"]), (False, False, True))
+        landed = "ANSWER = (path, body) => HEALTH_READ(path) ? HEALTH(path) : [200, {}];\n"
+        out = self.run_page(unload + """const c = cmd('routine.edit'), o = C.get('cron:digest'); FULL = true;
+window.shell.post = () => Promise.reject(Object.assign(new Error('changed'), { status: 409 }));
+await c.run(o, { body: '# Only here\\n' }).catch(() => {}); R.held = leave();
+window.shell.post = () => Promise.resolve({}); await c.run(o, { body: '# Landed\\n' }); R.landed = leave();""",
+                            doc, view="jobs", pre=self.FULL + landed)
+        self.assertEqual((out["R"]["held"], out["R"]["landed"]), (True, False))
+
     def test_a_save_still_pending_is_already_kept_for_a_reload(self):
         """Lead review of sd:11887: a reload before a refused save answered lost the text, as the draft was kept only in
         the refusal handler."""

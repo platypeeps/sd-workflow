@@ -540,19 +540,25 @@ function human(schedule) {
   // its text (sd:11887 lane review). A save that lands drops it.
   // Kept in localStorage, one key per routine item (a job may name another routine next): an expired session refuses
   // the save and the Health read, and the reload that recovers must not lose the text; one key each, so a tab that
-  // read its drafts earlier never writes over another tab's (sd:11887 lane review). Blocked storage keeps this page's.
-  const DRAFTS = new Map();
+  // read its drafts earlier never writes over another tab's (sd:11887 lane review).
+  // This page's own keep wins over storage, a cleared one too (null): storage that refused a newer draft (its quota)
+  // still held the older one, which hid the newer text and let an older save's answer drop or replace it (sd:11887
+  // class pass). A draft storage refused lives in this page alone (UNSTORED), and the reload after five minutes hidden
+  // discarded it: while one is held, the page asks before it unloads (the browser's own "leave this page?").
+  const DRAFTS = new Map(), UNSTORED = new Set();
+  window.addEventListener('beforeunload', e => { if (UNSTORED.size) { e.preventDefault(); e.returnValue = true; } }); // older engines read returnValue
   const draftKey = item => `health.routine-draft.${item}`;
   const draft = o => {
     const item = String(o.routine?.item);
+    if (DRAFTS.has(item)) return DRAFTS.get(item) || undefined;
     try { const kept = localStorage.getItem(draftKey(item)); if (kept) return JSON.parse(kept); } catch (_) { /* blocked */ }
-    return DRAFTS.get(item);
+    return undefined;
   };
   const keep = (item, value) => {
     item = String(item);
-    if (value) DRAFTS.set(item, value); else DRAFTS.delete(item);
+    DRAFTS.set(item, value || null); UNSTORED.delete(item);
     try { if (value) localStorage.setItem(draftKey(item), JSON.stringify(value)); else localStorage.removeItem(draftKey(item)); }
-    catch (_) { /* blocked: the draft lasts this page */ }
+    catch (_) { if (value) UNSTORED.add(item); /* blocked or full: the draft lasts this page */ }
   };
   const reopen = (o, body, why) => { keep(o.routine.item, { body, why }); return load(); };
   const editRoutine = (o, values) => {
