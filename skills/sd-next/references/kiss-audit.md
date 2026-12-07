@@ -59,22 +59,24 @@ Elsewhere skip it.
 Read only: each command here prints, and none writes.
 
 Gather the window's notes once, then probe them.
-Run `sd store items --grep 'Review round blockers:' --json`, `sd store items --grep 'Lane failed in prepare at' --json` and `sd store items --grep 'rejected' --json`.
+Run `sd store items --grep 'Review round blockers:' --json`, `sd store items --grep 'Lane failed in prepare at' --json`, `sd store items --grep 'rejected' --json` and `sd store items --grep '(Recommended)' --json`.
 Give these no `--since`: it keeps items by their own created and updated times, and a note moves neither, so it drops a note written this week on an older item.
-Each row's `matches` names its notes; read them with `sd note list <id>`, and keep only the notes dated inside the window, each timestamp turned from UTC to local time first.
-Run `sd task show <id>` for an item's `reviews:` line: its rounds and passes.
+Each row's `matches` names its notes by id, and its `status` and `status_since` say when a done item closed.
+Read an item's notes with `sd task show <id> --json`: each note there carries its `kind`, its `body` and a `timestamp` with time and UTC offset, which the dated list form lacks.
+Keep only the notes dated inside the window, each `timestamp` turned to local time first.
+Run `sd task show <id>` for an item's `reviews:` line, which counts its rounds; an item no review reached prints none.
 
 Probe, one finding per pattern:
 
 1. Repeats: a rejected finding that returns on the same item, by the same path and summary.
 2. Late gate failures: a gate shard or enqueue refusal a builder-side check would have caught first.
 3. Reviewer precision: per reviewer, the share of findings rejected, and the runs that gave no answer.
-4. Round spend: items past round 3, or at the 15-pass cap.
+4. Round spend: items whose `reviews:` line counts more than 3 rounds, and items `sd store items --grep 'automatic code review passes are spent' --json` lists, which hit the pass cap.
 5. Lane waste: slot waits, `SchemaTooNew` and merge conflicts, from `sd store items --grep 'SchemaTooNew' --json` and `sd store items --grep 'conflict' --json`.
-6. Lane time: items whose lane entries in the window took more than 24 hours in all, from their `Lane` notes.
-7. Prechecks: for each item `sd store items --grep 'review prechecks' --json` lists, whether its pattern fell after its done date.
-8. Builds: build steps that fail or stall the same way (blocked builds, past-budget stalls, fix rounds escalated), from `sd builds list --json`; ask whether to add a check or change the builder brief.
-9. Decisions: question kinds where the operator took the recommended option every time in the window, from the decision notes above; ask whether the lead may decide them as a standing rule.
+6. Lane time: items with more than 24 hours between a note that says `enqueued` and the next that starts `Landed:` or `Lane failed`, by `timestamp`.
+7. Prechecks: for each item `sd store items --grep 'review prechecks' --json` lists with `status` done, whether its pattern fell after its `status_since`.
+8. Builds: build steps that fail or stall the same way, from each row's `status`, `started` and `ended` in `sd builds list --json`, and its item's notes for the cause (a block, a past-budget stall, `fix rounds escalated`); ask whether to add a check or change the builder brief.
+9. Decisions: question kinds where the operator took the recommended option every time in the window: compare each note of `kind` question, whose body marks one option `(Recommended)`, with the decision note that follows it; ask whether the lead may decide them as a standing rule.
 
 Each finding becomes a line for step 4, worded so its question has a recommended option.
 Keep at most 5 lines from probes 1 to 7 and at most 3 each from probes 8 and 9, the costliest first.

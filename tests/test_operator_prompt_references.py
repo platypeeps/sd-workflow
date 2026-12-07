@@ -243,7 +243,7 @@ class KissAuditFriction(unittest.TestCase):
         section = self.section()
         self.assertIn("where `sd-db fence` exits 0", section)
         self.assertEqual([c for c in prescribed_commands(section) if "--since" in c], [])
-        self.assertIn("keep only the notes dated inside the window", section)
+        self.assertIn("Keep only the notes dated inside the window", section)
         self.assertIn("skip steps 1, 3, 3a and 4", reference("sd-next", "kiss-audit.md"))
 
     def test_its_questions_count_toward_the_ten(self):
@@ -321,7 +321,8 @@ class KissAuditRuns(unittest.TestCase):
             store.execute("UPDATE item SET created_at = '2026-01-05T00:00:00+00:00', "
                           "updated_at = '2026-01-05T00:00:00+00:00' WHERE id = ?", (item,))
         body = ("Review round blockers: a finding rejected\nLane failed in prepare at abc: "
-                "SchemaTooNew, then a merge conflict\nreview prechecks")
+                "SchemaTooNew, then a merge conflict\nreview prechecks\nOption: keep (Recommended)\n"
+                "all 15 automatic code review passes are spent")
         noted = self.shell(f"sd task note {item} --body='{body}'")
         self.assertEqual(noted.returncode, 0, noted.stderr)
         for command in reads:
@@ -329,6 +330,53 @@ class KissAuditRuns(unittest.TestCase):
                 done = self.shell(command.replace("<from>", "2026-11-30"))
                 self.assertEqual(done.returncode, 0, done.stderr)
                 self.assertIn(item, [row["id"] for row in json.loads(done.stdout)])
+
+    # Class pass, round 3 (sd:12856): step 3a named a read, then relied on a field that read does not
+    # print. Instances, read from the section: a note's time and offset (`sd note list` prints a date),
+    # a note's kind, the `reviews:` rounds (it counts no passes), the spent-pass refusal, `matches`,
+    # a done item's `status_since`, a build's `status`, `started` and `ended`, the recommended option.
+
+    def friction(self) -> str:
+        return reference("sd-next", "kiss-audit.md").split("## 3a. Review friction", 1)[1].split("\n## ", 1)[0]
+
+    def test_each_friction_read_prints_the_field_the_step_relies_on(self):
+        section = self.friction()
+        added = self.shell("sd task add 'a reviewed item' --priority 3 --no-repo --json")
+        self.assertEqual(added.returncode, 0, added.stderr)
+        item = json.loads(added.stdout)["item"]["id"]
+        self.assertEqual(self.shell(f"sd task note {item} --kind decision --body='Review round blockers: x'").returncode, 0)
+        # The window filter turns a note's time from UTC to local: the read must print time and offset.
+        notes = next(c for c in prescribed_commands(section) if c.startswith(("sd note list", "sd task show")))
+        self.assertIn("`timestamp`", section)
+        shown = self.shell(notes.replace("<id>", str(item)))
+        self.assertEqual(shown.returncode, 0, shown.stderr)
+        stamps = [note["timestamp"] for note in json.loads(shown.stdout)["notes"]]
+        self.assertRegex(stamps[-1], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d\d:\d\d$")
+        self.assertIn("decision", [note["kind"] for note in json.loads(shown.stdout)["notes"]])
+        self.assertEqual([c for c in prescribed_commands(section) if c.startswith("sd note list")], [])
+        # The plain form's `reviews:` line counts rounds, and no passes.
+        # An item with no review yet prints none, so the line is read from the function that writes it.
+        plain = next(c for c in prescribed_commands(section) if c.startswith("sd task show") and "--json" not in c)
+        self.assertEqual(self.shell(plain.replace("<id>", str(item))).returncode, 0)
+        line = (ROOT / "bin/sd_work.py").read_text().split("def _reviews_line", 1)[1].split("\n\n\n", 1)[0]
+        self.assertIn("reviews: {row['rounds']} rounds", line)
+        self.assertNotIn("pass", line)
+        self.assertNotRegex(section, r"rounds and passes|15-pass cap")
+        # The pass cap is read from the lane's own refusal text.
+        self.assertIn("--grep 'automatic code review passes are spent'", section)
+        self.assertIn("automatic code review passes are spent", (ROOT / "bin/sd_ship_review.py").read_text())
+        # A grep row names its notes and, for a done item, when it closed.
+        row = json.loads(self.shell("sd store items --grep 'Review round blockers:' --json").stdout)[0]
+        for field in ("matches", "status", "status_since"):
+            self.assertIn(field, row)
+            self.assertIn(f"`{field}`", section)
+        # A build row's fields, from the library that prints them.
+        builds = self.shell("sd builds list --json")
+        self.assertEqual((builds.returncode, json.loads(builds.stdout)), (0, []), builds.stderr)
+        for field in ("status", "started", "ended"):
+            self.assertIn(f"`{field}`", section.split("8. Builds:", 1)[1].split("\n", 1)[0])
+        # Probe 9 reads the questions its decisions answer.
+        self.assertIn("--grep '(Recommended)'", section)
 
     def test_each_path_is_quoted(self):
         text = reference("sd-next", "kiss-audit.md")
