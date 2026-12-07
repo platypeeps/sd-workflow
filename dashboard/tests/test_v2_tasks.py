@@ -129,6 +129,20 @@ class TheDocuments(ScreenCase):
                 said = {"allowed": False, "reason": str(refused)}
             self.assertEqual(row["edit"], said, f"item {item} ({row['kind']})")
 
+    def test_each_row_says_whether_edit_item_takes_a_hotfix_mark_and_why_not(self):
+        """Review of sd:12719, blocker 3's class: `hotfix_off` names the refusal `edit_item` gives a mark on fields
+        it cannot read back, checked against `edit_item` itself; a readable row has none."""
+        self.connection.execute("UPDATE item SET fields = '{' WHERE id = ?", (self.ids["plan"],))
+        rows = {row["id"]: row for row in tasks_screen.document(self.connection, now=NOW)["rows"]}
+        for item in (self.ids["plan"], self.ids["ask"]):
+            try:
+                workflow.edit_item(self.connection, item, {"hotfix": "hot"}, who="test")
+                refused = False
+            except workflow.WorkflowError:
+                refused = True
+            self.assertEqual(rows[item]["hotfix_off"] is not None, refused, f"item {item}")
+        self.assertIn("fields do not read", rows[self.ids["plan"]]["hotfix_off"])
+
     def test_the_rows_are_the_backlog_rows_with_revision_and_allowed_statuses(self):
         doc = tasks_screen.document(self.connection, now=NOW)
         self.assertEqual(doc["statuses"], ["planning", "ready", "in_progress", "blocked", "done"])
@@ -1249,7 +1263,7 @@ open({port}); await flush(); R.port = ELS.details.html;""")
         out = self.run_page(f"open({plan}); await flush(); R.plan = ELS.details.html; open({port}); await flush(); R.port = ELS.details.html;")
         fields = field_help(out["R"]["plan"]) + field_help(out["R"]["port"])
         self.assertEqual({name for name, _ in fields}, {"Id", "Title", "Status", "Kind", "Priority", "Due", "Repeat", "Lead", "Repo", "Area",
-                                                        "Urgent", "Quadrant", "Row", "Build"})
+                                                        "Hotfix", "Urgent", "Quadrant", "Row", "Build"})
         self.assertEqual([name for name, helped in fields if not helped], [])
 
     def test_status_priority_and_edit_leave_the_act_bar_to_the_details_fields(self):
@@ -1357,6 +1371,70 @@ change('det-area', 'hoa'); await flush(); change('det-area', ''); await flush();
         msgs = [t[0] for t in out["toasts"]]
         self.assertIn(f"#{plan} area → Home · sd task edit {plan} --area home", msgs)
         self.assertIn(f"#{plan} area → none · sd task edit {plan} --clear-area", msgs)
+
+    HOT_ECHO = """(path, body) => { const row = DOC.rows.find(r => path.startsWith('/api/items/' + r.id)); window.WROTE = (window.WROTE || 0) + 1;
+  if ('hotfix' in body) row.hotfix = body.hotfix;
+  const item = { id: row.id, status: row.status, priority: row.priority, due: row.due, recurrence: row.recurrence, title: row.title, kind: row.kind, repo: row.repo_path };
+  return [200, { item, notes: [], revision: String(window.WROTE % 10).repeat(64) }]; }"""
+
+    def test_the_hotfix_field_sets_hot_keeps_super_off_and_off_clears(self):
+        """Details' Hotfix control writes what `sd task edit --hotfix` writes: Hot sets the mark, Off clears it;
+        Super is off, naming why, and a pick of it writes nothing."""
+        plan = self.ids["plan"]
+        self.row("plan")["hotfix"] = "off"
+        out = self.run_page(self.CHANGE + f"""open({plan}); await flush(); R.html = ELS.details.html;
+change('det-hotfix', 'super'); await flush(); R.superPosts = OUT.posts.length;
+change('det-hotfix', 'hot'); await flush(); R.set = ELS.details.html;
+change('det-hotfix', 'off'); await flush();""", self.HOT_ECHO)
+        [select] = re.findall(r'<select id="det-hotfix"[^>]*>.*?</select>', out["R"]["html"], re.S)
+        self.assertIn('<option value="off" selected>Off</option><option value="hot">Hot</option>', select)
+        self.assertRegex(select, r'<option value="super" disabled title="not available yet[^"]*">Super \(not available yet\)</option>')
+        self.assertEqual(out["R"]["superPosts"], 0, "Super wrote nothing")
+        self.assertIn('<option value="hot" selected>Hot</option>', out["R"]["set"])
+        bodies = [(p[0], {k: v for k, v in p[1].items() if k != "revision"}) for p in out["posts"]]
+        self.assertEqual(bodies, [(f"/api/items/{plan}", {"hotfix": "hot"}), (f"/api/items/{plan}", {"hotfix": "off"})])
+        msgs = [t[0] for t in out["toasts"]]
+        self.assertIn(f"#{plan} hotfix → hot · sd task edit {plan} --hotfix hot", msgs)
+
+    FIELDS_ECHO = """(path, body) => { const row = DOC.rows.find(r => path.startsWith('/api/items/' + r.id)); window.WROTE = (window.WROTE || 0) + 1;
+  const fields = body.hotfix && body.hotfix !== 'off' ? JSON.stringify({ hotfix: body.hotfix }) : null;
+  const item = { id: row.id, status: row.status, priority: row.priority, due: row.due, recurrence: row.recurrence, title: row.title, kind: row.kind, repo: row.repo_path, fields };
+  return [200, { item, notes: [], revision: String(window.WROTE % 10).repeat(64) }]; }"""
+
+    def test_undo_of_hot_writes_off_through_the_item_edit(self):
+        """Review of sd:12719 round 3: Undo of Hot is the item edit with `hotfix: off`, the write whose
+        `edit_item` places the waiting lane entry again (`place_marked`); it posts nothing else."""
+        plan = self.ids["plan"]
+        self.row("plan")["hotfix"] = "off"
+        out = self.run_page(self.CHANGE + f"""open({plan}); await flush();
+change('det-hotfix', 'hot'); await flush(); await lastUndo().undo(); await flush();""", self.HOT_ECHO)
+        bodies = [(p[0], {k: v for k, v in p[1].items() if k != "revision"}) for p in out["posts"]]
+        self.assertEqual(bodies, [(f"/api/items/{plan}", {"hotfix": "hot"}), (f"/api/items/{plan}", {"hotfix": "off"})])
+        self.assertIn(f"Edit undone · #{plan}", [t[0] for t in out["toasts"]])
+
+    def test_the_hotfix_field_shows_the_edit_readback_before_the_rows_are_read(self):
+        """Review of sd:12719, blocker 4: `absorb` folded the write's readback but not its `fields.hotfix`, so until
+        fresh rows came the control kept the old mark. The readback alone now sets it, Hot and then Off."""
+        plan = self.ids["plan"]
+        self.row("plan")["hotfix"] = "off"
+        out = self.run_page(self.CHANGE + f"""open({plan}); await flush();
+const A = ANSWER; ANSWER = (path, body) => path === '/api/tasks' ? new Promise(() => {{}}) : A(path, body);
+change('det-hotfix', 'hot'); await flush(); await flush(); R.hot = ELS.details.html;
+change('det-hotfix', 'off'); await flush(); await flush(); R.off = ELS.details.html;""", self.FIELDS_ECHO)
+        [hot] = re.findall(r'<select id="det-hotfix"[^>]*>.*?</select>', out["R"]["hot"], re.S)
+        self.assertIn('<option value="hot" selected>Hot</option>', hot)
+        [off] = re.findall(r'<select id="det-hotfix"[^>]*>.*?</select>', out["R"]["off"], re.S)
+        self.assertIn('<option value="off" selected>Off</option>', off)
+        self.assertEqual([p[1]["hotfix"] for p in out["posts"]], ["hot", "off"])
+
+    def test_the_hotfix_field_is_off_when_the_items_fields_do_not_read(self):
+        """Review of sd:12719, blocker 3's class: `edit_item` refuses a mark on fields it cannot read back, so the
+        Details control is off with that reason rather than failing on each pick."""
+        plan = self.ids["plan"]
+        self.row("plan")["hotfix_off"] = "the item's fields do not read, so its hotfix mark cannot be set"
+        out = self.run_page(f"open({plan}); await flush(); R.html = ELS.details.html;")
+        [select] = re.findall(r'<select id="det-hotfix"[^>]*>', out["R"]["html"])
+        self.assertIn('disabled title="the item&#39;s fields do not read', select.replace("'", "&#39;"))
 
     def test_the_area_field_lists_personal_and_each_realm(self):
         """pack sd:8062: Area offers None, Home, HOA, Personal and each dashboard.realms realm (SHELL_REALMS), and
@@ -2089,6 +2167,20 @@ shellRun(move, C.get('{parked}')); await flush(); OUT.toasts[0].undo(); await fl
         self.assertEqual((first, second), (f"/api/items/{parked}/status", f"/api/items/{parked}/status"))
         self.assertEqual((moved["status"], "restore" in moved), ("ready", False))
         self.assertEqual((back["status"], back["restore"]), ("parked", left))
+
+    def test_the_undo_of_a_done_move_from_a_park_posts_the_park_the_close_left(self):
+        # sd:12301: Done keeps a closed park, so an Undo that posts `parked` alone from done is refused: only an
+        # open item parks. The close answers with `left_park`, and the Undo posts it back as `restore`.
+        parked = self.park()
+        left = {"from": "ready", "at": "2026-09-01T02:00:00Z"}
+        answer = """(path, body) => { const id = +path.split('/')[3];
+          return [200, { item: { id, status: body.status, priority: 4, due: null, recurrence: null, parked: null },
+                         notes: [], revision: String(id % 10).repeat(64), ...(body.status === 'done' ? { left_park: LEFT } : {}) }]; }""".replace("LEFT", json.dumps(left))
+        out = self.run_page(f"""shellRun(cmd('item.status.done'), C.get('{parked}')); await flush(); OUT.toasts[0].undo(); await flush();""", answer)
+        (first, closed, _), (second, back, _) = out["posts"]
+        self.assertEqual((first, second), (f"/api/items/{parked}/status", f"/api/items/{parked}/status"))
+        self.assertEqual((closed["status"], "restore" in closed), ("done", False))
+        self.assertEqual((back["status"], back.get("restore")), ("parked", left))
 
     def test_a_card_marks_its_task_done_from_its_done_icon(self):
         # sd:5917: a card's done icon is the Done command, Done -> next occurrence on a repeating task; the shell runs a

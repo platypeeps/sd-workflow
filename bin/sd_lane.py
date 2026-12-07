@@ -15,8 +15,8 @@ database and runs it under one runner lock per repository:
            build N's record (sd:11250);
   list     print the queue, each body as its size;
   cancel   mark a pending entry cancelled, or release a stuck running one,
-           or clear a prepared entry merged by hand (sd:5743) or the
-           failed and skipped entries since the item's last merge
+           or clear a prepared entry merged by hand (sd:5743) or whose
+           pull request closed unmerged (sd:12634), or the failed and skipped entries since the item's last merge
            (pack sd:5838);
            `--expected-claim <holder token>:<step>` releases only the
            running claim the caller read (sd:3330);
@@ -587,19 +587,19 @@ def _key_range(prefix: str) -> tuple[str, str]:
 
 
 def stored(connection: Any, repository: str) -> list[dict[str, Any]]:
-    """The latest row of each of `repository`'s entry keys, in queue order; older rows are each entry's history."""
-    prefix = f"{KEY_PREFIX}{repository}:"
-    rows = connection.execute(
-        "SELECT body FROM state WHERE id IN (SELECT MAX(id) FROM state WHERE kind = 'checkpoint' "
-        "AND key >= ? AND key < ? GROUP BY key)", _key_range(prefix)).fetchall()
-    return sorted((json.loads(row["body"]) for row in rows), key=lambda row: (row.get("position") or 0, row["id"]))
+    """The latest row of each of `repository`'s entry keys, in queue order; older rows are each entry's history.
+
+    `sd_db.workflow.lane_stored` reads them, so an edit of a hotfix mark reads the lane the same way."""
+    require_sd_db()
+    from sd_db.workflow import lane_stored  # noqa: PLC0415
+    return lane_stored(connection, repository)
 
 
 def store(connection: Any, repository: str, entry: dict[str, Any]) -> None:
+    """A new row of `entry` under its key (`sd_db.workflow.lane_store`)."""
     require_sd_db()
-    from sd_db.writes import now  # noqa: PLC0415
-    connection.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
-                       (f"{KEY_PREFIX}{repository}:{entry['id']}", now(), json.dumps(entry, sort_keys=True)))
+    from sd_db.workflow import lane_store  # noqa: PLC0415
+    lane_store(connection, repository, entry)
 
 
 def update(queue: Queue, change: Callable[[list[dict[str, Any]]], Any],
@@ -781,8 +781,19 @@ def add_entry(queue: Queue, entry: dict[str, Any],
               check: Callable[[Any], None] | None = None) -> dict[str, Any]:
     """Append `entry` at the largest position plus one; `guard` and `check` refuse first, in the same transaction.
 
-    `guard` reads the entries, `check(connection)` the hub database (`update`).
+    `guard` reads the entries, `check(connection)` the hub database (`update`). An entry whose item carries a
+    hotfix mark, read in the same transaction, records it and goes first among the pending entries, behind the
+    hot entries already there in their order (`sd_db.workflow.place_marked`, which an edit of the mark also runs);
+    a running entry is not pending and keeps its claim.
+    Every pending entry's mark is read again there, so one whose mark was turned off no longer leads.
     """
+    hub: dict[str, Any] = {}
+
+    def read_mark(connection: Any) -> None:
+        if check is not None:
+            check(connection)
+        hub["connection"] = connection
+
     def append_last(entries: list[dict[str, Any]]) -> dict[str, Any]:
         if guard is not None:
             guard(entries)
@@ -792,8 +803,12 @@ def add_entry(queue: Queue, entry: dict[str, Any],
             if row.get("item") == entry["item"] and TRAIN_SENT in row:
                 entry[TRAIN_SENT] = row.pop(TRAIN_SENT)
         entries.append(entry)
+        require_sd_db()
+        from sd_db.workflow import place_marked  # noqa: PLC0415
+
+        place_marked(hub["connection"], entries, entry)
         return entry
-    return update(queue, append_last, check)
+    return update(queue, append_last, read_mark)
 
 
 def enqueue_entry(worktree: pathlib.Path, item: int, title: str, body_file: pathlib.Path, environ: dict[str, str], *,
@@ -2183,7 +2198,10 @@ def cancel(root: pathlib.Path, item: int, environ: dict[str, str], *,
     (`check_claim`), in the write's transaction.
 
     With neither, a prepared entry whose work merged outside the lane is
-    cancelled (sd:5743); `merged_by_hand` reads the proof. An item whose
+    cancelled (sd:5743); `merged_by_hand` reads the proof. Without that
+    proof, one whose pull request GitHub shows closed unmerged, read
+    outside the write and bound to the entry's branch and heads, is
+    cancelled too (sd:12634): nothing can land from it. An item whose
     newest entry failed or was skipped has those entries cancelled
     (`reads.stale_lane_ended`, pack sd:5838): its work landed in another item's bundle,
     and Landing showed it for ever.
@@ -2195,6 +2213,7 @@ def cancel(root: pathlib.Path, item: int, environ: dict[str, str], *,
     receipts: list[dict[str, Any]] = []
     order: dict[str, int] = {}
     done: list[bool] = [False]
+    closed: dict[str, tuple[str, tuple[str, ...], int, str]] = {}  # entry id -> its branch and heads, the pull, its head
 
     def read_first(connection: Any) -> None:
         import sd_ship_squash  # noqa: PLC0415
@@ -2228,7 +2247,13 @@ def cancel(root: pathlib.Path, item: int, environ: dict[str, str], *,
         prepared = stale_prepared(entries, item)
         if prepared:
             for row in prepared:
-                merge = merged_by_hand(root, row, receipts, done=done[0])
+                try:
+                    merge = merged_by_hand(root, row, receipts, done=done[0])
+                except LaneError:
+                    proof = closed.get(str(row.get("id")))
+                    if proof is None or proof[:2] != (str(row.get("branch")), entry_heads(row)):
+                        raise
+                    merge = f"its pull request #{proof[2]} from {proof[0]} closed unmerged at {proof[3]}"
                 row.update(status="cancelled", finished_at=stamp_now(),
                            reason=f"cancelled by the operator on {this_host()}: {merge}")
             return prepared[-1]
@@ -2236,9 +2261,91 @@ def cancel(root: pathlib.Path, item: int, environ: dict[str, str], *,
         train_merging_stop(entries, row)
         row.update(status="cancelled", finished_at=stamp_now(), reason=f"cancelled by the operator on {this_host()}")
         return row
-    row = update(queue, mark, read_first)
+    try:
+        row = update(queue, mark, read_first)
+    except LaneError:
+        # GitHub is read outside the write's transaction; `mark` re-checks each entry's branch and head.
+        closed.update(closed_unmerged(root, read_queue(queue), item))
+        if not closed:
+            raise
+        row = update(queue, mark, read_first)
     noted = note_ended(row, root, queue=queue)  # a release at merge fails the entry
     return {**row, "note": noted} if noted else row
+
+
+#: A full commit name, as a queue row or GitHub gives one; anything else is never handed to git as a revision.
+COMMIT_NAME = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+
+
+def entry_heads(row: dict[str, Any]) -> tuple[str, ...]:
+    """The commits that are a prepared entry's work: its queued head, and the head prepare published (sd:12634).
+
+    Prepare may rebase the queued head or merge the base into it, and the
+    pull request is at what it pushed, which the row keeps as `head`. A
+    value that is no full commit name is left out.
+    """
+    heads = [head for head in (row.get("expected_head"), row.get("head"))
+             if isinstance(head, str) and COMMIT_NAME.fullmatch(head)]
+    return tuple(dict.fromkeys(heads))
+
+
+def closed_unmerged(root: pathlib.Path, entries: list[dict[str, Any]],
+                    item: int) -> dict[str, tuple[str, tuple[str, ...], int, str]]:
+    """`item`'s prepared entries whose own pull request GitHub shows closed unmerged (sd:12634).
+
+    Each answers its entry id with the branch and heads read, the pull
+    request and its head; `cancel` matches the branch and heads again in
+    its write, and `closed_pull` says what proves it.
+    """
+    found: dict[str, tuple[str, tuple[str, ...], int, str]] = {}
+    for row in stale_prepared(entries, item):
+        branch, heads = row.get("branch"), entry_heads(row)
+        if isinstance(branch, str) and branch and heads:
+            pull = closed_pull(root, branch, heads)
+            if pull is not None:
+                found[str(row.get("id"))] = (branch, heads, *pull)
+    return found
+
+
+def closed_pull(root: pathlib.Path, branch: str, heads: tuple[str, ...]) -> tuple[int, str] | None:
+    """A pull request from `branch` closed unmerged at one of `heads` or at a head that holds one, with its head.
+
+    Only proof answers (review of sd:12634): a closed pull request at a head
+    that holds none of the entry's is other work, such as an earlier
+    one; a head this clone cannot read proves nothing; and any pull request
+    from `branch` open or merged, a read that fails, or an element of
+    another shape, its head no full commit name, leaves the entry as it is.
+    """
+    import sd_ship_remote  # noqa: PLC0415 -- the GitHub client loads only for this read
+    try:
+        api = sd_ship_remote.GitHub(root, sd_ship_remote.slug(lane_git(root, "config", "--get", "remote.origin.url")
+                                                              or ""))
+        found = api.api(f"{api.prefix}/pulls?head={api.repository.split('/')[0]}:{branch}&state=all")
+    except Exception:  # noqa: BLE001 -- any failure is no answer
+        return None
+
+    def pull_shaped(pull: Any) -> bool:
+        return isinstance(pull, dict) and isinstance(pull.get("number"), int) \
+            and not isinstance(pull["number"], bool) \
+            and isinstance(pull.get("head"), dict) and isinstance(pull["head"].get("ref"), str) \
+            and isinstance(pull["head"].get("sha"), str) and bool(COMMIT_NAME.fullmatch(pull["head"]["sha"])) \
+            and pull.get("state") in ("open", "closed") \
+            and "merged_at" in pull and (pull["merged_at"] is None or
+                                         (isinstance(pull["merged_at"], str) and bool(pull["merged_at"])))
+    if not isinstance(found, list) or not all(pull_shaped(pull) for pull in found):
+        return None
+    pulls = [pull for pull in found if pull["head"]["ref"] == branch]
+    if any(pull["state"] == "open" or pull["merged_at"] for pull in pulls):
+        return None
+    for pull in pulls:
+        sha = pull["head"]["sha"]
+        for head in heads:
+            try:
+                if sha == head or read_git(root, "merge-base", "--is-ancestor", head, sha, ok=(0, 1)).returncode == 0:
+                    return int(pull["number"]), sha
+            except LaneError:
+                continue
+    return None
 
 
 def stale_prepared(entries: list[dict[str, Any]], item: int) -> list[dict[str, Any]]:
@@ -2286,11 +2393,12 @@ def merged_by_hand(root: pathlib.Path, entry: dict[str, Any], receipts: list[dic
 
 
 def enqueue_order(connection: Any, repository: str) -> dict[str, int]:
-    """Each entry id's first row id: the order the hub took the entries in, which no clock and no `move` changes."""
-    prefix = f"{KEY_PREFIX}{repository}:"
-    return {row["key"][len(prefix):]: row["first"] for row in connection.execute(
-        "SELECT key, MIN(id) AS first FROM state WHERE kind = 'checkpoint' AND key >= ? AND key < ? GROUP BY key",
-        _key_range(prefix)).fetchall()}
+    """Each entry id's first row id: the order the hub took the entries in, which no clock and no `move` changes.
+
+    `sd_db.workflow.lane_enqueue_order` reads it, so a hotfix edit places an entry by the same order."""
+    require_sd_db()
+    from sd_db.workflow import lane_enqueue_order  # noqa: PLC0415
+    return lane_enqueue_order(connection, repository)
 
 
 #: The days the Queue page's wait and gate times read back (pack sd:6006).

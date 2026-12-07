@@ -78,6 +78,15 @@ AREA_FIELDS = frozenset({"area"})
 #: orders work and grants no branch.
 URGENT = "urgent"
 URGENT_FIELDS = frozenset({URGENT})
+#: `hotfix`, kept as `item.fields.hotfix`: the operator's mark that a fix repairs the workflow itself. `hot` puts
+#: the item's lane entry at the top of pending (`sd_lane.add_entry`), and a retry whose head only cleanly merges
+#: the base reuses its review (`sd_ship_review.carry_forward`). `super` adds a hub pin, not built yet, so it is
+#: refused; `off` drops the key. The gate and the tests never skip.
+HOTFIX = "hotfix"
+HOTFIX_FIELDS = frozenset({HOTFIX})
+HOTFIX_MARKS = ("hot", "super")
+HOTFIX_VALUES = (*HOTFIX_MARKS, "off")
+SUPER_UNAVAILABLE = "super-hotfix is not available yet: its hub pin is not built; mark the item hot"
 #: `blocked_by`, the items an item waits on (pack sd:9570), kept as
 #: `item.fields.blocked_by`, a sorted list of ids. `edit_item` sets the whole
 #: set and clears it; a build reads it (`build._item`) and nothing writes on a done.
@@ -143,6 +152,132 @@ def item_area(item: Any) -> str | None:
         return None
     area = fields.get("area") if isinstance(fields, dict) else None
     return area if isinstance(area, str) and AREA_ID.fullmatch(area) else None
+
+def item_hotfix(item: Any) -> str | None:
+    """An item row's hotfix mark, `hot` or `super`, or None: no mark, unreadable fields, or another value."""
+    try:
+        fields = json.loads(item["fields"] or "{}")
+    except (TypeError, ValueError, RecursionError):
+        return None
+    mark = fields.get(HOTFIX) if isinstance(fields, dict) else None
+    return mark if mark in HOTFIX_MARKS else None
+
+
+#: A hot entry's index among the pending entries just before its mark promoted it: Off puts it back there.
+HOTFIX_SLOT = "hotfix_slot"
+#: The lane's entry keys, `sd_lane.KEY_PREFIX`: `lane:v1:<repository>:<entry id>`, one checkpoint row per change.
+LANE_PREFIX = "lane:v1:"
+
+
+def lane_stored(connection: sqlite3.Connection, repository: str) -> list[dict[str, Any]]:
+    """The latest row of each of `repository`'s lane entry keys, in queue order (`sd_lane.stored`)."""
+    prefix = f"{LANE_PREFIX}{repository}:"
+    rows = connection.execute(
+        "SELECT body FROM state WHERE id IN (SELECT MAX(id) FROM state WHERE kind = 'checkpoint' "
+        "AND key >= ? AND key < ? GROUP BY key)", (prefix, prefix[:-1] + ";")).fetchall()
+    return sorted((json.loads(row["body"]) for row in rows), key=lambda row: (row.get("position") or 0, row["id"]))
+
+
+def lane_store(connection: sqlite3.Connection, repository: str, entry: dict[str, Any]) -> None:
+    """A new row of a lane entry under its key (`sd_lane.store`)."""
+    from .writes import now  # noqa: PLC0415
+
+    connection.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
+                       (f"{LANE_PREFIX}{repository}:{entry['id']}", now(), json.dumps(entry, sort_keys=True)))
+
+
+def lane_enqueue_order(connection: sqlite3.Connection, repository: str) -> dict[str, int]:
+    """Each lane entry id's first row id: the order the hub took the entries in (`sd_lane.enqueue_order`)."""
+    prefix = f"{LANE_PREFIX}{repository}:"
+    return {row["key"][len(prefix):]: row["first"] for row in connection.execute(
+        "SELECT key, MIN(id) AS first FROM state WHERE kind = 'checkpoint' AND key >= ? AND key < ? GROUP BY key",
+        (prefix, prefix[:-1] + ";")).fetchall()}
+
+
+def place_marked(connection: sqlite3.Connection, entries: list[dict[str, Any]], entry: dict[str, Any],
+                 order: dict[str, int] | None = None) -> None:
+    """Read every pending entry's hotfix mark into its `hotfix` key, then place pending `entry`.
+
+    `sd_lane.add_entry` runs it on the entry it appends, and an edit of the mark, Undo's too, on the item whose
+    entry is pending (`_replace_lane_entries`), which passes the hub's enqueue `order`. A hot entry goes behind
+    the hot entries that lead (`place_hot`); one no longer hot goes back to the slot it left, or with none
+    recorded among the ordinary entries by that order (`place_unmarked`). A read that fails raises."""
+    pending = [row for row in entries if row.get("status") == "pending"]
+    ids = sorted({item for row in pending if type(item := row.get("item")) is int})
+    marks = {row["id"]: mark for row in connection.execute(
+        f"SELECT id, fields FROM item WHERE id IN ({', '.join('?' for _ in ids)})", ids).fetchall()
+        if (mark := item_hotfix(row))} if ids else {}
+    for row in pending:
+        row.pop(HOTFIX, None)
+        if mark := marks.get(row.get("item")):
+            row[HOTFIX] = mark
+    rows = _pending_order(entries)
+    if entry not in rows:  # a running entry keeps its claim and its place
+        return
+    if entry.get(HOTFIX):
+        place_hot(entries, entry)
+    elif type(entry.get(HOTFIX_SLOT)) is int or (order is not None and entry.get("id") in order):
+        place_unmarked(entries, entry, order or {})
+
+
+def place_unmarked(entries: list[dict[str, Any]], entry: dict[str, Any], order: dict[str, int]) -> None:
+    """Move pending `entry`, no longer hot, back to the index it held before its mark (`HOTFIX_SLOT`), behind the
+    leading hot entries; with none recorded, before the first ordinary entry the hub took after it (`order`).
+    The pending positions stay the slots, as `place_hot` keeps them."""
+    rows = _pending_order(entries)
+    slots = [row.get("position") for row in rows]
+    rows.remove(entry)
+    lead = next((index for index, row in enumerate(rows) if not row.get(HOTFIX)), len(rows))
+    if type(left := entry.pop(HOTFIX_SLOT, None)) is int:
+        at = max(lead, min(left, len(rows)))
+    else:
+        mine = order[entry["id"]]
+        at = next((index for index in range(lead, len(rows)) if not rows[index].get(HOTFIX)
+                   and order.get(str(rows[index].get("id")), mine + 1) > mine), len(rows))
+    rows.insert(at, entry)
+    for row, slot in zip(rows, slots, strict=True):
+        row["position"] = slot
+
+
+def _pending_order(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return sorted((row for row in entries if row.get("status") == "pending"),
+                  key=lambda row: (int(row.get("position") or 0), str(row.get("id"))))
+
+
+def place_hot(entries: list[dict[str, Any]], entry: dict[str, Any]) -> None:
+    """Move pending `entry` behind the hot entries that lead the pending ones, keeping their positions as slots.
+
+    The pending entries are reordered among their own positions, as `sd_lane.move` does; finished and running
+    ones keep theirs. A hot entry an operator moved down no longer leads, so a later one goes ahead of it. The
+    first promotion records the index the entry left (`HOTFIX_SLOT`); a later one keeps it."""
+    rows = _pending_order(entries)
+    slots = [row.get("position") for row in rows]
+    entry.setdefault(HOTFIX_SLOT, rows.index(entry))
+    rows.remove(entry)
+    lead = next((index for index, row in enumerate(rows) if not row.get(HOTFIX)), len(rows))
+    rows.insert(lead, entry)
+    for row, slot in zip(rows, slots, strict=True):
+        row["position"] = slot
+
+
+def _replace_lane_entries(connection: sqlite3.Connection, item: int) -> None:
+    """Place each pending lane entry of `item` after its hotfix mark changed, in the edit's transaction."""
+    from .reads import item_lane_entries  # noqa: PLC0415
+
+    for key, _first, body in item_lane_entries(connection, item):
+        if body.get("item") != item or body.get("status") != "pending" or not key.startswith(LANE_PREFIX):
+            continue
+        repository = key[len(LANE_PREFIX):].rpartition(":")[0]
+        entries = lane_stored(connection, repository)
+        before = {row["id"]: json.dumps(row, sort_keys=True) for row in entries}
+        entry = next((row for row in entries if row["id"] == body.get("id")), None)
+        if entry is None or entry.get("status") != "pending":
+            continue
+        place_marked(connection, entries, entry, lane_enqueue_order(connection, repository))
+        for row in entries:
+            if before.get(row["id"]) != json.dumps(row, sort_keys=True):
+                lane_store(connection, repository, row)
+
 
 def item_urgent(item: Any) -> bool:
     """Whether an item row carries `fields.urgent` true: it may open a second branch beside its repository's
@@ -364,7 +499,7 @@ def _fields(connection: sqlite3.Connection, changes: dict) -> dict:
     if not isinstance(changes, dict) or any(not isinstance(key, str) for key in changes):
         raise WorkflowError("changes must be an object with named fields")
     unknown = (set(changes) - USER_FIELDS - RECURRENCE_FIELDS - BRANCH_FIELDS - PARK_FIELDS - AREA_FIELDS
-               - DEPENDENCY_FIELDS - WORK_KIND_FIELDS - URGENT_FIELDS)
+               - DEPENDENCY_FIELDS - WORK_KIND_FIELDS - URGENT_FIELDS - HOTFIX_FIELDS)
     if unknown:
         raise WorkflowError(f"fields cannot be edited here: {', '.join(sorted(unknown))}")
     result = dict(changes)
@@ -380,6 +515,10 @@ def _fields(connection: sqlite3.Connection, changes: dict) -> dict:
             raise WorkflowError(f"area must be one of {', '.join(known)}, or null")
     if URGENT in result and type(result[URGENT]) is not bool:
         raise WorkflowError("urgent must be true or false")
+    if HOTFIX in result and result[HOTFIX] not in HOTFIX_VALUES:
+        raise WorkflowError(f"hotfix must be one of {', '.join(HOTFIX_VALUES)}")
+    if result.get(HOTFIX) == "super":
+        raise WorkflowError(SUPER_UNAVAILABLE)
     if "work_kind" in result and result["work_kind"] not in WORK_KINDS:
         raise WorkflowError(f"work_kind must be one of {', '.join(WORK_KINDS)}")
     if "blocked_by" in result and result["blocked_by"] is not None:
@@ -602,6 +741,7 @@ def capture_task(
 def edit_item(
     connection: sqlite3.Connection, item: int, changes: dict, *,
     who: str, expected_revision: str | None = None, park_reason: str | None = None,
+    bundle: list[int] | None = None,
 ) -> dict:
     """Edit user fields without exposing status or internal source metadata.
 
@@ -618,8 +758,15 @@ def edit_item(
     its kind, so a base row stays in its base and page, which `records` lists
     by kind and never by repository. A writing piece keeps its repository,
     which holds its file.
+
+    `bundle` rides on a hotfix mark alone: the items of the bundle whose lead `item` is, which its note names,
+    as the dashboard's bundle row sets the mark on its lead.
     """
     who = _text(who, "who")
+    if bundle is not None and (not isinstance(changes, dict) or set(changes) != HOTFIX_FIELDS
+                               or not isinstance(bundle, list) or not all(is_item_id(value) for value in bundle)
+                               or item not in bundle):
+        raise WorkflowError("a bundle names its items, the lead among them, and rides on a hotfix mark alone")
     if park_reason is not None:
         park_reason = _text(park_reason, "park reason")
         if "\n" in park_reason or "\r" in park_reason:
@@ -651,6 +798,7 @@ def edit_item(
         values, waits = _blocked_by(connection, item, row, values, who=who)
         values, kind_moved = _work_kind(connection, item, row, values)
         values, urgent_moved = _urgent(item, row, values)
+        values, hotfix_line = _hotfix(item, row, values, who=who, bundle=bundle)
         if "body" in values and row["kind"] not in ("task", "followup"):
             raise WorkflowError("body text can only be edited here for task and followup items")
         if "repo" in values and row["kind"] == "work" and values["repo"] != row["repo"]:
@@ -690,6 +838,9 @@ def edit_item(
                              | ({URGENT} if urgent_moved else set())) - {"kind"})
             if fields:
                 lines.append(f"Updated {', '.join(fields)} by {who}")
+            if hotfix_line is not None:
+                lines.append(hotfix_line)
+                _replace_lane_entries(connection, item)
             if waits is not None:
                 lines.append(waits)
                 from .runner import queue_contradiction  # runner imports this module
@@ -807,6 +958,35 @@ def _urgent(item: int, row: Any, values: dict) -> tuple[dict, bool]:
         del fields[URGENT]
     values["fields"] = json.dumps(fields, sort_keys=True) if fields else None
     return values, True
+
+
+def _hotfix(item: int, row: Any, values: dict, *, who: str,
+            bundle: list[int] | None) -> tuple[dict, str | None]:
+    """`values` with `hotfix` folded into the row's `fields`, and the note line, or None for no change.
+
+    `off` drops the key. Refused on unreadable fields, which a write would lose. A bundle's mark names its items.
+    """
+    if HOTFIX not in values:
+        return values, None
+    values = dict(values)
+    wanted = values.pop(HOTFIX)
+    base = values["fields"] if "fields" in values else row["fields"]
+    try:
+        fields = json.loads(base or "{}")
+    except (TypeError, ValueError, RecursionError):
+        fields = None
+    if not isinstance(fields, dict):
+        raise WorkflowError(f"item {item} has unreadable fields; its hotfix mark cannot be set here")
+    wanted = None if wanted == "off" else wanted
+    if fields.get(HOTFIX) == wanted:
+        return values, None  # no change: no write, no note, the revision holds
+    if wanted is None:
+        del fields[HOTFIX]
+    else:
+        fields[HOTFIX] = wanted
+    values["fields"] = json.dumps(fields, sort_keys=True) if fields else None
+    named = f" on bundle {', '.join(f'#{number}' for number in bundle)}" if bundle else ""
+    return values, f"Hotfix {wanted or 'off'} by {who}{named}"
 
 
 def _blocked_by(connection: sqlite3.Connection, item: int, row: Any, values: dict, *,
