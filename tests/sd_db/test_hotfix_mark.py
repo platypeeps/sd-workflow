@@ -4,7 +4,14 @@ pin exists, and drops the mark on `off`; a bundle row's mark names the bundle in
 import json
 
 from sd_db import upsert_repo
-from sd_db.workflow import WorkflowError, edit_item, item_hotfix, item_state
+from sd_db.workflow import (
+    WorkflowError,
+    edit_item,
+    item_hotfix,
+    item_state,
+    place_hot,
+    place_unmarked,
+)
 
 from .test_build import Case
 
@@ -58,3 +65,18 @@ class TheMark(Case):
         marked = self.item(repo="~/repos/example/other", fields={"hotfix": "hot"})
         cleared = edit_item(self.db, marked, {"hotfix": "off"}, who="operator")
         self.assertIsNone(item_hotfix(cleared["item"]))
+
+
+class TheSlot(Case):
+    def test_a_slot_saved_as_an_index_survives_a_second_promotion_and_off_reads_it(self):
+        """Review of sd:12771: `place_hot` replaced an index saved before the anchor with an anchor read from the
+        queue as it stands, so Off lost the slot. A later promotion keeps the first slot, whatever its form."""
+        rows: list[dict] = [{"id": name, "status": "pending", "position": number}
+                            for number, name in enumerate("cab", 1)]
+        entry = rows[2]
+        entry.update(hotfix="hot", hotfix_slot=2)
+        place_hot(rows, entry)
+        self.assertEqual(entry["hotfix_slot"], 2)
+        entry.pop("hotfix")
+        place_unmarked(rows, entry, {})
+        self.assertEqual([row["id"] for row in sorted(rows, key=lambda row: row["position"])], ["c", "a", "b"])

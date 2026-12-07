@@ -562,6 +562,34 @@ class Enqueue(Lane):
         self.mark_hot(items[2], mark="off")
         self.assertEqual(self.pending(), [(item, None) for item in items])
 
+    def test_clearing_a_leading_mark_then_the_one_behind_it_restores_the_queue(self) -> None:
+        """Review of sd:12771: A, B and C wait; A is marked Hot, then B; A is cleared, then B. B's anchor left out
+        A, which was hot, so B went back to the top: [B, A, C]. The anchor counts a hot entry at its own anchor."""
+        items = self.register_items(3)
+        queue = self.store()
+        for number, item in enumerate(items):
+            sd_lane.add_entry(queue, {"id": f"p{number}", "status": "pending", "item": item, "branch": f"b{item}"})
+        self.mark_hot(items[0])
+        self.mark_hot(items[1])
+        self.mark_hot(items[0], mark="off")
+        self.assertEqual(self.pending(), [(items[1], "hot"), (items[0], None), (items[2], None)])
+        self.mark_hot(items[1], mark="off")
+        self.assertEqual(self.pending(), [(item, None) for item in items])
+
+    def test_off_with_a_slot_saved_as_an_index_keeps_a_manual_move(self) -> None:
+        """Review of sd:12771: a mark saved before the anchor kept its index; Off read it as no anchor and placed
+        the entry by enqueue order, undoing the operator's move: [B, C, A]. The index still holds: [C, A, B]."""
+        items = self.register_items(3)
+        queue = self.store()
+        for number, item in enumerate(items):
+            sd_lane.add_entry(queue, {"id": f"p{number}", "status": "pending", "item": item, "branch": f"b{item}"})
+        sd_lane.move(self.repo, items[2], "top", self.environ)
+        self.mark_hot(items[1])
+        sd_lane.update(queue, lambda entries: [row.update(hotfix_slot=2) for row in entries
+                                               if row["item"] == items[1]])
+        self.mark_hot(items[1], mark="off")
+        self.assertEqual(self.pending(), [(items[2], None), (items[0], None), (items[1], None)])
+
     def test_off_with_no_recorded_slot_places_the_entry_by_enqueue_order(self) -> None:
         """Round 5 of sd:12719: an entry marked before slots were recorded has none; Off keeps the earlier rule,
         behind the leading hot entries among ordinary work by the order the hub took the entries."""
