@@ -288,6 +288,36 @@ class TheRefusals(DraftCase):
         self.assertEqual(self.journalled(), [(f"Draft email · sd:{item}", 1)])  # sd:5541
         self.assertFalse((self.double / "argv").exists())
 
+    def test_a_draft_goes_to_the_account_of_the_items_realm(self):
+        """Review of build/sd-3311 (sd:11218). Class: a draft about an item saved in an account outside the item's
+        realm. Draft email and Decide's Draft nudge both reach this route, and the realm sweep now marks work replies
+        owed by others, so a work followup's nudge wrote work correspondence into the personal account. A Work item,
+        by its repository or its own area, drafts in `google.accounts.work.email`; with that unset, or a realm this
+        route has no account for, nothing runs. A Personal item keeps the notify account."""
+        from sd_db import writes
+
+        writes.set_setting(self.connection, "dashboard.realms", "realm|work|Work|/repos/example-work/*\n"
+                                                                "realm|lab|Lab|/repos/example-lab/*")
+        repo = self.repo("/repos/example-work/a")
+        by_repo = self.task("Waiting on the quote", kind="followup", repo=repo, fields={"owed_by": "others"})
+        by_area = self.task("Waiting on the invoice", kind="followup", fields={"area": "work", "owed_by": "others"})
+        lab = self.task("A lab task", repo=self.repo("/repos/example-lab/b"))
+        self.connection.commit()
+        for item in (by_repo, by_area, lab):
+            with self.subTest(item=item):
+                status, _, answer = self.draft(item)
+                self.assertEqual(status, 409, answer)
+                self.assertIn("Nothing was drafted", answer["error"])
+        self.assertFalse((self.double / "argv").exists(), "the model never saw a refused item")
+        self.assertEqual(self.tools(), [])
+        writes.set_setting(self.connection, "google.accounts.work.email", "operator@work.example.test")
+        self.connection.commit()
+        for item in (by_repo, by_area):
+            self.assertEqual(self.draft(item)[0], 200)
+        self.assertEqual(self.draft(self.task("Answer Pat", kind="followup"))[0], 200)
+        self.assertEqual([args["user_google_email"] for _, args in self.tools()],
+                         ["operator@work.example.test", "operator@work.example.test", "operator@example.test"])
+
     def test_a_second_click_from_the_same_page_is_stale_and_drafts_nothing(self):
         item = self.task()
         revision = self.revision(item)
