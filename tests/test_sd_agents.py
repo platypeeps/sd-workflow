@@ -311,14 +311,18 @@ class SliceBuilderBeat(unittest.TestCase):
         self.assertIn("sd builds beat --end N", body)
         self.assertLess(start, body.index("sd task status N in_progress"))
         # Lane review: a refused start is no reason to abort a valid build and strand its worktree.
-        self.assertIn("If that start refuses, build without a run", body)
-        self.assertNotIn("claim nothing and write nothing: stop", body)
+        # An ownership refusal means another writer holds the item: stop. Any other refusal builds on.
+        self.assertIn("already holds an item, another writer has it", body)
+        self.assertIn("On any other refusal, build without a run", body)
+        # Lead-registered runs keep their beats; only a build without a run skips them.
+        self.assertIn("Skip it only when step 2 built without a run", body)
         # The probe and the later beats name the same item: one the builder takes, not one it skips.
         self.assertIn("once for the first item you take", body)
         self.assertIn("for the item step 2 beat", body)
         # A cancelled self-registered builder's run is ended by the lead before a replacement refreshes it.
         reference = (AGENTS.parent / "docs" / "workflow-reference.md").read_text(encoding="utf-8")
         self.assertIn("a builder you did not register may have registered itself", reference)
+        self.assertIn("for each item of its brief", reference)
         # A side or urgent branch starts with the bundle or reason its brief names, not refused as a second branch.
         self.assertIn("`--into <bundle branch>` or `--reason <reason>`", body[start:start + 400])
 

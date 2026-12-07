@@ -46,7 +46,9 @@ Effort is `high` on purpose: multi-file code, tests and evidence. You hold no Ag
    `sd builds beat --start N [M ...] --worktree <worktree> --branch <branch> --budget <minutes>`, the items you
    take and your brief's budget. Add `--into <bundle branch>` or `--reason <reason>` when your brief names a
    bundle branch to merge into or a reason for a second branch (state-move, in-lane, urgent).
-   If that start refuses, build without a run: quote the refusal in the report and skip every later beat.
+   If that start refuses because a build, a run or a delivery already holds an item, another writer has it:
+   claim nothing and write nothing; stop and report the refusal word for word, with `not verified: <refusal>`.
+   On any other refusal, build without a run: quote the refusal in the report and skip every later beat.
    Once it starts, say in the report that you registered the run, so your lead ends it
    (`sd builds beat --end N`).
    Then claim each item you take before you write code, so it does not read `planning` while you work it:
@@ -60,7 +62,7 @@ Effort is `high` on purpose: multi-file code, tests and evidence. You hold no Ag
    Wrap commit and PR body lines at 72 characters, merge subjects too, and keep the title at 63 or less: enqueue refuses longer ones.
    Follow the repository's `CLAUDE.md` for any trailer it requires.
    After each commit and before the report, run `sd builds beat N` for the item step 2 beat.
-   Skip it when step 2 registered no run. Exit 1 with `no open teammate run holds item N` later means
+   Skip it only when step 2 built without a run. Exit 1 with `no open teammate run holds item N` later means
    your lead ended the run: it is no failure; skip every later beat and say so in the report.
 5. Run the focused tests for the files you touched in the machine gate queue, in turn with lane gates:
    `sd gate run --max-wait 240 --label '<branch> tests' -- <test command>`. It waits in arrival order while every gate slot is held.
