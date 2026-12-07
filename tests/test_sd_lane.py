@@ -491,6 +491,136 @@ class Enqueue(Lane):
                                                  "closes": 5})
         self.assertEqual(added["position"], 1)
 
+    def mark_hot(self, *items: int, mark: str = "hot") -> None:
+        import sd_db
+        from sd_db import workflow
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            for item in items:
+                workflow.edit_item(connection, item, {"hotfix": mark}, who="t")
+        finally:
+            connection.close()
+
+    def test_an_entry_whose_hotfix_was_turned_off_no_longer_leads(self) -> None:
+        """Review of sd:12719, class pass: the lane read an earlier entry's saved mark, so after Off it still led
+        and a later hot entry queued behind it. The marks are read when the entry is placed."""
+        items = self.register_items(3)
+        self.mark_hot(items[0])
+        queue = self.store()
+        for number, item in enumerate(items[:2]):
+            sd_lane.add_entry(queue, {"id": f"p{number}", "status": "pending", "item": item, "branch": f"b{item}"})
+        self.mark_hot(items[0], mark="off")
+        self.mark_hot(items[2])
+        sd_lane.add_entry(queue, {"id": "p2", "status": "pending", "item": items[2], "branch": f"b{items[2]}"})
+        rows = [row for row in self.entries() if row["status"] == "pending"]
+        self.assertEqual([row["item"] for row in rows], [items[2], items[0], items[1]])
+        self.assertEqual([row.get("hotfix") for row in rows], ["hot", None, None])
+
+    def pending(self) -> list[tuple[int, str | None]]:
+        return [(row["item"], row.get("hotfix")) for row in self.entries() if row["status"] == "pending"]
+
+    def test_marking_an_item_whose_entry_is_pending_places_that_entry(self) -> None:
+        """Review of sd:12719 round 2: Hot on an item already in the lane confirmed the mark, but its entry stayed
+        behind ordinary work until the next enqueue. The edit places it as `add_entry` does: behind the hot
+        entries that lead; Off moves a leading entry behind the hot ones still marked."""
+        items = self.register_items(4)
+        queue = self.store()
+        sd_lane.add_entry(queue, {"id": "r", "status": "running", "item": items[3], "branch": "run"})
+        for number, item in enumerate(items[:3]):
+            sd_lane.add_entry(queue, {"id": f"p{number}", "status": "pending", "item": item, "branch": f"b{item}"})
+        self.mark_hot(items[2])
+        self.assertEqual(self.pending(), [(items[2], "hot"), (items[0], None), (items[1], None)])
+        self.mark_hot(items[1])
+        self.assertEqual(self.pending(), [(items[2], "hot"), (items[1], "hot"), (items[0], None)])
+        self.mark_hot(items[2], mark="off")
+        # Round 3: an entry Off unmarks goes back among the ordinary entries by the order the hub took them.
+        self.assertEqual(self.pending(), [(items[1], "hot"), (items[0], None), (items[2], None)])
+        self.assertEqual(next(row for row in self.entries() if row["id"] == "r")["status"], "running")
+
+    def test_undoing_hot_puts_the_entry_back_among_ordinary_work(self) -> None:
+        """Review of sd:12719 round 3: Undo of a Hot mark (an Off edit) reported success, but the entry kept its
+        place ahead of the ordinary entries enqueued before it. Off places it by the hub's enqueue order."""
+        items = self.register_items(3)
+        queue = self.store()
+        for number, item in enumerate(items):
+            sd_lane.add_entry(queue, {"id": f"p{number}", "status": "pending", "item": item, "branch": f"b{item}"})
+        self.mark_hot(items[1])
+        self.assertEqual(self.pending(), [(items[1], "hot"), (items[0], None), (items[2], None)])
+        self.mark_hot(items[1], mark="off")
+        self.assertEqual(self.pending(), [(items[0], None), (items[1], None), (items[2], None)])
+
+    def test_undoing_hot_puts_the_entry_back_at_the_slot_it_left(self) -> None:
+        """Review of sd:12719 round 5: A, B and C wait; C was moved to the top; B was marked Hot, then Undo. Off
+        placed B by enqueue order, ahead of C, so it undid the operator's move: [B, C, A]. B goes back to the
+        slot it held before the mark: [C, A, B]."""
+        items = self.register_items(3)
+        queue = self.store()
+        for number, item in enumerate(items):
+            sd_lane.add_entry(queue, {"id": f"p{number}", "status": "pending", "item": item, "branch": f"b{item}"})
+        sd_lane.move(self.repo, items[2], "top", self.environ)
+        self.mark_hot(items[1])
+        self.assertEqual(self.pending(), [(items[1], "hot"), (items[2], None), (items[0], None)])
+        self.mark_hot(items[1], mark="off")
+        self.assertEqual(self.pending(), [(items[2], None), (items[0], None), (items[1], None)])
+        self.assertNotIn("hotfix_slot", next(row for row in self.entries() if row["item"] == items[1]))
+
+    def test_off_with_no_recorded_slot_places_the_entry_by_enqueue_order(self) -> None:
+        """Round 5 of sd:12719: an entry marked before slots were recorded has none; Off keeps the earlier rule,
+        behind the leading hot entries among ordinary work by the order the hub took the entries."""
+        items = self.register_items(3)
+        queue = self.store()
+        for number, item in enumerate(items):
+            sd_lane.add_entry(queue, {"id": f"p{number}", "status": "pending", "item": item, "branch": f"b{item}"})
+        self.mark_hot(items[2])
+        self.assertEqual(self.pending(), [(items[2], "hot"), (items[0], None), (items[1], None)])
+        sd_lane.update(queue, lambda entries: [row.pop("hotfix_slot", None) for row in entries])
+        self.mark_hot(items[2], mark="off")
+        self.assertEqual(self.pending(), [(items[0], None), (items[1], None), (items[2], None)])
+
+    def test_hot_entries_go_first_behind_a_running_one_in_enqueue_order(self) -> None:
+        """Failure table, enqueue to top: two hot entries keep their enqueue order, ahead of the plain pending
+        ones and behind the running one, which keeps its claim and position."""
+        items = self.register_items(6)
+        self.mark_hot(items[3], items[4])
+        queue = self.store()
+        running = sd_lane.add_entry(queue, {"id": "r", "status": "running", "item": items[0], "branch": "b0"})
+        for number, item in enumerate((items[1], items[2], items[3], items[5], items[4]), start=1):
+            sd_lane.add_entry(queue, {"id": f"p{number}", "status": "pending", "item": item, "branch": f"b{item}"})
+        rows = self.entries()
+        self.assertEqual([row["item"] for row in rows if row["status"] == "pending"],
+                         [items[3], items[4], items[1], items[2], items[5]])
+        self.assertEqual(next(row for row in rows if row["id"] == "r")["position"], running["position"])
+        self.assertEqual([row.get("hotfix") for row in rows if row["status"] == "pending"],
+                         ["hot", "hot", None, None, None])
+
+    def test_a_retried_hot_entry_runs_next_behind_three_pending(self) -> None:
+        """Acceptance: a hot entry retried behind three pending entries is the next the runner takes."""
+        items = self.register_items(4)
+        self.answers[(items[0], "prepare")] = {"ok": False, "phase": "reviewed", "error": "red"}
+        sd_lane.enqueue_entry(self.feature, items[0], "fix: t", self.body, self.environ, claim="deliver")
+        sd_lane.run_lane(self.repo, self.environ, self.ship)
+        for item in items[1:]:
+            other = self.worktree(f"other{item}")
+            git(other, "commit", "-q", "--allow-empty", "-m", f"fix: other {item}")
+            sd_lane.enqueue_entry(other, item, "fix: t", self.body, self.environ, claim="deliver")
+        self.mark_hot(items[0])
+        sd_lane.retry(self.repo, items[0], self.environ)
+        self.assertEqual([row["item"] for row in self.entries() if row["status"] == "pending"],
+                         [items[0], *items[1:]])
+
+    def test_a_hot_entry_enqueued_behind_three_pending_is_claimed_next(self) -> None:
+        """Acceptance: a hot item's first enqueue, behind three pending entries, is the entry the runner claims."""
+        items = self.register_items(4)
+        for item in items[:3]:
+            other = self.worktree(f"other{item}")
+            git(other, "commit", "-q", "--allow-empty", "-m", f"fix: other {item}")
+            sd_lane.enqueue_entry(other, item, "fix: t", self.body, self.environ, claim="deliver")
+        self.mark_hot(items[3])
+        sd_lane.enqueue_entry(self.feature, items[3], "fix: t", self.body, self.environ, claim="deliver")
+        claimed = sd_lane.claim_entry(self.store(), "mine")
+        self.assertEqual((claimed["item"], claimed.get("hotfix")), (items[3], "hot"))
+        self.assertEqual([row["item"] for row in self.entries() if row["status"] == "pending"], items[:3])
+
     def test_an_ended_entry_on_the_branch_does_not_refuse(self) -> None:
         """sd:11087. Only a pending or running entry is live: a failed one leaves the branch free."""
         self.answers[(3, "prepare")] = {"ok": False, "phase": "reviewed", "error": "red"}

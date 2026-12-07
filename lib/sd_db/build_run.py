@@ -125,6 +125,7 @@ RATE_LIMIT_MARKERS = (
     "http 429",
     "status 429",
     " 429 ",
+    "resource_exhausted",
 )
 
 #: The blocker classes the brief checks a change against (sd:9770): a pattern over one recorded blocker, the

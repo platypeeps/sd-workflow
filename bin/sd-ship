@@ -54,6 +54,7 @@ from sd_ship_remote import (
     slug,
 )
 from sd_ship_review import (
+    HOTFIX_REUSED,
     RAW_CAPTURE_ENV,
     UNRULED_BLOCKERS,
     ReviewRuntime,
@@ -2097,8 +2098,9 @@ class Ship(SharedReview):
         passes = self.history.native(self.state)
         if not passes or self.history.requires_continuation(self.state):
             return False
+        # The item's hotfix mark, read now, decides the carry, as the lead-review tier reads it (sd:12719).
         record, _why = lead_review(self.connection, self.root, self.repository, self.branch, head,
-                                   self.state["base"], sd_lib.lead_review_binding(self.root))
+                                   self.state["base"], sd_lib.lead_review_binding(self.root), hot=self.hot())
         lead, last = (record or {}).get("head"), passes[-1].get("head")
         if not isinstance(lead, str) or not isinstance(last, str) or lead == last \
                 or not self.lane_blockers_ruled(passes[-1]) or not is_ancestor(self.root, last, lead):
@@ -2160,10 +2162,12 @@ class Ship(SharedReview):
         for the review, not for the gate.
         """
         record, why = lead_review(self.connection, self.root, self.repository, self.branch, head,
-                                  self.state["base"], sd_lib.lead_review_binding(self.root))
+                                  self.state["base"], sd_lib.lead_review_binding(self.root), hot=self.hot())
         if record is None:
             print(f"sd-ship: lead review not reused: {why}; full review", file=sys.stderr)
             return {}
+        if (record.get("carry_forward") or {}).get("hotfix"):
+            print(f"sd-ship: {HOTFIX_REUSED}", file=sys.stderr)
         print(f"sd-ship: lead review reused: {why}", file=sys.stderr)
         return {**tiered, "tier": "lead-review", "reason": why, "lead_review": record}
 

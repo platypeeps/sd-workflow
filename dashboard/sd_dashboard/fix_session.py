@@ -212,14 +212,14 @@ def prompt(kind: str, item: int, *, grill: str | None = None, apply: bool = Fals
     return text.format(id=int(item))
 
 
-def refreshing(notes: list[dict], files: dict, gate: str, *, now: datetime | None = None, agents=None) -> str | None:
+def refreshing(notes: list[dict], gate: str, *, now: datetime | None = None, agents=None) -> str | None:
     """When the piece's running `gate` refresh started, or None: its newest start note, while its session has not
     ended. Its session ending ends the run whatever it recorded: a refused write leaves the report as it was
     (build/sd-3113 lane review). While herdr lists the session alive, nothing else ends the run, since it can still
-    write the one candidate path: not the report's mtime, as an operator's save during the run is no landed report
-    (lead review at a6b9fccc6), and not `RUNNING`. Only when herdr cannot say do a report newer than the start and
-    the `RUNNING` bound end it (lead review at b11215d7e). `agents` is `herdr_once()`, the launcher's own state,
-    read once for a page of pieces."""
+    write the one candidate path; not `RUNNING` (lead review at b11215d7e). Only when herdr cannot say does the
+    `RUNNING` bound end it. The report's mtime never does: an operator's save during the run is no landed report,
+    and a second session would write the candidate path the first has not written yet (sd:12512). `agents` is
+    `herdr_once()`, the launcher's own state, read once for a page of pieces."""
     head = NOTE.split("{session}", 1)[0] + f"refresh-{gate} "
     newest = max(((note["timestamp"], note["body"]) for note in notes
                   if note["kind"] == "comment" and note["body"].startswith(head)), default=None)
@@ -227,12 +227,10 @@ def refreshing(notes: list[dict], files: dict, gate: str, *, now: datetime | Non
         return None
     started, body = newest
     since = datetime.fromisoformat(started.replace("Z", "+00:00"))
-    report = files.get(REFRESH[gate][0])
-    landed = report and datetime.fromisoformat(report["mtime"].replace("Z", "+00:00")) > since
     age = ((now or datetime.now(timezone.utc)) - since).total_seconds()
     ended = _ended(body, agents or herdr_once(), age)
     if ended is None:
-        return None if landed or age >= RUNNING else started
+        ended = age >= RUNNING
     return None if ended else started
 
 
@@ -374,7 +372,7 @@ def _refreshable(connection, row: dict, notes: list[dict], gate: str) -> tuple[s
     # `sd writing gate` records a verdict only beside research.md, so a fact-check run without it could record none.
     if gate == "factcheck" and not files.get("research.md"):
         raise workflow.WorkflowError(f"{row['piece']} research.md is missing; run Refresh research first")
-    if started := refreshing(notes, files, gate):
+    if started := refreshing(notes, gate):
         raise workflow.WorkflowError(f"a {gate} refresh is running since {started}; wait for its session to finish "
                                      f"or close it; when herdr cannot say, {RUNNING // 60} minutes after the start")
     # A refused install keeps the run's candidate for the operator to merge, and every run writes the same path, so a
