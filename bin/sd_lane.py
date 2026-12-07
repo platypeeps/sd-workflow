@@ -408,6 +408,8 @@ DEFAULT_BRANCH = "default_branch"
 HEAD_MOVED, BRANCH_BUSY = "head_moved", "branch_busy"
 #: The refusal code of an enqueue whose branch holds another open entry's head (sd:6493).
 STACKED = "stacked_branch"
+#: The refusal code of an enqueue whose head conflicts with origin's default branch, as prepare's merge would (sd:12837).
+MERGE_CONFLICT = "merge_conflict"
 #: The code of a lane verb off its lane host, and of an `sd-ship merge` that met a lane move (sd:3003).
 LANE_ELSEWHERE = "lane_elsewhere"
 #: Each entry is the latest `state` row, kind `checkpoint`, of its key `lane:v1:<owner/repo>:<id>` (sd:3282).
@@ -873,6 +875,7 @@ def enqueue_entry(worktree: pathlib.Path, item: int, title: str, body_file: path
              **({"forwarded_to": forwarded} if forwarded else {}), **session_field(environ)}
     def refuse_before_push(base: str) -> None:
         fresh = read_queue(queue)  # another lead may have queued since the pre-read (sd:11087)
+        refuse_conflict(worktree, base, head)  # fetches origin/<base>: every later check reads the fresh tip
         refuse_stacked(worktree, branch, base, head, fresh)
         # One read of the imported history for lint, convention and citations: two reads could disagree.
         skip = imported(worktree, base, head, queue.environ)
@@ -1185,6 +1188,27 @@ def forwarded_to(connection: Any, queue: Queue) -> str | None:
     except Exception:  # noqa: BLE001 -- `LaneUnknown`: no name to record, and the queue is shared either way
         return None
     return sd_lib.lane_host(connection, queue.repository)[0] or "hub"
+
+
+def refuse_conflict(worktree: pathlib.Path, base: str, head: str) -> None:
+    """Refuse `MERGE_CONFLICT`, naming the files, for a head whose merge with `origin/<base>` conflicts (sd:12837).
+
+    Prepare's catch-up merges `origin/<base>` and fails on a conflict; 52
+    lane runs in five days failed there. `origin/<base>` is fetched first,
+    so a stale local ref neither hides a conflict nor invents one. The probe
+    is `git merge-tree --write-tree`, which writes no ref, index or work
+    tree. A failed fetch or probe raises `PUBLISH_UNKNOWN`: no answer is no pass.
+    """
+    read_git(worktree, "fetch", "-q", "--no-tags", "origin", f"+refs/heads/{base}:refs/remotes/origin/{base}")
+    merged = read_git(worktree, "merge-tree", "--write-tree", "-z", "--name-only", "--no-messages",
+                      f"refs/remotes/origin/{base}", head, ok=(0, 1))
+    if merged.returncode == 0:
+        return
+    files = list(dict.fromkeys(name for name in merged.stdout.split("\0")[1:] if name))
+    shown = ", ".join(files[:10]) + (f" and {len(files) - 10} more" if len(files) > 10 else "")
+    raise LaneError(f"{head} conflicts with origin/{base} in {shown or 'files git did not name'}: prepare's merge "
+                    f"of origin/{base} would fail; nothing was queued or pushed. Merge origin/{base} into the "
+                    "branch, resolve the conflict, and enqueue the new head.", code=MERGE_CONFLICT)
 
 
 def refuse_stacked(worktree: pathlib.Path, branch: str, base: str, head: str, entries: list[dict[str, Any]]) -> None:

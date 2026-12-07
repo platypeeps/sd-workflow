@@ -124,6 +124,7 @@ The sd-workflow checkout's `WORKFLOW.md`, section **Parallel work**, is the rule
    Under a `rebase` policy, rebase onto main instead; prepare refuses `merge_method_not_allowed` before it publishes when GitHub disables the policy's merge method.
    Enqueue refuses `title_not_conventional` for a title that is not a Conventional Commits header, `<type>[(<scope>)][!]: <summary>`, with a `@commitlint/config-conventional` type.
    Enqueue refuses `head_moved` for a head the worktree or `origin/<branch>` moved past, and a docs lint failure the branch adds, before it pushes.
+   Enqueue fetches `origin/<default>` and refuses `merge_conflict`, naming the files, for a head whose merge with it conflicts (`git merge-tree`), before it pushes.
    An `--associate-only` claim closes nothing.
    A body `Refs: sd:N` line names a related or partial item; the merge leaves it open.
    Record the row only after the remote confirms the merge.

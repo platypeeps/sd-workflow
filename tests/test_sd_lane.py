@@ -4979,6 +4979,57 @@ class EnqueuePrechecks(SharedQueue):
         entry = sd_lane.enqueue_entry(tree, 1, "fix: t", self.body, self.environ, claim="deliver")
         self.assertEqual((entry["status"], self.remote_tip("topic")), ("pending", head))
 
+    def diverged(self, name: str, ours: str, theirs: str, path: str = "shared.txt") -> pathlib.Path:
+        """A branch and origin/main that each change `path` from the same base; main moves only on origin."""
+        tree = self.worktree(name)
+        (tree / path).parent.mkdir(parents=True, exist_ok=True)
+        (tree / path).write_text(ours, encoding="utf-8")
+        git(tree, "add", path)
+        git(tree, "commit", "-q", "-m", "fix: ours")
+        other = self.tmp / f"{name}-main"
+        git(self.tmp, "clone", "-q", str(self.origin), str(other))
+        git(other, "config", "user.email", "t@example.test")
+        git(other, "config", "user.name", "t")
+        (other / path).parent.mkdir(parents=True, exist_ok=True)
+        (other / path).write_text(theirs, encoding="utf-8")
+        git(other, "add", path)
+        git(other, "commit", "-q", "-m", "main moves")
+        git(other, "push", "-q", "origin", "main")
+        return tree
+
+    def test_a_branch_that_conflicts_with_origin_main_is_refused_and_names_the_files(self) -> None:
+        """sd:12837. 52 lane runs failed at prepare's merge of origin/main; enqueue probes that merge
+        (`git merge-tree`) first. Main moved only on origin: the probe fetches it, not a stale ref."""
+        tree = self.diverged("topic", "ours\n", "theirs\n", "dir é/shared file.txt")
+        refused = self.refused(tree)
+        self.assertEqual(refused.code, sd_lane.MERGE_CONFLICT)
+        self.assertIn("dir é/shared file.txt", str(refused))
+        self.assertIn("nothing was queued or pushed", str(refused))
+        self.assertIsNone(self.remote_tip("topic"))
+
+    def test_a_branch_that_merges_cleanly_with_a_moved_origin_main_is_queued(self) -> None:
+        self.diverged("topic", "ours\n", "theirs\n")  # main moves on origin, on a file this branch keeps
+        clean = self.worktree("clean")
+        (clean / "mine.txt").write_text("mine\n", encoding="utf-8")
+        git(clean, "add", "mine.txt")
+        git(clean, "commit", "-q", "-m", "fix: mine")
+        head = git(clean, "rev-parse", "HEAD")
+        entry = sd_lane.enqueue_entry(clean, 1, "fix: t", self.body, self.environ, claim="deliver")
+        self.assertEqual((entry["status"], self.remote_tip("clean")), ("pending", head))
+
+    def test_a_merge_probe_git_cannot_run_is_unknown_and_queues_nothing(self) -> None:
+        """An error is no pass: a merge-tree that fails for another reason refuses `publish_unknown`."""
+        tree, _ = self.committed("topic", "work")
+        real = sd_lane.publish_git
+
+        def broken(root: pathlib.Path, *args: str) -> subprocess.CompletedProcess | None:
+            if args[0] == "merge-tree":
+                return subprocess.CompletedProcess(["git", *args], 128, "", "fatal: broken")
+            return real(root, *args)
+        with mock.patch.object(sd_lane, "publish_git", broken):
+            refused = self.refused(tree)
+        self.assertEqual(refused.code, sd_lane.PUBLISH_UNKNOWN)
+
 
 class ItemChecks(SharedQueue):
     """sd:3473. Enqueue refuses what prepare refuses on the item, before it pushes or queues anything.
@@ -8532,10 +8583,13 @@ class LineLimits(SharedQueue):
                          "pending")
 
     def test_an_unreadable_branch_range_is_unknown_and_queues_nothing(self) -> None:
-        """Failures: no local `origin/main` to count the branch's commits from is no pass."""
+        """Failures: a branch range git cannot read is no pass. Enqueue fetches `origin/main` first
+        (sd:12837), so a deleted local ref no longer stands for the unreadable range."""
         tree, _ = self.committed("topic", "fine")
-        git(self.repo, "update-ref", "-d", "refs/remotes/origin/main")
-        self.assertEqual(self.refused(tree, "t").code, sd_lane.PUBLISH_UNKNOWN)
+        real = sd_lane.lane_git
+        with mock.patch.object(sd_lane, "lane_git",
+                               lambda root, *args: None if args[0] == "log" else real(root, *args)):
+            self.assertEqual(self.refused(tree, "t").code, sd_lane.PUBLISH_UNKNOWN)
 
     def test_an_entry_already_queued_is_not_checked_again(self) -> None:
         """Older state: an entry queued before the limit retries with its long title and body."""
