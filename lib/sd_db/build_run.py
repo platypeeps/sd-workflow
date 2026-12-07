@@ -3118,7 +3118,27 @@ class Supervisor:
         except ValueError:  # not UTF-8: the builder rewrites it, as for any other refusal
             return [f"the title at {self.title} or the body at {self.body} is not UTF-8 text"]
         refused = self.checked(self.work, self.base(), head, title.strip(), body) if self.checked else []
-        return refused + self.untabled(head, body) + self.undesigned(head, body)
+        return refused + self.untabled(head, body) + self.undesigned(head, body) + self.unplanned(head, body)
+
+    def unplanned(self, head: str, body: str) -> list[str]:
+        """The refusal for a member that adds a new mechanism (`build.mechanism`) when neither the body nor a
+        docs/work design.md at `head` holds a failure table, or none (sd:11508): its table comes before round 1,
+        whether or not the change adds a design.md."""
+        marked = [item for item in [self.lead, *self.others] if build.mechanism(self.db, item)]
+        if not marked or failure_table(body):
+            return []
+        git = [*self.tools.git, "-C", str(self.work)]
+        # Any member's design.md counts: a mechanism lead takes the design it waits on into its claim, and that
+        # design.md names the design item (lead review of sd:11216).
+        members = [self.lead, *self.others]
+        for path in _read([*git, "ls-tree", "-r", "-z", "--name-only", head, "--", "docs/work"],
+                          env=self.env).split("\0"):
+            if re.fullmatch(r"docs/work/[^/]+/design\.md", path):
+                text = _read_bytes([*git, "cat-file", "blob", f"{head}:{path}"], env=self.env).decode("utf-8", "replace")
+                if re.search(r"^item:\s*sd:(" + "|".join(map(str, members)) + r")\b", text, re.M) and failure_table(text):
+                    return []
+        return [f"{', '.join(f'sd:{item}' for item in marked)} adds a new mechanism, and neither the body nor its "
+                f"design.md holds a failure table: {FAILURE_TABLE_RULE}. Add the table, one row per step"]
 
     def undesigned(self, head: str, body: str) -> list[str]:
         """The refusal for a design item the branch closes with no design.md of its own, or none (review of
