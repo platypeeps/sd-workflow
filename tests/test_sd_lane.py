@@ -589,6 +589,37 @@ class Enqueue(Lane):
         self.mark_hot(items[1], mark="off")
         self.assertEqual(self.pending(), [(items[2], None), (items[0], None), (items[1], None)])
 
+    def test_off_with_an_index_slot_keeps_the_operators_move_of_the_entry_itself(self) -> None:
+        """Round 6 of sd:12771's review: C was moved to the top, then marked Hot before the anchor, so its slot is
+        the index 0. Off read the enqueue order and put C behind A and B, undoing the operator's priority:
+        [A, B, C]. The index is read once, while it still counts the queue, into an anchor: [C, A, B]."""
+        items = self.register_items(3)
+        queue = self.store()
+        for number, item in enumerate(items):
+            sd_lane.add_entry(queue, {"id": f"p{number}", "status": "pending", "item": item, "branch": f"b{item}"})
+        sd_lane.move(self.repo, items[2], "top", self.environ)
+        self.mark_hot(items[2])
+        self.index_slot(queue, items[2], 0)
+        self.mark_hot(items[2], mark="off")
+        self.assertEqual(self.pending(), [(items[2], None), (items[0], None), (items[1], None)])
+
+    def test_an_index_slot_becomes_an_anchor_at_the_next_placement(self) -> None:
+        """Round 6: a slot saved as an index is read once, against the queue it counted, and saved as an anchor,
+        so a later mark that changes the hot lead cannot make it stale: C at index 0 after a move names none."""
+        items = self.register_items(3)
+        queue = self.store()
+        for number, item in enumerate(items):
+            sd_lane.add_entry(queue, {"id": f"p{number}", "status": "pending", "item": item, "branch": f"b{item}"})
+        sd_lane.move(self.repo, items[2], "top", self.environ)
+        self.mark_hot(items[2])
+        self.index_slot(queue, items[2], 0)
+        self.mark_hot(items[0])
+        slot = next(row for row in self.entries() if row["item"] == items[2])["hotfix_slot"]
+        self.assertEqual(slot, [])
+        self.mark_hot(items[2], mark="off")
+        self.mark_hot(items[0], mark="off")
+        self.assertEqual(self.pending(), [(items[2], None), (items[0], None), (items[1], None)])
+
     def index_slot(self, queue: Any, item: int, slot: int) -> None:
         """Give `item`'s entry the slot a mark saved before the anchor: its index among the pending entries."""
         sd_lane.update(queue, lambda entries: [row.update(hotfix_slot=slot) for row in entries
@@ -660,7 +691,7 @@ class Enqueue(Lane):
         An index is not read now; the entry comes back behind the entries the hub took before it."""
         for steps in ("+3 3=3 +2 2=3 -3 -2", "+3 +2 2=3 -3 -2", "+3 +1 1=2 -3 -1", "+3 3=3 +1 +2 2=3 -3 -2 -1",
                       "+3 3=3 +2 -3 -2", "+2 2=2 +3 -2 -3", "+1 1=1 +3 -1 -3", "+3 3=3 +1 -3 -1", "+1 1=1 +2 -1 -2",
-                      "+2 +1 1=1 -2 -1", "+3 3=3 +0 -3 -0", "+2 2=2 +0 -2 -0", "+0 +2 2=2 -0 -2",
+                      "+2 +1 1=2 -2 -1", "+3 3=3 +0 -3 -0", "+2 2=2 +0 -2 -0", "+0 +2 2=2 -0 -2",
                       "+3 +2 2=3 -2 -3", "+2 2=2 +3 -3 -2", "+1 1=1 +3 3=3 +2 -3 -1 -2"):
             with self.subTest(steps):
                 self.setUp()

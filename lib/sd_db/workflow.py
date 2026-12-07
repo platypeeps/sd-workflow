@@ -176,7 +176,7 @@ def item_hotfix(item: Any) -> str | None:
 #: The ids of the pending entries ahead of a hot entry in the order the queue would hold with no mark, just
 #: before its mark promoted it: Off puts it back behind the last of them still waiting and not hot. An anchor,
 #: not an index, which a second mark would make stale (sd:12771). An int, written before that, is an index
-#: that is not read: Off puts that entry back by enqueue order (`_anchor`).
+#: that the next placement turns into an anchor (`_anchor_index_slots`).
 HOTFIX_SLOT = "hotfix_slot"
 #: The lane's entry keys, `sd_lane.KEY_PREFIX`: `lane:v1:<repository>:<entry id>`, one checkpoint row per change.
 LANE_PREFIX = "lane:v1:"
@@ -215,6 +215,7 @@ def place_marked(connection: sqlite3.Connection, entries: list[dict[str, Any]], 
     entry is pending (`_replace_lane_entries`); both pass the hub's enqueue `order`. A hot entry goes behind
     the hot entries that lead (`place_hot`); one no longer hot goes back to the slot it left, or with none
     recorded among the ordinary entries by that order (`place_unmarked`). A read that fails raises."""
+    _anchor_index_slots(_pending_order(entries))  # against the marks the queue was placed by, before this edit
     pending = [row for row in entries if row.get("status") == "pending"]
     ids = sorted({item for row in pending if type(item := row.get("item")) is int})
     marks = {row["id"]: mark for row in connection.execute(
@@ -251,16 +252,28 @@ def place_unmarked(entries: list[dict[str, Any]], entry: dict[str, Any], order: 
 
 
 def _anchor(rows: list[dict[str, Any]], entry: dict[str, Any], order: dict[str, int]) -> list[Any]:
-    """The ids of the entries ahead of `entry` before its mark: the anchor its mark saved (`HOTFIX_SLOT`), or
-    with none, as a mark saved before the anchor holds an index or nothing, the pending entries the hub took
-    before it (`order`). An index is not read: it cannot say which entries it counted (sd:12771)."""
-    # ponytail: an entry marked before the anchor comes back by enqueue order, so a manual move made after
-    # the hub took it is lost; every new mark saves an anchor, so this ends when those marks drain.
+    """The ids of the entries ahead of `entry` before its mark: the anchor its mark saved (`HOTFIX_SLOT`, an
+    index turned into one by `_anchor_index_slots`), or with none, as a mark saved before slots holds nothing,
+    the pending entries the hub took before it (`order`)."""
     if type(ahead := entry.get(HOTFIX_SLOT)) is list:
         return ahead
     if (mine := order.get(str(entry.get("id")))) is None:
         return []
     return [row.get("id") for row in rows if order.get(str(row.get("id")), mine) < mine]
+
+
+def _anchor_index_slots(rows: list[dict[str, Any]]) -> None:
+    """Save each pending row's slot saved as an index as an anchor: the first ordinary rows, as many as the
+    index less the hot rows leading it now, which led when it was saved. Read once, at the first placement
+    after the upgrade, while the index still counts the queue the operator set, so no later mark makes it stale
+    (sd:12771)."""
+    # ponytail: marks that overlapped before the upgrade can leave an index that counted a hot row cleared since;
+    # nothing records which, so that rare queue may come back one place off.
+    for at, row in enumerate(rows):
+        if type(slot := row.get(HOTFIX_SLOT)) is not int:
+            continue
+        count = max(0, slot - sum(1 for held in rows[:at] if held.get(HOTFIX)))
+        row[HOTFIX_SLOT] = [held.get("id") for held in rows if held is not row and not held.get(HOTFIX)][:count]
 
 
 def _pending_order(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -287,7 +300,7 @@ def place_hot(entries: list[dict[str, Any]], entry: dict[str, Any], order: dict[
     The pending entries are reordered among their own positions, as `sd_lane.move` does; finished and running
     ones keep theirs. A hot entry an operator moved down no longer leads, so a later one goes ahead of it. The
     first promotion records the ordinary entries ahead of it (`HOTFIX_SLOT`), with the other hot entries read
-    by `order` where they hold no anchor; a later one keeps the slot, an index too (`_anchor`)."""
+    by `order` where they hold no anchor; a later one keeps the slot."""
     rows = _pending_order(entries)
     slots = [row.get("position") for row in rows]
     if type(entry.get(HOTFIX_SLOT)) not in (list, int):
