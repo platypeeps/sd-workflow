@@ -7608,6 +7608,56 @@ roles:
         with self.assertRaisesRegex(ship.Refusal, "no gate passed at"):
             operation.check_review(head)
 
+    def test_a_plain_carry_runs_the_gate_at_the_head_it_publishes(self):
+        """sd:12765: a clean catch-up whose main work stays off the branch's files carries the review (sd:1485)
+        without the hotfix mark. The carry took the merge head M as reviewed and check_review read the old head's
+        gate: prepare published M with no gate run there. Every carry covers the review only; the gate runs at M."""
+        gates = self.directory / "gate-heads"
+        calls = self.tiered_branch({"own.py": "value = 1\n"}, check=f"git rev-parse HEAD >> {gates}")
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(self.prepare()["phase"], "ready_to_send")
+        calls.unlink()
+        self.remote.commit_on("main", "main work\n\nAuthored-with: human", files={"elsewhere.py": "other = 1\n"})
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            self.assertEqual(self.prepare("--catch-up")["phase"], "ready_to_send", said.getvalue())
+        self.assertIn("its review carries forward", said.getvalue())
+        self.assertFalse(calls.exists(), "the plain carry called a reader")
+        head = _git(self.root, "rev-parse", "HEAD")
+        self.assertIn(head, gates.read_text().split(), "prepare published a plain carry's head the gate never ran at")
+        carried = self.operation().state["review_carry_forward"]
+        self.assertNotIn("hotfix", carried)
+        self.assertEqual((carried["check"]["head"], carried["check"]["status"]), (head, "pass"))
+        # A carry saved before sd:12765, with no gate of its head, clears nothing: publish refuses it,
+        # and the next prepare runs the gate at that head rather than refuse again.
+        operation = self.operation()
+        operation.state["review_carry_forward"] = {key: value for key, value in carried.items() if key != "check"}
+        operation.save()
+        with self.assertRaisesRegex(ship.Refusal, "no gate passed at"):
+            self.operation().check_review(head)
+        gates.unlink()
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(self.prepare()["phase"], "ready_to_send")
+        self.assertEqual(gates.read_text().split(), [head])
+        self.assertIsNone(self.operation().check_review(head))
+
+    def test_a_plain_carrys_failed_gate_saves_no_carry(self):
+        """sd:12765: the gate a plain carry runs fails at the merge head; nothing records that head as reviewed,
+        and no review pass is spent."""
+        gates = self.directory / "gate-heads"
+        calls = self.tiered_branch({"own.py": "value = 1\n"},
+                                   check=f"git rev-parse HEAD >> {gates}; ! test -e elsewhere.py")
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(self.prepare()["phase"], "ready_to_send")
+        reviewed = _git(self.root, "rev-parse", "HEAD")
+        calls.unlink()
+        self.remote.commit_on("main", "main work\n\nAuthored-with: human", files={"elsewhere.py": "other = 1\n"})
+        with self.assertRaisesRegex(ship.Refusal, "gate failed"), contextlib.redirect_stderr(io.StringIO()):
+            self.prepare("--catch-up")
+        state = self.operation().state
+        self.assertEqual(state["reviewed_head"], reviewed)
+        self.assertIsNone(state.get("review_carry_forward"))
+        self.assertFalse(calls.exists(), "a failed gate spent a review pass")
+
     def test_a_hot_carrys_failed_gate_saves_no_carry(self):
         """Round 4 of sd:12719: the gate a hot carry runs fails at the new head; nothing records that head as
         reviewed, and the next prepare runs the gate again rather than publish."""

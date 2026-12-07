@@ -1085,6 +1085,10 @@ class DispositionTests(unittest.TestCase):
         self.assertEqual([entry["head"] for entry in state["passes"]], [self.head], "no pass is spent")
         self.assertEqual((state["reviewed_head"], state["review_carry_forward"]["from"]), (head, self.head))
         self.assertEqual(state["review_clearance"]["kind"], "adjudicated")
+        # sd:12765: the carry covers the review only; the gate ran at the merge head itself.
+        check = state["review_carry_forward"].get("check") or {}
+        self.assertEqual((check.get("head"), check.get("status")), (head, "pass"),
+                         "a rebuttal carry published a head with the old head's gate receipt")
         pull = self.remote.pull(result["pull_request"]["number"])
         pull.checks = [{**row, "head_sha": head} for row in pull.checks]
         self.assertEqual(self.merge()["phase"], "merged")
