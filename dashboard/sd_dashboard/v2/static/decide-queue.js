@@ -82,7 +82,7 @@ addEventListener('DOMContentLoaded', () => {
     // Every act here is one write, so none stops half done (last class pass of sd:11216). An idea may carry a repository
     // (sd:5142), and a move back to kind idea must clear it in the same edit (workflow.REPO_LESS_KINDS): no one edit
     // undoes that idea's Promote, so it takes Promote → task, which asks first and offers no Undo.
-    { id: 'idea.promote', on: 'idea', label: 'Promote', does: 'Makes the idea a task in a repository, with its acceptance check; Undo makes it an idea again.', key: 'p', risk: 'undo',
+    { id: 'idea.promote', on: 'idea', label: 'Promote', does: 'Makes the idea a task with a repository and acceptance check; Undo reverts it.', key: 'p', risk: 'undo',
       when: o => pieceWhy(o.row) !== true ? pieceWhy(o.row) : linked(o.row) ? 'it has a repository: Promote → task moves it' : bodyWhy(o.row),
       fields: promoteFields, cli: promoteCli, run: promoteRun,
       undo: (o, v) => edit(o.row, { kind: 'idea', repo: null, body: (v && v.was) || '' }).then(back(o.row)) },
