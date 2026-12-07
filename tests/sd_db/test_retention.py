@@ -917,7 +917,6 @@ class EveryCheckpointWriter(unittest.TestCase):
         "bin/sd-ship": ("ship:",),
         "bin/sd_check_receipts.py": ("sd-check-receipt:",),
         "bin/sd_gate_receipts.py": ("sd-gate-receipt:",),
-        "bin/sd_lane.py": ("lane:",),
         "bin/sd_ship_dispositions.py": ("ship-adjudication:", "ship-adjudication-no-item:"),
         "bin/sd_ship_no_item.py": ("ship:", "ship-review-no-item:", "ship-review-no-item-index:",
                                    "ship-adjudication-no-item:"),
@@ -935,6 +934,8 @@ class EveryCheckpointWriter(unittest.TestCase):
         "lib/sd_db/ship.py": ("ship:",),
         # Closing an item cancels its stale failed lane entry (pack sd:8850).
         "lib/sd_db/writes.py": ("lane:",),
+        # The lane queue's own rows, which `bin/sd_lane.py` and a hotfix edit share (pack sd:12719).
+        "lib/sd_db/workflow.py": ("lane:",),
     }
 
     def sources(self):
