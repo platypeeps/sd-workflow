@@ -652,7 +652,7 @@ def _item(connection, item: int, *, lead: int | None = None, riding: Collection[
         # A member a hand split left behind builds fresh, as Fix's refusal names, from every Build: Tasks, its
         # plan and `queue_again` (lead review round 5 of sd:12374); its own held work still refuses it.
         if _split_holds(connection, item, away):
-            raise BuildRefused(HELD_WORK.format(item=item))
+            raise BuildRefused(held_work(connection, item))
     elif status != "ready" and not (status == "blocked" and split_held(connection, item)):
         if status != "blocked" or (since := _rebuild_since(connection, item)) is None:
             raise BuildRefused(f"item {item} is {status}; a build takes a ready item")
@@ -1636,7 +1636,7 @@ def queue_again(connection, items: list[int], *, who: str, finding: str = "",
                     # split settles every selected member of the bundle (review of build/sd-1306).
                     if not set(items) & {lead_item, *(member["item"] for member in ahead)}:
                         raise BuildRefused(f"its lead sd:{lead_item} waits on {names}; Build sd:{lead_item} or "
-                                           f"{names} to build those first, then Fix the bundle")
+                                           f"{names} to build those first, then Fix the bundle once they are done")
                     # A lane entry sent back to the lane is the lane's again: the bundle's PR may still merge, so
                     # no member leaves it, as Fix reads it (`_lane_entry`, review of build/sd-1306).
                     entry = LANE_ENTRY.match(state["run"]["detail"] or "")
@@ -1734,6 +1734,17 @@ def queue_again(connection, items: list[int], *, who: str, finding: str = "",
                          f"its lead sd:{lead_item} waits on that work; Build sd:{item} again once it is done")
             for item in sorted(named[lead] - {entry["item"] for entry in built} - {lead_item} - waits):
                 names = ", ".join(f"sd:{entry['item']}" for entry in built) or "no item now"
+                # The item that waits builds only once what it waits on is done: a Build of the lead alone first
+                # parks it or frees it waiting, and its next Build refuses until then (sd:12759).
+                waiter = connection.execute("SELECT * FROM item WHERE id = ?", (item,)).fetchone()
+                if wait := waiting_on(connection, waiter):
+                    try:
+                        first = (f"Build its lead sd:{lead_item} alone first, then "
+                                 if lead_item in item_blocked_by(waiter) else "")
+                    except ValueError:
+                        first = ""
+                    raise BuildRefused(f"sd:{item} would stay unbuilt: a Retry of its bundle builds only {names}, "
+                                       f"and sd:{item} {wait}; {first}Build sd:{item} once that is done")
                 raise BuildRefused(f"sd:{item} would stay unbuilt: a Retry of its bundle builds only {names}; "
                                    f"Build its lead sd:{lead_item} alone first, then Build sd:{item}")
             queued += built
@@ -1757,7 +1768,7 @@ def queue_again(connection, items: list[int], *, who: str, finding: str = "",
                         (item in split_off and _split_holds(connection, item, split_off[item]))
                         or (finding and item not in split_off
                             and (lane_waits(connection, item) or _pull_waits(connection, item)))):
-                    raise BuildRefused(HELD_WORK.format(item=item))
+                    raise BuildRefused(held_work(connection, item))
                 if state["item"]["status"] == "planning" or (
                         (finding or item in split_off) and state["item"]["status"] == "in_progress"):
                     change_status(connection, item, "ready", who=who, expected_revision=state["revision"])
@@ -2208,9 +2219,19 @@ UNPARKED_CLAIM = re.compile(r"^parked -> in_progress by [^:]+$")
 MACHINE_CLAIMANTS = ("build", "runner", "sd-ship")
 #: The lane entry ends that still hold an item: live, or failed or skipped and waiting on Retry or Fix.
 LANE_HOLDS = (*reads.LANE_LIVE, "failed", "skipped")
-#: Why a Build refuses an in_progress item whose own lane entry or open pull request holds its work (sd:11980).
-HELD_WORK = ("sd:{item} is in_progress and its lane entry or open pull request holds its work; Fix or Retry it "
-             "from the lane, or note the finding on it")
+
+
+def held_work(connection, item: int) -> str:
+    """Why a Build refuses an in_progress item whose own lane entry or open pull request holds its work (sd:11980),
+    with a step that takes it from there (sd:12759): Fix and the lane's Retry refuse a live entry, so that one is
+    let end; a failed or skipped one is theirs; a note takes the finding whatever holds it."""
+    if any(entry.get("status") in reads.LANE_LIVE for _key, _first, entry in reads.item_lane_entries(connection, item)):
+        step = "let its live lane entry end, or note the finding on it"
+    elif lane_waits(connection, item):
+        step = "Fix or Retry it from the lane, or note the finding on it"
+    else:
+        step = "note the finding on it"
+    return f"sd:{item} is in_progress and its lane entry or open pull request holds its work; {step}"
 
 
 def _claim_held(connection, item: int, cutoff: str) -> bool:
@@ -4366,13 +4387,39 @@ def lane_fix_check(connection, run: str) -> tuple[list[dict], str, dict]:
         raise BuildRefused(f"the bundle is {status[0] if status else 'gone'} again")
     members, behind = _sendable(connection, dict(read))
     if not members:
-        raise BuildRefused("its lead item moved on since the lane failed; build it from Tasks")
+        raise BuildRefused(_moved_on(connection, dict(read)))
     if away := _split_away(connection, dict(read)):
         raise BuildRefused(left_with_commits([member["item"] for member in away], read["branch"]))
     if waiting := _waiting(connection, members, behind):
         raise BuildRefused(f"{waiting}; Fix sends the bundle back once that is done")
     named = LANE_ENTRY.match(read["detail"] or "")
     return members, *_lane_entry(connection, read["branch"], named.group(1) if named else None)
+
+
+def _moved_on(connection, read: dict) -> str:
+    """Why Fix has no bundle to send back for `read`, its lead item no longer in_progress on its branch, with the step
+    that works from its lead's status (sd:12759): Tasks builds only a ready item, so a planning or blocked lead is
+    set ready first; a lead a hand split moved to a lane entry of its own leaves the rest to build fresh
+    (`split_left`); a done or cancelled lead leaves nothing to send back."""
+    lead = connection.execute("SELECT item FROM build WHERE id = ?", (read["build"],)).fetchone()["item"]
+    row = connection.execute("SELECT status, fields FROM item WHERE id = ?", (lead,)).fetchone()
+    status = writes.status_under_park(row) if row is not None else "gone"
+    said = f"its lead sd:{lead} moved on since the lane failed and is {status}"
+    if status == "ready":
+        return f"{said}; Build it from Tasks"
+    if status in ("planning", "blocked"):
+        return f"{said}; set it ready, then Build it from Tasks"
+    if status == "in_progress" and held_elsewhere(connection, lead, read["branch"]):
+        rest = [member["item"] for member in _send_back_candidates(connection, read)
+                if member["item"] != lead and not held_elsewhere(connection, member["item"], read["branch"])]
+        if rest:
+            names = ", ".join(f"sd:{item}" for item in rest)
+            return (f"its lead sd:{lead} left the bundle for a lane entry of its own; Build {names} from Tasks to "
+                    "build them fresh on a new branch")
+        return f"its lead sd:{lead} left the bundle for a lane entry of its own; nothing is left to send back"
+    if status == "in_progress":
+        return f"its lead sd:{lead} has a newer build; act on that build"
+    return f"{said}; nothing is left to send back"
 
 
 def lane_fix(connection, run: str, finding: str, *, who: str) -> list[int]:

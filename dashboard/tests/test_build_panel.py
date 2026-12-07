@@ -1295,11 +1295,204 @@ class LaneFix(Fixture):
         transition(self.connection, items[0], "planning", who="operator", reason="moved on")
         fix = builds.lane_fix_state(self.connection, run["branch"])
         self.assertEqual((fix["allowed"], fix["reason"]),
-                         (False, "its lead item moved on since the lane failed; build it from Tasks"))
+                         (False, f"its lead sd:{items[0]} moved on since the lane failed and is planning; "
+                                 "set it ready, then Build it from Tasks"))
         status, _, body = self.fix(fix)
         self.assertEqual(status, 400, body)
         self.assertEqual((self.queued(), self.connection.execute(
             "SELECT COUNT(*) FROM note WHERE body LIKE 'Send to builder:%'").fetchone()[0]), (0, 0))
+
+
+class OlderRefusalSteps(Fixture):
+    """sd:12759: each older refusal names a next step. A test reaches its state, runs that step through the CLI's
+    press (`queue_again`, what `sd builds build` runs) and the dashboard's route, and the step succeeds."""
+
+    claimed = BuildsPanel.claimed
+    blocked = BuildsPanel.blocked
+    lane_failed = LaneFix.lane_failed
+    entry = LaneFix.entry
+    fix = LaneFix.fix
+    hand_entry = LaneFix.hand_entry
+
+    def setUp(self):
+        super().setUp()
+        room = patch.object(builds, "_room", lambda connection, **_: {"machine": 6, "used": {}, "held": [], "why": ""})
+        room.start()
+        self.addCleanup(room.stop)
+
+    def tasks_build(self, items):
+        return self.post("/api/tasks/build", {"items": items, "revisions": {
+            str(item): self.revision(item) for item in items}})
+
+    def cli(self, items, **options):
+        return sorted(row["item"] for row in build.queue_again(self.connection, items, who="operator", **options))
+
+    def refusal(self, items, **options):
+        with self.assertRaises(build.BuildRefused) as caught:
+            build.queue_again(self.connection, items, who="operator", **options)
+        return str(caught.exception)
+
+    def done(self, item):
+        """`item` merged: its item done and its queued build done, as delivery leaves them."""
+        transition(self.connection, item, "done", who="operator", reason="merged")
+        with self.connection:
+            self.connection.execute("UPDATE build SET status = 'done' WHERE item = ? AND status = 'queued'", (item,))
+
+    def settle(self):
+        with self.connection:  # each pass claims a bundle of its own
+            self.connection.execute("UPDATE build SET status = 'cancelled' WHERE status = 'queued'")
+
+    def test_fixs_moved_on_lead_names_the_step_that_builds_it_from_tasks(self):
+        """"build it from Tasks" was refused for a lead moved to planning or blocked: Tasks builds a ready item.
+        The refusal names the status and, for those, setting it ready first; that step then builds the lead."""
+        for status in ("planning", "blocked", "ready"):
+            for route in ("dashboard", "cli"):
+                with self.subTest(status=status, route=route):
+                    self.settle()
+                    lead, member = items = [self.ready(), self.ready()]
+                    run = self.lane_failed(items, ident=f"e-failed-{lead}")
+                    transition(self.connection, lead, status, who="operator", reason="moved on")
+                    reason = builds.lane_fix_state(self.connection, run["branch"])["reason"]
+                    self.assertIn(f"its lead sd:{lead} moved on since the lane failed and is {status}", reason)
+                    if "set it ready" in reason and route == "dashboard":
+                        code, _, body = self.post(f"/api/items/{lead}/status", {
+                            "revision": self.revision(lead), "status": "ready"})
+                        self.assertEqual(code, 200, body)
+                    elif "set it ready" in reason:
+                        workflow.change_status(self.connection, lead, "ready", who="operator",
+                                               expected_revision=self.revision(lead))
+                    if route == "dashboard":
+                        code, _, body = self.tasks_build([lead])
+                        self.assertEqual((code, [row["item"] for row in body.get("queued", [])]), (200, [lead]),
+                                         body)
+                    else:
+                        self.assertEqual(self.cli([lead]), [lead])
+
+    def test_fixs_moved_on_lead_that_is_done_names_no_build(self):
+        lead, member = items = [self.ready(), self.ready()]
+        run = self.lane_failed(items, ident=f"e-failed-{lead}")
+        transition(self.connection, lead, "done", who="operator", reason="merged by hand")
+        self.assertEqual(builds.lane_fix_state(self.connection, run["branch"])["reason"],
+                         f"its lead sd:{lead} moved on since the lane failed and is done; nothing is left to send back")
+
+    def test_fixs_refusal_for_a_lead_split_off_names_the_rest_and_tasks_builds_them(self):
+        """A lead a hand split moved to a lane entry of its own is in_progress: Tasks refused it, as "build it from
+        Tasks" named. The refusal names the members left behind, which Tasks and the CLI build fresh."""
+        for route in ("dashboard", "cli"):
+            with self.subTest(route=route):
+                self.settle()
+                lead, rider, left = items = [self.ready(), self.ready(), self.ready()]
+                run = self.lane_failed(items, ident=f"e-failed-{lead}")
+                self.hand_entry(f"e-split-{lead}", lead, f"lead/sd-{lead}", "pending", [lead, rider])
+                self.assertEqual(builds.lane_fix_state(self.connection, run["branch"])["reason"],
+                                 f"its lead sd:{lead} left the bundle for a lane entry of its own; Build "
+                                 f"sd:{left} from Tasks to build them fresh on a new branch")
+                if route == "dashboard":
+                    code, _, body = self.tasks_build([left])
+                    self.assertEqual((code, [row["item"] for row in body.get("queued", [])]), (200, [left]), body)
+                else:
+                    self.assertEqual(self.cli([left]), [left])
+
+    def test_held_work_names_no_fix_or_retry_for_a_live_lane_entry(self):
+        """"Fix or Retry it from the lane" was named for a live entry, which both refuse (the lane's Retry: "already
+        queued"). A live entry is let end; a failed one is Fix's or Retry's; the finding goes on as a note."""
+        for hold, step in (("pending", "let its live lane entry end, or note the finding on it"),
+                           ("failed", "Fix or Retry it from the lane, or note the finding on it")):
+            with self.subTest(hold=hold):
+                self.settle()
+                lead, rider, left = items = [self.ready(), self.ready(), self.ready()]
+                self.lane_failed(items, ident=f"e-failed-{lead}")
+                self.hand_entry(f"e-split-{lead}", lead, f"lead/sd-{lead}", "pending", [lead, rider])
+                self.hand_entry(f"e-own-{left}", left, f"hand/sd-{left}", hold)
+                self.assertEqual(self.refusal([left], finding="fix the lane's blocker"),
+                                 f"sd:{left} is in_progress and its lane entry or open pull request holds its work; "
+                                 + step)
+                code, _, body = self.tasks_build([left])
+                self.assertEqual(code, 409, body)
+                if hold == "failed":  # Tasks names the same hold; a live one rides elsewhere, so it is no split
+                    self.assertIn(step, body["error"])
+                code, _, body = self.post(f"/api/items/{left}/notes", {
+                    "revision": self.revision(left), "body": "fix the lane's blocker", "kind": "comment"})
+                self.assertEqual(code, 200, body)
+
+    def test_a_waiting_members_refusal_names_the_wait_and_its_build_works_once_that_is_done(self):
+        """"Build its lead alone first, then Build sd:C": C waits on the lead, so that Build of C refused until the
+        lead was done; and a member that waits outside the bundle stayed unbuilt after the lead's Build, which
+        queued nothing. The refusal names the wait, and the Build of C succeeds once it is done."""
+        lead, ahead, member = items = [self.ready(), self.ready(), self.ready()]
+        self.blocked(items)
+        workflow.edit_item(self.connection, member, {"blocked_by": [lead]}, who="operator")
+        self.assertEqual(self.refusal([member]),
+                         f"sd:{member} would stay unbuilt: a Retry of its bundle builds only sd:{lead}, "
+                         f"sd:{ahead}, and sd:{member} waits on sd:{lead}; Build its lead sd:{lead} alone first, then "
+                         f"Build sd:{member} once that is done")
+        self.assertEqual(self.cli([lead]), [lead, ahead])
+        self.assertIn(f"item {member} waits on sd:{lead}", self.refusal([member]))
+        self.done(lead)
+        self.done(ahead)
+        code, _, body = self.tasks_build([member])
+        self.assertEqual((code, [row["item"] for row in body.get("queued", [])]), (200, [member]), body)
+
+    def test_a_member_that_waits_outside_its_bundle_names_that_wait(self):
+        lead, ahead, member = items = [self.ready(), self.ready(), self.ready()]
+        self.blocked(items)
+        outside = self.ready()
+        workflow.edit_item(self.connection, lead, {"blocked_by": [ahead]}, who="operator")
+        workflow.edit_item(self.connection, ahead, {"blocked_by": [outside]}, who="operator")
+        self.assertEqual(self.refusal([ahead]),
+                         f"sd:{ahead} would stay unbuilt: a Retry of its bundle builds only no item now, and "
+                         f"sd:{ahead} waits on sd:{outside}; Build sd:{ahead} once that is done")
+        code, _, body = self.tasks_build([outside])
+        self.assertEqual(code, 200, body)
+        self.done(outside)
+        self.assertEqual(self.cli([ahead]), [ahead])
+
+    def test_a_lane_failed_bundle_whose_lead_waits_builds_that_then_fixes_once_it_is_done(self):
+        """"Build sd:L or sd:M to build those first, then Fix the bundle", and with a finding "send the finding once
+        they are done": Fix refused until the member was done, so the refusal says so, and each step then works,
+        Fix through the CLI and through the dashboard's route."""
+        for route in ("dashboard", "cli"):
+            with self.subTest(route=route):
+                self.settle()
+                lead, ahead, other = items = [self.ready(), self.ready(), self.ready()]
+                run = self.lane_failed(items, ident=f"e-failed-{lead}")
+                workflow.edit_item(self.connection, lead, {"blocked_by": [ahead]}, who="operator")
+                self.assertEqual(self.refusal([other]),
+                                 f"its lead sd:{lead} waits on sd:{ahead}; Build sd:{lead} or sd:{ahead} to build "
+                                 "those first, then Fix the bundle once they are done")
+                self.assertIn("send the finding once they are done",
+                              self.refusal([other], finding="fix the lane's blocker"))
+                self.assertEqual(self.cli([lead]), [ahead])
+                self.assertIn("once that is done", self.refusal([other], finding="fix the lane's blocker"))
+                self.done(ahead)
+                if route == "dashboard":
+                    fix = builds.lane_fix_state(self.connection, run["branch"])
+                    code, _, body = self.fix(fix, "fix the lane's blocker")
+                    self.assertEqual((code, sorted(row["item"] for row in body["queued"])), (200, [lead, other]),
+                                     body)
+                else:
+                    self.assertEqual(self.cli([other], finding="fix the lane's blocker"), [lead, other])
+
+    def test_a_blocked_bundles_retry_with_a_finding_works_once_what_its_lead_waits_on_is_done(self):
+        """Retry's "send the finding once they are done": once the member is built and done, Send to builder
+        through the Queue's route and through the CLI queues the bundle with the finding."""
+        for route in ("dashboard", "cli"):
+            with self.subTest(route=route):
+                self.settle()
+                lead, ahead, other = items = [self.ready(), self.ready(), self.ready()]
+                run = self.blocked(items)
+                workflow.edit_item(self.connection, lead, {"blocked_by": [ahead]}, who="operator")
+                self.assertIn("send the finding once they are done", self.refusal([other], finding="fix a.py:1"))
+                self.assertEqual(self.cli([lead]), [ahead])
+                self.done(ahead)
+                if route == "dashboard":
+                    state = runner.queue_state(self.connection, run["build"])
+                    code, _, body = self.post("/api/queue/builds/retry", {
+                        "build": run["build"], "revision": state["revision"], "finding": "fix a.py:1"})
+                    self.assertEqual((code, sorted(row["item"] for row in body["queued"])), (200, [lead, other]),
+                                     body)
+                else:
+                    self.assertEqual(self.cli([other], finding="fix a.py:1"), [lead, other])
 
 
 class BlockedBuildRows(Fixture):
