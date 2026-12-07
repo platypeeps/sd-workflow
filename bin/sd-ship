@@ -3292,7 +3292,7 @@ class Ship(SharedReview):
         metadata = self.merge_ownership()
         base = self.base_branch(metadata)
         method = self.merge_method()
-        if base != self.state["base"] or metadata.get(ALLOW_FIELD[method]) is not True:
+        if not base or base != self.state["base"] or metadata.get(ALLOW_FIELD[method]) is not True:
             raise Refusal(f"default branch changed or {method} merging is disabled")
         protection = self.api.gate(base, head)  # the object, or the declared gap at this head (sd:1110)
         self.merge_rules(base, observed["number"], head, protection)

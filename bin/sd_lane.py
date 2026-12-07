@@ -5953,6 +5953,8 @@ def origin_default(tree: pathlib.Path) -> tuple[str, str]:
     A row's `policy.base` stands in for the advertised default: the lane lands there (sd:12894).
     """
     declared = declared_base(tree)
+    name: str | None
+    tip: str | None
     if declared:
         listed = [line.split("\t") for line in
                   read_git(tree, "ls-remote", "origin", f"refs/heads/{declared}").stdout.splitlines()]
@@ -6200,8 +6202,8 @@ def prune_landed(main: pathlib.Path, heads: list[str], *, dry_run: bool = False)
     # usual names (sd:12894).
     if declared_base(main):
         advertised = advertised_default(main)[0]
-        for kept in ([advertised] if advertised else ["main", "master"]):
-            branches.pop(kept, None)
+        for spared in ([advertised] if advertised else ["main", "master"]):
+            branches.pop(spared, None)
     known = known_heads(main, heads) if merges_from_a_base(main, base) else None
     reasons = {branch: why_kept(main, branch, tip, (default, base), known, held) for branch, tip in sorted(branches.items())}
     landed_now = [{"branch": branch, "tip": branches[branch]} for branch, why in reasons.items() if why is None]
