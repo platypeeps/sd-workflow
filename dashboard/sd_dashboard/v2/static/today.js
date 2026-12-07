@@ -437,6 +437,25 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     cancelled: r => ['queued', 'ended', html`cancelled at ${at(r.finished)} · head ${r.head || 'not recorded'}${r.reason ? ` · ${r.reason}` : QV.lanes.requeue ? '' : ` · Re-queue off: ${QV.lanes.requeue_off || 'not known whether the pack takes it'}`}`],
     landed: r => ['ok', 'ended', html`landed · ${r.pr ? `PR #${r.pr}` : 'PR not named'} · merge ${r.commit || 'not recorded'} · ${at(r.finished)}`],
   };
+  // Hotfix on a bundle's row: the mark of the bundle's lead item (`h`, the server's `hotfix_marks`), set through the
+  // item edit route with the revision this read saw; Super stays off until its hub pin exists (commands.hotfixSelect).
+  const hotSel = (h, id) => !h ? '' : html`<div class="ctl" role="group" aria-label="Hotfix of #${String(h.item)}">${window.commands.hotfixSelect(id, h.mark,
+    h.off_reason || (QV.busy ? 'a write is running' : ''), html` data-hot-item="${String(h.item)}" data-hot-rev="${h.revision || ''}" data-hot-bundle="${JSON.stringify(h.bundle || [])}"`,
+    `Hotfix of ${(h.bundle || []).length > 1 ? `bundle lead #${h.item}` : `#${h.item}`}`)}</div>`;
+  async function hotAct(sel) {
+    const v = sel.value, lead = +sel.dataset.hotItem, rev = sel.dataset.hotRev, bundle = JSON.parse(sel.dataset.hotBundle || '[]');
+    if (QV.busy || v === sel.dataset.hotfix || !window.commands.HOTFIX_SET.includes(v)) return queueView();
+    QV.busy = true; queueView();
+    const named = bundle.length > 1 ? ` (bundle ${bundle.map(n => `#${n}`).join(', ')})` : '';
+    try {
+      await window.commands.hotfixSet(lead, v, rev, bundle);
+      qSaid = { ok: true, text: `Hotfix ${v} on #${lead}${named}.` };
+    } catch (err) {
+      qSaid = { ok: false, text: `Hotfix not set on #${lead}${named}: ${err.message}` };
+    }
+    QV.busy = false;
+    await loadQueue();
+  }
   const entryId = (l, r) => `entry:${l.path}:${r.item}`;
   // The PNGs the lane drew of the row's changed dashboard pages (sd:6728), or why it drew none.
   const shots = r => r.shots ? html` · screenshots ${r.shots.map((f, i) => html`${i ? ', ' : ''}<a href="${f.url}" target="_blank" rel="noopener">${f.name}</a>`)}`
@@ -447,15 +466,21 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
   const unblock = (l, r) => { const e = { ...r, lane: l.path }; return html`${again(e, l.runner_merge === 'manual')}${mendBtn(e)}`; };
   // sd:9657: a click on that Parked row selects the task, so its Details button selects the entry.
   const entryBtn = (l, r) => html`<button class="btn quiet sm" type="button" data-entry="${entryId(l, r)}" aria-label="Show lane entry sd:${String(r.item)} in Details">Details</button>`;
-  function entryRow(l, r, p) {
+  // sd:12787: `waits`, the PR waits of an item whose row this is in place of a PR row: their Open PR links.
+  // One link per pull request: two waits may name one pull.
+  const waitLinks = (waits = []) => html`${waits.filter((w, i) => w && waits.findIndex(x => x && x.url === w.url) === i).map(prWaitLink)}`;
+  function entryRow(l, r, p, waits) {
     const [s0, type, facts] = ENTRY[r.state](r), last = l.rows.filter(x => x.state === 'next').length, e = { ...r, lane: l.path };
     const s = p ? (p.on === 'you' ? 'warning' : 'queued') : s0;
-    const ctl = r.state === 'next' ? controls(e, last) : r.state === 'blocked' ? unblock(l, r) : r.state === 'cancelled' ? back(e) : r.state === 'merging' ? free(e) : '';
+    // sd:12787 (sd:12570's check): a prepared entry stopped for a person's review in a manual-merge lane waits on review
+    // with or without a PR wait read: it counts in review, never blocked.
+    const review = r.state === 'blocked' && r.status === 'prepared' ? (p ? p.on : r.who === 'reviewers' ? 'reviewers' : 'you') : p && p.on;
+    const ctl = html`${r.state === 'next' ? controls(e, last) : r.state === 'blocked' ? unblock(l, r) : r.state === 'cancelled' ? back(e) : r.state === 'merging' ? free(e) : ''}${hotSel(r.hotfix, `hot-entry-${r.item}-${r.state}`)}`;
     const id = r.state === 'building' ? null : entryId(l, r);
     return [type, s, html`<tr class="child" data-type="${type}"${id ? html` data-id="${id}" aria-selected="${String(row() === id)}"` : ''}${r.held ? html` data-held=""` : ''}${p ? html` data-pr="${String(p.item)}"` : ''}>${marker(s, type)}
       <td class="what">${r.state === 'building' ? html`<code>${r.builder}</code>` : html`<a href="${shell.itemHref(r.item)}">#${r.item} ${r.title}</a>`}</td>
-      <td class="detail">${p ? html`${prFacts(p)} · ` : ''}${facts}${shots(r)}</td><td class="num">${r.state === 'next' ? `#${r.position}` : p ? dur(p.waited) : ''}</td>
-      <td class="act">${ctl}${p ? prWaitLink(p) : ''}${id ? shell.commands.rowActions(id) : ''}</td></tr>`, p && p.on];
+      <td class="detail">${p ? html`${prFacts(p)} · ` : review ? html`<b>awaiting review</b> · ` : ''}${facts}${shots(r)}</td><td class="num">${r.state === 'next' ? `#${r.position}` : p ? dur(p.waited) : ''}</td>
+      <td class="act">${ctl}${waitLinks([p, ...(waits || [])])}${id ? shell.commands.rowActions(id) : ''}</td></tr>`, review];
   }
   // A build run's state (pack sd:6095): working; merging (in the lane, waits on review, sd:8960); waiting on me (held,
   // or an open question asks); stalled (the log has not grown for 15 min); lost (no supervisor beat for 3 min, which the
@@ -475,7 +500,7 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
   const asgBtn = n => html`<button class="btn quiet sm" type="button" data-copy="sd builds get ${String(n)}" aria-label="Copy the command that shows build ${String(n)}">Show build</button>`;
   // A lead's in-session builder (pack sd:7221): its worktree, branch, budget's end and last beat; its lead ends it.
   const teamFacts = r => html`<b>${r.state}</b> · teammate · worktree <code>${r.worktree}</code> · branch ${r.branch || 'not recorded'} · due ${at(r.due)} · ${r.beat == null ? 'no beat yet' : `beat ${dur(r.beat)} ago`}`;
-  function runRow(r) {
+  function runRow(r, waits) {
     const s = RUNSTATE[r.state] || 'unknown', id = `run:${r.run}`;
     // sd:11152: a run waiting on its draft pull request is a PR row in shape: type blocked, counted in review alone.
     const pr = r.state === 'review', t = pr ? 'blocked' : 'working';
@@ -484,7 +509,7 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
       <td class="what">${names(r)}</td>
       <td class="detail">${r.teammate ? teamFacts(r) : pr ? html`<b>waiting on you</b> · mark its draft pull request ready · build ${r.run} · ${r.pull ? html`<a href="${r.pull}" target="_blank" rel="noopener noreferrer">${r.pull}</a>` : 'pull request not recorded'} · ${usd(r.usd || 0)} spent` : html`<b>${r.state}</b> · build ${r.run} · ${r.model || 'model not recorded'} · step <b>${r.step}</b> · ${r.quiet == null ? 'no output yet' : `output ${dur(r.quiet)} ago`} · ${usd(r.usd || 0)} so far`}${hostFacts(r)}${r.why && !pr ? ` · ${r.why}` : ''}${r.cancel_requested ? ` · cancel requested: ${r.cancel_requested}` : ''}</td>
       <td class="num">${dur(r.elapsed)}</td>
-      <td class="act"><div class="ctl" role="group" aria-label="Run ${r.run}">${bb('cancel', r, 'Cancel…', `Cancel build run ${r.run}`, r.cancel.allowed ? '' : r.cancel.reason || 'cancel is off')}${prLink(r)}${logBtn(r)}</div></td></tr>`, pr ? 'you' : undefined, !r.teammate && !!r.builder];
+      <td class="act"><div class="ctl" role="group" aria-label="Run ${r.run}">${bb('cancel', r, 'Cancel…', `Cancel build run ${r.run}`, r.cancel.allowed ? '' : r.cancel.reason || 'cancel is off')}${prLink(r)}${logBtn(r)}</div>${waitLinks((waits || []).filter(w => w && w.url !== r.pull))}${hotSel(r.hotfix, `hot-run-${r.run}`)}</td></tr>`, pr ? 'you' : undefined, !r.teammate && !!r.builder];
   }
   // A blocked or cancelled bundle keeps its worktree: Retry queues it again at once; Send to builder asks for a finding,
   // notes it on each item and queues it again, so the next builder resumes that worktree with it.
@@ -500,17 +525,17 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
   // Runner builds (pack sd:7115, sd:7217): the queued and running ones no open build run holds.
   // A queued build of another host's lane whose dispatcher beats that it claims nothing names that reason (pack sd:7933).
   const waitOn = a => ((QV.built || {}).unclaimed || {})[String(a.id)] || '';
-  const asgRow = a => ['working', a.status === 'running' ? 'ok' : 'queued', html`<tr class="child" data-type="working">${marker(a.status === 'running' ? 'ok' : 'queued', 'working')}
+  const asgRow = (a, waits) => ['working', a.status === 'running' ? 'ok' : 'queued', html`<tr class="child" data-type="working">${marker(a.status === 'running' ? 'ok' : 'queued', 'working')}
     <td class="what">${a.item ? html`<a href="${shell.itemHref(a.item)}">#${a.item} ${a.title || a.role}</a>` : a.title || a.role}</td>
     <td class="detail"><b>${a.status}</b> · build ${String(a.id)} · ${a.role} · since ${at(a.started || a.queued_at)}${waitOn(a) ? ` · ${waitOn(a)}` : ''}</td><td class="num"></td>
-    <td class="act"><div class="ctl" role="group" aria-label="Build ${String(a.id)}">${asgBtn(a.id)}</div></td></tr>`];
+    <td class="act"><div class="ctl" role="group" aria-label="Build ${String(a.id)}">${asgBtn(a.id)}</div>${waitLinks(waits)}</td></tr>`];
   // system sd:8651: each blocked build `sd today` lists (/api/queue/runner's `blocked`), with its reason. Retry is
   // its bundle lead's (/api/queue/builds/retry); Cancel asks first and posts the build cancel route; off says why.
   const ab = (act, a, label, aria, off) => html`<button class="btn quiet sm" type="button" data-asg="${act}" data-id="${String(a.id)}" aria-label="${aria}"${off ? html` disabled title="${off}"` : QV.busy ? html` disabled` : ''}>${label}</button>`;
-  const blockedAsg = a => ['blocked', 'warning', html`<tr class="child" data-type="blocked" data-asg-row="${String(a.id)}">${marker('warning', 'blocked')}
+  const blockedAsg = (a, waits) => ['blocked', 'warning', html`<tr class="child" data-type="blocked" data-asg-row="${String(a.id)}">${marker('warning', 'blocked')}
     <td class="what">${a.item ? html`<a href="${shell.itemHref(a.item)}">#${a.item} ${a.title}</a>` : a.title}</td>
     <td class="detail"><b>blocked build</b> · build ${String(a.id)}${a.lead !== a.id ? ` of bundle ${a.lead}` : ''} · ${a.why} · since ${at(a.since)}</td><td class="num"></td>
-    <td class="act">${asgCtl(a)}</td></tr>`];
+    <td class="act">${asgCtl(a)}${waitLinks(waits)}</td></tr>`];
   // Its Retry and Cancel, on its own row or on its parked item's Parked row (pack sd:9425).
   function asgCtl(a) {
     return html`<div class="ctl" role="group" aria-label="Build ${String(a.id)}">${ab('retry', a, 'Retry', `Retry build ${a.id}: queue its bundle again`, a.retry.allowed ? '' : a.retry.reason || 'retry is off')}${ab('cancel', a, 'Cancel…', `Cancel build ${a.id}`, a.cancel.allowed ? '' : a.cancel.reason || 'cancel is off')}${asgBtn(a.id)}</div>`;
@@ -615,6 +640,12 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
       G.get(k).rows.push({ type, s, tr, pr, build });
     };
     const live = new Map(), prs = ((QV.lanes || {}).prs || {}).rows || [], waits = new Set(prs.filter(p => p.item != null).map(p => Number(p.item)));
+    // sd:12787 (operator 2026-12-06): each item is one row, in the box of its current state. `took` holds the items a
+    // state row drew (live, run, build, lane entry, PR wait), then the parked and suggested ones; a later row of a
+    // taken item is no row, so a run fixing an open PR's review is its run row, which offers Open PR. All items'
+    // open rows take nothing: a filter must not move a count.
+    const waitsOf = ids => prs.filter(p => p.item != null && ids.some(i => i != null && Number(i) === Number(p.item)));
+    const took = new Set(), own = ids => ids.forEach(i => { if (i != null) took.add(Number(i)); }), untaken = i => !took.has(Number(i));
     // sd:9078: an item with a lane entry not yet ended is that entry's row alone: no live-session, run or blocked
     // build row beside it.
     const laned = lanedItems();
@@ -634,33 +665,43 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     // pack sd:7859: an item waiting on its PR is its PR row alone: no live-session, suggested or open row beside it.
     ((ACTIVE || {}).rows || []).filter(r => !waits.has(Number(r.item)) && !laned.has(Number(r.item)) && !(r.run && runs.has(r.run) && runs.get(r.run).has(Number(r.item))))
       .forEach(r => { if (!live.has(r.item)) live.set(r.item, []); live.get(r.item).push(r); });
-    live.forEach((rows, item) => add(rows[0].repo, liveRow(item, rows)));
-    B.runs.forEach(r => { r.items.forEach(m => held.add(m.build)); if (!inPr(r)) add(r.repo, runRow(r)); });
-    ((QV.runner || {}).live || []).filter(a => !held.has(a.id)).forEach(a => add(a.repo, asgRow(a)));
+    live.forEach((rows, item) => { own([item]); add(rows[0].repo, liveRow(item, rows)); });
+    B.runs.forEach(r => { r.items.forEach(m => held.add(m.build)); if (inPr(r)) return;
+      const ids = r.items.filter(m => !['done', 'cancelled'].includes(m.status)).map(m => m.item);
+      own(ids); add(r.repo, runRow(r, waitsOf(ids))); });
+    ((QV.runner || {}).live || []).filter(a => !held.has(a.id)).forEach(a => { own([a.item]); add(a.repo, asgRow(a, waitsOf([a.item]))); });
     // pack sd:9425: a parked item is its Parked row alone: a blocked build or lane entry of it is no row and counts in no
     // box; the Parked row says why it waits instead. A parked task with no repo is no row, so its blocked rows stay.
     const parked = new Set(parkedAll().filter(t => t.repo_path).map(t => Number(t.id))), why = new Map();
     // Each blocked row's reason and its controls move to the Parked row, so the item can still be retried or cancelled.
-    const aside = (item, text, ctl) => parked.has(Number(item)) && !!why.set(Number(item), [...(why.get(Number(item)) || []), { text, ctl }]);
+    // sd:12787 review: not while another row takes the item (a live or run row before, a PR wait after): no Parked
+    // row would carry them. The blocked row stays, its controls and Open PR link with it.
+    const aside = (item, text, ctl) => parked.has(Number(item)) && untaken(item) && !waits.has(Number(item)) && !!why.set(Number(item), [...(why.get(Number(item)) || []), { text, ctl }]);
     ((QV.runner || {}).blocked || []).filter(a => !held.has(a.id) && !laned.has(Number(a.item))
-      && !aside(a.item, `blocked build · build ${a.id} · ${a.why}`, asgCtl(a))).forEach(a => add(a.repo, blockedAsg(a)));
+      && !aside(a.item, `blocked build · build ${a.id} · ${a.why}`, asgCtl(a))).forEach(a => { own([a.item]); add(a.repo, blockedAsg(a, waitsOf([a.item]))); });
     // A prepared entry and its item's PR wait are one row (pack sd:7859): the lane's, leading with the wait.
-    const waitOf = new Map(prs.map(p => [Number(p.item), p])), drawn = new Set(), hosts = laneHosts();
+    const drawn = new Set(), hosts = laneHosts();
     (QV.lanes ? QV.lanes.lanes : []).forEach(l => { drawnRows(l, laned).forEach(r => {
-      const p = r.state === 'blocked' && r.status === 'prepared' ? waitOf.get(Number(r.item)) : undefined;
+      const p = r.state === 'blocked' && r.status === 'prepared' && r.item != null ? waitsOf([r.item])[0] : undefined;
       if (p) drawn.add(p);
       if (r.state === 'blocked' && !p && aside(r.item, `lane ${r.status}${r.step ? ` at ${r.step}` : ''} · ${r.reason}`, html`${unblock(l, r)}${entryBtn(l, r)}${shell.commands.rowActions(entryId(l, r))}`)) return;
-      add(l.key, entryRow(l, r, p)); }); });
-    prs.filter(p => !drawn.has(p)).forEach(p => add(p.repo, prRow(p)));
+      const current = !['cancelled', 'landed'].includes(r.state);
+      if (current) own([r.item]);
+      add(l.key, entryRow(l, r, p, current && r.item != null ? waitsOf([r.item]) : [])); }); });
+    // sd:12787: a PR wait of an item the lane drew is that lane row alone.
+    prs.filter(p => !drawn.has(p) && (p.item == null || untaken(p.item))).forEach(p => { own([p.item]); add(p.repo, prRow(p)); });
+    // sd:9247: each repo's parked tasks (no idea kind); hidden until their box is pressed. sd:12787: an item a state
+    // row drew is that row alone. A task with no repo is no row (pack sd:7731), as in Suggested; the tally counts it.
+    parkedTasks().filter(t => t.repo_path && untaken(t.id)).forEach(t => { own([t.id]); add(t.repo_path, openRow(t, 'parked', why.get(Number(t.id)))); });
     // sd:9761: an item with an open lane entry is that row alone: no suggested, open or ended-run row beside it.
-    SUGG.forEach(r => { if (!waits.has(Number(r.id)) && !laned.has(Number(r.id))) add(r.repo, suggestRow(r)); });
-    OPENI.forEach(t => { if (!waits.has(Number(t.id)) && !laned.has(Number(t.id))) add(t.repo_path, openRow(t)); });
-    // sd:9247: each repo's parked tasks (no idea kind), PR wait or lane entry or not; hidden until their box is pressed.
-    // A task with no repo is no row (pack sd:7731), as in Suggested; the tally counts it, as Tasks' Parked chip lists it.
-    parkedTasks().filter(t => t.repo_path).forEach(t => add(t.repo_path, openRow(t, 'parked', why.get(Number(t.id)))));
-    // sd:11198: each open advisory task is one advisory row, hidden or shown by the filter, in the lane or not, so
-    // the Adv box counts the rows its press opens; hidden until then, as a parked row is.
-    ADVI.forEach(t => add(t.repo_path, openRow(t, 'advisory')));
+    // openItems already leaves out a suggested item while Suggested shows, so the open rows come before suggested takes.
+    // The All items count leaves out these same items (sd:12787 review).
+    QV.taken = new Set(took);
+    OPENI.forEach(t => { if (untaken(t.id)) add(t.repo_path, openRow(t)); });
+    SUGG.forEach(r => { if (untaken(r.id)) { own([r.id]); add(r.repo, suggestRow(r)); } });
+    // sd:11198: each open advisory task no other box holds is one advisory row, hidden or shown by the filter, so the
+    // Adv box counts the rows its press opens; hidden until then, as a parked row is.
+    ADVI.forEach(t => { if (untaken(t.id)) add(t.repo_path, openRow(t, 'advisory')); });
     // An ended build that offers Retry and Send to builder keeps its row: the entry or PR row offers neither.
     B.recent.filter(r => ['blocked', 'cancelled'].includes(r.retry.bundle) || !(r.items.length && r.items.every(shown)))
       .forEach(r => add(r.repo, endedRun(r)));
@@ -687,7 +728,8 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     : t === 'working' ? c => c.type === t && !c.build && !c.pr : c => c.type === t && !c.pr && !stalePr(c);
   // sd:11499: in the boxes' order, left to right, so the tally above the table reads as each repo row does.
   const tally = rows => [...BOXES, ...QTYPES].filter((t, i, all) => QTYPES.includes(t) && all.indexOf(t) === i)
-    .map(t => [t, rows.filter(c => c.type === t && !stalePr(c)).length]).filter(([, n]) => n);
+    // sd:12787 review: a row in review (a PR wait, a prepared entry) counts in the PR review tally alone, as in the boxes.
+    .map(t => [t, rows.filter(c => c.type === t && !c.pr && !stalePr(c)).length]).filter(([, n]) => n);
   // pack sd:8005: the page's PR waits, split by who they wait on; '' when there is none. Each repo's are its review box.
   const prTally = rows => { const you = rows.filter(c => c.pr === 'you').length, them = rows.filter(c => c.pr && c.pr !== 'you').length;
     return you + them ? `${you + them} PR review: ${you} on you, ${them} on reviewers` : ''; };
@@ -738,9 +780,10 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     const all = unfiltered.filter(g => onHost(g.key)), every = all.flatMap(g => g.rows), groups = all.filter(g => g.shown.length || g.rows.some(c => BOXED.includes(c.type) && qMatch(c)) || (g.paused && !query)), active = unfiltered.flatMap(g => g.rows).filter(c => !QSHOW.includes(c.type)).length;
     if (!groups.some(g => g.key === qOpen)) qOpen = null;
     if (qTile && qTile.repo !== qOpen) qTile = null;
-    // pack sd:8127: All items counts its open items with the filter off as on, less those waiting on a PR; a failed read counts nothing.
-    const waits = new Set((((QV.lanes || {}).prs || {}).rows || []).map(p => Number(p.item))), laned = lanedItems();
-    const opens = QV.tasks ? [...openItems(true).values()].filter(t => !waits.has(Number(t.id)) && !laned.has(Number(t.id)) && onHost(t.repo_path)).length : null;
+    // pack sd:8127: All items counts its open items with the filter off as on, less those another row holds (qGroups'
+    // QV.taken, sd:12787); a failed read counts nothing.
+    const taken = QV.taken || new Set();
+    const opens = QV.tasks ? [...openItems(true).values()].filter(t => !taken.has(Number(t.id)) && onHost(t.repo_path)).length : null;
     const n = v => v !== 'open' ? every.filter(c => c.type === v).length : opens;
     // sd:10915: Advisories is the setting row's toggle, not a ?show= key; its count is the open advisory items.
     const adv = DOC.advisories;
@@ -753,7 +796,7 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
       ...hostNames.map(h => ({ v: h, pressed: pick === h, label: h, title: `Only the repos whose lane runs on ${h}` }))]);
     put($('queue-filters'), html`${shell.list.fseg('qshow', 'Show', [...[['open', 'All items'], ['ended', 'Ended builds']].map(seg), seg(['suggested', 'Suggested']), ...advSeg])}${hostSeg}`);
     const prs = prTally(every);
-    // sd:8953: the parked tasks Tasks reads (parked_at, not a status), less the idea kinds; it opens Tasks' Parked chip.
+    // sd:8953: the parked tasks Tasks reads (status parked, sd:11275), less the idea kinds; it opens Tasks' Parked chip.
     const parked = parkedTasks().filter(t => onHost(t.repo_path)).length;
     put($('queue-tally'), html`${tally(every.filter(c => !QSHOW.includes(c.type))).map(([t, n]) => html`<span>${n} ${t}</span>`)}${prs ? html`<span>${prs}</span>` : ''}${parked ? html`<a href="/tasks?parked=1&amp;realm=all">${String(parked)} parked</a>` : ''}`);
     // Auto-pickup (pack sd:6097): its state, and On or Off, bound to the value this read saw. On has no end (pack sd:8930).
@@ -1464,6 +1507,7 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
       await Promise.resolve(reading.reread()).catch(() => {});
       queueView();
     }
+    $('queue').addEventListener('change', e => { const h = e.target.closest('select[data-hot-item]'); if (h && !h.disabled) hotAct(h); });
     $('queue-pickup').addEventListener('click', async e => {
       const b = e.target.closest('button[data-pickup]'); if (!b || b.disabled || !QV.built) return;
       const on = b.dataset.pickup === 'on';
@@ -1505,8 +1549,10 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     if (typeof setInterval === 'function') setInterval(() => { if (QV.seen && !document.hidden && !QV.busy && shell.view.current() === 'queue') loadQueue(); }, 30000);
     // sd:6714: a plain click on a row of the Queue view or the day track selects it, as a Needs you row's
     // does, its link included; a modifier click leaves the link to the browser, so it opens a new tab.
+    // sd:12787: so does a link that opens a new tab itself (Open PR, a pull request, a screenshot): a selectable row
+    // that stands for a PR row carries its Open PR link, and cancelling the click left the pull request unreachable.
     const pickRow = sel => e => {
-      const a = e.target.closest('a'); if (a && (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey)) return;
+      const a = e.target.closest('a'); if (a && (a.target === '_blank' || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey)) return;
       const t = e.target.closest(sel); if (!t || !listed(t.dataset.id)) return;
       if (a) e.preventDefault();
       select(t.dataset.id, true);

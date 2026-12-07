@@ -96,6 +96,23 @@
         err => { if (noted(err)) again(o); throw err.status ? err : new Error(`no answer (${err.message}), so whether a session started is not known; look in herdr before you press Apply review again`); }) };
   }
 
+  // Research and Fact-check on a piece (sd:11632): Fix with refresh: research or factcheck. claude runs the gate's skill
+  // line in the piece's repo and writes its report; the lamp turns when the page reads the report. `running(o)` is when
+  // a run started, or null; the server refuses a second while one runs. `ready(o)` is true or why not.
+  const REFRESH = { research: ['Refresh research', 'sd-research', 'research.md'], factcheck: ['Refresh fact-check', 'sd-fact-check', 'fact-check.md'] };
+  function refreshGate(on, gate, { item, ready, running, post, again = () => {} }) {
+    const [label, skill, file] = REFRESH[gate];
+    return { id: `${on}.${gate}`, on, label, does: `Asks first, then has Claude run ${skill} on the piece; it rewrites ${file}.`,
+      icon: 'rotate-ccw', risk: 'safe', askFirst: true, executes: true, busy: o => !!running(o),
+      when: o => noHerdr() || (running(o) ? `running since ${running(o)}; the lamp turns when ${file} lands` : ready(o)),
+      cli: () => 'no sd verb: the dashboard runs local-herdr/herdr.sh launch',
+      sends: o => `POST /api/items/${item(o)}/fix {refresh: "${gate}", revision}`,
+      consequence: o => `Opens a Claude session on #${item(o)} in the piece's repo (herdr). It runs ${skill} and rewrites ${file}; nothing is committed or published.`,
+      run: o => Promise.resolve().then(() => post(o, `/api/items/${item(o)}/fix`, { refresh: gate })).then(
+        out => `${label} started · #${item(o)} · herdr pane ${out.fix.pane}`,
+        err => { if (noted(err)) again(o); throw err.status ? err : new Error(`no answer (${err.message}), so whether a session started is not known; look in herdr before you press ${label} again`); }) };
+  }
+
   // Run now (jobs.retry): `sd jobs retry`, which sends the kickstart; the run-now pack allows an idle job's run too (sd:4982).
   // `job(o)` names the row's facts: { name, service, failed, exit,
   // capability }; capability is operations.inventory's retry answer, and its reason is the off text. Exit 127 is "command
@@ -191,7 +208,7 @@
     dlg.className = 'palette date-dlg start-dlg'; dlg.setAttribute('aria-labelledby', 'build-h');
     document.body.append(dlg);
     // What each item waited on before the press (pack sd:8964): its park and the reason of its last wait.
-    const wait = r => r.parked_at || r.waited ? html` <small class="why">${r.parked_at ? html`parked <time class="rel" datetime="${r.parked_at}"></time>` : ''}${r.parked_at && r.waited ? ' · ' : ''}${r.waited ? `Last waited: ${r.waited.why} (note #${r.waited.note})` : ''}</small>` : '';
+    const wait = r => r.parked || r.waited ? html` <small class="why">${r.parked ? html`parked <time class="rel" datetime="${r.parked}"></time>` : ''}${r.parked && r.waited ? ' · ' : ''}${r.waited ? `Last waited: ${r.waited.why} (note #${r.waited.note})` : ''}</small>` : '';
     async function ask(objs, done) {
       const rows = objs.map(row).filter(Boolean);
       if (!rows.length) { toast('Build: no listed task is selected'); return; }
@@ -231,7 +248,7 @@
     }
     return { id: 'item.build', on: 'item', label: 'Build', icon: 'rocket', risk: 'safe', bulk: true, executes: true, primary,
       does: 'Queues an unattended build for each item, grouped by repo.',
-      when: o => { const t = row(o); return !t ? 'the task is no longer listed' : t.status !== 'ready' && !t.split_held ? `a build takes a ready task; this one is ${String(t.status || '').replace(/_/g, ' ').toLowerCase()}`
+      when: o => { const t = row(o); return !t ? 'the task is no longer listed' : t.status !== 'ready' && !t.split_held && !t.park_builds ? `a build takes a ready task; this one is ${String(t.status || '').replace(/_/g, ' ').toLowerCase()}`
         : !t.repo_path ? 'a build needs a repository'
         : t.kind === 'followup' ? 'a followup is the operator\'s step: no build takes it' // sd:12010
         : t.kind && !BUILD_KINDS.includes(t.kind) ? `a build takes a ${buildKinds} item; this one's kind is ${t.kind}. Make it a task first: sd task edit ${t.id} --kind task`
@@ -489,7 +506,30 @@
           .then(out => `Declined ${out.declined.length} in ${o.label}${out.refused.length ? ` · ${out.refused.length} refused: ${out.refused.map(r => `#${r.item} ${r.reason}`).join('; ')}` : ''}`); } };
   }
 
+  // Hotfix (fields.hotfix): the operator's mark on a workflow fix, as `sd task edit N --hotfix hot|off` sets it. Hot puts
+  // the item's lane entry first and reuses its review across a clean merge of main; the gate still runs. Super pins the
+  // hub to the fix, which is not built yet, so its option stays off with that reason. One control on Details and on a
+  // bundle's Queue rows, where it marks the bundle's lead item, the item its lane entry names.
+  const HOTFIX = [['off', 'Off'], ['hot', 'Hot'], ['super', 'Super']];
+  const HOTFIX_SET = ['off', 'hot'];
+  const SUPER_OFF = 'not available yet: the hub pin a super-hotfix needs is not built';
+  const HOTFIX_HELP = 'Hot puts the item first in the merge lane and reuses its review across a clean merge of main; the gate still runs. Super is not available yet.';
+  // A labelled select: `id` names it, `mark` is the item's mark, `off` why the whole control cannot change (or ''),
+  // `hint(name, text)` the page's help icon. `data` adds attributes the page's change handler reads.
+  function hotfixField(id, mark, off, hint, data = '') {
+    const { html } = window.markup;
+    return html`<dt><label for="${id}">Hotfix</label>${hint ? hint('Hotfix', HOTFIX_HELP) : ''}</dt><dd>${hotfixSelect(id, mark, off, data)}</dd>`;
+  }
+  function hotfixSelect(id, mark, off, data = '', label = '') {
+    const { html } = window.markup;
+    const now = mark || 'off';
+    return html`<select id="${id}" class="fld hotfix" data-hotfix="${now}"${label ? html` aria-label="${label}"` : ''}${data}${off ? html` disabled title="${off}"` : ''}>${
+      HOTFIX.map(([v, name]) => html`<option value="${v}"${v === now ? html` selected` : v === 'super' ? html` disabled title="${SUPER_OFF}"` : ''}>${v === 'super' ? `${name} (not available yet)` : name}</option>`)}</select>`;
+  }
+  // The bundle row's write: the lead item's edit route with the revision the row read, and the bundle's items for its note.
+  const hotfixSet = (lead, mark, revision, bundle) => window.shell.post(`/api/items/${lead}`, { hotfix: mark, revision, ...(bundle && bundle.length > 1 ? { bundle } : {}) });
+
   // The last answer runAction drew for an object: a caller that acts on success reads its exit (sd:11372).
   const ran = id => RAN.get(id);
-  window.commands = { answered, ran, fix, dependabotFix, grill, applyReview, retry, runAction, showLog, logLine, printJob, showBuild, queuedText, build, openPullRequest, syncCollector, adversarialReview, reviewPane, published, PUB_STATE, pubLegend, publishCommands, publishPane, decline, declineLabel, declinePick };
+  window.commands = { HOTFIX_SET, SUPER_OFF, hotfixField, hotfixSelect, hotfixSet, answered, ran, fix, dependabotFix, grill, applyReview, refreshGate, retry, runAction, showLog, logLine, printJob, showBuild, queuedText, build, openPullRequest, syncCollector, adversarialReview, reviewPane, published, PUB_STATE, pubLegend, publishCommands, publishPane, decline, declineLabel, declinePick };
 })();

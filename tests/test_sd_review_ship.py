@@ -252,16 +252,153 @@ class FixReviewTests(ReviewFixture):
         self.assertEqual(result["subject"]["base"], first, "the verification no longer links to its prior pass")
         self.assertEqual(result["covers_from"], fork, "the chain does not cover the branch from its new fork")
 
-    def test_a_verify_after_a_catch_up_near_the_branch_reads_main_s_change_too(self):
-        result, first, _fork = self.caught_up_fix("near.py")  # beside src.py: the reviewed code may break
-        self.assertEqual(result["subject"]["paths"], ["fix.py", "near.py"])
+    def test_a_verify_after_a_catch_up_beside_the_branch_reads_the_fix_alone(self):
+        """sd:12629: main's file beside src.py is no branch file, so the verification leaves it out."""
+        result, first, _fork = self.caught_up_fix("near.py")
+        self.assertEqual(result["subject"]["paths"], ["fix.py"], "main's sibling file reached the verification")
         self.assertEqual(result["subject"]["base"], first)
 
-    def test_a_verify_after_a_catch_up_beside_the_fix_reads_main_s_change_too(self):
-        """Review of sd:11510: main's commit beside a file only the fix touches may break the fix."""
+    def test_a_verify_after_a_catch_up_beside_the_fix_reads_the_fix_alone(self):
+        """sd:12629: main's commit beside a file only the fix touches stays out, as a sibling of src.py does."""
         result, first, _fork = self.caught_up_fix("far/main.py", fix_path="far/fix.py")
-        self.assertEqual(result["subject"]["paths"], ["far/fix.py", "far/main.py"], "main's change beside the fix was hidden")
+        self.assertEqual(result["subject"]["paths"], ["far/fix.py"], "main's sibling file reached the verification")
         self.assertEqual(result["subject"]["base"], first)
+
+    def test_a_merge_of_main_into_a_branch_file_reviews_the_merge_delta(self):
+        """sd:12629: a head that only merges main, whose edit reaches a branch file, reviews that file's delta
+        from the reviewed head: main's change there, and not main's other files or the whole branch."""
+        root, _first = self.branch()
+        lines = [f"line {number}\n" for number in range(12)]
+        self.merge_main(root, ("shared.txt", "".join(lines)))
+        reviewed = self.commit(root, "shared.txt", "".join(["branch edit\n", *lines[1:]]))
+        full = sd_review.review(root, namespace(scope="branch"), FakeRunner(), self.environment(), self.chatgpt_home())
+        report = self.tmp / "prior.json"
+        report.write_text(json.dumps(full))
+        self.merge_main(root, ("shared.txt", "".join([*lines[:11], "main edit\n"])), ("far/main.py", "main_work = 1\n"))
+        subject = sd_review.resolve_subject(root, "branch", base=reviewed, verify=True)
+        self.assertEqual(subject.paths, ("shared.txt",), "main's other file, or none of the merge, reached the subject")
+        self.assertEqual(subject.delta["tree"], reviewed)
+        material, inventory = sd_review.sd_review_material.collect_review_material(root, subject)
+        self.assertEqual([row["path"] for row in inventory], ["shared.txt"])
+        self.assertIn("+main edit", material, "main's change to the branch's file is not in the delta")
+        self.assertNotIn("+branch edit", material, "the reviewed change was sent again")
+        result = sd_review.review(root, namespace(scope="branch", base=reviewed, verify_report=str(report)),
+                                  FakeRunner(), self.environment(), self.chatgpt_home())
+        self.assertEqual(result["subject"]["paths"], ["shared.txt"])
+
+    def test_a_merge_only_head_is_read_by_one_reader_in_turn(self):
+        """sd:12661: a head that only merges main into a branch file is read by one reader, the primaries in
+        turn across such heads; a head that also carries a fix is read by both."""
+        root, _first = self.branch()
+        lines = [f"line {number}\n" for number in range(12)]
+        self.merge_main(root, ("shared.txt", "".join(lines)))
+        head = self.commit(root, "shared.txt", "".join(["branch edit\n", *lines[1:]]))
+        report = self.tmp / "prior.json"
+        result = sd_review.review(root, namespace(scope="branch"), FakeRunner(), self.environment(), self.chatgpt_home())
+        self.assertEqual(result["providers"], ["codex", "second"])
+        for turn, (reader, fix) in enumerate((("codex", False), ("second", False), ("codex", False),
+                                              (None, True))):
+            report.write_text(json.dumps(result))
+            if fix:
+                self.commit(root, "fix.py", "fix = True\n")
+            lines[11] = f"main edit {turn}\n"
+            self.merge_main(root, ("shared.txt", "".join(lines)))
+            result = sd_review.review(root, namespace(scope="branch", base=head, verify_report=str(report)),
+                                      FakeRunner(), self.environment(), self.chatgpt_home())
+            head = result["subject"]["head"]
+            with self.subTest(turn=turn):
+                self.assertEqual(result["subject"]["paths"], ["fix.py", "shared.txt"] if fix else ["shared.txt"])
+                self.assertEqual(result["providers"], [reader] if reader else ["codex", "second"])
+                self.assertEqual(result["requested_reviews"], 1 if reader else 2)
+                self.assertEqual(result["reviewed_by"], result["providers"])
+
+    def merge_only_setup(self, findings=()):
+        """A full pass of a branch that edits shared.txt (its report's `findings` replaced when given), then main's
+        edit to shared.txt; returns (root, reviewed head, report path) with main not yet merged."""
+        root, _first = self.branch()
+        lines = [f"line {number}\n" for number in range(12)]
+        self.merge_main(root, ("shared.txt", "".join(lines)))
+        reviewed = self.commit(root, "shared.txt", "".join(["branch edit\n", *lines[1:]]))
+        full = sd_review.review(root, namespace(scope="branch"), FakeRunner(), self.environment(), self.chatgpt_home())
+        report = self.tmp / "prior.json"
+        report.write_text(json.dumps({**full, "status": "blocking", "findings": list(findings)} if findings else full))
+        subprocess.run(["git", "checkout", "-q", "main"], cwd=root, check=True, env=clean_environment())
+        self.commit(root, "shared.txt", "".join([*lines[:11], "main edit\n"]))
+        subprocess.run(["git", "checkout", "-q", "topic"], cwd=root, check=True, env=clean_environment())
+        return root, reviewed, report
+
+    def test_a_merge_that_adds_its_own_edit_is_read_by_both(self):
+        """Review of sd:12661: code a merge commit adds past git's clean merge is the branch's own change,
+        so the head is not merge-only and both primaries read it."""
+        root, reviewed, report = self.merge_only_setup()
+        subprocess.run(["git", "merge", "-q", "--no-commit", "main"], cwd=root, check=True, env=clean_environment())
+        head = self.commit(root, "src.py", "the_original_defect = True\nsmuggled = 1\n", "Merge main")
+        delta = sd_review.sd_review_material.fix_delta(root, reviewed, head, "main")
+        self.assertFalse(delta["merge_only"], "an edit inside the merge commit read as merge-only")
+        result = sd_review.review(root, namespace(scope="branch", base=reviewed, verify_report=str(report)),
+                                  FakeRunner(), self.environment(), self.chatgpt_home())
+        self.assertEqual(result["providers"], ["codex", "second"])
+
+    def test_a_held_blocker_on_a_merge_only_head_is_read_by_both(self):
+        """Review of sd:12661: a prior blocker is verified by both readers at any tier (pack sd:9769); a
+        merge-only head neither cuts that to one reader nor hands it to the other primary."""
+        blocker = {"path": "shared.txt", "line": 1, "summary": "original unresolved defect", "family": "correctness",
+                   "severity": "high", "instances": ["shared.txt:1"], "evidence": "python3 x: Traceback",
+                   "disposition": "blocking"}
+        root, reviewed, report = self.merge_only_setup([blocker])
+        subprocess.run(["git", "merge", "-q", "--no-ff", "-m", "Merge main", "main"], cwd=root, check=True,
+                       env=clean_environment())
+        head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True, env=clean_environment()).strip()
+        self.assertTrue(sd_review.sd_review_material.fix_delta(root, reviewed, head, "main")["merge_only"])
+        result = sd_review.review(root, namespace(scope="branch", base=reviewed, verify_report=str(report)),
+                                  FakeRunner(), self.environment(), self.chatgpt_home())
+        self.assertEqual(result["providers"], ["codex", "second"], "a held blocker was verified by one reader")
+
+    def test_a_resolution_that_drops_main_s_edit_reviews_the_whole_branch(self):
+        """Lane reviews of sd:12629: a merge that drops main's edit to a branch file shows no line of it from
+        the reviewed head, whether the file is otherwise unchanged, edited elsewhere, or merged clean."""
+        lines = [f"line {number}\n" for number in range(12)]
+        cases = {"conflict, branch side": (["branch\n", *lines[1:]], ["main\n", *lines[1:]], None),
+                 "conflict, edited elsewhere": (["branch\n", *lines[1:]], ["main\n", *lines[1:]], ["branch\n", *lines[1:11], "extra\n"]),
+                 "clean, main's hunk reverted": (["branch\n", *lines[1:]], [*lines[:11], "main\n"], ["branch\n", *lines[1:]])}
+        for name, (branch, main, resolved) in cases.items():
+            with self.subTest(name), patch.object(self, "tmp", self.tmp / name.replace(" ", "-").replace(",", "").replace("'", "")):
+                root = self.make_repo()
+                self.commit(root, "src.py", "".join(lines))
+                subprocess.run(["git", "checkout", "-q", "-b", "topic"], cwd=root, check=True, env=clean_environment())
+                reviewed = self.commit(root, "src.py", "".join(branch))
+                subprocess.run(["git", "checkout", "-q", "main"], cwd=root, check=True, env=clean_environment())
+                self.commit(root, "src.py", "".join(main))
+                subprocess.run(["git", "checkout", "-q", "topic"], cwd=root, check=True, env=clean_environment())
+                self.commit(root, "fix.py", "fix = True\n")
+                subprocess.run(["git", "merge", "-q", "--no-commit", "-X", "ours", "main"], cwd=root, check=True,
+                               env=clean_environment())
+                if resolved is not None:
+                    (root / "src.py").write_text("".join(resolved))
+                head = self.commit(root, "src.py", (root / "src.py").read_text(), "Merge main")
+                self.assertIsNone(sd_review.sd_review_material.fix_delta(root, reviewed, head, "main"),
+                                  "a dropped edit from main left the full review")
+
+    def test_a_dropped_main_edit_in_a_renamed_branch_file_reviews_the_whole_branch(self):
+        """Lane review of sd:12629: the branch renamed src.py to app.py; git's merge lands main's src.py edit in
+        app.py, and a head that keeps the reviewed app.py dropped it under a name main never touched."""
+        def git(*args):
+            subprocess.run(["git", *args], cwd=root, check=True, capture_output=True, env=clean_environment())
+        lines = "".join(f"line {number}\n" for number in range(12))
+        root = self.make_repo()
+        self.commit(root, "src.py", lines)
+        git("checkout", "-q", "-b", "topic")
+        git("mv", "src.py", "app.py")
+        git("commit", "-q", "-m", "rename")
+        reviewed = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True, env=clean_environment()).strip()
+        git("checkout", "-q", "main")
+        self.commit(root, "src.py", lines + "main\n")
+        git("checkout", "-q", "topic")
+        self.commit(root, "fix.py", "fix = True\n")
+        git("merge", "-q", "--no-commit", "main")
+        head = self.commit(root, "app.py", lines, "Merge main")
+        self.assertIsNone(sd_review.sd_review_material.fix_delta(root, reviewed, head, "main"),
+                          "main's edit dropped from the renamed file left the full review")
 
     def test_a_catch_up_does_not_renew_a_chain_that_covers_another_fork(self):
         """Review of sd:11510: a prior chain whose coverage is not its own head's fork gains no fork."""
@@ -306,8 +443,9 @@ class FixReviewTests(ReviewFixture):
                                   FakeRunner(), self.environment(), self.chatgpt_home())
         self.assertEqual(result["subject"]["paths"], ["far/main.py"], "an empty fix delta became the subject")
 
-    def test_a_fix_that_matches_an_upstream_edit_still_overlaps_main(self):
-        """Review of sd:11510: the fix adds main's own far/fix.py, so main's far/config.py is beside the fix."""
+    def test_a_fix_that_matches_an_upstream_edit_is_still_the_branch_s(self):
+        """Review of sd:11510: the fix adds main's own far/fix.py, which stays the branch's file; main's
+        far/config.py beside it is not one (sd:12629)."""
         root, first = self.branch()
         full = sd_review.review(root, namespace(scope="branch"), FakeRunner(), self.environment(), self.chatgpt_home())
         report = self.tmp / "prior.json"
@@ -316,20 +454,22 @@ class FixReviewTests(ReviewFixture):
         self.commit(root, "far/fix.py", "fixed = True\n")
         self.commit(root, "src.py", "from far.fix import fixed\n")
         head = self.merge_main(root, ("far/fix.py", "fixed = True\n"), ("far/config.py", "config = 1\n"))
-        self.assertIsNone(sd_review.sd_review_material.fix_delta(root, first, head, "main"), "the identical edit hid the overlap")
+        delta = sd_review.sd_review_material.fix_delta(root, first, head, "main")
+        self.assertEqual(delta["paths"], ["far/fix.py", "src.py"], "the identical edit hid the branch's file")
         result = sd_review.review(root, namespace(scope="branch", base=first, verify_report=str(report)),
                                   FakeRunner(), self.environment(), self.chatgpt_home())
-        self.assertEqual(result["subject"]["paths"], ["far/config.py", "far/fix.py", "src.py"])
+        self.assertEqual(result["subject"]["paths"], ["far/fix.py", "src.py"])
 
-    def test_a_reviewed_edit_that_main_also_made_still_overlaps_main(self):
-        """Review of sd:11510: the reviewed head merged main's identical far/fix.py, so far/ stays the branch's."""
+    def test_a_reviewed_edit_that_main_also_made_stays_the_branch_s(self):
+        """Review of sd:11510: the reviewed head merged main's identical far/fix.py, which stays the branch's;
+        main's far/config.py beside it is not the branch's file (sd:12629)."""
         root, _first = self.branch()
         (root / "far").mkdir()
         self.commit(root, "far/fix.py", "fixed = True\n")
         reviewed = self.merge_main(root, ("far/fix.py", "fixed = True\n"))
         self.commit(root, "src.py", "the_fix = True\n")
         head = self.merge_main(root, ("far/config.py", "config = 1\n"))
-        self.assertIsNone(sd_review.sd_review_material.fix_delta(root, reviewed, head, "main"), "the identical edit hid the overlap")
+        self.assertEqual(sd_review.sd_review_material.fix_delta(root, reviewed, head, "main")["paths"], ["src.py"])
 
     def test_a_verify_pass_under_another_binding_covers_nothing(self):
         """Review of sd:9769: a policy changed between rounds never reviewed the branch the chain stands for."""

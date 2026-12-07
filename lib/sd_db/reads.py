@@ -178,16 +178,13 @@ def document_view(fields: Any) -> str | None:
     return held if isinstance(held, str) and held else None
 
 
-def _has_parked_at(connection: sqlite3.Connection) -> bool:
-    return "parked_at" in {row[1] for row in connection.execute("PRAGMA table_info(item)")}
-
-
 def _unparked_clause(connection: sqlite3.Connection, *, parked: bool = False, documents: bool = False) -> str:
     """The rows the active lists show: not parked, and in no Documents view.
 
-    A schema-2 store remains readable until its explicit migration; it parks nothing.
-    `parked` selects the other side: the items the nightly prune parked, never a
-    writing piece, which revives through its own workflow (sd:3012).
+    A parked row is one whose status is `parked` (sd:11275), or a done one the
+    park flag hid and that keeps its park closed (`_CLOSED_PARK`). `parked` selects the
+    other side: the parked items, never a writing piece, which revives through its
+    own workflow (sd:3012).
 
     A row moved to a Documents view (`NOT_A_DOCUMENT`, pack sd:6262) shows only
     there: it leaves Tasks, its Parked view, Today and their counts.
@@ -195,11 +192,19 @@ def _unparked_clause(connection: sqlite3.Connection, *, parked: bool = False, do
     the open questions Decide shows.
     """
     shown = "1" if documents else NOT_A_DOCUMENT
-    if not _has_parked_at(connection):
-        return "0" if parked else shown
     if parked:
-        return f"(item.parked_at IS NOT NULL AND item.piece IS NULL AND {shown})"
-    return f"(item.parked_at IS NULL AND {shown})"
+        return f"(item.status = 'parked' AND item.piece IS NULL AND {shown})"
+    return f"(item.status != 'parked' AND NOT {_CLOSED_PARK} AND {shown})"
+
+
+#: SQL: a done row the old `parked_at` flag hid from the active lists and that stays done now: one closed from a
+#: park (`writes.closed_park`), a piece set aside (`writing.PIECE_PARK`) or cancelled (`writing.piece_parked`)
+#: (lead review round 5 of build/sd-3003).
+#: `IS`, not `=`: a NULL would make the whole test NULL, and `NOT` NULL drops every done row.
+_CLOSED_PARK = ("(item.status = 'done' AND CASE WHEN json_valid(item.fields) THEN "
+                "json_type(item.fields, '$.park') IS 'object' OR json_type(item.fields, '$.piece_park') IS NOT NULL "
+                "OR (item.piece IS NOT NULL AND json_extract(item.fields, '$.completion.outcome') IS 'cancelled') "
+                "ELSE 0 END)")
 
 
 def opens_on_clause(connection: sqlite3.Connection) -> str:
@@ -238,22 +243,12 @@ def capture_items(connection: sqlite3.Connection) -> list[sqlite3.Row]:
     Stable IDs keep duplicate titles and repositories distinct. Finished and
     parked items remain selectable because adding context must not reopen them.
     """
-    try:
-        rows = connection.execute("""
-            SELECT id, title, kind, status, repo, parked_at
-              FROM item
-             ORDER BY CASE WHEN status != 'done' AND parked_at IS NULL THEN 0 ELSE 1 END,
-                      updated_at DESC, id DESC
-        """)
-    except sqlite3.OperationalError as error:
-        if "no such column: parked_at" not in str(error):
-            raise
-        rows = connection.execute("""
-            SELECT id, title, kind, status, repo, NULL AS parked_at
-              FROM item
-             ORDER BY CASE WHEN status != 'done' THEN 0 ELSE 1 END,
-                      updated_at DESC, id DESC
-        """)
+    rows = connection.execute("""
+        SELECT id, title, kind, status, repo
+          FROM item
+         ORDER BY CASE WHEN status NOT IN ('done', 'parked') THEN 0 ELSE 1 END,
+                  updated_at DESC, id DESC
+    """)
     return list(rows.fetchall())
 
 
@@ -1638,12 +1633,12 @@ def ruling_notes(connection: sqlite3.Connection, *, since: str) -> list[sqlite3.
 
 
 def items_by_ids(connection: sqlite3.Connection, items) -> dict[int, sqlite3.Row]:
-    """The id, title, status and repo of each of `items` that exists, by id (pack sd:6019, the 'why' search)."""
+    """The id, title, status, repo, kind and fields of each of `items` that exists, by id (pack sd:6019)."""
     items = list(items)
     if not items:
         return {}
     return {row["id"]: row for row in connection.execute(
-        f"SELECT id, title, status, repo FROM item WHERE id IN ({', '.join('?' for _ in items)})", items)}
+        f"SELECT id, title, status, repo, kind, fields FROM item WHERE id IN ({', '.join('?' for _ in items)})", items)}
 
 
 __all__ += ["items_by_ids", "ruling_notes"]
@@ -2231,7 +2226,8 @@ def reviewer_accuracy(connection: sqlite3.Connection, since: str) -> dict[str, A
     lane's), from its backend, says `rebutted`, `filed` when it says `parked`, unless a pass of the stream after
     the ruling blocks on that copy again: the gate reopened it (sd:11369). It is `fixed` when the last later
     completed pass of its stream that its reviewer read (`reviewed_by`) lists every finding it raised and
-    repeats no copy of it, and no other provider that raised it repeats it in the last later pass it read;
+    repeats no copy of it, and no provider that raised it repeats it in the last later pass it read or any pass
+    after it, a failed answer's kept blocker too (sd:12581);
     else `open`: another reviewer's silence, or a record that keeps blockers alone, proves no fix.
     A `gate_failed` pass whose review cleared is a completed one (sd:2721).
     A ruling a newer accepted record of that copy gives another disposition no longer counts (sd:11352).
@@ -2333,9 +2329,12 @@ def reviewer_accuracy(connection: sqlite3.Connection, since: str) -> dict[str, A
             else:
                 read = {one: [later for later in range(index + 1, len(passes)) if one[0] in passes[later][1]]
                         for one in nths}  # what each provider that raised it read after
+                # a fix is read in `reviewed_by` alone; a repeat counts in its last read pass and in any pass after,
+                # where a failed answer's kept blocker is no read but still raises it (sd:12581)
                 outcome = "fixed" if read[place] and passes[read[place][-1]][3] and not any(
-                    read[one] and _repeated(lines, one, nths[one], read[one][-1], passes[read[one][-1]][2])
-                    for one in nths) else "open"
+                    _repeated(lines, one, nths[one], later, passes[later][2])
+                    for one in nths for later in range(read[one][-1] if read[one] else index + 1, len(passes))) \
+                    else "open"
             reviewer = f"{source} {row.get('backend') or 'unnamed'}"
             counts.setdefault(reviewer, dict.fromkeys(OUTCOMES, 0))[outcome] += 1
     reviewers: list[dict[str, Any]] = [{"reviewer": name, **row, "total": sum(row.values())}

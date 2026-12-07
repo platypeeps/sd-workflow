@@ -14,7 +14,7 @@
 | `--json` | Emit structured results. |
 | `--reuse-check` | Explicitly reuse eligible full-check evidence; otherwise run the deterministic gate. Never reuses in sd-workflow itself, which tracks no reuse declaration (`.github/sd-check-reuse.json`). |
 | `--gate-check BRANCH` | Branch scope: run the gate as the local gate does against `origin/BRANCH`, leaving a gate receipt for the merge gate; `sd-ship prepare` passes it under `repo.ci = local`. |
-| `--timeout SECONDS` | Set the per-phase timeout for the gate and each provider; unset, the gate gets 3600 and each provider 1800. |
+| `--timeout SECONDS` | Set the per-phase timeout for the gate and each provider; unset, the gate gets `sd.gate_check_seconds` (unset 7200) and each provider 1800. |
 
 | Exit | Meaning |
 |---|---|
@@ -45,6 +45,7 @@ Do not truncate input or count the advisory plan as completed review coverage.
 The ordinary review prompt includes this checkout's `CLAUDE.local.md` block through `local_conventions` (R10-D7).
 The receipt reports `local_block_prepended`.
 A `threat-model:` line there gets its own paragraph: a finding outside it is advisory at most.
+Every prompt, with or without that line, rates a finding that needs an odd setup, rare timing or a hypothetical environment, and loses no data and leaks no secret, as advisory.
 The prompt also lists this branch's rebutted findings from `sd-ship adjudicate`, newest first, capped; a reviewer raises one again only with new evidence in either form: a check run, or `path:line` and a quote of the current code.
 Synthetic provider preflight excludes that block.
 When findings contradict a convention, check the supplied wording before assigning blame.
