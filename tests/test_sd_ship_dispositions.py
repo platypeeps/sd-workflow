@@ -1271,6 +1271,30 @@ class DispositionTests(unittest.TestCase):
         self.assertTrue(state["review_carry_forward"]["hotfix"])
         self.assertEqual(state["review_clearance"]["kind"], "adjudicated")
 
+    def hot_catch_up_reviews_again(self):
+        """A hot item's catch-up prepare reviews the head again: the ruled pass does not carry."""
+        with patch.object(sd_ship_review.SharedReview, "hot", return_value=True), \
+                contextlib.suppress(ship.Refusal):  # the fresh review's verdict is the fixture's
+            self.prepare("--catch-up")
+        state = self.operation().state
+        self.assertEqual(len(state["passes"]), 2, "the catch-up head is reviewed again")
+        self.assertFalse((state.get("review_carry_forward") or {}).get("hotfix"))
+
+    def test_a_hot_items_ruling_does_not_carry_once_main_adds_a_caller_of_the_cited_file(self):
+        """Review of sd:12869: the hotfix widening dropped the rulings' fence, so a caller main adds,
+        which can make the rebutted blocker reachable, carried the ruling unread. A file main's
+        merge changes that names a cited file still reviews the head."""
+        self.rebutted_and_cleared()
+        self.remote.commit_on("main", "caller\n\nAuthored-with: human", files={"caller.py": "import src\n"})
+        self.hot_catch_up_reviews_again()
+
+    def test_a_hot_items_ruling_does_not_carry_once_main_edits_the_cited_file(self):
+        """Review of sd:12869, the same class: the widening also dropped the cited-file check, so main's
+        clean edit of the very file a ruling judged carried it. That head is reviewed again."""
+        self.rebutted_outside_the_branch()
+        self.remote.commit_on("main", "edit cited\n\nAuthored-with: human", files={"lib/cited.txt": "A\nb\n"})
+        self.hot_catch_up_reviews_again()
+
     def test_a_rejection_does_not_carry_past_a_file_main_adds_beside_the_branch(self):
         """The same fence for `carry_rejections`: a fresh review's repeat is judged, not cleared by the old rebuttal."""
         self.main_brings_after_a_rebuttal({"beside.py": "value = 1\n"})
