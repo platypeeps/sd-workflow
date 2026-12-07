@@ -431,7 +431,7 @@ class TheDocument(Pieces):
         self.assertEqual(([q["note"] for q in grill["open"]], grill["answered"]), ([asked[1]], 1))
 
     def test_each_piece_says_when_a_research_or_fact_check_refresh_started_while_it_runs(self):
-        # sd:11632: a start note from Fix marks the gate running until its report lands; the page disables it meanwhile.
+        # sd:11632: a start note from Fix marks the gate running until its session ends; the page disables it meanwhile.
         from sd_dashboard import fix_session
         from sd_db import workflow
 
