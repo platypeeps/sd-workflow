@@ -212,11 +212,11 @@ class TheGroups(ReportsCase):
             [{**now_screen.dark_row("jobs", "launchd gave no answer"), "band": "broken"}],
             work=[work(1, state="ready_to_send"), work(2, state="in_progress")], live=set(), today=NOW[:10],
             lanes=[lane(rows=[blocked(9)])],
-            briefs=[{"id": "b1", "subj": "Morning", "src": "hoa", "words": 90, "day": NOW[:10], "seen": "x"},
-                    {"id": "b2", "subj": "Evening", "src": "home", "words": 40, "day": NOW[:10], "seen": "y"}])
+            briefs=[{"id": "b1", "subj": "Morning", "src": "hoa", "words": 90, "day": NOW[:10], "seen": "x", "new": True},
+                    {"id": "b2", "subj": "Evening", "src": "home", "words": 40, "day": NOW[:10], "seen": "y", "new": True}])
         self.assertEqual([(row["id"], row["band"], row["lamp"]) for row in listed],
                          [("dark:jobs", "broken", "jobs"), ("lane:system:9:aaaaaaaaaaaa", "broken", "lane"),
-                          ("item:1", "look", ""), ("group:briefs", "queued", ""), ("item:2", "queued", "")])
+                          ("item:1", "look", ""), ("briefs", "queued", ""), ("item:2", "queued", "")])
 
     def test_a_late_item_with_a_live_session_is_in_motion_only(self):
         """sd:5954: a past-due item in progress with a live session was in Needs you, in the past-due group's bulk
