@@ -903,6 +903,15 @@ def _beat(connection, host: str):
                               "ORDER BY id DESC LIMIT 1", (f"{HEARTBEAT}@{host}",)).fetchone()
 
 
+def _pressed_rides(connection, items: Collection[int]) -> set[int]:
+    """The designs of one press of `items` that ride it: a written design pressed with a code item that waits on it
+    rides that item's bundle (review of sd:10096). The press and every read that predicts it ask here
+    (`_tasks_refusals`), so both check a selection alike (review round 2 of build/sd-3300)."""
+    return riders(connection, [item for item in items if work_kind(connection, item) == DESIGN_KIND
+                               and draft_design(connection, item) is not None
+                               and design_waits(connection, item) is None])
+
+
 def queue(connection, items: list[int], *, who: str, expected_revisions: dict | None = None) -> list[dict]:
     """The Build: one queued build per item, or the whole selection refused."""
     if not items or len(set(items)) != len(items) or any(type(item) is not int for item in items):
@@ -921,9 +930,7 @@ def queue(connection, items: list[int], *, who: str, expected_revisions: dict | 
                 if item_state(connection, item)["revision"] != expected:
                     raise BuildRefused(f"item {item} changed; refresh the selection")
         # A written design pressed with a code item that waits on it rides that item's bundle (review of sd:10096).
-        riding = riders(connection, [item for item in items if work_kind(connection, item) == DESIGN_KIND
-                                     and draft_design(connection, item) is not None
-                                     and design_waits(connection, item) is None])
+        riding = _pressed_rides(connection, items)
         for item in items:
             # A press lifts a build's park, as Retry does (sd:9222); a park by hand stays, and `_item` refuses it.
             # Auto-pickup lifts none: it reads ready items alone, and a stale one refuses a parked item (sd:11275).
@@ -4396,19 +4403,35 @@ def lane_fix_check(connection, run: str) -> tuple[list[dict], str, dict]:
     return members, *_lane_entry(connection, read["branch"], named.group(1) if named else None)
 
 
-def _tasks_refusal(connection, item: int, *, once_ready: bool = False) -> str:
-    """Why Tasks' Build (`queue`, its `_item`) refuses `item`, or "": the one check a step that names Tasks asks, so
-    the step named is one Tasks takes (review of build/sd-3300). `once_ready`: as the press reads it once the item is
-    set ready, its park by hand and `_press_refusal`, for a planning or blocked item."""
-    if not once_ready:
-        try:
-            _item(connection, item, lift=True)
-        except BuildRefused as refused:
-            return str(refused)
-        return ""
-    if hand_park(connection, item):
-        return f"item {item} {parked_why(connection, item)}"
-    return _press_refusal(connection, connection.execute(_REPO, (item,)).fetchone()) or ""
+def _tasks_refusals(connection, items: list[int], *, once_ready: bool = False) -> dict[int, str]:
+    """Why Tasks' Build (`queue`) refuses each of `items`, the rest pressed together: what a step that names Tasks
+    asks, so the step named is one Tasks takes (review of build/sd-3300). It reads as the press reads: a restore
+    refuses all; each item passes `_item` with the press's rides (`_pressed_rides`), a build's park lifted. An item
+    refused leaves the press, so the rest is read again without it: a member that waits on a refused design is
+    refused too. `once_ready`: as the press reads an item once it is set ready, its park by hand and
+    `_press_refusal`, for a planning or blocked one."""
+    if restoration_pending(connection):
+        return dict.fromkeys(items, RESTORING)
+    refused: dict[int, str] = {}
+    while True:
+        pressed = [item for item in items if item not in refused]
+        riding = _pressed_rides(connection, pressed)
+        found: dict[int, str] = {}
+        for item in pressed:
+            why: str | None = ""
+            if once_ready:
+                why = (f"item {item} {parked_why(connection, item)}" if hand_park(connection, item) else
+                       _press_refusal(connection, connection.execute(_REPO, (item,)).fetchone(), riding=riding))
+            else:
+                try:
+                    _item(connection, item, riding=riding, lift=True)
+                except BuildRefused as refusal:
+                    why = str(refusal)
+            if why:
+                found[item] = why
+        if not found:
+            return refused
+        refused.update(found)
 
 
 def _moved_on(connection, read: dict) -> str:
@@ -4416,21 +4439,21 @@ def _moved_on(connection, read: dict) -> str:
     that works from its lead's status (sd:12759): Tasks builds only a ready item, so a planning or blocked lead is
     set ready first; a lead a hand split moved to a lane entry of its own leaves the rest to build fresh
     (`split_left`); a done or cancelled lead leaves nothing to send back. Each Tasks step is named only when Tasks'
-    own check takes it (`_tasks_refusal`); else that check's refusal is named."""
+    own check takes it (`_tasks_refusals`); else that check's refusal is named."""
     lead = connection.execute("SELECT item FROM build WHERE id = ?", (read["build"],)).fetchone()["item"]
     row = connection.execute("SELECT status, fields FROM item WHERE id = ?", (lead,)).fetchone()
     status = writes.status_under_park(row) if row is not None else "gone"
     said = f"its lead sd:{lead} moved on since the lane failed and is {status}"
     if status in ("ready", "planning", "blocked"):
-        if why := _tasks_refusal(connection, lead, once_ready=status != "ready"):
+        if why := _tasks_refusals(connection, [lead], once_ready=status != "ready").get(lead):
             return f"{said}; Tasks refuses it: {why}"
         return f"{said}; {'' if status == 'ready' else 'set it ready, then '}Build it from Tasks"
     if status == "in_progress" and held_elsewhere(connection, lead, read["branch"]):
         said = f"its lead sd:{lead} left the bundle for a lane entry of its own"
         rest = [member["item"] for member in _send_back_candidates(connection, read)
                 if member["item"] != lead and not held_elsewhere(connection, member["item"], read["branch"])]
-        refused = {item: why for item in rest if (why := _tasks_refusal(connection, item))}
-        steps = [f"Tasks refuses sd:{item}: {why}" for item, why in refused.items()]
+        refused = _tasks_refusals(connection, rest)
+        steps = [f"Tasks refuses sd:{item}: {refused[item]}" for item in rest if item in refused]
         if free := [item for item in rest if item not in refused]:
             names = ", ".join(f"sd:{item}" for item in free)
             steps.insert(0, f"Build {names} from Tasks to build them fresh on a new branch")

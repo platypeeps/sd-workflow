@@ -1312,6 +1312,7 @@ class OlderRefusalSteps(Fixture):
     lane_failed = LaneFix.lane_failed
     entry = LaneFix.entry
     fix = LaneFix.fix
+    designed = BuildRoutes.designed
     hand_entry = LaneFix.hand_entry
 
     def setUp(self):
@@ -1441,6 +1442,52 @@ class OlderRefusalSteps(Fixture):
                     self.assertEqual((code, [row["item"] for row in body.get("queued", [])]), (200, [left]), body)
                 else:
                     self.assertNotIn("from Tasks", reason)
+
+    def test_fixs_split_refusal_names_a_member_tasks_builds_with_its_design(self):
+        """Review round 2 of build/sd-3300, class: Fix asked Tasks' check of each member alone, but the press checks
+        its selection together: a written design pressed with the code that waits on it rides (`queue`). Fix
+        left that code member out as refused; it names both, and Tasks builds them in one press."""
+        lead, design = self.ready(), self.designed(queue=False)
+        code = self.ready()
+        workflow.edit_item(self.connection, code, {"blocked_by": [design]}, who="operator")
+        run = self.lane_failed([lead, design, code], ident=f"e-failed-{lead}")
+        self.hand_entry(f"e-split-{lead}", lead, f"lead/sd-{lead}", "pending")
+        self.assertEqual(builds.lane_fix_state(self.connection, run["branch"])["reason"],
+                         f"its lead sd:{lead} left the bundle for a lane entry of its own; Build sd:{design}, "
+                         f"sd:{code} from Tasks to build them fresh on a new branch")
+        code_, _, body = self.tasks_build([design, code])
+        self.assertEqual((code_, sorted(row["item"] for row in body.get("queued", []))), (200, [design, code]), body)
+
+    def test_fixs_split_refusal_holds_a_member_whose_design_tasks_refuses(self):
+        """The same read, the other way: the design's open pull request holds it, so it rides no press, and the
+        code member that waits on it is refused with it; Fix names no Build, and Tasks refuses the pair."""
+        lead, design = self.ready(), self.designed(queue=False)
+        code = self.ready()
+        workflow.edit_item(self.connection, code, {"blocked_by": [design]}, who="operator")
+        run = self.lane_failed([lead, design, code], ident=f"e-failed-{lead}")
+        self.hand_entry(f"e-split-{lead}", lead, f"lead/sd-{lead}", "pending")
+        fields = json.loads(item_state(self.connection, design)["item"]["fields"])
+        with self.connection:
+            self.connection.execute("UPDATE item SET fields = ? WHERE id = ?", (json.dumps(
+                {**fields, "contribution": {"pull_url": "https://example.test/pull/9"}}), design))
+        reason = builds.lane_fix_state(self.connection, run["branch"])["reason"]
+        self.assertNotIn("from Tasks", reason)
+        self.assertIn(f"Tasks refuses sd:{code}: item {code} waits on sd:{design}", reason)
+        self.assertEqual(self.tasks_build([design, code])[0], 409)
+        self.assertEqual(self.tasks_build([code])[0], 409)
+
+    def test_fixs_moved_on_lead_names_the_restore_tasks_refuses_under(self):
+        """Class pass, review round 2 of build/sd-3300: the press refuses every item while a restore is pending;
+        Fix named "Build it from Tasks" all the same."""
+        lead, member = items = [self.ready(), self.ready()]
+        run = self.lane_failed(items, ident=f"e-failed-{lead}")
+        transition(self.connection, lead, "ready", who="operator", reason="moved on")
+        record_state(self.connection, "restore", key="fixture", body={})
+        reason = builds.lane_fix_state(self.connection, run["branch"])["reason"]
+        self.assertNotIn("Build it from Tasks", reason)
+        code, _, body = self.tasks_build([lead])
+        self.assertEqual(code, 409, body)
+        self.assertIn(reason.partition("Tasks refuses it: ")[2], body["error"])
 
     def test_held_work_names_no_fix_or_retry_for_a_live_lane_entry(self):
         """"Fix or Retry it from the lane" was named for a live entry, which both refuse (the lane's Retry: "already
