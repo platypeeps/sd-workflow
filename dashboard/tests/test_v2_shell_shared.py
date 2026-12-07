@@ -772,7 +772,7 @@ class TheRowMenu(unittest.TestCase):
   const OBJ = new Map([['r1', { id: 'r1', label: 'Row one' }]]);
   const CMDS = [{ id: 't.open', label: 'Open', icon: 'eye', key: 'o', primary: () => true },
     { id: 't.snooze', label: 'Snooze', icon: 'clock', key: 'z' }, { id: 't.copy', label: 'Copy', key: 'y' }];
-  const live = () => CMDS, doesOf = c => `${c.label} it`, shownCli = () => '', run = (c, o) => RAN.push([c.id, o.id]);
+  const live = () => CMDS, doesOf = c => `${c.label} it`, shownCli = () => '', run = (c, o) => RAN.push([c.id, o.id]), runLive = run;
   // A row's ⋯ button: its .rowact holds the buttons rowActions drew, each a data-cmd for its object.
   const row = btns => ({ setAttribute() {}, getBoundingClientRect: () => ({ left: 0, right: 0, top: 0, bottom: 0 }),
     closest: s => s === '.rowact' ? { querySelectorAll: q => q === '[data-cmd]' ? btns.map(([cmd, obj]) => ({ dataset: { cmd, obj } })) : [] } : null });
