@@ -53,9 +53,15 @@
   // (sd:3526). A page links with itemHref(n); an Open item command runs openItem(n), whose answer is its toast.
   const itemHref = n => `/items/${encodeURIComponent(n)}`;
   const openItem = n => { location.href = itemHref(n); return `#${n} opens`; };
-  // sd:11307 ruling: a brief opens on its item page, the one page that renders its Markdown, until Tasks Details renders a brief.
-  const briefHref = n => `/item/${encodeURIComponent(n)}`;
+  // sd:11229: a brief opens on its item page, /items/<n>, as every item does, with its brief actions (item.js).
+  const briefHref = itemHref;
   const openBrief = n => { location.href = briefHref(n); return `#${n} opens`; };
+  // sd:11216: the Decide tab that lists an item row now, 'ideas' or 'followups', or null for a row Tasks lists. It is
+  // tasks_screen.on_decide, asked in the page because a row moves here before the next read (Park, Done, Unpark).
+  // Tasks and Decide both ask this one copy, and tests/test_v2_decide_queue.py holds it to the server's over every
+  // kind, status, park and schedule: three copies of the rule let a parked idea fall between pages.
+  const onDecide = (t, ideas) => t.status === 'done' || t.parked || t.scheduled ? null
+    : ideas.has(t.kind) ? 'ideas' : t.kind === 'followup' ? 'followups' : null;
   // item:end
   const GROUPS = [
     // sd:11203: Designs sits in Knowledge, after Studio (operator 2026-11-30).
@@ -2084,7 +2090,7 @@
   const read = window.SHELL_READ && window.SHELL_READ({ fetch: (...a) => fetch(...a), commands, state, row: rowParam, listen: (t, f) => document.addEventListener(t, f), afterBulk });
   // read:end
   // build: (sd:2418) `read` joins the shell's API; (view switch) so does `view`.
-  window.shell = { afterBulk, ready, ICON, aside, closeX: CLOSE_X, plural, state, read, post, getJSON, shown: stillShown, list, viewPick, tables, chording: () => !!chord && Date.now() - chord < 1500, openPane, closePane, showTab, openChat, setContext, suggest, send, toast, confirm: a => confirmAction(a).then(r => r.yes), ask: a => confirmAction(a).then(({ yes, values }) => ({ yes, values })), commands, capture: openCapture, fileCapture, filter, repos: readRepos, shq, itemHref, briefHref, openItem, openBrief, time, attention, view, reconcile, url, row: (...a) => a.length ? writeRow(a[0]) : rowParam(), pages: PAGES, groups: GROUPS,
+  window.shell = { afterBulk, ready, ICON, aside, closeX: CLOSE_X, plural, state, read, post, getJSON, shown: stillShown, list, viewPick, tables, chording: () => !!chord && Date.now() - chord < 1500, openPane, closePane, showTab, openChat, setContext, suggest, send, toast, confirm: a => confirmAction(a).then(r => r.yes), ask: a => confirmAction(a).then(({ yes, values }) => ({ yes, values })), commands, capture: openCapture, fileCapture, filter, repos: readRepos, shq, itemHref, briefHref, openItem, openBrief, onDecide, time, attention, view, reconcile, url, row: (...a) => a.length ? writeRow(a[0]) : rowParam(), pages: PAGES, groups: GROUPS,
     // sd:3445: the rail's width in px, or null at the default; railWidth(px) sets and keeps it, railWidth(null) resets it.
     railWidth: (...a) => a.length ? setWidth(a[0]) : railWidth(store('sd.rail.width')) };
   if (location.hash === '#chat') openChat(); // screenshot hook

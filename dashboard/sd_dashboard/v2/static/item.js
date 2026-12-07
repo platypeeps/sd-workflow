@@ -3,7 +3,7 @@
 // it (readDet) and hands it here (got), which makes the item the page's one row. A write folds into the row and reads the
 // item again; a read that failed says why in place of the item, never an empty page.
 addEventListener('DOMContentLoaded', () => {
-  const { html, put, plural } = window.markup;
+  const { html, put } = window.markup;
   const S = window.shell, C = S.commands, $ = id => document.getElementById(id);
   const ID = (location.pathname.match(/^\/items\/([1-9][0-9]{0,18})\/?$/) || [])[1] || null;
   let T = [], DOC = null, READ = null;
@@ -15,9 +15,6 @@ addEventListener('DOMContentLoaded', () => {
     empty: () => !ID ? 'This address names no item.' : TD.DET.failed[ID] ? `#${ID} was not read: ${TD.DET.failed[ID]}.` : `Reading #${ID}…`,
     more: () => "" });
 
-  const LABEL = { comment: 'Comment', decision: 'Decision', question: 'Question', action: 'Action', status_change: 'Status' };
-  const note = n => html`<li><span class="meta"><b>${LABEL[n.kind] || n.kind}</b>${n.kind === 'action' ? (n.resolved ? ' · resolved' : ' · open') : ''}
-    · <time class="rel" datetime="${n.at}"></time>${n.session ? ` · ${n.session}` : ''}</span><p class="prose">${n.body}</p></li>`;
   function draw() {
     if (!DOC) {
       $('title').textContent = ID ? `#${ID}` : 'No item';
@@ -25,24 +22,49 @@ addEventListener('DOMContentLoaded', () => {
         : TD.DET.failed[ID] ? `#${ID} was not read: ${TD.DET.failed[ID]}. Read again tries again.` : `Reading #${ID}…`}</p>`);
       return;
     }
-    const it = DOC.item, t = T[0], text = TD.DET.body[ID]?.text;
+    // A failed read after a mark clears T (Details leaves the row); the header keeps the last row read (sd:11216).
+    const it = DOC.item, t = T[0] || TD.shape(DOC.row), text = TD.DET.body[ID]?.text;
     document.title = `#${it.id} ${it.title} · system`;
     $('title').textContent = `#${it.id} ${it.title}`;
     $('sub').textContent = [it.kind, TD.slabel(t.status), t.p ? `P${t.p}` : '', t.repo, t.due ? `due ${t.due}` : ''].filter(Boolean).join(' · ');
-    put($('item'), html`<section aria-labelledby="body-h"><h2 id="body-h">Description</h2>${text == null ? html`<p class="why">The description does not parse, so it is not shown.</p>`
-        : text ? html`<p class="prose">${text}</p>` : html`<p class="why">No description.</p>`}</section>
-      ${DOC.blocked_by?.length ? html`<section aria-labelledby="wait-h"><h2 id="wait-h">Waits on</h2><ol>${DOC.blocked_by.map(b => html`<li><a href="${S.itemHref(b.id)}">#${b.id} ${b.title ?? 'not in this database'}</a><span class="meta">${b.status || 'status not read'}</span></li>`)}</ol></section>` : ''}
-      ${/^https:\/\//.test(DOC.pull?.url || "") ? html`<section aria-labelledby="pull-h"><h2 id="pull-h">Pull request</h2><p><a href="${DOC.pull.url}" rel="noopener noreferrer">${DOC.pull.url}</a></p></section>` : ''}
-      <section aria-labelledby="notes-h"><h2 id="notes-h">Notes <span class="n">${plural(DOC.notes.length, 'note')}</span></h2>
-        ${DOC.notes.length ? html`<ol>${DOC.notes.map(note)}</ol>` : html`<p class="why">No notes on this item.</p>`}</section>
-      <section aria-labelledby="hist-h"><h2 id="hist-h">History</h2>
-        ${DOC.history.length ? html`<ol>${DOC.history.map(note)}</ol>` : html`<p class="why">No status change recorded.</p>`}</section>`);
+    const brief = briefObject();
+    put($('item'), html`${brief ? html`<div class="acts" aria-label="Brief actions">${C.bar(brief.id)}</div>` : ''}${window.itemView.article(DOC, text)}`);
   }
+  // A brief (sd:11229): Mark read, Make task and Open source act on it from the main column. Opening the page marks it
+  // read once per read that finds it new; a failed mark says why and leaves it new.
+  const briefObject = () => {
+    if (!DOC?.brief) return null;
+    const o = { id: `brief-page:${ID}`, type: 'brief page', item: +ID, label: DOC.item.title, new: !!DOC.brief.new, source: DOC.brief.source };
+    C.put(o); return o;
+  };
+  // The mark moves the item's revision: the item is read again, or Details writes at the old one and is refused as stale.
+  // It sends the sha256 of the text this page shows: a brief that grew since stays new (`changed`), never read unseen.
+  // Until the read after the mark lands, Details holds the old revision: it leaves the row meanwhile (sd:11216 lane review).
+  const markRead = () => { T = []; TD.renderDetails(); return S.post('/api/briefs/read', { items: [{ item: +ID, sha256: DOC.brief.sha256 }] }).then(async out => {
+    const grew = (out?.changed || []).length > 0;
+    if (!grew) DOC.brief.new = false;
+    await TD.readDet(ID, true);
+    // Lane review of sd:11216: Details holds the revision the mark moved; with no fresh read it leaves the row, and
+    // Details says it was not read, with Read again, rather than offer writes the server refuses as stale.
+    if (TD.DET.failed[ID]) { T = []; S.toast(`#${ID} was not read again: ${TD.DET.failed[ID]}`); }
+    draw(); TD.renderDetails();
+    if (grew) throw new Error(`#${ID} grew since this page read it; it stays new, the page now shows the new text`);
+    return `Read · #${ID}`;
+  }, e => { if (DOC?.row) { T = [TD.shape(DOC.row)]; TD.renderDetails(); } throw e; }); };
+  C.register(
+    { id: 'item.brief.read', on: 'brief page', label: 'Mark read', does: 'Marks the brief read; it reads new again when its text grows.', key: 'm', risk: 'safe',
+      when: o => o.new || 'read already', cli: () => 'no sd verb: the dashboard writes fields.read (POST /api/briefs/read)', run: () => markRead() },
+    { id: 'item.brief.task', on: 'brief page', label: 'Make task', does: 'Opens Capture with the brief\'s title, to file it as a task.', key: 'k', risk: 'safe',
+      cli: o => `sd task add --priority 3 ${S.shq(o.label)}`, run: o => { S.capture(o, o.label); return 'Check the title, then Capture'; } },
+    { id: 'item.brief.source', on: 'brief page', label: 'Open source', does: 'Opens the source the brief names in its frontmatter.', key: 's', risk: 'safe', executes: false,
+      when: o => !!o.source || 'the brief names no source', cli: o => `open ${S.shq(o.source)}`,
+      run: o => { window.open(o.source, '_blank', 'noopener'); return 'Source opens'; } });
   // A read that failed leaves the page's last reading, named; the first one that failed draws why in its place.
   async function load() {
     if (!ID) { draw(); TD.renderDetails(); return false; }
     await TD.readDet(ID, true);
     if (TD.DET.failed[ID]) { if (!DOC) draw(); else S.toast(`#${ID} was not read again: ${TD.DET.failed[ID]}`); TD.renderDetails(); return false; }
+    if (DOC?.brief?.new) await markRead().catch(e => S.toast(`#${ID} was not marked read: ${e.message}`));
     return true;
   }
   // Below 1240 Details is a closed bottom sheet: this button opens it, as a row click does on Tasks.
