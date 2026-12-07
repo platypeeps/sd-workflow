@@ -82,6 +82,19 @@ class TaskCLI(unittest.TestCase):
         self.call("task", "add", "An idea", "--kind", "idea")
         self.call("task", "add", "Ranked", "--priority", 3)
 
+    def test_owed_by_others_marks_a_followup_and_refuses_another_kind(self):
+        """sd:11218: the realm sweep files a reply the operator waits on as a followup `--owed-by others`, which
+        Decide's Followups lists under Others owe me; a task takes no such mark."""
+        state = json.loads(self.call("task", "add", "Waiting on the quote", "--kind", "followup", "--no-repo",
+                                     "--priority", 3, "--ref", "personal-sweep:gmail-m1", "--owed-by", "others",
+                                     "--json").stdout)
+        with database(home=self.home) as connection:
+            stored = connection.execute("SELECT kind, fields FROM item WHERE id = ?", (state["item"]["id"],)).fetchone()
+        self.assertEqual((stored[0], json.loads(stored[1])["owed_by"]), ("followup", "others"))
+        refused = self.call("task", "add", "A task", "--priority", 3, "--owed-by", "others", code=1).stderr
+        self.assertIn("--owed-by marks a followup someone else owes, not a task", refused)
+        self.call("task", "add", "F", "--kind", "followup", "--priority", 3, "--owed-by", "me", code=2)
+
     def test_an_idea_files_with_its_area_and_a_retired_kind_names_the_new_form(self):
         """sd:11217: one kind `idea`, and `--area` says whose idea it is; the
         two retired kinds are refused with the form that replaced them."""

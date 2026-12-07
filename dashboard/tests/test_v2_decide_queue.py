@@ -304,12 +304,38 @@ R.card = ELS['idea-card'].html; R.chips = ELS['ideas-chips'].html;""")
         Decide's script), and they drifted: a parked idea was on no page. The scripts ask one copy, shell.onDecide,
         and this holds it to tasks_screen.on_decide over every kind, status, park and schedule."""
         base = self.doc_row(self.task)
-        rows = [{**base, "kind": kind, "status": status, "parked": parked, "scheduled": scheduled}
+        rows = [{**base, "kind": kind, "status": status, "parked": parked, "scheduled": scheduled, "machine": machine}
                 for kind in ("task", "work", "idea", "followup", "report") for status in ("planning", "ready", "done")
-                for parked in (False, True) for scheduled in (None, "2026-12-01")]
+                for parked in (False, True) for scheduled in (None, "2026-12-01") for machine in (False, True)]
         out = self.run_page(f"R.tabs = {json.dumps(rows)}.map(t => window.shell.onDecide(t, new Set({json.dumps(self.doc['ideas'])})));")
         self.assertEqual(out["R"]["tabs"], [tasks_screen.on_decide(row) for row in rows])
         self.assertEqual({tab for tab in out["R"]["tabs"]}, {None, "ideas", "followups"})
+
+    def test_a_followup_a_run_filed_stays_on_tasks_off_the_followups_tab(self):
+        """sd:11218: a followup a session or job run filed (its ref's source is a run's, such as open-threads or hub)
+        is work for a session, not one the operator owes: Tasks keeps it, and Followups, its count and Today's line
+        leave it out. The source part matches exactly, so a look-alike or an operator ref stays on the tab."""
+        filed = {}
+        for ref in ("open-threads:2026-12-06:lane-cancel", "hub:example-request", "advisory:2026-12-05:a",
+                    "operator:a-thing", "open-threadsx:2026-12-06:b", "personal-sweep:gmail-m1"):
+            filed[ref] = create_item(self.connection, kind="followup", title=f"Filed under {ref}", status="planning",
+                                     due="2000-01-01", source="task-ref", external_id=ref)
+        self.connection.commit()
+        self.doc = tasks_screen.document(self.connection, now=NOW)
+        tabs = {ref: tasks_screen.on_decide(self.doc_row(item)) for ref, item in filed.items()}
+        self.assertEqual(tabs, {"open-threads:2026-12-06:lane-cancel": None, "hub:example-request": None,
+                                "advisory:2026-12-05:a": None, "operator:a-thing": "followups",
+                                "open-threadsx:2026-12-06:b": "followups", "personal-sweep:gmail-m1": "followups"})
+        self.assertEqual(self.doc["decide"]["followups"], 6)
+        out = self.run_page("R.owe = ELS['owe-list'].html; R.tabs = OUT.counts;")
+        self.assertNotIn("lane-cancel", out["R"]["owe"])
+        self.assertIn("Filed under operator:a-thing", out["R"]["owe"])
+        self.assertEqual(out["counts"]["followups"], 6)
+        work = now_screen.work_rows(self.connection, NOW)
+        [line] = [row for row in now_screen.needs([], work=work, live=set(), today=NOW[:10], lanes=[], briefs=[])
+                  if row["id"] == "followups"]
+        # The late one the test sets up, and the three late ones not a run's.
+        self.assertEqual(line["links"][0]["n"], 4)
 
     def test_a_repeating_followups_done_asks_first_and_offers_no_undo(self):
         """Class pass of sd:11216: Done on a repeating followup opens its next occurrence and moves the rule to it, so

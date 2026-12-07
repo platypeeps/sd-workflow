@@ -182,6 +182,9 @@ Followups. For each action the operator owns, keep one sd item:
   whole asks (a Drive file, a Notion page, a Jira ticket assigned, a review request), add `@` and its modified time
   (`<file id>@2026-10-18T09:00:00Z`). A second action in that same message or comment adds `.2`, `.3`. A refusal
   that names an existing item means this one occurrence is filed already: leave it.
+- A reply the operator waits on from someone else (the operator asked, and the other side has not answered) is a
+  followup they owe the operator: file it the same way with `{wait} --priority 3 --ref {realm}-sweep:<source>-<id>
+  "<title>"`, the id naming the operator's message that asked. Decide lists it under Others owe me (sd:11218).
 
 Drafts. For each reply the operator owes, save one Gmail draft in {account} with draft_gmail_message, in the
 thread it answers. Search `in:drafts` first and skip a reply a draft already gives; a thread with a draft for
@@ -290,6 +293,13 @@ def adder(realm: str, followups: str) -> str:
     """The realm's `sd task add`. sd takes `--ref` on a task or followup only, so Personal files a followup with no
     repository, which is what puts a row in Personal; a `--kind personal` add refused every ref (sd:5096 review)."""
     return "sd task add --kind followup --no-repo" if realm == "personal" else f"sd task add --belongs-to {followups}"
+
+
+def waiter(realm: str, followups: str) -> str:
+    """The realm's add for a reply the operator waits on (sd:11218): a followup marked `--owed-by others`. Its prefix is
+    `adder`'s, so the allowlist's one add rule covers it."""
+    add = adder(realm, followups)
+    return f"{add} --owed-by others" if realm == "personal" else f"{add} --kind followup --owed-by others"
 
 
 def allowed_tools(realm: str, folder: Path, followups: str = "") -> list[str]:
@@ -514,7 +524,7 @@ def sweep(realm: str, state: Path, out, err, lock: int) -> int:
         filters="\n".join(f"- {name}: {value or ('none' if name == 'drive_exclude' else 'not configured')}"
                           for name, value in found.items() if name != "followups_repo"),
         steps=STEPS[realm],
-        add=adder(realm, found.get("followups_repo") or ""))
+        add=adder(realm, found.get("followups_repo") or ""), wait=waiter(realm, found.get("followups_repo") or ""))
     argv = claude_argv(claude_binary(), realm, prompt, os.environ.get("WORKSPACE_MCP_URL", "http://127.0.0.1:8083/mcp"),
                        allowed_tools(realm, folder, found.get("followups_repo") or ""))
     with log.open("a", encoding="utf-8") as logged:

@@ -311,6 +311,29 @@ class Run(unittest.TestCase):
         self.assertNotEqual(again.returncode, 0, again.stdout)
         self.assertIn(f"already carries --ref {ref}", again.stderr)
 
+    def test_a_reply_the_operator_waits_on_files_a_followup_others_owe(self):
+        """sd:11218: the sweep is the `owed_by` writer the operator ruled for (note #105194). Each realm's wait add,
+        run by the pinned pack's sd under the add rule its allowlist names, files a followup marked owed by others."""
+        env = {**self.env, "SD_PACK_ROOT": str(PACK_LIB.parent), "PATH": f"{Path(sys.executable).parent}:/usr/bin:/bin"}
+        for realm, followups in (("personal", ""), ("work", ".")):
+            with self.subTest(realm=realm):
+                wait = realm_sweep.waiter(realm, followups)
+                self.assertIn(f"Bash({realm_sweep.adder(realm, followups)}:*)",
+                              realm_sweep.allowed_tools(realm, Path("/runs/x"), followups))
+                self.assertTrue(wait.startswith(realm_sweep.adder(realm, followups) + " "))
+        [add] = [realm_sweep.waiter("personal", "").split()[1:]]
+        ref = "personal-sweep:gmail-m2"
+        filed = subprocess.run([sys.executable, str(PACK_LIB.parent / "bin" / "sd"), *add, "--priority", "3", "--ref",
+                                ref, "--json", "Waiting on the quote"],
+                               cwd=self.root, env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(filed.returncode, 0, filed.stdout + filed.stderr)
+        item = json.loads(filed.stdout)["item"]
+        self.assertEqual((item["kind"], json.loads(item["fields"])["owed_by"]), ("followup", "others"))
+        self.assertEqual(self.sweep("run", "personal").returncode, 0)
+        prompt = self.prompts()[0][self.prompts()[0].index("-p") + 1]
+        self.assertIn("sd task add --kind followup --no-repo --owed-by others --priority 3", prompt)
+        self.assertIn("Others owe me", prompt)
+
     def test_a_reply_without_a_read_line_moves_no_checkpoint(self):
         """A reply that names nothing it read is unknown: every source keeps its checkpoint, and the record says so."""
         self.assertEqual(self.sweep("run", "personal").returncode, 0)

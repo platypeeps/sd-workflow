@@ -502,8 +502,18 @@ def work_rows(connection: sqlite3.Connection, now: str) -> list[dict]:
              "repo": Path(column(row, "repo")).name if column(row, "repo") else "", "priority": column(row, "priority"),
              "recurring": bool(column(row, "recurrence")), "since": column(row, "status_since"),
              # sd:11216: who owes a followup, as Decide's Followups splits them (`tasks_screen._owed_by`).
-             "owed_by": _owed_by(row)}
+             "owed_by": _owed_by(row),
+             # sd:11218: a followup a run filed is Tasks' row, so Today lists it as work, not as one the operator owes.
+             "machine": _machine(row)}
             for row in rows]
+
+
+def _machine(row) -> bool:
+    from .tasks_screen import machine_filed
+
+    keys = row.keys()
+    return machine_filed(row["source"] if "source" in keys else None,
+                         row["external_id"] if "external_id" in keys else None)
 
 
 def _owed_by(row) -> str | None:
@@ -585,9 +595,10 @@ def work_needs(work: list[dict], live: set[int], today: str) -> list[dict]:
     ready, late, idle, due, alone = [], [], [], [], []
     # sd:11216: a followup is Decide's Followups' row, not Today's: the overdue ones the operator owes are one line
     # that links the tab, and none of them is a row here.
-    owed = [row for row in work if row.get("item_kind") == "followup"
+    # A followup a run filed (sd:11218) is Tasks' and stays a work row here.
+    owed = [row for row in work if row.get("item_kind") == "followup" and not row.get("machine")
             and row.get("owed_by") is None and _late_days(row, today) is not None]
-    work = [row for row in work if row.get("item_kind") != "followup"]
+    work = [row for row in work if row.get("item_kind") != "followup" or row.get("machine")]
     for row in work:
         row = {**row, "source": "tasks", "at": row.get("since")}
         if row["state"] == "in_progress" and row["item"] in live:

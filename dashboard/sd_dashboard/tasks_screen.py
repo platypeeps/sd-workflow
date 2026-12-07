@@ -137,15 +137,26 @@ def _document(connection, *, now: str) -> dict:
 #: operator's own: Decide's Followups splits "I owe" from "Others owe me" on it.
 OWED_BY_OTHERS = "others"
 
+#: The `--ref` sources a session or job run files a followup under (sd:11218): the skills' runs (advisory, open
+#: threads, consolidate, triage, closeout, deep and research reviews), a review batch, and a satellite's request to
+#: the hub. Such a followup is work for a session, not one the operator owes, so Tasks keeps it and Decide does not.
+MACHINE_REFS = frozenset({"advisory", "open-threads", "consolidate", "triage", "closeout", "deep-review",
+                          "research-review", "review", "hub"})
+
+
+def machine_filed(source, external_id) -> bool:
+    """Whether an item's ref names a run that filed it (`MACHINE_REFS`), by its source part exactly (sd:11218)."""
+    return source == "task-ref" and isinstance(external_id, str) and external_id.split(":", 1)[0] in MACHINE_REFS
+
 
 def decide_queue(row: dict) -> str | None:
     """The Decide tab that lists a Tasks row, `ideas` or `followups`, or None for a row Tasks keeps (sd:11216).
 
     Every idea kind (`reads.IDEA_KINDS`, a vault plugin row is one with its `base`) is an idea; a `followup` is a
-    followup."""
+    followup, unless a run filed it (`machine`, sd:11218): Tasks keeps that one."""
     if row["kind"] in reads.IDEA_KINDS:
         return "ideas"
-    return "followups" if row["kind"] == "followup" else None
+    return "followups" if row["kind"] == "followup" and not row.get("machine") else None
 
 
 def on_decide(row: dict) -> str | None:
@@ -255,6 +266,8 @@ def _rows(connection, rows, found, *, now: str) -> list[dict]:
             "advisory": row["source"] == "task-ref" and str(row["external_id"] or "").startswith(ADVISORY_REFS),
             # sd:11216: Decide's Ideas shows the oldest first and each card's age; Followups splits on who owes it.
             "created": state["item"]["created_at"], "owed_by": _owed_by(state["item"]),
+            # sd:11218: a followup a run filed stays on Tasks, off Decide's Followups and Today's count.
+            "machine": machine_filed(row["source"], row["external_id"]),
             **_base_fields(state["item"]),
         })
     return out
