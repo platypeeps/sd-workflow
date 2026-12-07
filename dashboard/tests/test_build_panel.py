@@ -1393,6 +1393,55 @@ class OlderRefusalSteps(Fixture):
                 else:
                     self.assertEqual(self.cli([left]), [left])
 
+    def test_fixs_moved_on_lead_names_tasks_refusal_when_tasks_would_refuse_it(self):
+        """Review of build/sd-3300, class: a refusal named a Tasks step without asking Tasks' own check (`_item`).
+        A lead that waits on an open item is refused by Tasks, ready or set ready; Fix names that refusal, and
+        Tasks answers it word for word."""
+        for status in ("ready", "planning", "blocked"):
+            with self.subTest(status=status):
+                self.settle()
+                lead, member = items = [self.ready(), self.ready()]
+                run = self.lane_failed(items, ident=f"e-failed-{lead}")
+                outside = self.ready()
+                transition(self.connection, lead, status, who="operator", reason="moved on")
+                workflow.edit_item(self.connection, lead, {"blocked_by": [outside]}, who="operator")
+                reason = builds.lane_fix_state(self.connection, run["branch"])["reason"]
+                self.assertNotIn("Build it from Tasks", reason)
+                self.assertIn(f"Tasks refuses it: item {lead} waits on sd:{outside}", reason)
+                if status != "ready":
+                    workflow.change_status(self.connection, lead, "ready", who="operator",
+                                           expected_revision=self.revision(lead))
+                code, _, body = self.tasks_build([lead])
+                self.assertEqual(code, 409, body)
+                self.assertIn(f"item {lead} waits on sd:{outside}", body["error"])
+
+    def test_fixs_split_refusal_names_only_the_members_tasks_builds(self):
+        """Review of build/sd-3300 (build.py:4414): Fix named every member a split left behind, but Tasks refuses
+        one whose open pull request holds its work. Fix names the one Tasks builds, and the held one with Tasks'
+        refusal; with no member Tasks builds, it names no Build."""
+        url = "https://example.test/pull/9"
+        for free in (True, False):
+            with self.subTest(free=free):
+                self.settle()
+                lead, held, left = items = [self.ready() for _ in range(3)]
+                run = self.lane_failed(items, ident=f"e-failed-{lead}")
+                self.hand_entry(f"e-split-{lead}", lead, f"lead/sd-{lead}", "pending")
+                with self.connection:
+                    for item in (held,) if free else (held, left):
+                        self.connection.execute("UPDATE item SET fields = ? WHERE id = ?", (json.dumps(
+                            {"contribution": {"pull_url": url}}), item))
+                reason = builds.lane_fix_state(self.connection, run["branch"])["reason"]
+                self.assertIn(f"Tasks refuses sd:{held}: sd:{held} is in_progress and its lane entry or open "
+                              "pull request holds its work", reason)
+                code, _, body = self.tasks_build([held])
+                self.assertEqual(code, 409, body)
+                if free:
+                    self.assertIn(f"Build sd:{left} from Tasks", reason)
+                    code, _, body = self.tasks_build([left])
+                    self.assertEqual((code, [row["item"] for row in body.get("queued", [])]), (200, [left]), body)
+                else:
+                    self.assertNotIn("from Tasks", reason)
+
     def test_held_work_names_no_fix_or_retry_for_a_live_lane_entry(self):
         """"Fix or Retry it from the lane" was named for a live entry, which both refuse (the lane's Retry: "already
         queued"). A live entry is let end; a failed one is Fix's or Retry's; the finding goes on as a note."""

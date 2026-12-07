@@ -4396,27 +4396,45 @@ def lane_fix_check(connection, run: str) -> tuple[list[dict], str, dict]:
     return members, *_lane_entry(connection, read["branch"], named.group(1) if named else None)
 
 
+def _tasks_refusal(connection, item: int, *, once_ready: bool = False) -> str:
+    """Why Tasks' Build (`queue`, its `_item`) refuses `item`, or "": the one check a step that names Tasks asks, so
+    the step named is one Tasks takes (review of build/sd-3300). `once_ready`: as the press reads it once the item is
+    set ready, its park by hand and `_press_refusal`, for a planning or blocked item."""
+    if not once_ready:
+        try:
+            _item(connection, item, lift=True)
+        except BuildRefused as refused:
+            return str(refused)
+        return ""
+    if hand_park(connection, item):
+        return f"item {item} {parked_why(connection, item)}"
+    return _press_refusal(connection, connection.execute(_REPO, (item,)).fetchone()) or ""
+
+
 def _moved_on(connection, read: dict) -> str:
     """Why Fix has no bundle to send back for `read`, its lead item no longer in_progress on its branch, with the step
     that works from its lead's status (sd:12759): Tasks builds only a ready item, so a planning or blocked lead is
     set ready first; a lead a hand split moved to a lane entry of its own leaves the rest to build fresh
-    (`split_left`); a done or cancelled lead leaves nothing to send back."""
+    (`split_left`); a done or cancelled lead leaves nothing to send back. Each Tasks step is named only when Tasks'
+    own check takes it (`_tasks_refusal`); else that check's refusal is named."""
     lead = connection.execute("SELECT item FROM build WHERE id = ?", (read["build"],)).fetchone()["item"]
     row = connection.execute("SELECT status, fields FROM item WHERE id = ?", (lead,)).fetchone()
     status = writes.status_under_park(row) if row is not None else "gone"
     said = f"its lead sd:{lead} moved on since the lane failed and is {status}"
-    if status == "ready":
-        return f"{said}; Build it from Tasks"
-    if status in ("planning", "blocked"):
-        return f"{said}; set it ready, then Build it from Tasks"
+    if status in ("ready", "planning", "blocked"):
+        if why := _tasks_refusal(connection, lead, once_ready=status != "ready"):
+            return f"{said}; Tasks refuses it: {why}"
+        return f"{said}; {'' if status == 'ready' else 'set it ready, then '}Build it from Tasks"
     if status == "in_progress" and held_elsewhere(connection, lead, read["branch"]):
+        said = f"its lead sd:{lead} left the bundle for a lane entry of its own"
         rest = [member["item"] for member in _send_back_candidates(connection, read)
                 if member["item"] != lead and not held_elsewhere(connection, member["item"], read["branch"])]
-        if rest:
-            names = ", ".join(f"sd:{item}" for item in rest)
-            return (f"its lead sd:{lead} left the bundle for a lane entry of its own; Build {names} from Tasks to "
-                    "build them fresh on a new branch")
-        return f"its lead sd:{lead} left the bundle for a lane entry of its own; nothing is left to send back"
+        refused = {item: why for item in rest if (why := _tasks_refusal(connection, item))}
+        steps = [f"Tasks refuses sd:{item}: {why}" for item, why in refused.items()]
+        if free := [item for item in rest if item not in refused]:
+            names = ", ".join(f"sd:{item}" for item in free)
+            steps.insert(0, f"Build {names} from Tasks to build them fresh on a new branch")
+        return f"{said}; " + ("; ".join(steps) or "nothing is left to send back")
     if status == "in_progress":
         return f"its lead sd:{lead} has a newer build; act on that build"
     return f"{said}; nothing is left to send back"
