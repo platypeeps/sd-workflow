@@ -1455,6 +1455,9 @@ class OlderRefusalSteps(Fixture):
         self.assertEqual(builds.lane_fix_state(self.connection, run["branch"])["reason"],
                          f"its lead sd:{lead} left the bundle for a lane entry of its own; Build sd:{design}, "
                          f"sd:{code} from Tasks to build them fresh on a new branch")
+        # The dialog's plan first, as the page asks it: a refusal there hides Build (review round 3).
+        status, _, plan = self.request(f"/api/tasks/build/plan?items={design},{code}", headers={"Cookie": self.cookie})
+        self.assertEqual((status, json.loads(plan)["refused"]), (200, []), plan)
         code_, _, body = self.tasks_build([design, code])
         self.assertEqual((code_, sorted(row["item"] for row in body.get("queued", []))), (200, [design, code]), body)
 
