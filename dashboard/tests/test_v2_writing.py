@@ -678,7 +678,7 @@ for (const v of R.views) { VIEW = v; document.dispatchEvent(new CustomEvent('she
         col = board.split('id="tips"')[1].split('data-drop="stage:accepted"')[0]
         self.assertIn('<span class="label">Tips · vault</span><span class="n" title="inbox tips in the vault">33</span>', col)
         self.assertIn("Shell tip", col)
-        self.assertIn('<a href="/tasks?base=tip">Tasks</a>', col)
+        self.assertIn('<a href="/decide#view=ideas">Decide</a>', col)
 
     #: sd:8014: the Blog Ideas inbox's waiting rows with their age, and one row a bulk Decline moved.
     QUEUED = ("DOC.ideas.pool = ["

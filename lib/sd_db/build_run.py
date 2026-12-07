@@ -3107,7 +3107,8 @@ class Supervisor:
         # An unmanaged build reaches no lane, so nothing asks it for the table.
         rounds = None if build.unmanaged(self.db, self.row["repo"]) else untabled_rounds(
             self.db, self.delivering(head, body), body)
-        return refused + self.untabled(head, body) + self.undesigned(head, body) + ([rounds] if rounds else [])
+        return (refused + self.untabled(head, body) + self.undesigned(head, body)
+                + self.unplanned(head, body) + ([rounds] if rounds else []))
 
     def delivering(self, head: str, body: str) -> list[int]:
         """The items the lane's failure-table rule will read at enqueue (class pass of sd:12832): the members
@@ -3125,6 +3126,26 @@ class Supervisor:
         others = [item for item in sorted(cited) if item not in kept and self.db.execute(
             "SELECT 1 FROM item WHERE id = ? AND status NOT IN ('done', 'cancelled')", (item,)).fetchone()]
         return [*delivered, *others]
+
+    def unplanned(self, head: str, body: str) -> list[str]:
+        """The refusal for a member that adds a new mechanism (`build.mechanism`) when neither the body nor a
+        docs/work design.md at `head` holds a failure table, or none (sd:11508): its table comes before round 1,
+        whether or not the change adds a design.md."""
+        marked = [item for item in [self.lead, *self.others] if build.mechanism(self.db, item)]
+        if not marked or failure_table(body):
+            return []
+        git = [*self.tools.git, "-C", str(self.work)]
+        # Any member's design.md counts: a mechanism lead takes the design it waits on into its claim, and that
+        # design.md names the design item (lead review of sd:11216).
+        members = [self.lead, *self.others]
+        for path in _read([*git, "ls-tree", "-r", "-z", "--name-only", head, "--", "docs/work"],
+                          env=self.env).split("\0"):
+            if re.fullmatch(r"docs/work/[^/]+/design\.md", path):
+                text = _read_bytes([*git, "cat-file", "blob", f"{head}:{path}"], env=self.env).decode("utf-8", "replace")
+                if re.search(r"^item:\s*sd:(" + "|".join(map(str, members)) + r")\b", text, re.M) and failure_table(text):
+                    return []
+        return [f"{', '.join(f'sd:{item}' for item in marked)} adds a new mechanism, and neither the body nor its "
+                f"design.md holds a failure table: {FAILURE_TABLE_RULE}. Add the table, one row per step"]
 
     def undesigned(self, head: str, body: str) -> list[str]:
         """The refusal for a design item the branch closes with no design.md of its own, or none (review of
