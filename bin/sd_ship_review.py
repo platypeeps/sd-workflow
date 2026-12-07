@@ -781,11 +781,8 @@ class SharedReview:
         if not passes or not base or not (self.state.get("reviewed_head") or kept) or not self.carriable(report, kept):
             return False
         blocked = report.get("status") == "blocking" and not kept
-        # A hotfix widens the carry of a pass that cleared on its own; a rebuttal keeps its narrow carry.
-        carried = carry_forward(self.root, passes[-1]["head"], head, f"refs/remotes/origin/{base}",
-                                hot=not blocked and self.hot())
-        cited = untouched_citations(self.root, report, carried["from"], head) if carried and blocked else []
-        if carried is None or cited is None or (blocked and self.ruling_fenced(carried["from"], head)):
+        carried, cited = self.carry_of(passes[-1]["head"], head, report, blocked)
+        if carried is None:
             return False
         carried = {**carried, "recorded_at": self.runtime.clock(), **({"cited": cited} if blocked else {})}
         print(carried_line(head, base, carried, kept=bool(kept)), file=sys.stderr)
@@ -797,6 +794,30 @@ class SharedReview:
             self.save(reviewed_head=head, review_carry_forward=self.carry_gate(head, carried))
             self.check_review(head)
         return True
+
+    def carry_of(self, reviewed: str, head: str, report: dict, blocked: bool) -> tuple[dict | None, list[str]]:
+        """The carry from `reviewed` to `head`, and the files a ruled pass's blockers cite, or None.
+
+        A ruled pass keeps its narrow carry behind the cited files and the rulings' fence. A hotfix widens
+        it too (sd:12869): the directory fence gives way to a caller check, so the merge must still leave
+        every cited file alone and no file it changes may name one (`names_any`): such a caller can make
+        a rebutted blocker reachable. The rulings' tests still run at `head` (`carried_clearance`), and
+        Off lapses the carry (`drop_lapsed_hotfix_carry`)."""
+        hot = self.hot()
+        carried = carry_forward(self.root, reviewed, head, f"refs/remotes/origin/{self.state['base']}", hot=hot)
+        cited = untouched_citations(self.root, report, carried["from"], head) if carried and blocked else []
+        if carried is None or not (cited is None or (blocked and self.ruling_fenced(carried["from"], head))):
+            return carried, cited or []
+        if not hot or cited is None or self.caller_brought(carried["from"], head, cited):
+            return None, []
+        return {**carried, "patch_id": None, "hotfix": True}, cited
+
+    def caller_brought(self, reviewed: str, head: str, cited: list[str]) -> bool:
+        """Whether a file `reviewed..head` changes names a cited file, at either head (`names_any`); a diff
+        that does not read is a caller. No cited file is a caller too: a ruling with nothing to fence
+        judged code no check can name."""
+        changed = paths_between(self.root, reviewed, head)
+        return not cited or changed is None or sd_ship_dispositions.names_any(self.root, (reviewed, head), changed, cited)
 
     def carry_gate(self, head: str, carried: dict) -> dict:
         """Round 4 of sd:12719, sd:12765. A carry covers the review only, hot or plain: the gate runs at `head`
