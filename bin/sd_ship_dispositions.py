@@ -586,17 +586,18 @@ def same_blob(root: pathlib.Path, old: str, new: str, path: str) -> bool:
 
 
 def last_rebuttals(operation: Any) -> tuple[str, list[dict]] | None:
-    """The head the last accepted proposal bound, and its rebutted rows, when it answered the pass just
-    before this review's: its `passes_digest` is the history less the newest pass. A restart sets the
-    passes it answered aside, and an older proposal answered an older pass; neither carries (sd:11974)."""
+    """The head the last accepted proposal bound, and its rebutted rows, when it answered an earlier pass
+    of this history: its `passes_digest` is the history up to that pass. The store keeps the newest
+    accepted proposal alone, so a pass after it was fixed, not ruled, and its rulings still stand
+    (sd:12741). A restart sets the passes it answered aside, so none carries (sd:11974)."""
     revision, value = operation.store.read(operation.connection, key(operation))
     proposal = value.get("proposal") if revision and isinstance(value, dict) and value.get("decision") == "accepted" else None
     if not isinstance(proposal, dict) or not isinstance(proposal.get("bindings"), dict) \
             or not isinstance(proposal.get("findings"), list):
         return None
     passes = operation.state.get("passes")
-    if not isinstance(passes, list) or len(passes) < 2 \
-            or proposal["bindings"].get("passes_digest") != digest(passes[:-1]):
+    if not isinstance(passes, list) or proposal["bindings"].get("passes_digest") not in {
+            digest(passes[:end]) for end in range(1, len(passes))}:
         return None
     old = proposal["bindings"].get("head")
     if not isinstance(old, str) or not COMMIT_ID.fullmatch(old):
