@@ -1126,7 +1126,7 @@ def build_prompt(subject: Subject, challenge: bool, conventions: str) -> str:
     else:
         target = (
             f"the committed change `git diff {subject.delta['tree'] + ' ' if subject.delta else subject.base + '..'}{subject.head}"
-            f"{' -- ' + ' '.join(subject.paths) if subject.delta else ''}`; do not "
+            f"{' -- ' + ' '.join(shlex.quote(':(literal)' + path) for path in subject.paths) if subject.delta else ''}`; do not "
             "review the working tree beyond those two refs"
         )
     if challenge:

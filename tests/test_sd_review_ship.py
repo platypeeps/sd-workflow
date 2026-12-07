@@ -227,6 +227,14 @@ class FixReviewTests(ReviewFixture):
                                      FakeRunner(), self.environment(), self.chatgpt_home())
         self.assertIsNone(unchained["covers_from"], "a narrow prior report was read as a full pass")
 
+    def test_a_fix_delta_prompt_quotes_each_literal_path(self):
+        """sd:12713: the delta's diff command in the prompt names each path as a quoted literal pathspec, so a
+        reader who runs it reads a space or a glob character as part of the name."""
+        delta = {"tree": "a" * 40, "fork": "b" * 40, "from": "c" * 40, "paths": [], "merge_only": False}
+        subject = sd_review.Subject("branch", "c" * 40, "d" * 40, ("my file.py", "src/*.py"), 2, "fix", "", delta)
+        prompt = sd_review.build_prompt(subject, False, "")
+        self.assertIn(f"`git diff {'a' * 40} {'d' * 40} -- ':(literal)my file.py' ':(literal)src/*.py'`", prompt)
+
     def caught_up_fix(self, main_path, fix_path="fix.py", **prior):
         """sd:11510: a full pass of `first` (with `prior` over its report), main moves (`main_path`), a fix
         commit (`fix_path`), then main merged in."""
