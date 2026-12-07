@@ -1222,11 +1222,17 @@ class DispositionTests(unittest.TestCase):
         with self.assertRaises(ship.Refusal) as caught:
             self.prepare("--catch-up")
         self.head = fixture._git(self.root, "rev-parse", "HEAD")
-        named = caught.exception.details["findings"]
-        self.assertEqual([row["summary"] for row in named], ["fixture new finding"])
-        self.assertEqual(len(caught.exception.details["finding_digests"]), 1)
-        self.assertIn("2 carried", str(caught.exception))
-        result = self.command("--reject", caught.exception.details["finding_digests"][0], "the new one is wrong")
+        message, details = str(caught.exception), caught.exception.details
+        self.assertIn("fixture new finding", message)
+        self.assertNotIn("fixture repeat", message)
+        self.assertIn("2 carried", message)
+        # Review of sd:12740: the dashboard binds Reject and enqueue to the refusal's digests and rows,
+        # which must be the template's, every blocking row, or it reads the review as run again.
+        template = json.loads(self.command().stdout)["proposal"]["findings"]
+        self.assertEqual(details["finding_digests"], [row["finding_digest"] for row in template])
+        self.assertEqual(len(details["findings"]), len(template))
+        self.assertEqual([row["response_disposition"] for row in template][::2], ["rebutted", "rebutted"])
+        result = self.command("--reject", details["finding_digests"][1], "the new one is wrong")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         rows = self.carried_proposal()["findings"]
         self.assertEqual([row["response_disposition"] for row in rows], ["rebutted"] * 3)

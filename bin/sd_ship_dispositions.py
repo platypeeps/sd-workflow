@@ -236,19 +236,18 @@ SUMMARY_CHARS = 160
 NAMED_FINDINGS = 5
 
 
-def blocking_findings(report: dict, carried: frozenset[str] = frozenset()) -> list[dict]:
+def blocking_findings(report: dict) -> list[dict]:
     """sd:2102. Each blocking finding as a refusal names it: severity, place and a bounded summary.
 
     `text` is the whole finding, whitespace folded, so the lane's prepare log
     gives a builder the full finding, not the cut `summary` (sd:7133).
     `evidence` and `instances` go with it, so the lead sees the input the
     reviewer used (sd:11053); a value of another shape is the reviewer's
-    and is dropped, not written. A finding whose digest is in `carried` is left
-    out: a rebuttal already answers it (sd:12740).
+    and is dropped, not written.
     """
     rows = []
     for row in report.get("findings") or []:
-        if isinstance(row, dict) and row.get("disposition") == "blocking" and digest(row) not in carried:
+        if isinstance(row, dict) and row.get("disposition") == "blocking":
             full = summary = " ".join(str(row.get("summary") or "").split())
             if len(summary) > SUMMARY_CHARS:
                 summary = summary[:SUMMARY_CHARS - 3].rstrip() + "..."
@@ -271,15 +270,18 @@ def blocking_refusal(operation: Any, head: str, report: dict, lead: str,
     The refusal used to say only `see item ship receipt`, and nothing in the
     CLI printed that receipt: the operator read the findings out of the
     `state` table by hand. The adjudication template lists each blocking
-    finding whole, so `next_action` names it rather than a new reader. A
-    finding in `carried` is named only by count: `adjudicate` fills in its
-    carried rebuttal (sd:12740).
+    finding whole, so `next_action` names it rather than a new reader. The
+    message names a finding in `carried` only by count, as `adjudicate`
+    fills in its carried rebuttal (sd:12740); `details` keeps every
+    blocking finding, as the template does, since the dashboard binds
+    Reject and enqueue to the template's rows (review of sd:12740).
     """
-    findings = blocking_findings(report, carried)
-    named = "; ".join(f"{row['severity']} {place(row)} {row['summary']}" for row in findings[:NAMED_FINDINGS])
-    more = f"; and {len(findings) - NAMED_FINDINGS} more" if len(findings) > NAMED_FINDINGS else ""
-    kept = sum(1 for row in report.get("findings") or []
-               if isinstance(row, dict) and row.get("disposition") == "blocking" and digest(row) in carried)
+    findings = blocking_findings(report)
+    blocking = [row for row in report.get("findings") or [] if isinstance(row, dict) and row.get("disposition") == "blocking"]
+    new = blocking_findings({"findings": [row for row in blocking if digest(row) not in carried]})
+    named = "; ".join(f"{row['severity']} {place(row)} {row['summary']}" for row in new[:NAMED_FINDINGS])
+    more = f"; and {len(new) - NAMED_FINDINGS} more" if len(new) > NAMED_FINDINGS else ""
+    kept = len(findings) - len(new)
     more += f"; {kept} carried their earlier rebuttal" if kept else ""
     args = operation.args
     selector = f"--no-item --review-id {args.review_id}" if getattr(args, "no_item", False) else f"--item {args.item}"
@@ -291,9 +293,7 @@ def blocking_refusal(operation: Any, head: str, report: dict, lead: str,
                    # The head the review saw, which a catch-up may have moved past the queued one, and the digest
                    # `context` binds of each blocking finding: Reject rebuts only the review a page showed (sd:9966).
                    details={"findings": findings, "check": report.get("check"), "reviewed_head": head,
-                            "finding_digests": [digest(row) for row in report.get("findings") or []
-                                                if isinstance(row, dict) and row.get("disposition") == "blocking"
-                                                and digest(row) not in carried]})
+                            "finding_digests": [digest(row) for row in blocking]})
 
 
 def place(row: dict) -> str:
