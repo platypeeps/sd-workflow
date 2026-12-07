@@ -182,9 +182,10 @@ Followups. For each action the operator owns, keep one sd item:
   whole asks (a Drive file, a Notion page, a Jira ticket assigned, a review request), add `@` and its modified time
   (`<file id>@2026-10-18T09:00:00Z`). A second action in that same message or comment adds `.2`, `.3`. A refusal
   that names an existing item means this one occurrence is filed already: leave it.
-- A reply the operator waits on from someone else (the operator asked, and the other side has not answered) is a
-  followup they owe the operator: file it the same way with `{wait} --priority 3 --ref {realm}-sweep:<source>-<id>
-  "<title>"`, the id naming the operator's message that asked. Decide lists it under Others owe me (sd:11218).
+- A reply the operator waits on from someone else, from the Mail step's sent mail (the operator asked, and the other
+  side has not answered), is a followup they owe the operator. File it the same way, the id the operator's message
+  that asked; Decide lists it under Others owe me (sd:11218):
+  `{wait} --priority 3 --ref {realm}-sweep:gmail-<id> "<title>"`
 
 Drafts. For each reply the operator owes, save one Gmail draft in {account} with draft_gmail_message, in the
 thread it answers. Search `in:drafts` first and skip a reply a draft already gives; a thread with a draft for
@@ -204,15 +205,23 @@ example `READ: mail, drive`); leave out every source you skipped or read only in
 or `RESULT: failed, <step>: <reason>` when a step could not finish. A source that could not be read is a gap in the
 brief, not a failure.
 """
+#: How far back each Mail step reads the operator's sent mail for a reply they wait on (review of build/sd-3311): a
+#: request older than this that nobody answered is not found; one filed already is refused by its ref.
+WAIT_DAYS = 14
+#: The sent-mail read both Mail steps share, so the wait rule has a source it reads (review of build/sd-3311).
+SENT = (f"Then search Gmail `in:sent newer_than:{WAIT_DAYS}d` and read each thread whose last message is the operator's\n"
+        "and asks someone else for something: the reply the operator waits on.\n")
 STEPS = {
     "personal": """Mail. Search Gmail with mail_query and `after:` its Since date. Read the threads that ask the
 operator for something, change a commitment, or carry a deadline.
+""" + SENT + """
 
 Drive. Search Drive for files in the account's My Drive modified after its Since time. Skip the shared Drives that
 drive_exclude names; the HOA sweep owns them.
 """,
     "work": """Mail. Search Gmail with mail_query and `after:` its Since date. Read the threads that ask the
 operator for something, change a commitment, or carry a deadline.
+""" + SENT + """
 
 Drive. Search Drive for files modified after its Since time, in My Drive and the shared Drives, except those
 drive_exclude names.

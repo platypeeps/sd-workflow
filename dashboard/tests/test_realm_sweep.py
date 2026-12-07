@@ -334,6 +334,22 @@ class Run(unittest.TestCase):
         self.assertIn("sd task add --kind followup --no-repo --owed-by others --priority 3", prompt)
         self.assertIn("Others owe me", prompt)
 
+    def test_each_sweep_reads_its_sent_mail_for_the_replies_the_operator_waits_on(self):
+        """Review of build/sd-3311 (sd:11218). Class: a prompt rule that asks for a fact its run never reads. The wait
+        rule files a reply the operator waits on, but each Mail step read only inbound mail after its Since date, so a
+        request the operator sent found no source. Each realm's Mail step now reads the sent mail of the last
+        `WAIT_DAYS` days, and the rule names Gmail alone, the one source the run reads that way."""
+        for n, realm in enumerate(("personal", "work")):
+            with self.subTest(realm=realm):
+                self.assertEqual(self.sweep("run", realm).returncode, 0)
+                prompt = self.prompts()[n][self.prompts()[n].index("-p") + 1]
+                mail = prompt[prompt.index("Mail. "):prompt.index("Drive. ")]
+                self.assertIn(f"in:sent newer_than:{realm_sweep.WAIT_DAYS}d", mail)
+                self.assertIn("last message is the operator's", mail)
+                rule = prompt[prompt.index("- A reply the operator waits on"):prompt.index("Drafts. ")]
+                self.assertIn(f"--ref {realm}-sweep:gmail-<id>", rule)
+                self.assertIn("the Mail step's sent mail", rule)
+
     def test_a_reply_without_a_read_line_moves_no_checkpoint(self):
         """A reply that names nothing it read is unknown: every source keeps its checkpoint, and the record says so."""
         self.assertEqual(self.sweep("run", "personal").returncode, 0)
