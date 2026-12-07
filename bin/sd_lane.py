@@ -606,14 +606,21 @@ def update(queue: Queue, change: Callable[[list[dict[str, Any]]], Any],
            check: Callable[[Any], None] | None = None) -> Any:
     """One read-modify-write: `change` edits the entries, each entry it changed or added gets a new row.
 
-    `check(connection)` runs first in the same transaction, and refuses by raising.
+    `check(connection)` runs first in the same transaction, and refuses by raising. An entry `change` put back
+    from running to pending is placed by its item's hotfix mark now (`sd_db.workflow.place_requeued`, sd:12767).
     """
     def work(connection: Any) -> Any:
         if check is not None:
             check(connection)
         entries = stored(connection, queue.repository)
         before = {row["id"]: json.dumps(row, sort_keys=True) for row in entries}
+        running = {row["id"] for row in entries if row.get("status") == "running"}
         answer = change(entries)
+        requeued = [row for row in entries if row["id"] in running and row.get("status") == "pending"]
+        if requeued:
+            from sd_db.workflow import place_requeued  # noqa: PLC0415 - `stored` required sd_db
+            for row in requeued:
+                place_requeued(connection, queue.repository, entries, row)
         for row in entries:
             if before.get(row["id"]) != json.dumps(row, sort_keys=True):
                 store(connection, queue.repository, row)

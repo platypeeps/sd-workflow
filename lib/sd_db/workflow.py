@@ -220,6 +220,19 @@ def place_marked(connection: sqlite3.Connection, entries: list[dict[str, Any]], 
         place_unmarked(entries, entry, order or {})
 
 
+def place_requeued(connection: sqlite3.Connection, repository: str, entries: list[dict[str, Any]],
+                   entry: dict[str, Any]) -> None:
+    """Place `entry`, back to pending from running, by its item's mark now (sd:12767).
+
+    An edit of the mark skips a running entry, so one set Off while it ran came back at its promoted slot with
+    its stale mark, and one marked Hot came back unmarked. A mark that held moves nothing: an operator's move
+    stays. A read that fails raises."""
+    item = entry.get("item")
+    row = connection.execute("SELECT fields FROM item WHERE id = ?", (item,)).fetchone() if type(item) is int else None
+    if (item_hotfix(row) if row is not None else None) != entry.get(HOTFIX):
+        place_marked(connection, entries, entry, lane_enqueue_order(connection, repository))
+
+
 def place_unmarked(entries: list[dict[str, Any]], entry: dict[str, Any], order: dict[str, int]) -> None:
     """Move pending `entry`, no longer hot, back to the index it held before its mark (`HOTFIX_SLOT`), behind the
     leading hot entries; with none recorded, before the first ordinary entry the hub took after it (`order`).
