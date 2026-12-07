@@ -215,7 +215,8 @@ class KissAudit(unittest.TestCase):
 class KissAuditFriction(unittest.TestCase):
     """sd:12856: the weekly audit reads the window's review friction, read-only, hub only."""
 
-    READS = ("sd store items ", "sd note list ", "sd task show ", "sd builds list ", "sd today")
+    READS = ("sd store items ", "sd note list ", "sd task show ", "sd builds list ", "sd today",
+             "sd-ship -C <checkout> lane list")
 
     def section(self) -> str:
         text = reference("sd-next", "kiss-audit.md")
@@ -230,6 +231,10 @@ class KissAuditFriction(unittest.TestCase):
                 self.assertRegex(section, rf"\n\d\. {probe}: ")
         for read in ("'Review round blockers:'", "'Lane failed in prepare at'", "sd builds list --json"):
             self.assertIn(read, section)
+        # Lead review of sd:12856: parked items hold the pass-capped builds, and every enqueue
+        # writes a lane entry, a build's or a hand one.
+        self.assertIn("Run each read again with `--parked`", section)
+        self.assertIn("`enqueued_at` in `sd-ship -C <checkout> lane list --json`", section)
 
     def test_its_commands_only_read(self):
         commands = prescribed_commands(self.section())

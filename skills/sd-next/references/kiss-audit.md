@@ -61,6 +61,7 @@ Read only: each command here prints, and none writes.
 Gather the window's notes once, then probe them.
 Run `sd store items --grep 'Review round blockers:' --json`, `sd store items --grep 'Lane failed in prepare at' --json`, `sd store items --grep 'rejected' --json` and `sd store items --grep '(Recommended)' --json`.
 Give these no `--since`: it keeps items by their own created and updated times, and a note moves neither, so it drops a note written this week on an older item.
+Run each read again with `--parked` and keep the rows of both: the plain read leaves parked items out, and a build stopped at the pass cap is parked.
 Each row's `matches` names its notes by id, and its `status` and `status_since` say when a done item closed.
 Read an item's notes with `sd task show <id> --json`: each note there carries its `kind`, its `body` and a `timestamp` with time and UTC offset, which the dated list form lacks.
 Keep only the notes dated inside the window, each `timestamp` turned to local time first.
@@ -73,7 +74,7 @@ Probe, one finding per pattern:
 3. Reviewer precision: per reviewer, the share of findings rejected, and the runs that gave no answer.
 4. Round spend: items whose `reviews:` line counts more than 3 rounds, and items `sd store items --grep 'automatic code review passes are spent' --json` lists, which hit the pass cap.
 5. Lane waste: slot waits, `SchemaTooNew` and merge conflicts, from `sd store items --grep 'SchemaTooNew' --json` and `sd store items --grep 'conflict' --json`.
-6. Lane time: items with more than 24 hours between a note that says `enqueued` and the next that starts `Landed:` or `Lane failed`, by `timestamp`.
+6. Lane time: items with more than 24 hours between an entry's `enqueued_at` in `sd-ship -C <checkout> lane list --json` (every enqueue writes one, by hand or by a build) and the item's next note that starts `Landed:` or `Lane failed`, by `timestamp`.
 7. Prechecks: for each item `sd store items --grep 'review prechecks' --json` lists with `status` done, whether its pattern fell after its `status_since`.
 8. Builds: build steps that fail or stall the same way, from each row's `status`, `started` and `ended` in `sd builds list --json`, and its item's notes for the cause (a block, a past-budget stall, `fix rounds escalated`); ask whether to add a check or change the builder brief.
 9. Decisions: question kinds where the operator took the recommended option every time in the window: compare each note of `kind` question, whose body marks one option `(Recommended)`, with the decision note whose body starts `Ruling on note #<id>:` with that question's `id`, never by order, as answers arrive in any order. A question no such decision names counts as not taken. Ask whether the lead may decide them from now on.
