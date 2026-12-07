@@ -181,8 +181,11 @@ def _rows(connection, rows, found, *, now: str) -> list[dict]:
             # Build takes a blocked item whose bundle a split holds (pack sd:9581); its Retry refuses. And one
             # its own build blocked whose bundle Retry no longer takes (pack sd:10294): `build._item`'s two
             # blocked cases, so the row's Build is on exactly where the press takes the item.
-            "split_held": row["status"] == "blocked" and (
-                build.split_held(connection, row["id"]) or build._rebuild_since(connection, row["id"]) is not None),
+            # And an in_progress member a hand split left behind (`build.split_left`, lead review round 5 of
+            # sd:12374): the Build Fix's refusal names takes it fresh, so Tasks offers it.
+            "split_held": (row["status"] == "blocked" and (
+                build.split_held(connection, row["id"]) or build._rebuild_since(connection, row["id"]) is not None))
+                or (row["status"] == "in_progress" and build.split_left(connection, row["id"]) is not None),
             # A park a build or prune set lifts at the press to the status it left (`build._item(lift=True)`), so
             # Build is on where that status takes one; a park by hand holds (lead review of build/sd-3003).
             "park_builds": _park_builds(connection, row),
