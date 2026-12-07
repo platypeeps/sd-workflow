@@ -5254,11 +5254,31 @@ roles:
         with self.assertRaisesRegex(receipts.WorkflowError, "changed concurrently"):
             stale.drop_closed(closed)
         self.assertEqual(receipts.read(self.connection, key)[0], newer, "a receipt saved since the read stays")
+        # Review of build/sd-3206, round 5: an open replacement on the same branch binds this receipt at its
+        # next prepare, so the closed pull request's state is not the branch's.
+        replacement = self.remote.open_pull_request(self.operation("observe").branch, title="replacement")
+        observed("CLOSED", "ready_to_send")
+        self.assertEqual(receipts.read(self.connection, key)[0], newer, "an open replacement keeps the receipt")
+        replacement.state = "CLOSED"
         dropped = observed("CLOSED", "dropped")
         self.assertIn("sd-ship prepare", dropped["workflow"]["next_action"], "a drop names the way back")
         self.assertEqual(receipts.read(self.connection, key), (0, {}))
         self.assertEqual(self.connection.execute("SELECT COUNT(*) FROM state WHERE key = ?", (key,)).fetchone()[0], 0)
         self.assertEqual(self.cli("observe").returncode, 3, "a second observe finds no receipt")
+
+    def test_old_shape_reads_a_missing_manifest_as_old_only_after_a_review_dispatch(self):
+        """Review of build/sd-3206, round 5: only a review dispatch stores `binding_manifest`, so a current
+        receipt that skipped review (`review_skipped`, `empty_diff`) has none and is not old-shape."""
+        current = {"binding_manifest": {"schema": receipts.BINDING_SCHEMA}}
+        self.assertFalse(receipts.old_shape({"review_skipped": {"head": "a"}}), "review skipped")
+        self.assertFalse(receipts.old_shape({"empty_diff": {"head": "a", "base": "b"}}), "empty diff")
+        self.assertFalse(receipts.old_shape({**current, "passes": [{"head": "a"}], "binding": "x"}))
+        self.assertTrue(receipts.old_shape({"passes": [{"head": "a"}]}), "a pass with no manifest")
+        self.assertTrue(receipts.old_shape({"binding": "x"}), "a dispatch binding with no manifest")
+        self.assertTrue(receipts.old_shape({"binding_manifest": {"schema": 1}}), "an old manifest")
+        self.assertTrue(receipts.old_shape({"binding_manifest": {"schema": True}}), "a bool is no schema")
+        copilot = {"report": {"remote_reviews": {"copilot": {"login": "bot"}}}}
+        self.assertTrue(receipts.old_shape({**current, "passes": [copilot]}), "copilot without repository")
 
     def test_observe_without_receipt_returns_cli_refusal_without_writes(self):
         before = list(self.connection.iterdump())

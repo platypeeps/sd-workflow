@@ -3793,7 +3793,8 @@ class Ship(SharedReview):
         kept for the nightly prune let a reopened pull request lose its
         receipt (review of build/sd-3206). A receipt written in the last
         `STALE_KEY_AGE` stays, and so does one whose pull request GitHub
-        closed in that time: the operator has that long to reopen it. A merged pull request is reconcile's to
+        closed in that time: the operator has that long to reopen it. So
+        does one whose branch has an open replacement pull request. A merged pull request is reconcile's to
         record, and a no-item record is not a receipt. Observe reads
         through a read-only connection, so a read verb never rebinds (pack
         sd:7576); the drop opens its own writer.
@@ -3814,6 +3815,11 @@ class Ship(SharedReview):
         except ValueError:
             closed = None
         if closed is None or closed.tzinfo is None or closed >= cutoff:
+            return False
+        # An open replacement from this branch binds this receipt at its next prepare (`matching("open")`), so
+        # the closed one's state is not the branch's (review of build/sd-3206, round 5). A failed read refuses.
+        pulls = self.api.pages(f"{self.api.prefix}/pulls?state=open&head={quote_branch(self.repository, self.branch)}")
+        if any(isinstance(other, dict) and other.get("head", {}).get("ref") == self.branch for other in pulls):
             return False
         before = cutoff.isoformat(timespec="seconds")
         writer = Patient(connect(self.database, write=True))

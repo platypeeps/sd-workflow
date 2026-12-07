@@ -139,10 +139,17 @@ BINDING_SCHEMA = 2
 
 def old_shape(body: dict) -> bool:
     """Whether a receipt holds a shape clean break 2 stops reading (sd:12323): a review binding manifest
-    missing or not `BINDING_SCHEMA` (`sd_ship_bindings.LEGACY_ENTRY`), or a pass whose `remote_reviews.copilot`
-    lacks `repository` (sd:1328)."""
+    not `BINDING_SCHEMA` (`sd_ship_bindings.LEGACY_ENTRY`), or a pass whose `remote_reviews.copilot`
+    lacks `repository` (sd:1328).
+
+    Only a review dispatch stores the manifest, beside `binding` and a pass: a current receipt that skipped
+    review (`review_skipped`, `empty_diff`) has none, and a missing one is old only after a dispatch
+    (review of build/sd-3206, round 5)."""
     manifest = body.get("binding_manifest")
-    if not isinstance(manifest, dict) or type(manifest.get("schema")) is not int \
+    if manifest is None:
+        if body.get("passes") or body.get("binding"):
+            return True
+    elif not isinstance(manifest, dict) or type(manifest.get("schema")) is not int \
             or manifest["schema"] != BINDING_SCHEMA:
         return True
     for review_pass in body.get("passes") or []:
