@@ -2762,6 +2762,40 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
                 self.assertNotIn('data-pr="77"', rows[0])
                 self.assertEqual(rows[0].count(f'href="{url}"'), 1, rows[0])
 
+    def test_a_plain_click_on_an_open_pr_link_in_a_selectable_row_opens_it(self):
+        """sd:12787 review round 2: a run or lane entry row is selectable (data-id), and the row's click handler
+        cancelled a plain click on any link in it, so the Open PR link the row carries in place of the PR row opened
+        nothing. A link that opens a new tab is left to the browser; an item link still selects its row."""
+        click = ("const hit = (id, a) => { const e = { prevented: false, preventDefault() { this.prevented = true; },"
+                 " target: { closest: s => s === 'a' ? a : s === 'tr[data-id]' ? { dataset: { id } } : null } };"
+                 " ELS.queue.listeners.click[0](e); return [e.prevented, new URLSearchParams(location.search).get('row')]; };")
+        entry = f"entry:{self.checkout}:12"
+        self.doc["builders"] = {"rows": [self.BUILDS["runs"][0]], "error": ""}  # Today lists the run, so its row selects
+        out = self.run_view(click + f" open('alpha'); R.item = hit('run:r1', {{ target: '' }}); R.shot = hit('{entry}', {{ target: '_blank' }});"
+                            f" R.other = hit('{entry}', {{ target: '' }}); R.pr = hit('run:r1', {{ target: '_blank' }});")
+        self.assertEqual(out["R"]["item"], [True, "run:r1"], "an item link still selects the row")
+        self.assertEqual(out["R"]["shot"], [False, "run:r1"], "a lane entry row's link opens and selects nothing")
+        self.assertEqual(out["R"]["other"], [True, entry])
+        self.assertEqual(out["R"]["pr"], [False, entry], "Open PR on a run row opens and selects nothing")
+
+    def test_a_row_that_stands_for_two_pr_waits_of_an_item_links_both(self):
+        """sd:12787 review round 2: an item with two open pull requests drew two PR rows; the build or prepared
+        entry that takes the item carried one link and dropped the other pull's only one."""
+        def wait(item, repo, number):
+            return {"item": item, "title": "Waits", "repo": repo, "url": f"https://github.com/example/x/pull/{number}",
+                    "lane": "awaiting_you", "on": "you", "since": NOW, "waited": 60}
+        lanes = queue_screen.document(self.connection, now=NOW)
+        lanes["prs"] = {"error": "", "rows": [wait(77, "/repos/alpha", 1), wait(77, "/repos/alpha", 2), wait(77, "/repos/alpha", 2),
+                                              wait(5, self.SYSTEM, 3), wait(5, self.SYSTEM, 4)]}
+        queued = {**self.RUNNER["live"][1], "id": 771, "item": 77, "repo": "/repos/alpha"}
+        out = self.run_view("open('alpha'); R.alpha = ELS.queue.html; open('system'); R.system = ELS.queue.html;",
+                            answers={"/api/queue": [200, lanes], "/api/queue/runner": [200, {"live": [queued]}]})
+        for html, item, pulls in ((out["R"]["alpha"], 77, (1, 2)), (out["R"]["system"], 5, (3, 4))):
+            rows = [tr for tr in html.split('<tr class="child"')[1:] if f"#{item} " in tr]
+            self.assertEqual(len(rows), 1, rows)
+            for number in pulls:
+                self.assertEqual(rows[0].count(f'href="https://github.com/example/x/pull/{number}"'), 1, (item, number))
+
     def test_a_queued_satellite_build_names_why_its_dispatcher_claims_nothing(self):
         """Review round 5: a queued build the hub leaves queued shows the satellite's reason on its row."""
         builds = {**self.BUILDS, "unclaimed": {"41": "work claims nothing: the load was not read"}}

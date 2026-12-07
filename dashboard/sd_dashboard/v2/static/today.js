@@ -448,7 +448,8 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
   // sd:9657: a click on that Parked row selects the task, so its Details button selects the entry.
   const entryBtn = (l, r) => html`<button class="btn quiet sm" type="button" data-entry="${entryId(l, r)}" aria-label="Show lane entry sd:${String(r.item)} in Details">Details</button>`;
   // sd:12787: `waits`, the PR waits of an item whose row this is in place of a PR row: their Open PR links.
-  const waitLinks = (waits = []) => html`${waits.filter(Boolean).map(prWaitLink)}`;
+  // One link per pull request: two waits may name one pull.
+  const waitLinks = (waits = []) => html`${waits.filter((w, i) => w && waits.findIndex(x => x && x.url === w.url) === i).map(prWaitLink)}`;
   function entryRow(l, r, p, waits) {
     const [s0, type, facts] = ENTRY[r.state](r), last = l.rows.filter(x => x.state === 'next').length, e = { ...r, lane: l.path };
     const s = p ? (p.on === 'you' ? 'warning' : 'queued') : s0;
@@ -460,7 +461,7 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     return [type, s, html`<tr class="child" data-type="${type}"${id ? html` data-id="${id}" aria-selected="${String(row() === id)}"` : ''}${r.held ? html` data-held=""` : ''}${p ? html` data-pr="${String(p.item)}"` : ''}>${marker(s, type)}
       <td class="what">${r.state === 'building' ? html`<code>${r.builder}</code>` : html`<a href="${shell.itemHref(r.item)}">#${r.item} ${r.title}</a>`}</td>
       <td class="detail">${p ? html`${prFacts(p)} · ` : review ? html`<b>awaiting review</b> · ` : ''}${facts}${shots(r)}</td><td class="num">${r.state === 'next' ? `#${r.position}` : p ? dur(p.waited) : ''}</td>
-      <td class="act">${ctl}${p ? prWaitLink(p) : waitLinks(waits)}${id ? shell.commands.rowActions(id) : ''}</td></tr>`, review];
+      <td class="act">${ctl}${waitLinks([p, ...(waits || [])])}${id ? shell.commands.rowActions(id) : ''}</td></tr>`, review];
   }
   // A build run's state (pack sd:6095): working; merging (in the lane, waits on review, sd:8960); waiting on me (held,
   // or an open question asks); stalled (the log has not grown for 15 min); lost (no supervisor beat for 3 min, which the
@@ -624,7 +625,7 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     // state row drew (live, run, build, lane entry, PR wait), then the parked and suggested ones; a later row of a
     // taken item is no row, so a run fixing an open PR's review is its run row, which offers Open PR. All items'
     // open rows take nothing: a filter must not move a count.
-    const waitOf = new Map(prs.filter(p => p.item != null).map(p => [Number(p.item), p])), waitsOf = ids => ids.map(i => waitOf.get(Number(i)));
+    const waitsOf = ids => prs.filter(p => p.item != null && ids.some(i => i != null && Number(i) === Number(p.item)));
     const took = new Set(), own = ids => ids.forEach(i => { if (i != null) took.add(Number(i)); }), untaken = i => !took.has(Number(i));
     // sd:9078: an item with a lane entry not yet ended is that entry's row alone: no live-session, run or blocked
     // build row beside it.
@@ -660,12 +661,12 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     // A prepared entry and its item's PR wait are one row (pack sd:7859): the lane's, leading with the wait.
     const drawn = new Set(), hosts = laneHosts();
     (QV.lanes ? QV.lanes.lanes : []).forEach(l => { drawnRows(l, laned).forEach(r => {
-      const p = r.state === 'blocked' && r.status === 'prepared' ? waitOf.get(Number(r.item)) : undefined;
+      const p = r.state === 'blocked' && r.status === 'prepared' && r.item != null ? waitsOf([r.item])[0] : undefined;
       if (p) drawn.add(p);
       if (r.state === 'blocked' && !p && aside(r.item, `lane ${r.status}${r.step ? ` at ${r.step}` : ''} · ${r.reason}`, html`${unblock(l, r)}${entryBtn(l, r)}${shell.commands.rowActions(entryId(l, r))}`)) return;
       const current = !['cancelled', 'landed'].includes(r.state);
       if (current) own([r.item]);
-      add(l.key, entryRow(l, r, p, current && r.item != null && !p ? waitsOf([r.item]) : [])); }); });
+      add(l.key, entryRow(l, r, p, current && r.item != null ? waitsOf([r.item]) : [])); }); });
     // sd:12787: a PR wait of an item the lane drew is that lane row alone.
     prs.filter(p => !drawn.has(p) && (p.item == null || untaken(p.item))).forEach(p => { own([p.item]); add(p.repo, prRow(p)); });
     // sd:9247: each repo's parked tasks (no idea kind); hidden until their box is pressed. sd:12787: an item a state
@@ -1526,8 +1527,10 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     if (typeof setInterval === 'function') setInterval(() => { if (QV.seen && !document.hidden && !QV.busy && shell.view.current() === 'queue') loadQueue(); }, 30000);
     // sd:6714: a plain click on a row of the Queue view or the day track selects it, as a Needs you row's
     // does, its link included; a modifier click leaves the link to the browser, so it opens a new tab.
+    // sd:12787: so does a link that opens a new tab itself (Open PR, a pull request, a screenshot): a selectable row
+    // that stands for a PR row carries its Open PR link, and cancelling the click left the pull request unreachable.
     const pickRow = sel => e => {
-      const a = e.target.closest('a'); if (a && (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey)) return;
+      const a = e.target.closest('a'); if (a && (a.target === '_blank' || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey)) return;
       const t = e.target.closest(sel); if (!t || !listed(t.dataset.id)) return;
       if (a) e.preventDefault();
       select(t.dataset.id, true);
