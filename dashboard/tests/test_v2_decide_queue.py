@@ -55,7 +55,8 @@ class TheQueues(ScreenCase):
   if (m) return m[1] in d ? [200, d[m[1]]] : [404, {{ error: 'no item' }}];
   return [200, {{ item: {{ id: 1 }}, revision: 'b'.repeat(64) }}]; }}"""
         script = (STAND_IN + JS + "\nconst mk = window.markup.html;\n" + SHELL + f"\nANSWER = {answer};\n"
-                  + "window.shell.view.current = () => 'ideas'; var SELECTED = []; C.select = id => SELECTED.push(id);\n"
+                  + "var VIEW = 'ideas'; window.shell.view.current = () => VIEW; var SELECTED = []; C.select = id => SELECTED.push(id);\n"
+                  + "C.selected = () => SELECTED.length && SELECTED[SELECTED.length - 1] ? C.get(SELECTED[SELECTED.length - 1]) : undefined;\n"
                   + PAGE
                   + "\nvar R = {};\n(async () => { try {\n(WIN_LISTENERS.DOMContentLoaded || []).forEach(f => f());\n"
                   + "await flush(); await flush();\n" + body
@@ -263,6 +264,17 @@ await OUT.toasts[OUT.toasts.length - 1].undo(); await flush();""", after_post=la
 R.owe = ELS['owe-list'].html;""", after_post=later)
         self.assertEqual(out["posts"][0][0], f"/api/items/{rep}")
         self.assertNotIn("Weekly check-in", out["R"]["owe"])
+
+    def test_the_idea_card_is_the_selection_only_while_ideas_shows(self):
+        """Review of sd:11216 (decide-queue.js:114): Scoring no longer clears every selection on a view change, so
+        Ideas releases its own card when another view shows, or p, k and d would act on an idea no one sees."""
+        out = self.run_page("""R.shown = SELECTED[SELECTED.length - 1];
+VIEW = 'followups'; document.dispatchEvent(new CustomEvent('shell:view', { detail: { id: VIEW } })); await flush();
+R.left = SELECTED[SELECTED.length - 1];
+VIEW = 'ideas'; document.dispatchEvent(new CustomEvent('shell:view', { detail: { id: VIEW } })); await flush();
+R.back = SELECTED[SELECTED.length - 1];""")
+        self.assertEqual((out["R"].get("shown"), out["R"].get("left"), out["R"].get("back")),
+                         (f"idea:{self.old}", None, f"idea:{self.old}"))
 
     def test_a_parked_idea_leaves_the_tab_for_tasks_and_the_tally_links_it(self):
         """Class pass of sd:11216: Park left an idea on no page. A parked idea is Tasks' again, where Unpark is; the

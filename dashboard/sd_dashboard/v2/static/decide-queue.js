@@ -182,7 +182,10 @@ addEventListener('DOMContentLoaded', () => {
     draw();
     return !FAILED;
   }
-  document.addEventListener('shell:view', e => { if (e.detail && e.detail.id === 'ideas') drawIdeas(); });
+  // Decide's views share the shell's one selection: another view takes the card off it, or p, k and d act on an idea no
+  // one sees; Scoring clears only its own question (review of sd:11216).
+  document.addEventListener('shell:view', e => { if (e.detail && e.detail.id === 'ideas') drawIdeas();
+    else if (C.selected?.()?.type === 'idea') C.select(null); });
   $('ideas-chips').addEventListener('click', e => { const b = e.target.closest && e.target.closest('[data-kind]'); if (!b) return; PICK = b.dataset.kind; CARD = null; drawIdeas(); });
   window.decideQueue = { load };
   load();
