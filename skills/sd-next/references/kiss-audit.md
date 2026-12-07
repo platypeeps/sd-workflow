@@ -23,7 +23,7 @@ The audit's window is those 7 days, so every run this week reads the same commit
    For each, run `sd note list <id>` with its numeric id. A comment note whose text is exactly `grill seeded` means its questions are all filed: when no question note on it is open, close it as step 5's last line says, since a run that stopped after the mark left it open; else leave it. The walk closes no grill without the mark, so an unfinished one stays open for this lookup.
    Without that note the item is unfinished: seed it as step 5 says, before anything else.
    A question note that does not start `[<n>] ` means an older procedure seeded the item and filed no end mark: it is unfinished too.
-2. Run `sd store items --ref grill:<YYYY-MM-DD> --json`. When it lists an item, this week's audit is filed: skip steps 1, 3 and 4.
+2. Run `sd store items --ref grill:<YYYY-MM-DD> --json`. When it lists an item, this week's audit is filed: skip steps 1, 3, 3a and 4.
    When that item is not done and holds no `grill seeded` note, seed it as step 5 says, as the lookup above may hide it; when it holds the note and no open question, close it as step 5's last line says; a done one: leave it.
 3. Run `sd store items --ref skill-retire:<YYYY-MM-DD> --json`. When it lists an item, this week's is filed: skip step 2.
 
@@ -52,9 +52,36 @@ List each missing one as `<repo> misses <file>`; list a missing `.claude/rules` 
 Then run `git -C '<path>' log origin/HEAD --since='<from> 00:00' --until='<YYYY-MM-DD> 00:00' --diff-filter=A --name-only --format= -- docs/work/`.
 List each added `prd.md` as `<repo> starts new work in prd.md: <path>`.
 
+## 3a. Review friction
+
+Run this step on the hub only, where `sd-db fence` exits 0: its database holds every lane's blocker and lane-failure notes.
+Elsewhere skip it.
+Read only: each command here prints, and none writes.
+
+Gather the window's notes once, then probe them.
+Run `sd store items --grep 'Review round blockers:' --since '<from>' --json`, `sd store items --grep 'Lane failed in prepare at' --since '<from>' --json` and `sd store items --grep 'rejected' --since '<from>' --json`.
+Each row's `matches` names its notes; read them with `sd note list <id>`, and keep only the notes dated inside the window.
+Run `sd task show <id>` for an item's `reviews:` line: its rounds and passes.
+
+Probe, one finding per pattern:
+
+1. Repeats: a rejected finding that returns on the same item, by the same path and summary.
+2. Late gate failures: a gate shard or enqueue refusal a builder-side check would have caught first.
+3. Reviewer precision: per reviewer, the share of findings rejected, and the runs that gave no answer.
+4. Round spend: items past round 3, or at the 15-pass cap.
+5. Lane waste: slot waits, `SchemaTooNew` and merge conflicts, from `sd store items --grep 'SchemaTooNew' --since '<from>' --json` and `sd store items --grep 'conflict' --since '<from>' --json`.
+6. Lane time: items whose lane entries in the window took more than 24 hours in all, from their `Lane` notes.
+7. Prechecks: for each item `sd store items --grep 'review prechecks' --json` lists, whether its pattern fell after its done date.
+8. Builds: build steps that fail or stall the same way (blocked builds, past-budget stalls, fix rounds escalated), from `sd builds list --json`; ask whether to add a check or change the builder brief.
+9. Decisions: question kinds where the operator took the recommended option every time in the window, from the decision notes above; ask whether the lead may decide them as a standing rule.
+
+Each finding becomes a line for step 4, worded so its question has a recommended option.
+Keep at most 5 lines from probes 1 to 7 and at most 3 each from probes 8 and 9, the costliest first.
+These lines count toward the 10 question notes step 5 stops at, like every other finding.
+
 ## 4. File the grill
 
-Build the findings, one line each, the ones most worth a question first: the new mechanisms, the drift, each lane entry `sd today` shows running or pending for more than a day, and each ruling a commit in the window contradicts.
+Build the findings, one line each, the ones most worth a question first: the new mechanisms, the drift, the review friction, each lane entry `sd today` shows running or pending for more than a day, and each ruling a commit in the window contradicts.
 With no finding, file nothing and stop.
 Otherwise run exactly one `sd task add 'KISS audit and grill: week to <date>' --priority 3 --no-repo --ref grill:<YYYY-MM-DD> --body='<lists>'`.
 A refusal that names an item already carrying the ref means another run filed it: seed that item.

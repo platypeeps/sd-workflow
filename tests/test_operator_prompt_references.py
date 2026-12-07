@@ -211,6 +211,46 @@ class KissAudit(unittest.TestCase):
                         self.assertRegex(answer.stdout, rf"(?<![\w-]){re.escape(flag)}(?![\w-])")
 
 
+
+class KissAuditFriction(unittest.TestCase):
+    """sd:12856: the weekly audit reads the window's review friction, read-only, hub only."""
+
+    READS = ("sd store items ", "sd note list ", "sd task show ", "sd builds list ", "sd today")
+
+    def section(self) -> str:
+        text = reference("sd-next", "kiss-audit.md")
+        self.assertIn("## 3a. Review friction", text)
+        return text.split("## 3a. Review friction", 1)[1].split("\n## ", 1)[0]
+
+    def test_the_section_probes_reviews_builds_and_decisions(self):
+        section = self.section()
+        for probe in ("Repeats", "Late gate failures", "Reviewer precision", "Round spend", "Lane waste",
+                      "Lane time", "Prechecks", "Builds", "Decisions"):
+            with self.subTest(probe=probe):
+                self.assertRegex(section, rf"\n\d\. {probe}: ")
+        for read in ("'Review round blockers:'", "'Lane failed in prepare at'", "sd builds list --json"):
+            self.assertIn(read, section)
+
+    def test_its_commands_only_read(self):
+        commands = prescribed_commands(self.section())
+        self.assertGreater(len(commands), 5)
+        for command in commands:
+            with self.subTest(command=command):
+                self.assertTrue(command.startswith(self.READS), command)
+        self.assertIn("Read only", self.section())
+
+    def test_it_runs_on_the_hub_and_reads_the_audits_window(self):
+        section = self.section()
+        self.assertIn("where `sd-db fence` exits 0", section)
+        self.assertGreaterEqual(section.count("--since '<from>'"), 3)
+        self.assertIn("skip steps 1, 3, 3a and 4", reference("sd-next", "kiss-audit.md"))
+
+    def test_its_questions_count_toward_the_ten(self):
+        section = self.section()
+        self.assertIn("at most 5 lines from probes 1 to 7 and at most 3 each from probes 8 and 9", section)
+        self.assertIn("count toward the 10 question notes step 5 stops at", section)
+        self.assertIn("the drift, the review friction,", reference("sd-next", "kiss-audit.md"))
+
 class KissAuditRuns(unittest.TestCase):
     """Review of sd:11440, two class passes over every command kiss-audit.md prescribes.
 
@@ -387,7 +427,8 @@ class KissAuditRuns(unittest.TestCase):
         found = [row for row in json.loads(self.shell(look).stdout) if str(row["ref"]).startswith("grill:")]
         self.assertEqual([row["id"] for row in found], [item])
         notes = self.shell(next(c for c in self.commands("sd note list")).replace("<id>", str(item))).stdout
-        shown = self.shell(next(c for c in self.commands("sd task show")).replace("<id>", str(item))).stdout
+        shown = self.shell(next(c for c in self.commands("sd task show") if "--json" in c)
+                           .replace("<id>", str(item))).stdout
         self.assertIn("[1] Keep --x?", notes)
         self.assertNotIn("grill seeded", notes)
         self.assertEqual(json.loads(json.loads(shown)["item"]["body"])["text"], body)
