@@ -179,8 +179,8 @@ def document(connection, *, now):
             "files": files, "draft": draft, "draft_cut": cut, "words": words, "grill": _grill(full["notes"]),
             # pack sd:6977: adversarial.md against the draft by its digest stamp; Apply review shows only when current.
             "adversarial": gates.get("companions", {}).get("adversarial"),
-            # sd:11632: when a Research or Fact-check refresh started, while it runs: until its report lands or its session ends.
-            "refreshing": {gate: refreshing(full["notes"], files, gate, agents=herdr) for gate in REFRESH},
+            # sd:11632: when a Research or Fact-check refresh started, while it runs: until its session ends (sd:12512).
+            "refreshing": {gate: refreshing(full["notes"], gate, agents=herdr) for gate in REFRESH},
             "mirror": _mirror(row, state["parked"], *mirrored),
         })
     return {"read": now, "stages": list(writing.STAGES), "pieces": pieces, "attention": _attention(pieces), "ideas": _ideas(connection, now=now),

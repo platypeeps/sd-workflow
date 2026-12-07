@@ -587,19 +587,19 @@ def _key_range(prefix: str) -> tuple[str, str]:
 
 
 def stored(connection: Any, repository: str) -> list[dict[str, Any]]:
-    """The latest row of each of `repository`'s entry keys, in queue order; older rows are each entry's history."""
-    prefix = f"{KEY_PREFIX}{repository}:"
-    rows = connection.execute(
-        "SELECT body FROM state WHERE id IN (SELECT MAX(id) FROM state WHERE kind = 'checkpoint' "
-        "AND key >= ? AND key < ? GROUP BY key)", _key_range(prefix)).fetchall()
-    return sorted((json.loads(row["body"]) for row in rows), key=lambda row: (row.get("position") or 0, row["id"]))
+    """The latest row of each of `repository`'s entry keys, in queue order; older rows are each entry's history.
+
+    `sd_db.workflow.lane_stored` reads them, so an edit of a hotfix mark reads the lane the same way."""
+    require_sd_db()
+    from sd_db.workflow import lane_stored  # noqa: PLC0415
+    return lane_stored(connection, repository)
 
 
 def store(connection: Any, repository: str, entry: dict[str, Any]) -> None:
+    """A new row of `entry` under its key (`sd_db.workflow.lane_store`)."""
     require_sd_db()
-    from sd_db.writes import now  # noqa: PLC0415
-    connection.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
-                       (f"{KEY_PREFIX}{repository}:{entry['id']}", now(), json.dumps(entry, sort_keys=True)))
+    from sd_db.workflow import lane_store  # noqa: PLC0415
+    lane_store(connection, repository, entry)
 
 
 def update(queue: Queue, change: Callable[[list[dict[str, Any]]], Any],
@@ -781,8 +781,19 @@ def add_entry(queue: Queue, entry: dict[str, Any],
               check: Callable[[Any], None] | None = None) -> dict[str, Any]:
     """Append `entry` at the largest position plus one; `guard` and `check` refuse first, in the same transaction.
 
-    `guard` reads the entries, `check(connection)` the hub database (`update`).
+    `guard` reads the entries, `check(connection)` the hub database (`update`). An entry whose item carries a
+    hotfix mark, read in the same transaction, records it and goes first among the pending entries, behind the
+    hot entries already there in their order (`sd_db.workflow.place_marked`, which an edit of the mark also runs);
+    a running entry is not pending and keeps its claim.
+    Every pending entry's mark is read again there, so one whose mark was turned off no longer leads.
     """
+    hub: dict[str, Any] = {}
+
+    def read_mark(connection: Any) -> None:
+        if check is not None:
+            check(connection)
+        hub["connection"] = connection
+
     def append_last(entries: list[dict[str, Any]]) -> dict[str, Any]:
         if guard is not None:
             guard(entries)
@@ -792,8 +803,12 @@ def add_entry(queue: Queue, entry: dict[str, Any],
             if row.get("item") == entry["item"] and TRAIN_SENT in row:
                 entry[TRAIN_SENT] = row.pop(TRAIN_SENT)
         entries.append(entry)
+        require_sd_db()
+        from sd_db.workflow import place_marked  # noqa: PLC0415
+
+        place_marked(hub["connection"], entries, entry)
         return entry
-    return update(queue, append_last, check)
+    return update(queue, append_last, read_mark)
 
 
 def enqueue_entry(worktree: pathlib.Path, item: int, title: str, body_file: pathlib.Path, environ: dict[str, str], *,
@@ -2288,11 +2303,12 @@ def merged_by_hand(root: pathlib.Path, entry: dict[str, Any], receipts: list[dic
 
 
 def enqueue_order(connection: Any, repository: str) -> dict[str, int]:
-    """Each entry id's first row id: the order the hub took the entries in, which no clock and no `move` changes."""
-    prefix = f"{KEY_PREFIX}{repository}:"
-    return {row["key"][len(prefix):]: row["first"] for row in connection.execute(
-        "SELECT key, MIN(id) AS first FROM state WHERE kind = 'checkpoint' AND key >= ? AND key < ? GROUP BY key",
-        _key_range(prefix)).fetchall()}
+    """Each entry id's first row id: the order the hub took the entries in, which no clock and no `move` changes.
+
+    `sd_db.workflow.lane_enqueue_order` reads it, so a hotfix edit places an entry by the same order."""
+    require_sd_db()
+    from sd_db.workflow import lane_enqueue_order  # noqa: PLC0415
+    return lane_enqueue_order(connection, repository)
 
 
 #: The days the Queue page's wait and gate times read back (pack sd:6006).
