@@ -1256,6 +1256,45 @@ class DispositionTests(unittest.TestCase):
         self.assertIn("findings", caught.exception.details)
         self.assertIsNone(self.operation().state.get("review_carry_forward"))
 
+    def test_a_hot_items_cleared_rejection_carries_across_a_clean_merge_beside_the_branch(self):
+        """sd:12869: sd:11216 was hot, and its last pass cleared by a lead ruling. Each lane catch-up
+        merge of main was reviewed again, since a ruled pass kept the narrow carry, so the bundle hit
+        the 15-pass cap twice. A hot item's ruled pass carries across a clean merge as a clean pass
+        does; its rebuttal tests still run at the new head."""
+        self.rebutted_and_cleared()
+        self.remote.commit_on("main", "beside\n\nAuthored-with: human", files={"beside.py": "value = 1\n"})
+        with patch.object(sd_ship_review.SharedReview, "hot", return_value=True), \
+                patch.object(ship, "review_process", side_effect=AssertionError("re-reviewed a hot clean merge")):
+            self.assertEqual(self.prepare("--catch-up")["phase"], "ready_to_send")
+        state = self.operation().state
+        self.assertEqual(len(state["passes"]), 1, "the catch-up head is not reviewed again")
+        self.assertTrue(state["review_carry_forward"]["hotfix"])
+        self.assertEqual(state["review_clearance"]["kind"], "adjudicated")
+
+    def hot_catch_up_reviews_again(self):
+        """A hot item's catch-up prepare reviews the head again: the ruled pass does not carry."""
+        with patch.object(sd_ship_review.SharedReview, "hot", return_value=True), \
+                contextlib.suppress(ship.Refusal):  # the fresh review's verdict is the fixture's
+            self.prepare("--catch-up")
+        state = self.operation().state
+        self.assertEqual(len(state["passes"]), 2, "the catch-up head is reviewed again")
+        self.assertFalse((state.get("review_carry_forward") or {}).get("hotfix"))
+
+    def test_a_hot_items_ruling_does_not_carry_once_main_adds_a_caller_of_the_cited_file(self):
+        """Review of sd:12869: the hotfix widening dropped the rulings' fence, so a caller main adds,
+        which can make the rebutted blocker reachable, carried the ruling unread. A file main's
+        merge changes that names a cited file still reviews the head."""
+        self.rebutted_and_cleared()
+        self.remote.commit_on("main", "caller\n\nAuthored-with: human", files={"caller.py": "import src\n"})
+        self.hot_catch_up_reviews_again()
+
+    def test_a_hot_items_ruling_does_not_carry_once_main_edits_the_cited_file(self):
+        """Review of sd:12869, the same class: the widening also dropped the cited-file check, so main's
+        clean edit of the very file a ruling judged carried it. That head is reviewed again."""
+        self.rebutted_outside_the_branch()
+        self.remote.commit_on("main", "edit cited\n\nAuthored-with: human", files={"lib/cited.txt": "A\nb\n"})
+        self.hot_catch_up_reviews_again()
+
     def test_a_rejection_does_not_carry_past_a_file_main_adds_beside_the_branch(self):
         """The same fence for `carry_rejections`: a fresh review's repeat is judged, not cleared by the old rebuttal."""
         self.main_brings_after_a_rebuttal({"beside.py": "value = 1\n"})
