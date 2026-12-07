@@ -2173,7 +2173,8 @@ def _ended_after(connection, item: int, at: str) -> bool:
     settles post-merge work, the observer writes an ended state again on each sync, and retention prunes the
     older rows, so the oldest row left can read after the claim (sd:12655). A lane entry's end is its stored
     `finished_at`, which every path that ends an entry writes again. A pull request ended after `at` when an
-    observation in its checkpoints read it open after `at`, by its own `observed_at`, or when the shadow's
+    observation in its checkpoints read it open after `at`, by its own `observed_at`, or holds a close event
+    after `at`, or when the shadow's
     `merged_at` or `closed_at` is after `at`; a PR lane note or a row's time dates neither an open read nor an end. An entry with no `finished_at` is dated by the oldest of the
     unbroken run of its rows. A time that does not read is after `at`: the end decides, as before the hold."""
     from . import contributions  # noqa: PLC0415 -- it imports this module
@@ -2224,12 +2225,24 @@ def _ended_after(connection, item: int, at: str) -> bool:
     # An open read is dated by the observation's own `observed_at`, and one that names none is no read: a
     # notification or an acknowledgement stores the cached observation again, and a lane note of its state, long
     # after the observer read it, so neither a row's time nor a note's says when the pull request was open.
-    seen = [(read(row["body"], "observation", "state"), read(row["body"], "observation", "observed_at"))
-            for row in connection.execute("SELECT body FROM state WHERE kind = 'checkpoint' AND key = ?",
-                                          ("contribution:" + contributions._key("github:" + url),))]
+    bodies = [row["body"] for row in connection.execute(
+        "SELECT body FROM state WHERE kind = 'checkpoint' AND key = ?",
+        ("contribution:" + contributions._key("github:" + url),))]
+    seen = [(read(body, "observation", "state"), read(body, "observation", "observed_at")) for body in bodies]
     ended = ("merged", "closed")
     if any(state is not None and state not in ended and zoned(stamp) and after(stamp) for state, stamp in seen):
         return True  # seen open after `at`, and ended now (`_pull_waits`): it ended after `at`
+
+    def closes(body) -> list:
+        # GitHub's own close times: a pull request closed after the claim, before any read saw it open.
+        try:
+            events = json.loads(body)["observation"]["events"]
+        except (TypeError, ValueError, KeyError, RecursionError):
+            return []
+        return [event["at"] for event in events if isinstance(event, dict) and event.get("kind") == "closed"
+                and isinstance(event.get("at"), str)] if isinstance(events, list) else []
+    if any(zoned(stamp) and after(stamp) for body in bodies for stamp in closes(body)):
+        return True
     seen += [(note["state"], None) for note in contributions.lane_notes(connection, item, url)]
     times = contributions._shadow_times(connection, url)
     closed = next((stamp for stamp in (times.get("merged_at"), times.get("closed_at")) if zoned(stamp)), None)

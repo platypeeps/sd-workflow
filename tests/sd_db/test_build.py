@@ -4648,6 +4648,27 @@ class StaleClaims(Case):
                 with self.db:
                     self.db.execute("UPDATE item SET status = 'done' WHERE id = ?", (item,))
 
+    def test_a_close_event_after_a_hand_claim_releases_it_with_no_open_read(self):
+        """Lane review of sd:12655: the PR closed after the claim, before the observer first read it; the shadow has
+        no end yet. The close event the first read stores dates the end; an older close event does not."""
+        hour = -3600
+        for name, closed_at, released in (("after", 120, True), ("before", hour, False)):
+            with self.subTest(close=name):
+                with self.db:
+                    self.db.execute("DELETE FROM state")
+                    self.db.execute("DELETE FROM shadow")
+                item = self.item(fields={"contribution": {"pull_url": self.PULL}})
+                transition(self.db, item, "in_progress", who="operator")
+                with self.db:
+                    self.db.execute(
+                        "INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
+                        (f"contribution:github:{self.PULL}", later(build.clock(), 180), json.dumps({"observation": {
+                            "state": "closed", "observed_at": later(build.clock(), 180),
+                            "events": [{"id": "e1", "kind": "closed", "at": later(build.clock(), closed_at)}]}})))
+                self.assertEqual(self.release(hours=48), [item] if released else [])
+                with self.db:
+                    self.db.execute("UPDATE item SET status = 'done' WHERE id = ?", (item,))
+
     def test_an_end_whose_time_does_not_read_releases_a_hand_claim(self):
         """A lane row with no readable time reads as after the claim: the end decides, as before sd:12399."""
         item = self.claimed()
