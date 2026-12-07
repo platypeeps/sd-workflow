@@ -2183,6 +2183,20 @@ shellRun(move, C.get('{parked}')); await flush(); OUT.toasts[0].undo(); await fl
         self.assertEqual((moved["status"], "restore" in moved), ("ready", False))
         self.assertEqual((back["status"], back["restore"]), ("parked", left))
 
+    def test_the_undo_of_a_done_move_from_a_park_posts_the_park_the_close_left(self):
+        # sd:12301: Done keeps a closed park, so an Undo that posts `parked` alone from done is refused: only an
+        # open item parks. The close answers with `left_park`, and the Undo posts it back as `restore`.
+        parked = self.park()
+        left = {"from": "ready", "at": "2026-09-01T02:00:00Z"}
+        answer = """(path, body) => { const id = +path.split('/')[3];
+          return [200, { item: { id, status: body.status, priority: 4, due: null, recurrence: null, parked: null },
+                         notes: [], revision: String(id % 10).repeat(64), ...(body.status === 'done' ? { left_park: LEFT } : {}) }]; }""".replace("LEFT", json.dumps(left))
+        out = self.run_page(f"""shellRun(cmd('item.status.done'), C.get('{parked}')); await flush(); OUT.toasts[0].undo(); await flush();""", answer)
+        (first, closed, _), (second, back, _) = out["posts"]
+        self.assertEqual((first, second), (f"/api/items/{parked}/status", f"/api/items/{parked}/status"))
+        self.assertEqual((closed["status"], "restore" in closed), ("done", False))
+        self.assertEqual((back["status"], back.get("restore")), ("parked", left))
+
     def test_a_card_marks_its_task_done_from_its_done_icon(self):
         # sd:5917: a card's done icon is the Done command, Done -> next occurrence on a repeating task; the shell runs a
         # data-cmd click, and the card's own click handler leaves it alone, so it opens no Details. Off, it is disabled.
