@@ -358,6 +358,23 @@ class TheSections(TodayCase):
         self.assertEqual([(row["id"], row["why"]) for row in today.blocked(self.connection)],
                          [(built, "Review found blockers"), (stale, "Waiting on Alex for the keys")])
 
+    def test_riders_fold_under_the_lead_their_blocked_reason_names(self):
+        """sd:12922: a blocked item whose reason reads `rides draft #N (sd:M)` rides M's pull request; one that
+        only mentions a draft, names itself or is not blocked rides nothing."""
+        lead = self.item("Lead", repo=APP)
+        rides = []
+        for n in range(3):
+            rider = self.item(f"Rider {n}", repo=APP)
+            transition(self.connection, rider, "blocked", who="operator", reason=f"rides draft #60 (sd:{lead}); fixed")
+            rides.append(rider)
+        loose = self.item("Mentions", repo=APP)
+        transition(self.connection, loose, "blocked", who="operator", reason=f"waits; rides draft #60 (sd:{lead})")
+        own = self.item("Itself", repo=APP)
+        transition(self.connection, own, "blocked", who="operator", reason=f"rides draft #61 (sd:{own})")
+        self.item("Open", repo=APP)
+        self.assertEqual(today.riders(self.connection),
+                         {lead: [{"id": r, "title": f"Rider {n}", "pr": 60} for n, r in enumerate(rides)]})
+
     def test_planned_and_blocked_leave_out_the_idea_kinds(self):
         """pack sd:6743: ideas show in the Writing and Vault views only, never in a work count."""
         work = self.item("Work", due="2026-09-30")

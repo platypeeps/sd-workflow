@@ -3336,6 +3336,47 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         self.assertIn(" 0 parked", self.repo_detail(out["R"]["html"], "system")[1])
         self.assertIn(f'data-pr="{made}"', out["R"]["review"])
 
+    def test_riders_fold_under_their_pr_row_and_an_item_with_no_pr_keeps_its_row(self):
+        """sd:12922 (operator 2026-12-07): the Queue drew a PR's lead and each item riding it as rows of their own,
+        and read as one PR per row. One PR row names its riders; an item that rides no PR keeps its own row."""
+        from sd_dashboard import tasks_screen
+        from sd_db.writes import transition
+        repo = str(self.checkout)
+        while self.item("Filler, no repo") < 100:  # past the lane fixture's item numbers, which its entries take
+            pass
+        lead = self.item("Lead of the PR", kind="task", priority=2, repo=repo, status="in_progress")
+        riders = [self.item(f"Rider {n}", kind="task", priority=2, repo=repo, status="in_progress") for n in range(3)]
+        for rider in riders:
+            transition(self.connection, rider, "blocked", who="operator", reason=f"rides draft #60 (sd:{lead}); fixed")
+        alone = self.item("Blocked on its own", kind="task", priority=2, repo=repo, status="in_progress")
+        transition(self.connection, alone, "blocked", who="operator", reason="Waits on the vendor")
+        lanes = queue_screen.document(self.connection, now=NOW)
+        lanes["prs"] = {"error": "", "rows": [
+            {"item": lead, "title": "Lead of the PR", "repo": repo, "url": "https://github.com/example/system/pull/60",
+             "lane": "awaiting_them", "on": "reviewers", "since": NOW, "waited": 60}]}
+        view = "open('system'); R.html = ELS.queue.html; R.filters = ELS['queue-filters'].html;"
+        out = self.run_view(view, search="?show=open", answers={
+            "/api/queue": [200, lanes], "/api/tasks": [200, tasks_screen.document(self.connection, now=NOW)]})
+        # All items counts the one item no other row holds: the riders fold, as the lead's PR row takes the lead.
+        self.assertIn('All items <span class="n">1</span>', out["R"]["filters"])
+        rows = out["R"]["html"].split('<tr class="child"')[1:]
+        mine = [tr for tr in rows if any(f"#{n} " in tr for n in (lead, *riders))]
+        self.assertEqual(len(mine), 1, mine)
+        self.assertIn(f'data-pr="{lead}"', mine[0])
+        self.assertIn("3 riders on #60", mine[0])
+        for rider in riders:
+            self.assertIn(f"#{rider} Rider", mine[0])
+        self.assertEqual(len([tr for tr in rows if f"#{alone} Blocked on its own" in tr]), 1)
+        # A rider whose lead has no row (its PR merged, the lead done) keeps its own row.
+        from sd_db import workflow
+        workflow.change_status(self.connection, lead, "done", who="test", reason="merged")
+        lanes["prs"] = {"error": "", "rows": []}
+        out = self.run_view(view, search="?show=open", answers={
+            "/api/queue": [200, lanes], "/api/tasks": [200, tasks_screen.document(self.connection, now=NOW)]})
+        rows = out["R"]["html"].split('<tr class="child"')[1:]
+        for rider in riders:
+            self.assertEqual(len([tr for tr in rows if f'data-item="{rider}"' in tr]), 1, rider)
+
     def test_a_parked_items_blocked_rows_keep_their_controls_beside_its_pr_wait(self):
         """sd:12787 review: a parked item's blocked build or failed lane entry moved aside to its Parked row, and its
         PR wait then took the item, so no Parked row was drawn and Retry and Cancel were lost. Each is its own row,

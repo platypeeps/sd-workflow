@@ -742,6 +742,18 @@ def pr_rows(connection, lanes: list[dict], clock: float) -> dict:
             "error": f"pull-request waits skipped {'; '.join(skipped)}" if skipped else ""}
 
 
+
+def rider_rows(connection) -> dict:
+    """sd:12922: each lead item's riders, the blocked items riding its pull request (`today.riders`), `{"rows",
+    "error"}`: rows maps the lead's id, as text, to `[{id, title, pr}]`. A failed read folds nothing and says so."""
+    from sd_db import today
+
+    try:
+        found = today.riders(connection)
+    except READ_FAILURES as error:
+        return {"rows": {}, "error": f"riders were not read: {type(error).__name__}: {error}"}
+    return {"rows": {str(lead): rows for lead, rows in found.items()}, "error": ""}
+
 #: How long `/api/queue` and `/api/now` share one document (pack sd:10077): a page load reads both, ~1 s each.
 SHARE_SECONDS = 3.0
 #: The database file -> (monotonic time the build started, the document). The lock is held over a build, so a read
@@ -829,7 +841,7 @@ def document(connection, *, now: str = "") -> dict:
                       "rows": shown})
     return {"read": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(clock)), "load": _load(), "gates": gates,
             "lanes": lanes, "problems": problems, "root": str(root) if root else None, "edits": EDITS,
-            "managed": len(managed), "prs": pr_rows(connection, lanes, clock),
+            "managed": len(managed), "prs": pr_rows(connection, lanes, clock), "riders": rider_rows(connection),
             **(probe if lanes else {"retry": False, "requeue": False, "requeue_off": None})}
 
 
