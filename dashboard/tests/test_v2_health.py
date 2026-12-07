@@ -3319,6 +3319,24 @@ window.shell.post = () => Promise.resolve({}); await c.run(o, { body: '# Landed\
                             doc, view="jobs", pre=self.FULL + landed)
         self.assertEqual((out["R"]["held"], out["R"]["landed"]), (True, False))
 
+    def test_a_confirmed_body_equal_to_the_stored_one_drops_the_kept_draft(self):
+        """Lead review at f0459c63 (sd:11887): the operator confirmed the stored body over a kept draft; nothing posts,
+        but the draft stayed, outlived reloads and later showed over a newer stored body. A confirm drops it."""
+        item, doc = self.doc()
+        refused = "ANSWER = (path, body) => HEALTH_READ(path) ? HEALTH(path) : [409, { error: 'state changed' }];\n"
+        out = self.run_page("""const c = cmd('routine.edit'), o = C.get('cron:digest');
+await c.run(o, { body: '# My draft\\n' }).catch(() => {}); R.kept = c.fields(o)[0].value;
+await c.run(o, { body: '# Digest v2\\n' }).catch(e => { R.refused = e.message; });
+R.after = c.fields(o)[0].value; R.said = c.consequence(o, {}); R.stored = JSON.stringify(STORE);""",
+                            doc, view="jobs", pre=TheScript.STORE + refused)
+        self.assertEqual(out["R"]["kept"], "# My draft\n")
+        self.assertEqual(out["R"]["refused"], "the body is the same")
+        self.assertEqual(out["R"]["after"], "# Digest v2\n")
+        self.assertNotIn("changed since you opened it", out["R"]["said"])
+        self.assertNotIn("My draft", out["R"]["stored"])
+        # Only the refused save posted; the confirm of the stored body posts nothing.
+        self.assertEqual([post[0] for post in out["posts"]], [f"/api/items/{item}"])
+
     def test_a_save_still_pending_is_already_kept_for_a_reload(self):
         """Lead review of sd:11887: a reload before a refused save answered lost the text, as the draft was kept only in
         the refusal handler."""

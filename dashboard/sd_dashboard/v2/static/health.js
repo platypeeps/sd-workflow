@@ -572,7 +572,12 @@ function human(schedule) {
       return reopen(o, body, `Not saved: ${pending}; Edit routine opens on this text.`)
         .then(() => { throw Object.assign(new Error(pending), { status: 409 }); });
     }
-    if (body === r.body.replace(/\r\n?/g, '\n')) return Promise.reject(Object.assign(new Error('the body is the same'), { status: 400 }));
+    // Confirming the stored body posts nothing but is the operator's answer to a kept draft: it drops it, or the draft
+    // outlived reloads and later showed over a newer stored body (sd:11887 lead review).
+    if (body === r.body.replace(/\r\n?/g, '\n')) {
+      keep(r.item, null);
+      return Promise.reject(Object.assign(new Error('the body is the same'), { status: 400 }));
+    }
     const big = tooLarge(r, body);
     if (big) return reopen(o, body, big).then(() => { throw Object.assign(new Error(big), { status: 413 }); });
     SAVING.add(r.item);
