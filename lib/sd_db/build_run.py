@@ -188,6 +188,9 @@ HUB_UNAVAILABLE = "hub_unavailable"
 #: The refusal code of an enqueue whose head conflicts with main (`sd_lane.MERGE_CONFLICT`, sd:12837): the
 #: builder merges main in a fix round, as a lane conflict's rebuild would have it do.
 MERGE_CONFLICT = "merge_conflict"
+#: How the lead's note for one such fix round starts: the count of them is that fix's own bound,
+#: `build.CONFLICT_REBUILDS`, as the lane's conflict rebuild had; it spends no review round.
+CONFLICT_FIX = "Enqueue conflict fix: "
 #: How often a run asks `sd-ship lane enqueue` when each refusal is `HUB_UNAVAILABLE` (sd:11504): a hub drop
 #: ended two MWS runs blocked at enqueuing with their work done.
 ENQUEUE_TRIES = 3
@@ -3191,6 +3194,24 @@ class Supervisor:
             return self.fix(self.late_brief(rounds), rounds=rounds)
         return self.finish("blocked", f"{rounds} review rounds left blockers: {self.summary(self.blockers)}")
 
+    def conflict_fix(self, reason: str, head: str) -> str | dict:
+        """One fix round for a head enqueue refused `MERGE_CONFLICT` (sd:12837), or the blocked end past its bound.
+
+        No review round: it is counted by its own notes on the lead, up to `build.CONFLICT_REBUILDS`, as the
+        lane's conflict rebuild was, so a run at its review bound still recovers. It keeps the last blocking
+        round's record (`round_file`, its head) as it was: the ruling round's rulings stay applied to it.
+        """
+        done = self.db.execute("SELECT COUNT(*) FROM note WHERE item = ? AND body LIKE ?",
+                               (self.lead, CONFLICT_FIX + "%")).fetchone()[0]
+        if f"conflict:{head}" not in self.marks and done >= build.CONFLICT_REBUILDS:
+            return self.finish("blocked", f"sd-ship lane enqueue refused after {done} conflict fix rounds: {reason}")
+        self.once(f"conflict:{head}", lambda: add_note(
+            self.db, self.lead, "comment",
+            f"{CONFLICT_FIX}{min(done + 1, build.CONFLICT_REBUILDS)} of {build.CONFLICT_REBUILDS} at {head[:12]}: "
+            f"{reason}"[:build.FINDING_MAX]))
+        self.blockers = [{"path": "enqueue check", "line": "-", "summary": reason}]
+        return self.fix()
+
     @staticmethod
     def late_brief(rounds: int) -> str:
         """The fix brief for a round at or past the bound: the class pass, then the ruling round (sd:10286)."""
@@ -3402,7 +3423,7 @@ class Supervisor:
         if isinstance(answer, dict) and answer.get("code") == MERGE_CONFLICT:
             # Before the probe the lane met this conflict and `build.lane_failed` queued a rebuild; the builder
             # still holds the branch here, so it merges main now, bounded by the run's review rounds.
-            return self.blocked_round([{"path": "enqueue check", "line": "-", "summary": reason}], head)
+            return self.conflict_fix(str(reason), head)
         return self.finish("blocked", f"sd-ship lane enqueue refused: {reason}; see {out}")
 
     def hub_back(self) -> bool:

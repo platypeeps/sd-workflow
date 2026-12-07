@@ -5502,6 +5502,32 @@ class Supervise(Case):
         self.assertIn("conflicts with origin/main in work.txt", fix[fix.index("-p") + 1])
         self.assertEqual(self.lane_verbs().count("enqueue"), 2)
 
+    def test_an_enqueue_merge_conflict_spends_no_review_round(self):
+        """Ruling round of sd:12837: the hand-back counted a review round, so a run at its round bound ended
+        blocked on a conflict the lane's rebuild used to recover. The conflict fix has its own bound."""
+        self.press()
+        self.write_pr()
+        build.write(self.db, self.bundle["id"], review_round=build_run.REVIEW_ROUNDS)
+        self.plan(claude=["pass", "fix1"], sd_review=["clean", "clean"], sd_ship=["default", "conflict"])
+        ended = self.supervisor().run()
+        self.assertEqual(ended.get("step"), "enqueued", ended)
+        self.assertEqual(self.latest()["review_round"], build_run.REVIEW_ROUNDS)
+        fix = [call["argv"] for call in self.calls("claude")][1]
+        self.assertIn("conflicts with origin/main in work.txt", fix[fix.index("-p") + 1])
+
+    def test_enqueue_merge_conflicts_past_their_bound_end_the_run_blocked(self):
+        """The conflict fix is bounded as the lane's rebuild was (`build.CONFLICT_REBUILDS`), then the
+        operator decides."""
+        self.press()
+        self.write_pr()
+        tries = build.CONFLICT_REBUILDS + 1
+        self.plan(claude=["pass", *["fix1"] * tries], sd_review=["clean"] * (tries + 1),
+                  sd_ship=["default", "conflict", "default"] * tries)
+        ended = self.supervisor().run()
+        self.assertEqual(ended["outcome"], "blocked")
+        self.assertIn("conflicts with origin/main in work.txt", ended["blocked"])
+        self.assertEqual(len(self.calls("claude")), 1 + build.CONFLICT_REBUILDS)
+
     def test_an_unread_lane_at_enqueuing_writes_nothing(self):
         """An unknown `lane list` is no answer: the supervisor stops unwritten, and the reap retries it."""
         self.press()
