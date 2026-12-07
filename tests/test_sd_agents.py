@@ -306,19 +306,20 @@ class SliceBuilderBeat(unittest.TestCase):
         _, body = (AGENTS / "sd-slice-builder.md").read_text(encoding="utf-8").split("\n---\n", 1)
         start = body.index("sd builds beat --start N")
         self.assertLess(start, body.index("\n3. "), "register before any code is written")
-        for flag in ("--worktree <worktree>", "--branch <branch>", "--budget <minutes>"):
+        for flag in ("--worktree <worktrees>/<repo>-<slug>", "--branch <branch>", "--budget <minutes>"):
             self.assertIn(flag, body[start:start + 200])
         self.assertIn("sd builds beat --end N", body)
         self.assertLess(start, body.index("sd task status N in_progress"))
         # Lane review: a refused start is no reason to abort a valid build and strand its worktree.
-        # An ownership refusal means another writer holds the item: stop. Any other refusal builds on.
-        self.assertIn("already holds an item, another writer has it", body)
-        self.assertIn("On any other refusal, build without a run", body)
-        # Lead-registered runs keep their beats; only a build without a run skips them.
-        self.assertIn("Skip it only when step 2 built without a run", body)
+        # Lane rounds 4-5: any refused start stops the builder, and it registers before it writes anything,
+        # so a refusal strands no worktree and builds no parked, held or unapproved item.
+        self.assertIn("If that start refuses, stop: you have written nothing", body)
+        self.assertNotIn("build without a run", body)
+        self.assertLess(start, body.index("worktree add -b"))
+        # Lead-registered runs keep their beats.
+        self.assertIn("for the item step 1 beat", body)
         # The probe and the later beats name the same item: one the builder takes, not one it skips.
         self.assertIn("once for the first item you take", body)
-        self.assertIn("for the item step 2 beat", body)
         # A cancelled self-registered builder's run is ended by the lead before a replacement refreshes it.
         reference = (AGENTS.parent / "docs" / "workflow-reference.md").read_text(encoding="utf-8")
         self.assertIn("a builder you did not register may have registered itself", reference)
