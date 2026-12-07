@@ -471,6 +471,136 @@ class Enqueue(Lane):
                                                  "closes": 5})
         self.assertEqual(added["position"], 1)
 
+    def mark_hot(self, *items: int, mark: str = "hot") -> None:
+        import sd_db
+        from sd_db import workflow
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            for item in items:
+                workflow.edit_item(connection, item, {"hotfix": mark}, who="t")
+        finally:
+            connection.close()
+
+    def test_an_entry_whose_hotfix_was_turned_off_no_longer_leads(self) -> None:
+        """Review of sd:12719, class pass: the lane read an earlier entry's saved mark, so after Off it still led
+        and a later hot entry queued behind it. The marks are read when the entry is placed."""
+        items = self.register_items(3)
+        self.mark_hot(items[0])
+        queue = self.store()
+        for number, item in enumerate(items[:2]):
+            sd_lane.add_entry(queue, {"id": f"p{number}", "status": "pending", "item": item, "branch": f"b{item}"})
+        self.mark_hot(items[0], mark="off")
+        self.mark_hot(items[2])
+        sd_lane.add_entry(queue, {"id": "p2", "status": "pending", "item": items[2], "branch": f"b{items[2]}"})
+        rows = [row for row in self.entries() if row["status"] == "pending"]
+        self.assertEqual([row["item"] for row in rows], [items[2], items[0], items[1]])
+        self.assertEqual([row.get("hotfix") for row in rows], ["hot", None, None])
+
+    def pending(self) -> list[tuple[int, str | None]]:
+        return [(row["item"], row.get("hotfix")) for row in self.entries() if row["status"] == "pending"]
+
+    def test_marking_an_item_whose_entry_is_pending_places_that_entry(self) -> None:
+        """Review of sd:12719 round 2: Hot on an item already in the lane confirmed the mark, but its entry stayed
+        behind ordinary work until the next enqueue. The edit places it as `add_entry` does: behind the hot
+        entries that lead; Off moves a leading entry behind the hot ones still marked."""
+        items = self.register_items(4)
+        queue = self.store()
+        sd_lane.add_entry(queue, {"id": "r", "status": "running", "item": items[3], "branch": "run"})
+        for number, item in enumerate(items[:3]):
+            sd_lane.add_entry(queue, {"id": f"p{number}", "status": "pending", "item": item, "branch": f"b{item}"})
+        self.mark_hot(items[2])
+        self.assertEqual(self.pending(), [(items[2], "hot"), (items[0], None), (items[1], None)])
+        self.mark_hot(items[1])
+        self.assertEqual(self.pending(), [(items[2], "hot"), (items[1], "hot"), (items[0], None)])
+        self.mark_hot(items[2], mark="off")
+        # Round 3: an entry Off unmarks goes back among the ordinary entries by the order the hub took them.
+        self.assertEqual(self.pending(), [(items[1], "hot"), (items[0], None), (items[2], None)])
+        self.assertEqual(next(row for row in self.entries() if row["id"] == "r")["status"], "running")
+
+    def test_undoing_hot_puts_the_entry_back_among_ordinary_work(self) -> None:
+        """Review of sd:12719 round 3: Undo of a Hot mark (an Off edit) reported success, but the entry kept its
+        place ahead of the ordinary entries enqueued before it. Off places it by the hub's enqueue order."""
+        items = self.register_items(3)
+        queue = self.store()
+        for number, item in enumerate(items):
+            sd_lane.add_entry(queue, {"id": f"p{number}", "status": "pending", "item": item, "branch": f"b{item}"})
+        self.mark_hot(items[1])
+        self.assertEqual(self.pending(), [(items[1], "hot"), (items[0], None), (items[2], None)])
+        self.mark_hot(items[1], mark="off")
+        self.assertEqual(self.pending(), [(items[0], None), (items[1], None), (items[2], None)])
+
+    def test_undoing_hot_puts_the_entry_back_at_the_slot_it_left(self) -> None:
+        """Review of sd:12719 round 5: A, B and C wait; C was moved to the top; B was marked Hot, then Undo. Off
+        placed B by enqueue order, ahead of C, so it undid the operator's move: [B, C, A]. B goes back to the
+        slot it held before the mark: [C, A, B]."""
+        items = self.register_items(3)
+        queue = self.store()
+        for number, item in enumerate(items):
+            sd_lane.add_entry(queue, {"id": f"p{number}", "status": "pending", "item": item, "branch": f"b{item}"})
+        sd_lane.move(self.repo, items[2], "top", self.environ)
+        self.mark_hot(items[1])
+        self.assertEqual(self.pending(), [(items[1], "hot"), (items[2], None), (items[0], None)])
+        self.mark_hot(items[1], mark="off")
+        self.assertEqual(self.pending(), [(items[2], None), (items[0], None), (items[1], None)])
+        self.assertNotIn("hotfix_slot", next(row for row in self.entries() if row["item"] == items[1]))
+
+    def test_off_with_no_recorded_slot_places_the_entry_by_enqueue_order(self) -> None:
+        """Round 5 of sd:12719: an entry marked before slots were recorded has none; Off keeps the earlier rule,
+        behind the leading hot entries among ordinary work by the order the hub took the entries."""
+        items = self.register_items(3)
+        queue = self.store()
+        for number, item in enumerate(items):
+            sd_lane.add_entry(queue, {"id": f"p{number}", "status": "pending", "item": item, "branch": f"b{item}"})
+        self.mark_hot(items[2])
+        self.assertEqual(self.pending(), [(items[2], "hot"), (items[0], None), (items[1], None)])
+        sd_lane.update(queue, lambda entries: [row.pop("hotfix_slot", None) for row in entries])
+        self.mark_hot(items[2], mark="off")
+        self.assertEqual(self.pending(), [(items[0], None), (items[1], None), (items[2], None)])
+
+    def test_hot_entries_go_first_behind_a_running_one_in_enqueue_order(self) -> None:
+        """Failure table, enqueue to top: two hot entries keep their enqueue order, ahead of the plain pending
+        ones and behind the running one, which keeps its claim and position."""
+        items = self.register_items(6)
+        self.mark_hot(items[3], items[4])
+        queue = self.store()
+        running = sd_lane.add_entry(queue, {"id": "r", "status": "running", "item": items[0], "branch": "b0"})
+        for number, item in enumerate((items[1], items[2], items[3], items[5], items[4]), start=1):
+            sd_lane.add_entry(queue, {"id": f"p{number}", "status": "pending", "item": item, "branch": f"b{item}"})
+        rows = self.entries()
+        self.assertEqual([row["item"] for row in rows if row["status"] == "pending"],
+                         [items[3], items[4], items[1], items[2], items[5]])
+        self.assertEqual(next(row for row in rows if row["id"] == "r")["position"], running["position"])
+        self.assertEqual([row.get("hotfix") for row in rows if row["status"] == "pending"],
+                         ["hot", "hot", None, None, None])
+
+    def test_a_retried_hot_entry_runs_next_behind_three_pending(self) -> None:
+        """Acceptance: a hot entry retried behind three pending entries is the next the runner takes."""
+        items = self.register_items(4)
+        self.answers[(items[0], "prepare")] = {"ok": False, "phase": "reviewed", "error": "red"}
+        sd_lane.enqueue_entry(self.feature, items[0], "fix: t", self.body, self.environ, claim="deliver")
+        sd_lane.run_lane(self.repo, self.environ, self.ship)
+        for item in items[1:]:
+            other = self.worktree(f"other{item}")
+            git(other, "commit", "-q", "--allow-empty", "-m", f"fix: other {item}")
+            sd_lane.enqueue_entry(other, item, "fix: t", self.body, self.environ, claim="deliver")
+        self.mark_hot(items[0])
+        sd_lane.retry(self.repo, items[0], self.environ)
+        self.assertEqual([row["item"] for row in self.entries() if row["status"] == "pending"],
+                         [items[0], *items[1:]])
+
+    def test_a_hot_entry_enqueued_behind_three_pending_is_claimed_next(self) -> None:
+        """Acceptance: a hot item's first enqueue, behind three pending entries, is the entry the runner claims."""
+        items = self.register_items(4)
+        for item in items[:3]:
+            other = self.worktree(f"other{item}")
+            git(other, "commit", "-q", "--allow-empty", "-m", f"fix: other {item}")
+            sd_lane.enqueue_entry(other, item, "fix: t", self.body, self.environ, claim="deliver")
+        self.mark_hot(items[3])
+        sd_lane.enqueue_entry(self.feature, items[3], "fix: t", self.body, self.environ, claim="deliver")
+        claimed = sd_lane.claim_entry(self.store(), "mine")
+        self.assertEqual((claimed["item"], claimed.get("hotfix")), (items[3], "hot"))
+        self.assertEqual([row["item"] for row in self.entries() if row["status"] == "pending"], items[:3])
+
     def test_an_ended_entry_on_the_branch_does_not_refuse(self) -> None:
         """sd:11087. Only a pending or running entry is live: a failed one leaves the branch free."""
         self.answers[(3, "prepare")] = {"ok": False, "phase": "reviewed", "error": "red"}
@@ -1306,6 +1436,24 @@ class Runner(Lane):
         self.assertEqual((spent["ran"], len(self.calls)), ([], 2), "a hosted run's later lane started an entry")
         sd_lane.run_lane(self.repo, self.environ, self.ship)
         self.assertEqual([row["status"] for row in self.entries()], ["prepared"] * 3)
+
+    def test_a_run_reads_its_budget_from_the_environment_it_was_given(self) -> None:
+        """Lead review of sd:12683: `run_lane` read `sd.gate_check_seconds` from the process's own config, not the
+        environment it was given. At 9000 s there the budget is 600 s, so a 30-minute entry leaves room for one."""
+        config = sd_lane.sd_lib.machine_config_path(self.environ)
+        config.parent.mkdir(parents=True, exist_ok=True)
+        config.write_text(json.dumps({"config": {"sd": {"gate_check_seconds": "9000"}}}))
+        for item in (1, 2):
+            sd_lane.enqueue_entry(self.worktree(f"b{item}"), item, f"fix: {item}", self.body, self.environ, claim="deliver")
+        now = [0.0]
+
+        def slow(argv: list[str], log: pathlib.Path) -> dict:
+            now[0] += 30 * 60
+            return self.ship(argv, log)
+
+        with mock.patch.object(sd_lane, "clock", lambda: now[0]):
+            sd_lane.run_lane(self.repo, self.environ, slow)
+        self.assertEqual([call[4] for call in self.calls], ["1"])
 
     def test_a_refresh_waiting_during_an_entry_gets_the_lock_before_the_next(self) -> None:
         """sd:11207: a busy lane kept runner.lock across entries, so a waiting refresh timed out twice."""
@@ -5172,8 +5320,9 @@ class WatchMine(SharedQueue):
         try:
             self.design_done(connection, item)
             build.queue_row(connection, item, who="design run x")
-            connection.execute("UPDATE item SET parked_at = '2026-11-30T12:30:00+00:00', fields = ? WHERE id = ?",
-                               ('{"work_kind": "design", "hand_park": "Parked by operator"}', item))
+            connection.execute("UPDATE item SET status = 'parked', fields = json_set(?, '$.park', json_object("
+                               "'from', status, 'at', '2026-11-30T12:30:00+00:00', 'hand', 'Parked by operator')) "
+                               "WHERE id = ?", ('{"work_kind": "design"}', item))
         finally:
             connection.close()
         lines: list[str] = []
@@ -5426,8 +5575,11 @@ class WatchMine(SharedQueue):
                                "WHERE id = ?", (self.build(lead)[0],))
             connection.execute("UPDATE build SET status = 'cancelled', ended = '2026-11-30T12:00:00+00:00', "
                                "result = ? WHERE id = ?", (result, self.build(member)[0]))
-            connection.execute("UPDATE item SET status = 'ready', parked_at = ? WHERE id = ?",
-                               ("2026-11-30T12:00:00+00:00" if parked else None, member))
+            connection.execute("UPDATE item SET status = 'ready' WHERE id = ?", (member,))
+            if parked:
+                connection.execute("UPDATE item SET status = 'parked', fields = json_set(COALESCE(fields, '{}'), "
+                                   "'$.park', json_object('from', 'ready', 'at', '2026-11-30T12:00:00+00:00')) "
+                                   "WHERE id = ?", (member,))
         finally:
             connection.close()
         sd_lane.add_entry(self.queue, {
@@ -10538,6 +10690,21 @@ class RetryMoved(SharedQueue):
 class CancelMerged(SharedQueue):
     """sd:5743. `lane cancel` clears a prepared entry whose head a ship receipt shows merged; nothing else changes."""
 
+    def setUp(self) -> None:
+        """GitHub answers no read unless a test fakes one (`github`): the closed-PR fallback never runs `gh`."""
+        super().setUp()
+        import sd_ship_remote
+
+        class Offline:
+            def __init__(self, *args: Any) -> None:
+                self.prefix, self.repository = "repos/example/pack", "example/pack"
+
+            def api(self, path: str) -> Any:
+                raise RuntimeError("no GitHub in this test")
+        patcher = mock.patch.object(sd_ship_remote, "GitHub", Offline)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def prepared(self) -> str:
         """Item 1 enqueued without merge authority from its own worktree, run to `prepared`; its queued head."""
         tree, [head] = self.committed("topic-1", "work")
@@ -10563,6 +10730,19 @@ class CancelMerged(SharedQueue):
         self.merged_receipt("topic-1", 1, git(tree, "rev-parse", "HEAD"))
         self.assertEqual(sd_lane.cancel(self.repo, 1, self.environ)["status"], "cancelled")
         self.assertEqual(self.entries()[0]["expected_head"], head)
+
+    def test_a_refusal_runs_no_live_gh(self) -> None:
+        """Lane review of sd:12634: the closed-PR fallback reads GitHub; a refusal test stubs it, never `gh` on PATH."""
+        self.prepared()
+        bin_dir = self.tmp / "gh-bin"
+        bin_dir.mkdir()
+        marker = self.tmp / "gh-ran"
+        (bin_dir / "gh").write_text(f"#!/bin/sh\ntouch '{marker}'\nexit 1\n")
+        (bin_dir / "gh").chmod(0o755)
+        with mock.patch.dict(os.environ, {"PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}"}), \
+                self.assertRaises(sd_lane.LaneError):
+            sd_lane.cancel(self.repo, 1, self.environ)
+        self.assertFalse(marker.exists(), "a refusal test ran the live gh")
 
     def test_a_prepared_entry_without_a_merged_receipt_holding_its_head_is_refused(self) -> None:
         """Evidence: no receipt, a dispatch only, another item's receipt, and a merge of other work each refuse."""
@@ -10654,6 +10834,135 @@ class CancelMerged(SharedQueue):
         with self.assertRaisesRegex(sd_lane.LaneError, "no merged ship receipt"):
             sd_lane.cancel(self.repo, 1, self.environ)
         self.assertEqual(self.rows(), before)
+
+    def github(self, answer: Any) -> Any:
+        """GitHub answering every pull-request read with `answer`, an exception raising."""
+        import sd_ship_remote
+
+        class Api:
+            prefix, repository = "repos/example/pack", "example/pack"
+
+            def __init__(self, *args: Any) -> None:
+                pass
+
+            def api(self, path: str) -> Any:
+                if isinstance(answer, Exception):
+                    raise answer
+                return answer
+        stack = contextlib.ExitStack()
+        stack.enter_context(mock.patch.object(sd_ship_remote, "GitHub", Api))
+        stack.enter_context(mock.patch.object(sd_ship_remote, "slug", lambda url: "example/pack"))
+        return stack
+
+    @staticmethod
+    def pull(head: str, number: int = 7, **fields: Any) -> dict[str, Any]:
+        return {"number": number, "head": {"ref": "topic-1", "sha": head}, "state": "closed",
+                "merged_at": None, **fields}
+
+    def refused(self, answer: Any) -> None:
+        before = self.rows()
+        with self.github(answer), self.assertRaisesRegex(sd_lane.LaneError, "no merged ship receipt"):
+            sd_lane.cancel(self.repo, 1, self.environ)
+        self.assertEqual(self.rows(), before)
+
+    def test_a_prepared_entry_whose_pull_request_closed_unmerged_is_cancelled(self) -> None:
+        """sd:12634: no merged receipt, but GitHub shows the branch's pull request at its head closed unmerged."""
+        head = self.prepared()
+        with self.github([self.pull(head, 7)]):
+            cancelled = sd_lane.cancel(self.repo, 1, self.environ)
+        self.assertEqual((cancelled["status"], [row["status"] for row in self.entries()]), ("cancelled", ["cancelled"]))
+        self.assertIn("pull request #7 from topic-1 closed unmerged", cancelled["reason"])
+
+    def test_a_closed_pull_request_at_a_head_that_holds_the_entrys_is_proof(self) -> None:
+        """sd:12634: the branch moved on past the queued head (a catch-up), then its pull request closed."""
+        self.prepared()
+        tree = self.tmp / "topic-1"
+        git(tree, "commit", "-q", "--allow-empty", "-m", "catch-up")
+        with self.github([self.pull(git(tree, "rev-parse", "HEAD"), 8)]):
+            self.assertEqual(sd_lane.cancel(self.repo, 1, self.environ)["status"], "cancelled")
+
+    def rebased(self) -> str:
+        """Prepare's rebase of item 1's queued head onto main: the same tree, not a descendant, kept as `head`."""
+        tree = self.tmp / "topic-1"
+        new = git(tree, "commit-tree", "HEAD^{tree}", "-p", git(self.repo, "rev-parse", "main"), "-m", "rebased")
+        sd_lane.update(self.store(), lambda rows: rows[0].update(head=new))
+        return new
+
+    def test_a_closed_pull_request_at_the_head_prepare_published_is_proof(self) -> None:
+        """sd:12634 review round 2: prepare rebased the queued head and pushed that; the pull request closed at
+        the published head, which does not hold the queued one, is the entry's own."""
+        self.prepared()
+        new = self.rebased()
+        with self.github([self.pull(new, 11)]):
+            cancelled = sd_lane.cancel(self.repo, 1, self.environ)
+        self.assertEqual((cancelled["status"], [row["status"] for row in self.entries()]), ("cancelled", ["cancelled"]))
+        self.assertIn(f"pull request #11 from topic-1 closed unmerged at {new}", cancelled["reason"])
+
+    def test_a_closed_pull_request_past_the_head_prepare_published_is_proof(self) -> None:
+        """A later push on the rebased branch, then the close: its head holds the published one."""
+        self.prepared()
+        new = self.rebased()
+        later = git(self.tmp / "topic-1", "commit-tree", f"{new}^{{tree}}", "-p", new, "-m", "later")
+        with self.github([self.pull(later, 12)]):
+            self.assertEqual(sd_lane.cancel(self.repo, 1, self.environ)["status"], "cancelled")
+
+    def test_a_published_head_that_moved_since_the_read_is_not_used(self) -> None:
+        """The proof read at one published head is stale once the entry names another; a head that is no
+        commit name, as an old row may keep, is never matched."""
+        import sd_ship_remote
+        self.prepared()
+        new = self.rebased()
+        with self.github([self.pull(new)]):
+            class Moving(sd_ship_remote.GitHub):  # type: ignore[misc, valid-type]
+                def api(inner, path: str) -> Any:
+                    sd_lane.update(self.store(), lambda rows: rows[0].update(head="6" * 40))
+                    return super().api(path)
+            with mock.patch.object(sd_ship_remote, "GitHub", Moving), \
+                    self.assertRaisesRegex(sd_lane.LaneError, "no merged ship receipt"):
+                sd_lane.cancel(self.repo, 1, self.environ)
+        self.assertEqual(self.entries()[0]["status"], "prepared")
+        sd_lane.update(self.store(), lambda rows: rows[0].update(head="topic-1"))
+        self.refused([self.pull("topic-1")])
+
+    def test_an_unrelated_closed_pull_request_is_no_proof(self) -> None:
+        """sd:12634 review: a closed pull request from the branch at a head that does not hold the entry's,
+        such as an earlier one, says nothing of the queued work; neither does one at an unreadable head."""
+        self.prepared()
+        main = git(self.repo, "rev-parse", "main")
+        self.refused([self.pull(main)])
+        self.refused([self.pull("5" * 40)])  # absent here: unknown, not proof
+
+    def test_a_prepared_entry_whose_pull_request_is_open_merged_or_unread_is_refused(self) -> None:
+        """sd:12634: an open or merged pull request from the branch, beside the closed one, or an answer of
+        another shape, or none, is no proof; nothing changes."""
+        head = self.prepared()
+        closed = self.pull(head)
+        for answer in ([closed, self.pull(head, 9, state="open")],
+                       [closed, self.pull(head, 9, merged_at="2026-12-01T00:00:00Z")],
+                       [], {}, [closed, "text"], [{**closed, "head": {"ref": "topic-1"}}],
+                       [{**closed, "number": "7"}], [{**closed, "head": {"ref": "topic-1-old", "sha": head}}],
+                       RuntimeError("no answer")):
+            with self.subTest(answer=answer):
+                self.refused(answer)
+
+    def test_a_closed_read_for_another_head_is_not_used(self) -> None:
+        """sd:12634: the entry moved to another head after GitHub was read; the stale answer refuses."""
+        head = self.prepared()
+        import sd_ship_remote
+        real = sd_ship_remote.GitHub
+
+        with self.github([self.pull(head)]):
+            fake = sd_ship_remote.GitHub
+
+            class Moving(fake):  # type: ignore[misc, valid-type]
+                def api(inner, path: str) -> Any:
+                    sd_lane.update(self.store(), lambda rows: rows[0].update(expected_head="4" * 40))
+                    return super().api(path)
+            with mock.patch.object(sd_ship_remote, "GitHub", Moving), \
+                    self.assertRaisesRegex(sd_lane.LaneError, "no merged ship receipt"):
+                sd_lane.cancel(self.repo, 1, self.environ)
+        self.assertIs(sd_ship_remote.GitHub, real)
+        self.assertEqual(self.entries()[0]["status"], "prepared")
 
     def test_an_unreadable_receipt_proves_no_merge_and_blocks_no_other_cancel(self) -> None:
         """Failures: a receipt that cannot be read is no proof, so it refuses, and a pending cancel is as before."""
@@ -11554,7 +11863,7 @@ class HostedParallel(Lane):
         now = [0.0]
 
         def ship(argv: list[str], log: pathlib.Path) -> dict:
-            now[0] += sd_lane.RUN_BUDGET_SECONDS + 1
+            now[0] += sd_lane.run_budget_seconds() + 1
             return self.ship(argv, log)
         with mock.patch.object(sd_lane, "clock", lambda: now[0]):
             answer = sd_lane.run_hosted(self.environ, ship, start=self.threaded(ship))
@@ -11627,9 +11936,14 @@ class HostedParallel(Lane):
 
 class Bounds(unittest.TestCase):
     def test_an_entry_started_inside_the_budget_ends_before_the_job_limit(self) -> None:
-        """sd:3481. The longest entry seen took 64.3 minutes; the lane-run job TERMs its runner at 120."""
-        longest_seen, job_limit = 64.3 * 60, 120 * 60
-        self.assertLess(sd_lane.RUN_BUDGET_SECONDS + longest_seen + sd_lane.POST_MERGE_SECONDS, job_limit)
+        """sd:3481, sd:12683. An entry runs its gate's bound and five minutes; the lane-run job TERMs at 180
+        minutes. At every gate bound the setting reads, one claimed at the budget's end still ends first."""
+        job_limit = 180 * 60
+        for gate in (600, sd_lane.sd_lib.GATE_CHECK_SECONDS, sd_lane.sd_lib.GATE_CHECK_MAX, 10 ** 6 - 1):
+            with mock.patch.object(sd_lane.sd_lib, "core_setting", return_value=str(gate)):
+                budget = sd_lane.run_budget_seconds()
+                self.assertGreater(budget, 0, gate)
+                self.assertLess(budget + sd_lane.entry_seconds() + sd_lane.POST_MERGE_SECONDS, job_limit, gate)
 
     def test_prepare_and_merge_bounds_cover_a_gates_slot_wait(self) -> None:
         """sd:2611: the gate under them queues for up to `GATE_SLOT_SECONDS` before its check starts."""

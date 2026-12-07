@@ -57,6 +57,7 @@ from sd_db.writes import (
     add_note,
     create_build,
     create_item,
+    park,
     record_cost,
     record_state,
     resolve_note,
@@ -916,7 +917,6 @@ class EveryCheckpointWriter(unittest.TestCase):
         "bin/sd-ship": ("ship:",),
         "bin/sd_check_receipts.py": ("sd-check-receipt:",),
         "bin/sd_gate_receipts.py": ("sd-gate-receipt:",),
-        "bin/sd_lane.py": ("lane:",),
         "bin/sd_ship_dispositions.py": ("ship-adjudication:", "ship-adjudication-no-item:"),
         "bin/sd_ship_no_item.py": ("ship:", "ship-review-no-item:", "ship-review-no-item-index:",
                                    "ship-adjudication-no-item:"),
@@ -934,6 +934,8 @@ class EveryCheckpointWriter(unittest.TestCase):
         "lib/sd_db/ship.py": ("ship:",),
         # Closing an item cancels its stale failed lane entry (pack sd:8850).
         "lib/sd_db/writes.py": ("lane:",),
+        # The lane queue's own rows, which `bin/sd_lane.py` and a hotfix edit share (pack sd:12719).
+        "lib/sd_db/workflow.py": ("lane:",),
     }
 
     def sources(self):
@@ -1181,7 +1183,12 @@ class ParkCase(PruneCase):
         return item
 
     def parked_at(self, item):
-        return self.db.execute("SELECT parked_at FROM item WHERE id=?", (item,)).fetchone()[0]
+        """The time `item` parked, or None while it is not parked (sd:11275)."""
+        row = self.db.execute("SELECT status, fields FROM item WHERE id=?", (item,)).fetchone()
+        return json.loads(row["fields"])["park"]["at"] if row["status"] == "parked" else None
+
+    def parked_from(self, item):
+        return json.loads(self.db.execute("SELECT fields FROM item WHERE id=?", (item,)).fetchone()[0])["park"]["from"]
 
 
 class TheUntouchedP4(ParkCase):
@@ -1199,18 +1206,28 @@ class TheUntouchedP4(ParkCase):
 
         self.assertEqual(retention.park_untouched(self.db, now=NOW), [stale, blocked])
 
-        stamp = NOW.isoformat(timespec="seconds")
-        self.assertEqual([self.parked_at(item) for item in (stale, blocked)], [stamp, stamp])
+        self.assertEqual([self.parked_at(item) is not None for item in (stale, blocked)], [True, True])
         for item in (young, noted, p3, done, piece, dated):
             self.assertIsNone(self.parked_at(item), item)
-        # The status stays; only the park moves, with a note saying who and why.
-        self.assertEqual(self.status_of(blocked), "blocked")
+        # The status moves to parked, the one it left kept for Unpark, with a note saying who and why (sd:11275).
+        self.assertEqual((self.status_of(blocked), self.parked_from(blocked)), ("parked", "blocked"))
         note = self.db.execute("SELECT kind, session, body FROM note WHERE item=? ORDER BY id DESC LIMIT 1",
                                (stale,)).fetchone()
         self.assertEqual((note["kind"], note["session"]), ("comment", RETENTION))
         self.assertIn("untouched for 30 days", note["body"])
         # A second night finds nothing more.
         self.assertEqual(retention.park_untouched(self.db, now=NOW + timedelta(days=1)), [])
+
+    def test_an_item_with_unreadable_fields_is_skipped_not_the_whole_sweep(self):
+        """Lead review of build/sd-3003: one stale row with fields '{not json' refused its park and rolled back
+        every park of the night, before the prune wrote its report."""
+        healthy = self.seed(days=31)
+        broken = self.seed(days=31)
+        self.db.execute("UPDATE item SET fields='{not json' WHERE id=?", (broken,))
+        self.db.commit()
+        self.assertEqual(retention.park_untouched(self.db, now=NOW), [healthy])
+        self.assertIsNotNone(self.parked_at(healthy))
+        self.assertEqual(self.status_of(broken), "planning")
 
     def test_a_parked_item_leaves_the_backlog_and_stays_searchable(self):
         stale = self.seed(days=31)
@@ -1289,16 +1306,16 @@ class TheIdlePlanningItem(ParkCase):
         note = self.last_note(idle)
         self.assertEqual((note["kind"], note["session"]), ("comment", RETENTION))
         self.assertEqual(note["body"], "Parked: stale: untouched 90 days")
-        self.assertEqual(self.status_of(idle), "planning")
+        self.assertEqual((self.status_of(idle), self.parked_from(idle)), ("parked", "planning"))
         # A second run finds nothing more; the next day the exact one is past.
         self.assertEqual(retention.park_untouched(self.db, now=NOW), [])
         self.assertEqual(retention.park_untouched(self.db, now=NOW + timedelta(days=1)), [exact])
 
     def test_a_parked_item_keeps_its_stamp_and_gets_no_second_note(self):
         item = self.seed(days=200, priority=2)
-        earlier = ago(days=150)
-        self.db.execute("UPDATE item SET parked_at=? WHERE id=?", (earlier, item))
+        park(self.db, item, who="operator")
         self.db.commit()
+        earlier = self.parked_at(item)
         notes = self.db.execute("SELECT count(*) FROM note WHERE item=?", (item,)).fetchone()[0]
 
         self.assertEqual(retention.park_untouched(self.db, now=NOW), [])
@@ -1313,7 +1330,7 @@ class TheIdlePlanningItem(ParkCase):
 
         bodies = [row[0] for row in self.db.execute(
             "SELECT body FROM note WHERE item=? AND session=?", (item, RETENTION))]
-        self.assertEqual(bodies, ["Parked: P4 untouched for 30 days"])
+        self.assertEqual(bodies, ["planning -> parked by retention", "Parked: P4 untouched for 30 days"])
 
 
 if __name__ == "__main__":

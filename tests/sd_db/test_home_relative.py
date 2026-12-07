@@ -56,7 +56,7 @@ COLUMNS = {
     "item": {"key": "repo path external_id",
              "history": "fields body title",
              "none": "id kind branch status stage priority due source shipped_at created_at updated_at "
-                     "source_commit piece parked_at gate_generation ready_digest recurrence "
+                     "source_commit piece gate_generation ready_digest recurrence "
                      "recurrence_anchor recurrence_lead"},
     "judgment": {"history": "answer questions ordering changed override", "key": "location",
                  "none": "id timestamp caller stage arm pair shadow provider model primitive "

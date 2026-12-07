@@ -385,6 +385,8 @@ Workers:
 - **Keep one open bundle branch per repository**, one commit per row; rows that change the same files always group.
   Open a second pull request only for a change that moves state in steps, when the bundle is already in the lane, or for an urgent item, alone or with items of its own area.
   `--start` refuses a second open branch of the repository, naming the open one; `--into <branch>` starts a side branch that merges into it, and `--reason state-move|in-lane|urgent` opens a second one and notes why; `urgent` takes an urgent item first and only items of its area after it.
+  Exception: an item naming dashboard state or lane code (`build.STATE_CODE`: `v2/static/*.js`, `lib/sd_db/build*.py`, `retention.py`, `writing.py`, `bin/sd_lane.py`) builds alone, as its own bundle under the same repository slot; docs, skills and simple changes still bundle.
+  Why: bundles of 2-4 such items gave reviewers a large surface and failed 3-8 rounds each.
   Name every grouped row in the pull request. Where goldens exist, bless them once per bundle.
   Add a bundle's shadow columns in one schema migration, not one per feature.
   Bundling comes before parallel lanes: revisit them only when Metrics' Lane times median wait passes 30 min.
@@ -537,6 +539,7 @@ A reader that fails gives its slot to the next entry; the receipt keeps the regi
 With one ready reader, or one left after a runtime failure, that reader is the review.
 Claude's reader also gets the ranked addition: trace callers and config readers, rank by production impact.
 Skip requires none; planning, lensed and challenged reviews ask the same two readers.
+A head whose only new commits merge main into branch files asks one reader, the two primaries in turn.
 Tier selection still follows repository policy; the tier never adds a third reader.
 Complete local review before any Copilot request; [Standing authorization](#standing-authorization) holds the policy.
 A completed Copilot review must cover the merge head, or an ancestor whose diff to it touches only skippable `docs/` paths.
@@ -687,8 +690,10 @@ The reserved `sd` namespace declares these settings:
   less. It grants nothing.
 - `sd.bundle_max_low`: how many items one build bundle takes while every member reads low risk: marked
   `risk=low` in its fields, or its area averaged 0.5 blocking build rounds per item or fewer over 30 days.
-  A low item that names a file already in the bundle stops it; `risk=normal`, an item naming a `docs/work/`
-  design, or an area with no build history caps it at `sd.bundle_max`. Absence reads 8. The claim notes on
+  Low items that name one file group into one bundle of at most three; past three, or on a migration
+  (`build.MIGRATIONS`), a low item naming a file already in the bundle stops it; `risk=normal`, an item naming a `docs/work/`
+  design, or an area with no build history caps it at `sd.bundle_max`; an item naming `build.STATE_CODE`
+  builds alone, whatever the cap. Absence reads 8. The claim notes on
   each item why it joined or was left out. It grants nothing.
 - `sd.build_model`: the model every build bundle this machine claims runs its builder on, as the builder's
   `--model` takes it (`opus`, `sonnet`, `fable` or a model id). Absence runs opus, and sonnet for an
@@ -706,6 +711,7 @@ The reserved `sd` namespace declares these settings:
 - `sd.gate_load_max`: the gate queue starts a gate only while load1 is below this; `0` is no load condition.
   Below 90% CPU busy, averaged over at least the last minute and over the last few seconds, load1 and load5 read busy times cores instead.
   Absence is no load condition. `SD_GATE_LOAD_MAX` overrides it for one run. It grants nothing.
+- `sd.gate_check_seconds`: seconds one repository gate run may take, the merge gate's and `sd-review`'s check alike; unset is 7200, and a value past 9000 reads 9000, which the 180-minute lane-run job bounds.
 - `sd.gate_settle_seconds`: seconds between two gate starts, and of low load1 while load5 is high; `0` is none.
   Absence reads 45. `SD_GATE_SETTLE_SECONDS` overrides it for one run. It grants nothing.
 - `sd.fleet_owners`: comma-separated GitHub logins whose repositories `sd fleet stamp` treats as the operator's own.

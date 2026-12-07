@@ -700,11 +700,13 @@ def action_route(path, payload, *, principal, operations_backend=None, services_
     options = {"who": "dashboard", "expected_revision": revision}
     number = int(number)
     if entity == "items" and suffix is None:
+        # A bundle row's Hotfix names the bundle's items; `edit_item` takes them on a hotfix mark alone.
+        bundle = {"bundle": values.pop("bundle")} if "bundle" in values else {}
         return lambda connection: (_edit_base_row(connection, number, revision, values)
-                                   if _base_kind(connection, number) else
-                                   workflow.edit_item(connection, number, values, **options))
+                                   if _base_kind(connection, number) and not bundle else
+                                   workflow.edit_item(connection, number, values, **options, **bundle))
     if entity == "items" and suffix == "/status":
-        if set(values) - {"status", "reason", "resolve_actions"} or "status" not in values:
+        if set(values) - {"status", "reason", "resolve_actions", "restore"} or "status" not in values:
             raise ValueError("A status and optional reason are required.")
         named = _shown_followups(values)
 
@@ -715,7 +717,8 @@ def action_route(path, payload, *, principal, operations_backend=None, services_
                 if named is not None:
                     _refuse_unseen(connection, number, revision, named)
                 return workflow.change_status(connection, number, values["status"],
-                                              reason=values.get("reason") or None, followups=named, **options)
+                                              reason=values.get("reason") or None, followups=named,
+                                              restore=values.get("restore"), **options)
         return move
     if entity == "items" and suffix == "/notes":
         if set(values) - {"body", "kind"} or "body" not in values:
@@ -1127,7 +1130,7 @@ class Dashboard(BaseHTTPRequestHandler):
                 # picker response. Full note history stays on the item page.
                 return self._json(200, {
                     "item": {key: state["item"][key]
-                             for key in ("id", "title", "kind", "status", "repo", "parked_at")},
+                             for key in ("id", "title", "kind", "status", "repo")},
                     "revision": state["revision"],
                 })
             body = route(connection, path, parameters, now=self.clock())
@@ -1395,6 +1398,10 @@ class Dashboard(BaseHTTPRequestHandler):
                     invalidate = getattr(kept, "invalidate", None)
                     if invalidate is not None:
                         invalidate()
+                # Queue's shared document too: an item edit moves a lane entry and its revision (sd:12719).
+                from . import queue_screen
+
+                queue_screen.forget()
         except (workflow.MissingItem, workflow.MissingNote) as problem:
             return self._json(404, {"error": str(problem)})
         except workflow.StaleItem as problem:

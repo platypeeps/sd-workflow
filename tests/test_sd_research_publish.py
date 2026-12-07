@@ -3115,7 +3115,7 @@ class PieceTests(Fixture):
                 self.assertFalse(PUBLISH.QUEUE.exists())
 
     def test_a_parked_piece_queues_nothing(self) -> None:
-        self.connection.execute("UPDATE item SET parked_at = '2026-11-01T00:00:00Z' WHERE id = ?", (self.item,))
+        self.connection.execute("UPDATE item SET status = 'parked', fields = json_set(COALESCE(fields, '{}'), '$.park', json_object('from', status, 'at', '2026-11-01T00:00:00Z')) WHERE id = ?", (self.item,))
         self.connection.commit()
         self.assertEqual(PUBLISH.enqueue_pieces(self.connection), [])
         self.assertFalse(PUBLISH.QUEUE.exists())
