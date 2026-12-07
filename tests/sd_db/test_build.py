@@ -4634,6 +4634,38 @@ class StaleClaims(Case):
         add_note(self.db, commented, "comment", f"Saw {self.PULL}", session="lead")
         self.assertEqual(self.release(), [decided, commented])
 
+    def test_a_claim_that_waits_on_an_open_item_keeps_it(self):
+        """sd:12089: an item waiting on another's pull request names it in `blocked_by`; ready would offer work
+        that cannot start, so the claim holds until the item it waits on is done."""
+        other = self.item()
+        waiting = self.item(fields={"blocked_by": [other]})
+        transition(self.db, waiting, "in_progress", who="build")
+        self.assertEqual(self.release(), [])
+        self.assertEqual(self.statuses([waiting]), ["in_progress"])
+        transition(self.db, other, "done", who="operator", reason="merged")
+        self.assertEqual(self.release(), [waiting], "a done item holds nothing")
+
+    def test_a_claim_that_waits_only_on_a_queued_ride_is_released_and_builds_with_it(self):
+        """Lane review of sd:12374: a queued written design rides its dependent's bundle (`_riding`), and a
+        design leads no build, so a claim it held stranded the code: pickup reads only ready items. The claim
+        reads the press's rule; a parked ride still holds it."""
+        design = self.item(fields={"work_kind": "design"})
+        [run] = build.queue(self.db, [design], who="operator")
+        self.db.execute("UPDATE build SET status = 'done' WHERE id = ?", (run["id"],))
+        add_note(self.db, design, "comment", "Design:\n\nProblem: x", session="draft:fixture")
+        [ride] = build.queue(self.db, [design], who="operator")
+        self.assertEqual(ride["scope"], build.SCOPE)
+        code = self.item(fields={"blocked_by": [design]})
+        transition(self.db, code, "in_progress", who="build")
+        workflow.edit_item(self.db, design, {"parked": True}, who="operator", park_reason="hold")
+        self.assertEqual(self.release(), [], "a parked ride holds its dependent")
+        workflow.edit_item(self.db, design, {"parked": False}, who="operator")
+        self.assertEqual(self.release(), [code])
+        build.queue(self.db, [code], who="operator")
+        bundle = self.claim()
+        self.assertEqual(sorted(member["item"] for member in build.run(self.db, bundle["id"])["members"]),
+                         sorted([code, design]))
+
     def test_an_item_with_no_repository_or_a_non_build_kind_stays(self):
         loose = create_item(self.db, kind="task", title="Loose", repo=None, status="in_progress")
         idea = self.item(kind="idea", status="in_progress")
