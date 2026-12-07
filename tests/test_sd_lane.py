@@ -10538,6 +10538,21 @@ class RetryMoved(SharedQueue):
 class CancelMerged(SharedQueue):
     """sd:5743. `lane cancel` clears a prepared entry whose head a ship receipt shows merged; nothing else changes."""
 
+    def setUp(self) -> None:
+        """GitHub answers no read unless a test fakes one (`github`): the closed-PR fallback never runs `gh`."""
+        super().setUp()
+        import sd_ship_remote
+
+        class Offline:
+            def __init__(self, *args: Any) -> None:
+                self.prefix, self.repository = "repos/example/pack", "example/pack"
+
+            def api(self, path: str) -> Any:
+                raise RuntimeError("no GitHub in this test")
+        patcher = mock.patch.object(sd_ship_remote, "GitHub", Offline)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def prepared(self) -> str:
         """Item 1 enqueued without merge authority from its own worktree, run to `prepared`; its queued head."""
         tree, [head] = self.committed("topic-1", "work")
@@ -10563,6 +10578,19 @@ class CancelMerged(SharedQueue):
         self.merged_receipt("topic-1", 1, git(tree, "rev-parse", "HEAD"))
         self.assertEqual(sd_lane.cancel(self.repo, 1, self.environ)["status"], "cancelled")
         self.assertEqual(self.entries()[0]["expected_head"], head)
+
+    def test_a_refusal_runs_no_live_gh(self) -> None:
+        """Lane review of sd:12634: the closed-PR fallback reads GitHub; a refusal test stubs it, never `gh` on PATH."""
+        self.prepared()
+        bin_dir = self.tmp / "gh-bin"
+        bin_dir.mkdir()
+        marker = self.tmp / "gh-ran"
+        (bin_dir / "gh").write_text(f"#!/bin/sh\ntouch '{marker}'\nexit 1\n")
+        (bin_dir / "gh").chmod(0o755)
+        with mock.patch.dict(os.environ, {"PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}"}), \
+                self.assertRaises(sd_lane.LaneError):
+            sd_lane.cancel(self.repo, 1, self.environ)
+        self.assertFalse(marker.exists(), "a refusal test ran the live gh")
 
     def test_a_prepared_entry_without_a_merged_receipt_holding_its_head_is_refused(self) -> None:
         """Evidence: no receipt, a dispatch only, another item's receipt, and a merge of other work each refuse."""
