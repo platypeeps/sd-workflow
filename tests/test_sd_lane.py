@@ -620,6 +620,29 @@ class Enqueue(Lane):
         self.mark_hot(items[0], mark="off")
         self.assertEqual(self.pending(), [(items[2], None), (items[0], None), (items[1], None)])
 
+    def test_two_index_slots_are_read_together_in_the_order_their_marks_were_saved(self) -> None:
+        """Round 7 of sd:12771's review: before the anchor, B was marked Hot, then A; both saved the index 1 and
+        the queue stood [B, A, C]. The conversion read B's index against the ordinary rows only, and A, hot since,
+        was not one: B's anchor named C, and A then B cleared gave [A, C, B]. The marks are undone newest first."""
+        self.assertEqual(self.mixed_marks(3, "+1 +0 1=1 0=1 -0 -1"), [(number, None) for number in range(3)])
+        self.setUp()
+        self.assertEqual(self.mixed_marks(4, "+3 +1 +2 3=3 1=2 2=3 -1 -3 -2"), [(number, None) for number in range(4)])
+
+    def test_an_index_slot_never_names_the_entry_being_added(self) -> None:
+        """Round 7, the same class: B holds the index 1; A, ahead of it then, left the queue. The conversion ran
+        with the entry being added, C, already in the list and named it in B's anchor: Off gave [C, B]."""
+        items = self.register_items(3)
+        queue = self.store()
+        for number, item in enumerate(items[:2]):
+            sd_lane.add_entry(queue, {"id": f"p{number}", "status": "pending", "item": item, "branch": f"b{item}"})
+        self.mark_hot(items[1])
+        self.index_slot(queue, items[1], 1)
+        sd_lane.update(queue, lambda entries: [row.update(status="cancelled") for row in entries
+                                               if row["item"] == items[0]])
+        sd_lane.add_entry(queue, {"id": "p2", "status": "pending", "item": items[2], "branch": f"b{items[2]}"})
+        self.mark_hot(items[1], mark="off")
+        self.assertEqual(self.pending(), [(items[1], None), (items[2], None)])
+
     def index_slot(self, queue: Any, item: int, slot: int) -> None:
         """Give `item`'s entry the slot a mark saved before the anchor: its index among the pending entries."""
         sd_lane.update(queue, lambda entries: [row.update(hotfix_slot=slot) for row in entries

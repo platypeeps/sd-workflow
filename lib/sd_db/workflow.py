@@ -215,7 +215,10 @@ def place_marked(connection: sqlite3.Connection, entries: list[dict[str, Any]], 
     entry is pending (`_replace_lane_entries`); both pass the hub's enqueue `order`. A hot entry goes behind
     the hot entries that lead (`place_hot`); one no longer hot goes back to the slot it left, or with none
     recorded among the ordinary entries by that order (`place_unmarked`). A read that fails raises."""
-    _anchor_index_slots(_pending_order(entries))  # against the marks the queue was placed by, before this edit
+    # Against the marks the queue was placed by, before this edit, and without an entry being added, which the
+    # hub has not taken yet (`order`) and no index counted.
+    _anchor_index_slots([row for row in _pending_order(entries)
+                         if row is not entry or order is None or str(row.get("id")) in order])
     pending = [row for row in entries if row.get("status") == "pending"]
     ids = sorted({item for row in pending if type(item := row.get("item")) is int})
     marks = {row["id"]: mark for row in connection.execute(
@@ -263,17 +266,26 @@ def _anchor(rows: list[dict[str, Any]], entry: dict[str, Any], order: dict[str, 
 
 
 def _anchor_index_slots(rows: list[dict[str, Any]]) -> None:
-    """Save each pending row's slot saved as an index as an anchor: the first ordinary rows, as many as the
-    index less the hot rows leading it now, which led when it was saved. Read once, at the first placement
-    after the upgrade, while the index still counts the queue the operator set, so no later mark makes it stale
-    (sd:12771)."""
-    # ponytail: marks that overlapped before the upgrade can leave an index that counted a hot row cleared since;
-    # nothing records which, so that rare queue may come back one place off.
-    for at, row in enumerate(rows):
-        if type(slot := row.get(HOTFIX_SLOT)) is not int:
-            continue
-        count = max(0, slot - sum(1 for held in rows[:at] if held.get(HOTFIX)))
-        row[HOTFIX_SLOT] = [held.get("id") for held in rows if held is not row and not held.get(HOTFIX)][:count]
+    """Save each pending row's slot saved as an index as an anchor: the rows ahead of it in the queue with every
+    mark undone. The hot rows lead in the order their marks were saved, so the marks are undone newest first:
+    each row goes back to its index in the queue as it then stands, which is the queue its index counted; one
+    that holds an anchor goes behind the last of it. Read once, at the first placement after the upgrade, so no
+    later mark makes the index stale (sd:12771)."""
+    # ponytail: an entry that left the queue, or a move, since a mark leaves its index one place off; nothing
+    # records either, and only marks saved before the anchor hold an index.
+    if not any(type(row.get(HOTFIX_SLOT)) is int for row in rows):
+        return
+    unmarked = list(rows)
+    for row in reversed([row for row in rows if row.get(HOTFIX)]):
+        if type(slot := row.get(HOTFIX_SLOT)) is int:
+            unmarked.remove(row)
+            unmarked.insert(max(0, slot), row)
+        elif type(slot) is list:
+            unmarked.remove(row)
+            unmarked.insert(max([0, *(at + 1 for at, held in enumerate(unmarked) if held.get("id") in slot)]), row)
+    for row in rows:
+        if type(row.get(HOTFIX_SLOT)) is int:
+            row[HOTFIX_SLOT] = [held.get("id") for held in unmarked[:unmarked.index(row)]]
 
 
 def _pending_order(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
