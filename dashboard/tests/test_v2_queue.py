@@ -2162,7 +2162,10 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         # Pack sd:7383: the native title names the count and the meaning; the aria-label stays.
         out = self.run_view("open('system'); R.html = ELS.queue.html;")
         titles = re.findall(r'<span class="pip[^"]*" title="([^"]*)">', self.repo_detail(out["R"]["html"], "system")[2])
-        self.assertEqual(titles, [f"{n} {self.BOX[k]}" for n, k in zip((1, 0, 0, 3, 2, 2, 4, 0, 0), self.BOX, strict=True)])
+        want = [f"{n} {self.BOX[k]}" for n, k in zip((1, 1, 0, 3, 2, 1, 4, 0, 0), self.BOX, strict=True)]
+        # sd:12787: item 5, prepared, waits on the operator's review.
+        want[1] = "1 review: pull requests waiting on a review, 1 on you, 0 on reviewers"
+        self.assertEqual(titles, want)
 
     def test_each_repo_row_counts_working_merging_next_blocked_review_and_suggested_in_six_boxes(self):
         # pack sd:7470: merging is the leftmost box (operator 2026-11-04).
@@ -2175,10 +2178,12 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         out = self.run_view("R.closed = ELS.queue.html; press('ended'); press('suggested'); open('system');"
                             " R.open = ELS.queue.html; R.tally = ELS['queue-tally'].html;")
         # Pack sd:7383: each box also carries its count and meaning in its title.
-        system = ' aria-label="1 merging, 0 review, 0 building, 3 working, 2 next, 2 blocked, 4 suggested, 0 advisory, 0 parked"', \
-            (f'<span class="pip on" title="1 {self.BOX["merging"]}">1</span><span class="pip" title="0 {self.BOX["review"]}">0</span>'
+        # sd:12787: item 5, prepared, waits on the operator's review: review, not blocked.
+        system = ' aria-label="1 merging, 1 review, 0 building, 3 working, 2 next, 1 blocked, 4 suggested, 0 advisory, 0 parked"', \
+            (f'<span class="pip on" title="1 {self.BOX["merging"]}">1</span>'
+             '<span class="pip caution" title="1 review: pull requests waiting on a review, 1 on you, 0 on reviewers">1</span>'
              f'<span class="pip" title="0 {self.BOX["building"]}">0</span><span class="pip on" title="3 {self.BOX["working"]}">3</span>'
-             f'<span class="pip on" title="2 {self.BOX["next"]}">2</span><span class="pip warn" title="2 {self.BOX["blocked"]}">2</span>'
+             f'<span class="pip on" title="2 {self.BOX["next"]}">2</span><span class="pip warn" title="1 {self.BOX["blocked"]}">1</span>'
              f'<span class="pip on" title="4 {self.BOX["suggested"]}">4</span><span class="pip" title="0 {self.BOX["advisory"]}">0</span>'
              f'<span class="pip" title="0 {self.BOX["parked"]}">0</span>')
         alpha = ' aria-label="0 merging, 0 review, 1 building, 0 working, 0 next, 0 blocked, 0 suggested, 0 advisory, 0 parked"', \
@@ -2191,7 +2196,7 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
             for key, want in (("system", system), ("alpha", alpha)):
                 extra, attrs, body = self.repo_detail(html, key)
                 self.assertEqual((extra, attrs, re.sub(r"</?button[^>]*>", "", body)), (" pipe", *want))
-        self.assertEqual(re.sub(r"<[^>]*>", "", self.repo_detail(out["R"]["closed"], "system")[2]), "100322400", "the text tally is gone")
+        self.assertEqual(re.sub(r"<[^>]*>", "", self.repo_detail(out["R"]["closed"], "system")[2]), "110321400", "the text tally is gone")
         self.assertRegex(out["R"]["tally"], r"<span>\d+ working</span>", "the page's tally stays")
 
     def test_the_boxes_recount_on_the_30_s_read_and_on_a_read_after_a_build_starts(self):
@@ -2218,7 +2223,7 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         lanes = queue_screen.document(self.connection, now=NOW)
         lanes["problems"] = [{"repo": "/repos/alpha", "key": "/repos/alpha", "error": "no checkout on this machine"}]
         read = self.run_view("R.html = ELS.queue.html;", answers={"/api/queue": [200, lanes]})["R"]["html"]
-        self.assertIn('<span class="pip warn" title="2 blocked', self.repo_detail(read, "system")[2])
+        self.assertIn('<span class="pip warn" title="1 blocked', self.repo_detail(read, "system")[2])
         self.assertEqual(self.repo_detail(read, "alpha")[1:], ("", '<span class="g-unknown" aria-hidden="true">▨</span> lane not read'))
         unread = self.run_view("R.html = ELS.queue.html;", answers={"/api/queue": [502, {"error": "down"}]})["R"]["html"]
         for key in ("system", "alpha"):
@@ -2374,8 +2379,8 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
 
     def test_the_adv_box_opens_exactly_the_rows_it_counts(self):
         """sd:11198 review: the box counted /api/tasks' advisory tasks and opened only rows another filter had
-        drawn, so it promised 2 and opened none. Each open advisory task is one advisory row, as a parked task is:
-        hidden or shown, suggested or not, in the lane or not; an idea kind, a done one or one with no repo is none."""
+        drawn, so it promised 2 and opened none. Each open advisory task is one advisory row, as a parked task is,
+        hidden or shown, unless another box holds it (sd:12787); an idea kind, a done one or one with no repo is none."""
         from sd_dashboard import tasks_screen
         made = [self.item(f"Advisory {n}", kind="task", priority=4, repo=str(self.checkout)) for n in (1, 2)]
         made.append(self.item("Advisory idea", kind="idea", priority=4, repo=str(self.checkout)))
@@ -2535,7 +2540,7 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
                            out["R"]["html"], re.S)
         self.assertEqual(found, [("60", "ready · P1"), ("80", "planned for 2026-09-20 · P2 · planning"),
                                  ("81", "unscheduled P0 · planning"), ("82", "unscheduled · ready")])
-        self.assertIn('aria-label="1 merging, 0 review, 0 building, 3 working, 2 next, 2 blocked, 4 suggested, 0 advisory, 0 parked"', out["R"]["html"])
+        self.assertIn('aria-label="1 merging, 1 review, 0 building, 3 working, 2 next, 1 blocked, 4 suggested, 0 advisory, 0 parked"', out["R"]["html"])
         self.assertEqual(out["R"]["build"], "a build takes a ready task; this one is planning")
 
     def test_suggested_leaves_out_an_item_with_no_repo_so_no_unassociated_group_shows(self):
@@ -2683,7 +2688,7 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         self.assertNotIn('data-run="r1"', out["R"]["alpha"])
         self.assertIn('data-pr="7"', out["R"]["alpha"])
         self.assertNotIn('data-type="working"', out["R"]["alpha"], "its build draws no runner row either")
-        self.assertIn("<span>1 PR review: 0 on you, 1 on reviewers</span>", out["R"]["tally"])
+        self.assertIn("<span>2 PR review: 1 on you, 1 on reviewers</span>", out["R"]["tally"], "item 5's prepared entry too")
         self.assertEqual(self.repo_detail(out["R"]["alpha"], "alpha")[1],
                          ' aria-label="0 merging, 1 review, 0 building, 0 working, 0 next, 0 blocked, 0 suggested, 0 advisory, 0 parked"')
         # A run with a member that does not wait on a PR keeps its row, unless its pull is that PR row's (sd:9114).
@@ -2786,8 +2791,9 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         # Review of sd:9761: the hidden cancelled entry shares the drawn one's id; its Details must not replace it.
         self.assertIn("Lane entry · blocked", out["R"]["details"])
 
-    def test_a_run_not_in_the_lane_keeps_its_row_beside_its_items_pr_wait(self):
-        """sd:9022 review: a builder fixing an open PR's review is working, not waiting; its row and Cancel stay."""
+    def test_a_run_not_in_the_lane_is_its_items_row_in_place_of_its_pr_wait(self):
+        """sd:9022 review: a builder fixing an open PR's review is working, not waiting; its row and Cancel stay.
+        sd:12787: it is that row alone, which offers Open PR; the PR wait is no second row."""
         lanes = queue_screen.document(self.connection, now=NOW)
         lanes["prs"] = {"error": "", "rows": [
             {"item": 7, "title": "Seven", "repo": "/repos/alpha", "url": "https://github.com/example/alpha/pull/7",
@@ -2799,12 +2805,70 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
                                     answers={"/api/queue": [200, lanes],
                                              "/api/queue/builds?show=all": [200, {**self.BUILDS, "runs": [run]}]})
                 self.assertIn('data-run="r1"', out["R"]["alpha"])
-                self.assertIn('data-pr="7"', out["R"]["alpha"])
+                self.assertNotIn('data-pr="7"', out["R"]["alpha"])
+                self.assertIn('aria-label="Open the pull request of run r1 on GitHub"', out["R"]["alpha"])
         team = {**self.BUILDS["runs"][0], "run": "t1", "teammate": True, "state": "working", "step": "building"}
         out = self.run_view("open('alpha'); R.alpha = ELS.queue.html;",
                             answers={"/api/queue": [200, lanes],
                                      "/api/queue/builds?show=all": [200, {**self.BUILDS, "runs": [team]}]})
         self.assertIn('data-run="t1"', out["R"]["alpha"])
+
+    def test_a_build_row_that_stands_for_an_items_pr_wait_keeps_its_open_pr_link(self):
+        """sd:12787 review: a queued or blocked build, or a run naming no pull, took an item whose PR waits, and
+        the PR row was the Queue's only Open PR link. The build's row now carries the wait's link."""
+        url = "https://github.com/example/alpha/pull/77"
+        lanes = queue_screen.document(self.connection, now=NOW)
+        lanes["prs"] = {"error": "", "rows": [
+            {"item": 77, "title": "Waits", "repo": "/repos/alpha", "url": url, "lane": "awaiting_you", "on": "you",
+             "since": NOW, "waited": 60}]}
+        queued = {**self.RUNNER["live"][1], "id": 771, "item": 77, "repo": "/repos/alpha"}
+        blocked = {"id": 772, "lead": 772, "item": 77, "title": "Waits", "repo": "/repos/alpha", "why": "build run ended",
+                   "since": NOW, "retry": {"allowed": True, "reason": ""}, "cancel": {"allowed": True, "reason": ""}}
+        run = {**self.BUILDS["runs"][0], "pull": "", "items": [{"item": 77, "build": 77, "status": "running", "title": "Waits"}]}
+        cases = {"queued": {"/api/queue/runner": [200, {"live": [queued]}]},
+                 "blocked": {"/api/queue/runner": [200, {"live": [], "blocked": [blocked]}]},
+                 "run": {"/api/queue/builds?show=all": [200, {**self.BUILDS, "runs": [run]}]}}
+        for case, extra in cases.items():
+            with self.subTest(case=case):
+                out = self.run_view("open('alpha'); R.alpha = ELS.queue.html;", answers={"/api/queue": [200, lanes], **extra})
+                rows = [tr for tr in out["R"]["alpha"].split('<tr class="child"')[1:] if "#77 " in tr]
+                self.assertEqual(len(rows), 1, rows)
+                self.assertNotIn('data-pr="77"', rows[0])
+                self.assertEqual(rows[0].count(f'href="{url}"'), 1, rows[0])
+
+    def test_a_plain_click_on_an_open_pr_link_in_a_selectable_row_opens_it(self):
+        """sd:12787 review round 2: a run or lane entry row is selectable (data-id), and the row's click handler
+        cancelled a plain click on any link in it, so the Open PR link the row carries in place of the PR row opened
+        nothing. A link that opens a new tab is left to the browser; an item link still selects its row."""
+        click = ("const hit = (id, a) => { const e = { prevented: false, preventDefault() { this.prevented = true; },"
+                 " target: { closest: s => s === 'a' ? a : s === 'tr[data-id]' ? { dataset: { id } } : null } };"
+                 " ELS.queue.listeners.click[0](e); return [e.prevented, new URLSearchParams(location.search).get('row')]; };")
+        entry = f"entry:{self.checkout}:12"
+        self.doc["builders"] = {"rows": [self.BUILDS["runs"][0]], "error": ""}  # Today lists the run, so its row selects
+        out = self.run_view(click + f" open('alpha'); R.item = hit('run:r1', {{ target: '' }}); R.shot = hit('{entry}', {{ target: '_blank' }});"
+                            f" R.other = hit('{entry}', {{ target: '' }}); R.pr = hit('run:r1', {{ target: '_blank' }});")
+        self.assertEqual(out["R"]["item"], [True, "run:r1"], "an item link still selects the row")
+        self.assertEqual(out["R"]["shot"], [False, "run:r1"], "a lane entry row's link opens and selects nothing")
+        self.assertEqual(out["R"]["other"], [True, entry])
+        self.assertEqual(out["R"]["pr"], [False, entry], "Open PR on a run row opens and selects nothing")
+
+    def test_a_row_that_stands_for_two_pr_waits_of_an_item_links_both(self):
+        """sd:12787 review round 2: an item with two open pull requests drew two PR rows; the build or prepared
+        entry that takes the item carried one link and dropped the other pull's only one."""
+        def wait(item, repo, number):
+            return {"item": item, "title": "Waits", "repo": repo, "url": f"https://github.com/example/x/pull/{number}",
+                    "lane": "awaiting_you", "on": "you", "since": NOW, "waited": 60}
+        lanes = queue_screen.document(self.connection, now=NOW)
+        lanes["prs"] = {"error": "", "rows": [wait(77, "/repos/alpha", 1), wait(77, "/repos/alpha", 2), wait(77, "/repos/alpha", 2),
+                                              wait(5, self.SYSTEM, 3), wait(5, self.SYSTEM, 4)]}
+        queued = {**self.RUNNER["live"][1], "id": 771, "item": 77, "repo": "/repos/alpha"}
+        out = self.run_view("open('alpha'); R.alpha = ELS.queue.html; open('system'); R.system = ELS.queue.html;",
+                            answers={"/api/queue": [200, lanes], "/api/queue/runner": [200, {"live": [queued]}]})
+        for html, item, pulls in ((out["R"]["alpha"], 77, (1, 2)), (out["R"]["system"], 5, (3, 4))):
+            rows = [tr for tr in html.split('<tr class="child"')[1:] if f"#{item} " in tr]
+            self.assertEqual(len(rows), 1, rows)
+            for number in pulls:
+                self.assertEqual(rows[0].count(f'href="https://github.com/example/x/pull/{number}"'), 1, (item, number))
 
     def test_a_queued_satellite_build_names_why_its_dispatcher_claims_nothing(self):
         """Review round 5: a queued build the hub leaves queued shows the satellite's reason on its row."""
@@ -2872,7 +2936,7 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         self.assertIn('<span class="sr">waiting · </span>blocked', rows["44"])
         self.assertIn("<b>blocked: PR</b> · on reviewers · waited 2h 1m", rows["44"])
         self.assertEqual(out["R"]["kids"].count("working"), 2, "the lane builders stay; the live item is gone")
-        self.assertIn('aria-label="1 merging, 2 review, 0 building, 2 working, 2 next, 2 blocked, 0 suggested, 0 advisory, 0 parked"', html)
+        self.assertIn('aria-label="1 merging, 3 review, 0 building, 2 working, 2 next, 1 blocked, 0 suggested, 0 advisory, 0 parked"', html)
 
     def test_an_unlinked_pull_request_row_says_approx_and_draft(self):
         """sd:8116: a draft and an approximate wait say so on the row."""
@@ -2909,8 +2973,9 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         self.assertEqual(self.repo_detail(out["R"]["closed"], "solo")[1],
                          ' aria-label="0 merging, 0 review, 0 building, 0 working, 0 next, 0 blocked, 0 suggested, 0 advisory, 0 parked"')
         self.assertIn("<b>PR not read for a day</b>", out["R"]["open"])
-        self.assertNotIn("PR review", out["R"]["tally"])
-        self.assertIn("<span>2 blocked</span>", out["R"]["tally"], "only the fixture's two lane rows count")
+        self.assertIn("<span>1 PR review: 1 on you, 0 on reviewers</span>", out["R"]["tally"], "item 5's prepared entry alone")
+        self.assertIn("<span>1 blocked</span>", out["R"]["tally"],
+                      "item 4's skipped entry; item 5 counts in PR review alone (sd:12787)")
 
     def test_pr_review_waits_count_split_on_you_and_on_reviewers(self):
         # pack sd:8005 (operator 2026-11-07): PR waits folded into the blocked box and the tally with lane failures.
@@ -2929,7 +2994,8 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         self.assertIn('<span class="pip caution" title="3 review: pull requests waiting on a review, 1 on you, 2 on reviewers">3</span>', system)
         self.assertIn('<td class="num"></td>', system, "the review box says it; the num cell repeats nothing")
         out = self.run_view("R.tally = ELS['queue-tally'].html;")
-        self.assertNotIn("PR review", out["R"]["tally"], "no PR wait, no count")
+        self.assertIn("<span>1 PR review: 1 on you, 0 on reviewers</span>", out["R"]["tally"],
+                      "no PR wait: item 5's prepared entry alone (sd:12787)")
 
     def test_the_tally_counts_in_the_boxes_order_then_pr_waits_then_parked(self):
         """sd:11499 (operator 2026-12-01): the tally above the table reads as a repo row's boxes do, left to right
@@ -3068,7 +3134,7 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         out = self.run_view(self.TILE + " open('system'); R.html = ELS.queue.html; tile('system', 'parked');"
                             " R.tiled = ELS.queue.html;", answers=answers)
         _, attrs, _ = self.repo_detail(out["R"]["html"], "system")
-        self.assertIn(" 2 blocked,", attrs, "the fixture's two blocked rows, not the parked item's")
+        self.assertIn(" 1 blocked,", attrs, "the fixture's skipped row, not the parked item's")
         self.assertNotIn('data-asg-row="90"', out["R"]["html"])
         self.assertNotIn(f'data-id="entry:{self.checkout}:{made}"', out["R"]["html"])
         def row(item):
@@ -3091,7 +3157,7 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
                                   "show": False, "error": ""}
         out = self.run_view("open('system'); R.html = ELS.queue.html;", answers=answers)
         _, attrs, _ = self.repo_detail(out["R"]["html"], "system")
-        self.assertIn(" 2 blocked,", attrs, "the fixture's two blocked rows, not the hidden parked item's")
+        self.assertIn(" 1 blocked,", attrs, "the fixture's skipped row, not the hidden parked item's")
         self.assertIn(" 0 parked", attrs)
         self.assertNotIn('data-asg-row="90"', out["R"]["html"])
         self.assertNotIn(f'data-id="entry:{self.checkout}:{made}"', out["R"]["html"])
@@ -3259,15 +3325,69 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         self.assertIn('data-tile="parked"', cell)
         self.assertEqual(out["R"]["kids"], ["parked"])
 
-    def test_a_parked_task_with_an_open_pr_is_still_in_its_parked_box(self):
+    def test_a_parked_task_with_an_open_pr_is_its_pr_row_alone(self):
+        # sd:12787 (operator 2026-12-06): one row per item, in the box of its current state: the PR wait.
         made, answers = self.parked_answers(self.checkout)
         lanes = queue_screen.document(self.connection, now=NOW)
         answers["/api/queue"] = [200, lanes]
         lanes["prs"] = {"error": "", "rows": [
             {"item": made, "title": "Waits", "repo": str(self.checkout), "url": "https://github.com/example/system/pull/9",
              "lane": "awaiting_you", "on": "you", "since": "2026-09-06T11:00:00+00:00", "waited": 3600}]}
-        out = self.run_view(self.TILE + " tile('system', 'parked'); R.kids = kids();", answers=answers)
-        self.assertIn("parked", out["R"]["kids"])
+        out = self.run_view(self.TILE + " R.html = ELS.queue.html; tile('system', 'parked'); R.kids = kids();"
+                            " tile('system', 'review'); R.review = ELS.queue.html;", answers=answers)
+        self.assertNotIn("parked", out["R"]["kids"])
+        self.assertIn(" 0 parked", self.repo_detail(out["R"]["html"], "system")[1])
+        self.assertIn(f'data-pr="{made}"', out["R"]["review"])
+
+    def test_a_parked_items_blocked_rows_keep_their_controls_beside_its_pr_wait(self):
+        """sd:12787 review: a parked item's blocked build or failed lane entry moved aside to its Parked row, and its
+        PR wait then took the item, so no Parked row was drawn and Retry and Cancel were lost. Each is its own row,
+        with its controls and its Open PR link; no PR row and no Parked row beside it."""
+        built, _ = self.parked_answers(self.checkout)
+        made, answers = self.parked_answers(self.checkout)
+        self.list(self.entries() + [{"item": made, "title": "Set aside", "status": "failed", "step": "prepare",
+                                     "reason": "gate failed", "finished_at": NOW}])
+        asg = {"id": 90, "lead": 90, "item": built, "title": "Set aside", "repo": str(self.checkout),
+               "why": "build run ended", "since": NOW, "retry": {"allowed": True, "reason": ""},
+               "cancel": {"allowed": True, "reason": ""}}
+        answers["/api/queue/runner"] = [200, {**self.RUNNER, "blocked": [asg]}]
+        lanes = queue_screen.document(self.connection, now=NOW)
+        answers["/api/queue"] = [200, lanes]
+        lanes["prs"] = {"error": "", "rows": [
+            {"item": i, "title": "Waits", "repo": str(self.checkout), "url": f"https://github.com/example/system/pull/{i}",
+             "lane": "awaiting_you", "on": "you", "since": "2026-09-06T11:00:00+00:00", "waited": 3600}
+            for i in (built, made)]}
+        out = self.run_view(self.TILE + " R.html = ELS.queue.html; tile('system', 'parked'); R.kids = kids();"
+                            " tile('system', 'blocked'); R.blocked = ELS.queue.html;", answers=answers)
+        self.assertNotIn("parked", out["R"]["kids"])
+        self.assertIn(" 0 parked", self.repo_detail(out["R"]["html"], "system")[1])
+        build = out["R"]["blocked"].split('data-asg-row="90"')[1].split("</tr>")[0]
+        self.assertIn('data-asg="retry" data-id="90"', build)
+        self.assertIn('data-asg="cancel" data-id="90"', build)
+        self.assertIn(f"https://github.com/example/system/pull/{built}", build)
+        entry = out["R"]["blocked"].split(f'data-id="entry:{self.checkout}:{made}"')[1].split("</tr>")[0]
+        self.assertIn(f'data-act="retry" data-item="{made}"', entry)
+        self.assertIn(f"https://github.com/example/system/pull/{made}", entry)
+        for i in (built, made):
+            self.assertNotIn(f'data-pr="{i}"', out["R"]["blocked"])
+
+    def test_a_parked_items_blocked_build_keeps_its_controls_beside_a_live_build_of_it(self):
+        """sd:12787 review, the same class: a live build row took the parked item first, so the blocked build moved
+        aside to a Parked row that was never drawn. The blocked build stays its own row with Retry and Cancel."""
+        built, answers = self.parked_answers(self.checkout)
+        asg = {"id": 90, "lead": 90, "item": built, "title": "Set aside", "repo": str(self.checkout),
+               "why": "build run ended", "since": NOW, "retry": {"allowed": True, "reason": ""},
+               "cancel": {"allowed": True, "reason": ""}}
+        live = {"id": 91, "item": built, "title": "Set aside", "repo": str(self.checkout), "role": "builder",
+                "provider": "claude", "status": "queued", "lane": "serial", "queued_at": NOW, "started": None,
+                "ended": None}
+        answers["/api/queue/runner"] = [200, {**self.RUNNER, "live": self.RUNNER["live"] + [live], "blocked": [asg]}]
+        out = self.run_view(self.TILE + " R.html = ELS.queue.html; tile('system', 'parked'); R.kids = kids();"
+                            " tile('system', 'blocked'); R.blocked = ELS.queue.html;", answers=answers)
+        self.assertNotIn("parked", out["R"]["kids"])
+        build = out["R"]["blocked"].split('data-asg-row="90"')[1].split("</tr>")[0]
+        self.assertIn('data-asg="retry" data-id="90"', build)
+        self.assertIn('data-asg="cancel" data-id="90"', build)
 
     def test_a_parked_row_names_its_type_parked(self):
         made, answers = self.parked_answers(self.checkout)
@@ -3353,7 +3473,7 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
                             " showAll('system'); R.shown = kids(); R.html = ELS.queue.html;")
         self.assertEqual(out["R"]["again"], out["R"]["all"])
         self.assertIn("system:true", out["R"]["repos"], "the second click clears the filter, not the repo")
-        self.assertEqual(out["R"]["blocked"], ["blocked", "blocked"])
+        self.assertEqual(out["R"]["blocked"], ["blocked"], "item 5, prepared, is in review (sd:12787)")
         self.assertEqual(out["R"]["shown"], out["R"]["all"])
         self.assertNotIn("data-tile-clear", out["R"]["html"])
 
@@ -3420,6 +3540,50 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         self.assertIn('href="https://github.com/example/system/pull/5"', rows[0])
         self.assertEqual(out["R"]["html"].count('data-item="5"'), 2, "Retry and Approve, on that one row")
 
+    def test_an_item_is_one_row_in_the_box_of_its_current_state(self):
+        """sd:12787 (operator 2026-12-06): one item that is a lane entry, a PR wait, a suggested task and an
+        advisory drew a next row, a PR row, a suggested row and an advisory row. Its lane state wins: one next
+        row, counted in next alone."""
+        from sd_dashboard import tasks_screen
+        item = self.item("Once only", kind="task", priority=2, repo=str(self.checkout))
+        self.connection.execute("UPDATE item SET source = 'task-ref', external_id = ? WHERE id = ?",
+                                (f"advisory:sd:{item}", item))
+        self.list(self.entries() + [{"item": item, "title": "Once only", "status": "pending", "expected_head": "d" * 40}])
+        lanes = queue_screen.document(self.connection, now=NOW)
+        lanes["prs"] = {"error": "", "rows": [
+            {"item": item, "title": "Once only", "repo": str(self.checkout), "url": "https://github.com/example/system/pull/77",
+             "lane": "awaiting_you", "on": "you", "since": "2026-09-06T10:00:00+00:00", "waited": 60}]}
+        self.doc["queues"]["suggested"] = as_suggested(self.READY) + [
+            {"id": item, "repo": self.SYSTEM, "title": "Once only", "status": "ready", "why": "ready", "due": None,
+             "priority": 2, "since": NOW}]
+        self.doc["advisories"] = {"key": "dashboard.queue_advisories", "ids": [item], "row": "on", "show": True, "error": ""}
+        answers = {"/api/queue": [200, lanes], "/api/tasks": [200, tasks_screen.document(self.connection, now=NOW)]}
+        out = self.run_view(self.TILE + " open('system'); R.html = ELS.queue.html; tile('system', 'advisory');"
+                            " R.adv = kids();", search="?show=suggested,open", answers=answers)
+        _, attrs, _ = self.repo_detail(out["R"]["html"], "system")
+        # Review's one is item 5, the fixture's prepared entry; the item adds one to next and nothing else.
+        self.assertEqual(attrs, ' aria-label="1 merging, 1 review, 0 building, 3 working, 3 next, 1 blocked,'
+                                ' 4 suggested, 0 advisory, 0 parked"')
+        rows = [tr.split('"')[1] for tr in out["R"]["html"].split('<tr class="child" data-type=')[1:]
+                if f'>#{item} Once only</a>' in tr]
+        self.assertEqual(rows, ["next"])
+        self.assertEqual(out["R"]["adv"], [])
+
+    def test_a_prepared_entry_with_no_pr_wait_read_counts_in_review_not_blocked(self):
+        """sd:12787, folding sd:12570's check: a prepared entry in a manual-merge lane waits on review, so it
+        counts in review and says so; a skipped one stays blocked."""
+        out = self.run_view("open('system'); R.html = ELS.queue.html;")
+        _, attrs, _ = self.repo_detail(out["R"]["html"], "system")
+        self.assertIn(" 1 review, ", attrs)
+        self.assertIn(" 1 blocked, ", attrs)
+        row = re.search(rf'<tr class="child" data-type="blocked" data-id="entry:{re.escape(str(self.checkout))}:5".*?</tr>',
+                        out["R"]["html"], re.S)
+        assert row is not None
+        self.assertIn("<b>awaiting review</b> · ", row.group(0))
+        tally = self.run_view("R.tally = ELS['queue-tally'].html;")["R"]["tally"]
+        self.assertIn("<span>1 blocked</span>", tally, "in review, it is not blocked in the headline either")
+        self.assertIn("<span>1 PR review: 1 on you, 0 on reviewers</span>", tally)
+
     def observe(self, number, *, author, why, requested=(), repo="example/anvil", state="open", reviews=(),
                 draft=False):
         """An open pull request observed with no item: the operator is `1`, `author` is the writer's id."""
@@ -3464,7 +3628,7 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
                         out["R"]["html"], re.S).group(1)
         self.assertIn(f'<a href="{named}" target="_blank" rel="noopener noreferrer">example/anvil#3 Pull 3</a>', row)
         self.assertIn("<b>blocked: PR</b> · on you", row)
-        self.assertIn("<span>3 PR review: 2 on you, 1 on reviewers</span>", out["R"]["tally"])
+        self.assertIn("<span>4 PR review: 3 on you, 1 on reviewers</span>", out["R"]["tally"], "with item 5's prepared entry")
 
     def test_a_pr_the_operator_already_answered_no_longer_waits_on_them(self):
         # sd:8142 class pass (#49159): each `why` against reviewed or not. A review answers another's PR whether it
@@ -3626,16 +3790,20 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         self.assertIn(f"Queued #{item} for build", [t["msg"].split(" · ")[0] for t in out["toasts"]])
         self.assertTrue(out["R"]["said"].startswith(f"Queued #{item} for build"), out["R"]["said"])
 
-    def test_a_suggested_row_with_a_queued_build_says_so_and_offers_no_build(self):
-        """sd:8565 fault 1: after a press the row changed nothing; its live build now shows on it."""
+    def test_a_suggested_item_with_a_queued_build_is_its_build_row_and_offers_no_build(self):
+        """sd:8565 fault 1: after a press the row changed nothing; its live build now shows. sd:12787: as the
+        build's working row alone, not a suggested row beside it."""
         item, answers = self.suggested()
         runner = {"live": self.RUNNER["live"] + [{**self.RUNNER["live"][1], "id": 836, "item": item, "role": "author",
                                                   "repo": "~/repos/example/system"}]}
         answers["/api/queue/runner"] = [200, runner]
         out = self.run_view(f"open('system'); R.html = ELS.queue.html; R.on = cmd('item.build').when({{ id: '{item}' }});",
                             search="?show=suggested", answers=answers)
-        row = re.search(rf'<tr class="child" data-type="suggested" data-item="{item}".*?</tr>', out["R"]["html"], re.S)
-        self.assertIn("build queued · build 836", row.group(0))
+        self.assertNotIn(f'data-type="suggested" data-item="{item}"', out["R"]["html"])
+        rows = [tr for tr in out["R"]["html"].split('<tr class="child"')[1:] if f'#{item} ' in tr]
+        self.assertEqual(len(rows), 1, rows)
+        self.assertTrue(rows[0].startswith(' data-type="working"'), rows[0])
+        self.assertIn("<b>queued</b> · build 836", rows[0])
         self.assertEqual(out["R"]["on"], "an agent run is queued for it")
 
     def test_the_queue_says_it_is_reading_until_today_answers(self):
@@ -3842,6 +4010,20 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         self.assertNotIn("open", out["R"]["kids"])
         failed = self.run_view("R.filters = ELS['queue-filters'].html;", answers={"/api/tasks": [500, {"error": "tasks down"}]})
         self.assertRegex(failed["R"]["filters"], r'data-v="open" aria-pressed="false">All items</button>')
+
+    def test_all_items_counts_no_open_item_another_box_holds(self):
+        """sd:12787 review: the All items count left out PR waits and lane entries only, so an open item a queued
+        build holds counted there while its row was the build's working row alone."""
+        made, answers = self.open_items()
+        n = made["in_progress"]
+        runner = {"live": self.RUNNER["live"] + [{**self.RUNNER["live"][1], "id": 837, "item": n, "role": "author",
+                                                  "repo": str(self.checkout)}]}
+        answers["/api/queue/runner"] = [200, runner]
+        out = self.run_view("R.filters = ELS['queue-filters'].html; press('open'); await flush(); await flush();"
+                            " open('system'); R.html = ELS.queue.html;", answers=answers)
+        counts = dict(re.findall(r'data-v="(\w+)" aria-pressed="false">[^<]+<span class="n">(\d+)</span>', out["R"]["filters"]))
+        self.assertEqual(counts.get("open"), "1", "the blocked item; the in-progress one is its build's row")
+        self.assertNotIn(f'data-type="open" data-item="{n}"', out["R"]["html"])
 
     # pack sd:7251 (#41066): with Suggested off, All items shows the ready items Suggested would; on, each shows once.
     def test_all_items_alone_shows_the_ready_items_suggested_holds(self):
