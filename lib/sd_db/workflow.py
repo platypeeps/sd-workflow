@@ -273,18 +273,25 @@ def _unmarked_order(rows: list[dict[str, Any]], entry: dict[str, Any]) -> list[d
         if type(ahead := row.get(HOTFIX_SLOT)) is list:
             order.insert(max([0, *(index + 1 for index, held in enumerate(order) if held.get("id") in ahead)]), row)
         elif type(ahead) is int:
-            order.insert(min(_index_ahead(rows, row), len(order)), row)
+            # Behind as many of the entries ordinary now as its index counts, not the hot ones put back so far.
+            plain = [index for index, held in enumerate(order) if held is entry or not held.get(HOTFIX)]
+            count = min(_index_ahead(rows, row), len(plain))
+            order.insert(plain[count - 1] + 1 if count else 0, row)
     return order
 
 
 def _index_ahead(rows: list[dict[str, Any]], entry: dict[str, Any]) -> int:
-    """How many ordinary entries an index slot of `entry` counts ahead of it: the index less the hot rows that
-    lead `entry` now, which led when the index was saved; 0 for no index."""
+    """How many entries ordinary now an index slot of `entry` counts ahead of it: the index less the hot rows
+    that lead `entry` now, which led when the index was saved, and less each row marked hot since whose anchor
+    does not name `entry`, which was ordinary ahead of it then; 0 for no index."""
     # ponytail: an index cannot say which hot leaders were cleared since, so one cleared ahead of `entry` still
     # counts as ordinary; the anchor, which every new mark saves, has no such limit.
     if type(slot := entry.get(HOTFIX_SLOT)) is not int:
         return 0
-    return max(0, slot - sum(1 for row in rows[:rows.index(entry)] if row.get(HOTFIX)))
+    at = rows.index(entry)
+    since = sum(1 for row in rows[at + 1:] if row.get(HOTFIX) and type(named := row.get(HOTFIX_SLOT)) is list
+                and entry.get("id") not in named)
+    return max(0, slot - sum(1 for row in rows[:at] if row.get(HOTFIX)) - since)
 
 
 def place_hot(entries: list[dict[str, Any]], entry: dict[str, Any]) -> None:

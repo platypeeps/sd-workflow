@@ -624,6 +624,36 @@ class Enqueue(Lane):
         self.mark_hot(items[1], mark="off")
         self.assertEqual(self.pending(), [(item, None) for item in items])
 
+    def mixed_marks(self, count: int, steps: str) -> list[tuple[int, str | None]]:
+        """`count` entries wait, then `steps` run: `+2` marks the third Hot, `-2` clears it, `2=1` gives it the
+        index slot 1 a mark saved before the anchor. The pending rows after the last step."""
+        items = self.register_items(count)
+        queue = self.store()
+        for number, item in enumerate(items):
+            sd_lane.add_entry(queue, {"id": f"p{number}", "status": "pending", "item": item, "branch": f"b{item}"})
+        for step in steps.split():
+            if "=" in step:
+                self.index_slot(queue, items[int(step[0])], int(step[2:]))
+            else:
+                self.mark_hot(items[int(step[1:])], mark="hot" if step[0] == "+" else "off")
+        self.assertEqual(sorted(item for item, _ in self.pending()), items)
+        return [(items.index(item), mark) for item, mark in self.pending()]
+
+    def test_an_index_slot_does_not_count_an_entry_marked_hot_since(self) -> None:
+        """Round 4 of sd:12771's review: B holds an index slot; A, ahead of it, is marked Hot after; B is cleared,
+        then A. The index still counted A, which leads now, as ordinary: [A, C, B, D]."""
+        self.assertEqual(self.mixed_marks(4, "+1 1=1 +0 -1 -0"), [(number, None) for number in range(4)])
+
+    def test_an_anchor_counts_only_ordinary_entries_ahead_of_an_index_slot(self) -> None:
+        """Round 4: A and D hold index slots; C, between them, is marked Hot after. The unmarked order counted A,
+        put back ahead, as one of D's ordinary entries, so C's anchor named D, which followed it: [A, B, D, C]."""
+        self.assertEqual(self.mixed_marks(4, "+0 +3 0=0 3=3 +2 -0 -3 -2"), [(number, None) for number in range(4)])
+
+    def test_an_anchor_places_an_index_slot_behind_a_later_anchor_ahead_of_it(self) -> None:
+        """Round 4: B holds an index slot, A an anchor saved after; C is marked last. C's anchor read B ahead of
+        A; cleared in the order B, A, C the queue is the one before the marks."""
+        self.assertEqual(self.mixed_marks(3, "+1 1=1 +0 +2 -1 -0 -2"), [(number, None) for number in range(3)])
+
     def test_off_with_no_recorded_slot_places_the_entry_by_enqueue_order(self) -> None:
         """Round 5 of sd:12719: an entry marked before slots were recorded has none; Off keeps the earlier rule,
         behind the leading hot entries among ordinary work by the order the hub took the entries."""
