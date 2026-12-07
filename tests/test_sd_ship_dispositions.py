@@ -1559,3 +1559,18 @@ class OneLineIdentityTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CarriedReasonBound(unittest.TestCase):
+    """Lane review of sd:12740: a valid reason near the 4,096-byte bound grew past it once marked carried."""
+
+    def test_a_reason_at_the_bound_still_validates_once_carried(self) -> None:
+        reason = "\u00e9" * 2048
+        sd_ship_dispositions.text(reason, "reason")
+        carried = sd_ship_dispositions.carried_reason("0" * 40, reason)
+        sd_ship_dispositions.text(carried, "reason")
+        self.assertEqual(carried, reason)
+
+    def test_a_short_reason_is_marked_carried(self) -> None:
+        carried = sd_ship_dispositions.carried_reason("a" * 40, "no data lost")
+        self.assertEqual(carried, "Carried from the review of aaaaaaaaaaaa, same finding, file unchanged: no data lost")

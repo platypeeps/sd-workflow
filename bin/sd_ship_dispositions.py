@@ -667,10 +667,17 @@ def carried_row(root: pathlib.Path, old: str, new: str, row: dict, rebutted: lis
     match = next((one for one in rebutted if same_finding(one.get("raw_finding"), row["raw_finding"])), None)
     if match is None or not same_blob(root, old, new, row["raw_finding"]["path"]):
         return None
-    reason = match["reason"]
-    if not reason.startswith("Carried from the review of "):
-        reason = f"Carried from the review of {old[:12]}, same finding, file unchanged: {reason}"
-    return dict(row, response_disposition="rebutted", reason=reason, test=match.get("test") or [])
+    return dict(row, response_disposition="rebutted", reason=carried_reason(old, match["reason"]),
+                test=match.get("test") or [])
+
+
+def carried_reason(old: str, reason: str) -> str:
+    """The carried rebuttal's reason, marked as carried. A reason the mark would push past `text`'s
+    4,096-byte bound keeps its own text, so the carried row still validates (lane review of sd:12740)."""
+    if reason.startswith("Carried from the review of "):
+        return reason
+    marked = f"Carried from the review of {old[:12]}, same finding, file unchanged: {reason}"
+    return marked if len(marked.encode()) <= 4096 else reason
 
 
 def carried_rows(operation: Any, head: str, bindings: dict, rows: list[dict]) -> dict[int, dict]:
