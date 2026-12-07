@@ -1830,3 +1830,13 @@ class DropMemberReads(LaneFailedRepo):
         self.drop(run, items[1])
         self.assertEqual(self.park_from(items[2]), ("parked", "ready"))
 
+
+    def test_a_kept_member_under_a_run_park_queues_again(self):
+        """The kept members' move to ready read the raw status: one under a build's own park read `parked`,
+        stayed in_progress once the queue lifted the park, and the queue refused the drop."""
+        items, run = self.lane_failed_bundle()
+        with self.db:
+            self.assertTrue(build.park(self.db, items[2], ("in_progress",), build.clock()))
+        new = self.drop(run, items[1])
+        self.assertEqual(self.files(new), ["README", "a.txt", "c.txt"])
+        self.assertEqual(self.statuses([items[0], items[2]]), ["ready", "ready"])

@@ -1453,8 +1453,12 @@ def drop_writes(connection, plan: dict, *, who: str, note: str, left: str) -> li
         items = reads.items_by_ids(connection, [plan["item"], *(member["item"] for member in members)])
         how = DROP_HOW.format(item=plan["item"]) + plan["run"]
         # A lane-failed bundle's items wait in_progress for Fix, where a blocked bundle's wait blocked (sd:12294).
+        # A run's park is lifted first, as `_queue_members` lifts it, so the status read is the one it left: read
+        # raw, a parked member stayed in_progress and the queue refused the drop (class pass of pack sd:12143).
         for member in members if plan["lane_entry"] else ():
-            if member["item"] in items and items[member["item"]]["status"] == "in_progress":
+            unpark(connection, member["item"])
+            if member["item"] in items and connection.execute(
+                    "SELECT status FROM item WHERE id = ?", (member["item"],)).fetchone()[0] == "in_progress":
                 transition(connection, member["item"], "ready", who=who, reason=how)
         items = reads.items_by_ids(connection, list(items))
         queued = _queue_members(connection, members, items, lead=lead, who=who, finding=note, parked="",
