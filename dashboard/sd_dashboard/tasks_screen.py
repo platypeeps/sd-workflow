@@ -90,6 +90,15 @@ def _edit_capability(row) -> dict:
     return {"allowed": reason is None, "reason": reason}
 
 
+def hotfix_unread(row) -> str | None:
+    """Why `edit_item` refuses a hotfix mark on fields it cannot read back (`workflow._hotfix`), or None."""
+    try:
+        fields = json.loads(row["fields"] or "{}")
+    except (TypeError, ValueError, RecursionError):
+        fields = None
+    return None if isinstance(fields, dict) else "the item's fields do not read, so its hotfix mark cannot be set"
+
+
 def document(connection, *, now: str) -> dict:
     """The Tasks rows: one object per `reads.backlog_items` row, in its order.
 
@@ -182,6 +191,9 @@ def _rows(connection, rows, found, *, now: str) -> list[dict]:
             # area's tab alone, not in Personal or a realm tab.
             "area": area_of(row["repo"], row["kind"], hoa, own := workflow.item_area(state["item"])),
             "area_set": bool(own) and row["kind"] != "report",
+            # The operator's hotfix mark (`fields.hotfix`), `off` for none: Details' Hotfix control sets it.
+            "hotfix": workflow.item_hotfix(state["item"]) or "off",
+            "hotfix_off": hotfix_unread(state["item"]),
             # The realm Tasks' Realm filter narrows to: Personal, Work and the others (sd:5064, `places.realm_of`).
             "realm": (report_realm(*_job_basis(state["item"]), rules, hoa, **sources) if row["kind"] == "report"
                       else realm_of(row["repo"], row["kind"], rules, hoa)),

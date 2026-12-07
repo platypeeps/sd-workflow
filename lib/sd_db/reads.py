@@ -1633,12 +1633,12 @@ def ruling_notes(connection: sqlite3.Connection, *, since: str) -> list[sqlite3.
 
 
 def items_by_ids(connection: sqlite3.Connection, items) -> dict[int, sqlite3.Row]:
-    """The id, title, status and repo of each of `items` that exists, by id (pack sd:6019, the 'why' search)."""
+    """The id, title, status, repo, kind and fields of each of `items` that exists, by id (pack sd:6019)."""
     items = list(items)
     if not items:
         return {}
     return {row["id"]: row for row in connection.execute(
-        f"SELECT id, title, status, repo FROM item WHERE id IN ({', '.join('?' for _ in items)})", items)}
+        f"SELECT id, title, status, repo, kind, fields FROM item WHERE id IN ({', '.join('?' for _ in items)})", items)}
 
 
 __all__ += ["items_by_ids", "ruling_notes"]

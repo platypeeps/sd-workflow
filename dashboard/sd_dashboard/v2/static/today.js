@@ -437,6 +437,25 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     cancelled: r => ['queued', 'ended', html`cancelled at ${at(r.finished)} · head ${r.head || 'not recorded'}${r.reason ? ` · ${r.reason}` : QV.lanes.requeue ? '' : ` · Re-queue off: ${QV.lanes.requeue_off || 'not known whether the pack takes it'}`}`],
     landed: r => ['ok', 'ended', html`landed · ${r.pr ? `PR #${r.pr}` : 'PR not named'} · merge ${r.commit || 'not recorded'} · ${at(r.finished)}`],
   };
+  // Hotfix on a bundle's row: the mark of the bundle's lead item (`h`, the server's `hotfix_marks`), set through the
+  // item edit route with the revision this read saw; Super stays off until its hub pin exists (commands.hotfixSelect).
+  const hotSel = (h, id) => !h ? '' : html`<div class="ctl" role="group" aria-label="Hotfix of #${String(h.item)}">${window.commands.hotfixSelect(id, h.mark,
+    h.off_reason || (QV.busy ? 'a write is running' : ''), html` data-hot-item="${String(h.item)}" data-hot-rev="${h.revision || ''}" data-hot-bundle="${JSON.stringify(h.bundle || [])}"`,
+    `Hotfix of ${(h.bundle || []).length > 1 ? `bundle lead #${h.item}` : `#${h.item}`}`)}</div>`;
+  async function hotAct(sel) {
+    const v = sel.value, lead = +sel.dataset.hotItem, rev = sel.dataset.hotRev, bundle = JSON.parse(sel.dataset.hotBundle || '[]');
+    if (QV.busy || v === sel.dataset.hotfix || !window.commands.HOTFIX_SET.includes(v)) return queueView();
+    QV.busy = true; queueView();
+    const named = bundle.length > 1 ? ` (bundle ${bundle.map(n => `#${n}`).join(', ')})` : '';
+    try {
+      await window.commands.hotfixSet(lead, v, rev, bundle);
+      qSaid = { ok: true, text: `Hotfix ${v} on #${lead}${named}.` };
+    } catch (err) {
+      qSaid = { ok: false, text: `Hotfix not set on #${lead}${named}: ${err.message}` };
+    }
+    QV.busy = false;
+    await loadQueue();
+  }
   const entryId = (l, r) => `entry:${l.path}:${r.item}`;
   // The PNGs the lane drew of the row's changed dashboard pages (sd:6728), or why it drew none.
   const shots = r => r.shots ? html` · screenshots ${r.shots.map((f, i) => html`${i ? ', ' : ''}<a href="${f.url}" target="_blank" rel="noopener">${f.name}</a>`)}`
@@ -456,7 +475,7 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     // sd:12787 (sd:12570's check): a prepared entry stopped for a person's review in a manual-merge lane waits on review
     // with or without a PR wait read: it counts in review, never blocked.
     const review = r.state === 'blocked' && r.status === 'prepared' ? (p ? p.on : r.who === 'reviewers' ? 'reviewers' : 'you') : p && p.on;
-    const ctl = r.state === 'next' ? controls(e, last) : r.state === 'blocked' ? unblock(l, r) : r.state === 'cancelled' ? back(e) : r.state === 'merging' ? free(e) : '';
+    const ctl = html`${r.state === 'next' ? controls(e, last) : r.state === 'blocked' ? unblock(l, r) : r.state === 'cancelled' ? back(e) : r.state === 'merging' ? free(e) : ''}${hotSel(r.hotfix, `hot-entry-${r.item}-${r.state}`)}`;
     const id = r.state === 'building' ? null : entryId(l, r);
     return [type, s, html`<tr class="child" data-type="${type}"${id ? html` data-id="${id}" aria-selected="${String(row() === id)}"` : ''}${r.held ? html` data-held=""` : ''}${p ? html` data-pr="${String(p.item)}"` : ''}>${marker(s, type)}
       <td class="what">${r.state === 'building' ? html`<code>${r.builder}</code>` : html`<a href="${shell.itemHref(r.item)}">#${r.item} ${r.title}</a>`}</td>
@@ -490,7 +509,7 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
       <td class="what">${names(r)}</td>
       <td class="detail">${r.teammate ? teamFacts(r) : pr ? html`<b>waiting on you</b> · mark its draft pull request ready · build ${r.run} · ${r.pull ? html`<a href="${r.pull}" target="_blank" rel="noopener noreferrer">${r.pull}</a>` : 'pull request not recorded'} · ${usd(r.usd || 0)} spent` : html`<b>${r.state}</b> · build ${r.run} · ${r.model || 'model not recorded'} · step <b>${r.step}</b> · ${r.quiet == null ? 'no output yet' : `output ${dur(r.quiet)} ago`} · ${usd(r.usd || 0)} so far`}${hostFacts(r)}${r.why && !pr ? ` · ${r.why}` : ''}${r.cancel_requested ? ` · cancel requested: ${r.cancel_requested}` : ''}</td>
       <td class="num">${dur(r.elapsed)}</td>
-      <td class="act"><div class="ctl" role="group" aria-label="Run ${r.run}">${bb('cancel', r, 'Cancel…', `Cancel build run ${r.run}`, r.cancel.allowed ? '' : r.cancel.reason || 'cancel is off')}${prLink(r)}${logBtn(r)}</div>${waitLinks((waits || []).filter(w => w && w.url !== r.pull))}</td></tr>`, pr ? 'you' : undefined, !r.teammate && !!r.builder];
+      <td class="act"><div class="ctl" role="group" aria-label="Run ${r.run}">${bb('cancel', r, 'Cancel…', `Cancel build run ${r.run}`, r.cancel.allowed ? '' : r.cancel.reason || 'cancel is off')}${prLink(r)}${logBtn(r)}</div>${waitLinks((waits || []).filter(w => w && w.url !== r.pull))}${hotSel(r.hotfix, `hot-run-${r.run}`)}</td></tr>`, pr ? 'you' : undefined, !r.teammate && !!r.builder];
   }
   // A blocked or cancelled bundle keeps its worktree: Retry queues it again at once; Send to builder asks for a finding,
   // notes it on each item and queues it again, so the next builder resumes that worktree with it.
@@ -1486,6 +1505,7 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
       await Promise.resolve(reading.reread()).catch(() => {});
       queueView();
     }
+    $('queue').addEventListener('change', e => { const h = e.target.closest('select[data-hot-item]'); if (h && !h.disabled) hotAct(h); });
     $('queue-pickup').addEventListener('click', async e => {
       const b = e.target.closest('button[data-pickup]'); if (!b || b.disabled || !QV.built) return;
       const on = b.dataset.pickup === 'on';
