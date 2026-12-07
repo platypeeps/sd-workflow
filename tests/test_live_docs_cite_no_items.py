@@ -4,6 +4,10 @@ A reader outside the workflow database cannot follow `(sd:5617)` or
 `(operator 2026-11-04)`; citations stay in `docs/work` and commit messages.
 """
 
+# This module reads the whole tree in under 5 s, so no changed-files fast
+# path may narrow it away (sd:12838).
+# select-tests: always-run
+
 from __future__ import annotations
 
 import re

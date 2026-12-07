@@ -13,7 +13,7 @@
   const dayLabel = d => { const t = new Date(d + 'T12:00:00Z'); return `${WD[t.getUTCDay()]} ${t.getUTCDate()} ${MON[t.getUTCMonth()]}`; };
   const ago = (read, iso) => { const m = Math.round((Date.parse(read) - Date.parse(iso)) / 60000); return m < 60 ? `${Math.max(m, 0)}m ago` : m < 2880 ? `${Math.round(m / 60)}h ago` : `${Math.round(m / 1440)}d ago`; };
   // The command object a brief row puts (shell.commands.put).
-  const object = b => ({ id: b.id, type: 'brief', label: b.subj, src: b.src, item: b.item, pub: b.pub || null });
+  const object = b => ({ id: b.id, type: 'brief', label: b.subj, src: b.src, item: b.item, pub: b.pub || null, new: !!b.new, sha256: b.sha256 || null });
   const REVIEW_SRC = 'Adversarial review';
 
   function attach({ details, reread, read, watch, more = () => '' }) {
@@ -26,6 +26,14 @@
       // build (sd:3459): every brief is a row in the database, and Read opens it.
       { id: 'brief.read', on: 'brief', label: 'Read', does: 'Opens the brief on its work item\'s page.', key: 'r', icon: 'book-open', risk: 'safe', primary: () => true, executes: false,
         cli: o => `sd reports brief show ${shq(o.id)}`, run: o => shell.openBrief(o.item) },
+      // sd:11229: the read mark on the brief's own row (fields.read); it reads new again when its text grows.
+      // The one read mark: Home's and HOA's Briefs views offer this too (places.js). A bulk mark reads again once, after the
+      // group (shell.afterBulk, pack sd:7852).
+      { id: 'brief.mark-read', on: 'brief', label: 'Mark read', does: 'Marks the brief read; it reads new again when its text grows.', key: 'm', risk: 'safe', bulk: true,
+        when: o => o.new || 'read already', cli: () => 'no sd verb: the dashboard writes fields.read (POST /api/briefs/read)',
+        // It sends the sha256 of the text the row was read at: a brief that grew since stays new (`changed`) and says so.
+        run: o => shell.post('/api/briefs/read', { items: [{ item: o.item, sha256: o.sha256 }] }).then(out => shell.afterBulk('brief.mark-read', reread)
+          .then(() => { if ((out?.changed || []).length) throw new Error(`${o.label} grew since it was read; it stays new`); return `Read · ${o.label}`; })) },
       // build: no verb deletes a task, so no Undo: the capture form shows the line and files it only on Capture.
       { id: 'brief.task', on: 'brief', label: 'Make task', does: 'Opens Capture with the brief\'s title, to file it as a task.', key: 'k', risk: 'safe',
         cli: o => `sd task add --priority 3 ${shq(o.label)}`, run: o => { shell.capture(o, o.label); return 'Check the title, then Capture'; } },
@@ -46,14 +54,15 @@
         <dt>Written</dt><dd>${b.at ? `${b.at.slice(0, 16).replace('T', ' ')} UTC · ${ago(at, b.at)}` : 'time not known: the note changed after its day'}</dd>
         <dt>Words</dt><dd>${b.words}</dd><dt>Item</dt><dd>#${b.item}</dd>
         <dt>Watchdog</dt><dd><span class="g-unknown" aria-hidden="true">▨</span> ${watch()}</dd></dl>
-      <h3>Body · first lines</h3><div class="mailbody">${b.lead}${b.lead.length >= 200 ? '…' : ''}</div>
-      <p class="why off">First lines only. Read opens the whole brief.</p>
+      <h3>Body</h3><div id="brief-body"><div class="mailbody">${b.lead}${b.lead.length >= 200 ? '…' : ''}</div>
+      <p class="why off">First lines; the whole brief follows once read.</p></div>
       <h3>Act</h3>${C.bar(b.id)}
       ${window.commands.publishPane('brief', { id: b.id, label: b.subj, item: b.item, pub: b.pub })}
       ${window.commands.reviewPane('brief', b.item)}
       ${b.src === REVIEW_SRC ? html`<section class="recs" id="recs" aria-live="polite"><h3>Create tasks</h3><p class="why off">Reading its recommendations…</p></section>` : ''}
       ${more(b)}</div>`);
       if (b.src === REVIEW_SRC) loadRecs(b.item);
+      loadBody(b);
       C.select(b.id);
       shell.suggest(['Summarise this brief in three lines', `What else did ${b.src} write this week?`, 'Turn what this brief asks into tasks']);
       details.setAttribute('data-swap', ''); requestAnimationFrame(() => details.removeAttribute('data-swap'));
@@ -114,6 +123,15 @@
       if (b.dataset.recs === 'create') ruleEach('Approve', open.filter(q => CHOSEN.has(q.note)));
       if (b.dataset.recs === 'reject') ruleEach('Reject', open.filter(q => !CHOSEN.has(q.note)));
     });
+    // sd:11229: the whole brief, drawn by the item page's renderer (item-view.js), so a brief reads the same in both.
+    // A page without that renderer keeps the first lines; a failed read says why under them.
+    function loadBody(b) {
+      if (!window.itemView) return;
+      const still = shell.shown('brief-body', b.item, () => shownItem); if (!still) return;
+      const draw = markup => { const host = document.getElementById('brief-body'); if (still() && host) put(host, markup); };
+      shell.getJSON(`/api/tasks/${b.item}`).then(doc => draw(window.itemView.article({ ...doc, brief: doc.brief || {} }, undefined, { notes: false })),
+        e => draw(html`<div class="mailbody">${b.lead}</div><p class="why">The whole brief was not read: ${e.message}</p>`));
+    }
     // forget(): Details shows something other than a brief, so a late recommendations answer draws nothing.
     return { show, forget: () => { shownItem = null; } };
   }

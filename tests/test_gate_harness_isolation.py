@@ -1057,5 +1057,62 @@ class InterruptedRunTests(unittest.TestCase):
             self.assertRegex(output, r'File "[^"]*test_aaa_slow\.py", line \d+ in test_slow')
 
 
+
+GH_CALLER = """import subprocess
+import unittest
+
+
+class Calls(unittest.TestCase):
+    def test_bare_gh(self):
+        subprocess.run(["gh", "pr", "list"], capture_output=True, check=False)
+"""
+
+GH_STUBBED = """import os
+import pathlib
+import subprocess
+import tempfile
+import unittest
+
+
+class Stubbed(unittest.TestCase):
+    def test_own_stub(self):
+        with tempfile.TemporaryDirectory() as stubs:
+            stub = pathlib.Path(stubs, "gh")
+            stub.write_text("#!/bin/sh\\necho stubbed\\n")
+            stub.chmod(0o755)
+            env = {**os.environ, "PATH": stubs + os.pathsep + os.environ["PATH"]}
+            run = subprocess.run(["gh", "pr", "list"], capture_output=True, text=True, env=env, check=False)
+        self.assertEqual((run.returncode, run.stdout), (0, "stubbed\\n"))
+"""
+
+
+class GhGuardTests(unittest.TestCase):
+    """sd:12842: a test that reaches the real `gh` fails the run, by name.
+
+    Three lane rounds went to tests that reached live GitHub (sd:12634). The
+    guard sits behind a test's own stub, so a stubbed test still passes.
+    """
+
+    def _run(self, module):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        script = _build_fixture(root)
+        (root / "tests" / "test_cc_gh.py").write_text(module)
+        return subprocess.run(["bash", str(script)], capture_output=True, text=True, check=False,
+                              env=_fixture_env(HARNESS_FIXTURE_SLEEP="0"), timeout=300)
+
+    def test_a_bare_gh_call_fails_the_run_naming_the_test(self):
+        run = self._run(GH_CALLER)
+        self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
+        self.assertIn("real gh calls:", run.stdout)
+        self.assertIn("gh pr list (from tests.test_cc_gh.Calls.test_bare_gh)", run.stdout)
+
+    def test_a_test_with_its_own_stub_passes(self):
+        run = self._run(GH_STUBBED)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertNotIn("real gh calls:", run.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()
