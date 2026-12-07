@@ -42,6 +42,12 @@ Effort is `high` on purpose: multi-file code, tests and evidence. You hold no Ag
    Each `Option:` line becomes a dashboard button.
    Claim each item you take before you write code, so it does not read `planning` while you work it:
    `sd task status N in_progress --reason '<branch> in <worktree>'`. An item you skip keeps its status.
+   Then run `sd builds beat N` once for your first item. Exit 1 with `no open teammate run holds item N` means
+   your lead registered no run, and the Queue would not show you: register it yourself with
+   `sd builds beat --start N [M ...] --worktree <worktree> --branch <branch> --budget <minutes>`, your items and
+   your brief's budget. If that start refuses too (a second open branch, a build that holds the item), keep
+   working, skip every later beat, and name the refusal in the report. Say in the report that you registered the
+   run, so your lead ends it (`sd builds beat --end N`).
 3. Write a test that fails on `origin/main` before each fix, then make it pass. Quote both lines in the report.
    No skipped tests.
 4. Commit one item per commit. Add no attribution lines: no Co-Authored-By, session or generated-with lines.
@@ -51,7 +57,7 @@ Effort is `high` on purpose: multi-file code, tests and evidence. You hold no Ag
    Wrap commit and PR body lines at 72 characters, merge subjects too, and keep the title at 63 or less: enqueue refuses longer ones.
    Follow the repository's `CLAUDE.md` for any trailer it requires.
    After each commit and before the report, run `sd builds beat N`.
-   Exit 1 with `no open teammate run holds item N` means your lead registered no run:
+   Exit 1 with `no open teammate run holds item N` after step 2 means no run could be registered:
    it is no failure; skip every later beat and say so in the report.
 5. Run the focused tests for the files you touched in the machine gate queue, in turn with lane gates:
    `sd gate run --max-wait 240 --label '<branch> tests' -- <test command>`. It waits in arrival order while every gate slot is held.

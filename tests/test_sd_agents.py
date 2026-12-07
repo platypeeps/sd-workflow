@@ -301,6 +301,15 @@ class SliceBuilderBeat(unittest.TestCase):
         self.assertIn("no open teammate run holds item", body)
         self.assertIn("skip every later beat", body)
 
+    def test_the_slice_builder_registers_its_run_when_the_lead_did_not(self) -> None:
+        """sd:12788: a builder the lead spawned with no run was missing from the Queue; it starts its own."""
+        _, body = (AGENTS / "sd-slice-builder.md").read_text(encoding="utf-8").split("\n---\n", 1)
+        start = body.index("sd builds beat --start N")
+        self.assertLess(start, body.index("\n3. "), "register before any code is written")
+        for flag in ("--worktree <worktree>", "--branch <branch>", "--budget <minutes>"):
+            self.assertIn(flag, body[start:start + 200])
+        self.assertIn("sd builds beat --end N", body)
+
 
 class SliceBuilderTestPause(unittest.TestCase):
     """sd:3173. Lane gates timed out while builders ran their focused tests beside them;
