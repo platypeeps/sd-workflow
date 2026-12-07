@@ -2737,6 +2737,8 @@ def review(
     ledger = open_ledger(env, getattr(args, "database", None), registry)
     # A lens, like the challenge stance, is a request to be read: docs_skip does not answer it.
     asked = 1 if args.provider else review_depth(plan, args.challenge or bool(getattr(args, "lens", None)), args.scope, previous)
+    merge_only = bool(verify and (subject.delta or {}).get("merge_only")) and not any(row.get("disposition") == "blocking" for row in (previous or {}).get("findings") or [])  # a held blocker keeps both (pack sd:9769)
+    asked = min(asked, 1) if merge_only else asked  # a merge-only head: one reader, the primaries in turn (sd:12661)
     meter_candidates, selection_refusal = ([], "") if not asked else sd_review_readiness.select_ready_candidates(
         registry, args.provider, explain=args.explain, consent=consent, readers=READERS,
     )
@@ -2776,6 +2778,8 @@ def review(
     chosen, selection_refusal = ([], selection_refusal) if not asked else sd_review_readiness.select_ready_candidates(
         registry, args.provider, explain=args.explain, consent=consent, capped_bills=capped, readers=READERS,
     )
+    if merge_only and len(chosen) > 1 and (previous or {}).get("reviewed_by") == [chosen[0].name]:
+        chosen = [chosen[1], chosen[0], *chosen[2:]]  # the other primary's turn (sd:12661)
     chosen = sorted(chosen, key=unready)  # an unready reader falls back (sd:10231)
     depth = sd_route.reader_depth(asked, ready := sum(not unready(provider) for provider in chosen))  # cut to the ready readers (#43332, sd:12530)
     providers = [provider.name for provider in chosen[:depth]]
