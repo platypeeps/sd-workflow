@@ -3336,6 +3336,56 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         self.assertIn(" 0 parked", self.repo_detail(out["R"]["html"], "system")[1])
         self.assertIn(f'data-pr="{made}"', out["R"]["review"])
 
+    def test_a_parked_items_blocked_rows_keep_their_controls_beside_its_pr_wait(self):
+        """sd:12787 review: a parked item's blocked build or failed lane entry moved aside to its Parked row, and its
+        PR wait then took the item, so no Parked row was drawn and Retry and Cancel were lost. Each is its own row,
+        with its controls and its Open PR link; no PR row and no Parked row beside it."""
+        built, _ = self.parked_answers(self.checkout)
+        made, answers = self.parked_answers(self.checkout)
+        self.list(self.entries() + [{"item": made, "title": "Set aside", "status": "failed", "step": "prepare",
+                                     "reason": "gate failed", "finished_at": NOW}])
+        asg = {"id": 90, "lead": 90, "item": built, "title": "Set aside", "repo": str(self.checkout),
+               "why": "build run ended", "since": NOW, "retry": {"allowed": True, "reason": ""},
+               "cancel": {"allowed": True, "reason": ""}}
+        answers["/api/queue/runner"] = [200, {**self.RUNNER, "blocked": [asg]}]
+        lanes = queue_screen.document(self.connection, now=NOW)
+        answers["/api/queue"] = [200, lanes]
+        lanes["prs"] = {"error": "", "rows": [
+            {"item": i, "title": "Waits", "repo": str(self.checkout), "url": f"https://github.com/example/system/pull/{i}",
+             "lane": "awaiting_you", "on": "you", "since": "2026-09-06T11:00:00+00:00", "waited": 3600}
+            for i in (built, made)]}
+        out = self.run_view(self.TILE + " R.html = ELS.queue.html; tile('system', 'parked'); R.kids = kids();"
+                            " tile('system', 'blocked'); R.blocked = ELS.queue.html;", answers=answers)
+        self.assertNotIn("parked", out["R"]["kids"])
+        self.assertIn(" 0 parked", self.repo_detail(out["R"]["html"], "system")[1])
+        build = out["R"]["blocked"].split('data-asg-row="90"')[1].split("</tr>")[0]
+        self.assertIn('data-asg="retry" data-id="90"', build)
+        self.assertIn('data-asg="cancel" data-id="90"', build)
+        self.assertIn(f"https://github.com/example/system/pull/{built}", build)
+        entry = out["R"]["blocked"].split(f'data-id="entry:{self.checkout}:{made}"')[1].split("</tr>")[0]
+        self.assertIn(f'data-act="retry" data-item="{made}"', entry)
+        self.assertIn(f"https://github.com/example/system/pull/{made}", entry)
+        for i in (built, made):
+            self.assertNotIn(f'data-pr="{i}"', out["R"]["blocked"])
+
+    def test_a_parked_items_blocked_build_keeps_its_controls_beside_a_live_build_of_it(self):
+        """sd:12787 review, the same class: a live build row took the parked item first, so the blocked build moved
+        aside to a Parked row that was never drawn. The blocked build stays its own row with Retry and Cancel."""
+        built, answers = self.parked_answers(self.checkout)
+        asg = {"id": 90, "lead": 90, "item": built, "title": "Set aside", "repo": str(self.checkout),
+               "why": "build run ended", "since": NOW, "retry": {"allowed": True, "reason": ""},
+               "cancel": {"allowed": True, "reason": ""}}
+        live = {"id": 91, "item": built, "title": "Set aside", "repo": str(self.checkout), "role": "builder",
+                "provider": "claude", "status": "queued", "lane": "serial", "queued_at": NOW, "started": None,
+                "ended": None}
+        answers["/api/queue/runner"] = [200, {**self.RUNNER, "live": self.RUNNER["live"] + [live], "blocked": [asg]}]
+        out = self.run_view(self.TILE + " R.html = ELS.queue.html; tile('system', 'parked'); R.kids = kids();"
+                            " tile('system', 'blocked'); R.blocked = ELS.queue.html;", answers=answers)
+        self.assertNotIn("parked", out["R"]["kids"])
+        build = out["R"]["blocked"].split('data-asg-row="90"')[1].split("</tr>")[0]
+        self.assertIn('data-asg="retry" data-id="90"', build)
+        self.assertIn('data-asg="cancel" data-id="90"', build)
+
     def test_a_parked_row_names_its_type_parked(self):
         made, answers = self.parked_answers(self.checkout)
         out = self.run_view(self.TILE + " tile('system', 'parked'); R.html = ELS.queue.html;", answers=answers)

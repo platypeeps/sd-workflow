@@ -674,7 +674,9 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     // box; the Parked row says why it waits instead. A parked task with no repo is no row, so its blocked rows stay.
     const parked = new Set(parkedAll().filter(t => t.repo_path).map(t => Number(t.id))), why = new Map();
     // Each blocked row's reason and its controls move to the Parked row, so the item can still be retried or cancelled.
-    const aside = (item, text, ctl) => parked.has(Number(item)) && !!why.set(Number(item), [...(why.get(Number(item)) || []), { text, ctl }]);
+    // sd:12787 review: not while another row takes the item (a live or run row before, a PR wait after): no Parked
+    // row would carry them. The blocked row stays, its controls and Open PR link with it.
+    const aside = (item, text, ctl) => parked.has(Number(item)) && untaken(item) && !waits.has(Number(item)) && !!why.set(Number(item), [...(why.get(Number(item)) || []), { text, ctl }]);
     ((QV.runner || {}).blocked || []).filter(a => !held.has(a.id) && !laned.has(Number(a.item))
       && !aside(a.item, `blocked build · build ${a.id} · ${a.why}`, asgCtl(a))).forEach(a => { own([a.item]); add(a.repo, blockedAsg(a, waitsOf([a.item]))); });
     // A prepared entry and its item's PR wait are one row (pack sd:7859): the lane's, leading with the wait.
