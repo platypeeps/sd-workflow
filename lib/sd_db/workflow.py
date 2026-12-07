@@ -175,7 +175,8 @@ def item_hotfix(item: Any) -> str | None:
 
 #: The ids of the pending entries ahead of a hot entry in the order the queue would hold with no mark, just
 #: before its mark promoted it: Off puts it back behind the last of them still waiting and not hot. An anchor,
-#: not an index, which a second mark would make stale (sd:12771). An int, written before that, is the index.
+#: not an index, which a second mark would make stale (sd:12771). An int, written before that, is the index
+#: among the pending entries then, the hot ones leading it counted (`_index_ahead`).
 HOTFIX_SLOT = "hotfix_slot"
 #: The lane's entry keys, `sd_lane.KEY_PREFIX`: `lane:v1:<repository>:<entry id>`, one checkpoint row per change.
 LANE_PREFIX = "lane:v1:"
@@ -239,13 +240,14 @@ def place_unmarked(entries: list[dict[str, Any]], entry: dict[str, Any], order: 
     The pending positions stay the slots, as `place_hot` keeps them."""
     rows = _pending_order(entries)
     slots = [row.get("position") for row in rows]
+    behind = _index_ahead(rows, entry)
     rows.remove(entry)
     lead = next((index for index, row in enumerate(rows) if not row.get(HOTFIX)), len(rows))
     if type(ahead := entry.pop(HOTFIX_SLOT, None)) is list:
         at = max([lead, *(index + 1 for index in range(lead, len(rows))
                           if not rows[index].get(HOTFIX) and rows[index].get("id") in ahead)])
     elif type(ahead) is int:
-        at = max(lead, min(ahead, len(rows)))
+        at = min(lead + behind, len(rows))
     else:
         mine = order[entry["id"]]
         at = next((index for index in range(lead, len(rows)) if not rows[index].get(HOTFIX)
@@ -262,13 +264,27 @@ def _pending_order(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 def _unmarked_order(rows: list[dict[str, Any]], entry: dict[str, Any]) -> list[dict[str, Any]]:
     """The pending `rows` as they would stand with no mark but `entry`'s own read as none: each other hot row
-    behind the last of its anchor in the order so far, in its lead order; one with no anchor is left out."""
+    behind the last of its anchor in the order so far, in its lead order; one that holds an index, behind as
+    many entries as its index counts ordinary (`_index_ahead`); one with no slot is left out."""
     order = [row for row in rows if row is entry or not row.get(HOTFIX)]
     for row in rows:
-        if row is entry or not row.get(HOTFIX) or type(ahead := row.get(HOTFIX_SLOT)) is not list:
+        if row is entry or not row.get(HOTFIX):
             continue
-        order.insert(max([0, *(index + 1 for index, held in enumerate(order) if held.get("id") in ahead)]), row)
+        if type(ahead := row.get(HOTFIX_SLOT)) is list:
+            order.insert(max([0, *(index + 1 for index, held in enumerate(order) if held.get("id") in ahead)]), row)
+        elif type(ahead) is int:
+            order.insert(min(_index_ahead(rows, row), len(order)), row)
     return order
+
+
+def _index_ahead(rows: list[dict[str, Any]], entry: dict[str, Any]) -> int:
+    """How many ordinary entries an index slot of `entry` counts ahead of it: the index less the hot rows that
+    lead `entry` now, which led when the index was saved; 0 for no index."""
+    # ponytail: an index cannot say which hot leaders were cleared since, so one cleared ahead of `entry` still
+    # counts as ordinary; the anchor, which every new mark saves, has no such limit.
+    if type(slot := entry.get(HOTFIX_SLOT)) is not int:
+        return 0
+    return max(0, slot - sum(1 for row in rows[:rows.index(entry)] if row.get(HOTFIX)))
 
 
 def place_hot(entries: list[dict[str, Any]], entry: dict[str, Any]) -> None:

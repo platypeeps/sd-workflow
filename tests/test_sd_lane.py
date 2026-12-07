@@ -585,10 +585,44 @@ class Enqueue(Lane):
             sd_lane.add_entry(queue, {"id": f"p{number}", "status": "pending", "item": item, "branch": f"b{item}"})
         sd_lane.move(self.repo, items[2], "top", self.environ)
         self.mark_hot(items[1])
-        sd_lane.update(queue, lambda entries: [row.update(hotfix_slot=2) for row in entries
-                                               if row["item"] == items[1]])
+        self.index_slot(queue, items[1], 2)
         self.mark_hot(items[1], mark="off")
         self.assertEqual(self.pending(), [(items[2], None), (items[0], None), (items[1], None)])
+
+    def index_slot(self, queue: Any, item: int, slot: int) -> None:
+        """Give `item`'s entry the slot a mark saved before the anchor: its index among the pending entries."""
+        sd_lane.update(queue, lambda entries: [row.update(hotfix_slot=slot) for row in entries
+                                               if row["item"] == item])
+
+    def test_off_with_an_index_slot_stays_behind_ordinary_work_when_a_later_hot_entry_leads(self) -> None:
+        """Round 3 of sd:12771's review: A, B and C wait; B is marked Hot with an index slot (1); hot D is
+        enqueued: [B, D, A, C]. Off on B read the index against the queue with D leading: [D, B, A, C], B ahead
+        of A. The index counts ordinary entries ahead once the hot entries then leading are taken off."""
+        items = self.register_items(4)
+        queue = self.store()
+        for number, item in enumerate(items[:3]):
+            sd_lane.add_entry(queue, {"id": f"p{number}", "status": "pending", "item": item, "branch": f"b{item}"})
+        self.mark_hot(items[1])
+        self.index_slot(queue, items[1], 1)
+        self.mark_hot(items[3])
+        sd_lane.add_entry(queue, {"id": "p3", "status": "pending", "item": items[3], "branch": f"b{items[3]}"})
+        self.assertEqual([item for item, _ in self.pending()], [items[1], items[3], items[0], items[2]])
+        self.mark_hot(items[1], mark="off")
+        self.assertEqual(self.pending(), [(items[3], "hot"), (items[0], None), (items[1], None), (items[2], None)])
+
+    def test_an_anchor_counts_a_leading_hot_entry_that_holds_an_index_slot(self) -> None:
+        """Round 3, the same class: A leads hot with an index slot (0); B is marked Hot, then A is cleared, then
+        B. B's anchor left A out, as it holds no anchor of its own: [B, A, C]. A stands at its index."""
+        items = self.register_items(3)
+        queue = self.store()
+        for number, item in enumerate(items):
+            sd_lane.add_entry(queue, {"id": f"p{number}", "status": "pending", "item": item, "branch": f"b{item}"})
+        self.mark_hot(items[0])
+        self.index_slot(queue, items[0], 0)
+        self.mark_hot(items[1])
+        self.mark_hot(items[0], mark="off")
+        self.mark_hot(items[1], mark="off")
+        self.assertEqual(self.pending(), [(item, None) for item in items])
 
     def test_off_with_no_recorded_slot_places_the_entry_by_enqueue_order(self) -> None:
         """Round 5 of sd:12719: an entry marked before slots were recorded has none; Off keeps the earlier rule,
