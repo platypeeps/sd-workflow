@@ -4570,11 +4570,12 @@ class StaleClaims(Case):
 
     PULL = "https://github.com/example/repo/pull/7"
 
-    def observed(self, url, state, after=60):
+    def observed(self, url, state, after=60, read=None):
+        """A checkpoint stored `after` seconds from now, of an observation read then, or `read` seconds from now."""
         with self.db:
             self.db.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
-                            (f"contribution:github:{url}", later(build.clock(), after),
-                             json.dumps({"observation": {"state": state}})))
+                            (f"contribution:github:{url}", later(build.clock(), after), json.dumps({"observation": {
+                                "state": state, "observed_at": later(build.clock(), after if read is None else read)}})))
 
     def test_an_open_linked_pull_request_keeps_its_claim(self):
         """sd:11521: a claim whose own pull request waits on review is not stale; merged or closed, it is."""
@@ -4591,7 +4592,7 @@ class StaleClaims(Case):
 
     def test_a_linked_pull_request_keeps_its_claim_until_its_lane_note_ends_it(self):
         item = self.item(fields={"contribution": {"pull_url": self.PULL}})
-        transition(self.db, item, "in_progress", who="dashboard")
+        transition(self.db, item, "in_progress", who="build")  # a hand claim needs a dated end (sd:12655)
         self.assertEqual(self.release(), [])
         add_note(self.db, item, "comment", f"PR lane: merged · merged · {self.PULL}", session="lead",
                  timestamp=later(build.clock(), 60))
@@ -4648,6 +4649,159 @@ class StaleClaims(Case):
         self.lane("settled", rewritten, "pending")
         self.lane("settled", rewritten, "cancelled")
         self.assertEqual(self.release(hours=48), [rewritten], "a status that changed after the claim is an end")
+
+    def test_a_pruned_first_row_does_not_date_an_old_end_after_a_hand_claim(self):
+        """sd:12655: retention prunes the rows that dated an end before the claim, so the oldest left reads
+        after it. The entry's stored `finished_at`, the shadow's end time or the PR lane note still date it."""
+        hour = -3600
+        merged = self.item()
+        self.lane("pruned", merged, "merged", after=hour)
+        with self.db:  # the lane stores `finished_at` once, at the merge
+            self.db.execute("UPDATE state SET body = json_set(body, '$.finished_at', ?) WHERE key LIKE '%pruned'",
+                            (later(build.clock(), hour).replace("+00:00", "Z"),))
+        shadowed = self.item(fields={"contribution": {"pull_url": self.PULL}})
+        noted_url = "https://github.com/example/repo/pull/9"
+        noted = self.item(fields={"contribution": {"pull_url": noted_url}})
+        with self.db:
+            self.db.execute(
+                "INSERT INTO shadow (tracker, url, first_seen, last_seen, merged_at) VALUES ('github', ?, ?, ?, ?)",
+                (self.PULL, build.clock(), build.clock(), later(build.clock(), hour).replace("+00:00", "Z")))
+        add_note(self.db, noted, "comment", f"PR lane: closed · closed · {noted_url}", session="lead",
+                 timestamp=later(build.clock(), hour))
+        for item in (merged, shadowed, noted):
+            transition(self.db, item, "in_progress", who="operator")
+        merged_body = self.db.execute("SELECT body FROM state WHERE key LIKE '%pruned'").fetchone()[0]
+        with self.db:  # post-merge settlement stores the entry again, then retention prunes the merge's row
+            self.db.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
+                            ("lane:v1:example/repo:pruned", later(build.clock(), 60), merged_body))
+            self.db.execute("DELETE FROM state WHERE key LIKE '%pruned' AND id = (SELECT MIN(id) FROM state "
+                            "WHERE key LIKE '%pruned')")
+        self.observed(self.PULL, "merged")  # only the latest checkpoint is kept, after the claim
+        self.observed(noted_url, "closed")
+        self.assertEqual(self.release(hours=48), [])
+        self.assertEqual(self.statuses([merged, shadowed, noted]), ["in_progress"] * 3)
+
+    def test_a_pull_request_first_recorded_ended_after_a_hand_claim_holds_it(self):
+        """Review of sd:12655: an already closed pull request linked after the claim gets its first lane note and
+        checkpoint then; a late sync first reads an old close after it. A record dates an end after the claim only
+        when the pull request was seen open after the claim; with no shadow time, nothing else proves it."""
+        hour = -3600
+
+        def linked(item):  # linked after the claim: the first note and checkpoint read closed
+            add_note(self.db, item, "comment", f"PR lane: closed · closed · {self.PULL}", session="lead",
+                     timestamp=later(build.clock(), 60))
+            self.observed(self.PULL, "closed")
+
+        def late(item):  # seen open before the claim, first read closed after it
+            self.observed(self.PULL, "open", after=hour)
+            self.observed(self.PULL, "closed")
+
+        def seen(item):  # read open after the claim, then closed: an end after it
+            self.observed(self.PULL, "open", after=30)
+            linked(item)
+
+        for name, ended, released in (("linked", linked, False), ("late", late, False), ("seen", seen, True)):
+            with self.subTest(end=name):
+                self.db.execute("DELETE FROM state")
+                self.db.commit()
+                item = self.item(fields={"contribution": {"pull_url": self.PULL}})
+                transition(self.db, item, "in_progress", who="operator")
+                ended(item)
+                self.assertEqual(self.release(hours=48), [item] if released else [])
+                with self.db:
+                    self.db.execute("UPDATE item SET status = 'done' WHERE id = ?", (item,))
+
+    def test_an_old_end_in_one_source_does_not_hide_an_open_read_after_a_hand_claim(self):
+        """Review round 3 of sd:12655: the shadow, the PR lane notes and the checkpoints are read together. A pull
+        request an observation read open after the claim, and ended now, ended after it, whatever an older end
+        in another source says; else the claim would hold for ever."""
+        hour = -3600
+
+        def old_note(item):  # the note of the reopening was never written; the observer saw it
+            add_note(self.db, item, "comment", f"PR lane: closed · closed · {self.PULL}", session="lead",
+                     timestamp=later(build.clock(), hour))
+
+        def old_shadow(item):  # closed, reopened and closed again before the shadow's next sync
+            with self.db:
+                self.db.execute(
+                    "INSERT INTO shadow (tracker, url, first_seen, last_seen, closed_at) VALUES ('github', ?, ?, ?, ?)",
+                    (self.PULL, build.clock(), build.clock(), later(build.clock(), hour).replace("+00:00", "Z")))
+
+        def checkpoints(item):
+            self.observed(self.PULL, "open", after=30)
+            self.observed(self.PULL, "merged")
+
+        for name, before, since in (("note hides checkpoint", old_note, checkpoints),
+                                    ("shadow hides checkpoint", old_shadow, checkpoints)):
+            with self.subTest(end=name):
+                with self.db:
+                    self.db.execute("DELETE FROM state")
+                    self.db.execute("DELETE FROM shadow")
+                item = self.item(fields={"contribution": {"pull_url": self.PULL}})
+                before(item)
+                transition(self.db, item, "in_progress", who="operator")
+                since(item)
+                self.assertEqual(self.release(hours=48), [item])
+                with self.db:
+                    self.db.execute("UPDATE item SET status = 'done' WHERE id = ?", (item,))
+
+    def test_a_cached_open_observation_stored_again_does_not_release_a_hand_claim(self):
+        """Ruling after round 3 of sd:12655: a notification or an acknowledgement stores the cached observation
+        again, and may write a lane note of its state, long after the observer read it. Only the observation's
+        own `observed_at` says when the pull request was open; a row's or a note's time does not."""
+        hour = -3600
+
+        def stored_again(item):  # read open before the claim; the same observation saved again after it
+            self.observed(self.PULL, "open", after=30, read=2 * hour)
+
+        def noted(item):  # an acknowledgement moved the lane: a note of the cached open state
+            add_note(self.db, item, "comment", f"PR lane: awaiting_them · open · {self.PULL}", session="lead",
+                     timestamp=later(build.clock(), 30))
+
+        def timeless(item):  # an open observation that names no time it was read
+            with self.db:
+                self.db.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
+                                (f"contribution:github:{self.PULL}", later(build.clock(), 30),
+                                 json.dumps({"observation": {"state": "open"}})))
+
+        for name, cached in (("stored again", stored_again), ("noted", noted), ("timeless", timeless)):
+            with self.subTest(open=name):
+                with self.db:
+                    self.db.execute("DELETE FROM state")
+                    self.db.execute("DELETE FROM shadow")
+                    self.db.execute(  # closed half an hour before the claim
+                        "INSERT INTO shadow (tracker, url, first_seen, last_seen, closed_at) "
+                        "VALUES ('github', ?, ?, ?, ?)", (self.PULL, build.clock(), build.clock(),
+                                                         later(build.clock(), hour // 2).replace("+00:00", "Z")))
+                item = self.item(fields={"contribution": {"pull_url": self.PULL}})
+                self.observed(self.PULL, "open", after=2 * hour)
+                transition(self.db, item, "in_progress", who="operator")
+                cached(item)
+                self.observed(self.PULL, "closed")
+                self.assertEqual(self.release(hours=48), [])
+                with self.db:
+                    self.db.execute("UPDATE item SET status = 'done' WHERE id = ?", (item,))
+
+    def test_a_close_event_after_a_hand_claim_releases_it_with_no_open_read(self):
+        """Lane review of sd:12655: the PR closed after the claim, before the observer first read it; the shadow has
+        no end yet. The close event the first read stores dates the end; an older close event does not."""
+        hour = -3600
+        for name, closed_at, released in (("after", 120, True), ("before", hour, False)):
+            with self.subTest(close=name):
+                with self.db:
+                    self.db.execute("DELETE FROM state")
+                    self.db.execute("DELETE FROM shadow")
+                item = self.item(fields={"contribution": {"pull_url": self.PULL}})
+                transition(self.db, item, "in_progress", who="operator")
+                with self.db:
+                    self.db.execute(
+                        "INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
+                        (f"contribution:github:{self.PULL}", later(build.clock(), 180), json.dumps({"observation": {
+                            "state": "closed", "observed_at": later(build.clock(), 180),
+                            "events": [{"id": "e1", "kind": "closed", "at": later(build.clock(), closed_at)}]}})))
+                self.assertEqual(self.release(hours=48), [item] if released else [])
+                with self.db:
+                    self.db.execute("UPDATE item SET status = 'done' WHERE id = ?", (item,))
 
     def test_an_end_whose_time_does_not_read_releases_a_hand_claim(self):
         """A lane row with no readable time reads as after the claim: the end decides, as before sd:12399."""
