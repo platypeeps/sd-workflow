@@ -1185,14 +1185,40 @@ class DispositionTests(unittest.TestCase):
         self.assertTrue(row["reason"].startswith(f"Carried from the review of {self.head[:12]}"), row["reason"])
         self.assertIn("src.py:1 reads the value", row["reason"])
 
-    def test_a_rejection_does_not_carry_to_a_finding_with_another_failing_input(self):
-        """sd:11974 review round 4: the fresh review blocks at the same place with the same summary, but its
-        evidence names another failing input. The rebuttal answered the old input, so nothing carries."""
+    def repeat_after_a_far_merge(self, *changes):
+        """The fixture's finding, each `(old, new)` text change applied, reviewed again after main moves far."""
         self.blocked()
         self.accepted()
         provider = self.programs / "review-fixture"
-        provider.write_text(provider.read_text().replace("python3 src.py: Traceback", "python3 src.py --empty: Traceback"))
+        text = provider.read_text()
+        for before, after in changes:
+            self.assertIn(before, text)
+            text = text.replace(before, after)
+        provider.write_text(text)
         self.remote.commit_on("main", "far\n\nAuthored-with: human", files={"far/away.txt": "main\n"})
+
+    def test_a_rejection_does_not_carry_to_a_finding_at_another_line(self):
+        """sd:12739 review round 3: the cited file is unchanged, so another line is another place in the
+        same code; the rebuttal answered the first. Nothing carries."""
+        self.repeat_after_a_far_merge(('"line": 1,', '"line": 2,'))
+        with self.assertRaises(ship.Refusal) as caught:
+            self.prepare("--catch-up")
+        self.assertIn("findings", caught.exception.details)
+        self.assertEqual(self.carried_proposal()["bindings"]["head"], self.head, "nothing new is recorded")
+
+    def test_a_rejection_does_not_carry_to_a_finding_with_another_failing_input(self):
+        """sd:11974 review round 4, kept by sd:12739's review: the fresh review blocks at the same place
+        with the same summary, but its evidence names another failing input. The rebuttal answered the
+        old input, so nothing carries."""
+        self.repeat_after_a_far_merge(("python3 src.py: Traceback", "python3 src.py --empty: Traceback"))
+        with self.assertRaises(ship.Refusal) as caught:
+            self.prepare("--catch-up")
+        self.assertIn("findings", caught.exception.details)
+        self.assertEqual(self.carried_proposal()["bindings"]["head"], self.head, "nothing new is recorded")
+
+    def test_a_rejection_does_not_carry_to_a_finding_with_another_summary(self):
+        """sd:11974 kept by sd:12739: another summary at the same place is another finding."""
+        self.repeat_after_a_far_merge(("fixture disputed finding", "fixture other finding"))
         with self.assertRaises(ship.Refusal) as caught:
             self.prepare("--catch-up")
         self.assertIn("findings", caught.exception.details)
@@ -1209,6 +1235,30 @@ class DispositionTests(unittest.TestCase):
             self.prepare("--catch-up")
         self.assertIn("findings", caught.exception.details)
         self.assertEqual(self.carried_proposal()["bindings"]["head"], self.head, "nothing new is recorded")
+
+    def test_a_cleared_rejection_does_not_carry_once_main_adds_a_caller_beside_the_cited_file(self):
+        """sd:12629: a sibling file no longer stops the carry of a cleared pass, so a caller main brings
+        beside the cited file is read by name, as `context_unchanged` reads one (sd:11974 review)."""
+        self.rebutted_and_cleared()
+        self.remote.commit_on("main", "caller\n\nAuthored-with: human", files={"caller.py": "import src\n"})
+        with self.assertRaises(ship.Refusal) as caught:
+            self.prepare("--catch-up")
+        self.assertIn("findings", caught.exception.details)
+        self.assertIsNone(self.operation().state.get("review_carry_forward"))
+
+    def test_a_cleared_rejection_does_not_carry_past_a_file_main_adds_beside_the_branch(self):
+        """Review of sd:12629, round 3: beside.py names nothing, yet it may be the caller the ruling said was
+        missing; a ruling keeps sd:1485's directory fence, which only a pass with no ruling lost."""
+        self.rebutted_and_cleared()
+        self.remote.commit_on("main", "beside\n\nAuthored-with: human", files={"beside.py": "value = 1\n"})
+        with self.assertRaises(ship.Refusal) as caught:
+            self.prepare("--catch-up")
+        self.assertIn("findings", caught.exception.details)
+        self.assertIsNone(self.operation().state.get("review_carry_forward"))
+
+    def test_a_rejection_does_not_carry_past_a_file_main_adds_beside_the_branch(self):
+        """The same fence for `carry_rejections`: a fresh review's repeat is judged, not cleared by the old rebuttal."""
+        self.main_brings_after_a_rebuttal({"beside.py": "value = 1\n"})
 
     def main_brings_after_a_rebuttal(self, files):
         """A rebutted blocker on src.py, then main commits `files` and the lane's prepare catches up."""
@@ -1267,8 +1317,8 @@ class DispositionTests(unittest.TestCase):
         self.assertTrue(same(old, dict(old)))
         for new in ({"path": "a.py", "line": 4, "summary": "x y z"}, {"path": "b/a.py", "line": 3, "summary": "x y z"},
                     {"path": "a.py", "line": 3, "summary": "x y"}, {"path": "", "line": 3, "summary": "x y z"},
-                    {"path": "a.py", "line": 3, "summary": ""}, {"path": None, "line": 3, "summary": "x y z"},
-                    {"path": "a.py", "line": 3, "summary": ["x"]}):
+                    {"path": "a.py", "line": 3, "summary": ""}, {"path": "a.py", "line": 3, "summary": " "},
+                    {"path": None, "line": 3, "summary": "x y z"}, {"path": "a.py", "line": 3, "summary": ["x"]}):
             with self.subTest(new=new):
                 self.assertFalse(same(old, new))
         self.assertFalse(same(None, {"path": "a.py", "line": 3, "summary": "x"}))
@@ -1276,23 +1326,44 @@ class DispositionTests(unittest.TestCase):
         self.assertTrue(same(cited, dict(cited)))
         self.assertFalse(same(cited, {**cited, "instances": ["a.py:3", "c.py:1"]}), "another place is cited")
 
-    def test_a_finding_with_another_failing_input_is_another_finding(self):
-        """sd:11974 review rounds 4 and 5: a rebuttal answers the finding it was shown, whole. Any field
-        that differs, by one space or by type, or that only one side has, makes another finding; only
-        the reader's name may differ."""
-        same = sd_ship_review.sd_ship_dispositions.same_finding
-        old = {"severity": "high", "path": "a.py", "line": 3, "family": "correctness", "disposition": "blocking",
-               "summary": "x fails", "evidence": "run f('') -> crash", "backend": "one"}
-        self.assertTrue(same(old, {**old, "backend": "two", "backends": ["two", "one"]}), "another reader, same finding")
-        for change in ({"evidence": "run f(' ') -> crash"}, {"evidence": "run f('')\n-> crash"},
-                       {"evidence": "run f('\u00e9') -> crash"}, {"evidence": None}, {"evidence": ["run f('')"]},
-                       {"summary": "x  fails"}, {"severity": "critical"}, {"family": "security"},
-                       {"line": 3.0}, {"repro": "f(None)"}):
+    OLD = {"severity": "high", "path": "a.py", "line": 3, "family": "correctness", "disposition": "blocking",
+           "summary": "x fails", "evidence": "run f('') -> crash\nrun g() -> crash", "backend": "one"}
+
+    def test_a_repeat_differs_only_in_what_the_pipeline_wrote(self):
+        """sd:12739: sd-review marks a repeat with prior_blocker and deleted_since_review, the ship history
+        with prior_review, and the merge of readers with backend and backends, and it strips the ends of
+        the evidence it keeps. None is the reader's, so a match on every field never held; these alone
+        may differ."""
+        same, old = sd_ship_review.sd_ship_dispositions.same_finding, self.OLD
+        repeat = {**old, "evidence": old["evidence"] + "\n", "prior_blocker": "B2",
+                  "prior_review": {"pass": 3, "head": "f" * 40}, "deleted_since_review": ["b.py"],
+                  "backend": "two", "backends": ["two", "one"]}
+        self.assertTrue(same(old, repeat))
+        self.assertTrue(same(repeat, old))
+        self.assertTrue(same({**old, "evidence": None}, {**repeat, "evidence": None}), "no evidence twice")
+
+    def test_a_repeat_that_differs_in_what_a_reader_wrote_is_another_finding(self):
+        """sd:11974 rounds 4 and 5, sd:12739 rounds 1 to 3: a rebuttal answers the finding it was shown.
+        Each field a reader writes is compared whole and exact, types kept, and so is one this code does
+        not know: evidence reordered, cut, recombined, re-split or indented is another failing input."""
+        same, old = sd_ship_review.sd_ship_dispositions.same_finding, self.OLD
+        for change in ({"evidence": "run g() -> crash\nrun f('') -> crash"}, {"evidence": "run g() -> crash"},
+                       {"evidence": None}, {"evidence": ""}, {"evidence": "run f('') -> crash\n\nrun g() -> crash"},
+                       {"evidence": "run f(' ') -> crash\nrun g() -> crash"},
+                       {"evidence": old["evidence"] + "\nrun f(None) -> crash"},
+                       {"evidence": old["evidence"] + "\nrun g() -> crash"},
+                       {"evidence": "run f('\u00e9') -> crash\nrun g() -> crash"},
+                       {"evidence": "run f('') -> crash\n run g() -> crash"},
+                       {"evidence": [old["evidence"]]}, {"evidence": {"run": "g()"}},
+                       {"line": 7}, {"line": 3.0}, {"line": None}, {"summary": "x  fails"}, {"severity": "critical"},
+                       {"family": "security"}, {"path": "a.py "}, {"instances": ["a.py:3"]},
+                       {"trigger": "synthetic"}, {"base": "has"}, {"disposition": "advisory"}, {"repro": "f(None)"}):
             with self.subTest(change=change):
                 self.assertFalse(same(old, {**old, **change}))
                 self.assertFalse(same({**old, **change}, old))
         odd = {**old, "evidence": ["run f('')"]}
-        self.assertFalse(same(odd, {**old, "evidence": {"run": "f(None)"}}), "two shapes that are not text")
+        self.assertTrue(same(odd, dict(odd)), "a value of another shape matches only itself")
+        self.assertFalse(same(odd, {**old, "evidence": {"run": "f(None)"}}))
         self.assertFalse(same({**old, "line": 1}, {**old, "line": True}), "1 is not True")
 
 

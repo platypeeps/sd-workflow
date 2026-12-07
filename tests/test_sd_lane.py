@@ -471,6 +471,136 @@ class Enqueue(Lane):
                                                  "closes": 5})
         self.assertEqual(added["position"], 1)
 
+    def mark_hot(self, *items: int, mark: str = "hot") -> None:
+        import sd_db
+        from sd_db import workflow
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            for item in items:
+                workflow.edit_item(connection, item, {"hotfix": mark}, who="t")
+        finally:
+            connection.close()
+
+    def test_an_entry_whose_hotfix_was_turned_off_no_longer_leads(self) -> None:
+        """Review of sd:12719, class pass: the lane read an earlier entry's saved mark, so after Off it still led
+        and a later hot entry queued behind it. The marks are read when the entry is placed."""
+        items = self.register_items(3)
+        self.mark_hot(items[0])
+        queue = self.store()
+        for number, item in enumerate(items[:2]):
+            sd_lane.add_entry(queue, {"id": f"p{number}", "status": "pending", "item": item, "branch": f"b{item}"})
+        self.mark_hot(items[0], mark="off")
+        self.mark_hot(items[2])
+        sd_lane.add_entry(queue, {"id": "p2", "status": "pending", "item": items[2], "branch": f"b{items[2]}"})
+        rows = [row for row in self.entries() if row["status"] == "pending"]
+        self.assertEqual([row["item"] for row in rows], [items[2], items[0], items[1]])
+        self.assertEqual([row.get("hotfix") for row in rows], ["hot", None, None])
+
+    def pending(self) -> list[tuple[int, str | None]]:
+        return [(row["item"], row.get("hotfix")) for row in self.entries() if row["status"] == "pending"]
+
+    def test_marking_an_item_whose_entry_is_pending_places_that_entry(self) -> None:
+        """Review of sd:12719 round 2: Hot on an item already in the lane confirmed the mark, but its entry stayed
+        behind ordinary work until the next enqueue. The edit places it as `add_entry` does: behind the hot
+        entries that lead; Off moves a leading entry behind the hot ones still marked."""
+        items = self.register_items(4)
+        queue = self.store()
+        sd_lane.add_entry(queue, {"id": "r", "status": "running", "item": items[3], "branch": "run"})
+        for number, item in enumerate(items[:3]):
+            sd_lane.add_entry(queue, {"id": f"p{number}", "status": "pending", "item": item, "branch": f"b{item}"})
+        self.mark_hot(items[2])
+        self.assertEqual(self.pending(), [(items[2], "hot"), (items[0], None), (items[1], None)])
+        self.mark_hot(items[1])
+        self.assertEqual(self.pending(), [(items[2], "hot"), (items[1], "hot"), (items[0], None)])
+        self.mark_hot(items[2], mark="off")
+        # Round 3: an entry Off unmarks goes back among the ordinary entries by the order the hub took them.
+        self.assertEqual(self.pending(), [(items[1], "hot"), (items[0], None), (items[2], None)])
+        self.assertEqual(next(row for row in self.entries() if row["id"] == "r")["status"], "running")
+
+    def test_undoing_hot_puts_the_entry_back_among_ordinary_work(self) -> None:
+        """Review of sd:12719 round 3: Undo of a Hot mark (an Off edit) reported success, but the entry kept its
+        place ahead of the ordinary entries enqueued before it. Off places it by the hub's enqueue order."""
+        items = self.register_items(3)
+        queue = self.store()
+        for number, item in enumerate(items):
+            sd_lane.add_entry(queue, {"id": f"p{number}", "status": "pending", "item": item, "branch": f"b{item}"})
+        self.mark_hot(items[1])
+        self.assertEqual(self.pending(), [(items[1], "hot"), (items[0], None), (items[2], None)])
+        self.mark_hot(items[1], mark="off")
+        self.assertEqual(self.pending(), [(items[0], None), (items[1], None), (items[2], None)])
+
+    def test_undoing_hot_puts_the_entry_back_at_the_slot_it_left(self) -> None:
+        """Review of sd:12719 round 5: A, B and C wait; C was moved to the top; B was marked Hot, then Undo. Off
+        placed B by enqueue order, ahead of C, so it undid the operator's move: [B, C, A]. B goes back to the
+        slot it held before the mark: [C, A, B]."""
+        items = self.register_items(3)
+        queue = self.store()
+        for number, item in enumerate(items):
+            sd_lane.add_entry(queue, {"id": f"p{number}", "status": "pending", "item": item, "branch": f"b{item}"})
+        sd_lane.move(self.repo, items[2], "top", self.environ)
+        self.mark_hot(items[1])
+        self.assertEqual(self.pending(), [(items[1], "hot"), (items[2], None), (items[0], None)])
+        self.mark_hot(items[1], mark="off")
+        self.assertEqual(self.pending(), [(items[2], None), (items[0], None), (items[1], None)])
+        self.assertNotIn("hotfix_slot", next(row for row in self.entries() if row["item"] == items[1]))
+
+    def test_off_with_no_recorded_slot_places_the_entry_by_enqueue_order(self) -> None:
+        """Round 5 of sd:12719: an entry marked before slots were recorded has none; Off keeps the earlier rule,
+        behind the leading hot entries among ordinary work by the order the hub took the entries."""
+        items = self.register_items(3)
+        queue = self.store()
+        for number, item in enumerate(items):
+            sd_lane.add_entry(queue, {"id": f"p{number}", "status": "pending", "item": item, "branch": f"b{item}"})
+        self.mark_hot(items[2])
+        self.assertEqual(self.pending(), [(items[2], "hot"), (items[0], None), (items[1], None)])
+        sd_lane.update(queue, lambda entries: [row.pop("hotfix_slot", None) for row in entries])
+        self.mark_hot(items[2], mark="off")
+        self.assertEqual(self.pending(), [(items[0], None), (items[1], None), (items[2], None)])
+
+    def test_hot_entries_go_first_behind_a_running_one_in_enqueue_order(self) -> None:
+        """Failure table, enqueue to top: two hot entries keep their enqueue order, ahead of the plain pending
+        ones and behind the running one, which keeps its claim and position."""
+        items = self.register_items(6)
+        self.mark_hot(items[3], items[4])
+        queue = self.store()
+        running = sd_lane.add_entry(queue, {"id": "r", "status": "running", "item": items[0], "branch": "b0"})
+        for number, item in enumerate((items[1], items[2], items[3], items[5], items[4]), start=1):
+            sd_lane.add_entry(queue, {"id": f"p{number}", "status": "pending", "item": item, "branch": f"b{item}"})
+        rows = self.entries()
+        self.assertEqual([row["item"] for row in rows if row["status"] == "pending"],
+                         [items[3], items[4], items[1], items[2], items[5]])
+        self.assertEqual(next(row for row in rows if row["id"] == "r")["position"], running["position"])
+        self.assertEqual([row.get("hotfix") for row in rows if row["status"] == "pending"],
+                         ["hot", "hot", None, None, None])
+
+    def test_a_retried_hot_entry_runs_next_behind_three_pending(self) -> None:
+        """Acceptance: a hot entry retried behind three pending entries is the next the runner takes."""
+        items = self.register_items(4)
+        self.answers[(items[0], "prepare")] = {"ok": False, "phase": "reviewed", "error": "red"}
+        sd_lane.enqueue_entry(self.feature, items[0], "fix: t", self.body, self.environ, claim="deliver")
+        sd_lane.run_lane(self.repo, self.environ, self.ship)
+        for item in items[1:]:
+            other = self.worktree(f"other{item}")
+            git(other, "commit", "-q", "--allow-empty", "-m", f"fix: other {item}")
+            sd_lane.enqueue_entry(other, item, "fix: t", self.body, self.environ, claim="deliver")
+        self.mark_hot(items[0])
+        sd_lane.retry(self.repo, items[0], self.environ)
+        self.assertEqual([row["item"] for row in self.entries() if row["status"] == "pending"],
+                         [items[0], *items[1:]])
+
+    def test_a_hot_entry_enqueued_behind_three_pending_is_claimed_next(self) -> None:
+        """Acceptance: a hot item's first enqueue, behind three pending entries, is the entry the runner claims."""
+        items = self.register_items(4)
+        for item in items[:3]:
+            other = self.worktree(f"other{item}")
+            git(other, "commit", "-q", "--allow-empty", "-m", f"fix: other {item}")
+            sd_lane.enqueue_entry(other, item, "fix: t", self.body, self.environ, claim="deliver")
+        self.mark_hot(items[3])
+        sd_lane.enqueue_entry(self.feature, items[3], "fix: t", self.body, self.environ, claim="deliver")
+        claimed = sd_lane.claim_entry(self.store(), "mine")
+        self.assertEqual((claimed["item"], claimed.get("hotfix")), (items[3], "hot"))
+        self.assertEqual([row["item"] for row in self.entries() if row["status"] == "pending"], items[:3])
+
     def test_an_ended_entry_on_the_branch_does_not_refuse(self) -> None:
         """sd:11087. Only a pending or running entry is live: a failed one leaves the branch free."""
         self.answers[(3, "prepare")] = {"ok": False, "phase": "reviewed", "error": "red"}
@@ -1306,6 +1436,24 @@ class Runner(Lane):
         self.assertEqual((spent["ran"], len(self.calls)), ([], 2), "a hosted run's later lane started an entry")
         sd_lane.run_lane(self.repo, self.environ, self.ship)
         self.assertEqual([row["status"] for row in self.entries()], ["prepared"] * 3)
+
+    def test_a_run_reads_its_budget_from_the_environment_it_was_given(self) -> None:
+        """Lead review of sd:12683: `run_lane` read `sd.gate_check_seconds` from the process's own config, not the
+        environment it was given. At 9000 s there the budget is 600 s, so a 30-minute entry leaves room for one."""
+        config = sd_lane.sd_lib.machine_config_path(self.environ)
+        config.parent.mkdir(parents=True, exist_ok=True)
+        config.write_text(json.dumps({"config": {"sd": {"gate_check_seconds": "9000"}}}))
+        for item in (1, 2):
+            sd_lane.enqueue_entry(self.worktree(f"b{item}"), item, f"fix: {item}", self.body, self.environ, claim="deliver")
+        now = [0.0]
+
+        def slow(argv: list[str], log: pathlib.Path) -> dict:
+            now[0] += 30 * 60
+            return self.ship(argv, log)
+
+        with mock.patch.object(sd_lane, "clock", lambda: now[0]):
+            sd_lane.run_lane(self.repo, self.environ, slow)
+        self.assertEqual([call[4] for call in self.calls], ["1"])
 
     def test_a_refresh_waiting_during_an_entry_gets_the_lock_before_the_next(self) -> None:
         """sd:11207: a busy lane kept runner.lock across entries, so a waiting refresh timed out twice."""
@@ -5172,8 +5320,9 @@ class WatchMine(SharedQueue):
         try:
             self.design_done(connection, item)
             build.queue_row(connection, item, who="design run x")
-            connection.execute("UPDATE item SET parked_at = '2026-11-30T12:30:00+00:00', fields = ? WHERE id = ?",
-                               ('{"work_kind": "design", "hand_park": "Parked by operator"}', item))
+            connection.execute("UPDATE item SET status = 'parked', fields = json_set(?, '$.park', json_object("
+                               "'from', status, 'at', '2026-11-30T12:30:00+00:00', 'hand', 'Parked by operator')) "
+                               "WHERE id = ?", ('{"work_kind": "design"}', item))
         finally:
             connection.close()
         lines: list[str] = []
@@ -5426,8 +5575,11 @@ class WatchMine(SharedQueue):
                                "WHERE id = ?", (self.build(lead)[0],))
             connection.execute("UPDATE build SET status = 'cancelled', ended = '2026-11-30T12:00:00+00:00', "
                                "result = ? WHERE id = ?", (result, self.build(member)[0]))
-            connection.execute("UPDATE item SET status = 'ready', parked_at = ? WHERE id = ?",
-                               ("2026-11-30T12:00:00+00:00" if parked else None, member))
+            connection.execute("UPDATE item SET status = 'ready' WHERE id = ?", (member,))
+            if parked:
+                connection.execute("UPDATE item SET status = 'parked', fields = json_set(COALESCE(fields, '{}'), "
+                                   "'$.park', json_object('from', 'ready', 'at', '2026-11-30T12:00:00+00:00')) "
+                                   "WHERE id = ?", (member,))
         finally:
             connection.close()
         sd_lane.add_entry(self.queue, {
@@ -11554,7 +11706,7 @@ class HostedParallel(Lane):
         now = [0.0]
 
         def ship(argv: list[str], log: pathlib.Path) -> dict:
-            now[0] += sd_lane.RUN_BUDGET_SECONDS + 1
+            now[0] += sd_lane.run_budget_seconds() + 1
             return self.ship(argv, log)
         with mock.patch.object(sd_lane, "clock", lambda: now[0]):
             answer = sd_lane.run_hosted(self.environ, ship, start=self.threaded(ship))
@@ -11627,9 +11779,14 @@ class HostedParallel(Lane):
 
 class Bounds(unittest.TestCase):
     def test_an_entry_started_inside_the_budget_ends_before_the_job_limit(self) -> None:
-        """sd:3481. The longest entry seen took 64.3 minutes; the lane-run job TERMs its runner at 120."""
-        longest_seen, job_limit = 64.3 * 60, 120 * 60
-        self.assertLess(sd_lane.RUN_BUDGET_SECONDS + longest_seen + sd_lane.POST_MERGE_SECONDS, job_limit)
+        """sd:3481, sd:12683. An entry runs its gate's bound and five minutes; the lane-run job TERMs at 180
+        minutes. At every gate bound the setting reads, one claimed at the budget's end still ends first."""
+        job_limit = 180 * 60
+        for gate in (600, sd_lane.sd_lib.GATE_CHECK_SECONDS, sd_lane.sd_lib.GATE_CHECK_MAX, 10 ** 6 - 1):
+            with mock.patch.object(sd_lane.sd_lib, "core_setting", return_value=str(gate)):
+                budget = sd_lane.run_budget_seconds()
+                self.assertGreater(budget, 0, gate)
+                self.assertLess(budget + sd_lane.entry_seconds() + sd_lane.POST_MERGE_SECONDS, job_limit, gate)
 
     def test_prepare_and_merge_bounds_cover_a_gates_slot_wait(self) -> None:
         """sd:2611: the gate under them queues for up to `GATE_SLOT_SECONDS` before its check starts."""
