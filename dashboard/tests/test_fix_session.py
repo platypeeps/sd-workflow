@@ -633,7 +633,7 @@ class TheGrill(FixCase):
 
 class TheGateRefresh(FixCase):
     """sd:11632: Research and Fact-check on a piece start claude on the gate's skill line in the piece's repository, one
-    run per piece and gate at a time: a second press while one runs, with no report landed since, is refused."""
+    run per piece and gate at a time: a second press while one's session runs is refused."""
 
     piece = TheGrill.piece
 
@@ -802,7 +802,7 @@ class TheGateRefresh(FixCase):
         self.assertIn("research.md is missing; run Refresh research first", said["error"])
         self.assertEqual(self.calls(), [])
 
-    def test_a_second_press_while_one_runs_is_refused_until_its_report_lands(self):
+    def test_a_second_press_while_one_runs_is_refused_until_its_session_ends(self):
         self.running()
         item = self.piece()
         self.herdr_lists(("w9:p1", "working"))
@@ -818,14 +818,16 @@ class TheGateRefresh(FixCase):
         self.assertEqual(launches(), launched)
         # The other gate is its own run.
         self.assertEqual(self.fix(item, refresh="factcheck")[0], 200)
-        # A report written after the start ends the run only when herdr cannot say the session lives (lead review at
-        # a6b9fccc6: an operator's save is no landed report); the bound ends it too.
+        # A report written after the start ends no run, even when herdr cannot say the session lives (sd:12512: an
+        # operator's save is no landed report); only the bound ends it then.
         report.write_text("Research fixture report\n")
         future = __import__("time").time() + 60
         os.utime(report, (future, future))
         self.assertEqual(self.fix(item, refresh="research")[0], 400)
         (self.fixture / "agent-list.json").write_text("not json\n")
-        self.assertEqual(self.fix(item, refresh="research")[0], 200)
+        self.assertEqual(self.fix(item, refresh="research")[0], 400)
+        with patch.object(fix_session, "RUNNING", 0):
+            self.assertEqual(self.fix(item, refresh="research")[0], 200)
         # The bound ends a run only when herdr cannot say (lead review at b11215d7e); a live pane holds past it.
         self.herdr_lists(("w9:p1", "working"))
         with patch.object(fix_session, "RUNNING", 0):
@@ -902,38 +904,38 @@ class TheGateRefresh(FixCase):
 
     def test_every_way_a_run_reads_ended(self):
         """Class pass, lead review at b11215d7e: every path that makes `refreshing` say "not running". While herdr
-        lists the pane alive, nothing ends the run; the report's mtime and the bound apply only when herdr cannot
-        say. One row per path, as the PR body's failure table lists them."""
+        lists the pane alive, nothing ends the run; the bound applies only when herdr cannot say. The report's mtime
+        ends no run (sd:12512): an operator's save looks like a landed report, and a second session would then
+        write the candidate path the first one has not written yet. One row per path, as the PR body's failure
+        table lists them."""
         start = "2026-12-05T10:00:00+00:00"
         since = datetime.fromisoformat(start)
         note = lambda pane: {"kind": "comment", "timestamp": start, "body": fix_session.NOTE.format(  # noqa: E731
             session="refresh-research", item=1, pane=pane, where="/example.test/checkout")}
-        later = {"research.md": {"mtime": "2026-12-05T10:00:05Z"}}
-        older = {"research.md": {"mtime": "2026-12-05T09:00:00Z"}}
         listed = lambda *agents: lambda: [{"pane_id": "w9:p1", "agent_status": status} for status in agents]  # noqa: E731
         unread = lambda: None  # noqa: E731
         minute, hour = timedelta(seconds=fix_session.SETTLE - 1), timedelta(seconds=fix_session.RUNNING + 1)
-        rows: tuple[tuple[str, list, dict, object, timedelta, bool], ...] = (
-            # (path, notes, files, agents, age, running)
-            ("no start note", [], older, listed("working"), minute, False),
-            ("live, report saved since", [note("w9:p1")], later, listed("working"), minute, True),
-            ("live, past the bound", [note("w9:p1")], older, listed("working"), hour, True),
-            ("live, past the bound, report saved", [note("w9:p1")], later, listed("working"), hour, True),
-            ("live, any other status", [note("w9:p1")], older, listed("blocked"), hour, True),
-            ("idle, still taking its prompt", [note("w9:p1")], older, listed("idle"), minute, True),
-            ("idle after its turn", [note("w9:p1")], older, listed("idle"), hour, False),
-            ("done after its turn", [note("w9:p1")], older, listed("done"), hour, False),
-            ("pane gone", [note("w9:p1")], older, listed(), minute, False),
-            ("herdr unread", [note("w9:p1")], older, unread, minute, True),
-            ("herdr unread, report landed", [note("w9:p1")], later, unread, minute, False),
-            ("herdr unread, past the bound", [note("w9:p1")], older, unread, hour, False),
-            ("pane not recorded", [note("unknown")], older, listed(), minute, True),
-            ("pane not recorded, report landed", [note("unknown")], later, listed(), minute, False),
-            ("pane not recorded, past the bound", [note("unknown")], older, listed(), hour, False),
+        rows: tuple[tuple[str, list, object, timedelta, bool], ...] = (
+            # (path, notes, agents, age, running)
+            ("no start note", [], listed("working"), minute, False),
+            ("live, report saved since", [note("w9:p1")], listed("working"), minute, True),
+            ("live, past the bound", [note("w9:p1")], listed("working"), hour, True),
+            ("live, past the bound, report saved", [note("w9:p1")], listed("working"), hour, True),
+            ("live, any other status", [note("w9:p1")], listed("blocked"), hour, True),
+            ("idle, still taking its prompt", [note("w9:p1")], listed("idle"), minute, True),
+            ("idle after its turn", [note("w9:p1")], listed("idle"), hour, False),
+            ("done after its turn", [note("w9:p1")], listed("done"), hour, False),
+            ("pane gone", [note("w9:p1")], listed(), minute, False),
+            ("herdr unread", [note("w9:p1")], unread, minute, True),
+            ("herdr unread, report saved since", [note("w9:p1")], unread, minute, True),
+            ("herdr unread, past the bound", [note("w9:p1")], unread, hour, False),
+            ("pane not recorded", [note("unknown")], listed(), minute, True),
+            ("pane not recorded, report saved since", [note("unknown")], listed(), minute, True),
+            ("pane not recorded, past the bound", [note("unknown")], listed(), hour, False),
         )
-        for path, notes, files, agents, age, running in rows:
+        for path, notes, agents, age, running in rows:
             with self.subTest(path=path):
-                said = fix_session.refreshing(notes, files, "research", now=since + age, agents=agents)
+                said = fix_session.refreshing(notes, "research", now=since + age, agents=agents)
                 self.assertEqual(said, start if running else None)
 
     def test_a_kept_candidate_refuses_a_new_refresh_of_its_gate(self):
