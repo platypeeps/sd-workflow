@@ -1,6 +1,7 @@
 """Briefs (sd:2112): the routine briefs the workflow database holds (sd:3459), each read on its item page. An adversarial
 review's brief lists its recommendations from `/api/briefs/<item>/recommendations` (sd:5064, `review_screen`). Publish to
-posts /api/briefs/publish, its untick /api/briefs/unpublish (sd:5489), and Publish now /api/briefs/publish-now, whose run is read at /api/briefs/publish-now/<id> (sd:5102)."""
+posts /api/briefs/publish, its untick /api/briefs/unpublish (sd:5489), and Publish now /api/briefs/publish-now, whose run is read at /api/briefs/publish-now/<id> (sd:5102). Mark read posts
+/api/briefs/read, and the rail badge counts the new briefs (sd:11229)."""
 
 from __future__ import annotations
 
@@ -38,6 +39,12 @@ def _unpublish(payload, principal):
     return publishing.brief_unrequest(payload)
 
 
+def _mark_read(payload, principal):
+    from ... import briefs_screen
+
+    return briefs_screen.read_request(payload)
+
+
 def _drain(payload, principal):
     from ... import publish_drain
 
@@ -55,10 +62,11 @@ PAGE = Page(
     routes=("/briefs",),
     html="briefs.html",
     item="sd:2112",
+    count="/api/briefs",
     api=(Api("/api/briefs", _read),
          Api(pattern=RECOMMENDATIONS, example="/api/briefs/7/recommendations", read=_recommendations),
          Api("/api/briefs/publish", write=_publish), Api("/api/briefs/unpublish", write=_unpublish),
-         Api("/api/briefs/publish-now", write=_drain),
+         Api("/api/briefs/publish-now", write=_drain), Api("/api/briefs/read", write=_mark_read),
          Api(pattern=r"/api/briefs/publish-now/drain-[A-Za-z0-9._-]+",
              example="/api/briefs/publish-now/drain-x-20261018T000000Z", read=_drain_status)),
 )
