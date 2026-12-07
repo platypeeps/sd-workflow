@@ -2739,6 +2739,29 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
                                      "/api/queue/builds?show=all": [200, {**self.BUILDS, "runs": [team]}]})
         self.assertIn('data-run="t1"', out["R"]["alpha"])
 
+    def test_a_build_row_that_stands_for_an_items_pr_wait_keeps_its_open_pr_link(self):
+        """sd:12787 review: a queued or blocked build, or a run naming no pull, took an item whose PR waits, and
+        the PR row was the Queue's only Open PR link. The build's row now carries the wait's link."""
+        url = "https://github.com/example/alpha/pull/77"
+        lanes = queue_screen.document(self.connection, now=NOW)
+        lanes["prs"] = {"error": "", "rows": [
+            {"item": 77, "title": "Waits", "repo": "/repos/alpha", "url": url, "lane": "awaiting_you", "on": "you",
+             "since": NOW, "waited": 60}]}
+        queued = {**self.RUNNER["live"][1], "id": 771, "item": 77, "repo": "/repos/alpha"}
+        blocked = {"id": 772, "lead": 772, "item": 77, "title": "Waits", "repo": "/repos/alpha", "why": "build run ended",
+                   "since": NOW, "retry": {"allowed": True, "reason": ""}, "cancel": {"allowed": True, "reason": ""}}
+        run = {**self.BUILDS["runs"][0], "pull": "", "items": [{"item": 77, "build": 77, "status": "running", "title": "Waits"}]}
+        cases = {"queued": {"/api/queue/runner": [200, {"live": [queued]}]},
+                 "blocked": {"/api/queue/runner": [200, {"live": [], "blocked": [blocked]}]},
+                 "run": {"/api/queue/builds?show=all": [200, {**self.BUILDS, "runs": [run]}]}}
+        for case, extra in cases.items():
+            with self.subTest(case=case):
+                out = self.run_view("open('alpha'); R.alpha = ELS.queue.html;", answers={"/api/queue": [200, lanes], **extra})
+                rows = [tr for tr in out["R"]["alpha"].split('<tr class="child"')[1:] if "#77 " in tr]
+                self.assertEqual(len(rows), 1, rows)
+                self.assertNotIn('data-pr="77"', rows[0])
+                self.assertEqual(rows[0].count(f'href="{url}"'), 1, rows[0])
+
     def test_a_queued_satellite_build_names_why_its_dispatcher_claims_nothing(self):
         """Review round 5: a queued build the hub leaves queued shows the satellite's reason on its row."""
         builds = {**self.BUILDS, "unclaimed": {"41": "work claims nothing: the load was not read"}}
@@ -2843,7 +2866,8 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
                          ' aria-label="0 merging, 0 review, 0 building, 0 working, 0 next, 0 blocked, 0 suggested, 0 advisory, 0 parked"')
         self.assertIn("<b>PR not read for a day</b>", out["R"]["open"])
         self.assertIn("<span>1 PR review: 1 on you, 0 on reviewers</span>", out["R"]["tally"], "item 5's prepared entry alone")
-        self.assertIn("<span>2 blocked</span>", out["R"]["tally"], "only the fixture's two lane rows count")
+        self.assertIn("<span>1 blocked</span>", out["R"]["tally"],
+                      "item 4's skipped entry; item 5 counts in PR review alone (sd:12787)")
 
     def test_pr_review_waits_count_split_on_you_and_on_reviewers(self):
         # pack sd:8005 (operator 2026-11-07): PR waits folded into the blocked box and the tally with lane failures.
@@ -3398,6 +3422,9 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
                         out["R"]["html"], re.S)
         assert row is not None
         self.assertIn("<b>awaiting review</b> · ", row.group(0))
+        tally = self.run_view("R.tally = ELS['queue-tally'].html;")["R"]["tally"]
+        self.assertIn("<span>1 blocked</span>", tally, "in review, it is not blocked in the headline either")
+        self.assertIn("<span>1 PR review: 1 on you, 0 on reviewers</span>", tally)
 
     def observe(self, number, *, author, why, requested=(), repo="example/anvil", state="open", reviews=(),
                 draft=False):
@@ -3825,6 +3852,20 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         self.assertNotIn("open", out["R"]["kids"])
         failed = self.run_view("R.filters = ELS['queue-filters'].html;", answers={"/api/tasks": [500, {"error": "tasks down"}]})
         self.assertRegex(failed["R"]["filters"], r'data-v="open" aria-pressed="false">All items</button>')
+
+    def test_all_items_counts_no_open_item_another_box_holds(self):
+        """sd:12787 review: the All items count left out PR waits and lane entries only, so an open item a queued
+        build holds counted there while its row was the build's working row alone."""
+        made, answers = self.open_items()
+        n = made["in_progress"]
+        runner = {"live": self.RUNNER["live"] + [{**self.RUNNER["live"][1], "id": 837, "item": n, "role": "author",
+                                                  "repo": str(self.checkout)}]}
+        answers["/api/queue/runner"] = [200, runner]
+        out = self.run_view("R.filters = ELS['queue-filters'].html; press('open'); await flush(); await flush();"
+                            " open('system'); R.html = ELS.queue.html;", answers=answers)
+        counts = dict(re.findall(r'data-v="(\w+)" aria-pressed="false">[^<]+<span class="n">(\d+)</span>', out["R"]["filters"]))
+        self.assertEqual(counts.get("open"), "1", "the blocked item; the in-progress one is its build's row")
+        self.assertNotIn(f'data-type="open" data-item="{n}"', out["R"]["html"])
 
     # pack sd:7251 (#41066): with Suggested off, All items shows the ready items Suggested would; on, each shows once.
     def test_all_items_alone_shows_the_ready_items_suggested_holds(self):
