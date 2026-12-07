@@ -40,14 +40,17 @@ Effort is `high` on purpose: multi-file code, tests and evidence. You hold no Ag
    An item already fixed: say so with evidence. One that needs an operator decision or is bigger than one slice:
    record the question with `sd task note N $'<question>\nOption: <a> (Recommended)\nOption: <b>' --kind question` and skip it.
    Each `Option:` line becomes a dashboard button.
-   Claim each item you take before you write code, so it does not read `planning` while you work it:
+   Before you claim anything, run `sd builds beat N` once for your first item. Exit 1 with
+   `no open teammate run holds item N` means your lead registered no run, and the Queue would not show you:
+   register it yourself with
+   `sd builds beat --start N [M ...] --worktree <worktree> --branch <branch> --budget <minutes>`, the items you
+   take and your brief's budget. Add `--into <bundle branch>` or `--reason <reason>` when your brief names a
+   bundle branch to merge into or a reason for a second branch (state-move, in-lane, urgent).
+   If that start refuses, claim nothing and write nothing: stop, and report the refusal to your lead word for
+   word. Once it starts, say in the report that you registered the run, so your lead ends it
+   (`sd builds beat --end N`).
+   Then claim each item you take before you write code, so it does not read `planning` while you work it:
    `sd task status N in_progress --reason '<branch> in <worktree>'`. An item you skip keeps its status.
-   Then run `sd builds beat N` once for your first item. Exit 1 with `no open teammate run holds item N` means
-   your lead registered no run, and the Queue would not show you: register it yourself with
-   `sd builds beat --start N [M ...] --worktree <worktree> --branch <branch> --budget <minutes>`, your items and
-   your brief's budget. If that start refuses (another run or build holds an item, or the repository's open
-   branch rule), write nothing: stop, and report the refusal to your lead word for word. Say in the report that
-   you registered the run, so your lead ends it (`sd builds beat --end N`).
 3. Write a test that fails on `origin/main` before each fix, then make it pass. Quote both lines in the report.
    No skipped tests.
 4. Commit one item per commit. Add no attribution lines: no Co-Authored-By, session or generated-with lines.

@@ -309,9 +309,11 @@ class SliceBuilderBeat(unittest.TestCase):
         for flag in ("--worktree <worktree>", "--branch <branch>", "--budget <minutes>"):
             self.assertIn(flag, body[start:start + 200])
         self.assertIn("sd builds beat --end N", body)
-        # A refused start means another run holds the work or the branch is not allowed: no code is written.
-        self.assertIn("If that start refuses (another run or build holds an item, or the repository's open\n"
-                      "   branch rule), write nothing: stop", body)
+        # Registration comes before the claim, so a refused start strands no item in_progress.
+        self.assertLess(start, body.index("sd task status N in_progress"))
+        self.assertIn("If that start refuses, claim nothing and write nothing: stop", body)
+        # A side or urgent branch starts with the bundle or reason its brief names, not refused as a second branch.
+        self.assertIn("`--into <bundle branch>` or `--reason <reason>`", body[start:start + 400])
 
 
 class SliceBuilderTestPause(unittest.TestCase):
