@@ -625,8 +625,11 @@ class Case(unittest.TestCase):
         # The fixtures name a satellite lane `work`, which a real machine may be called too: each test runs as the
         # hub `hub` unless it says otherwise (review round 3). A real `hub.json` in this HOME would make it a
         # satellite under the wire harness, so it reads none (pack sd:7955).
+        # Most fixtures run several blocking rounds with no PR body; the failure-table rule from round 2
+        # (sd:12832) is its own tests', which set `TABLE_ROUNDS` back to 2.
         for pinned in (mock.patch.object(build, "this_host", return_value="hub"),
-                       mock.patch("sd_db.hub.configured", return_value=False)):
+                       mock.patch("sd_db.hub.configured", return_value=False),
+                       mock.patch.object(build_run, "TABLE_ROUNDS", 10 ** 6)):
             pinned.start()
             self.addCleanup(pinned.stop)
         self.database = self.root / "sd.db"
@@ -2558,6 +2561,28 @@ class Supervise(Case):
         self.assertEqual(len(self.calls("sd-review")), 1)
 
     TABLE = "| Step | State moved | Failure | Recovery | Test |\n| --- | --- | --- | --- | --- |\n| w | n | c | r | t |\n"
+
+    def blocked_twice(self, body):
+        """Two blocking review rounds, then a clean one, with `body` as the PR body throughout."""
+        self.press()
+        self.write_pr(body=body)
+        self.plan(claude=["pass", "fix", "fix", "fix", "fix"], sd_review=["blocking", "blocking", "clean"])
+        with mock.patch.object(build_run, "TABLE_ROUNDS", 2):
+            return self.supervisor().run()
+
+    def test_from_the_second_blocking_round_a_table_free_body_spends_no_review(self):
+        """Review of sd:12832: enqueue refuses `no_failure_table` from an item's 2nd blocking round, so the
+        precheck sends that back to the builder before a third review is spent, not to a blocked enqueue."""
+        ended = self.blocked_twice("## Summary\n\nx\n\n## Test plan\n\ny\n")
+        self.assertNotEqual(ended.get("step"), "enqueued", ended)
+        self.assertEqual(len(self.calls("sd-review")), 2, "no third review ran")
+        fix = self.calls("claude")[3]["argv"]
+        self.assertIn("2 blocking review rounds", fix[fix.index("-p") + 1])
+
+    def test_from_the_second_blocking_round_a_body_with_a_table_is_reviewed_and_enqueued(self):
+        ended = self.blocked_twice(f"## Summary\n\nx\n\n```\n{self.TABLE}```\n\n## Test plan\n\ny\n")
+        self.assertEqual(ended.get("step"), "enqueued", ended)
+        self.assertEqual(len(self.calls("sd-review")), 3)
 
     def designs_block(self, files, unadded=None, body="## Summary\n\nx\n\n## Test plan\n\ny\n"):
         (self.plans / "extra.json").write_text(json.dumps({

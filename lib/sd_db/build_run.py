@@ -56,7 +56,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Collection
+from collections.abc import Collection, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable
@@ -3101,7 +3101,9 @@ class Supervisor:
         except ValueError:  # not UTF-8: the builder rewrites it, as for any other refusal
             return [f"the title at {self.title} or the body at {self.body} is not UTF-8 text"]
         refused = self.checked(self.work, self.base(), head, title.strip(), body) if self.checked else []
-        return refused + self.untabled(head, body) + self.undesigned(head, body)
+        # What enqueue refuses `no_failure_table` comes back here first, before a review is spent (sd:12832).
+        rounds = untabled_rounds(self.db, [self.lead, *self.others], body)
+        return refused + self.untabled(head, body) + self.undesigned(head, body) + ([rounds] if rounds else [])
 
     def undesigned(self, head: str, body: str) -> list[str]:
         """The refusal for a design item the branch closes with no design.md of its own, or none (review of
@@ -4285,6 +4287,31 @@ class DraftSupervisor(Supervisor):
         except draft.Moved as moved:
             return self.finish("blocked", f"{moved}; log {self.log}")
         return {"run": self.ident, "outcome": "done", "questions": len(parsed[1])}
+
+
+#: sd:12832. From this many blocking review rounds of an item, build and lane together, its body needs a failure
+#: table: 34 of 82 blocking rounds repeated a prior blocker, and the table is the class pass's record.
+TABLE_ROUNDS = 2
+
+
+def untabled_rounds(connection: sqlite3.Connection, items: Iterable[int], body: str) -> str | None:
+    """The refusal for a body with no failure table once any of `items` has had `TABLE_ROUNDS` blocking review
+    rounds (its build rounds that left blockers and its lane passes that blocked, `reads.review_costs`), or None.
+    One rule for `sd-ship lane enqueue` and `retry` and the build's precheck, so neither refuses what the other
+    passed (review of sd:12832)."""
+    if failure_table(body):
+        return None
+    from . import reads  # noqa: PLC0415
+    wanted = list(dict.fromkeys(items))
+    costs = reads.review_costs(connection, wanted)
+    for item in wanted:
+        row = costs.get(item, {})
+        blocking = row.get("blocking", 0) + row.get("lane_blocking", 0)
+        if blocking >= TABLE_ROUNDS:
+            return (f"sd:{item} has had {blocking} blocking review rounds, and the body carries no failure table "
+                    "(step | state moved | failure | recovery | test, a header and a row per instance of the "
+                    "blocker class), fenced; add it to the body (sd:12832)")
+    return None
 
 
 def failure_table(text: str) -> bool:
