@@ -10755,6 +10755,21 @@ class RetryMoved(SharedQueue):
 class CancelMerged(SharedQueue):
     """sd:5743. `lane cancel` clears a prepared entry whose head a ship receipt shows merged; nothing else changes."""
 
+    def setUp(self) -> None:
+        """GitHub answers no read unless a test fakes one (`github`): the closed-PR fallback never runs `gh`."""
+        super().setUp()
+        import sd_ship_remote
+
+        class Offline:
+            def __init__(self, *args: Any) -> None:
+                self.prefix, self.repository = "repos/example/pack", "example/pack"
+
+            def api(self, path: str) -> Any:
+                raise RuntimeError("no GitHub in this test")
+        patcher = mock.patch.object(sd_ship_remote, "GitHub", Offline)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def prepared(self) -> str:
         """Item 1 enqueued without merge authority from its own worktree, run to `prepared`; its queued head."""
         tree, [head] = self.committed("topic-1", "work")
@@ -10780,6 +10795,19 @@ class CancelMerged(SharedQueue):
         self.merged_receipt("topic-1", 1, git(tree, "rev-parse", "HEAD"))
         self.assertEqual(sd_lane.cancel(self.repo, 1, self.environ)["status"], "cancelled")
         self.assertEqual(self.entries()[0]["expected_head"], head)
+
+    def test_a_refusal_runs_no_live_gh(self) -> None:
+        """Lane review of sd:12634: the closed-PR fallback reads GitHub; a refusal test stubs it, never `gh` on PATH."""
+        self.prepared()
+        bin_dir = self.tmp / "gh-bin"
+        bin_dir.mkdir()
+        marker = self.tmp / "gh-ran"
+        (bin_dir / "gh").write_text(f"#!/bin/sh\ntouch '{marker}'\nexit 1\n")
+        (bin_dir / "gh").chmod(0o755)
+        with mock.patch.dict(os.environ, {"PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}"}), \
+                self.assertRaises(sd_lane.LaneError):
+            sd_lane.cancel(self.repo, 1, self.environ)
+        self.assertFalse(marker.exists(), "a refusal test ran the live gh")
 
     def test_a_prepared_entry_without_a_merged_receipt_holding_its_head_is_refused(self) -> None:
         """Evidence: no receipt, a dispatch only, another item's receipt, and a merge of other work each refuse."""
@@ -10871,6 +10899,135 @@ class CancelMerged(SharedQueue):
         with self.assertRaisesRegex(sd_lane.LaneError, "no merged ship receipt"):
             sd_lane.cancel(self.repo, 1, self.environ)
         self.assertEqual(self.rows(), before)
+
+    def github(self, answer: Any) -> Any:
+        """GitHub answering every pull-request read with `answer`, an exception raising."""
+        import sd_ship_remote
+
+        class Api:
+            prefix, repository = "repos/example/pack", "example/pack"
+
+            def __init__(self, *args: Any) -> None:
+                pass
+
+            def api(self, path: str) -> Any:
+                if isinstance(answer, Exception):
+                    raise answer
+                return answer
+        stack = contextlib.ExitStack()
+        stack.enter_context(mock.patch.object(sd_ship_remote, "GitHub", Api))
+        stack.enter_context(mock.patch.object(sd_ship_remote, "slug", lambda url: "example/pack"))
+        return stack
+
+    @staticmethod
+    def pull(head: str, number: int = 7, **fields: Any) -> dict[str, Any]:
+        return {"number": number, "head": {"ref": "topic-1", "sha": head}, "state": "closed",
+                "merged_at": None, **fields}
+
+    def refused(self, answer: Any) -> None:
+        before = self.rows()
+        with self.github(answer), self.assertRaisesRegex(sd_lane.LaneError, "no merged ship receipt"):
+            sd_lane.cancel(self.repo, 1, self.environ)
+        self.assertEqual(self.rows(), before)
+
+    def test_a_prepared_entry_whose_pull_request_closed_unmerged_is_cancelled(self) -> None:
+        """sd:12634: no merged receipt, but GitHub shows the branch's pull request at its head closed unmerged."""
+        head = self.prepared()
+        with self.github([self.pull(head, 7)]):
+            cancelled = sd_lane.cancel(self.repo, 1, self.environ)
+        self.assertEqual((cancelled["status"], [row["status"] for row in self.entries()]), ("cancelled", ["cancelled"]))
+        self.assertIn("pull request #7 from topic-1 closed unmerged", cancelled["reason"])
+
+    def test_a_closed_pull_request_at_a_head_that_holds_the_entrys_is_proof(self) -> None:
+        """sd:12634: the branch moved on past the queued head (a catch-up), then its pull request closed."""
+        self.prepared()
+        tree = self.tmp / "topic-1"
+        git(tree, "commit", "-q", "--allow-empty", "-m", "catch-up")
+        with self.github([self.pull(git(tree, "rev-parse", "HEAD"), 8)]):
+            self.assertEqual(sd_lane.cancel(self.repo, 1, self.environ)["status"], "cancelled")
+
+    def rebased(self) -> str:
+        """Prepare's rebase of item 1's queued head onto main: the same tree, not a descendant, kept as `head`."""
+        tree = self.tmp / "topic-1"
+        new = git(tree, "commit-tree", "HEAD^{tree}", "-p", git(self.repo, "rev-parse", "main"), "-m", "rebased")
+        sd_lane.update(self.store(), lambda rows: rows[0].update(head=new))
+        return new
+
+    def test_a_closed_pull_request_at_the_head_prepare_published_is_proof(self) -> None:
+        """sd:12634 review round 2: prepare rebased the queued head and pushed that; the pull request closed at
+        the published head, which does not hold the queued one, is the entry's own."""
+        self.prepared()
+        new = self.rebased()
+        with self.github([self.pull(new, 11)]):
+            cancelled = sd_lane.cancel(self.repo, 1, self.environ)
+        self.assertEqual((cancelled["status"], [row["status"] for row in self.entries()]), ("cancelled", ["cancelled"]))
+        self.assertIn(f"pull request #11 from topic-1 closed unmerged at {new}", cancelled["reason"])
+
+    def test_a_closed_pull_request_past_the_head_prepare_published_is_proof(self) -> None:
+        """A later push on the rebased branch, then the close: its head holds the published one."""
+        self.prepared()
+        new = self.rebased()
+        later = git(self.tmp / "topic-1", "commit-tree", f"{new}^{{tree}}", "-p", new, "-m", "later")
+        with self.github([self.pull(later, 12)]):
+            self.assertEqual(sd_lane.cancel(self.repo, 1, self.environ)["status"], "cancelled")
+
+    def test_a_published_head_that_moved_since_the_read_is_not_used(self) -> None:
+        """The proof read at one published head is stale once the entry names another; a head that is no
+        commit name, as an old row may keep, is never matched."""
+        import sd_ship_remote
+        self.prepared()
+        new = self.rebased()
+        with self.github([self.pull(new)]):
+            class Moving(sd_ship_remote.GitHub):  # type: ignore[misc, valid-type]
+                def api(inner, path: str) -> Any:
+                    sd_lane.update(self.store(), lambda rows: rows[0].update(head="6" * 40))
+                    return super().api(path)
+            with mock.patch.object(sd_ship_remote, "GitHub", Moving), \
+                    self.assertRaisesRegex(sd_lane.LaneError, "no merged ship receipt"):
+                sd_lane.cancel(self.repo, 1, self.environ)
+        self.assertEqual(self.entries()[0]["status"], "prepared")
+        sd_lane.update(self.store(), lambda rows: rows[0].update(head="topic-1"))
+        self.refused([self.pull("topic-1")])
+
+    def test_an_unrelated_closed_pull_request_is_no_proof(self) -> None:
+        """sd:12634 review: a closed pull request from the branch at a head that does not hold the entry's,
+        such as an earlier one, says nothing of the queued work; neither does one at an unreadable head."""
+        self.prepared()
+        main = git(self.repo, "rev-parse", "main")
+        self.refused([self.pull(main)])
+        self.refused([self.pull("5" * 40)])  # absent here: unknown, not proof
+
+    def test_a_prepared_entry_whose_pull_request_is_open_merged_or_unread_is_refused(self) -> None:
+        """sd:12634: an open or merged pull request from the branch, beside the closed one, or an answer of
+        another shape, or none, is no proof; nothing changes."""
+        head = self.prepared()
+        closed = self.pull(head)
+        for answer in ([closed, self.pull(head, 9, state="open")],
+                       [closed, self.pull(head, 9, merged_at="2026-12-01T00:00:00Z")],
+                       [], {}, [closed, "text"], [{**closed, "head": {"ref": "topic-1"}}],
+                       [{**closed, "number": "7"}], [{**closed, "head": {"ref": "topic-1-old", "sha": head}}],
+                       RuntimeError("no answer")):
+            with self.subTest(answer=answer):
+                self.refused(answer)
+
+    def test_a_closed_read_for_another_head_is_not_used(self) -> None:
+        """sd:12634: the entry moved to another head after GitHub was read; the stale answer refuses."""
+        head = self.prepared()
+        import sd_ship_remote
+        real = sd_ship_remote.GitHub
+
+        with self.github([self.pull(head)]):
+            fake = sd_ship_remote.GitHub
+
+            class Moving(fake):  # type: ignore[misc, valid-type]
+                def api(inner, path: str) -> Any:
+                    sd_lane.update(self.store(), lambda rows: rows[0].update(expected_head="4" * 40))
+                    return super().api(path)
+            with mock.patch.object(sd_ship_remote, "GitHub", Moving), \
+                    self.assertRaisesRegex(sd_lane.LaneError, "no merged ship receipt"):
+                sd_lane.cancel(self.repo, 1, self.environ)
+        self.assertIs(sd_ship_remote.GitHub, real)
+        self.assertEqual(self.entries()[0]["status"], "prepared")
 
     def test_an_unreadable_receipt_proves_no_merge_and_blocks_no_other_cancel(self) -> None:
         """Failures: a receipt that cannot be read is no proof, so it refuses, and a pending cancel is as before."""
