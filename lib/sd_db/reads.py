@@ -2212,7 +2212,8 @@ def reviewer_accuracy(connection: sqlite3.Connection, since: str) -> dict[str, A
     lane's), from its backend, says `rebutted`, `filed` when it says `parked`, unless a pass of the stream after
     the ruling blocks on that copy again: the gate reopened it (sd:11369). It is `fixed` when the last later
     completed pass of its stream that its reviewer read (`reviewed_by`) lists every finding it raised and
-    repeats no copy of it, and no other provider that raised it repeats it in the last later pass it read;
+    repeats no copy of it, and no provider that raised it repeats it in the last later pass it read or any pass
+    after it, a failed answer's kept blocker too (sd:12581);
     else `open`: another reviewer's silence, or a record that keeps blockers alone, proves no fix.
     A `gate_failed` pass whose review cleared is a completed one (sd:2721).
     A ruling a newer accepted record of that copy gives another disposition no longer counts (sd:11352).
@@ -2314,9 +2315,12 @@ def reviewer_accuracy(connection: sqlite3.Connection, since: str) -> dict[str, A
             else:
                 read = {one: [later for later in range(index + 1, len(passes)) if one[0] in passes[later][1]]
                         for one in nths}  # what each provider that raised it read after
+                # a fix is read in `reviewed_by` alone; a repeat counts in its last read pass and in any pass after,
+                # where a failed answer's kept blocker is no read but still raises it (sd:12581)
                 outcome = "fixed" if read[place] and passes[read[place][-1]][3] and not any(
-                    read[one] and _repeated(lines, one, nths[one], read[one][-1], passes[read[one][-1]][2])
-                    for one in nths) else "open"
+                    _repeated(lines, one, nths[one], later, passes[later][2])
+                    for one in nths for later in range(read[one][-1] if read[one] else index + 1, len(passes))) \
+                    else "open"
             reviewer = f"{source} {row.get('backend') or 'unnamed'}"
             counts.setdefault(reviewer, dict.fromkeys(OUTCOMES, 0))[outcome] += 1
     reviewers: list[dict[str, Any]] = [{"reviewer": name, **row, "total": sum(row.values())}
