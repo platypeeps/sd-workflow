@@ -59,8 +59,9 @@ Elsewhere skip it.
 Read only: each command here prints, and none writes.
 
 Gather the window's notes once, then probe them.
-Run `sd store items --grep 'Review round blockers:' --since '<from>' --json`, `sd store items --grep 'Lane failed in prepare at' --since '<from>' --json` and `sd store items --grep 'rejected' --since '<from>' --json`.
-Each row's `matches` names its notes; read them with `sd note list <id>`, and keep only the notes dated inside the window.
+Run `sd store items --grep 'Review round blockers:' --json`, `sd store items --grep 'Lane failed in prepare at' --json` and `sd store items --grep 'rejected' --json`.
+Give these no `--since`: it keeps items by their own created and updated times, and a note moves neither, so it drops a note written this week on an older item.
+Each row's `matches` names its notes; read them with `sd note list <id>`, and keep only the notes dated inside the window, each timestamp turned from UTC to local time first.
 Run `sd task show <id>` for an item's `reviews:` line: its rounds and passes.
 
 Probe, one finding per pattern:
@@ -69,7 +70,7 @@ Probe, one finding per pattern:
 2. Late gate failures: a gate shard or enqueue refusal a builder-side check would have caught first.
 3. Reviewer precision: per reviewer, the share of findings rejected, and the runs that gave no answer.
 4. Round spend: items past round 3, or at the 15-pass cap.
-5. Lane waste: slot waits, `SchemaTooNew` and merge conflicts, from `sd store items --grep 'SchemaTooNew' --since '<from>' --json` and `sd store items --grep 'conflict' --since '<from>' --json`.
+5. Lane waste: slot waits, `SchemaTooNew` and merge conflicts, from `sd store items --grep 'SchemaTooNew' --json` and `sd store items --grep 'conflict' --json`.
 6. Lane time: items whose lane entries in the window took more than 24 hours in all, from their `Lane` notes.
 7. Prechecks: for each item `sd store items --grep 'review prechecks' --json` lists, whether its pattern fell after its done date.
 8. Builds: build steps that fail or stall the same way (blocked builds, past-budget stalls, fix rounds escalated), from `sd builds list --json`; ask whether to add a check or change the builder brief.

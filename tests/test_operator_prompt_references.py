@@ -242,7 +242,8 @@ class KissAuditFriction(unittest.TestCase):
     def test_it_runs_on_the_hub_and_reads_the_audits_window(self):
         section = self.section()
         self.assertIn("where `sd-db fence` exits 0", section)
-        self.assertGreaterEqual(section.count("--since '<from>'"), 3)
+        self.assertEqual([c for c in prescribed_commands(section) if "--since" in c], [])
+        self.assertIn("keep only the notes dated inside the window", section)
         self.assertIn("skip steps 1, 3, 3a and 4", reference("sd-next", "kiss-audit.md"))
 
     def test_its_questions_count_toward_the_ten(self):
@@ -305,6 +306,29 @@ class KissAuditRuns(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn("[1] " + question, [n["body"] for n in json.loads(done.stdout)["notes"]])
         self.assertEqual(sorted(p.name for p in self.home.iterdir() if p.name.startswith("pwned")), [])
+
+    def test_the_friction_reads_find_a_note_written_in_the_window_on_an_older_item(self):
+        """Review of sd:12856: `--since` filters items by their own created and updated
+        stamps, and a note does not move `updated_at`, so a blocker note written this
+        week on an item last touched before it was left out of the weekly read."""
+        section = reference("sd-next", "kiss-audit.md").split("## 3a. Review friction", 1)[1].split("\n## ", 1)[0]
+        reads = [c for c in prescribed_commands(section) if c.startswith("sd store items --grep")]
+        self.assertGreaterEqual(len(reads), 5, reads)
+        added = self.shell("sd task add 'an older item' --priority 3 --no-repo --json")
+        self.assertEqual(added.returncode, 0, added.stderr)
+        item = json.loads(added.stdout)["item"]["id"]
+        with sqlite3.connect(self.home / ".local/share/sd/sd.db") as store:
+            store.execute("UPDATE item SET created_at = '2026-01-05T00:00:00+00:00', "
+                          "updated_at = '2026-01-05T00:00:00+00:00' WHERE id = ?", (item,))
+        body = ("Review round blockers: a finding rejected\nLane failed in prepare at abc: "
+                "SchemaTooNew, then a merge conflict\nreview prechecks")
+        noted = self.shell(f"sd task note {item} --body='{body}'")
+        self.assertEqual(noted.returncode, 0, noted.stderr)
+        for command in reads:
+            with self.subTest(command=command):
+                done = self.shell(command.replace("<from>", "2026-11-30"))
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertIn(item, [row["id"] for row in json.loads(done.stdout)])
 
     def test_each_path_is_quoted(self):
         text = reference("sd-next", "kiss-audit.md")
