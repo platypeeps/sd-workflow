@@ -1083,6 +1083,27 @@ class TaskCLI(unittest.TestCase):
         cleared = json.loads(self.call("task", "edit", item, "--not-urgent", "--json").stdout)
         self.assertIsNone(cleared["item"]["fields"])
 
+    def test_edit_hotfix_sets_hot_refuses_super_and_off_drops_it(self):
+        """`--hotfix hot` sets `fields.hotfix` with a note; `super` is refused until its pin exists; `off` drops it."""
+        item = json.loads(self.call("task", "add", "--priority", "1", "Lane fix", "--json").stdout)["item"]["id"]
+        state = json.loads(self.call("task", "edit", item, "--hotfix", "hot", "--json").stdout)
+        self.assertEqual(json.loads(state["item"]["fields"]), {"hotfix": "hot"})
+        self.assertEqual(state["notes"][-1]["body"], f"Hotfix hot by {getpass.getuser()}")
+        refused = self.call("task", "edit", item, "--hotfix", "super", code=1).stderr
+        self.assertIn("super-hotfix is not available yet", refused)
+        cleared = json.loads(self.call("task", "edit", item, "--hotfix", "off", "--json").stdout)
+        self.assertIsNone(cleared["item"]["fields"])
+        self.assertEqual(cleared["notes"][-1]["body"], f"Hotfix off by {getpass.getuser()}")
+
+    def test_edit_hotfix_with_a_stale_revision_refuses(self):
+        """Failure table, mark set: an edit that raced another edit refuses, and the mark is not written."""
+        item = json.loads(self.call("task", "add", "--priority", "1", "Lane fix", "--json").stdout)["item"]["id"]
+        before = json.loads(self.call("task", "show", item, "--json").stdout)
+        self.call("task", "edit", item, "--title", "Lane fix, renamed")
+        self.call("task", "edit", item, "--hotfix", "hot", "--if-revision", before["revision"], code=1)
+        after = json.loads(self.call("task", "show", item, "--json").stdout)
+        self.assertIsNone(after["item"]["fields"])
+
     def test_edit_area_takes_personal_and_the_realm_ids_the_setting_names(self):
         """pack sd:8062. `--area` takes home, hoa, personal and each
         dashboard.realms id, checked when the edit runs."""

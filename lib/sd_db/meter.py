@@ -2,7 +2,8 @@
 
 A `meter` cost row carries a window and a percentage and no money. It is
 what `local-agent-meter/agent-meter.py` writes every four hours from
-`codexbar usage`: per provider, the vendor's own rate windows -- five hours
+`cswap list --json` (Claude) and `codex app-server` (Codex): per
+provider, the vendor's own rate windows -- five hours
 and a week for `claude` -- each with the share of it used. One row is
 written **per provider per window**, so the later Usage-screen slice (8d)
 reads two rows for its two gauges rather than two fields of one, and `usd`,
@@ -12,7 +13,8 @@ assumes by never reading a `meter` row at all.
 
 The row names the provider and the bill the provider is on, and the bill is
 the registry's answer, not the caller's: the sampler knows `claude` and
-`codex` by the names `codexbar` uses, and the registry says what each is
+`codex` by the names its two sources (`cswap list --json` for Claude,
+`codex app-server` for Codex) report under, and the registry says what each is
 billed to. So `sample` reads the registry file beside the connection's
 database, which writes nothing, and only after every refusal calls
 `ensure_seeded` for the `provider` and `bill` rows the row's foreign keys
@@ -77,7 +79,8 @@ def sample(
 ) -> int:
     """Write one `meter` row for `provider`'s window. Returns the row id.
 
-    `window_minutes` is the vendor's window as `codexbar` reports it, a
+    `window_minutes` is the vendor's window as `cswap list --json` (Claude)
+    or `codex app-server` (Codex) reports it, a
     positive integer; `used_percent` the share used, 0 to 100 inclusive.
     `now` is the moment the reading was taken, in any aware ISO-8601 shape,
     and the sampler passes the stamp its JSONL line carries so the two

@@ -320,6 +320,11 @@ class ReadsUnderAPark(Case):
     def raw(self, item):
         return self.db.execute("SELECT status FROM item WHERE id = ?", (item,)).fetchone()[0]
 
+    def run_read(self):
+        """The bundle's runner run as `_sent_back`'s callers pass it: its branch too, which a hand split reads
+        (`rides_elsewhere`, sd:12374)."""
+        return dict(self.db.execute("SELECT * FROM runner_run WHERE id = ?", (self.bundle["id"],)).fetchone())
+
     def done_bundle(self):
         self.db.execute("UPDATE build SET status = 'done' WHERE id = ? OR parent = ?", (self.bundle["build"],) * 2)
 
@@ -334,7 +339,7 @@ class ReadsUnderAPark(Case):
     def test_lane_fix_names_a_member_parked_by_hand_instead_of_dropping_it(self):
         edit_item(self.db, self.items[1], {"parked": True}, who="operator", park_reason="hold")
         self.done_bundle()
-        sent = build._sent_back(self.db, {"build": self.bundle["build"]})
+        sent = build._sent_back(self.db, self.run_read())
         self.assertEqual([member["item"] for member in sent], self.items)
         self.assertIn(f"item {self.items[1]} is parked: Parked by operator: hold", build._waiting(self.db, sent))
 
@@ -344,7 +349,7 @@ class ReadsUnderAPark(Case):
         real status, refused the queued build. A machine park lifts on a send-back, so the item is ready."""
         writes.park(self.db, self.items[1], who="retention")
         self.done_bundle()
-        sent = build._sent_back(self.db, {"build": self.bundle["build"]})
+        sent = build._sent_back(self.db, self.run_read())
         self.assertEqual(build._waiting(self.db, sent), "")
         build._send_back(self.db, sent, "the finding", "2026-12-04T00:00:00Z", who="operator", why="Fix",
                          result="Fix", said="Fix")
@@ -355,7 +360,7 @@ class ReadsUnderAPark(Case):
         edit_item(self.db, self.items[1], {"parked": True}, who="operator")
         self.db.execute("UPDATE item SET fields = NULL WHERE id = ?", (self.items[1],))
         self.done_bundle()
-        sent = build._sent_back(self.db, {"build": self.bundle["build"]})
+        sent = build._sent_back(self.db, self.run_read())
         self.assertEqual([member["item"] for member in sent], self.items)
         self.assertIn(f"item {self.items[1]} is parked: Parked, and its park record does not read",
                       build._waiting(self.db, sent))

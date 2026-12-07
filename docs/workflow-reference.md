@@ -544,6 +544,7 @@ A reader that fails gives its slot to the next entry; the receipt keeps the regi
 With one ready reader, or one left after a runtime failure, that reader is the review.
 Claude's reader also gets the ranked addition: trace callers and config readers, rank by production impact.
 Skip requires none; planning, lensed and challenged reviews ask the same two readers.
+A head whose only new commits merge main into branch files asks one reader, the two primaries in turn.
 Tier selection still follows repository policy; the tier never adds a third reader.
 Complete local review before any Copilot request; [Standing authorization](#standing-authorization) holds the policy.
 A completed Copilot review must cover the merge head, or an ancestor whose diff to it touches only skippable `docs/` paths.
@@ -697,7 +698,8 @@ The reserved `sd` namespace declares these settings:
   less. It grants nothing.
 - `sd.bundle_max_low`: how many items one build bundle takes while every member reads low risk: marked
   `risk=low` in its fields, or its area averaged 0.5 blocking build rounds per item or fewer over 30 days.
-  A low item that names a file already in the bundle stops it; `risk=normal`, an item naming a `docs/work/`
+  Low items that name one file group into one bundle of at most three; past three, or on a migration
+  (`build.MIGRATIONS`), a low item naming a file already in the bundle stops it; `risk=normal`, an item naming a `docs/work/`
   design, or an area with no build history caps it at `sd.bundle_max`; an item naming `build.STATE_CODE`
   builds alone, whatever the cap. Absence reads 8. The claim notes on
   each item why it joined or was left out. It grants nothing.

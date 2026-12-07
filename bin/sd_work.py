@@ -239,7 +239,8 @@ def _edit_changes(args: argparse.Namespace) -> dict[str, Any]:
     """
     # sd:10758: `work_kind` is `fields.work_kind`, which `edit_item` folds and `build._slots` reads.
     changes: dict[str, Any] = {
-        field: getattr(args, field) for field in ("title", "body", "priority", "due", "work_kind", "urgent")
+        field: getattr(args, field) for field in ("title", "body", "priority", "due", "work_kind", "urgent",
+                                                 "hotfix")
         if getattr(args, field) is not None
     }
     if args.clear_priority:
@@ -1904,6 +1905,10 @@ def register(groups: Any, store: Any) -> None:
                         help="let the item build on a second branch beside its repository's bundle")
     urgent.add_argument("--not-urgent", dest="urgent", action="store_false",
                         help="drop the urgent flag; the item waits for the repository's one bundle")
+    # `fields.hotfix`: the lane puts a hot item's entry first and reuses its review across a clean main merge.
+    edit.add_argument("--hotfix", choices=("hot", "super", "off"),
+                      help="hot: the lane takes the item's entry next and reuses its review across a clean merge "
+                           "of main; the gate still runs. super is not available yet. off drops the mark")
     # sd:10758: `fields.work_kind`, which `build._slots` reads.
     edit.add_argument("--work-kind", choices=("mechanical", "normal", "design"),
                       help="mechanical: a small, low-risk item that takes half a bundle slot; normal: a whole one; "
