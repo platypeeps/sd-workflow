@@ -41,9 +41,9 @@ Effort is `high` on purpose: multi-file code, tests and evidence. You hold no Ag
    `no open teammate run holds item N` means your lead registered no run, and the Queue would not show you:
    register it yourself with
    `sd builds beat --start N [M ...] --worktree <worktrees>/<repo>-<slug> --branch <branch> --budget <minutes>`,
-   the items you take, the worktree step 2 makes and your brief's budget. Add `--into <bundle branch>` or
-   `--reason <reason>` when your brief names a bundle branch to merge into or a reason for a second branch
-   (state-move, in-lane, urgent).
+   the items you take, the worktree step 2 makes and your brief's budget.
+   Add `--into <bundle branch>` or `--reason <reason>` when your brief names a bundle branch to merge into
+   or a reason for a second branch (state-move, in-lane, urgent).
    If that start refuses, stop: you have written nothing. Report the refusal word for word as
    `not verified: <refusal>`; your lead rules on it.
    Once it starts, say in the report that you registered the run, so your lead ends it

@@ -323,7 +323,8 @@ class SliceBuilderBeat(unittest.TestCase):
         # A cancelled self-registered builder's run is ended by the lead before a replacement refreshes it.
         reference = (AGENTS.parent / "docs" / "workflow-reference.md").read_text(encoding="utf-8")
         self.assertIn("a builder you did not register may have registered itself", reference)
-        self.assertIn("for each item of its brief", reference)
+        # Only the run on the cancelled builder's worktree: another builder's run on a skipped item stays.
+        self.assertIn("end the run Today lists on its worktree", reference)
         # A side or urgent branch starts with the bundle or reason its brief names, not refused as a second branch.
         self.assertIn("`--into <bundle branch>` or `--reason <reason>`", body[start:start + 400])
 
