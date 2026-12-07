@@ -586,6 +586,11 @@ def shots(entry: dict, lane: Path) -> dict:
     return found
 
 
+#: The lane rows that carry the Hotfix control: an entry waiting, running or blocked, which an enqueue or a retry
+#: places, and the prepare reads.
+HOTFIX_STATES = ("next", "merging", "blocked")
+
+
 def rows(entries: list[dict], *, path: str, lane: Path, now: float, done: frozenset | set = frozenset(),
          reviews: int | None = None) -> list[dict]:
     """The lane's rows in page order: merging, next, building, blocked, cancelled, landed.
@@ -600,6 +605,9 @@ def rows(entries: list[dict], *, path: str, lane: Path, now: float, done: frozen
         status, item = entry.get("status"), entry.get("item")
         # The worktree `lane enqueue` recorded: an adversarial review of the change reads it (sd:5064).
         base = {"item": item, "title": entry.get("title") or "", "worktree": entry.get("worktree") or None,
+                # The items the entry's merge closes beside its own: a bundle's members, which a hotfix note names.
+                "closes": [number for number in entry.get("closes") or () if type(number) is int]
+                if isinstance(entry.get("closes"), list) else [],
                 **shots(entry, lane)}
         if status == "running":
             started, holder = _when(entry.get("started_at")), entry.get("holder")
@@ -817,6 +825,13 @@ def document(connection, *, now: str = "") -> dict:
         for row in shown:
             if row["state"] == "blocked" and row["status"] == "failed":
                 row["fix"] = lane_fix_state(connection, row["branch"])
+        # The Hotfix control on a live or blocked entry: it marks the entry's item, a bundle's lead.
+        from .builds import hotfix_marks  # noqa: PLC0415 -- builds reads the pack's lane modules
+
+        marks = hotfix_marks(connection, {row["item"]: row["closes"] for row in shown if row["state"] in HOTFIX_STATES})
+        for row in shown:
+            if row["state"] in HOTFIX_STATES and row["item"] in marks:
+                row["hotfix"] = marks[row["item"]]
         lanes.append({"repo": Path(path).name, "path": path, "key": managed[path]["path"], "realm": realm_of(path, "lane", rules, hoa), "lane": str(lane),
                       "revision": revision(entries),
                       "runner_merge": repos.policy_merge(managed[path]["declarations"]), "host": managed[path]["lane_host"] or "hub",

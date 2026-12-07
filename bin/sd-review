@@ -96,7 +96,7 @@ SKILLS_BLOCK_MARKER = "<skills_instructions>"
 SKILL_PROBE_TIMEOUT_SECONDS = 120
 
 RATE_LIMIT_MARKERS = ("rate limit", "rate-limit", "rate_limit", "usage limit", "quota exceeded", "too many requests",
-                      "http 429", "status 429", " 429 ")
+                      "http 429", "status 429", " 429 ", "resource_exhausted")
 
 #: Where a finding's failing input comes from (sd:10288, note #77932): only `synthetic` posts as advisory; none blocks.
 TRIGGERS = {"caller": "a real caller path in the repository", "recorded": "repository history, logs or saved data",
@@ -1657,13 +1657,17 @@ def _answer(
 def _failure(backend: str, result: Completed, argv: Sequence[str], scrubbed: Sequence[str]) -> Outcome:
     status = classify_failure(result)
     if status == RATE_LIMITED:
+        # sd:12581: a spent quota is a skip, not a failed review: the other reader's answer is the review.
         detail = (
-            f"{backend} stopped on its rate limit (exit {result.exit_code}); the "
+            f"{backend} skipped (quota): stopped on its rate limit (exit {result.exit_code}); the "
             "change is not reviewed by it"
         )
     else:
         detail = f"{backend} did not produce a usable answer (exit {result.exit_code})"
-    return _outcome(backend, status, detail, argv, scrubbed)
+    # sd:12581: the reason the reader gave (a login refusal, an error frame), its last stderr line, one bounded line.
+    said = re.sub(r"tokens used\n[\d,]+\n?\Z", "", result.stderr.rstrip() + "\n")  # codex's closing count is no reason
+    reason = next((" ".join(line.split()) for line in reversed(said.splitlines()) if line.strip()), "")
+    return _outcome(backend, status, f"{detail}: {reason[:200]}" if reason else detail, argv, scrubbed)
 
 
 # The ledger: what a `url` call is charged through
@@ -2737,6 +2741,8 @@ def review(
     ledger = open_ledger(env, getattr(args, "database", None), registry)
     # A lens, like the challenge stance, is a request to be read: docs_skip does not answer it.
     asked = 1 if args.provider else review_depth(plan, args.challenge or bool(getattr(args, "lens", None)), args.scope, previous)
+    merge_only = bool(verify and (subject.delta or {}).get("merge_only")) and not any(row.get("disposition") == "blocking" for row in (previous or {}).get("findings") or [])  # a held blocker keeps both (pack sd:9769)
+    asked = min(asked, 1) if merge_only else asked  # a merge-only head: one reader, the primaries in turn (sd:12661)
     meter_candidates, selection_refusal = ([], "") if not asked else sd_review_readiness.select_ready_candidates(
         registry, args.provider, explain=args.explain, consent=consent, readers=READERS,
     )
@@ -2776,6 +2782,8 @@ def review(
     chosen, selection_refusal = ([], selection_refusal) if not asked else sd_review_readiness.select_ready_candidates(
         registry, args.provider, explain=args.explain, consent=consent, capped_bills=capped, readers=READERS,
     )
+    if merge_only and len(chosen) > 1 and (previous or {}).get("reviewed_by") == [chosen[0].name]:
+        chosen = [chosen[1], chosen[0], *chosen[2:]]  # the other primary's turn (sd:12661)
     chosen = sorted(chosen, key=unready)  # an unready reader falls back (sd:10231)
     depth = sd_route.reader_depth(asked, ready := sum(not unready(provider) for provider in chosen))  # cut to the ready readers (#43332, sd:12530)
     providers = [provider.name for provider in chosen[:depth]]

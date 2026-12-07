@@ -45,8 +45,10 @@
   // /api/tasks rows become the reference's task shape: p is priority, repo the short label v1 shows, key the id.
   const shape = r => ({ id: r.id, key: String(r.id), title: r.title, repo: r.repo || 'no repo', repo_path: r.repo_path, p: r.priority, due: r.due,
     status: r.status, since: r.status_since, kind: r.kind, urgent: !!r.urgent, urgentOtherwise: !!r.urgent_otherwise, build: r.build, landing: !!r.landing, age: r.age, recurrence: r.recurrence, anchor: r.recurrence_anchor ?? null, lead: r.recurrence_lead ?? null, opensOn: r.opens_on ?? null, scheduled: !!r.scheduled, nextDue: r.next_due ?? null, revision: r.revision, allowed: r.allowed, edit: r.edit, run: r.run, parked: r.parked ?? null, split_held: !!r.split_held, park_builds: !!r.park_builds,
-    base: r.base ?? null, stage: r.stage ?? null, score: r.score ?? null, area: r.area ?? null, area_set: !!r.area_set, realm: r.realm ?? null, issueTargets: r.issue_targets ?? null, issueLink: r.issue_link ?? null, advisory: !!r.advisory, real: true });
+    base: r.base ?? null, stage: r.stage ?? null, score: r.score ?? null, area: r.area ?? null, area_set: !!r.area_set, hotfix: r.hotfix ?? 'off', hotfixOff: r.hotfix_off ?? null, realm: r.realm ?? null, issueTargets: r.issue_targets ?? null, issueLink: r.issue_link ?? null, advisory: !!r.advisory, real: true });
   const label = t => `#${t.id}`;
+  // `fields.hotfix` of an item readback, as `workflow.item_hotfix` reads it: hot or super, else off.
+  const hotfixOf = fields => { try { const f = JSON.parse(fields || '{}'); return f && (f.hotfix === 'hot' || f.hotfix === 'super') ? f.hotfix : 'off'; } catch (_) { return 'off'; } };
 
   function attach(host) {
     const { ICON, toast } = window.shell;
@@ -66,6 +68,7 @@
       // applies that rule to the new date until the rows are read again.
       if (dueMoved) t.urgent = t.urgentOtherwise || withinWeek(t);
       if ('body' in state.item) DET.body[t.id] = { text: bodyText(state.item.body), rev: state.revision };
+      if ('fields' in state.item) t.hotfix = hotfixOf(state.item.fields); // the edit's readback, before rows are read again
       staleDet(t.id);
       if (selected() === key) readDet(t.id); // the open Details read again, so they show the write
     }
@@ -151,6 +154,7 @@
       if ('recurrence' in ch) a.push(ch.recurrence ? `--recur ${window.shell.shq(ch.recurrence)}` : '--clear-recur');
       if ('recurrence_lead' in ch) a.push(`--recur-lead ${ch.recurrence_lead ?? 0}`);
       if ('area' in ch) a.push(ch.area ? `--area ${ch.area}` : '--clear-area');
+      if ('hotfix' in ch) a.push(`--hotfix ${ch.hotfix}`);
       return `sd task edit ${t.id} ${a.join(' ')}`;
     }
 
@@ -648,6 +652,7 @@
           ${repeatFields(t, off)}
           <dt><label for="det-repo">Repo</label>${hint('Repo', 'The checkout this item belongs to; a work item keeps the one its folder is in.')}</dt><dd><select id="det-repo" class="fld"${t.kind === 'work' && !off ? html` disabled title="A work item belongs to the checkout its folder is in."` : dis}>${repoOptions(t, null)}</select></dd>
           ${areaField(t, dis)}
+          ${window.commands.hotfixField('det-hotfix', t.hotfix, off || t.hotfixOff, hint)}
           <dt>Urgent${hint('Urgent', 'Set by the dashboard from the due date and the item\'s state, not by hand.')}</dt><dd>${urgent(t) ? 'yes' : 'no'} <span class="why">(derived)</span></dd>
           <dt><label for="det-q">Quadrant</label>${hint('Quadrant', 'Where urgency and importance place the item; a move sets its priority or due date.')}</dt><dd>${t.status === 'done' ? 'not placed' : html`<select id="det-q" class="fld"${dis}>${QUADS.map(q => html`<option value="${q[0]}"${q[0] === quadOf(t) ? html` selected` : ''}>${q[1]}</option>`)}</select>`}</dd>
           ${t.build ? html`<dt>Build${hint('Build', 'Whether an agent is working on this task now.')}</dt><dd>${t.build}</dd>` : ''}
@@ -747,6 +752,9 @@
           .then(yes => { if (yes) commitEdit(byKey(t.key) || t, ch, `area → ${to}`, { keep: ['own'], before: r => ({ own: (r.area_set && r.area) || null }),
             check: r => ((r.area_set && r.area) || null) !== a || `its area is already ${to}` }); });
         return false; }
+      // The hotfix mark (`fields.hotfix`): Off or Hot; Super stays off until its hub pin exists.
+      if (id === 'det-hotfix') { if (v === t.hotfix || !window.commands.HOTFIX_SET.includes(v)) return false;
+        commitEdit(t, { hotfix: v }, `hotfix → ${v}`, { check: r => r.hotfix !== v || `its hotfix mark is already ${v}` }); return true; }
       if (id === 'det-q') return v !== quadOf(t) && toQuad(t.key, v);
       if (id === 'det-p') { const n = v ? +v : null; if (n === t.p) return false;
         commitEdit(t, { p: n }, `priority ${t.p ? 'P' + t.p : 'unset'} → ${n ? 'P' + n : 'unset'}`, { check: r => r.p !== n || `it is already ${n ? 'P' + n : 'unset'}` }); return true; }
