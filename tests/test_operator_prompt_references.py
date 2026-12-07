@@ -378,6 +378,38 @@ class KissAuditRuns(unittest.TestCase):
         # Probe 9 reads the questions its decisions answer.
         self.assertIn("--grep '(Recommended)'", section)
 
+    def test_the_decision_probe_pairs_an_answer_with_its_own_question(self):
+        """Ruling on sd:12856: the probe paired a question with "the decision note that follows it".
+        Answered out of order, the second question's answer was credited to the first, and a declined
+        recommendation could seed a standing-rule question. The ruling's body names its question's id."""
+        added = self.shell("sd task add 'two questions' --priority 3 --no-repo --json")
+        self.assertEqual(added.returncode, 0, added.stderr)
+        item = json.loads(added.stdout)["item"]["id"]
+        for number in (1, 2):
+            asked = self.shell(f"sd task note {item} --kind question "
+                               f"--body='[{number}] Keep it?\nOption: keep (Recommended)\nOption: drop'")
+            self.assertEqual(asked.returncode, 0, asked.stderr)
+
+        def notes() -> list[dict]:
+            return json.loads(self.shell(f"sd task show {item} --json").stdout)["notes"]
+
+        first, second = (note["id"] for note in notes() if note["kind"] == "question")
+        # The second is answered first, with the recommended option; the first is declined after it.
+        for question, answer in ((second, "keep"), (first, "drop")):
+            ruled = self.shell(f"sd task note {item} --kind decision --answers {question} --body='{answer}'")
+            self.assertEqual(ruled.returncode, 0, ruled.stderr)
+        decisions = [note["body"] for note in notes() if note["kind"] == "decision"]
+        self.assertEqual(decisions, [f"Ruling on note #{second}: keep", f"Ruling on note #{first}: drop"])
+        # By order, the first question would read as answered `keep`; by its id, it reads `drop`.
+        self.assertTrue(decisions[0].endswith("keep"))
+        by_id = {int(body.split("#", 1)[1].split(":", 1)[0]): body.rsplit(": ", 1)[1] for body in decisions}
+        self.assertEqual(by_id, {first: "drop", second: "keep"})
+        probe = self.friction().split("9. Decisions:", 1)[1].split("\n", 1)[0]
+        self.assertIn("starts `Ruling on note #<id>:` with that question's `id`", probe)
+        self.assertIn("never by order", probe)
+        self.assertNotIn("the decision note that follows it", probe)
+        self.assertIn("A question no such decision names counts as not taken", probe)
+
     def test_each_path_is_quoted(self):
         text = reference("sd-next", "kiss-audit.md")
         self.assertGreater(text.count("git -C '<path>'"), 2)
