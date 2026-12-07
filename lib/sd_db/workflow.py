@@ -31,16 +31,20 @@ from .recurrence import (
 )
 from .recurrence import parse as parse_rule
 from .writes import (
+    PARKED,
     STATUSES,
     TransitionRefused,
     add_note,
     create_item,
+    park,
+    park_record,
     read_settings,
     refuse_base_status,
     resolve_note,
     set_item_fields,
-    stamp,
+    status_under_park,
     transition,
+    unpark,
 )
 
 USER_FIELDS = frozenset({"title", "body", "priority", "due", "repo", "kind"})
@@ -58,11 +62,10 @@ RECURRENCE_FIELDS = frozenset({"recurrence", "recurrence_anchor", "recurrence_le
 #: `USER_FIELDS` for the same reason as `RECURRENCE_FIELDS`.
 BRANCH_FIELDS = frozenset({"branch"})
 
-#: `parked_at`: the nightly prune parks an untouched P4 item and `edit_item`
-#: clears it (sd:3007); `edit_item` also parks by hand, given an aware
-#: timestamp (sd:5905). A writing piece parks and revives through
-#: `sd writing park`, which also moves its file.
-PARK_FIELDS = frozenset({"parked_at"})
+#: `parked`: True parks the item by hand and False is Unpark (sd:5905, sd:11275): the status moves to `parked`
+#: and back through `writes.park` and `writes.unpark`. The nightly prune parks an untouched P4 item (sd:3007).
+#: A writing piece parks and revives through `sd writing park`, which also moves its file.
+PARK_FIELDS = frozenset({"parked"})
 
 #: `area`, an item's own place (pack sd:8010): `home`, `hoa`, `personal` or a
 #: realm id of the `dashboard.realms` setting row (pack sd:8062), kept as
@@ -293,7 +296,7 @@ def json_safe(value: object) -> dict:
     response does not just moves the `TypeError` from the GET to the POST.
     One encoding for both, and the API answers rather than dropping the
     connection. Its readers take `id`, `title`, `kind`, `status`, `repo` and
-    `parked_at` off the item and never `fields` or `body`, so the shape here
+    `status` off the item and never `fields` or `body`, so the shape here
     only has to be unambiguous, which an object among strings is.
     """
     if isinstance(value, bytes):
@@ -369,11 +372,8 @@ def _fields(connection: sqlite3.Connection, changes: dict) -> dict:
         result["branch"] = _text(result["branch"], "branch")
         if re.search(r"\s", result["branch"]):
             raise WorkflowError("branch must be one name without spaces")
-    if result.get("parked_at") is not None:
-        try:
-            result["parked_at"] = stamp(result["parked_at"])
-        except SdDbError as error:
-            raise WorkflowError(f"parked_at must be an aware timestamp or null: {error}") from None
+    if "parked" in result and type(result["parked"]) is not bool:
+        raise WorkflowError("parked must be true (park) or false (unpark)")
     if "area" in result and result["area"] is not None:
         known = areas(connection)
         if not isinstance(result["area"], str) or result["area"] not in known:
@@ -506,7 +506,8 @@ def _branch_change(connection: sqlite3.Connection, row: Any, new: str | None) ->
     name replaces the old one in a single step instead.
     """
     item = row["id"]
-    if new is None and row["status"] == "in_progress":
+    # In progress under a park too: Unpark returns it there, with no branch (sd:11275).
+    if new is None and status_under_park(row) == "in_progress":
         raise WorkflowError(
             f"an in_progress item records its branch; item {item} would fail docs-lint: "
             f"set the new name with --branch NAME, or move the item out of in_progress first")
@@ -623,7 +624,7 @@ def edit_item(
         park_reason = _text(park_reason, "park reason")
         if "\n" in park_reason or "\r" in park_reason:
             raise WorkflowError("a park reason is one line")
-        if not isinstance(changes, dict) or changes.get("parked_at") is None:
+        if not isinstance(changes, dict) or changes.get("parked") is not True:
             raise WorkflowError("a park reason needs a park")
     with transaction(connection):
         state = _checked_state(connection, item, expected_revision)
@@ -631,20 +632,20 @@ def edit_item(
         reclassify = (isinstance(changes, dict) and "kind" in changes
                       and set(changes) <= {"kind", "repo"} and changes.get("repo") is None)
         # A park or an unpark alone touches no detail, so any kind takes it.
-        unpark = isinstance(changes, dict) and set(changes) == PARK_FIELDS
+        park_only = isinstance(changes, dict) and set(changes) == PARK_FIELDS
         # An idea moves repository (sd:5142) or, a hand idea only, area (sd:11217).
         move = (isinstance(changes, dict) and bool(changes) and set(changes) <= {"repo", "area"}
                 and row["kind"] == "idea" and ("area" not in changes or hand_idea(row)))
-        if row["kind"] not in DETAIL_KINDS and not reclassify and not unpark and not move:
+        if row["kind"] not in DETAIL_KINDS and not reclassify and not park_only and not move:
             raise WorkflowError(f"{row['kind']} items use their own editing workflow")
         if move and "repo" in changes and row["piece"] is not None:
             raise WorkflowError(f"item {item} is writing piece {row['piece']!r}; its repository holds its file, "
                                 f"so the repository stays")
         values = _fields(connection, changes)
-        if "parked_at" in values and row["piece"] is not None:
+        if "parked" in values and row["piece"] is not None:
             raise WorkflowError("a writing piece parks and revives through its own park control, "
                                 "which moves its file")
-        values = _park(item, row, values)
+        values, parking = _park(item, row, values)
         values = _area(item, row, values)
         area_moved = "fields" in values
         values, waits = _blocked_by(connection, item, row, values, who=who)
@@ -659,7 +660,7 @@ def edit_item(
             key: value for key, value in values.items()
             if row[key] != (json.dumps(value, sort_keys=True) if key == "body" else value)
         }
-        if row["kind"] not in DETAIL_KINDS and changed and "kind" not in changed and not unpark and not move:
+        if row["kind"] not in DETAIL_KINDS and changed and "kind" not in changed and not park_only and not move:
             # A repository clear rides only on a real reclassification.
             raise WorkflowError(f"{row['kind']} items use their own editing workflow")
         if "kind" in changed:
@@ -667,21 +668,26 @@ def edit_item(
         if "branch" in changed:
             _branch_change(connection, row, changed["branch"])
         changed = _recurring(changed.get("kind", row["kind"]), row, changed)
-        if "parked_at" in changed:
-            changed["fields"] = _hand_park(item, row, changed, who=who, reason=park_reason)
-        if changed:
+        if changed or parking is not None:
             set_item_fields(connection, item, **changed)
             lines = []
             if "kind" in changed:
                 lines.append(f"Changed kind {row['kind']} -> {changed['kind']} by {who}")
-            if "parked_at" in changed:
-                lines.append(f"{'Unparked' if changed['parked_at'] is None else 'Parked'} by {who}"
-                             + (f": {park_reason}" if park_reason else ""))
+            if parking is not None:
+                line = f"{'Parked' if parking else 'Unparked'} by {who}" + (f": {park_reason}" if park_reason else "")
+                try:
+                    if parking:
+                        park(connection, item, who=who, reason=park_reason, hand=line, session=who)
+                    else:
+                        unpark(connection, item, who=who, session=who)
+                except TransitionRefused as error:
+                    raise WorkflowError(str(error)) from None
+                lines.append(line)
             # `fields` carries `area` (`_area`), `blocked_by` (`_blocked_by`) and `work_kind` (`_work_kind`),
             # so the note names each.
             fields = sorted(({key for key in changed if key != "fields"} | ({"area"} if area_moved else set())
                              | ({"work_kind"} if kind_moved else set())
-                             | ({URGENT} if urgent_moved else set())) - {"kind", "parked_at"})
+                             | ({URGENT} if urgent_moved else set())) - {"kind"})
             if fields:
                 lines.append(f"Updated {', '.join(fields)} by {who}")
             if waits is not None:
@@ -692,29 +698,6 @@ def edit_item(
                     raise WorkflowError(f"item {item} cannot wait on that: {contradiction}")
             add_note(connection, item, "comment", "\n".join(lines), session=who)
         return item_state(connection, item)
-
-
-#: The `item.fields` key a park by hand sets, its `Parked by <who>[: reason]` line, and Unpark drops: the one record
-#: `build.hand_park` reads, since note text is anyone's to type (sd:11390).
-HAND_PARK = "hand_park"
-
-
-def _hand_park(item: int, row: Any, changed: dict, *, who: str, reason: str | None) -> str | None:
-    """The item's `fields` with the park by hand set, for a park, or dropped, for an unpark (sd:11390)."""
-    base = changed["fields"] if "fields" in changed else row["fields"]
-    try:
-        fields = json.loads(base or "{}")
-    except (TypeError, ValueError, RecursionError):
-        fields = None
-    if not isinstance(fields, dict):
-        if changed["parked_at"] is None:
-            return base  # an unpark needs no key: `hand_park` reads none without `parked_at`
-        raise WorkflowError(f"item {item} has unreadable fields; it cannot be parked here")
-    if changed["parked_at"] is None:
-        fields.pop(HAND_PARK, None)
-    else:
-        fields[HAND_PARK] = f"Parked by {who}" + (f": {reason}" if reason else "")
-    return json.dumps(fields, sort_keys=True) if fields else None
 
 
 def _area(item: int, row: Any, values: dict) -> dict:
@@ -927,19 +910,21 @@ def reopen_waits(connection: sqlite3.Connection, item: int, stamp: str) -> str |
     return f"Waits on {waits}: {', '.join(f'sd:{other}' for other in dropped)} waits on it"
 
 
-def _park(item: int, row: Any, values: dict) -> dict:
-    """`values` with a park refused on a done item and dropped on a parked one (sd:5905).
+def _park(item: int, row: Any, values: dict) -> tuple[dict, bool | None]:
+    """`values` without `parked`, and the move it asks: True to park, False to unpark, None for none (sd:11275).
 
-    A parked item keeps its first stamp: a second park is a no-op, so it
-    writes no note and the revision holds.
+    A park is refused on a done item. A park of a parked item, or an unpark of
+    one that is not parked, is no move: it writes no note and the revision holds,
+    so a parked item keeps its first park (sd:5905).
     """
-    if values.get("parked_at") is None:
-        return values
-    if row["status"] == "done":
+    if "parked" not in values:
+        return values, None
+    rest = {key: value for key, value in values.items() if key != "parked"}
+    if values["parked"] and row["status"] == "done":
         raise WorkflowError(f"item {item} is done; only an open item parks")
-    if row["parked_at"]:
-        return {key: value for key, value in values.items() if key != "parked_at"}
-    return values
+    if values["parked"] == (row["status"] == PARKED):
+        return rest, None
+    return rest, values["parked"]
 
 
 #: One line of the audit comment `edit_item` writes. The name is one token: a
@@ -989,7 +974,7 @@ def allowed_statuses(connection: sqlite3.Connection, item: int, *, state: dict |
     if row["kind"] == "work":
         if row["status"] == "done":
             return []
-        return [status for status in STATUSES if status != "done"]
+        return [status for status in STATUSES if status not in ("done", PARKED)]
     return []
 
 
@@ -1149,9 +1134,12 @@ def resolve_post_merge(connection: sqlite3.Connection, items: Collection[int],
 def change_status(
     connection: sqlite3.Connection, item: int, target: str, *, who: str,
     reason: str | None = None, expected_revision: str | None = None, session: str | None = None,
-    followups: Collection[int] | None = None, resolve_actions: bool = False,
+    followups: Collection[int] | None = None, resolve_actions: bool = False, restore: dict | None = None,
 ) -> dict:
     """Move a task, followup, hand idea or active work item without bypassing delivery authority.
+
+    A move out of a park answers with it as `left_park`; the Undo of that move sends it back as `restore`, with the
+    target `parked`, so Unpark returns the status the first park left (sd:11275).
 
     A move to ready lands while an item `fields.blocked_by` names is not done, and its result's `waits`
     names that wait (`build.waiting_on`, sd:12261): the press and auto-pickup hold the build until it is
@@ -1169,6 +1157,8 @@ def change_status(
         raise WorkflowError("resolve_actions must be exactly True or False")
     if reason is not None:
         reason = _text(reason, "reason")
+    if restore is not None and target != PARKED:
+        raise TransitionRefused("a restored park goes with a move to parked")
     if not isinstance(target, str) or target not in STATUSES:
         # sd:2741: 'dropped' or 'cancelled' is a close; name the verbs that record one.
         raise TransitionRefused(
@@ -1177,6 +1167,8 @@ def change_status(
     with transaction(connection):
         state = _checked_state(connection, item, expected_revision)
         row = state["item"]
+        # The park a move out of one ends, for the Undo that returns it (sd:11275).
+        left_park = park_record(row) if target != PARKED else None
         # Before the same-status no-op below, on purpose: criterion 7's clause
         # 7.19 refuses *every* status write while the runner owns the row,
         # and a write of the current status is a write. The only callers are
@@ -1222,7 +1214,9 @@ def change_status(
                 raise TransitionRefused("completed work is terminal; its delivery or cancellation history cannot be reopened here")
         if row["kind"] == "work" and target == "done":
             raise TransitionRefused("work completion requires verified delivery or cancellation evidence")
-        if target not in allowed_statuses(connection, item):
+        # `parked` is no menu choice (Park and Unpark are the control), but any row with a menu takes it (sd:11275).
+        allowed = allowed_statuses(connection, item)
+        if target not in allowed and not (target == PARKED and allowed):
             # sd:5065: a report closes by acknowledgement; name that way out.
             way_out = (f"; acknowledge report {item} instead, which can resolve its open actions too"
                        if row["kind"] == "report" and target == "done" else "")
@@ -1271,7 +1265,20 @@ def change_status(
             if kept:
                 held = "kept open notes " + ", ".join(str(note) for note in kept)
                 reason = f"{reason}; {held}" if reason else held
-        transition(connection, item, target, who=who, reason=reason, session=session)
+        if target == PARKED:
+            # Every caller of this route is a person's (`sd task status`, the dashboard's status route), so its park
+            # is a park by hand, which only Unpark ends, as `edit_item`'s (review of build/sd-3003).
+            line = f"Parked by {who}" + (f": {reason}" if reason else "")
+            if row["status"] == "done" and restore:
+                # The Undo of a close from a park: a done item does not park, so it reopens to the status its park
+                # left first, then parks with that record (lead review of build/sd-3003).
+                transition(connection, item, restore["from"], who=who, session=session, unpark=True)
+            if park(connection, item, who=who, reason=reason, hand=line, session=session, restore=restore) and reason:
+                # The reason is no part of the status note, which readers scan for phrases; the history keeps it here.
+                add_note(connection, item, "comment", line, session=session or who)
+        else:
+            transition(connection, item, target, who=who, reason=reason, session=session, unpark=True)
+        left = {"left_park": left_park} if left_park is not None else {}
         if target == "ready":
             # After the move, so a reopen's dropped cycle entry (`reopen_waits`) names nothing. A warning, not
             # a refusal: triage sets such items ready, and the press and auto-pickup hold their build (sd:12261
@@ -1280,11 +1287,11 @@ def change_status(
             from .build import _riding, waiting_on
             riding = _riding(connection, row["repo"])
             if waiting := waiting_on(connection, item_by_id(connection, item), riding=riding):
-                return {**item_state(connection, item), "waits": waiting}
+                return {**item_state(connection, item), **left, "waits": waiting}
         if target != "done" or row.get("recurrence") is None:
-            return item_state(connection, item)
+            return {**item_state(connection, item), **left}
         spawned, ended = _next_occurrence(connection, row, who=who)
-        return {**item_state(connection, item), "next_occurrence": spawned,
+        return {**item_state(connection, item), **left, "next_occurrence": spawned,
                 "next_occurrence_reason": ended}
 
 

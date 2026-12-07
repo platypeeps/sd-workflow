@@ -15,7 +15,7 @@
 - [Tasks](/tasks): every item, with its notes, status and controls.
 - [GitHub](/github): your pull requests, open and recently merged.
 - [Issues](/issues): your GitHub issues and the issue intake.
-- [Writing](/writing): each writing piece and its stage.
+- [Writing](/writing): each writing piece and its stage; a gate row's refresh runs research, fact-check or the review.
 - [Research](/research): the research repositories and their documents.
 - [Contributions](/contributions): your pull requests to repositories you do not manage.
 - [Documents](/documents): every document and generated report on disk.
@@ -50,7 +50,7 @@ Resolve the one that holds it on the Reports page; `--resolve-actions` closes ev
 ## How work flows
 
 - An item starts in planning. Triage makes it ready. A builder takes it in progress. The lane merges it, and it is done.
-- An item that waits on another is blocked. A parked item waits until Unpark, and a recurring one until its opening day; no builds it. A due date is a deadline: it holds no build.
+- An item that waits on another is blocked. Parked is a status of its own: Park keeps the status it left, and Unpark brings that back. A parked item waits until Unpark, or until Retry when a build parked it; a recurring one waits until its opening day; no build takes either. A due date is a deadline: it holds no build.
 - An item closed without a build is done, with the reason in a note.
 
 ![An item's life: planning, ready, in progress, the lane, done; blocked and parked wait](/ui/help/work-lifecycle.svg)

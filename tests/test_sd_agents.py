@@ -477,8 +477,10 @@ class TheFactCheckTakesTheShownHeadline(unittest.TestCase):
         self.assertIn("- `headline=`", arguments)
         self.assertIn("claim `H1`", page)
         self.assertIn("first line of `fact-check.md`", page)
-        line = (REPO_ROOT / "dashboard" / "sd_dashboard" / "v2" / "static" / "writing.js").read_text(encoding="utf-8")
-        self.assertIn("headline=<!-- reconciled-with-draft:", line)
+        # sd:11632: the Refresh fact-check run's brief passes it, the stamp first, JSON-quoted.
+        brief = (REPO_ROOT / "dashboard" / "sd_dashboard" / "fix_session.py").read_text(encoding="utf-8")
+        self.assertIn("`headline=` with this value", brief)
+        self.assertIn('argument=json.dumps(f"{stamp} {headline}"', brief)
 
     def test_the_skill_stops_when_the_stamp_no_longer_matches_the_file(self) -> None:
         """sd:12140 review: the stamp attests the generation and the index.md
