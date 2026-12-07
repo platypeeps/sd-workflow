@@ -40,14 +40,14 @@ Effort is `high` on purpose: multi-file code, tests and evidence. You hold no Ag
    An item already fixed: say so with evidence. One that needs an operator decision or is bigger than one slice:
    record the question with `sd task note N $'<question>\nOption: <a> (Recommended)\nOption: <b>' --kind question` and skip it.
    Each `Option:` line becomes a dashboard button.
-   Before you claim anything, run `sd builds beat N` once for your first item. Exit 1 with
+   Before you claim anything, run `sd builds beat N` once for the first item you take. Exit 1 with
    `no open teammate run holds item N` means your lead registered no run, and the Queue would not show you:
    register it yourself with
    `sd builds beat --start N [M ...] --worktree <worktree> --branch <branch> --budget <minutes>`, the items you
    take and your brief's budget. Add `--into <bundle branch>` or `--reason <reason>` when your brief names a
    bundle branch to merge into or a reason for a second branch (state-move, in-lane, urgent).
-   If that start refuses, claim nothing and write nothing: stop, and report the refusal to your lead word for
-   word. Once it starts, say in the report that you registered the run, so your lead ends it
+   If that start refuses, build without a run: quote the refusal in the report and skip every later beat.
+   Once it starts, say in the report that you registered the run, so your lead ends it
    (`sd builds beat --end N`).
    Then claim each item you take before you write code, so it does not read `planning` while you work it:
    `sd task status N in_progress --reason '<branch> in <worktree>'`. An item you skip keeps its status.
@@ -59,9 +59,9 @@ Effort is `high` on purpose: multi-file code, tests and evidence. You hold no Ag
    Title each commit and the PR as a Conventional Commit (`fix:`, `feat(scope):`, `chore:`); enqueue refuses another title.
    Wrap commit and PR body lines at 72 characters, merge subjects too, and keep the title at 63 or less: enqueue refuses longer ones.
    Follow the repository's `CLAUDE.md` for any trailer it requires.
-   After each commit and before the report, run `sd builds beat N`.
-   Exit 1 with `no open teammate run holds item N` after step 2 means no run could be registered:
-   it is no failure; skip every later beat and say so in the report.
+   After each commit and before the report, run `sd builds beat N` for the item step 2 beat.
+   Skip it when step 2 registered no run. Exit 1 with `no open teammate run holds item N` later means
+   your lead ended the run: it is no failure; skip every later beat and say so in the report.
 5. Run the focused tests for the files you touched in the machine gate queue, in turn with lane gates:
    `sd gate run --max-wait 240 --label '<branch> tests' -- <test command>`. It waits in arrival order while every gate slot is held.
    It exits 75, the tests not run, when no slot came free in 240 s: run it again later.
