@@ -34,13 +34,13 @@ Effort is `high` on purpose: multi-file code, tests and evidence. You hold no Ag
 ## Flow
 
 1. Read each item (`sd task show N`), the repository's `CLAUDE.md` and the `.claude/rules/` files for your paths.
+   Before you write anything, a note included, run `sd builds beat N` once for each item of your brief.
+   Exit 1 with `no open teammate run holds item N` means your lead registered no run for it, and the Queue would
+   not show you: stop, write nothing, and report `not verified: no run holds item N; register it, then resend me`.
+   Your lead registers it with `sd builds beat --start` and sends you on.
    An item already fixed: say so with evidence. One that needs an operator decision or is bigger than one slice:
    record the question with `sd task note N $'<question>\nOption: <a> (Recommended)\nOption: <b>' --kind question` and skip it.
    Each `Option:` line becomes a dashboard button.
-   Before you write anything, run `sd builds beat N` once for the first item you take.
-   Exit 1 with `no open teammate run holds item N` means your lead registered no run, and the Queue would not
-   show you: stop, write nothing, and report `not verified: no run holds item N; register it, then resend me`.
-   Your lead registers it with `sd builds beat --start` and sends you on.
 2. Make your worktree in the folder your brief names for worktrees, `<worktrees>` below, never in the folder that holds the checkouts:
    `git -C <repo> fetch -q origin && git -C <repo> worktree add -b <branch> <worktrees>/<repo>-<slug> origin/main`.
    Work only there. Never edit the main checkout.
@@ -54,7 +54,7 @@ Effort is `high` on purpose: multi-file code, tests and evidence. You hold no Ag
    Title each commit and the PR as a Conventional Commit (`fix:`, `feat(scope):`, `chore:`); enqueue refuses another title.
    Wrap commit and PR body lines at 72 characters, merge subjects too, and keep the title at 63 or less: enqueue refuses longer ones.
    Follow the repository's `CLAUDE.md` for any trailer it requires.
-   After each commit and before the report, run `sd builds beat N` for the item step 1 beat.
+   After each commit and before the report, run `sd builds beat N` for each item step 1 beat.
    Exit 1 with `no open teammate run holds item N` here means your lead ended the run:
    it is no failure; skip every later beat and say so in the report.
 5. Run the focused tests for the files you touched in the machine gate queue, in turn with lane gates:

@@ -306,7 +306,9 @@ class SliceBuilderBeat(unittest.TestCase):
         eight review rounds on self-registration: the lead registers every builder; one that finds no run
         stops before it writes anything and asks to be registered."""
         _, body = (AGENTS / "sd-slice-builder.md").read_text(encoding="utf-8").split("\n---\n", 1)
-        probe = body.index("run `sd builds beat N` once for the first item you take")
+        probe = body.index("run `sd builds beat N` once for each item of your brief")
+        # Review: a note is a write, so the probe precedes the question note too.
+        self.assertLess(probe, body.index("--kind question"), "probe before any note")
         self.assertLess(probe, body.index("worktree add -b"), "probe before any write")
         self.assertLess(probe, body.index("sd task status N in_progress"), "probe before the claim")
         self.assertIn("stop, write nothing, and report `not verified: no run holds item N", body)
