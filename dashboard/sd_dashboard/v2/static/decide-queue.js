@@ -138,8 +138,11 @@ addEventListener('DOMContentLoaded', () => {
       when: o => o.row.edit?.allowed !== false || o.row.edit.reason, cli: o => `sd task edit ${o.row.id} --due ${iso(new Date(+today() + SNOOZE_DAYS * DAY))}`,
       run: o => { const was = o.row.due || null, to = iso(new Date(+today() + SNOOZE_DAYS * DAY));
         // The row stays at its new date: the queue lists a followup whatever its due (`onDecide`), so a row that
-        // left came back on the next read (lead review of sd:11216).
-        return edit(o.row, { due: to }).then(() => { o.row.due = to; draw(); return { text: `Snoozed to ${to} · ${o.label}`, was }; }); },
+        // left came back on the next read (lead review of sd:11216). A repeating one may now open later, scheduled and
+        // Tasks' again (reads.opens_on_clause): it leaves until the queue reads again, so its Done cannot close an
+        // occurrence that has not opened (review of sd:11216).
+        return edit(o.row, { due: to }).then(() => { o.row.due = to; if (repeats(o.row)) o.row.gone = true; draw(); return load(); })
+          .then(() => ({ text: `Snoozed to ${to} · ${o.label}`, was })); },
       undo: (o, v) => edit(o.row, { due: v ? v.was : null }).then(back(o.row)) },
     // It asks first, as Tasks' Draft email does (email_draft.py): the run sends the item's title and notes to Claude and
     // writes a draft to Gmail, so a stray key or click must not (class pass of sd:11216).

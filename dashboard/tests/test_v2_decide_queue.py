@@ -46,9 +46,11 @@ class TheQueues(ScreenCase):
         self.details = {str(i): tasks_screen.details(self.connection, i, now=NOW)
                         for i in (self.old, self.new, self.mine, self.late, self.theirs)}
 
-    def run_page(self, body):
+    def run_page(self, body, after_post=None):
+        # after_post: the /api/tasks document once the page has posted a write, as the server reads it then.
+        later = json.dumps(after_post if after_post is not None else self.doc)
         answer = f"""(path, body) => {{
-  if (path === '/api/tasks') return [200, JSON.parse(JSON.stringify({json.dumps(self.doc)}))];
+  if (path === '/api/tasks') return [200, JSON.parse(JSON.stringify(OUT.posts.length ? {later} : {json.dumps(self.doc)}))];
   var m = path.match(/^\\/api\\/tasks\\/(\\d+)$/), d = {json.dumps(self.details)};
   if (m) return m[1] in d ? [200, d[m[1]]] : [404, {{ error: 'no item' }}];
   return [200, {{ item: {{ id: 1 }}, revision: 'b'.repeat(64) }}]; }}"""
@@ -220,10 +222,16 @@ R.said = (cmd('followup.nudge').consequence || (() => ''))(C.get('followup:{self
         self.assertIn("Nothing is sent", out["R"]["said"])
 
     def test_done_and_snooze_take_undo(self):
+        import datetime
+
+        # Snooze reads the queue again: the server's next read carries the new due date.
+        to = (datetime.date.today() + datetime.timedelta(days=7)).isoformat()
+        later = json.loads(json.dumps(self.doc))
+        next(r for r in later["rows"] if r["id"] == self.late)["due"] = to
         out = self.run_page(f"""shellRun(cmd('followup.snooze'), C.get('followup:{self.late}')); await flush();
 R.owe = ELS['owe-list'].html; await OUT.toasts[OUT.toasts.length - 1].undo(); await flush(); await flush();
 shellRun(cmd('followup.done'), C.get('followup:{self.mine}')); await flush();
-await OUT.toasts[OUT.toasts.length - 1].undo(); await flush();""")
+await OUT.toasts[OUT.toasts.length - 1].undo(); await flush();""", after_post=later)
         bodies = [(path, {k: v for k, v in body.items() if k != "revision"}) for path, body, _ in out["posts"]]
         self.assertEqual(bodies[0][0], f"/api/items/{self.late}")
         self.assertRegex(bodies[0][1]["due"], r"^\d{4}-\d\d-\d\d$")
@@ -234,6 +242,27 @@ await OUT.toasts[OUT.toasts.length - 1].undo(); await flush();""")
         self.assertEqual(bodies[1], (f"/api/items/{self.late}", {"due": "2000-01-01"}))
         self.assertEqual(bodies[2:], [(f"/api/items/{self.mine}/status", {"status": "done"}),
                                       (f"/api/items/{self.mine}/status", {"status": "planning"})])
+
+    def test_a_snoozed_repeating_followup_that_turns_scheduled_leaves_the_queue(self):
+        """Review of sd:11216 (decide-queue.js:142): Snooze moved a repeating followup's due date past its opening day,
+        which makes it a scheduled occurrence (reads.opens_on_clause), Tasks' again; the queue kept the row and its
+        Done, which would close the occurrence before it opens. Snooze reads the queue again."""
+        import datetime
+
+        rep = create_item(self.connection, kind="followup", title="Weekly check-in", status="planning",
+                          due="2026-09-06", recurrence="FREQ=WEEKLY", recurrence_lead=0)
+        self.connection.commit()
+        self.doc = tasks_screen.document(self.connection, now=NOW)
+        self.assertEqual(tasks_screen.on_decide(self.doc_row(rep)), "followups")
+        to = (datetime.date.today() + datetime.timedelta(days=7)).isoformat()
+        workflow.edit_item(self.connection, rep, {"due": to}, who="operator")
+        self.connection.commit()
+        later = tasks_screen.document(self.connection, now=NOW)
+        self.assertIsNone(tasks_screen.on_decide(next(r for r in later["rows"] if r["id"] == rep)))
+        out = self.run_page(f"""shellRun(cmd('followup.snooze'), C.get('followup:{rep}')); await flush(); await flush();
+R.owe = ELS['owe-list'].html;""", after_post=later)
+        self.assertEqual(out["posts"][0][0], f"/api/items/{rep}")
+        self.assertNotIn("Weekly check-in", out["R"]["owe"])
 
     def test_a_parked_idea_leaves_the_tab_for_tasks_and_the_tally_links_it(self):
         """Class pass of sd:11216: Park left an idea on no page. A parked idea is Tasks' again, where Unpark is; the
