@@ -3,14 +3,18 @@ pin exists, and drops the mark on `off`; a bundle row's mark names the bundle in
 
 import json
 
+from sd_db import upsert_repo
 from sd_db.workflow import WorkflowError, edit_item, item_hotfix, item_state
 
 from .test_build import Case
 
+PACK = "~/repos/example/sd-workflow"
+
 
 class TheMark(Case):
     def test_a_bundle_mark_names_the_bundle_and_rides_alone(self):
-        lead, member = self.item(fields={"area": "home"}), self.item()
+        upsert_repo(self.db, PACK, managed=1)
+        lead, member = self.item(repo=PACK, fields={"area": "home"}), self.item(repo=PACK)
         state = edit_item(self.db, lead, {"hotfix": "hot"}, who="dashboard", bundle=[lead, member])
         self.assertEqual(json.loads(state["item"]["fields"]), {"area": "home", "hotfix": "hot"})
         self.assertEqual(item_hotfix(state["item"]), "hot")
@@ -34,3 +38,23 @@ class TheMark(Case):
         for fields in ("{", "[]", '{"hotfix": "super2"}', None):
             with self.subTest(fields=fields):
                 self.assertIsNone(item_hotfix({"fields": fields}))
+
+    def test_hot_refuses_outside_the_pack_and_system_and_off_clears_anywhere(self):
+        """sd:12792: the design keeps hotfix to the pack and system; Hot took the mark on any repository."""
+        for repo in (PACK, "/srv/example/system/", "~/repos/example/other",
+                     "~/repos/example/sd-workflow-x", "~/repos/system-old"):
+            upsert_repo(self.db, repo, managed=1)
+        pack, system = self.item(repo=PACK), self.item(repo="/srv/example/system/")
+        for item in (pack, system):
+            with self.subTest(item=item):
+                self.assertEqual(item_hotfix(edit_item(self.db, item, {"hotfix": "hot"}, who="operator")["item"]),
+                                 "hot")
+        for elsewhere in ("~/repos/example/other", "~/repos/example/sd-workflow-x", "~/repos/system-old", None):
+            other = self.item(repo=elsewhere)
+            before = item_state(self.db, other)["revision"]
+            with self.subTest(repo=elsewhere), self.assertRaisesRegex(WorkflowError, "pack and system only"):
+                edit_item(self.db, other, {"hotfix": "hot"}, who="operator")
+            self.assertEqual(item_state(self.db, other)["revision"], before, "a refused mark wrote nothing")
+        marked = self.item(repo="~/repos/example/other", fields={"hotfix": "hot"})
+        cleared = edit_item(self.db, marked, {"hotfix": "off"}, who="operator")
+        self.assertIsNone(item_hotfix(cleared["item"]))

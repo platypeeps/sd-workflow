@@ -156,12 +156,14 @@ class Lane(unittest.TestCase):
     lints_docs = False
     #: `sd_lane.TRAIN` for the suite: most suites test the lane one entry at a time.
     train = 1
+    #: The checkout's folder name, its repository's short name: a hotfix mark needs the pack's (sd:12792).
+    repo_name = "pack"
 
     def setUp(self) -> None:
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.tmp = pathlib.Path(tmp.name).resolve()
-        self.repo = self.tmp / "pack"
+        self.repo = self.tmp / self.repo_name
         self.repo.mkdir()
         git(self.repo, "init", "-q", "-b", "main")
         git(self.repo, "config", "user.email", "t@example.test")
@@ -368,13 +370,15 @@ class QueueOutlivesTheProcess(Lane):
 
 
 class Enqueue(Lane):
+    repo_name = "sd-workflow"
+
     def test_the_lane_root_comes_from_the_setting_when_no_variable_names_it(self) -> None:
         config = self.tmp / "config"
         (config / "sd-ai-command-pack").mkdir(parents=True)
         (config / "sd-ai-command-pack/config.json").write_text(
             json.dumps({"config": {"sd": {"lane_root": str(self.tmp / "storage")}}}), encoding="utf-8")
         environ = {"XDG_CONFIG_HOME": str(config), "HOME": str(self.tmp)}
-        self.assertEqual(sd_lane.queue_path(self.repo, environ), self.tmp / "storage/pack/lane/queue/queue.json")
+        self.assertEqual(sd_lane.queue_path(self.repo, environ), self.tmp / "storage" / self.repo_name / "lane/queue/queue.json")
 
     def test_an_item_already_queued_is_refused(self) -> None:
         sd_lane.enqueue_entry(self.feature, 3, "fix: t", self.body, self.environ, claim="deliver")

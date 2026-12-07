@@ -91,12 +91,15 @@ def _edit_capability(row) -> dict:
 
 
 def hotfix_unread(row) -> str | None:
-    """Why `edit_item` refuses a hotfix mark on fields it cannot read back (`workflow._hotfix`), or None."""
+    """Why `edit_item` refuses a hotfix mark (`workflow._hotfix`), or None: fields it cannot read back, or a
+    repository outside the pack and system with no mark to clear (sd:12792)."""
     try:
         fields = json.loads(row["fields"] or "{}")
     except (TypeError, ValueError, RecursionError):
         fields = None
-    return None if isinstance(fields, dict) else "the item's fields do not read, so its hotfix mark cannot be set"
+    if not isinstance(fields, dict):
+        return "the item's fields do not read, so its hotfix mark cannot be set"
+    return None if workflow.item_hotfix(row) else workflow.hotfix_scope(row)
 
 
 def document(connection, *, now: str) -> dict:

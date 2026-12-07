@@ -86,6 +86,9 @@ HOTFIX = "hotfix"
 HOTFIX_FIELDS = frozenset({HOTFIX})
 HOTFIX_MARKS = ("hot", "super")
 HOTFIX_VALUES = (*HOTFIX_MARKS, "off")
+#: The repositories a mark may go on, by a repository key's last part, matched whole (`repos.short`): the
+#: design keeps hotfix to the pack and system (sd:12792). Off clears a mark anywhere.
+HOTFIX_REPOS = frozenset({"sd-workflow", "system"})
 SUPER_UNAVAILABLE = "super-hotfix is not available yet: its hub pin is not built; mark the item hot"
 #: `blocked_by`, the items an item waits on (pack sd:9570), kept as
 #: `item.fields.blocked_by`, a sorted list of ids. `edit_item` sets the whole
@@ -152,6 +155,13 @@ def item_area(item: Any) -> str | None:
         return None
     area = fields.get("area") if isinstance(fields, dict) else None
     return area if isinstance(area, str) and AREA_ID.fullmatch(area) else None
+
+def hotfix_scope(item: Any) -> str | None:
+    """Why an item row's repository takes no hotfix mark (`HOTFIX_REPOS`), or None."""
+    if (name := repos.short(item["repo"])) in HOTFIX_REPOS:
+        return None
+    return f"a hotfix mark is for the pack and system only, not {name or 'an item in no repository'}"
+
 
 def item_hotfix(item: Any) -> str | None:
     """An item row's hotfix mark, `hot` or `super`, or None: no mark, unreadable fields, or another value."""
@@ -985,6 +995,8 @@ def _hotfix(item: int, row: Any, values: dict, *, who: str,
     wanted = None if wanted == "off" else wanted
     if fields.get(HOTFIX) == wanted:
         return values, None  # no change: no write, no note, the revision holds
+    if wanted is not None and (scope := hotfix_scope({"repo": values.get("repo", row["repo"])})):
+        raise WorkflowError(f"item {item}: {scope}")
     if wanted is None:
         del fields[HOTFIX]
     else:
