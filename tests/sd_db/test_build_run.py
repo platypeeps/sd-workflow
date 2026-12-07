@@ -154,6 +154,10 @@ FAKE = textwrap.dedent('''
             sys.exit(1)
         if mode == "asked-dirty":  # asked, then left an uncommitted file: a block the question did not cause
             Path("stray.txt").write_text("stray")
+        if mode == "unchanged":  # sd:12837: a fix that ends well with no commit, the head unchanged
+            line({"type": "result", "subtype": "success", "is_error": False, "permission_denials": [],
+                  "session_id": session, "result": "nothing to change"})
+            sys.exit(0)
         if mode.startswith("asked"):  # skipped every item with a question: a passing reply, no commit (sd:9219)
             line({"type": "result", "subtype": "success", "is_error": False, "permission_denials": [],
                   "session_id": session, "result": "skipped (asked)"})
@@ -5526,6 +5530,19 @@ class Supervise(Case):
         ended = self.supervisor().run()
         self.assertEqual(ended["outcome"], "blocked")
         self.assertIn("conflicts with origin/main in work.txt", ended["blocked"])
+        self.assertEqual(len(self.calls("claude")), 1 + build.CONFLICT_REBUILDS)
+
+    def test_conflict_fixes_that_leave_the_head_unchanged_end_blocked_at_the_bound(self):
+        """Lead ruling on sd:12837: a conflict fix that kept the head skipped the bound, as each was marked
+        by its head, and looped. Every attempt counts, the head moved or not."""
+        self.press()
+        self.write_pr()
+        tries = build.CONFLICT_REBUILDS + 2
+        self.plan(claude=["pass", *["unchanged"] * tries], sd_review=["clean"] * (tries + 1),
+                  sd_ship=["default", "conflict", "default"] * tries)
+        ended = self.supervisor().run()
+        self.assertEqual(ended["outcome"], "blocked", ended)
+        self.assertIn(f"after {build.CONFLICT_REBUILDS} conflict fix rounds", ended["blocked"])
         self.assertEqual(len(self.calls("claude")), 1 + build.CONFLICT_REBUILDS)
 
     def test_an_unread_lane_at_enqueuing_writes_nothing(self):

@@ -3203,9 +3203,13 @@ class Supervisor:
         """
         done = self.db.execute("SELECT COUNT(*) FROM note WHERE item = ? AND body LIKE ?",
                                (self.lead, CONFLICT_FIX + "%")).fetchone()[0]
-        if f"conflict:{head}" not in self.marks and done >= build.CONFLICT_REBUILDS:
+        # Marked by the refusing enqueue child, not the head: a fix that leaves the head as it was is one more
+        # attempt, and a head-keyed mark let it pass the bound forever (sd:12837). A replay of this enqueue holds
+        # the same child, so its note, already counted, does not count twice.
+        mark = f"conflict:{(self.last or {}).get('pid')}"
+        if mark not in self.marks and done >= build.CONFLICT_REBUILDS:
             return self.finish("blocked", f"sd-ship lane enqueue refused after {done} conflict fix rounds: {reason}")
-        self.once(f"conflict:{head}", lambda: add_note(
+        self.once(mark, lambda: add_note(
             self.db, self.lead, "comment",
             f"{CONFLICT_FIX}{min(done + 1, build.CONFLICT_REBUILDS)} of {build.CONFLICT_REBUILDS} at {head[:12]}: "
             f"{reason}"[:build.FINDING_MAX]))
