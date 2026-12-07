@@ -299,7 +299,7 @@ class TheRefusals(DraftCase):
         writes.set_setting(self.connection, "dashboard.realms", "realm|work|Work|/repos/example-work/*\n"
                                                                 "realm|lab|Lab|/repos/example-lab/*")
         repo = self.repo("/repos/example-work/a")
-        by_repo = self.task("Waiting on the quote", kind="followup", repo=repo, fields={"owed_by": "others"})
+        by_repo = self.task("Send the quote", kind="followup", repo=repo)
         by_area = self.task("Waiting on the invoice", kind="followup", fields={"area": "work", "owed_by": "others"})
         lab = self.task("A lab task", repo=self.repo("/repos/example-lab/b"))
         self.connection.commit()
@@ -317,6 +317,36 @@ class TheRefusals(DraftCase):
         self.assertEqual(self.draft(self.task("Answer Pat", kind="followup"))[0], 200)
         self.assertEqual([args["user_google_email"] for _, args in self.tools()],
                          ["operator@work.example.test", "operator@work.example.test", "operator@example.test"])
+
+    def test_a_followup_others_owe_drafts_only_by_its_own_area(self):
+        """Round 3 of build/sd-3311 (sd:11218). Class: the wait path drops a realm boundary the sweep holds. A
+        followup others owe is correspondence with someone, and its realm inferred from its repository falls back to
+        Personal when no realm glob matches, so a work one could still draft in the personal account. It drafts only
+        by the area written on it: with none, nothing runs, whatever its repository says."""
+        from sd_db import writes
+
+        writes.set_setting(self.connection, "dashboard.realms", "realm|work|Work|/repos/example-work/*")
+        writes.set_setting(self.connection, "google.accounts.work.email", "operator@work.example.test")
+        unmatched = self.task("Waiting, repo no glob matches", kind="followup", repo=self.repo("/repos/elsewhere/a"),
+                              fields={"owed_by": "others"})
+        matched = self.task("Waiting, a work repo", kind="followup", repo=self.repo("/repos/example-work/a"),
+                            fields={"owed_by": "others"})
+        bare = self.task("Waiting, no repo", kind="followup", fields={"owed_by": "others"})
+        self.connection.commit()
+        for item in (unmatched, matched, bare):
+            with self.subTest(item=item):
+                status, _, answer = self.draft(item)
+                self.assertEqual(status, 409, answer)
+                self.assertIn("has no area of its own", answer["error"])
+        self.assertFalse((self.double / "argv").exists(), "the model never saw a refused item")
+        self.assertEqual(self.tools(), [])
+        work = self.task("Waiting, marked work", kind="followup", repo=self.repo("/repos/elsewhere/b"),
+                         fields={"area": "work", "owed_by": "others"})
+        mine = self.task("Waiting, marked personal", kind="followup", fields={"area": "personal", "owed_by": "others"})
+        self.connection.commit()
+        self.assertEqual((self.draft(work)[0], self.draft(mine)[0]), (200, 200))
+        self.assertEqual([args["user_google_email"] for _, args in self.tools()],
+                         ["operator@work.example.test", "operator@example.test"])
 
     def test_a_second_click_from_the_same_page_is_stale_and_drafts_nothing(self):
         item = self.task()

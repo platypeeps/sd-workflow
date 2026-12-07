@@ -38,7 +38,7 @@
 - `task`: a scoped piece of work in a repository. Open now: {count:task}.
 - `work`: a change planned under `docs/work/`, with one `design.md`. Open now: {count:work}.
 - `idea`: an idea with an area (`sd task add --kind idea --area work`), or a writing piece. Today asks up to five a day ("5 to decide today"), linking Decide's Ideas, which shows one at a time: p promotes it to a task, asking its repository and acceptance check, k parks, d declines, s skips to the next; an idea untouched 90 days waits under Stale ideas, where Revive puts it back. Open now: {count:idea}.
-- `followup`: something to come back to, filed as its own item. Decide's Followups splits I owe from Others owe me (the realm sweep marks a reply you wait on with `--owed-by others`); one a session's run filed (a ref such as `open-threads:` or `hub:`) stays on Tasks; Done on a repeating one asks first and opens the next occurrence; Today counts the overdue ones you owe. Open now: {count:followup}.
+- `followup`: something to come back to, filed as its own item. Decide's Followups splits I owe from Others owe me (the realm sweep marks a reply you wait on with `--owed-by others` and its `--area`, whose mail account a Draft nudge saves in); one a session's run filed (a ref such as `open-threads:` or `hub:`) stays on Tasks; Done on a repeating one asks first and opens the next occurrence; Today counts the overdue ones you owe. Open now: {count:followup}.
   A step only the operator can do (a login, a password, a TTY) is a followup: no build takes one,
   and the Ready queue leaves it out (`sd task edit N --kind followup`).
 - `report`: a run report a scheduled job wrote. Open now: {count:report}.

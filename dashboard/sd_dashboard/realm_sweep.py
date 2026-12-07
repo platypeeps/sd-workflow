@@ -82,9 +82,9 @@ REPO = DASHBOARD.parent
 #: The sweep settings (sd:5109) and what each holds, as Settings lists them. `REQUIRED` must hold a value; a source left
 #: unset is skipped and named under the brief's Gaps.
 SETTINGS = {
-    "sweep.personal.mail_query": "The Personal sweep's Gmail search. Leave out the HOA aliases: the HOA sweep reads them.",
+    "sweep.personal.mail_query": "The Personal sweep's Gmail search, for mail in and mail sent. Leave out the HOA aliases: the HOA sweep reads them.",
     "sweep.personal.drive_exclude": "Shared Drives the Personal sweep skips, comma-separated: the HOA Drives.",
-    "sweep.work.mail_query": "The Work sweep's Gmail search.",
+    "sweep.work.mail_query": "The Work sweep's Gmail search, for mail in and mail sent.",
     "sweep.work.drive_exclude": "Shared Drives the Work sweep skips, comma-separated.",
     "sweep.work.notion_scope": "The Notion teamspaces or pages the Work sweep searches. Unset skips Notion.",
     "sweep.work.jira_scope": "The Jira projects the Work sweep searches, as JQL such as project in (ABC). Unset skips Jira.",
@@ -209,8 +209,11 @@ brief, not a failure.
 #: request older than this that nobody answered is not found; one filed already is refused by its ref.
 WAIT_DAYS = 14
 #: The sent-mail read both Mail steps share, so the wait rule has a source it reads (review of build/sd-3311).
-SENT = (f"Then search Gmail `in:sent newer_than:{WAIT_DAYS}d` and read each thread whose last message is the operator's\n"
-        "and asks someone else for something: the reply the operator waits on.\n")
+#: It is bounded by the realm's own mail_query (round 3): a bare `in:sent` read what the query leaves out, so the
+#: Personal run read the HOA aliases' mail, which the HOA sweep owns.
+SENT = (f"Then search Gmail with mail_query and `in:sent newer_than:{WAIT_DAYS}d`, so what mail_query leaves out stays out,\n"
+        "and read each thread whose last message is the operator's and asks someone else for something: the reply the\n"
+        "operator waits on.\n")
 STEPS = {
     "personal": """Mail. Search Gmail with mail_query and `after:` its Since date. Read the threads that ask the
 operator for something, change a commitment, or carry a deadline.
@@ -306,9 +309,12 @@ def adder(realm: str, followups: str) -> str:
 
 def waiter(realm: str, followups: str) -> str:
     """The realm's add for a reply the operator waits on (sd:11218): a followup marked `--owed-by others`. Its prefix is
-    `adder`'s, so the allowlist's one add rule covers it."""
+    `adder`'s, so the allowlist's one add rule covers it. `--area` writes the run's realm on the item (round 3 of
+    build/sd-3311): a nudge about it drafts in that realm's account, read from the item, never inferred from where it
+    was filed."""
     add = adder(realm, followups)
-    return f"{add} --owed-by others" if realm == "personal" else f"{add} --kind followup --owed-by others"
+    kind = "" if realm == "personal" else " --kind followup"
+    return f"{add}{kind} --area {realm} --owed-by others"
 
 
 def allowed_tools(realm: str, folder: Path, followups: str = "") -> list[str]:

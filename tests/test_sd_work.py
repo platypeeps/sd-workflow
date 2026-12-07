@@ -85,12 +85,21 @@ class TaskCLI(unittest.TestCase):
     def test_owed_by_others_marks_a_followup_and_refuses_another_kind(self):
         """sd:11218: the realm sweep files a reply the operator waits on as a followup `--owed-by others`, which
         Decide's Followups lists under Others owe me; a task takes no such mark."""
-        state = json.loads(self.call("task", "add", "Waiting on the quote", "--kind", "followup", "--no-repo",
-                                     "--priority", 3, "--ref", "personal-sweep:gmail-m1", "--owed-by", "others",
-                                     "--json").stdout)
         with database(home=self.home) as connection:
-            stored = connection.execute("SELECT kind, fields FROM item WHERE id = ?", (state["item"]["id"],)).fetchone()
-        self.assertEqual((stored[0], json.loads(stored[1])["owed_by"]), ("followup", "others"))
+            sd_db.writes.set_setting(connection, "dashboard.realms", "realm|work|Work|~/repos/work/*")
+        for area in ("personal", "work"):
+            state = json.loads(self.call("task", "add", "Waiting on the quote", "--kind", "followup", "--no-repo",
+                                         "--priority", 3, "--ref", f"{area}-sweep:gmail-m1", "--area", area,
+                                         "--owed-by", "others", "--json").stdout)
+            with database(home=self.home) as connection:
+                stored = connection.execute("SELECT kind, fields FROM item WHERE id = ?", (state["item"]["id"],)).fetchone()
+            self.assertEqual((stored[0], json.loads(stored[1])), ("followup", {"area": area, "owed_by": "others"}))
+        # Round 3 of build/sd-3311: the mark carries its realm, as the draft about it goes to that realm's account.
+        before = self.call("store", "items", "--json").stdout
+        refused = self.call("task", "add", "No area", "--kind", "followup", "--priority", 3, "--owed-by", "others",
+                            code=1).stderr
+        self.assertIn("--owed-by needs --area", refused)
+        self.assertEqual(self.call("store", "items", "--json").stdout, before, "a refused add files nothing")
         refused = self.call("task", "add", "A task", "--priority", 3, "--owed-by", "others", code=1).stderr
         self.assertIn("--owed-by marks a followup someone else owes, not a task", refused)
         self.call("task", "add", "F", "--kind", "followup", "--priority", 3, "--owed-by", "me", code=2)

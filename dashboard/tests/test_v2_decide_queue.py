@@ -39,7 +39,7 @@ class TheQueues(ScreenCase):
         self.late = create_item(self.connection, kind="followup", title="Reply about the date", status="planning",
                                 due="2000-01-01")
         self.theirs = create_item(self.connection, kind="followup", title="Waiting on the quote", status="planning",
-                                  fields={"owed_by": "others"})
+                                  fields={"owed_by": "others", "area": "personal"})
         self.task = create_item(self.connection, kind="task", title="A plain task", status="planning")
         self.connection.commit()
         self.doc = tasks_screen.document(self.connection, now=NOW)
@@ -319,6 +319,18 @@ R.said = (cmd('followup.nudge').consequence || (() => ''))(C.get('followup:{self
         # Class pass of sd:11216: the nudge sends the item to Claude and writes to Gmail, so it asks first.
         self.assertEqual(out["confirms"], ["followup.nudge"])
         self.assertIn("Nothing is sent", out["R"]["said"])
+
+    def test_a_nudge_is_off_for_a_followup_with_no_area_of_its_own(self):
+        """Round 3 of build/sd-3311 (sd:11218): the draft goes to the account of the followup's own area, and the
+        route refuses one with none, so the row says why instead of offering a press that fails."""
+        bare = create_item(self.connection, kind="followup", title="Waiting, no area", status="planning",
+                           fields={"owed_by": "others"})
+        self.connection.commit()
+        self.doc = tasks_screen.document(self.connection, now=NOW)
+        out = self.run_page(f"""R.off = [C.offWhy(cmd('followup.nudge'), C.get('followup:{bare}')), C.offWhy(cmd('followup.nudge'), C.get('followup:{self.theirs}'))];
+shellRun(cmd('followup.nudge'), C.get('followup:{bare}')); await flush();""")
+        self.assertEqual(out["R"]["off"], ["it has no area of its own: set Area on its page, so the draft goes to that account", ""])
+        self.assertEqual(out["posts"], [])
 
     def test_done_and_snooze_take_undo(self):
         import datetime

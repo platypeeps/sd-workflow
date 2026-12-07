@@ -328,10 +328,12 @@ class Run(unittest.TestCase):
                                cwd=self.root, env=env, capture_output=True, text=True, timeout=60)
         self.assertEqual(filed.returncode, 0, filed.stdout + filed.stderr)
         item = json.loads(filed.stdout)["item"]
-        self.assertEqual((item["kind"], json.loads(item["fields"])["owed_by"]), ("followup", "others"))
+        self.assertEqual((item["kind"], json.loads(item["fields"])), ("followup", {"area": "personal", "owed_by": "others"}))
+        for realm in ("personal", "work"):
+            self.assertIn(f" --area {realm} --owed-by others", realm_sweep.waiter(realm, "."))
         self.assertEqual(self.sweep("run", "personal").returncode, 0)
         prompt = self.prompts()[0][self.prompts()[0].index("-p") + 1]
-        self.assertIn("sd task add --kind followup --no-repo --owed-by others --priority 3", prompt)
+        self.assertIn("sd task add --kind followup --no-repo --area personal --owed-by others --priority 3", prompt)
         self.assertIn("Others owe me", prompt)
 
     def test_each_sweep_reads_its_sent_mail_for_the_replies_the_operator_waits_on(self):
@@ -344,7 +346,11 @@ class Run(unittest.TestCase):
                 self.assertEqual(self.sweep("run", realm).returncode, 0)
                 prompt = self.prompts()[n][self.prompts()[n].index("-p") + 1]
                 mail = prompt[prompt.index("Mail. "):prompt.index("Drive. ")]
-                self.assertIn(f"in:sent newer_than:{realm_sweep.WAIT_DAYS}d", mail)
+                # Round 3, class: the wait path drops a realm boundary the sweep holds. The sent read is bounded by
+                # the realm's own mail_query, so the Personal run still leaves the HOA aliases to the HOA sweep.
+                self.assertIn(f"with mail_query and `in:sent newer_than:{realm_sweep.WAIT_DAYS}d`", mail)
+                self.assertIn("what mail_query leaves out stays out", mail)
+                self.assertIn(f"--area {realm} --owed-by others", prompt)
                 self.assertIn("last message is the operator's", mail)
                 rule = prompt[prompt.index("- A reply the operator waits on"):prompt.index("Drafts. ")]
                 self.assertIn(f"--ref {realm}-sweep:gmail-<id>", rule)

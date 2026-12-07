@@ -226,7 +226,7 @@ NOTIFY_REALMS = ("personal", "hoa")
 def _realm_account(connection, row) -> tuple[str | None, str, str]:
     """`(None, "", "")` for an item that drafts in the notify account, else `(realm, address, why none)` (review of
     build/sd-3311, sd:11218). The realm is the item's own area, else its repository's (`places.realm_of`), as Tasks
-    places it. A sweep realm's address is its `google.accounts.<realm>.email` (`realm_sweep.account`); any other realm,
+    places it; a followup others owe is placed by its own area alone. A sweep realm's address is its `google.accounts.<realm>.email` (`realm_sweep.account`); any other realm,
     or one not known, has none, so a draft about it is refused before the model reads it: work correspondence must not
     land in the personal account."""
     from sd_db import writes
@@ -236,6 +236,10 @@ def _realm_account(connection, row) -> tuple[str | None, str, str]:
     from .places import realm_of, realms
 
     realm = workflow.item_area(row)
+    if not realm and _others_owe(row):
+        # Round 3: a followup others owe is correspondence, and a repository no realm glob matches reads Personal
+        # (`places.realm_of`), so an inferred realm could still put a work one in the personal account.
+        return "followup others owe", "", "it has no area of its own; set Area on its page"
     if not realm:
         found = realms(connection)
         rules = found["list"] if found["state"] in ("read", "partial") else None
@@ -248,6 +252,12 @@ def _realm_account(connection, row) -> tuple[str | None, str, str]:
         return realm, "", "no Gmail account is set for that realm"
     key = realm_sweep.ACCOUNT.format(realm=realm)
     return (realm, *realm_sweep.account(realm, writes.read_settings(connection, [key])))
+
+
+def _others_owe(row) -> bool:
+    from .tasks_screen import _owed_by
+
+    return _owed_by(row) is not None
 
 
 def request(number: int, values: dict, revision: str):
