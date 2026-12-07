@@ -7640,6 +7640,42 @@ roles:
         self.assertEqual(gates.read_text().split(), [head])
         self.assertIsNone(self.operation().check_review(head))
 
+    def test_a_saved_plain_carry_whose_missing_gate_fails_refuses_and_clears_nothing(self):
+        """Review of sd:12765, the saved-carry matrix for a plain carry. Held check: the next prepare runs no
+        gate. Missing check and a gate that fails: prepare refuses, the carry stays un-gated, no reader is
+        called and merge refuses. Once the gate passes, the carry records it."""
+        gates, broken = self.directory / "gate-heads", self.directory / "gate-broken"
+        calls = self.tiered_branch({"own.py": "value = 1\n"},
+                                   check=f"git rev-parse HEAD >> {gates}; ! test -e {broken}")
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(self.prepare()["phase"], "ready_to_send")
+        calls.unlink()
+        self.remote.commit_on("main", "main work\n\nAuthored-with: human", files={"elsewhere.py": "other = 1\n"})
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(self.prepare("--catch-up")["phase"], "ready_to_send")
+            head = _git(self.root, "rev-parse", "HEAD")
+            self.assertEqual(self.prepare()["phase"], "ready_to_send")
+        self.assertEqual(gates.read_text().split().count(head), 1, "a carry that holds its head's gate ran it again")
+        operation = self.operation()
+        saved = {key: value for key, value in operation.state["review_carry_forward"].items() if key != "check"}
+        operation.state["review_carry_forward"] = saved
+        operation.save()
+        broken.write_text("x")
+        with self.assertRaisesRegex(ship.Refusal, "gate failed at .* the carry's head"), \
+                contextlib.redirect_stderr(io.StringIO()):
+            self.prepare()
+        state = self.operation().state
+        self.assertEqual((state["reviewed_head"], state["review_carry_forward"]), (head, saved))
+        self.assertFalse(calls.exists(), "a failed gate spent a review pass")
+        with self.assertRaisesRegex(ship.Refusal, "no gate passed at"):
+            self.merge()
+        broken.unlink()
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(self.prepare()["phase"], "ready_to_send")
+        check = self.operation().state["review_carry_forward"]["check"]
+        self.assertEqual((check["head"], check["status"]), (head, "pass"))
+        self.assertFalse(calls.exists(), "the recovered carry called a reader")
+
     def test_a_plain_carrys_failed_gate_saves_no_carry(self):
         """sd:12765: the gate a plain carry runs fails at the merge head; nothing records that head as reviewed,
         and no review pass is spent."""
