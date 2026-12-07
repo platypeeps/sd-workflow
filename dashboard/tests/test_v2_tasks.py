@@ -1301,6 +1301,21 @@ open({port}); await flush(); R.port = ELS.details.html;""")
         self.assertRegex(out["R"]["port"], r'<select id="det-repo" class="fld" disabled')
         self.assertNotRegex(html, r'<select id="det-[a-z]+" class="fld" disabled')
 
+    def test_a_landing_task_s_status_field_reads_landing_not_blocked(self):
+        """sd:12696: the Details status select shows a Landing task (blocked, held by a live lane entry) as
+        Landing, disabled, as its card and row do, not as Blocked; a plain blocked task still reads Blocked."""
+        plan, port = self.ids["plan"], self.ids["port"]
+        self.row("plan").update(status="blocked", landing=True)
+        self.row("port").update(status="blocked", landing=False)
+        out = self.run_page(f"open({plan}); await flush(); R.plan = ELS.details.html; open({port}); await flush(); R.port = ELS.details.html;")
+        found = re.search(r'<select id="det-status".*?</select>', out["R"]["plan"], re.S)
+        assert found is not None, "the Details drew no status select"
+        status = found.group(0)
+        self.assertIn('<option value="landing" selected disabled>Landing</option>', status)
+        self.assertNotRegex(status, r'value="blocked" selected')
+        self.assertRegex(out["R"]["port"], r'<select id="det-status".*?<option value="blocked" selected>Blocked</option>')
+        self.assertNotIn('value="landing"', out["R"]["port"])
+
     def test_every_details_field_label_carries_help(self):
         # sd:5903: each field in the Details lists carries the shared help icon, as each section heading does.
         plan, port = self.ids["plan"], self.ids["port"]
