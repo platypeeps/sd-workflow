@@ -366,8 +366,14 @@ class Subject(NamedTuple):
 
 
 def _default_base(root: pathlib.Path) -> str:
-    """The ref a branch is measured against."""
+    """The ref a branch is measured against: `origin/<policy.base>` when the row declares one (sd:12894)."""
 
+    try:
+        declared = sd_lib.policy_base(root)
+    except sd_lib.ConfigError as error:  # unread is not "none declared": main would review the base's commits
+        raise UsageError(f"cannot resolve a base branch: the repository's policy was not read: {error}") from None
+    if declared:
+        return f"origin/{declared}"
     remote = sd_lib.git_output(["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"], root)
     if remote and remote.strip().startswith("refs/remotes/"):
         return remote.strip()[len("refs/remotes/") :]

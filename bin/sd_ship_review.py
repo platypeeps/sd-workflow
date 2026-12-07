@@ -79,7 +79,11 @@ def empty_branch_base(root: pathlib.Path, head: str) -> str | None:
     A branch of empty commits only changes no file. `sd-review` refuses
     such a subject as `subject_empty`, so the ship lane waives review for it.
     """
-    for ref in ("origin/HEAD", "main", "master"):
+    try:
+        declared = sd_lib.policy_base(root)
+    except sd_lib.ConfigError:  # an unread base waives nothing: the branch is reviewed in full (sd:12894)
+        return None
+    for ref in ((f"origin/{declared}",) if declared else ("origin/HEAD", "main", "master")):
         base = sd_lib.git_output(["merge-base", head, ref], root)
         if base:
             return base if sd_lib.git_output(["diff", "--name-only", "--no-renames", base, head], root) == "" else None

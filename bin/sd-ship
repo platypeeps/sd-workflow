@@ -2361,7 +2361,12 @@ class Ship(SharedReview):
         # A fetch updates only this clone's remote refs; never merge or rebase
         # an operator's checkout implicitly to make a check pass.
         git(self.root, "fetch", "--no-tags", "origin", f"refs/heads/{base}:refs/remotes/origin/{base}")
-        git(self.root, "symbolic-ref", "refs/remotes/origin/HEAD", f"refs/remotes/origin/{base}")
+        # `origin/HEAD` names GitHub's default, never a declared base: readers that want the base read
+        # the policy, and a base cleared later leaves no stale symref behind (sd:12894).
+        default = metadata.get("default_branch")
+        if default and default != base:
+            git(self.root, "fetch", "--no-tags", "origin", f"refs/heads/{default}:refs/remotes/origin/{default}")
+        git(self.root, "symbolic-ref", "refs/remotes/origin/HEAD", f"refs/remotes/origin/{default or base}")
         # Under rebase each commit lands as it is: `rebase_branch` below
         # catches up by rebasing, never by a merge commit (sd:6790).
         rebase = self.merge_method() == "rebase"
@@ -2657,11 +2662,10 @@ class Ship(SharedReview):
 
     def base_branch(self, metadata: dict) -> str | None:
         """The branch pull requests here target: the row's `policy.base`, else GitHub's default (sd:12894)."""
-        try:
-            declared = sd_lib.policy_base(self.root)
-        except sd_lib.ConfigError as error:  # unread is not "none declared": that would target the default
-            raise Refusal(f"the repository's policy was not read, so its base branch is unknown: {error}") from None
-        return declared or metadata.get("default_branch")
+        # `declared_policy` refuses an unread row as a retryable `policy_unread`: unread is not "none declared".
+        from sd_db.writes import policy_base  # noqa: PLC0415 -- `declared_policy` read it through the library
+        declared = self.declared_policy()
+        return (policy_base({"policy": declared}) if declared else None) or metadata.get("default_branch")
 
     def merge_ownership(self) -> dict:
         """`GitHub.owned`, overridden by the repository row, with the demotion noted.
@@ -3839,9 +3843,8 @@ class Ship(SharedReview):
 
     def reconcile(self) -> dict:
         reference, pull, commit = self.merged_pull()
-        metadata = self.api.api(self.api.prefix)
-        if self.base_branch(metadata) != reference["base"]:
-            raise Refusal("the current base branch differs from the prepared base")
+        # The merged pull request's own base decides (`merged_pull` checked it is the prepared one): a policy
+        # changed since the merge must not strand its delivery (sd:12894).
         git(self.root, "fetch", "--no-tags", "origin", f"refs/heads/{reference['base']}")
         tip = git(self.root, "rev-parse", "FETCH_HEAD")
         require_merge_on_base(self.root, commit, tip, reference["base"])

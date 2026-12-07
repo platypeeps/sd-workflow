@@ -713,6 +713,17 @@ def lane_base(tree: pathlib.Path) -> str:
         (lane_git(tree, "symbolic-ref", "--short", "refs/remotes/origin/HEAD") or "").removeprefix("origin/")
 
 
+def check_target(declared: str | None, default: str, check: Callable[[str], None] | None,
+                 answer: Callable[..., Any]) -> None:
+    """`check` on the branch the entry lands on: `declared`, fetched first so the checks read `origin/<base>`
+    as fresh as the default's advertised tip, else `default` (sd:12894)."""
+    if check is None:
+        return
+    if declared:
+        answer("fetch", "-q", "--no-tags", "origin", f"+refs/heads/{declared}:refs/remotes/origin/{declared}")
+    check(declared or default)
+
+
 def publish_head(root: pathlib.Path, branch: str, head: str,
                  check: Callable[[str], None] | None = None,
                  ahead: Callable[[str], str | None] = lambda tip: None) -> str | None:
@@ -728,8 +739,9 @@ def publish_head(root: pathlib.Path, branch: str, head: str,
     there lands commits no pull request reviewed. The default branch is the
     `HEAD` symref `origin` advertises in the same read as the tip, never a
     local `origin/HEAD` or a guess; no symref is `PUBLISH_UNKNOWN`.
-    `check`, when given, reads that default branch's name before anything
-    is fetched or pushed, and refuses by raising. `ahead(tip)` answers for
+    `check`, when given, reads the branch the entry lands on before
+    anything is pushed, and refuses by raising: the row's `policy.base`,
+    fetched first, else that default branch (sd:12894). `ahead(tip)` answers for
     a tip that holds `head` and more, or refuses by raising; by default it
     is published. Enqueue refuses one that is not prepare's catch-up of
     `head` (`tip_past`, sd:5989).
@@ -757,10 +769,10 @@ def publish_head(root: pathlib.Path, branch: str, head: str,
     if default is None:
         raise LaneError(f"Cannot tell whether {branch} is origin's default branch: origin advertised no HEAD branch. "
                         "Nothing was queued or pushed; retry when origin answers.", code=PUBLISH_UNKNOWN)
-    if branch in (default, declared_base(root)):  # the declared base takes pull requests only too (sd:12894)
+    declared = declared_base(root)
+    if branch in (default, declared):  # the declared base takes pull requests only too (sd:12894)
         return DEFAULT_BRANCH
-    if check is not None:
-        check(default)
+    check_target(declared, default, check, answer)
     tip = next((name for name, *rest in listed if rest == [ref]), None)
     if tip == head:
         return None
@@ -5927,6 +5939,14 @@ def landed(tree: pathlib.Path, commit: str, default: list[str]) -> bool:
     return read_git(tree, "merge-base", "--is-ancestor", commit, default[0], ok=(0, 1)).returncode == 0
 
 
+def advertised_default(tree: pathlib.Path) -> tuple[str | None, str | None]:
+    """The default branch `origin` advertises and its tip, either None when it names none."""
+    listed = [line.split("\t") for line in read_git(tree, "ls-remote", "--symref", "origin", "HEAD").stdout.splitlines()]
+    name = next((ref.removeprefix("ref: refs/heads/") for ref, *rest in listed
+                 if rest == ["HEAD"] and ref.startswith("ref: refs/heads/")), None)
+    return name, next((ref for ref, *rest in listed if rest == ["HEAD"] and not ref.startswith("ref: ")), None)
+
+
 def origin_default(tree: pathlib.Path) -> tuple[str, str]:
     """The default branch `origin` advertises and its tip, fetched when missing here; no answer raises `PUBLISH_UNKNOWN`.
 
@@ -5939,11 +5959,7 @@ def origin_default(tree: pathlib.Path) -> tuple[str, str]:
         name = declared
         tip = next((ref for ref, *rest in listed if rest == [f"refs/heads/{declared}"]), None)
     else:
-        listed = [line.split("\t") for line in
-                  read_git(tree, "ls-remote", "--symref", "origin", "HEAD").stdout.splitlines()]
-        name = next((ref.removeprefix("ref: refs/heads/") for ref, *rest in listed
-                     if rest == ["HEAD"] and ref.startswith("ref: refs/heads/")), None)
-        tip = next((ref for ref, *rest in listed if rest == ["HEAD"] and not ref.startswith("ref: ")), None)
+        name, tip = advertised_default(tree)
     if not name or not tip:
         raise LaneError(f"origin advertised no default branch to {tree}; the entry is not skipped.",
                         code=PUBLISH_UNKNOWN)
@@ -6180,8 +6196,12 @@ def prune_landed(main: pathlib.Path, heads: list[str], *, dry_run: bool = False)
     """
     default, base = origin_default(main)
     branches, held = local_branches(main, default), held_branches(main)
-    for kept in ("main", "master"):  # GitHub's default stays when `policy.base` names another (sd:12894)
-        branches.pop(kept, None)
+    # GitHub's own default stays when `policy.base` names another; one origin names no longer keeps both
+    # usual names (sd:12894).
+    if declared_base(main):
+        advertised = advertised_default(main)[0]
+        for kept in ([advertised] if advertised else ["main", "master"]):
+            branches.pop(kept, None)
     known = known_heads(main, heads) if merges_from_a_base(main, base) else None
     reasons = {branch: why_kept(main, branch, tip, (default, base), known, held) for branch, tip in sorted(branches.items())}
     landed_now = [{"branch": branch, "tip": branches[branch]} for branch, why in reasons.items() if why is None]

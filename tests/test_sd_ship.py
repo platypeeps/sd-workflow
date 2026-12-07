@@ -1851,19 +1851,47 @@ roles:
         set_declaration(self.connection, str(self.operator), "policy", {"base": "nightly"})
         self.prepare()
         self.assertEqual([pull.base for pull in self.remote.pull_requests.values()], ["nightly"])
+        # The clone's `origin/HEAD` stays GitHub's default: a base cleared later leaves no stale symref.
+        self.assertEqual(_git(self.root, "symbolic-ref", "refs/remotes/origin/HEAD"), "refs/remotes/origin/main")
         with patch.object(ship.time, "sleep"):
             result = self.merge()
         self.assertEqual(result["phase"], "merged")
         self.assertEqual(result["merge_commit"], _git(self.remote.path, "rev-parse", "nightly"))
         self.assertEqual(_git(self.remote.path, "rev-parse", "main"), main)
+        # A policy changed after the merge does not strand its delivery: the pull request's own base decides.
+        set_declaration(self.connection, str(self.operator), "policy", {})
+        self.assertEqual(self.operation("reconcile").reconcile()["phase"], "merged")
 
     def test_an_unread_policy_refuses_prepare_rather_than_target_the_default(self):
-        """sd:12894. A policy that does not read leaves the base unknown: prepare refuses before it opens
-        a pull request against GitHub's default branch."""
-        with patch.object(ship.sd_lib, "policy_base", side_effect=ship.sd_lib.DatabaseUnreadable("no answer")):
-            with self.assertRaisesRegex(ship.Refusal, "base branch is unknown"):
+        """sd:12894. A policy that does not read leaves the base unknown: prepare refuses as a retryable
+        `policy_unread`, before it opens a pull request against GitHub's default branch."""
+        unread = ship.sd_lib.DatabaseUnreadable("no answer")
+        with patch.object(ship.sd_lib, "repo_declaration", side_effect=unread):
+            with self.assertRaisesRegex(ship.Refusal, "policy was not read") as refused:
                 self.prepare()
+        self.assertEqual((refused.exception.workflow["blocker"]["code"], refused.exception.workflow["state"]),
+                         ("policy_unread", "retryable_failure"))
         self.assertEqual(list(self.remote.pull_requests.values()), [])
+
+    def test_a_declared_base_measures_an_empty_branch_and_a_catch_up(self):
+        """sd:12894. A branch empty against `origin/nightly` waives review, and a merge of nightly into a
+        head is a lane catch-up, with the base read from the policy, not `origin/HEAD`."""
+        head = _git(self.root, "rev-parse", "HEAD")
+        _git(self.remote.path, "branch", "nightly", head)
+        _git(self.root, "fetch", "-q", "origin", "nightly:refs/remotes/origin/nightly")
+        set_declaration(self.connection, str(self.operator), "policy", {"base": "nightly"})
+        self.assertEqual(sd_ship_review.empty_branch_base(self.root, head), head)
+        (self.root / "nightly.txt").write_text("nightly\n")
+        _git(self.root, "checkout", "-q", "-b", "scratch", "origin/nightly")
+        _git(self.root, "add", "nightly.txt")
+        _git(self.root, "commit", "-q", "-m", "nightly only")
+        _git(self.root, "push", "-q", "origin", "HEAD:refs/heads/nightly")
+        _git(self.root, "fetch", "-q", "origin", "+nightly:refs/remotes/origin/nightly")
+        _git(self.root, "checkout", "-q", "topic")
+        _git(self.root, "merge", "-q", "--no-ff", "--no-edit", "origin/nightly")
+        import sd_ship_dispositions
+        self.assertTrue(sd_ship_dispositions.lane_catch_up(self.root, _git(self.root, "rev-parse", "HEAD"), head,
+                                                           None))
 
     def test_a_rebase_policy_lands_each_commit_with_the_trailers_on_the_tip(self):
         """sd:6790. Under merge_method rebase prepare folds the fixup, puts Item:, Delivers: and

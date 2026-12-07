@@ -4763,6 +4763,22 @@ class Publishing(SharedQueue):
             self.assertEqual(sd_lane.origin_default(self.repo), ("nightly", before))
         self.assertEqual((self.remote_tip("nightly"), "push" in self.git_verbs), (before, False))
 
+    def test_the_enqueue_checks_read_the_declared_base_fetched_fresh(self) -> None:
+        """sd:12894: enqueue's checks measure the branch against `policy.base`, not origin's HEAD, and
+        read `origin/<base>` as origin has it now, not a stale local copy."""
+        git(self.repo, "push", "-q", "origin", "main:refs/heads/nightly")
+        other = self.tmp / "other"
+        git(self.tmp, "clone", "-q", str(self.origin), str(other))
+        git(other, "-c", "user.email=t@example.test", "-c", "user.name=t", "commit", "-q", "--allow-empty",
+            "-m", "nightly moved")
+        git(other, "push", "-q", "origin", "HEAD:refs/heads/nightly")
+        tree, [head] = self.committed("topic", "work")
+        seen = []
+        with mock.patch.object(sd_lane.sd_lib, "policy_base", return_value="nightly"):
+            sd_lane.publish_head(tree, "topic", head, check=lambda base: seen.append(
+                (base, git(tree, "rev-parse", f"refs/remotes/origin/{base}"))))
+        self.assertEqual(seen, [("nightly", self.remote_tip("nightly"))])
+
     def test_an_unread_policy_publishes_nothing(self) -> None:
         """sd:12894: a policy that does not read leaves the base unknown; the publish refuses, pushes nothing."""
         tree, _ = self.committed("topic", "work")
