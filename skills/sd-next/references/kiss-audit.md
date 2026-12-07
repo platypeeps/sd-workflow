@@ -61,7 +61,7 @@ Read only: each command here prints, and none writes.
 Gather the window's notes once, then probe them.
 Run `sd store items --grep 'Review round blockers:' --json`, `sd store items --grep 'Lane failed in prepare at' --json`, `sd store items --grep 'rejected' --json` and `sd store items --grep '(Recommended)' --json`.
 Give these no `--since`: it keeps items by their own created and updated times, and a note moves neither, so it drops a note written this week on an older item.
-Run each read again with `--parked` and keep the rows of both: the plain read leaves parked items out, and a build stopped at the pass cap is parked.
+Run every store items read in this step again with `--parked`, these four and the ones probes 4, 5 and 7 name, and keep the rows of both: the plain read leaves parked items out, and a build stopped at the pass cap is parked.
 Each row's `matches` names its notes by id, and its `status` and `status_since` say when a done item closed.
 Read an item's notes with `sd task show <id> --json`: each note there carries its `kind`, its `body` and a `timestamp` with time and UTC offset, which the dated list form lacks.
 Keep only the notes dated inside the window, each `timestamp` turned to local time first.

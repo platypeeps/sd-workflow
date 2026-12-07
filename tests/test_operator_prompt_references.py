@@ -233,8 +233,22 @@ class KissAuditFriction(unittest.TestCase):
             self.assertIn(read, section)
         # Lead review of sd:12856: parked items hold the pass-capped builds, and every enqueue
         # writes a lane entry, a build's or a hand one.
-        self.assertIn("Run each read again with `--parked`", section)
+        self.assertIn("Run every store items read in this step again with `--parked`", section)
         self.assertIn("`enqueued_at` in `sd-ship -C <checkout> lane list --json`", section)
+
+    def test_every_store_read_also_runs_with_parked(self):
+        """Review of sd:12856: probe 4's pass-cap read ran without `--parked`, so it missed the parked
+        builds it counts. The parked rule names every probe that runs an `sd store items` read."""
+        section = self.section()
+        probes = re.findall(r"^(\d)\. [^\n]*`sd store items [^\n]*$", section, re.M)
+        self.assertEqual(probes, ["4", "5", "7"])
+        rule = re.search(r"^Run every store items read in this step again with `--parked`[^\n]*$",
+                         section, re.M)
+        self.assertIsNotNone(rule, "no parked rule covers the probes' reads")
+        named = re.search(r"probes ([\d, and]+) name", rule.group(0))
+        self.assertIsNotNone(named, rule.group(0))
+        self.assertEqual(re.findall(r"\d", named.group(1)), probes)
+        self.assertLess(section.index(rule.group(0)), section.index("Probe, one finding per pattern"))
 
     def test_its_commands_only_read(self):
         commands = prescribed_commands(self.section())
