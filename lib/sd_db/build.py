@@ -1296,15 +1296,22 @@ def drop_plan(connection, item: int) -> dict:
             raise BuildRefused(f"Drop refused: {refused}") from None
     elif not state["allowed"]:
         raise BuildRefused(f"Drop refused: {state['reason']}")
+    # A lane entry on another branch holds the item's work (`held_elsewhere`, a hand split's own entry): that
+    # entry ships it, so a build of it alone would ship it twice (lead review of build/sd-3059).
+    if held_elsewhere(connection, item, last["branch"]):
+        raise BuildRefused(f"Drop refused: a lane entry on another branch holds sd:{item}'s work; let it end first")
     members = _members(connection, lead, current["status"])
     # A lane-failed bundle's rows all stay `done`, whatever its items did since: a member taken to planning and
     # back kept its row and replayed its old commits. Its members are the ones Fix sends back, in_progress and no
-    # newer build's (`_send_back_candidates`), none a hand split moved to an entry of its own, and its lead
-    # when done, the way out of a bundle whose lead landed by hand (class pass of pack sd:12143).
+    # newer build's (`_send_back_candidates`), the lead too, none a hand split moved to an entry of its own; and
+    # its lead when done, the way out of a bundle whose lead landed by hand (class pass of pack sd:12143). The lead
+    # takes the members' test: kept whatever it did since, it replayed its commits (lead review of build/sd-3059).
     if entry is not None:
-        sent = [member for member in _send_back_candidates(connection, dict(last))
-                if member["id"] != lead and not held_elsewhere(connection, member["item"], last["branch"])]
-        members = [member for member in members if member["id"] == lead] + sent
+        done_lead = _done(_under_parks(connection, reads.items_by_ids(connection, [current["item"]])),
+                          current["item"])
+        members = [member for member in members if done_lead and member["id"] == lead] + [
+            member for member in _send_back_candidates(connection, dict(last))
+            if not held_elsewhere(connection, member["item"], last["branch"])]
     # A done lead's own transition cancels its blocked row (`cancel_unwanted_blocked`) and leaves its members
     # blocked: the bundle ended blocked, so its members are the lead and the blocked rows. A cancelled member row
     # is not one: its item went to planning (and maybe back) after the run (lead review).
@@ -1318,8 +1325,10 @@ def drop_plan(connection, item: int) -> dict:
     # Each status under its park (sd:11275): a member parked from planning read `parked`, was kept, and the
     # queue refused the drop on its park (class pass of pack sd:12143).
     items = _under_parks(connection, reads.items_by_ids(connection, [member["item"] for member in members]))
+    # Nor is one a lane entry elsewhere holds kept, in any bundle: its commits ship with that entry.
     kept = [member for member in members if member["id"] != row["id"]
-            and (member["item"] not in items or items[member["item"]]["status"] not in UNBUILT)]
+            and (member["item"] not in items or items[member["item"]]["status"] not in UNBUILT)
+            and not held_elsewhere(connection, member["item"], last["branch"])]
     # As Retry: a done lead kept as the parent would not lead the claim, which would start a member's own branch
     # and skip the cherry-picked one (round 2). Dropping the lead itself is the way out.
     if row["id"] != lead and _done(items, current["item"]):
@@ -1475,7 +1484,10 @@ def drop_writes(connection, plan: dict, *, who: str, note: str, left: str) -> li
                        run(connection, plan["run"])["asked_since"])
         for row in connection.execute(f"SELECT id, status FROM item WHERE id IN ({marks}) "
                                       "AND branch = ? AND status != 'done'", (*plan["aside"], plan["branch"])).fetchall():
-            if row["id"] != plan["item"] and not _ours(connection, row["id"], plan["lead"]):
+            # One a lane entry on another branch holds is that entry's: left as it is (lead review of
+            # build/sd-3059), as one a newer build or a live teammate owns.
+            if row["id"] != plan["item"] and (not _ours(connection, row["id"], plan["lead"])
+                                              or held_elsewhere(connection, row["id"], plan["branch"])):
                 continue
             # A run's park is lifted to read the status it left, and set again from ready (sd:11275).
             lifted = unpark(connection, row["id"])

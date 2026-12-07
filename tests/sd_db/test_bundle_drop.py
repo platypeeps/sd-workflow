@@ -1840,3 +1840,59 @@ class DropMemberReads(LaneFailedRepo):
         new = self.drop(run, items[1])
         self.assertEqual(self.files(new), ["README", "a.txt", "c.txt"])
         self.assertEqual(self.statuses([items[0], items[2]]), ["ready", "ready"])
+
+
+class DropHeldElsewhere(LaneFailedRepo):
+    """Lead review of build/sd-3059 at 767d1d54, class "Drop acts on a member another branch or entry holds":
+    the lane-failed read kept the lead whatever it did since, and the set-aside loop reset a member a hand
+    split's own lane entry holds. The lead takes the members' test, and Drop leaves a held member alone."""
+
+    def hand_split(self, item, status="pending"):
+        body = {"id": "e2", "item": item, "closes": [], "status": status, "branch": "hand/sd-split"}
+        with self.db:
+            self.db.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
+                            ("lane:v1:example/repo:e2", build.clock(), json.dumps(body)))
+
+    def state(self, item):
+        return tuple(self.db.execute("SELECT status, branch FROM item WHERE id = ?", (item,)).fetchone())
+
+    def test_a_lead_back_at_ready_stays_off_the_kept_branch(self):
+        items, run = self.lane_failed_bundle()
+        writes.transition(self.db, items[0], "ready", who="operator", unpark=True, reason="took it out")
+        new = self.drop(run, items[1])
+        self.assertEqual(self.files(new), ["README", "c.txt"])
+        self.assertNotIn(f"sd:{items[0]}", self.closes(new))
+
+    def test_a_lead_a_hand_split_entry_holds_stays_off_the_kept_branch_and_as_it_is(self):
+        items, run = self.lane_failed_bundle()
+        self.hand_split(items[0])
+        held = self.state(items[0])
+        new = self.drop(run, items[1])
+        self.assertEqual(self.files(new), ["README", "c.txt"])
+        self.assertNotIn(f"sd:{items[0]}", self.closes(new))
+        self.assertEqual(self.state(items[0]), held)
+        self.assertEqual(held[0], "in_progress")
+
+    def test_a_member_a_hand_split_entry_holds_keeps_its_state(self):
+        items, run = self.lane_failed_bundle()
+        self.hand_split(items[2], "failed")
+        held = self.state(items[2])
+        new = self.drop(run, items[1])
+        self.assertEqual(self.files(new), ["README", "a.txt"])
+        self.assertEqual(self.state(items[2]), held)
+
+    def test_dropping_an_item_a_hand_split_entry_holds_refuses(self):
+        items, run = self.lane_failed_bundle()
+        self.hand_split(items[1])
+        with self.assertRaisesRegex(DROP.DropRefused, "lane entry on another branch holds"):
+            DROP.drop_item(self.db, build, items[1], who="operator")
+        self.unmade(run)
+        self.assertEqual(self.statuses(items), ["in_progress"] * 3)
+
+    def test_a_blocked_bundle_member_a_lane_entry_elsewhere_holds_is_not_kept(self):
+        items, ids, run = self.bundle()
+        self.hand_split(items[2])
+        held = self.state(items[2])
+        new = self.drop(run, items[1])
+        self.assertEqual(self.files(new), ["README", "a.txt"])
+        self.assertEqual(self.state(items[2]), held)
