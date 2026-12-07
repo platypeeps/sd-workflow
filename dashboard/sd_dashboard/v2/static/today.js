@@ -450,12 +450,15 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
   function entryRow(l, r, p) {
     const [s0, type, facts] = ENTRY[r.state](r), last = l.rows.filter(x => x.state === 'next').length, e = { ...r, lane: l.path };
     const s = p ? (p.on === 'you' ? 'warning' : 'queued') : s0;
+    // sd:12787 (sd:12570's check): a prepared entry stopped for a person's review in a manual-merge lane waits on review
+    // with or without a PR wait read: it counts in review, never blocked.
+    const review = r.state === 'blocked' && r.status === 'prepared' ? (p ? p.on : r.who === 'reviewers' ? 'reviewers' : 'you') : p && p.on;
     const ctl = r.state === 'next' ? controls(e, last) : r.state === 'blocked' ? unblock(l, r) : r.state === 'cancelled' ? back(e) : r.state === 'merging' ? free(e) : '';
     const id = r.state === 'building' ? null : entryId(l, r);
     return [type, s, html`<tr class="child" data-type="${type}"${id ? html` data-id="${id}" aria-selected="${String(row() === id)}"` : ''}${r.held ? html` data-held=""` : ''}${p ? html` data-pr="${String(p.item)}"` : ''}>${marker(s, type)}
       <td class="what">${r.state === 'building' ? html`<code>${r.builder}</code>` : html`<a href="${shell.itemHref(r.item)}">#${r.item} ${r.title}</a>`}</td>
-      <td class="detail">${p ? html`${prFacts(p)} · ` : ''}${facts}${shots(r)}</td><td class="num">${r.state === 'next' ? `#${r.position}` : p ? dur(p.waited) : ''}</td>
-      <td class="act">${ctl}${p ? prWaitLink(p) : ''}${id ? shell.commands.rowActions(id) : ''}</td></tr>`, p && p.on];
+      <td class="detail">${p ? html`${prFacts(p)} · ` : review ? html`<b>awaiting review</b> · ` : ''}${facts}${shots(r)}</td><td class="num">${r.state === 'next' ? `#${r.position}` : p ? dur(p.waited) : ''}</td>
+      <td class="act">${ctl}${p ? prWaitLink(p) : ''}${id ? shell.commands.rowActions(id) : ''}</td></tr>`, review];
   }
   // A build run's state (pack sd:6095): working; merging (in the lane, waits on review, sd:8960); waiting on me (held,
   // or an open question asks); stalled (the log has not grown for 15 min); lost (no supervisor beat for 3 min, which the
@@ -615,6 +618,11 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
       G.get(k).rows.push({ type, s, tr, pr, build });
     };
     const live = new Map(), prs = ((QV.lanes || {}).prs || {}).rows || [], waits = new Set(prs.filter(p => p.item != null).map(p => Number(p.item)));
+    // sd:12787 (operator 2026-12-06): each item is one row, in the box of its current state. `took` holds the items a
+    // state row drew (live, run, build, lane entry, PR wait), then the parked and suggested ones; a later row of a
+    // taken item is no row, so a run fixing an open PR's review is its run row, which offers Open PR. All items'
+    // open rows take nothing: a filter must not move a count.
+    const took = new Set(), own = ids => ids.forEach(i => { if (i != null) took.add(Number(i)); }), untaken = i => !took.has(Number(i));
     // sd:9078: an item with a lane entry not yet ended is that entry's row alone: no live-session, run or blocked
     // build row beside it.
     const laned = lanedItems();
@@ -634,33 +642,37 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     // pack sd:7859: an item waiting on its PR is its PR row alone: no live-session, suggested or open row beside it.
     ((ACTIVE || {}).rows || []).filter(r => !waits.has(Number(r.item)) && !laned.has(Number(r.item)) && !(r.run && runs.has(r.run) && runs.get(r.run).has(Number(r.item))))
       .forEach(r => { if (!live.has(r.item)) live.set(r.item, []); live.get(r.item).push(r); });
-    live.forEach((rows, item) => add(rows[0].repo, liveRow(item, rows)));
-    B.runs.forEach(r => { r.items.forEach(m => held.add(m.build)); if (!inPr(r)) add(r.repo, runRow(r)); });
-    ((QV.runner || {}).live || []).filter(a => !held.has(a.id)).forEach(a => add(a.repo, asgRow(a)));
+    live.forEach((rows, item) => { own([item]); add(rows[0].repo, liveRow(item, rows)); });
+    B.runs.forEach(r => { r.items.forEach(m => held.add(m.build)); if (inPr(r)) return;
+      own(r.items.filter(m => !['done', 'cancelled'].includes(m.status)).map(m => m.item)); add(r.repo, runRow(r)); });
+    ((QV.runner || {}).live || []).filter(a => !held.has(a.id)).forEach(a => { own([a.item]); add(a.repo, asgRow(a)); });
     // pack sd:9425: a parked item is its Parked row alone: a blocked build or lane entry of it is no row and counts in no
     // box; the Parked row says why it waits instead. A parked task with no repo is no row, so its blocked rows stay.
     const parked = new Set(parkedAll().filter(t => t.repo_path).map(t => Number(t.id))), why = new Map();
     // Each blocked row's reason and its controls move to the Parked row, so the item can still be retried or cancelled.
     const aside = (item, text, ctl) => parked.has(Number(item)) && !!why.set(Number(item), [...(why.get(Number(item)) || []), { text, ctl }]);
     ((QV.runner || {}).blocked || []).filter(a => !held.has(a.id) && !laned.has(Number(a.item))
-      && !aside(a.item, `blocked build · build ${a.id} · ${a.why}`, asgCtl(a))).forEach(a => add(a.repo, blockedAsg(a)));
+      && !aside(a.item, `blocked build · build ${a.id} · ${a.why}`, asgCtl(a))).forEach(a => { own([a.item]); add(a.repo, blockedAsg(a)); });
     // A prepared entry and its item's PR wait are one row (pack sd:7859): the lane's, leading with the wait.
     const waitOf = new Map(prs.map(p => [Number(p.item), p])), drawn = new Set(), hosts = laneHosts();
     (QV.lanes ? QV.lanes.lanes : []).forEach(l => { drawnRows(l, laned).forEach(r => {
       const p = r.state === 'blocked' && r.status === 'prepared' ? waitOf.get(Number(r.item)) : undefined;
       if (p) drawn.add(p);
       if (r.state === 'blocked' && !p && aside(r.item, `lane ${r.status}${r.step ? ` at ${r.step}` : ''} · ${r.reason}`, html`${unblock(l, r)}${entryBtn(l, r)}${shell.commands.rowActions(entryId(l, r))}`)) return;
+      if (!['cancelled', 'landed'].includes(r.state)) own([r.item]);
       add(l.key, entryRow(l, r, p)); }); });
-    prs.filter(p => !drawn.has(p)).forEach(p => add(p.repo, prRow(p)));
+    // sd:12787: a PR wait of an item the lane drew is that lane row alone.
+    prs.filter(p => !drawn.has(p) && (p.item == null || untaken(p.item))).forEach(p => { own([p.item]); add(p.repo, prRow(p)); });
+    // sd:9247: each repo's parked tasks (no idea kind); hidden until their box is pressed. sd:12787: an item a state
+    // row drew is that row alone. A task with no repo is no row (pack sd:7731), as in Suggested; the tally counts it.
+    parkedTasks().filter(t => t.repo_path && untaken(t.id)).forEach(t => { own([t.id]); add(t.repo_path, openRow(t, 'parked', why.get(Number(t.id)))); });
     // sd:9761: an item with an open lane entry is that row alone: no suggested, open or ended-run row beside it.
-    SUGG.forEach(r => { if (!waits.has(Number(r.id)) && !laned.has(Number(r.id))) add(r.repo, suggestRow(r)); });
-    OPENI.forEach(t => { if (!waits.has(Number(t.id)) && !laned.has(Number(t.id))) add(t.repo_path, openRow(t)); });
-    // sd:9247: each repo's parked tasks (no idea kind), PR wait or lane entry or not; hidden until their box is pressed.
-    // A task with no repo is no row (pack sd:7731), as in Suggested; the tally counts it, as Tasks' Parked chip lists it.
-    parkedTasks().filter(t => t.repo_path).forEach(t => add(t.repo_path, openRow(t, 'parked', why.get(Number(t.id)))));
-    // sd:11198: each open advisory task is one advisory row, hidden or shown by the filter, in the lane or not, so
-    // the Adv box counts the rows its press opens; hidden until then, as a parked row is.
-    ADVI.forEach(t => add(t.repo_path, openRow(t, 'advisory')));
+    // openItems already leaves out a suggested item while Suggested shows, so the open rows come before suggested takes.
+    OPENI.forEach(t => { if (untaken(t.id)) add(t.repo_path, openRow(t)); });
+    SUGG.forEach(r => { if (untaken(r.id)) { own([r.id]); add(r.repo, suggestRow(r)); } });
+    // sd:11198: each open advisory task no other box holds is one advisory row, hidden or shown by the filter, so the
+    // Adv box counts the rows its press opens; hidden until then, as a parked row is.
+    ADVI.forEach(t => { if (untaken(t.id)) add(t.repo_path, openRow(t, 'advisory')); });
     // An ended build that offers Retry and Send to builder keeps its row: the entry or PR row offers neither.
     B.recent.filter(r => ['blocked', 'cancelled'].includes(r.retry.bundle) || !(r.items.length && r.items.every(shown)))
       .forEach(r => add(r.repo, endedRun(r)));
