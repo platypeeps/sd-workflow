@@ -15,7 +15,7 @@
 - [Tasks](/tasks): every item but ideas and followups, with its notes, status and controls.
 - [GitHub](/github): your pull requests, open and recently merged.
 - [Issues](/issues): your GitHub issues and the issue intake.
-- [Writing](/writing): each writing piece and its stage.
+- [Writing](/writing): each writing piece and its stage; a gate row's refresh runs research, fact-check or the review.
 - [Research](/research): the research repositories and their documents.
 - [Contributions](/contributions): your pull requests to repositories you do not manage.
 - [Documents](/documents): every document and generated report on disk.

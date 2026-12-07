@@ -613,15 +613,25 @@ class Claim(Case):
         self.assertEqual(self.notes(items[9]), [], "only the item that stopped the bundle is noted")
         self.assertEqual(build.bundle_max_low(), 8)
 
-    def test_two_low_items_naming_the_same_file_never_share_a_bundle(self):
-        """sd:11326: a low item whose named files overlap the bundle's stops it; the note names the file."""
+    def test_low_items_naming_the_same_file_group_up_to_three(self):
+        """sd:12703: low items that change one file group into one bundle of at most three; a fourth starts
+        the next bundle, and a migration never groups. The note names the file."""
         body = {"Summary": "Change `lib/example/thing.py` and see https://example.test/a/b.html, e.g. this."}
-        first, second = (create_item(self.db, kind="task", title="Build me", repo=A, status="ready", priority=2,
-                                     fields={"risk": "low"}, body=body) for _ in range(2))
-        self.assertEqual(build.named_files(self.db, first), {"lib/example/thing.py"})
-        build.queue(self.db, [first, second], who="operator")
-        self.assertEqual(len(self.claim()["members"]), 1)
-        self.assertIn("left out, it names lib/example/thing.py, already in the bundle", self.notes(second)[0])
+        same = [create_item(self.db, kind="task", title="Build me", repo=A, status="ready", priority=2,
+                            fields={"risk": "low"}, body=body) for _ in range(4)]
+        self.assertEqual(build.named_files(self.db, same[0]), {"lib/example/thing.py"})
+        self.assertEqual(build.bundled(self.db, same[:2]), 2, "two low items naming one file share a bundle")
+        docs = [self.low(f"Edit docs/page{n}.md") for n in range(3)]
+        self.assertEqual(build.bundled(self.db, [same[0], *docs[:2], same[1]]), 3, "three members at most")
+        self.assertEqual(build.bundled(self.db, [same[0], same[1], *docs]), 3, "grouped, no fourth member")
+        migration = [self.low("Add lib/sd_db/schema/058_example.sql") for _ in range(2)]
+        self.assertEqual(build.bundled(self.db, migration), 1, "a migration never groups")
+        lane = [self.low("Change bin/sd_lane.py") for _ in range(2)]
+        self.assertEqual(build.bundled(self.db, lane), 1, "lane code builds alone")
+        build.queue(self.db, same, who="operator")
+        self.assertEqual([member["item"] for member in self.claim()["members"]], same[:3])
+        self.assertIn("joined, low risk", self.notes(same[1])[0])
+        self.assertIn("left out, it names lib/example/thing.py, already in the bundle of 3", self.notes(same[3])[0])
 
     def test_an_area_with_high_blocking_history_caps_the_bundle_at_three(self):
         """sd:11326: an area that averaged over 0.5 blocking rounds per item caps its bundle at sd.bundle_max;
@@ -671,13 +681,17 @@ class Claim(Case):
         `lib/x/build.py`, so two low items editing one file shared a bundle."""
         self.assertEqual(build.named_files(self.db, self.low("Edit .gitignore, Makefile and the .py files")),
                          {".gitignore", "Makefile"})
-        for first, second, size in (("Add a line to Makefile", "Makefile: a target", 1),
-                                    ("Ignore .gitignore entries", "Edit .gitignore", 1),
+        # Overlapping low items group at three (sd:12703); distinct files bundle up to `bundle_max_low`.
+        for first, second, size in (("Add a line to Makefile", "Makefile: a target", 3),
+                                    ("Ignore .gitignore entries", "Edit .gitignore", 3),
                                     ("Change build.py", "Change lib/x/build.py", 1),
                                     ("Change lib/x/build.py", "Change build.py", 1),
-                                    ("Change lib/a/build.py", "Change lib/b/build.py", 2)):
+                                    ("Change lib/a/thing.py", "Change thing.py", 3)):
             with self.subTest(first=first, second=second):
-                self.assertEqual(build.bundled(self.db, [self.low(first), self.low(second)]), size)
+                items = [self.low(first), self.low(second), self.low(second), self.low(second)]
+                self.assertEqual(build.bundled(self.db, items), size)
+        distinct = [self.low(f"Change lib/{name}/build.py") for name in "abcd"]
+        self.assertEqual(build.bundled(self.db, distinct), 4, "no overlap, no cap of three")
 
     def test_state_code_items_build_alone_and_docs_still_bundle(self):
         """sd:12662: bundles of dashboard JS and database state code failed 3-8 review rounds each. An item
@@ -759,16 +773,17 @@ class Claim(Case):
         so a low lead naming its own design's file was left out and the claim started a design-only build. A
         ride is its code's design: its files stop no code item, and a plan's first item always joins."""
         ride = self.designed_ride("low", "Design for lib/x/thing.py and lib/x/other.py")
-        lead, second, third = (self.low(text) for text in (
-            "Change lib/x/thing.py", "Change lib/x/other.py", "Change thing.py too"))
+        lead, second, third, fourth = (self.low(text) for text in (
+            "Change lib/x/thing.py", "Change lib/x/other.py", "Change thing.py too", "Change thing.py again"))
         self.assertEqual(build.bundle_plan(self.db, [lead], [ride]),
                          [(lead, True, "low risk: marked risk=low")])
-        self.assertEqual([joined for _, joined, _ in build.bundle_plan(self.db, [lead, second, third], [ride])],
-                         [True, True, False], "code items still stop each other")
+        self.assertEqual([joined for _, joined, _ in
+                          build.bundle_plan(self.db, [lead, second, third, fourth], [ride])],
+                         [True, True, True, False], "code items group at three, then stop (sd:12703)")
         self.assertEqual(build.bundled(self.db, [lead], [ride]), 1)
-        build.queue(self.db, [lead, second, third], who="operator")
+        build.queue(self.db, [lead, second, third, fourth], who="operator")
         ran = build.run(self.db, self.claim()["id"])
-        self.assertEqual({member["item"] for member in ran["members"]}, {lead, second, ride})
+        self.assertEqual({member["item"] for member in ran["members"]}, {lead, second, third, ride})
         self.assertEqual(ran["members"][0]["item"], lead, "a code item leads, never the ride")
         for size in ("1", "2"):  # no cap, no kind and no file leaves a plan with nothing taken
             self.bundle_max_low(size)
