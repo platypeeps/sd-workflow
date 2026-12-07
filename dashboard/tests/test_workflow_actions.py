@@ -165,6 +165,23 @@ class BrowserActions(BrowserSession):
         self.assertEqual(status, 400)
         self.assertEqual(reads.item_by_id(self.connection, item)["status"], "blocked")
 
+    def test_the_undo_of_a_done_move_from_a_park_reopens_it_parked(self):
+        # sd:12301: park a task, move it to Done, Undo. Done keeps a closed park, and the Undo posts `parked`
+        # from done; it must reopen the task into the park it left, not refuse that only an open item parks.
+        state = workflow.capture_task(self.connection, title="Wait on the vendor", who="operator")
+        item = state["item"]["id"]
+        status, _, state = self.post(f"/api/items/{item}/status", {"revision": state["revision"], "status": "blocked"})
+        status, _, state = self.post(f"/api/items/{item}", {"revision": state["revision"], "parked": True})
+        self.assertEqual((status, state["item"]["status"]), (200, "parked"))
+        status, _, closed = self.post(f"/api/items/{item}/status", {"revision": state["revision"], "status": "done"})
+        self.assertEqual((status, closed["item"]["status"], closed["left_park"]["from"]), (200, "done", "blocked"))
+        status, _, back = self.post(f"/api/items/{item}/status", {
+            "revision": closed["revision"], "status": "parked", "restore": closed["left_park"]})
+        self.assertEqual(status, 200, back)
+        self.assertEqual(back["item"]["status"], "parked")
+        status, _, state = self.post(f"/api/items/{item}", {"revision": back["revision"], "parked": False})
+        self.assertEqual((status, state["item"]["status"]), (200, "blocked"))
+
     def test_completing_a_recurring_task_here_creates_its_next_occurrence(self):
         # sd:1099. The recurrence hook sits in `workflow.change_status`, and
         # this route is one of its two callers; if the route ever reaches

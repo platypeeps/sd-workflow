@@ -196,6 +196,9 @@
   function draw() { lamps(); rows(); progress(); sweeps(); }
 
   // ---------- Selection ----------
+  // Decide's views share the shell's one selection: Scoring clears only a question it selected, never the idea card
+  // Ideas shows, whenever its read settles (review of sd:11216).
+  const release = () => { if (window.shell.commands.selected?.()?.type === 'question') window.shell.commands.select(null); };
   function select(note) {
     if (sel !== null && sel !== note && find(sel) && isOpen(find(sel))) SKIPPED.add(sel);
     sel = note;
@@ -205,7 +208,7 @@
     if (q && onScoring()) {
       window.shell.commands.put({ id: rowId(note), type: 'question', label: `note #${note}`, item: q.item });
       window.shell.commands.select(rowId(note));
-    } else window.shell.commands.select(null);
+    } else release();
     // Focus in the ledger follows the selection (j / k, Undo), so a digit and the focused button name the same question.
     const tb = $('rows'), tr = q && tb.querySelector(`tr[data-id="${rowId(note)}"]`);
     if (tr && tb.contains?.(document.activeElement) && !tr.contains(document.activeElement)) tr.querySelector('.opt, [data-withdraw], summary')?.focus({ preventScroll: true });
@@ -402,7 +405,7 @@
     current: () => (sel === null ? null : rowId(sel)), clear: () => (batch !== null || REVIEWED) && (filter(null, false), true) };
 
   // Scoring shown again selects its question again; another view takes the selection off it.
-  document.addEventListener('shell:view', e => { if (e.detail?.id === 'scoring') select(sel); else window.shell.commands.select(null); });
+  document.addEventListener('shell:view', e => { if (e.detail?.id === 'scoring') select(sel); else release(); });
 
   document.addEventListener('keydown', e => {
     if (!/^[1-9]$/.test(e.key) || e.repeat || e.metaKey || e.ctrlKey || e.altKey) return;

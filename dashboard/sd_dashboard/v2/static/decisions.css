@@ -63,3 +63,11 @@
   .decisions .act { width: auto; }
   .decisions .choices, .decisions form.answer { width: auto; }
 }
+/* Decide's Ideas card (sd:11216): the item page's article (item.css), its title and age over it, its commands under it.
+ * Hallmark · component: idea card · genre: modern-minimal · theme: design.md instrument panel
+ * states: default · hover · focus · active · disabled · loading (Reading) · error (not read) · success (next card) -- .btn's. */
+.idea-card { margin-top: var(--space-sm); }
+.idea-card header h3 { margin: 0; font-size: var(--text-lg); overflow-wrap: anywhere; }
+.idea-card header h3 a { color: var(--color-ink); text-decoration: none; }
+.idea-card header h3 a:hover { text-decoration: underline; }
+.idea-card header .meta { margin: var(--space-3xs) 0 0; font: 400 var(--text-xs)/1.3 var(--font-data); color: var(--color-muted); }
