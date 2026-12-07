@@ -435,7 +435,8 @@ class Queue(Case):
             self.db.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
                             (f"lane:v1:example/repo:{ident}", build.clock(), json.dumps(body)))
 
-        def holds(failed: dict, merged: dict | None = None, *, before=(), after=True, own=None) -> bool:
+        def holds(failed: dict, merged: dict | None = None, *, before=(), after=True, own=None,
+                  cancel="member") -> bool:
             self.db.execute("DELETE FROM state WHERE key LIKE 'lane:v1:%'")
             if own is not None:
                 entry(member, **{"status": "merged", "expected_head": "m0", "claim": "deliver", **own})
@@ -447,7 +448,10 @@ class Queue(Case):
             if not after:
                 entry(merger, **done)
             entry(lead, **{"status": "failed", "closes": [member], "expected_head": "h1", "step": "prepare", **failed})
-            entry(member, "cancelled")
+            if cancel == "member":
+                entry(member, "cancelled")
+            elif cancel == "retry":  # the bundle's Retry, cancelled while pending, as in the incident
+                entry(lead, "cancelled", closes=[member], expected_head="h1", step="prepare")
             if after:
                 entry(merger, **done)
             self.db.commit()
@@ -460,8 +464,12 @@ class Queue(Case):
         self.assertFalse(holds({}, {"train_landing": "t1"}))  # a merge that landed on a train is delivered
         self.assertFalse(holds({"train": {"items": [lead], "status": "skipped"}}))  # the incident's entry
         self.assertFalse(holds({}, own={}))  # its own delivered merge behind it is history
+        self.assertFalse(holds({}, cancel="retry"))
         held: list[tuple[str, dict, dict | None, dict]] = [
             ("the lead merged before the failure", {}, None, {"after": False}),
+            # Lane review at 6b51fb0d: the lead shipped alone from another branch, and nothing since the failure
+            # cancelled an entry of the member: the bundle still waits on its Retry.
+            ("no entry of the member was cancelled since", {}, {"branch": "build/other"}, {"cancel": None}),
             ("a merge was sent", {"step": "merge"}, None, {}),
             ("a train ran", {"step": "train"}, None, {}),
             ("an unknown step", {"step": "later"}, None, {}),

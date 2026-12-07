@@ -2370,12 +2370,12 @@ LANE_TRAIN_CODES = ("train_landed", "train_unread")
 
 
 def _bundle_ended(item: int, first: int, entry: dict, lanes: dict) -> bool:
-    """Whether a failed or skipped bundle entry is proved ended for its member `item` (sd:12472): an allow-list,
-    so an unknown step or field holds. The entry is another item's, names its head, stopped at a step that sends
-    no merge, and carries no read that main may hold its work (prepare read the pull request merged, a train
-    code or a train whose status is not skipped, or `LANE_OWED`); then an entry of the lead's own delivered
-    it (`_delivered`), newer and of another head. A merge of the bundle's own head put the member on main, which
-    a reconcile closes, not a rebuild; another item's merge that closes the lead is not the lead's delivery."""
+    """Whether a failed or skipped bundle entry is proved ended for its member `item` (sd:12472): an allow-list, so an
+    unknown step or field holds. The entry is another item's, names its head, stopped at a step that sends no merge, and
+    carries no read that main may hold its work (prepare read the pull request merged, a train code or a train whose
+    status is not skipped, or `LANE_OWED`); an entry of the member since was cancelled; then an entry of the lead's own
+    delivered it (`_delivered`), newer and of another head. A merge of the bundle's own head put the member on main,
+    which a reconcile closes, not a rebuild; another item's merge that closes the lead is not the lead's delivery."""
     lead, head = entry.get("item"), entry.get("expected_head")
     if (entry.get("status") not in ("failed", "skipped") or lead is None or lead == item
             or not (isinstance(head, str) and head) or entry.get("step") not in LANE_UNSENT_STEPS
@@ -2383,6 +2383,10 @@ def _bundle_ended(item: int, first: int, entry: dict, lanes: dict) -> bool:
             or any(key in entry for key in LANE_OWED) or entry.get("code") in LANE_TRAIN_CODES
             or ("train" in entry and not (isinstance(entry["train"], dict)
                                           and entry["train"].get("status") == "skipped"))):
+        return False
+    # The member moved on: an entry of it since was cancelled, its own or the bundle's Retry, as in the incident.
+    # With none, the bundle still waits on its Retry, whatever the lead shipped alone (lane review at 6b51fb0d).
+    if not any(later > first and other.get("status") == "cancelled" for _key, later, other in lanes.get(item, [])):
         return False
     return any(later > first and merged.get("item") == lead and _delivered(merged)
                and isinstance(merged.get("expected_head"), str) and merged["expected_head"] not in ("", head)
