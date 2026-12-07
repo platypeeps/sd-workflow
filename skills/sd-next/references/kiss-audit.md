@@ -76,7 +76,7 @@ Probe, one finding per pattern:
 6. Lane time: items with more than 24 hours between a note that says `enqueued` and the next that starts `Landed:` or `Lane failed`, by `timestamp`.
 7. Prechecks: for each item `sd store items --grep 'review prechecks' --json` lists with `status` done, whether its pattern fell after its `status_since`.
 8. Builds: build steps that fail or stall the same way, from each row's `status`, `started` and `ended` in `sd builds list --json`, and its item's notes for the cause (a block, a past-budget stall, `fix rounds escalated`); ask whether to add a check or change the builder brief.
-9. Decisions: question kinds where the operator took the recommended option every time in the window: compare each note of `kind` question, whose body marks one option `(Recommended)`, with the decision note whose body starts `Ruling on note #<id>:` with that question's `id`, never by order, as answers arrive in any order. A question no such decision names counts as not taken. Ask whether the lead may decide them as a standing rule.
+9. Decisions: question kinds where the operator took the recommended option every time in the window: compare each note of `kind` question, whose body marks one option `(Recommended)`, with the decision note whose body starts `Ruling on note #<id>:` with that question's `id`, never by order, as answers arrive in any order. A question no such decision names counts as not taken. Ask whether the lead may decide them from now on.
 
 Each finding becomes a line for step 4, worded so its question has a recommended option.
 Keep at most 5 lines from probes 1 to 7 and at most 3 each from probes 8 and 9, the costliest first.
