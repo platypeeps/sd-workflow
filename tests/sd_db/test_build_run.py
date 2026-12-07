@@ -5423,7 +5423,8 @@ class Supervise(Case):
                 {"id": 6, "item": 2, "body": "Lead ruling: FIX on the other item"},
                 {"id": 7, "item": 1, "body": "Lead ruling: FIX written after the note that names it"},
                 {"id": 8, "item": 1, "body": "Reversed ruling #6: question #2 asks again."},
-                {"id": 9, "item": 1, "body": None}]
+                {"id": 9, "item": 1, "body": None},
+                {"id": 10, "item": 2, "body": "Operator: reverses ruling #7"}]
         self.assertEqual([row["id"] for row in build_run.standing_rulings(rows)], [6, 7])
 
     def test_a_withdrawn_or_reversed_ruling_is_not_briefed(self):
@@ -5439,6 +5440,46 @@ class Supervise(Case):
         self.assertIn("Lead ruling: FIX the standing one", prompt)
         for gone in ("the pulled one", "the reversed one", "Withdrawn: ruling", "Reversed ruling"):
             self.assertNotIn(gone, prompt)
+
+    def test_an_answer_is_briefed_with_its_question(self):
+        """Lane review of sd:12644 at 0bc4b529: `Ruling on note #Q: No` reached the builder bare, with nothing
+        to say what the No answers. The brief carries the question's first line with the ruling; a question
+        of another item lends none."""
+        def rulings(item: int) -> None:
+            asked = add_note(self.db, item, "question", "Keep the pin check?\nOption: Yes (Recommended)\nOption: No")
+            add_note(self.db, item, "decision", f"Ruling on note #{asked}: No")
+            other = create_item(self.db, kind="task", title="Other", repo=str(self.repo), status="ready")
+            alien = add_note(self.db, other, "question", "An alien question\nOption: Yes (Recommended)\nOption: No")
+            add_note(self.db, item, "decision", f"Ruling on note #{alien}: Yes")
+        prompt = self.retried_brief(rulings)
+        self.assertRegex(prompt, r"Ruling on note #\d+: No \(question: Keep the pin check\?\)")
+        self.assertNotIn("An alien question", prompt)
+
+    def test_a_correction_that_names_its_ruling_replaces_it(self):
+        """Lane review of sd:12644 at 0bc4b529: a free-form take-back (`Operator: reverses ruling #N`) or
+        correction (`corrects ruling #N`) left ruling N in the brief beside it, so the builder was told to
+        carry out both. A reversal is no ruling itself; a correction is, and replaces the one it names."""
+        def rulings(item: int) -> None:
+            first = add_note(self.db, item, "decision", "Lead ruling: FIX the pin check")
+            add_note(self.db, item, "decision", f"Lead ruling: REJECT the pin check, corrects ruling #{first}")
+            second = add_note(self.db, item, "decision", "Lead ruling: FIX the reuse email")
+            add_note(self.db, item, "decision", f"Operator 2026-12-07: reverses ruling #{second}.")
+        prompt = self.retried_brief(rulings)
+        self.assertIn("REJECT the pin check", prompt)
+        for gone in ("FIX the pin check", "the reuse email", "reverses ruling"):
+            self.assertNotIn(gone, prompt)
+
+    def test_rulings_no_note_links_are_briefed_as_newest_wins(self):
+        """Lane review of sd:12644 at 0bc4b529: FIX then REJECT on one point, neither naming the other, were
+        both briefed under `Carry out each one`. No record links them, so the brief says the later of two
+        rulings on one point replaces the earlier; a multi-line ruling stays one list entry."""
+        def rulings(item: int) -> None:
+            add_note(self.db, item, "decision", "Lead ruling: FIX the pin check")
+            add_note(self.db, item, "decision", "Lead ruling: REJECT the pin check\n- the check is intentional")
+        prompt = self.retried_brief(rulings)
+        self.assertNotIn("Carry out each one", prompt)
+        self.assertIn("the later one replaces the earlier", prompt)
+        self.assertIn("REJECT the pin check\n  - the check is intentional", prompt)
 
     def test_a_ruling_before_a_run_that_never_briefed_still_briefs(self):
         """Review of sd:12644: the window started at the last run's start, so a ruling written in that second,
