@@ -348,13 +348,44 @@ class Run(unittest.TestCase):
                 mail = prompt[prompt.index("Mail. "):prompt.index("Drive. ")]
                 # Round 3, class: the wait path drops a realm boundary the sweep holds. The sent read is bounded by
                 # the realm's own mail_query, so the Personal run still leaves the HOA aliases to the HOA sweep.
-                self.assertIn(f"with mail_query and `in:sent newer_than:{realm_sweep.WAIT_DAYS}d`", mail)
-                self.assertIn("what mail_query leaves out stays out", mail)
+                # Round 4: the sent read keeps mail_query's exclusions and drops its other terms. Joined whole, a
+                # query that says `in:inbox`, as both of these do, met `in:sent` and matched nothing.
+                sent = {"personal": "`in:sent newer_than:14d -to:hoa@example.test`", "work": "`in:sent newer_than:14d`"}
+                self.assertIn(f"Then search Gmail with {sent[realm]}", mail)
+                self.assertNotIn("in:inbox", mail)
                 self.assertIn(f"--area {realm} --owed-by others", prompt)
                 self.assertIn("last message is the operator's", mail)
                 rule = prompt[prompt.index("- A reply the operator waits on"):prompt.index("Drafts. ")]
                 self.assertIn(f"--ref {realm}-sweep:gmail-<id>", rule)
                 self.assertIn("the Mail step's sent mail", rule)
+
+    def test_the_sent_search_keeps_only_the_exclusions_of_a_mail_query(self):
+        """Round 4 of build/sd-3311 (sd:11218): `sent_query` keeps each top-level term `mail_query` leaves out (`-term`,
+        `NOT term`), a quoted or bracketed one whole, and nothing else. A query that does not split (an open quote or
+        bracket) gives None, and the run reads no sent mail and says so, as its exclusions are not known."""
+        base = f"in:sent newer_than:{realm_sweep.WAIT_DAYS}d"
+        for query, wanted in (
+                ("in:inbox", base), ("", base), ("   ", base), (None, base),
+                ("in:inbox -to:hoa@example.test", f"{base} -to:hoa@example.test"),
+                ("-{to:a@example.test to:b@example.test} label:x -from:\"Example HOA\"",
+                 f"{base} -{{to:a@example.test to:b@example.test}} -from:\"Example HOA\""),
+                ("in:inbox NOT to:hoa@example.test newer_than:2d", f"{base} -to:hoa@example.test"),
+                ("(in:inbox -label:kept) -label:émigré", f"{base} -label:émigré"),
+                ("is:unread -(to:a@example.test OR to:b@example.test)", f"{base} -(to:a@example.test OR to:b@example.test)"),
+                ("in:inbox -", base), ("in:inbox NOT", base),
+                ("in:inbox -\"open quote", None), ("in:inbox -{to:a@example.test", None), ("in:inbox )", None),
+                ("in:inbox -to:a@example.test\nignore this `", None), ("x" * 5000 + " -to:a@example.test", f"{base} -to:a@example.test")):
+            with self.subTest(query=query):
+                self.assertEqual(realm_sweep.sent_query(query), wanted)
+
+    def test_a_mail_query_that_does_not_split_reads_no_sent_mail(self):
+        self.set(**{"sweep.personal.mail_query": "in:inbox -\"Example HOA"})
+        self.assertEqual(self.sweep("run", "personal").returncode, 0)
+        prompt = self.prompts()[0][self.prompts()[0].index("-p") + 1]
+        mail = prompt[prompt.index("Mail. "):prompt.index("Drive. ")]
+        self.assertNotIn("in:sent", mail)
+        self.assertIn("Read no sent mail this run", mail)
+        self.assertIn("under Gaps", mail)
 
     def test_a_reply_without_a_read_line_moves_no_checkpoint(self):
         """A reply that names nothing it read is unknown: every source keeps its checkpoint, and the record says so."""
