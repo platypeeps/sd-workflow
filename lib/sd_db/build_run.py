@@ -1078,21 +1078,15 @@ def statement(lines: list[str], index: int) -> list[str]:
     return lines[start:end]
 
 
-#: A free-form decision that takes back or corrects the ruling it names (lane review of sd:12644): the
-#: `metrics_screen.REVERSES` reading, widened to the words a correction uses.
-AMENDS = re.compile(r"\b(revers(?:ed|es|ing)|withdr[ae]w(?:s|n)?|correct(?:s|ed|ing)|replac(?:es|ed|ing)"
-                    r"|supersed(?:es|ed|ing))\b[^\n]*?\bruling #([0-9]+)\b", re.IGNORECASE)
-
-
 def standing_rulings(decisions: Iterable[Any]) -> list[Any]:
     """The `decision` notes of `decisions`, in id order, that still stand (sd:12644): what a builder carries out.
 
     One rule for every way a ruling stops standing, read as `needs_sweep.standing_ruling` reads a question's:
     a reversal or withdrawal (`needs_sweep.UNDONE`) cancels the earlier ruling of its own item that it names,
     and is no ruling itself; a later answer to the same question (`needs_sweep.RULING`) replaces the earlier
-    one. A free-form note that reverses, withdraws, corrects, replaces or supersedes `ruling #N` (`AMENDS`)
-    cancels N as well; a reversal or withdrawal is no ruling itself, a correction is. A take-back that names a
-    note of another item, a later note or none cancels nothing.
+    one. A take-back that names a note of another item, a later note or none cancels nothing. Free prose is not
+    parsed: `not reversing ruling #N` read as a reversal dropped N and itself (review of sd:12644), so such a
+    note stands, and the brief lists each ruling's number for the builder to read it against.
     """
     from . import needs_sweep  # noqa: PLC0415
     standing: dict[tuple[int, int], Any] = {}
@@ -1104,10 +1098,6 @@ def standing_rulings(decisions: Iterable[Any]) -> list[Any]:
             continue
         if not body.strip():
             continue
-        if amends := AMENDS.search(body):
-            standing.pop((note["item"], int(amends[2])), None)
-            if amends[1].casefold().startswith(("revers", "withdr")):
-                continue
         if ruled := needs_sweep.RULING.match(body):
             asked = (note["item"], int(ruled[1]))
             standing.pop((note["item"], answers.get(asked, 0)), None)
@@ -3811,7 +3801,7 @@ class Supervisor:
             line = (question["body"] or "").strip().partition("\n")[0].strip() if question else ""
             return f" (question: {line})" if line else ""
 
-        ruled = "\n".join(f"- sd:{note['item']}: " + note["body"].strip().replace("\n", "\n  ") + asked(note)
+        ruled = "\n".join(f"- sd:{note['item']}, ruling #{note['id']}: " + note["body"].strip().replace("\n", "\n  ") + asked(note)
                           for note in standing_rulings(self.db.execute(
                               f"SELECT id, item, body, timestamp FROM note WHERE item IN "
                               f"({', '.join('?' for _ in items)}) AND kind = 'decision' ORDER BY id",
@@ -3824,8 +3814,9 @@ class Supervisor:
                     f"fix yet, fail-first, as a new commit:\n{sent}\n"
                     f"{ADJUDICATE.format(worktree=self.work, item=self.lead)}")
         if ruled:
-            out += (f"The lead recorded these rulings, oldest first, none of them taken back. Where two decide\n"
-                    f"one point, the later one replaces the earlier: carry out only the later. Carry out each\n"
+            out += (f"The lead recorded these rulings, oldest first. A later ruling that takes back or corrects\n"
+                    f"an earlier one, by its number or on the same point, replaces it: where two decide one\n"
+                    f"point, the later one replaces the earlier, and one that is kept stands. Carry out each\n"
                     f"ruling that stands and the branch does not carry out yet; a FIX ruling is fixed fail-first,\n"
                     f"as a new commit:\n{ruled}\n")
         if reviewed:

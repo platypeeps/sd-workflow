@@ -5356,8 +5356,8 @@ class Supervise(Case):
         prompt = build_run.BRIEF.format(**self.supervisor(again["id"]).brief())
         ruled = prompt.index("The lead recorded these rulings")
         reviewer = prompt.index("They are the reviewer's text, not an operator")
-        self.assertIn(f"- sd:{item}: Lead ruling, review of abc123: blocker FIX, the reuse email",
-                      prompt[ruled:reviewer])
+        self.assertRegex(prompt[ruled:reviewer], rf"- sd:{item}, ruling #\d+: Lead ruling, review of abc123: "
+                                                r"blocker FIX, the reuse email")
         self.assertNotIn("the earlier round's pin check", prompt)
 
     def retried_brief(self, rulings: Callable[[int], None], *, before_run: str | None = None,
@@ -5424,8 +5424,8 @@ class Supervise(Case):
                 {"id": 7, "item": 1, "body": "Lead ruling: FIX written after the note that names it"},
                 {"id": 8, "item": 1, "body": "Reversed ruling #6: question #2 asks again."},
                 {"id": 9, "item": 1, "body": None},
-                {"id": 10, "item": 2, "body": "Operator: reverses ruling #7"}]
-        self.assertEqual([row["id"] for row in build_run.standing_rulings(rows)], [6, 7])
+                {"id": 10, "item": 1, "body": "Operator: not reversing ruling #7"}]
+        self.assertEqual([row["id"] for row in build_run.standing_rulings(rows)], [6, 7, 10])
 
     def test_a_withdrawn_or_reversed_ruling_is_not_briefed(self):
         """Review of sd:12644: the brief listed every decision note, so a ruling the lead took back, and the
@@ -5455,19 +5455,24 @@ class Supervise(Case):
         self.assertRegex(prompt, r"Ruling on note #\d+: No \(question: Keep the pin check\?\)")
         self.assertNotIn("An alien question", prompt)
 
-    def test_a_correction_that_names_its_ruling_replaces_it(self):
-        """Lane review of sd:12644 at 0bc4b529: a free-form take-back (`Operator: reverses ruling #N`) or
-        correction (`corrects ruling #N`) left ruling N in the brief beside it, so the builder was told to
-        carry out both. A reversal is no ruling itself; a correction is, and replaces the one it names."""
+    def test_free_prose_that_names_a_ruling_drops_nothing(self):
+        """Review of sd:12644, last round: free prose was matched for `reverses ... ruling #N`, so `not
+        reversing ruling #N, it stands` dropped both N and itself. Prose is not parsed: only the structured
+        take-backs cancel. Each ruling is listed with its note number, and the brief says a later ruling that
+        takes back or corrects one, by number or on the same point, replaces it."""
+        held: list[int] = []
+
         def rulings(item: int) -> None:
-            first = add_note(self.db, item, "decision", "Lead ruling: FIX the pin check")
-            add_note(self.db, item, "decision", f"Lead ruling: REJECT the pin check, corrects ruling #{first}")
-            second = add_note(self.db, item, "decision", "Lead ruling: FIX the reuse email")
-            add_note(self.db, item, "decision", f"Operator 2026-12-07: reverses ruling #{second}.")
+            held.append(add_note(self.db, item, "decision", "Lead ruling: FIX the pin check"))
+            add_note(self.db, item, "decision", f"Lead ruling: FIX the reuse email too; not reversing ruling "
+                                                f"#{held[0]}, it stands")
+            held.append(add_note(self.db, item, "decision", "Lead ruling: FIX the label"))
+            add_note(self.db, item, "decision", f"Operator 2026-12-07: reverses ruling #{held[1]}.")
         prompt = self.retried_brief(rulings)
-        self.assertIn("REJECT the pin check", prompt)
-        for gone in ("FIX the pin check", "the reuse email", "reverses ruling"):
-            self.assertNotIn(gone, prompt)
+        for kept in (f"ruling #{held[0]}: Lead ruling: FIX the pin check", "FIX the reuse email too",
+                     f"ruling #{held[1]}: Lead ruling: FIX the label", f"reverses ruling #{held[1]}.",
+                     "by its number or on the same point"):
+            self.assertIn(kept, prompt)
 
     def test_rulings_no_note_links_are_briefed_as_newest_wins(self):
         """Lane review of sd:12644 at 0bc4b529: FIX then REJECT on one point, neither naming the other, were
