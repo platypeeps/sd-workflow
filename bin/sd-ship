@@ -2663,9 +2663,7 @@ class Ship(SharedReview):
     def base_branch(self, metadata: dict) -> str | None:
         """The branch pull requests here target: the row's `policy.base`, else GitHub's default (sd:12894)."""
         # `declared_policy` refuses an unread row as a retryable `policy_unread`: unread is not "none declared".
-        from sd_db.writes import policy_base  # noqa: PLC0415 -- `declared_policy` read it through the library
-        declared = self.declared_policy()
-        return (policy_base({"policy": declared}) if declared else None) or metadata.get("default_branch")
+        return sd_lib.base_of(self.declared_policy()) or metadata.get("default_branch")
 
     def merge_ownership(self) -> dict:
         """`GitHub.owned`, overridden by the repository row, with the demotion noted.

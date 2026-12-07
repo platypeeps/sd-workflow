@@ -723,7 +723,7 @@ class DeclaredBaseTests(unittest.TestCase):
     def test_an_unread_policy_names_no_base(self) -> None:
         unread = sd_review.sd_lib.DatabaseUnreadable("no answer")
         with unittest.mock.patch.object(sd_review.sd_lib, "policy_base", side_effect=unread), \
-                self.assertRaisesRegex(sd_review.UsageError, "policy was not read"):
+                self.assertRaisesRegex(sd_review.UsageError, "no answer"):
             sd_review._default_base(pathlib.Path("."))
 
 

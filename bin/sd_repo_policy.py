@@ -288,9 +288,12 @@ def problems(value: Any) -> list[str]:
     if "release" in value:
         found += _release_problems(value["release"], f"{where}: release")
     if BASE in value:
-        from sd_db.writes import policy_base  # noqa: PLC0415 -- the readers' own check (sd:12894)
-        if policy_base({"policy": {BASE: value[BASE]}}) is None:
-            found.append(f"{where}: {BASE} is a branch name such as nightly, not {value[BASE]!r}")
+        import sd_lib  # noqa: PLC0415 -- as in git_trailers; the readers' own check (sd:12894)
+        try:
+            if sd_lib.base_of({BASE: value[BASE]}) is None:
+                found.append(f"{where}: {BASE} is a branch name such as nightly, not {value[BASE]!r}")
+        except sd_lib.ConfigError as error:
+            found.append(f"{where}: {error}")
     if RUNTIME_DATA in value and not _words(value[RUNTIME_DATA]):
         found.append(f"{where}: {RUNTIME_DATA} is a list of path globs")
     if "links" in value and not _words(value["links"]):
