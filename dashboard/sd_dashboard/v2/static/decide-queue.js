@@ -25,7 +25,9 @@ addEventListener('DOMContentLoaded', () => {
   const vault = t => !!t.base;
   const byCreated = (a, b) => String(a.created || '').localeCompare(String(b.created || '')) || a.id - b.id;
   // Which tab lists a row is shell.onDecide, the one copy Tasks asks too.
-  const ideas = () => (ROWS || []).filter(t => S.onDecide(t, IDEAS) === 'ideas').sort(byCreated);
+  // An idea untouched 90 days (`stale`, tasks_screen.stale_idea) waits in Stale ideas, out of the queue (sd:11220).
+  const ideas = () => (ROWS || []).filter(t => S.onDecide(t, IDEAS) === 'ideas' && !t.stale).sort(byCreated);
+  const staleIdeas = () => (ROWS || []).filter(t => S.onDecide(t, IDEAS) === 'ideas' && t.stale && !t.gone).sort(byCreated);
   const shown = () => ideas().filter(t => !PICK || subKind(t) === PICK).sort((a, b) => (SKIPPED.get(a.id) || 0) - (SKIPPED.get(b.id) || 0));
   const followups = () => (ROWS || []).filter(t => S.onDecide(t, IDEAS) === 'followups');
   const overdue = t => !!t.due && dayOf(t.due) < today();
@@ -102,6 +104,13 @@ addEventListener('DOMContentLoaded', () => {
     { id: 'idea.skip', on: 'idea', label: 'Skip', does: 'Shows the next idea; this one waits at the back of the queue.', key: 's', risk: 'safe', executes: true,
       cli: () => 'no sd verb: the page changes which idea it shows', run: o => { SKIPPED.set(o.row.id, ++turn); drawIdeas(); return `Skipped · ${o.label}`; } });
 
+  // Revive (sd:11220): a note is the touch, so the idea is fresh again and joins the queue; one write. A second press
+  // sends the revision the first one moved, and the refusal reads the queue again.
+  C.register({ id: 'idea.revive', on: 'stale-idea', label: 'Revive', does: 'Brings the idea back into the queue; a note on it records the revive.', key: 'v', risk: 'safe', icon: 'rotate-ccw',
+    primary: () => true, cli: o => `sd task note ${o.row.id} ${S.shq('Revived from Stale ideas')} --kind comment`,
+    run: o => write(o.row, `/api/items/${o.row.id}/notes`, { body: 'Revived from Stale ideas', kind: 'comment' })
+      .then(() => { o.row.stale = false; draw(); return `Revived · ${o.label}`; }) });
+
   // A vault idea's words are its base body (`tasks_screen.details`), not the item body (lead review of sd:11216).
   const cardText = doc => window.itemView.bodyText(doc.item.body) || (doc.base && doc.base.body) || '';
   function readCard(t) {
@@ -136,6 +145,16 @@ addEventListener('DOMContentLoaded', () => {
       ${CARD.doc ? window.itemView.article(CARD.doc, cardText(CARD.doc), { notes: false }) : html`<p class="why">${CARD_FAILED ? `#${t.id} was not read: ${CARD_FAILED}.` : `Reading #${t.id}…`}</p>`}
       <div class="acts">${C.bar(o.id)}</div>
     </article>`);
+  }
+
+  function drawStale() {
+    const rows = ROWS ? staleIdeas() : [];
+    const el = $('ideas-stale'); el.hidden = !rows.length;
+    put($('stale-tally'), html`<span>${plural(rows.length, 'idea')} untouched 90 days</span>`);
+    put($('stale-list'), rows.length ? html`<table class="ledger decisions stale" aria-labelledby="stale-h"><tbody>${rows.map(t => {
+      const o = objOf(t, 'stale-idea'); C.put(o);
+      return html`<tr data-id="${o.id}"><td class="what"><a href="${S.itemHref(t.id)}"><span class="id">#${t.id}</span> ${t.title}</a></td>
+        <td>${subKind(t)}</td><td class="act">${C.rowActions(o.id)}</td></tr>`; })}</tbody></table>` : html``);
   }
 
   // ---------- Followups ----------
@@ -190,7 +209,7 @@ addEventListener('DOMContentLoaded', () => {
     put($('owed-list'), table('owed-h', theirs, false, 'Nobody owes you a followup.'));
   }
 
-  function draw() { drawIdeas(); drawFollowups(); }
+  function draw() { drawIdeas(); drawStale(); drawFollowups(); }
   async function load() {
     try {
       const doc = await S.getJSON('/api/tasks');

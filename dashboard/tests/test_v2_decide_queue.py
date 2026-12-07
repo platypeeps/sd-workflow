@@ -236,6 +236,58 @@ shellRun(cmd('idea.promote'), o); await flush(); await flush();""")
         out = self.run_page(f"R.off = C.offWhy(cmd('idea.promote'), C.get('idea:{self.old}'));")
         self.assertEqual(out["R"]["off"], f"#{self.old}'s description is still being read")
 
+    def age(self, item, stamp):
+        self.connection.execute("UPDATE item SET created_at = ?, updated_at = ? WHERE id = ?", (stamp, stamp, item))
+        self.connection.execute("UPDATE note SET timestamp = ? WHERE item = ?", (stamp, item))
+
+    def test_an_idea_untouched_90_days_waits_in_stale_ideas_and_revive_brings_it_back(self):
+        """sd:11220: an idea whose row and notes are all 90 days old leaves the queue for Stale ideas, read at the
+        document's time, so no job writes a park; the tab's count leaves it out. Revive is one note write with the
+        row's revision, and the idea joins the queue. A note inside 90 days, or a task, is never stale."""
+        from datetime import datetime, timedelta
+
+        now = datetime.fromisoformat(NOW.replace("Z", "+00:00"))
+        stale = (now - timedelta(days=91)).isoformat(timespec="seconds")
+        edge = (now - timedelta(days=89)).isoformat(timespec="seconds")
+        self.age(self.old, stale)
+        self.age(self.new, stale)
+        workflow.add_item_note(self.connection, self.new, body="Still thinking", kind="comment", who="operator")
+        self.connection.execute("UPDATE note SET timestamp = ? WHERE item = ? AND body = 'Still thinking'",
+                                (edge, self.new))
+        self.age(self.task, stale)
+        self.connection.commit()
+        self.doc = tasks_screen.document(self.connection, now=NOW)
+        self.assertEqual([self.doc_row(i)["stale"] for i in (self.old, self.new, self.task)], [True, False, False])
+        self.assertEqual(self.doc["decide"]["ideas"], 1)
+        revived = json.loads(json.dumps(self.doc))
+        next(r for r in revived["rows"] if r["id"] == self.old)["stale"] = False
+        out = self.run_page(f"""R.card = ELS['idea-card'].html; R.stale = ELS['stale-list'].html; R.hidden = ELS['ideas-stale'].hidden;
+R.tally = ELS['stale-tally'].html; R.count = OUT.counts.ideas;
+shellRun(cmd('idea.revive'), C.get('stale-idea:{self.old}')); await flush(); await flush();
+R.after = ELS['stale-list'].html; R.hiddenAfter = ELS['ideas-stale'].hidden; R.cardAfter = ELS['idea-card'].html;""",
+                            after_post=revived)
+        r = out["R"]
+        self.assertIn("A newer idea", r["card"])
+        self.assertIn(f"#{self.old}</span> The oldest idea", r["stale"])
+        self.assertIn("1 idea untouched 90 days", r["tally"])
+        self.assertFalse(r["hidden"])
+        self.assertEqual(r["count"], 1)
+        [(path, body, _)] = out["posts"]
+        self.assertEqual((path, body["kind"], body["revision"]),
+                         (f"/api/items/{self.old}/notes", "comment", self.doc_row(self.old)["revision"]))
+        self.assertTrue(r["hiddenAfter"])
+        self.assertIn("The oldest idea", r["cardAfter"])
+        self.assertEqual(out["toasts"][-1], [f"Revived · #{self.old} The oldest idea", False])
+        workflow.add_item_note(self.connection, self.old, who="operator", expected_revision=body["revision"],
+                               **{k: v for k, v in body.items() if k != "revision"})
+        self.assertFalse(self.doc_row_of(tasks_screen.document(self.connection, now=NOW), self.old)["stale"])
+
+    def test_an_unreadable_stamp_keeps_an_idea_in_the_queue(self):
+        """sd:11220: a stamp that does not read is no proof of 90 days untouched, so the idea stays in the queue."""
+        self.age(self.old, "not a time")
+        self.connection.commit()
+        self.assertFalse(self.doc_row_of(tasks_screen.document(self.connection, now=NOW), self.old)["stale"])
+
     def test_a_vault_row_offers_none_of_the_three(self):
         row = next(r for r in self.doc["rows"] if r["id"] == self.old)
         row["base"] = "blog-idea"
@@ -423,6 +475,10 @@ R.seen = seen;""")
 
     def doc_row(self, item):
         return next(r for r in self.doc["rows"] if r["id"] == item)
+
+    @staticmethod
+    def doc_row_of(doc, item):
+        return next(r for r in doc["rows"] if r["id"] == item)
 
 
 class TheTodayLine(ScreenCase):

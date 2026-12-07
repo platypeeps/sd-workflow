@@ -144,6 +144,25 @@ MACHINE_REFS = frozenset({"advisory", "open-threads", "consolidate", "triage", "
                           "research-review", "review", "hub"})
 
 
+#: An idea untouched this many days, by its row and its notes, sits in Decide's Stale ideas group, out of the queue
+#: (sd:11220). It is read, not written: no job parks it, and Revive's note is the touch that brings it back.
+STALE_DAYS = 90
+
+
+def stale_idea(row, state: dict, *, now: str) -> bool:
+    """Whether an idea row has gone untouched `STALE_DAYS` days: its `updated_at` and every note's time are all older.
+    A stamp that does not read counts as touched now, so an unreadable row stays in the queue (sd:11220)."""
+    if row["kind"] not in reads.IDEA_KINDS:
+        return False
+    stamps = [state["item"].get("updated_at"), state["item"].get("created_at"),
+              *(note.get("timestamp") for note in state["notes"])]
+    parsed = [reads._parse(stamp) for stamp in stamps if stamp]
+    current = reads._parse(now)
+    if current is None or not parsed or any(stamp is None for stamp in parsed):
+        return False
+    return current - max(parsed) >= timedelta(days=STALE_DAYS)
+
+
 def machine_filed(source, external_id) -> bool:
     """Whether an item's ref names a run that filed it (`MACHINE_REFS`), by its source part exactly (sd:11218)."""
     return source == "task-ref" and isinstance(external_id, str) and external_id.split(":", 1)[0] in MACHINE_REFS
@@ -173,7 +192,8 @@ def _decide_counts(rows: list[dict]) -> dict:
     counts = {"ideas": 0, "followups": 0}
     for row in rows:
         queue = on_decide(row)
-        if queue:
+        # A stale idea (sd:11220) waits in its own group, not the queue the count says waits on the operator.
+        if queue and not row.get("stale"):
             counts[queue] += 1
     return counts
 
@@ -268,6 +288,8 @@ def _rows(connection, rows, found, *, now: str) -> list[dict]:
             "created": state["item"]["created_at"], "owed_by": _owed_by(state["item"]),
             # sd:11218: a followup a run filed stays on Tasks, off Decide's Followups and Today's count.
             "machine": machine_filed(row["source"], row["external_id"]),
+            # sd:11220: an idea untouched 90 days waits in Decide's Stale ideas group, where Revive brings it back.
+            "stale": stale_idea(row, state, now=now),
             **_base_fields(state["item"]),
         })
     return out
