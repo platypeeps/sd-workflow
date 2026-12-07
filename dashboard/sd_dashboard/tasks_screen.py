@@ -90,6 +90,15 @@ def _edit_capability(row) -> dict:
     return {"allowed": reason is None, "reason": reason}
 
 
+def hotfix_unread(row) -> str | None:
+    """Why `edit_item` refuses a hotfix mark on fields it cannot read back (`workflow._hotfix`), or None."""
+    try:
+        fields = json.loads(row["fields"] or "{}")
+    except (TypeError, ValueError, RecursionError):
+        fields = None
+    return None if isinstance(fields, dict) else "the item's fields do not read, so its hotfix mark cannot be set"
+
+
 def document(connection, *, now: str) -> dict:
     """The Tasks rows: one object per `reads.backlog_items` row, in its order.
 
@@ -172,8 +181,11 @@ def _rows(connection, rows, found, *, now: str) -> list[dict]:
             # Build takes a blocked item whose bundle a split holds (pack sd:9581); its Retry refuses. And one
             # its own build blocked whose bundle Retry no longer takes (pack sd:10294): `build._item`'s two
             # blocked cases, so the row's Build is on exactly where the press takes the item.
-            "split_held": row["status"] == "blocked" and (
-                build.split_held(connection, row["id"]) or build._rebuild_since(connection, row["id"]) is not None),
+            # And an in_progress member a hand split left behind (`build.split_left`, lead review round 5 of
+            # sd:12374): the Build Fix's refusal names takes it fresh, so Tasks offers it.
+            "split_held": (row["status"] == "blocked" and (
+                build.split_held(connection, row["id"]) or build._rebuild_since(connection, row["id"]) is not None))
+                or (row["status"] == "in_progress" and build.split_left(connection, row["id"]) is not None),
             # A park a build or prune set lifts at the press to the status it left (`build._item(lift=True)`), so
             # Build is on where that status takes one; a park by hand holds (lead review of build/sd-3003).
             "park_builds": _park_builds(connection, row),
@@ -182,6 +194,9 @@ def _rows(connection, rows, found, *, now: str) -> list[dict]:
             # area's tab alone, not in Personal or a realm tab.
             "area": area_of(row["repo"], row["kind"], hoa, own := workflow.item_area(state["item"])),
             "area_set": bool(own) and row["kind"] != "report",
+            # The operator's hotfix mark (`fields.hotfix`), `off` for none: Details' Hotfix control sets it.
+            "hotfix": workflow.item_hotfix(state["item"]) or "off",
+            "hotfix_off": hotfix_unread(state["item"]),
             # The realm Tasks' Realm filter narrows to: Personal, Work and the others (sd:5064, `places.realm_of`).
             "realm": (report_realm(*_job_basis(state["item"]), rules, hoa, **sources) if row["kind"] == "report"
                       else realm_of(row["repo"], row["kind"], rules, hoa)),

@@ -867,6 +867,48 @@ class TheReviewerAccuracy(Fixture):
                              "status": "clean", "reviewed_by": ["codex"], "findings": []}}]})
         self.assertEqual(self.counts(), {"lane codex": (0, 0, 1)})
 
+    def test_a_shared_blocker_a_failed_reader_still_raises_is_not_fixed(self):
+        """sd:12581: codex and agy raise one blocker. Next pass codex drops it; agy's answer fails (unlocated or
+        partial), so it is not in `reviewed_by`, yet its kept blocker is in the findings. The fix check read
+        only readers in `reviewed_by`, so the blocker read fixed while agy still reported it."""
+        from sd_db.writes import record_state
+
+        both = ["codex", "agy"]
+        record_state(self.connection, "checkpoint", key="ship:failed", timestamp="2026-09-05T10:00:00+00:00",
+                     body={"item": 20, "repository": "example/repo", "branch": "build/sd-20", "passes": [
+                         {"started_at": "2026-09-05T09:00:00+00:00", "report": {
+                             "status": "blocking", "reviewed_by": both,
+                             "findings": [dict(self.blocker("codex"), backends=both)]}},
+                         {"started_at": "2026-09-05T09:20:00+00:00", "report": {
+                             "status": "blocking", "reviewed_by": ["codex"], "findings": [self.blocker("agy")]}}]})
+        self.assertEqual(self.counts(), {"lane codex": (0, 0, 1)})
+
+    def test_a_pass_a_reader_failed_proves_no_fix_of_its_blocker(self):
+        """sd:12581 review: a pass whose reader is not in `reviewed_by` (failed, partial, oversized) read no fix.
+        Counting every pass a provider raised a row in as a read let its unrelated finding mark its own earlier
+        blocker fixed; a later failed pass that raises the blocker again keeps it open."""
+        from sd_db.writes import record_state
+
+        other = dict(self.blocker("codex"), path="other.py", summary="another defect")
+        cases = (
+            # codex raises the blocker; its next answer fails with another finding: no fix
+            ([(["codex"], [self.blocker("codex")]), ([], [other])], (0, 0, 2)),
+            # codex reads a fix, then a failed answer raises the blocker again: still open
+            ([(["codex"], [self.blocker("codex")]), (["codex"], []), ([], [self.blocker("codex")])], (0, 0, 1)),
+            # a failed answer between, then a clean read: fixed
+            ([(["codex"], [self.blocker("codex")]), ([], [other]), (["codex"], [])], (2, 0, 0)),
+        )
+        for passes, expected in cases:
+            with self.subTest(passes=len(passes), expected=expected):
+                self.connection.execute("DELETE FROM state")
+                record_state(self.connection, "checkpoint", key="ship:failed-reader",
+                             timestamp="2026-09-05T10:00:00+00:00",
+                             body={"item": 21, "repository": "example/repo", "branch": "build/sd-21", "passes": [
+                                 {"started_at": f"2026-09-05T09:{10 * at:02d}:00+00:00", "report": {
+                                     "status": "blocking" if rows else "clean", "reviewed_by": readers,
+                                     "findings": rows}} for at, (readers, rows) in enumerate(passes)]})
+                self.assertEqual(self.counts(), {"lane codex": expected})
+
     def test_a_rebuttal_of_one_twin_covers_that_copy_alone(self):
         """sd:11369 lane review (reads.py:2207, :2241): twins at lines 5 and 9 share backend and summary.
         Line 5 is rebutted; a later pass raises line 9 alone. The ruling dropped the line, so it covered
