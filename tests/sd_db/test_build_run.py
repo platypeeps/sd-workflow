@@ -4599,6 +4599,56 @@ class Supervise(Case):
         self.assertIn("- work.txt:1 a blocker", fix[fix.index("-p") + 1])
         self.assertEqual(build.run(self.db, again["id"])["review_round"], 1, "the resumed fix charged no round")
 
+    def resume_limited(self):
+        """The claim after the builder's usage limit resets: the build again, at its `fixing` step."""
+        reset = int((self.plans / "reset.txt").read_text())
+        later = datetime.fromtimestamp(reset + 1, UTC).isoformat(timespec="seconds")
+        with mock.patch.object(build, "clock", return_value=later):
+            again = build.claim(self.db, owner="fixture", load=1.0, load_cap=40.0, interactive=[],
+                                root=self.root / "worktrees")
+        assert again is not None
+        self.assertEqual(build.run(self.db, again["id"])["step"], "fixing")
+        return again
+
+    def conflict_notes(self):
+        return self.db.execute("SELECT COUNT(*) FROM note WHERE item = ? AND body LIKE ?",
+                               (self.items[0], build_run.CONFLICT_FIX + "%")).fetchone()[0]
+
+    def test_a_usage_limit_in_a_conflict_fix_resumes_that_conflict_fix(self):
+        """Review of sd:12837: the conflict's blocker lived in memory alone, so the claim after a limit found
+        no round's blockers at round 0 and skipped the fix: the next enqueue met the conflict again and
+        spent another of its `CONFLICT_REBUILDS`. The claim resumes the conflict fix itself."""
+        self.press()
+        self.write_pr()
+        self.plan(claude=["pass", "rate_limited"], sd_review=["clean"], sd_ship=["default", "conflict"])
+        self.assertEqual(self.supervisor().run()["outcome"], "rate_limited")
+        again = self.resume_limited()
+        self.plan(claude=["fix1"], sd_review=["clean"], sd_ship=["default"])
+        before = len(self.calls("claude"))
+        self.assertEqual(self.supervisor(again["id"]).run().get("step"), "enqueued")
+        resumed = [call["argv"] for call in self.calls("claude")][before:]
+        self.assertEqual(len(resumed), 1, "the claim ran the limited conflict fix again")
+        self.assertIn("conflicts with origin/main in work.txt", resumed[0][resumed[0].index("-p") + 1])
+        self.assertEqual(self.conflict_notes(), 1, "the resumed fix spent no second conflict round")
+
+    def test_a_usage_limit_in_a_late_conflict_fix_resumes_it_not_the_class_pass(self):
+        """Review of sd:12837: past the review bound the claim resumed with the last review round's blockers
+        and its class pass brief, not the conflict the limited fix was working on."""
+        R = build_run.REVIEW_ROUNDS
+        self.press()
+        self.write_pr()
+        self.plan(claude=["pass", *(f"fix{n}" for n in range(1, R + 1)), "rate_limited"],
+                  sd_review=["blocking"] * R + ["clean"], sd_ship=["default", "conflict"])
+        self.assertEqual(self.supervisor().run()["outcome"], "rate_limited")
+        again = self.resume_limited()
+        self.plan(claude=["fixz"], sd_review=["clean"], sd_ship=["default"])
+        self.assertEqual(self.supervisor(again["id"]).run().get("step"), "enqueued")
+        fix = [call["argv"] for call in self.calls("claude")][-1]
+        prompt = fix[fix.index("-p") + 1]
+        self.assertIn("conflicts with origin/main in work.txt", prompt)
+        self.assertNotIn("do one class pass", prompt)
+        self.assertNotIn("- work.txt:1 a blocker", prompt)
+
     def test_a_usage_limit_in_a_fix_keeps_the_prior_review_to_verify(self):
         """pack sd:10236: the resumed fix is a new run, whose own log names hold no review, so the next review
         lost the blocking round's report and reviewed the branch afresh, clearing without verifying it. The
