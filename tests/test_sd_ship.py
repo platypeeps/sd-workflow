@@ -5216,6 +5216,7 @@ roles:
             result = self.cli("observe")
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertEqual(json.loads(result.stdout)["phase"], phase, shown)
+            return json.loads(result.stdout)
 
         age()
         before = rows()
@@ -5242,7 +5243,8 @@ roles:
         with self.assertRaisesRegex(receipts.WorkflowError, "changed concurrently"):
             stale.drop_closed(closed)
         self.assertEqual(receipts.read(self.connection, key)[0], newer, "a receipt saved since the read stays")
-        observed("CLOSED", "dropped")
+        dropped = observed("CLOSED", "dropped")
+        self.assertIn("sd-ship prepare", dropped["workflow"]["next_action"], "a drop names the way back")
         self.assertEqual(receipts.read(self.connection, key), (0, {}))
         self.assertEqual(self.connection.execute("SELECT COUNT(*) FROM state WHERE key = ?", (key,)).fetchone()[0], 0)
         self.assertEqual(self.cli("observe").returncode, 3, "a second observe finds no receipt")
