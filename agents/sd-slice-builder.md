@@ -45,9 +45,9 @@ Effort is `high` on purpose: multi-file code, tests and evidence. You hold no Ag
    Then run `sd builds beat N` once for your first item. Exit 1 with `no open teammate run holds item N` means
    your lead registered no run, and the Queue would not show you: register it yourself with
    `sd builds beat --start N [M ...] --worktree <worktree> --branch <branch> --budget <minutes>`, your items and
-   your brief's budget. If that start refuses too (a second open branch, a build that holds the item), keep
-   working, skip every later beat, and name the refusal in the report. Say in the report that you registered the
-   run, so your lead ends it (`sd builds beat --end N`).
+   your brief's budget. If that start refuses (another run or build holds an item, or the repository's open
+   branch rule), write nothing: stop, and report the refusal to your lead word for word. Say in the report that
+   you registered the run, so your lead ends it (`sd builds beat --end N`).
 3. Write a test that fails on `origin/main` before each fix, then make it pass. Quote both lines in the report.
    No skipped tests.
 4. Commit one item per commit. Add no attribution lines: no Co-Authored-By, session or generated-with lines.
