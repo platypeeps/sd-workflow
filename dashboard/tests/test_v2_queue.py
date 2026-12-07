@@ -384,6 +384,22 @@ class TheRows(Lane, ScreenCase):
                          (1, "success", "sd-check pass", "b" * 12, False))
         self.assertEqual((second["position"], second["gate"], second["held"]), (2, "not gated", True))
 
+    def test_a_live_or_blocked_row_carries_its_items_hotfix_mark_and_revision(self):
+        """The Hotfix control on a lane row marks the entry's item, a bundle's lead: the row carries its mark, the
+        revision the edit route checks and the bundle's items, lead first; an ended row carries none."""
+        from sd_db import workflow
+        while (self.connection.execute("SELECT max(id) FROM item").fetchone()[0] or 0) < 12:
+            create_item(self.connection, kind="task", title="Filler", status="planning", priority=3)
+        workflow.edit_item(self.connection, 12, {"hotfix": "hot"}, who="test")
+        self.list([{**e, "closes": [9, "x"]} if e["item"] == 12 else e for e in self.entries()])
+        rows = {(row.get("item"), row["state"]): row for row in self.doc()["lanes"][0]["rows"]}
+        held = rows[(12, "next")]["hotfix"]
+        self.assertEqual((held["item"], held["mark"], held["bundle"]), (12, "hot", [12, 9]))
+        self.assertEqual(held["revision"], workflow.item_state(self.connection, 12)["revision"])
+        self.assertEqual(rows[(9, "next")]["hotfix"]["mark"], "off")
+        self.assertEqual(rows[(3, "merging")]["hotfix"]["mark"], "off")
+        self.assertNotIn("hotfix", rows[(1, "cancelled")])
+
     def pr_item(self, n, *lanes):
         """An item whose pull request #n has these `(at, lane)` lane notes (pack sd:7859)."""
         from sd_db import contributions
@@ -2022,6 +2038,61 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
                             answers=self.pr_answers((502, {"error": "gh failed"})))
         self.assertIn("Pull requests not checked on GitHub: gh failed", out["R"]["note"])
         self.assertEqual(out["gets"].count("/api/queue"), 2)
+
+    HOT = {"item": 7, "mark": "off", "revision": "c" * 64, "bundle": [7, 8]}
+    HOT_CHANGE = ("const hot = v => { const m = ELS.queue.html.match(/<select id=\"hot-run-r1\"[^>]*data-hot-item=\"(\\d+)\" "
+                  "data-hot-rev=\"([a-f0-9]*)\" data-hot-bundle=\"([^\"]*)\"/);"
+                  " const sel = { disabled: false, value: v, dataset: { hotItem: m[1], hotRev: m[2], hotBundle: m[3].replace(/&quot;/g, '\"'),"
+                  " hotfix: (ELS.queue.html.match(/<select id=\"hot-run-r1\"[^>]*data-hotfix=\"([a-z]+)\"/) || [])[1] } };"
+                  " ELS.queue.listeners.change.forEach(f => f({ target: { closest: s => s === 'select[data-hot-item]' ? sel : null } })); };\n")
+
+    def hot_view(self, mark, body):
+        builds = json.loads(json.dumps(self.BUILDS))
+        builds["runs"][0]["hotfix"] = {**self.HOT, "mark": mark}
+        answers = {"/api/queue/builds?show=all": [200, builds],
+                   "/api/items/7": [200, {"item": {"id": 7}, "notes": [], "revision": "d" * 64}]}
+        return self.run_view(self.HOT_CHANGE + "open('alpha'); R.html = ELS.queue.html;" + body, answers=answers)
+
+    def test_a_bundle_rows_hotfix_sets_hot_on_its_lead_and_super_is_off_with_its_reason(self):
+        """A bundle's build row carries the Hotfix control of its lead item: Hot posts the lead's edit with the
+        revision the row read and the bundle's items for its note; Super is off and says why."""
+        out = self.hot_view("off", " hot('super'); await flush(); R.superPosts = OUT.posts.length;"
+                                   " hot('hot'); await flush(); await flush(); R.note = ELS['queue-note'].textContent;")
+        [select] = re.findall(r'<select id="hot-run-r1"[^>]*>.*?</select>', out["R"]["html"], re.S)
+        self.assertIn('aria-label="Hotfix of bundle lead #7"', select)
+        self.assertIn('<option value="off" selected>Off</option><option value="hot">Hot</option>', select)
+        self.assertRegex(select, r'<option value="super" disabled title="not available yet[^"]*">Super \(not available yet\)</option>')
+        self.assertEqual(out["R"]["superPosts"], 0, "Super wrote nothing")
+        self.assertEqual([p[:2] for p in out["posts"]],
+                         [["/api/items/7", {"hotfix": "hot", "revision": "c" * 64, "bundle": [7, 8]}]])
+
+    def test_a_bundle_rows_hotfix_off_clears_the_mark(self):
+        """Off on a row whose lead is hot clears the mark through the same edit route."""
+        out = self.hot_view("hot", " hot('off'); await flush(); await flush();")
+        self.assertIn('<option value="hot" selected>Hot</option>', out["R"]["html"])
+        self.assertEqual([p[:2] for p in out["posts"]],
+                         [["/api/items/7", {"hotfix": "off", "revision": "c" * 64, "bundle": [7, 8]}]])
+
+    def test_a_lane_rows_hotfix_sets_hot_on_its_entry_item_and_off_clears(self):
+        """sd:12719: a waiting lane entry, a bundle's lead, carries the Hotfix control: Hot posts the entry item's
+        edit with the bundle its merge closes, Super is off and says why, and Off clears the mark."""
+        doc = queue_screen.document(self.connection, now=NOW)
+        [row] = [r for lane in doc["lanes"] for r in lane["rows"] if (r.get("item"), r["state"]) == (9, "next")]
+        row["hotfix"] = {"item": 9, "mark": "off", "revision": "e" * 64, "bundle": [9, 4]}
+        change = self.HOT_CHANGE.replace("hot-run-r1", "hot-entry-9-next")
+        answers = {"/api/queue": [200, doc], "/api/items/9": [200, {"item": {"id": 9}, "notes": [], "revision": "f" * 64}]}
+        out = self.run_view(change + "open('system'); R.html = ELS.queue.html; hot('super'); await flush();"
+                            " R.superPosts = OUT.posts.length; hot('hot'); await flush(); await flush();", answers=answers)
+        [select] = re.findall(r'<select id="hot-entry-9-next"[^>]*>.*?</select>', out["R"]["html"], re.S)
+        self.assertIn('aria-label="Hotfix of bundle lead #9"', select)
+        self.assertRegex(select, r'<option value="super" disabled title="not available yet[^"]*">Super \(not available yet\)</option>')
+        self.assertEqual(out["R"]["superPosts"], 0, "Super wrote nothing")
+        self.assertEqual([p[:2] for p in out["posts"]],
+                         [["/api/items/9", {"hotfix": "hot", "revision": "e" * 64, "bundle": [9, 4]}]])
+        row["hotfix"]["mark"] = "hot"
+        out = self.run_view(change + "open('system'); hot('off'); await flush(); await flush();", answers=answers)
+        self.assertEqual([p[:2] for p in out["posts"]],
+                         [["/api/items/9", {"hotfix": "off", "revision": "e" * 64, "bundle": [9, 4]}]])
 
     def test_each_repo_is_one_closed_row_that_a_click_opens_and_a_second_click_closes(self):
         out = self.run_view("R.closed = [repos(), kids()]; open('system'); R.open = [repos(), kids()];"
