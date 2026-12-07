@@ -457,11 +457,13 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
   const riderRows = () => ((QV.lanes || {}).riders || {}).rows || {};
   const riderLeads = () => new Map(Object.entries(riderRows()).flatMap(([lead, rows]) => rows.map(r => [Number(r.id), Number(lead)])));
   // A lead's row names its riders after its link: their count and pull request, open to list each one.
+  // sd:12922 review: only a row that folds them (a state row of a lead that is no rider, as qGroups folds) names them;
+  // an open, suggested, ended, parked or advisory row, or an ended lane entry, folds nothing, so it lists none.
   const riderFold = id => { const rows = riderRows()[String(id)] || [];
-    if (!rows.length) return '';
+    if (!rows.length || riderLeads().has(Number(id))) return '';
     const pulls = [...new Set(rows.map(r => `#${r.pr}`))].join(', ');
     return html` <details class="riders"><summary>${String(rows.length)} ${rows.length === 1 ? 'rider' : 'riders'} on ${pulls}</summary><ul>${rows.map(r => html`<li><a href="${shell.itemHref(r.id)}">#${String(r.id)} ${r.title}</a></li>`)}</ul></details>`; };
-  const itemLink = (id, title) => html`<a href="${shell.itemHref(id)}">#${id} ${title}</a>${riderFold(id)}`;
+  const itemLink = (id, title, fold = true) => html`<a href="${shell.itemHref(id)}">#${id} ${title}</a>${fold ? riderFold(id) : ''}`;
   const entryId = (l, r) => `entry:${l.path}:${r.item}`;
   // The PNGs the lane drew of the row's changed dashboard pages (sd:6728), or why it drew none.
   const shots = r => r.shots ? html` · screenshots ${r.shots.map((f, i) => html`${i ? ', ' : ''}<a href="${f.url}" target="_blank" rel="noopener">${f.name}</a>`)}`
@@ -484,7 +486,7 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     const ctl = html`${r.state === 'next' ? controls(e, last) : r.state === 'blocked' ? unblock(l, r) : r.state === 'cancelled' ? back(e) : r.state === 'merging' ? free(e) : ''}${hotSel(r.hotfix, `hot-entry-${r.item}-${r.state}`)}`;
     const id = r.state === 'building' ? null : entryId(l, r);
     return [type, s, html`<tr class="child" data-type="${type}"${id ? html` data-id="${id}" aria-selected="${String(row() === id)}"` : ''}${r.held ? html` data-held=""` : ''}${p ? html` data-pr="${String(p.item)}"` : ''}>${marker(s, type)}
-      <td class="what">${r.state === 'building' ? html`<code>${r.builder}</code>` : itemLink(r.item, r.title)}</td>
+      <td class="what">${r.state === 'building' ? html`<code>${r.builder}</code>` : itemLink(r.item, r.title, !['cancelled', 'landed'].includes(r.state))}</td>
       <td class="detail">${p ? html`${prFacts(p)} · ` : review ? html`<b>awaiting review</b> · ` : ''}${facts}${shots(r)}</td><td class="num">${r.state === 'next' ? `#${r.position}` : p ? dur(p.waited) : ''}</td>
       <td class="act">${ctl}${waitLinks([p, ...(waits || [])])}${id ? shell.commands.rowActions(id) : ''}</td></tr>`, review];
   }
@@ -496,7 +498,7 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
   const RUNSTATE = { working: 'ok', merging: 'queued', review: 'warning', waiting: 'warning', stalled: 'caution', lost: 'unknown' };
   // Operator 2026-11-24 (pack sd:10306): each member's blocking review rounds, builder and lane, after its title.
   const rounds = m => m.reviews ? html` <span class="via" title="${`${m.reviews} rounds ended on blockers: builder reviews, gates and lane reviews${m.bundle ? '; the bundle\'s builder rounds are noted on this lead item' : ''}`}">· ${m.reviews} ${m.reviews === 1 ? 'review' : 'reviews'}</span>` : '';
-  const names = r => r.items.length ? html`${r.items.map((m, i) => html`${i ? '; ' : ''}${itemLink(m.item, m.title)}${rounds(m)}`)}` : 'no items recorded';
+  const names = (r, fold = true) => r.items.length ? html`${r.items.map((m, i) => html`${i ? '; ' : ''}${itemLink(m.item, m.title, fold)}${rounds(m)}`)}` : 'no items recorded';
   const bb = (act, r, label, aria, off) => html`<button class="btn quiet sm" type="button" data-build="${act}" data-run="${r.run}" aria-label="${aria}"${off ? html` disabled title="${off}"` : QV.busy ? html` disabled` : ''}>${label}</button>`;
   // Open PR (pack sd:6020 ruling #31553): the pull request `sd-ship` opened for the row's branch; none shows nothing.
   const prLink = r => r.pull ? html`<a class="btn quiet sm" href="${r.pull}" target="_blank" rel="noopener noreferrer" aria-label="Open the pull request of run ${r.run} on GitHub">Open PR</a>` : '';
@@ -523,7 +525,7 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
   function endedRun(r) {
     const s = r.outcome === 'done' ? 'ok' : r.retry.bundle === 'blocked' ? 'warning' : 'queued', off = r.retry.allowed ? '' : r.retry.reason;
     return ['ended', s, html`<tr class="child" data-type="ended" data-run="${r.run}">${marker(s, 'ended')}
-      <td class="what">${names(r)}</td>
+      <td class="what">${names(r, false)}</td>
       <td class="detail"><b>${r.retry.bundle === 'blocked' ? 'stopped' : r.outcome || 'ended'}</b> · build ${r.run} at ${r.step} · ended ${at(r.ended)} · ${usd(r.usd || 0)}${hostFacts(r)}${r.detail ? ` · ${r.detail}` : ''}${r.earlier ? ` · +${r.earlier} earlier run${r.earlier > 1 ? 's' : ''}` : ''}</td>
       <td class="num"></td>
       <td class="act"><div class="ctl" role="group" aria-label="Run ${r.run}">${['blocked', 'cancelled'].includes(r.retry.bundle) ? html`${bb('retry', r, 'Retry', `Retry build run ${r.run}: queue its items again`, off)}${bb('send', r, 'Send to builder…', `Send a finding to the builder of run ${r.run}`, off)}` : ''}${asgBtn(r.build)}${prLink(r)}${logBtn(r)}</div></td></tr>`];
@@ -580,7 +582,7 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
   const runFor = id => (((QV.runner || {}).live) || []).find(a => Number(a.item) === Number(id));
   const runNote = id => { const a = runFor(id); return a ? ` · build ${a.status} · build ${a.id}` : ''; };
   const suggestRow = r => ['suggested', 'queued', html`<tr class="child" data-type="suggested" data-item="${r.id}" data-id="${String(r.id)}" aria-selected="${String(row() === String(r.id))}">${marker('queued', 'suggested')}
-    <td class="what">${itemLink(r.id, r.title)}</td>
+    <td class="what">${itemLink(r.id, r.title, false)}</td>
     <td class="detail">${(WHY[r.why] || WHY.ready)(r).filter(Boolean).join(' · ')}${runNote(r.id)}</td><td class="num">${r.since ? age(r.since) : ''}</td><td class="act">${shell.commands.rowActions(String(r.id))}</td></tr>`];
   // What sd-next offers next (pack sd:7314): the read's `queues.suggested`, ranked by sd_db.today.suggested (ready, due,
   // planned, then unscheduled), less the items live now, in that order (sd:10760: no per-repo cap). An item with no repo is
@@ -596,7 +598,7 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
   const OPENS = { blocked: 'caution', in_progress: 'ok' }; // a blocked task is a look, not a lane's needs-you
   // sd:9247: a parked task is the same row under the parked type, which only its box shows.
   const openRow = (t, type = 'open', waits = []) => [type, OPENS[t.status] || 'queued', html`<tr class="child" data-type="${type}" data-item="${t.key}" data-id="${t.key}" aria-selected="${String(row() === t.key)}">${marker(OPENS[t.status] || 'queued', type)}
-    <td class="what">${itemLink(t.id, t.title)}</td>
+    <td class="what">${itemLink(t.id, t.title, false)}</td>
     <td class="detail">${type === 'parked' ? 'parked · ' : ''}${String(t.status).replace(/_/g, ' ')}${t.p ? ` · P${t.p}` : ''}${runNote(t.id)}${waits.map(w => ` · ${w.text}`).join('')}</td><td class="num">${t.since ? age(t.since) : ''}</td><td class="act">${waits.map(w => w.ctl)}${shell.commands.rowActions(t.key)}</td></tr>`];
   // pack sd:7699: an idea kind (/api/tasks' `ideas`, reads.IDEA_KINDS) is no Queue row; ideas live on Writing.
   // pack sd:8127: `all` gives them while All items is off too, so its tile counts them; its rows stay hidden.
@@ -713,12 +715,15 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     B.recent.filter(r => ['blocked', 'cancelled'].includes(r.retry.bundle) || !(r.items.length && r.items.every(shown)))
       .forEach(r => add(r.repo, endedRun(r)));
     // sd:12922 (operator 2026-12-07): a rider (a blocked item riding another's pull request) is no row while its
-    // lead has one, itself no rider: the lead's row names its riders (riderFold). A rider whose lead has no row keeps
-    // its own. A folded rider counts in no box, and All items leaves it out as it leaves out a taken item.
-    const rider = riderLeads(), all = [...G.values()].flatMap(g => g.rows), leads = new Set(all.flatMap(c => c.items).filter(i => !rider.has(i)));
+    // lead has a state row (live, run, build, lane entry, PR wait), itself no rider: the lead's row names its riders
+    // (riderFold). sd:12922 review: a lead whose only row a filter or box hides (open, suggested, ended, parked,
+    // advisory) folds nothing, so no rider leaves sight and no filter moves the fold. A rider whose lead has no such
+    // row keeps its own. A folded rider counts in no box, and All items leaves it out, its row drawn or not.
+    const rider = riderLeads(), leads = new Set([...G.values()].flatMap(g => g.rows).filter(c => !QSHOW.includes(c.type))
+      .flatMap(c => c.items).filter(i => !rider.has(i)));
     const folded = i => rider.has(i) && leads.has(rider.get(i));
     G.forEach(g => { g.rows = g.rows.filter(c => !(c.items.length && c.items.every(folded))); });
-    all.forEach(c => c.items.filter(folded).forEach(i => QV.taken.add(i)));
+    rider.forEach((_, i) => { if (folded(i)) QV.taken.add(i); });
     const RANK = { warning: 0, caution: 1, unknown: 2, ok: 3, queued: 4 };
     // pack sd:7679: the busiest repo first, box by box in the boxes' order, each most first; then the name. Unassociated last.
     const busy = (a, b) => BOXES.reduce((d, t) => d || b.n[t] - a.n[t], 0);
@@ -1555,7 +1560,8 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     // sd:12787: so does a link that opens a new tab itself (Open PR, a pull request, a screenshot): a selectable row
     // that stands for a PR row carries its Open PR link, and cancelling the click left the pull request unreachable.
     const pickRow = sel => e => {
-      const a = e.target.closest('a'); if (a && (a.target === '_blank' || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey)) return;
+      // sd:12922 review: a folded rider's link in its lead's row opens the rider, never the lead's Details.
+      const a = e.target.closest('a'); if (a && (a.target === '_blank' || e.target.closest('.riders') || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey)) return;
       const t = e.target.closest(sel); if (!t || !listed(t.dataset.id)) return;
       if (a) e.preventDefault();
       select(t.dataset.id, true);
