@@ -451,6 +451,53 @@ def run_keys(body):
     return out["R"]
 
 
+class AnOpenEditor(unittest.TestCase):
+    """sd:11887 class pass (typed text lost): two shell paths replaced an open editor's text. Cmd-K opened the palette
+    over an open dialog, and a command run from it reused the one confirm dialog, dropping what was typed; a button
+    drawn before its command went off still opened the editor, whose text the command then refused."""
+
+    def test_the_command_key_leaves_an_open_dialog_alone(self):
+        R = run_keys("""const cmdK = () => { const e = { key: 'k', metaKey: true, target: el('textarea'), preventDefault() {} };
+  DOC_LISTENERS.keydown.forEach(f => f(e)); };
+let open = null; document.querySelector = sel => sel === 'dialog[open]' ? open : null;
+cmdK(); R.none = OUT.ran || []; OUT.ran = [];
+open = { open: true }; cmdK(); R.dialog = OUT.ran || []; OUT.ran = [];
+pal.open = true; pal.close = ran('close palette'); open = pal; cmdK(); R.palette = OUT.ran || [];""")
+        self.assertEqual(R["none"], ["palette"], "the stand-in reaches the shell's Cmd-K")
+        self.assertEqual(R["dialog"], [])
+        self.assertEqual(R["palette"], ["close palette"])
+
+    # The shell's run(c, o) and runLive(c, o), which the drawn buttons, the menu and the palette call, as shell.js has
+    # them, with what they read from the rest of the shell.
+    RUN_JS = re.search(r"^  const actOf = .*?^  function runLive\(c, o\) \{.*?\n", SHELL_JS, re.S | re.M)
+    OFF_JS = re.search(r"^  const offWhy = .*?\n", SHELL_JS, re.M)
+
+    def test_a_command_gone_off_since_its_button_was_drawn_opens_nothing(self):
+        assert self.RUN_JS is not None and self.OFF_JS is not None, "shell.js's run or offWhy moved"
+        # osascript calls the script's run(), so the shell's run is read as shellRun.
+        shell_run = (self.RUN_JS.group(0).replace("  function run(c, o) {", "  function shellRun(c, o) {")
+                     .replace("; } run(c, o); }", "; } shellRun(c, o); }"))
+        self.assertIn("shellRun(c, o); }\n", shell_run)
+        script = (STAND_IN + self.OFF_JS.group(0) + r"""
+OUT.confirms = []; OUT.toasts = []; OUT.ran = [];
+const confirmAction = a => { OUT.confirms.push(a.title); return new Promise(() => {}); };
+const runOne = c => { OUT.ran.push(c.id); return 'ran'; }, thenable = x => !!(x && x.then), settleOne = () => {};
+const toast = m => { OUT.toasts.push(m); }, cliOf = () => '', noCli = () => true, asksFirst = () => false, refocus = () => {}, body = {};
+""" + shell_run + r"""
+var R = {}; let pending = false;
+const c = { id: 'routine.edit', label: 'Edit routine', risk: 'confirm', fields: () => [{ name: 'body' }],
+  when: () => pending ? 'a save of this routine is still pending' : true };
+const o = { id: 'cron:digest', type: 'job', label: 'digest' };
+runLive(c, o); R.on = OUT.confirms.length; pending = true; runLive(c, o); R.off = OUT.confirms.length; R.toasts = OUT.toasts;
+function run() { OUT.R = R; return JSON.stringify(OUT); }
+""")
+        result = subprocess.run([OSASCRIPT, "-l", "JavaScript", "-e", script], capture_output=True, text=True, timeout=60, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        R = json.loads(result.stdout)["R"]
+        self.assertEqual((R["on"], R["off"]), (1, 1))
+        self.assertEqual(R["toasts"], ["Edit routine is off: a save of this routine is still pending"])
+
+
 class TheFilterPick(unittest.TestCase):
     """sd:6254: the operator's Repo pick on Tasks did not work. A pick's summary grew with the picked name, so the control
     wrapped to the next line of the filter bar and its open menu left the pointer: the next click landed outside and closed

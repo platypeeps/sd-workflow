@@ -942,6 +942,10 @@
       .then(({ yes, from, values }) => { if (!yes) return; go(values); const a = document.activeElement; if (!a || a === body) refocus(from); });
   }
 
+  // A button, menu entry or palette entry drawn while its command was on runs it through here: one drawn before the
+  // command went off says why and opens nothing, so no editor takes text the command would refuse (Edit routine
+  // while a save is pending, sd:11887 class pass). A page's own commands.run keeps reading when() itself.
+  function runLive(c, o) { const off = offWhy(c, o); if (off) { toast(`${c.label} is off: ${off}`); return; } run(c, o); }
   // Proposal cards (chat writes). Approve is the confirmation; both approve and discard get Undo.
   // A card's approve button may carry data-done ("Draft created in Gmail") and data-undone ("Draft deleted").
   document.addEventListener('click', e => {
@@ -1026,14 +1030,14 @@
     if (e.key === 'Escape' || e.key === 'Tab') { e.preventDefault(); e.stopPropagation(); closeMenu(); return; }
     if (e.key === 'c') { e.preventDefault(); menuEl.querySelector('[data-menu-ask]').click(); return; }
     const c = menuObj && live(menuObj).find(x => x.key === e.key);
-    if (c) { e.preventDefault(); e.stopPropagation(); const o = menuObj; closeMenu(); run(c, o); }
+    if (c) { e.preventDefault(); e.stopPropagation(); const o = menuObj; closeMenu(); runLive(c, o); }
   });
   // menu:end
   document.addEventListener('click', e => {
     const m = e.target.closest('[data-menu-for]');
     if (m) { e.stopPropagation(); menuEl.hidden || menuObj?.id !== m.dataset.menuFor ? openMenu(m.dataset.menuFor, m) : closeMenu(); return; }
     const k = e.target.closest('[data-cmd][data-obj]');
-    if (k) { e.stopPropagation(); const o = OBJ.get(k.dataset.obj), c = REG.find(x => x.id === k.dataset.cmd); if (menuEl.contains(k)) closeMenu(); if (o && c) run(c, o); return; }
+    if (k) { e.stopPropagation(); const o = OBJ.get(k.dataset.obj), c = REG.find(x => x.id === k.dataset.cmd); if (menuEl.contains(k)) closeMenu(); if (o && c) runLive(c, o); return; }
     const op = e.target.closest('[data-menu-open]');
     if (op) { closeMenu(); document.dispatchEvent(new CustomEvent('shell:open', { detail: op.dataset.menuOpen })); return; }
     const ask = e.target.closest('[data-menu-ask]');
@@ -1248,7 +1252,7 @@
     if (o.dataset.pview) { viewShow(o.dataset.pview); return; }
     if (o.hasAttribute('data-chat')) { openChat(); if (palIn.value.trim()) send(palIn.value.trim()); return; }
     if (o.hasAttribute('data-capture')) return openCapture();
-    if (o.dataset.run) { const s = OBJ.get(selId), c = REG.find(x => x.id === o.dataset.run); return run(c, s); }
+    if (o.dataset.run) { const s = OBJ.get(selId), c = REG.find(x => x.id === o.dataset.run); return runLive(c, s); }
     extra[+o.dataset.cmd]?.run?.();
   }
   function openPal() { closeMenu(); buildPal(); palIn.value = ''; palFilter(); modal(pal, palIn); }
@@ -1778,7 +1782,9 @@
   keys.addEventListener('keydown', e => { if (e.key === '?') { e.preventDefault(); keys.close(); } });
   let chord = 0;
   document.addEventListener('keydown', e => {
-    if ((e.metaKey || e.ctrlKey) && e.key === 'k') { e.preventDefault(); pal.open ? pal.close() : openPal(); return; }
+    // Over another open dialog Cmd-K opens nothing: a command run from the palette reuses the one confirm dialog, and
+    // a page it goes to unloads this one; either dropped an open editor's text (sd:11887 class pass).
+    if ((e.metaKey || e.ctrlKey) && e.key === 'k') { e.preventDefault(); if (pal.open) pal.close(); else if (!document.querySelector('dialog[open]')) openPal(); return; }
     // Esc does one thing: close the topmost overlay (help, action menu, the pane as a bottom sheet, the rail menu), else clear
     // the page's filter through PAGE_LIST.clear(). The docked pane is not an overlay, so a wide Esc goes to the filter.
     if (e.key === 'Escape') {
