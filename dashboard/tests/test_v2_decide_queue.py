@@ -135,12 +135,16 @@ await window.decideQueue.load(); await flush(); await flush(); R.read = OUT.gets
         self.assertEqual(out["R"]["read"], ["/api/tasks", f"/api/tasks/{self.old}"])
 
     def test_promote_and_park_post_the_edit_route_and_undo_reverses_each(self):
-        out = self.run_page(f"""shellRun(cmd('idea.promote'), C.get('idea:{self.old}')); await flush();
+        out = self.run_page(f"""FIELD_VALUES = {{ repo: '/repos/example', check: 'make test passes' }};
+shellRun(cmd('idea.promote'), C.get('idea:{self.old}')); await flush();
 await OUT.toasts[OUT.toasts.length - 1].undo(); await flush(); await flush();
 shellRun(cmd('idea.park'), C.get('idea:{self.new}')); await flush();
 await OUT.toasts[OUT.toasts.length - 1].undo(); await flush();""")
         bodies = [(path, {k: v for k, v in body.items() if k != "revision"}) for path, body, _ in out["posts"]]
-        self.assertEqual(bodies[:2], [(f"/api/items/{self.old}", {"kind": "task"}), (f"/api/items/{self.old}", {"kind": "idea"})])
+        self.assertEqual(bodies[:2], [
+            (f"/api/items/{self.old}", {"kind": "task", "repo": "/repos/example",
+                                        "body": "Write the whole idea down.\n\nAcceptance criteria:\n- make test passes"}),
+            (f"/api/items/{self.old}", {"kind": "idea", "repo": None, "body": "Write the whole idea down."})])
         self.assertEqual(bodies[2][0], f"/api/items/{self.new}")
         # The edit route parks by status (sd:11275): it takes `parked`, true or false, and no `parked_at`.
         self.assertEqual(bodies[2:4], [(f"/api/items/{self.new}", {"parked": True}),
@@ -159,7 +163,7 @@ await OUT.toasts[OUT.toasts.length - 1].undo(); await flush();""")
         plain = self.run_page(f"const o = C.get('idea:{self.old}'); R.off = [C.offWhy(cmd('idea.promote'), o), C.offWhy(cmd('idea.promote-linked'), o)];")
         self.assertEqual(plain["R"]["off"], ["", "it has no repository: Promote moves it"])
         self.doc = tasks_screen.document(self.connection, now=NOW)
-        out = self.run_page(f"""const o = C.get('idea:{self.old}');
+        out = self.run_page(f"""const o = C.get('idea:{self.old}'); FIELD_VALUES = {{ check: 'make test passes' }};
 R.off = [C.offWhy(cmd('idea.promote'), o), C.offWhy(cmd('idea.promote-linked'), o)];
 R.said = cmd('idea.promote-linked').consequence(o); R.undo = typeof cmd('idea.promote-linked').undo;
 R.keys = [cmd('idea.promote').key, cmd('idea.promote-linked').key];
@@ -170,7 +174,10 @@ shellRun(cmd('idea.promote-linked'), o); await flush(); await flush();""")
         self.assertEqual(r["undo"], "undefined")
         self.assertIn("no Undo", r["said"])
         self.assertEqual(out["confirms"], ["idea.promote-linked"])
-        self.assertEqual([{k: v for k, v in body.items() if k != "revision"} for _, body, _ in out["posts"]], [{"kind": "task"}])
+        # The idea's own repository is typed in already (sd:11219).
+        self.assertEqual([{k: v for k, v in body.items() if k != "revision"} for _, body, _ in out["posts"]],
+                         [{"kind": "task", "repo": checkout,
+                           "body": "Write the whole idea down.\n\nAcceptance criteria:\n- make test passes"}])
         self.assertEqual(out["toasts"][-1], [f"Promoted to a task · #{self.old} The oldest idea", False])
         # The library's rule this follows: no single edit makes the task an idea with its repository.
         workflow.edit_item(self.connection, self.old, {"kind": "task"}, who="test")
@@ -180,7 +187,8 @@ shellRun(cmd('idea.promote-linked'), o); await flush(); await flush();""")
 
     def test_every_act_on_the_queues_is_one_write(self):
         """The class, held: each run and each Undo on Ideas and Followups posts once, so none can stop half done."""
-        out = self.run_page(f"""const acts = [['idea.promote', 'idea:{self.old}'], ['idea.park', 'idea:{self.new}'],
+        out = self.run_page(f"""FIELD_VALUES = {{ repo: '/repos/example', check: 'make test passes' }};
+const acts = [['idea.promote', 'idea:{self.old}'], ['idea.park', 'idea:{self.new}'],
   ['idea.decline', 'idea:{self.new}'], ['followup.done', 'followup:{self.mine}'], ['followup.snooze', 'followup:{self.late}']];
 R.counts = [];
 for (const [id, key] of acts) {{
@@ -189,6 +197,44 @@ for (const [id, key] of acts) {{
 }}""")
         self.assertEqual([c for c in out["R"]["counts"] if c[2] != 1], [])
         self.assertEqual(len(out["R"]["counts"]), 10)
+
+    def test_promote_asks_the_repository_and_acceptance_check_and_makes_a_build_ready_task(self):
+        """sd:11219: Promote asks which repository and what acceptance check inline; OK stays off until both are given,
+        and one edit makes the idea a task in that repository whose description ends in its acceptance criteria, as
+        the build brief reads them. The library takes that edit whole, and its Undo, also one edit, puts the idea back."""
+        checkout = self.repo("/repos/example")
+        self.connection.commit()
+        out = self.run_page(f"""window.shell.repos = () => Promise.resolve([{{ path: '{checkout}', name: 'example' }}]);
+await window.decideQueue.load(); await flush();
+const o = C.get('idea:{self.old}'), fs = cmd('idea.promote').fields(o);
+R.fields = fs.map(f => [f.name, !!f.required, (f.options || []).map(x => x.value)]);
+FIELD_VALUES = {{ repo: '{checkout}', check: '' }}; shellRun(cmd('idea.promote'), o); await flush();
+R.refused = OUT.toasts.map(t => t.msg); R.posted = OUT.posts.length;
+FIELD_VALUES = {{ repo: '{checkout}', check: 'make test passes with 0 failures' }};
+R.cli = cmd('idea.promote').cli(o, FIELD_VALUES);
+shellRun(cmd('idea.promote'), o); await flush(); await flush();""")
+        r = out["R"]
+        self.assertEqual(r["fields"], [["repo", True, ["", checkout]], ["check", True, []]])
+        self.assertEqual(r["posted"], 0, "an empty acceptance check runs nothing")
+        self.assertIn("Acceptance check", r["refused"][0])
+        self.assertIn(f"--kind task --belongs-to '{checkout}' --body", r["cli"])
+        [(path, body, _)] = out["posts"]
+        self.assertEqual(path, f"/api/items/{self.old}")
+        state = workflow.edit_item(self.connection, self.old, {k: v for k, v in body.items() if k != "revision"},
+                                   who="operator", expected_revision=body["revision"])
+        self.assertEqual((state["item"]["kind"], state["item"]["repo"]), ("task", checkout))
+        self.assertEqual(json.loads(state["item"]["body"])["text"],
+                         "Write the whole idea down.\n\nAcceptance criteria:\n- make test passes with 0 failures")
+        back = workflow.edit_item(self.connection, self.old, {"kind": "idea", "repo": None, "body": "Write the whole idea down."},
+                                  who="operator")
+        self.assertEqual((back["item"]["kind"], back["item"]["repo"], json.loads(back["item"]["body"])["text"]),
+                         ("idea", None, "Write the whole idea down."))
+
+    def test_promote_waits_on_the_cards_description(self):
+        """sd:11219: Promote writes the card's description with the check appended, so it is off until that is read."""
+        del self.details[str(self.old)]
+        out = self.run_page(f"R.off = C.offWhy(cmd('idea.promote'), C.get('idea:{self.old}'));")
+        self.assertEqual(out["R"]["off"], f"#{self.old}'s description is still being read")
 
     def test_a_vault_row_offers_none_of_the_three(self):
         row = next(r for r in self.doc["rows"] if r["id"] == self.old)
