@@ -5026,10 +5026,9 @@ class EnqueuePrechecks(SharedQueue):
             entry = sd_lane.enqueue_entry(tree, 1, "fix: t", self.body, self.environ, claim="deliver")
         self.assertEqual(entry["status"], "pending")
 
-    def test_an_origin_catch_up_that_merges_main_cleanly_is_queued(self) -> None:
-        """Review of sd:12837: the lane prepares origin/<branch> when it is prepare's catch-up of the head,
-        and merges main into that tip from the newer merge base. Main made the branch's change (M1), then
-        moved on (M2): the head conflicts with M2, its catch-up does not."""
+    def crossed(self, *, pushed: bool, checked_out: bool) -> tuple[pathlib.Path, str, str]:
+        """A head that conflicts with origin/main while its catch-up does not: main made the branch's
+        change (M1), the catch-up merged that, then main moved on (M2). `(tree, head, catch-up)`."""
         tree = self.worktree("topic")
         (tree / "shared.txt").write_text("h\n", encoding="utf-8")
         git(tree, "add", "shared.txt")
@@ -5039,19 +5038,90 @@ class EnqueuePrechecks(SharedQueue):
         git(self.tmp, "clone", "-q", str(self.origin), str(other))
         git(other, "config", "user.email", "t@example.test")
         git(other, "config", "user.name", "t")
+        caught = ""
         for text, message in (("h\n", "main makes the same change"), ("h2\n", "main moves on")):
             (other / "shared.txt").write_text(text, encoding="utf-8")
             git(other, "add", "shared.txt")
             git(other, "commit", "-q", "-m", message)
-            if text == "h\n":
-                git(other, "push", "-q", "origin", "main")
+            git(other, "push", "-q", "origin", "main")
+            if not caught:
                 git(tree, "fetch", "-q", "origin")
                 git(tree, "merge", "-q", "--no-ff", "-m", "Merge origin/main", "origin/main")
-                git(tree, "push", "-q", "origin", "HEAD:refs/heads/topic")
-                git(tree, "reset", "-q", "--hard", head)
-        git(other, "push", "-q", "origin", "main")
+                caught = git(tree, "rev-parse", "HEAD")
+                if pushed:
+                    git(tree, "push", "-q", "origin", "HEAD:refs/heads/topic")
+                if not checked_out:
+                    git(tree, "reset", "-q", "--hard", head)
+        return tree, head, caught
+
+    def lane_host(self, here: Any) -> None:
+        """Whether this host runs the lane: True, False, or an exception for a host that cannot be read."""
+        patcher = mock.patch.object(sd_lane.sd_lib, "hosts_lane",
+                                    **({"side_effect": here} if isinstance(here, Exception) else {"return_value": here}))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_another_hosts_lane_starts_from_the_origin_catch_up(self) -> None:
+        """Review of sd:12837: a lane on another host prepares origin/<branch>, here prepare's catch-up of
+        the head, and merges main into that tip: the head conflicts with main, the tip does not."""
+        self.lane_host(False)
+        tree, head, _ = self.crossed(pushed=True, checked_out=False)
         entry = sd_lane.enqueue_entry(tree, 1, "fix: t", self.body, self.environ, claim="deliver")
         self.assertEqual((entry["status"], entry["expected_head"]), ("pending", head))
+
+    def test_this_hosts_lane_starts_from_the_worktree_not_the_origin_catch_up(self) -> None:
+        """Round 3: this host's runner prepares the entry's own worktree (`checkout_for`), at the head; an
+        unreviewed catch-up on origin is never merged there, so its clean merge approves nothing."""
+        self.lane_host(True)
+        tree, _, _ = self.crossed(pushed=True, checked_out=False)
+        refused = self.refused(tree)
+        self.assertEqual(refused.code, sd_lane.MERGE_CONFLICT)
+        self.assertIn("shared.txt", str(refused))
+
+    def test_this_hosts_lane_starts_from_a_catch_up_checked_out_in_the_worktree(self) -> None:
+        """Round 3: the worktree at prepare's catch-up of the queued head is what the runner prepares
+        (`at_head`), on origin or not: main merges into it cleanly, so the entry queues."""
+        self.lane_host(True)
+        tree, head, _ = self.crossed(pushed=False, checked_out=True)
+        entry = sd_lane.enqueue_entry(tree, 1, "fix: t", self.body, self.environ, claim="deliver", expected_head=head)
+        self.assertEqual((entry["status"], entry["expected_head"]), ("pending", head))
+
+    def test_a_reviewed_catch_up_the_worktree_lacks_is_merged_back_first(self) -> None:
+        """Round 3: prepare merges back a reviewed catch-up the worktree dropped (sd:4925), a fast-forward
+        here, before it merges main; the probe starts from it as prepare does."""
+        self.lane_host(True)
+        tree, head, caught = self.crossed(pushed=True, checked_out=False)
+        import sd_db
+        from sd_db import ship
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            key = ship.receipt_key("example/pack", "topic", 1)
+            ship.save(connection, key, ship.read(connection, key)[0],
+                      {"repository": "example/pack", "branch": "topic", "item": 1, "phase": "reviewed",
+                       "head": caught, "passes": [{"head": caught}]})
+        finally:
+            connection.close()
+        entry = sd_lane.enqueue_entry(tree, 1, "fix: t", self.body, self.environ, claim="deliver")
+        self.assertEqual((entry["status"], entry["expected_head"]), ("pending", head))
+
+    def test_a_lane_host_that_cannot_be_read_refuses_only_what_every_start_conflicts_on(self) -> None:
+        """Round 3: with the lane host unknown either start may run; one that merges main queues the entry,
+        and the lane decides."""
+        self.lane_host(RuntimeError("lane host unread"))
+        tree, head, _ = self.crossed(pushed=True, checked_out=False)
+        entry = sd_lane.enqueue_entry(tree, 1, "fix: t", self.body, self.environ, claim="deliver")
+        self.assertEqual((entry["status"], entry["expected_head"]), ("pending", head))
+
+    def test_a_rebase_repository_still_fetches_the_base_the_later_checks_read(self) -> None:
+        """Round 3: the rebase skip returned before the fetch, so the line, convention and citation
+        checks read a stale or missing origin/main."""
+        tree, _ = self.committed("topic", "fix: fine")
+        git(self.repo, "update-ref", "-d", "refs/remotes/origin/main")
+        with mock.patch.object(sd_lane.sd_lib, "repo_declaration",
+                               lambda root, kind, environ=None: {"merge_method": "rebase"} if kind == "policy" else None):
+            entry = sd_lane.enqueue_entry(tree, 1, "fix: t", self.body, self.environ, claim="deliver")
+        self.assertEqual(entry["status"], "pending")
+        self.assertTrue(git(self.repo, "rev-parse", "--verify", "refs/remotes/origin/main"))
 
     def test_a_catch_up_that_still_conflicts_is_refused(self) -> None:
         """The catch-up tip is probed, not passed: one that conflicts with main too refuses."""
