@@ -5289,6 +5289,35 @@ roles:
         self.assertEqual(self.connection.execute("SELECT COUNT(*) FROM state WHERE key = ?", (key,)).fetchone()[0], 0)
         self.assertEqual(self.cli("reconcile").returncode, 3, "a second reconcile finds no receipt")
 
+    def test_only_the_reconcile_verb_drops_a_receipt_with_no_merge_in_flight(self):
+        """Review of build/sd-3206 (bin/sd-ship:3876): prepare and merge call `reconcile()` to record a merge,
+        and a merge dispatched or a train joined is in flight, so none of them drops a receipt: only the
+        `reconcile` verb does, on a receipt with neither. Each case is otherwise droppable."""
+        self.prepare()
+        key = self.operation("reconcile").key
+        revision, state = receipts.read(self.connection, key)
+        old = {**state, "binding_manifest": {"schema": 1}}
+        self.remote.pull(1).state, self.remote.pull(1).closed_at = "CLOSED", "2026-01-01T00:00:00Z"
+
+        def aged(**fields):
+            current = receipts.read(self.connection, key)[0]
+            receipts.save(self.connection, key, current, {**old, **fields})
+            self.connection.execute("UPDATE state SET timestamp = '2026-01-01T00:00:00+00:00' WHERE key = ?", (key,))
+            self.connection.commit()
+
+        for command in (("prepare",), ("merge", "--expected-head", state["reviewed_head"]), ("observe",)):
+            aged()
+            self.assertFalse(self.operation(*command).drop_closed(), f"{command[0]} never drops")
+        for fields in ({"phase": "merge_dispatch"}, {"phase": "merged"}, {"train_commit": "a" * 40}):
+            aged(**fields)
+            self.assertFalse(self.operation("reconcile").drop_closed(), f"{fields} is a merge in flight")
+        aged(phase="merge_dispatch")
+        with self.assertRaises(ship.Refusal):
+            self.operation("prepare").prepare()
+        self.assertNotEqual(receipts.read(self.connection, key), (0, {}), "a retried prepare keeps the receipt")
+        aged()
+        self.assertTrue(self.operation("reconcile").drop_closed(), "the reconcile verb drops it")
+
     def test_old_shape_reads_a_missing_manifest_as_old_only_after_a_review_dispatch(self):
         """Review of build/sd-3206, round 5: only a review dispatch stores `binding_manifest`, so a current
         receipt that skipped review (`review_skipped`, `empty_diff`) has none and is not old-shape."""

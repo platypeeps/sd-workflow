@@ -3804,6 +3804,11 @@ class Ship(SharedReview):
         sd_lib.import_sd_db()  # main() resolved it already; this keeps the gateway's order visible here
         from sd_db import retention
 
+        # Only the `reconcile` verb drops: prepare and merge call `reconcile()` to record a merge, and a
+        # merge dispatched or a train joined is in flight (review of build/sd-3206, bin/sd-ship:3876).
+        if (self.args.command != "reconcile" or self.state.get("phase") in ("merged", "merge_dispatch")
+                or self.state.get("train_commit")):
+            return False
         reference = self.state.get("pull_request") or self.state.get("opened_pull_request")
         if not reference or not self.key.startswith("ship:") or not self.store.old_shape(self.state):
             return False
