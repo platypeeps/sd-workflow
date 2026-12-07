@@ -335,6 +335,23 @@ class FixReviewTests(ReviewFixture):
         subprocess.run(["git", "checkout", "-q", "topic"], cwd=root, check=True, env=clean_environment())
         return root, reviewed, report
 
+    def test_a_catch_up_finding_main_already_has_is_judged_on_main(self):
+        """sd:12714: a catch-up verification reads main's edit to a branch file; a defect there that main already
+        has is asked about at the main merge base and, where git shows the line untouched since, blocks nothing."""
+        root, reviewed, _report = self.merge_only_setup()
+        subprocess.run(["git", "merge", "-q", "--no-ff", "-m", "Merge main", "main"], cwd=root, check=True,
+                       env=clean_environment())
+        subject = sd_review.resolve_subject(root, "branch", base=reviewed, verify=True)
+        self.assertIsNotNone(subject.delta)
+        self.assertIn(f"commit {subject.main_base}, the merge base", sd_review.base_ask(subject))
+        check = sd_review.base_check(root, subject, {"local"})
+        self.assertIs(check({"path": "shared.txt", "line": 12, "backend": "local", "base": "has"}), True,
+                      "main's own line in the merge delta was judged the branch's")
+        self.assertIs(check({"path": "shared.txt", "line": 1, "backend": "local", "base": "has"}), False)
+        plain = sd_review.resolve_subject(root, "branch", base=reviewed)  # not a catch-up delta: still nothing holds
+        self.assertIs(sd_review.base_check(root, plain, {"local"})({"path": "shared.txt", "line": 12,
+                                                                    "backend": "local", "base": "has"}), False)
+
     def test_a_merge_that_adds_its_own_edit_is_read_by_both(self):
         """Review of sd:12661: code a merge commit adds past git's clean merge is the branch's own change,
         so the head is not merge-only and both primaries read it."""

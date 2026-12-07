@@ -389,8 +389,8 @@ def _main_base(root: pathlib.Path) -> str:
 
 def _judged(subject: Subject) -> bool:
     """Whether the reader's diff starts at the main merge base: a fix pass's `--base` or the worktree's HEAD
-    shows another diff, so a `has` there was judged on it, not on main (sd:10892 round 4)."""
-    return bool(subject.main_base) and subject.base == subject.main_base
+    shows another diff, so a `has` there was judged on it, not on main (sd:10892 round 4); a catch-up delta from main's fork reads main's edits too (sd:12714)."""
+    return bool(subject.main_base) and subject.main_base in (subject.base, (subject.delta or {}).get("fork"))
 
 
 def base_ask(subject: Subject) -> str:
