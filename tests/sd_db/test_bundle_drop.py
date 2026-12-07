@@ -17,7 +17,7 @@ from pathlib import Path
 from unittest import mock
 
 from sd_db import build, build_run, operations, paths, runner, workflow, writes
-from sd_db.writes import create_build, record_state, upsert_repo
+from sd_db.writes import add_note, create_build, record_state, upsert_repo
 
 from tests.clean_env import GIT_ISOLATION
 
@@ -1674,27 +1674,30 @@ class DropHubFallback(Repo):
         self.assertEqual(self.statuses(items), ["blocked"] * 3)
 
 
-class DropLaneFailed(Repo):
-    """sd:12294: a bundle whose lane entry failed ends with its lead build `done`, and the drop refused it as
-    "the bundle ended done", so a lead could not split a bundle after a lane round. It drops now, and hands the
-    failed entry back, as Fix does, so a lane Retry of it cannot merge the dropped item's work."""
+class LaneFailedRepo(Repo):
+    """A three-item bundle whose lane entry ended: the fixture of the lane-failed drop cases."""
 
-    def lane_failed_bundle(self, status="failed"):
+    def lane_failed_bundle(self, status="failed", *, cited=3, asked=False, named=False):
+        """Three items built on one branch, enqueued, its lane entry ended `status`. `cited`: how many of them a
+        commit cites; `asked`: the third asks a question first, so the enqueue blocks it; `named`: the entry
+        names the lead and closes the others, as `sd-ship` writes one."""
         items = [self.item(repo=str(self.repo)) for _ in range(3)]
         build.queue(self.db, items, who="operator")
         run = self.claim()
         work = Path(run["work_path"])
         git(self.repo, "worktree", "add", "-q", "-b", run["branch"], str(work), "origin/main")
-        for item, name in zip(items, ("a.txt", "b.txt", "c.txt"), strict=True):
+        for item, name in list(zip(items, ("a.txt", "b.txt", "c.txt"), strict=True))[:cited]:
             self.commit(work, name, f"{name}\n", f"feat: {name}\n\nCloses: sd:{item}")
-        self.assertTrue(build.enqueued(self.db, run["id"]))
-        self.entry(run["branch"], status)
+        if asked:
+            add_note(self.db, items[2], "question", "Which?\nOption: A (Recommended)\nOption: B")
+        self.assertTrue(build.enqueued(self.db, run["id"], None if cited == 3 else items[:cited]))
+        self.entry(run["branch"], status, *((items[0], items[1:]) if named else ()))
         read = dict(self.db.execute("SELECT * FROM runner_run WHERE id = ?", (run["id"],)).fetchone())
         self.assertTrue(build.lane_failed(self.db, read, "lane entry e1 failed: gate failed"))
         return items, run
 
-    def entry(self, branch, status):
-        body = {"id": "e1", "item": 0, "closes": [], "status": status, "branch": branch}
+    def entry(self, branch, status, item=0, closes=()):
+        body = {"id": "e1", "item": item, "closes": list(closes), "status": status, "branch": branch}
         with self.db:
             self.db.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
                             ("lane:v1:example/repo:e1", build.clock(), json.dumps(body)))
@@ -1702,6 +1705,12 @@ class DropLaneFailed(Repo):
     def newest(self):
         return json.loads(self.db.execute("SELECT body FROM state WHERE key = 'lane:v1:example/repo:e1' "
                                           "ORDER BY id DESC LIMIT 1").fetchone()[0])
+
+
+class DropLaneFailed(LaneFailedRepo):
+    """sd:12294: a bundle whose lane entry failed ends with its lead build `done`, and the drop refused it as
+    "the bundle ended done", so a lead could not split a bundle after a lane round. It drops now, and hands the
+    failed entry back, as Fix does, so a lane Retry of it cannot merge the dropped item's work."""
 
     def test_a_member_drops_out_of_a_lane_failed_bundle_and_hands_the_entry_back(self):
         items, run = self.lane_failed_bundle()
@@ -1727,3 +1736,97 @@ class DropLaneFailed(Repo):
         self.assertEqual(self.files(new), ["README", "b.txt", "c.txt"])
         self.assertEqual(self.statuses(items), ["ready"] * 3)
         self.assertEqual(self.newest()["status"], "cancelled")
+
+
+class DropMemberReads(LaneFailedRepo):
+    """Class pass of pack sd:12143 (lane review of build/sd-3059): how Drop reads a bundle's members. Each read
+    takes an item's status under its park (`_under_parks`, sd:11275), a lane-failed bundle keeps the members Fix
+    sends back (`_send_back_candidates`), a done lead's own close does not hide its entry, and a member set aside
+    keeps its question's hold."""
+
+    def cancelled_bundle(self):
+        items = [self.item(repo=str(self.repo)) for _ in range(3)]
+        build.queue(self.db, items, who="operator")
+        run = self.claim()
+        work = Path(run["work_path"])
+        git(self.repo, "worktree", "add", "-q", "-b", run["branch"], str(work), "origin/main")
+        for item, name in zip(items, ("a.txt", "b.txt", "c.txt"), strict=True):
+            self.commit(work, name, f"{name}\n", f"feat: {name}\n\nCloses: sd:{item}")
+        build.write(self.db, run["id"], supervisor_pid=4242, supervisor_pgid=4242, supervisor_start=START)
+        build.end(self.db, run["id"], "cancelled", "operator cancelled")
+        build.reap(self.db, probe=Probe(alive=False, group=False), kill=Kill(self.db))
+        return items, run
+
+    def hand_park(self, item, status):
+        self.db.execute("UPDATE item SET status = 'parked', fields = json_set(COALESCE(fields, '{}'), '$.park', "
+                        "json_object('from', ?, 'at', '2026-12-04T00:00:00+00:00', 'hand', "
+                        "'Parked by operator')) WHERE id = ?", (status, item))
+
+    def park_from(self, item):
+        return tuple(self.db.execute("SELECT status, json_extract(fields, '$.park.from') FROM item WHERE id = ?",
+                                     (item,)).fetchone())
+
+    def test_a_member_parked_from_planning_stays_out_of_a_cancelled_bundle_drop(self):
+        """build.py:1323: the read took `parked` for a status that wants a build, kept the member, and the
+        queue refused the drop on its park."""
+        items, run = self.cancelled_bundle()
+        writes.transition(self.db, items[2], "planning", who="operator", unpark=True, reason="not now")
+        self.hand_park(items[2], "planning")
+        new = self.drop(run, items[1])
+        self.assertEqual(self.files(new), ["README", "a.txt"])
+        self.assertNotIn(f"sd:{items[2]}", self.closes(new))
+        self.assertEqual(self.park_from(items[2]), ("parked", "planning"))
+
+    def test_a_member_parked_from_planning_stays_out_of_a_lane_failed_drop(self):
+        items, run = self.lane_failed_bundle()
+        writes.transition(self.db, items[2], "planning", who="operator", unpark=True, reason="not now")
+        self.hand_park(items[2], "planning")
+        new = self.drop(run, items[1])
+        self.assertEqual(self.files(new), ["README", "a.txt"])
+        self.assertEqual(self.park_from(items[2]), ("parked", "planning"))
+
+    def test_a_member_back_from_planning_stays_out_of_a_lane_failed_drop(self):
+        """build.py:1276: a lane-failed bundle's rows stay `done` when a member goes to planning and back, so the
+        drop kept it and replayed its old commits. It keeps only what Fix would send back: in_progress members."""
+        items, run = self.lane_failed_bundle()
+        writes.transition(self.db, items[2], "planning", who="operator", unpark=True, reason="not now")
+        writes.transition(self.db, items[2], "ready", who="operator", unpark=True, reason="back")
+        new = self.drop(run, items[1])
+        self.assertEqual(self.files(new), ["README", "a.txt"])
+        self.assertNotIn(f"sd:{items[2]}", self.closes(new))
+        self.assertEqual(self.statuses(items[2:]), ["ready"])
+
+    def test_a_done_lead_drops_out_of_a_lane_failed_bundle_its_close_cancelled(self):
+        """build.py:1261: closing the lead cancels its failed entry (`cancel_done_lane`), and Drop read only a
+        failed or skipped one; a cancelled entry a lane Retry may still take is handed back too."""
+        items, run = self.lane_failed_bundle(named=True)
+        writes.transition(self.db, items[0], "done", who="operator", reason="landed by hand")
+        self.assertEqual(self.newest()["status"], "cancelled")
+        self.delivers(items[0], "a.txt", "a.txt\n")
+        lead = self.next_lead()
+        queued = DROP.drop_item(self.db, build, items[0], who="operator")
+        self.assertEqual([entry["item"] for entry in queued], items[1:])
+        new = Path(run["work_path"]).parent / f"repo-build-{lead}"
+        self.assertEqual(self.files(new), ["README", "a.txt", "b.txt", "c.txt"])
+        self.assertNotIn(f"sd:{items[0]}", self.closes(new))
+        self.assertIn("handed back to its builder by Drop", self.newest()["reason"])
+
+    def test_a_handed_back_entry_still_refuses_the_drop(self):
+        items, run = self.lane_failed_bundle()
+        entry = self.newest()
+        entry.update(status="cancelled", handed_back={"run": run["id"], "by": "operator", "at": build.clock()})
+        with self.db:
+            self.db.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
+                            ("lane:v1:example/repo:e1", build.clock(), json.dumps(entry)))
+        with self.assertRaisesRegex(DROP.DropRefused, "handed back"):
+            DROP.drop_item(self.db, build, items[1], who="operator")
+        self.unmade(run)
+
+    def test_a_member_whose_question_waits_stays_parked_when_the_drop_sets_it_aside(self):
+        """build.py:1424: the enqueue blocked the third member on its open question, and the drop set it aside
+        ready and unparked, so auto-pickup built it before the operator answered. It parks, as Retry parks it."""
+        items, run = self.lane_failed_bundle(cited=2, asked=True)
+        self.assertEqual(self.statuses(items[2:]), ["blocked"])
+        self.drop(run, items[1])
+        self.assertEqual(self.park_from(items[2]), ("parked", "ready"))
+

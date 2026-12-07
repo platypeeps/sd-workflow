@@ -2835,6 +2835,17 @@ class Reap(Case):
         self.assertNotIn(queued[0]["id"], (lead, member))
         self.assertEqual(self.statuses(self.items), ["planning", "ready"])
 
+    def test_build_again_on_a_cancelled_bundle_whose_lead_is_parked_from_planning_presses_fresh(self):
+        """Class pass of pack sd:12143: the press read the lead's raw status, took `parked` for one that wants a
+        build, and routed the member into a Retry that reads under the park and refuses its planning lead."""
+        lead, member = self.cancelled_with_a_done_item(0, "planning")
+        self.db.execute("UPDATE item SET status = 'parked', fields = json_set(COALESCE(fields, '{}'), '$.park', "
+                        "json_object('from', 'planning', 'at', '2026-12-04T00:00:00+00:00', 'hand', "
+                        "'Parked by operator')) WHERE id = ?", (self.items[0],))
+        queued = build.queue_again(self.db, [self.items[1]], who="operator")
+        self.assertEqual([(entry["item"], entry["status"]) for entry in queued], [(self.items[1], "queued")])
+        self.assertNotIn(queued[0]["id"], (lead, member))
+
     def build_the_planning_one(self, planning):
         """Review of build/sd-1653: Build on a planning item of an ended bundle queued only the other item and
         left the selected one in planning. The press sets it ready first, as a fresh press does, and retries."""
