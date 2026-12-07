@@ -1256,6 +1256,21 @@ class DispositionTests(unittest.TestCase):
         self.assertIn("findings", caught.exception.details)
         self.assertIsNone(self.operation().state.get("review_carry_forward"))
 
+    def test_a_hot_items_cleared_rejection_carries_across_a_clean_merge_beside_the_branch(self):
+        """sd:12869: sd:11216 was hot, and its last pass cleared by a lead ruling. Each lane catch-up
+        merge of main was reviewed again, since a ruled pass kept the narrow carry, so the bundle hit
+        the 15-pass cap twice. A hot item's ruled pass carries across a clean merge as a clean pass
+        does; its rebuttal tests still run at the new head."""
+        self.rebutted_and_cleared()
+        self.remote.commit_on("main", "beside\n\nAuthored-with: human", files={"beside.py": "value = 1\n"})
+        with patch.object(sd_ship_review.SharedReview, "hot", return_value=True), \
+                patch.object(ship, "review_process", side_effect=AssertionError("re-reviewed a hot clean merge")):
+            self.assertEqual(self.prepare("--catch-up")["phase"], "ready_to_send")
+        state = self.operation().state
+        self.assertEqual(len(state["passes"]), 1, "the catch-up head is not reviewed again")
+        self.assertTrue(state["review_carry_forward"]["hotfix"])
+        self.assertEqual(state["review_clearance"]["kind"], "adjudicated")
+
     def test_a_rejection_does_not_carry_past_a_file_main_adds_beside_the_branch(self):
         """The same fence for `carry_rejections`: a fresh review's repeat is judged, not cleared by the old rebuttal."""
         self.main_brings_after_a_rebuttal({"beside.py": "value = 1\n"})
