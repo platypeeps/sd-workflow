@@ -654,6 +654,18 @@ class Enqueue(Lane):
         A; cleared in the order B, A, C the queue is the one before the marks."""
         self.assertEqual(self.mixed_marks(3, "+1 1=1 +0 +2 -1 -0 -2"), [(number, None) for number in range(3)])
 
+    def test_marks_saved_as_an_index_or_an_anchor_clear_back_to_the_queue(self) -> None:
+        """Round 5 of sd:12771's review: an index slot read as a position misplaced an entry whenever another mark
+        changed the hot lead since it was saved; mixed with a new mark, cleared in reverse order: [A, B, D, C].
+        An index is not read now; the entry comes back behind the entries the hub took before it."""
+        for steps in ("+3 3=3 +2 2=3 -3 -2", "+3 +2 2=3 -3 -2", "+3 +1 1=2 -3 -1", "+3 3=3 +1 +2 2=3 -3 -2 -1",
+                      "+3 3=3 +2 -3 -2", "+2 2=2 +3 -2 -3", "+1 1=1 +3 -1 -3", "+3 3=3 +1 -3 -1", "+1 1=1 +2 -1 -2",
+                      "+2 +1 1=1 -2 -1", "+3 3=3 +0 -3 -0", "+2 2=2 +0 -2 -0", "+0 +2 2=2 -0 -2",
+                      "+3 +2 2=3 -2 -3", "+2 2=2 +3 -3 -2", "+1 1=1 +3 3=3 +2 -3 -1 -2"):
+            with self.subTest(steps):
+                self.setUp()
+                self.assertEqual(self.mixed_marks(4, steps), [(number, None) for number in range(4)])
+
     def test_off_with_no_recorded_slot_places_the_entry_by_enqueue_order(self) -> None:
         """Round 5 of sd:12719: an entry marked before slots were recorded has none; Off keeps the earlier rule,
         behind the leading hot entries among ordinary work by the order the hub took the entries."""
@@ -13052,3 +13064,4 @@ class EnqueueFromBuild(SharedQueue):
 
 if __name__ == "__main__":
     unittest.main()
+

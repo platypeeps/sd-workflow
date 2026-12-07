@@ -68,9 +68,10 @@ class TheMark(Case):
 
 
 class TheSlot(Case):
-    def test_a_slot_saved_as_an_index_survives_a_second_promotion_and_off_reads_it(self):
+    def test_a_slot_saved_as_an_index_survives_a_second_promotion_and_off_reads_the_enqueue_order(self):
         """Review of sd:12771: `place_hot` replaced an index saved before the anchor with an anchor read from the
-        queue as it stands, so Off lost the slot. A later promotion keeps the first slot, whatever its form."""
+        queue as it stands, so Off lost the slot. A later promotion keeps it; Off reads no index, as it cannot
+        say which entries it counted, but puts the entry behind those the hub took before it."""
         rows: list[dict] = [{"id": name, "status": "pending", "position": number}
                             for number, name in enumerate("cab", 1)]
         entry = rows[2]
@@ -78,5 +79,5 @@ class TheSlot(Case):
         place_hot(rows, entry)
         self.assertEqual(entry["hotfix_slot"], 2)
         entry.pop("hotfix")
-        place_unmarked(rows, entry, {})
+        place_unmarked(rows, entry, {"a": 1, "b": 2, "c": 3})
         self.assertEqual([row["id"] for row in sorted(rows, key=lambda row: row["position"])], ["c", "a", "b"])

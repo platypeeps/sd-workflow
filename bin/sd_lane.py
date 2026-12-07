@@ -806,7 +806,7 @@ def add_entry(queue: Queue, entry: dict[str, Any],
         require_sd_db()
         from sd_db.workflow import place_marked  # noqa: PLC0415
 
-        place_marked(hub["connection"], entries, entry)
+        place_marked(hub["connection"], entries, entry, enqueue_order(hub["connection"], queue.repository))
         return entry
     return update(queue, append_last, read_mark)
 
