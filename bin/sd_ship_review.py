@@ -314,6 +314,7 @@ def hotfix_item(connection: Any, item: Any) -> bool:
     mark: the narrower carry and a full review are the safe answer."""
     if not isinstance(item, int) or isinstance(item, bool):
         return False
+    sd_lib.import_sd_db()
     from sd_db.workflow import item_hotfix  # noqa: PLC0415
 
     try:

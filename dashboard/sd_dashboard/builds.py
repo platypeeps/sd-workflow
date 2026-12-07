@@ -350,8 +350,7 @@ def hotfix_marks(connection, bundles: dict[int, list[int]]) -> dict[int, dict]:
     leads = [lead for lead in bundles if isinstance(lead, int)]
     found: dict[int, dict] = {}
     try:
-        rows = {row["id"]: row for row in connection.execute(
-            f"SELECT id, kind, fields FROM item WHERE id IN ({', '.join('?' for _ in leads)})", leads)} if leads else {}
+        rows = reads.items_by_ids(connection, leads)
         seen = reads.revisions(connection, list(rows)) if rows else {}
     except (SdDbError, sqlite3.Error) as failure:
         return {lead: {"item": lead, "off_reason": f"the item was not read: {failure}"} for lead in leads}

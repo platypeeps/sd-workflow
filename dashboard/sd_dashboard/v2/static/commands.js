@@ -521,7 +521,8 @@
     return html`<dt><label for="${id}">Hotfix</label>${hint ? hint('Hotfix', HOTFIX_HELP) : ''}</dt><dd>${hotfixSelect(id, mark, off, data)}</dd>`;
   }
   function hotfixSelect(id, mark, off, data = '', label = '') {
-    const { html } = window.markup, now = mark || 'off';
+    const { html } = window.markup;
+    const now = mark || 'off';
     return html`<select id="${id}" class="fld hotfix" data-hotfix="${now}"${label ? html` aria-label="${label}"` : ''}${data}${off ? html` disabled title="${off}"` : ''}>${
       HOTFIX.map(([v, name]) => html`<option value="${v}"${v === now ? html` selected` : v === 'super' ? html` disabled title="${SUPER_OFF}"` : ''}>${v === 'super' ? `${name} (not available yet)` : name}</option>`)}</select>`;
   }

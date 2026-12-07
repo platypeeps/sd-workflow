@@ -803,7 +803,8 @@ def add_entry(queue: Queue, entry: dict[str, Any],
             if row.get("item") == entry["item"] and TRAIN_SENT in row:
                 entry[TRAIN_SENT] = row.pop(TRAIN_SENT)
         entries.append(entry)
-        from sd_db.workflow import place_marked  # noqa: PLC0415 -- `read_mark` required sd_db
+        require_sd_db()
+        from sd_db.workflow import place_marked  # noqa: PLC0415
 
         place_marked(hub["connection"], entries, entry)
         return entry
