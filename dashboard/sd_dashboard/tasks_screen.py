@@ -163,6 +163,21 @@ def stale_idea(row, state: dict, *, now: str) -> bool:
     return current - max(parsed) >= timedelta(days=STALE_DAYS)
 
 
+def ideas_waiting(connection, *, now: str) -> int:
+    """How many ideas Decide's Ideas queue holds, as its tab counts them (`_decide_counts`): open, unparked, not
+    scheduled and not stale. Today's "to decide" line reads it (sd:11222) without the whole Tasks document: one read of
+    the ideas and one of their notes' times."""
+    rows = [row for row in reads.backlog_items(connection, now=now)
+            if row["kind"] in reads.IDEA_KINDS and row["status"] != "done" and not is_scheduled(row)]
+    if not rows:
+        return 0
+    notes: dict[int, list[dict]] = {row["id"]: [] for row in rows}
+    marks = ",".join("?" * len(notes))
+    for item, stamp in connection.execute(f"SELECT item, timestamp FROM note WHERE item IN ({marks})", list(notes)):
+        notes[item].append({"timestamp": stamp})
+    return sum(not stale_idea(row, {"item": dict(row), "notes": notes[row["id"]]}, now=now) for row in rows)
+
+
 def machine_filed(source, external_id) -> bool:
     """Whether an item's ref names a run that filed it (`MACHINE_REFS`), by its source part exactly (sd:11218)."""
     return source == "task-ref" and isinstance(external_id, str) and external_id.split(":", 1)[0] in MACHINE_REFS

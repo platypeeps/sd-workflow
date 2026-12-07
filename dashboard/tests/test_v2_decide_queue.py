@@ -499,3 +499,29 @@ class TheTodayLine(ScreenCase):
         [line] = [row for row in listed if row["id"] == "followups"]
         self.assertEqual(line["links"], [{"label": "I owe, overdue", "n": 2, "href": "/decide#view=followups"}])
         self.assertEqual(line["what"], "2 followups you owe are overdue")
+
+    def test_today_asks_five_ideas_a_day_and_counts_as_the_ideas_tab_does(self):
+        """sd:11222: Today's "to decide" line asks up to five ideas and links Decide's Ideas; its count is the tab's
+        (open, unparked, not stale), so the two agree. Fewer waiting asks that many; none waiting raises no line."""
+        self.assertEqual(now_screen.decide_rows(self.connection, NOW), [])
+        ideas = [create_item(self.connection, kind="idea", title=f"Idea {n}", status="planning") for n in range(8)]
+        workflow.edit_item(self.connection, ideas[0], {"parked": True}, who="operator")
+        stamp = "2026-01-01T00:00:00+00:00"
+        self.connection.execute("UPDATE item SET created_at = ?, updated_at = ? WHERE id = ?", (stamp, stamp, ideas[1]))
+        self.connection.execute("UPDATE note SET timestamp = ? WHERE item = ?", (stamp, ideas[1]))
+        workflow.change_status(self.connection, ideas[2], "done", who="operator")
+        self.connection.commit()
+        doc = tasks_screen.document(self.connection, now=NOW)
+        [line] = now_screen.decide_rows(self.connection, NOW)
+        self.assertEqual(doc["decide"]["ideas"], 5)
+        self.assertEqual(line["what"], "5 to decide today")
+        self.assertEqual(line["links"], [{"label": "Ideas", "n": 5, "href": "/decide#view=ideas"}])
+        for item in ideas[3:6]:
+            workflow.change_status(self.connection, item, "done", who="operator")
+        self.connection.commit()
+        [line] = now_screen.decide_rows(self.connection, NOW)
+        self.assertEqual((line["what"], line["detail"]), ("2 to decide today", "2 of 2 ideas wait on Decide"))
+        work = now_screen.work_rows(self.connection, NOW)
+        listed = now_screen.needs(now_screen.decide_rows(self.connection, NOW), work=work, live=set(), today=NOW[:10],
+                                  lanes=[], briefs=[])
+        self.assertEqual([row["id"] for row in listed if row["id"] == "decide-ideas"], ["decide-ideas"])

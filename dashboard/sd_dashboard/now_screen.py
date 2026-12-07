@@ -750,6 +750,31 @@ def triage_rows(connection: sqlite3.Connection) -> list[dict]:
              "detail": " \u00b7 ".join(f"{link['label']} {link['n']}" for link in links)}]
 
 
+#: How many ideas Today's line asks the operator to decide each day (sd:11222): the queue's first few, not all of it.
+DAILY_IDEAS = 5
+
+
+def decide_rows(connection: sqlite3.Connection, now: str) -> list[dict]:
+    """Today's "to decide" bar (sd:11222): up to `DAILY_IDEAS` ideas from Decide's queue, one row linking the Ideas tab.
+
+    The count is the tab's (`tasks_screen.ideas_waiting`), so the two agree; none waiting raises no row, and a read that
+    failed is a dark row, never an empty queue."""
+    from .tasks_screen import ideas_waiting
+
+    try:
+        waiting = ideas_waiting(connection, now=now)
+    except (SdDbError, sqlite3.Error, ValueError, TypeError, KeyError) as failure:
+        return [{**dark_row("queues", str(failure) or "the ideas could not be read"), "id": "dark:ideas",
+                 "what": "ideas not read for the to-decide line"}]
+    if not waiting:
+        return []
+    take = min(DAILY_IDEAS, waiting)
+    return [{"id": "decide-ideas", "kind": "triage", "rank": QUIET, "source": "queues",
+             "what": f"{take} to decide today",
+             "detail": f"{take} of {waiting} {'idea waits' if waiting == 1 else 'ideas wait'} on Decide",
+             "links": [{"label": "Ideas", "n": waiting, "href": "/decide#view=ideas"}]}]
+
+
 def needs(rows: list[dict], *, work: list[dict], live: set[int], today: str, lanes: list[dict],
           briefs: list[dict]) -> list[dict]:
     """Needs you (sd:5921): every fact that asks the operator to act, ranked in the bands, as one list.
@@ -1196,7 +1221,7 @@ def document(connection: sqlite3.Connection, *, now: str, fleet=None, jobs=None,
     stuck = stranded_rows(connection, now)
     # A stranded item is its own look row, not one of the quiet "in progress, no session" (pack sd:10167).
     held_items = {member["item"] for row in stuck for member in row.get("members") or [row] if member.get("item")}
-    listed = needs([*shown, *dark, *reports, *threads, *grills, *flaky_needs(flakes), *triage_rows(connection), *stuck],
+    listed = needs([*shown, *dark, *reports, *threads, *grills, *flaky_needs(flakes), *triage_rows(connection), *decide_rows(connection, now), *stuck],
                    work=[row for row in work if row.get("item") not in held_items], live=live, today=now[:10], lanes=queue.get("lanes") or [], briefs=reported["briefs"])
     summary = lane_summary(queue)
     motion(connection, active, queue.get("lanes") or [])
