@@ -544,6 +544,20 @@ class Enqueue(Lane):
         self.assertEqual(self.pending(), [(items[2], None), (items[0], None), (items[1], None)])
         self.assertNotIn("hotfix_slot", next(row for row in self.entries() if row["item"] == items[1]))
 
+    def test_clearing_two_overlapping_marks_in_reverse_order_restores_the_queue(self) -> None:
+        """sd:12771: A, B, C and D wait; D is marked Hot, then C; D is cleared, then C. The slot was an index, so
+        C went back to a stale one: [A, B, D, C]. Each mark keeps the ordinary entries ahead of it instead."""
+        items = self.register_items(4)
+        queue = self.store()
+        for number, item in enumerate(items):
+            sd_lane.add_entry(queue, {"id": f"p{number}", "status": "pending", "item": item, "branch": f"b{item}"})
+        self.mark_hot(items[3])
+        self.mark_hot(items[2])
+        self.assertEqual(self.pending(), [(items[3], "hot"), (items[2], "hot"), (items[0], None), (items[1], None)])
+        self.mark_hot(items[3], mark="off")
+        self.mark_hot(items[2], mark="off")
+        self.assertEqual(self.pending(), [(item, None) for item in items])
+
     def test_off_with_no_recorded_slot_places_the_entry_by_enqueue_order(self) -> None:
         """Round 5 of sd:12719: an entry marked before slots were recorded has none; Off keeps the earlier rule,
         behind the leading hot entries among ordinary work by the order the hub took the entries."""

@@ -163,7 +163,9 @@ def item_hotfix(item: Any) -> str | None:
     return mark if mark in HOTFIX_MARKS else None
 
 
-#: A hot entry's index among the pending entries just before its mark promoted it: Off puts it back there.
+#: The ids of the ordinary pending entries ahead of a hot entry just before its mark promoted it: Off puts it
+#: back behind the last of them still waiting. An anchor, not an index, which a second mark would make stale
+#: (sd:12771). An int, written before that, is read as no anchor.
 HOTFIX_SLOT = "hotfix_slot"
 #: The lane's entry keys, `sd_lane.KEY_PREFIX`: `lane:v1:<repository>:<entry id>`, one checkpoint row per change.
 LANE_PREFIX = "lane:v1:"
@@ -216,20 +218,22 @@ def place_marked(connection: sqlite3.Connection, entries: list[dict[str, Any]], 
         return
     if entry.get(HOTFIX):
         place_hot(entries, entry)
-    elif type(entry.get(HOTFIX_SLOT)) is int or (order is not None and entry.get("id") in order):
+    elif type(entry.get(HOTFIX_SLOT)) is list or (order is not None and entry.get("id") in order):
         place_unmarked(entries, entry, order or {})
 
 
 def place_unmarked(entries: list[dict[str, Any]], entry: dict[str, Any], order: dict[str, int]) -> None:
-    """Move pending `entry`, no longer hot, back to the index it held before its mark (`HOTFIX_SLOT`), behind the
-    leading hot entries; with none recorded, before the first ordinary entry the hub took after it (`order`).
+    """Move pending `entry`, no longer hot, back behind the last ordinary entry still waiting of those ahead of it
+    before its mark (`HOTFIX_SLOT`), or behind the leading hot entries when none waits; with no anchor recorded,
+    before the first ordinary entry the hub took after it (`order`).
     The pending positions stay the slots, as `place_hot` keeps them."""
     rows = _pending_order(entries)
     slots = [row.get("position") for row in rows]
     rows.remove(entry)
     lead = next((index for index, row in enumerate(rows) if not row.get(HOTFIX)), len(rows))
-    if type(left := entry.pop(HOTFIX_SLOT, None)) is int:
-        at = max(lead, min(left, len(rows)))
+    if type(ahead := entry.pop(HOTFIX_SLOT, None)) is list:
+        at = max([lead, *(index + 1 for index in range(lead, len(rows))
+                          if not rows[index].get(HOTFIX) and rows[index].get("id") in ahead)])
     else:
         mine = order[entry["id"]]
         at = next((index for index in range(lead, len(rows)) if not rows[index].get(HOTFIX)
@@ -249,10 +253,11 @@ def place_hot(entries: list[dict[str, Any]], entry: dict[str, Any]) -> None:
 
     The pending entries are reordered among their own positions, as `sd_lane.move` does; finished and running
     ones keep theirs. A hot entry an operator moved down no longer leads, so a later one goes ahead of it. The
-    first promotion records the index the entry left (`HOTFIX_SLOT`); a later one keeps it."""
+    first promotion records the ordinary entries ahead of it (`HOTFIX_SLOT`); a later one keeps them."""
     rows = _pending_order(entries)
     slots = [row.get("position") for row in rows]
-    entry.setdefault(HOTFIX_SLOT, rows.index(entry))
+    if type(entry.get(HOTFIX_SLOT)) is not list:
+        entry[HOTFIX_SLOT] = [row.get("id") for row in rows[:rows.index(entry)] if not row.get(HOTFIX)]
     rows.remove(entry)
     lead = next((index for index, row in enumerate(rows) if not row.get(HOTFIX)), len(rows))
     rows.insert(lead, entry)
