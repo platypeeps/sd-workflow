@@ -698,6 +698,21 @@ def publish_git(root: pathlib.Path, *args: str) -> subprocess.CompletedProcess[s
         return None
 
 
+def declared_base(tree: pathlib.Path) -> str | None:
+    """The row's `policy.base` for `tree`, or None when it declares none (sd:12894); an unread row raises."""
+    try:
+        return sd_lib.policy_base(tree)
+    except sd_lib.ConfigError as error:
+        raise LaneError(f"the repository's policy was not read, so its base branch is unknown: {error}; "
+                        "nothing moved", code=HUB_UNAVAILABLE) from None
+
+
+def lane_base(tree: pathlib.Path) -> str:
+    """The branch the lane lands onto: `policy.base`, else `origin/HEAD` as `tree` holds it; "" for neither."""
+    return declared_base(tree) or \
+        (lane_git(tree, "symbolic-ref", "--short", "refs/remotes/origin/HEAD") or "").removeprefix("origin/")
+
+
 def publish_head(root: pathlib.Path, branch: str, head: str,
                  check: Callable[[str], None] | None = None,
                  ahead: Callable[[str], str | None] = lambda tip: None) -> str | None:
@@ -742,7 +757,7 @@ def publish_head(root: pathlib.Path, branch: str, head: str,
     if default is None:
         raise LaneError(f"Cannot tell whether {branch} is origin's default branch: origin advertised no HEAD branch. "
                         "Nothing was queued or pushed; retry when origin answers.", code=PUBLISH_UNKNOWN)
-    if branch == default:
+    if branch in (default, declared_base(root)):  # the declared base takes pull requests only too (sd:12894)
         return DEFAULT_BRANCH
     if check is not None:
         check(default)
@@ -991,8 +1006,7 @@ def from_build(root: pathlib.Path, build_id: int, environ: dict[str, str],
     title = title.strip()
     if not title or "\n" in title:
         raise LaneError(f"the title at {title_file} is empty or more than one line")
-    base = (lane_git(worktree, "symbolic-ref", "--short", "refs/remotes/origin/HEAD") or "origin/main")
-    base = base.removeprefix("origin/")
+    base = lane_base(worktree) or "main"
     import sd_ship_body  # noqa: PLC0415
     commits = unreverted(worktree, head, branch_commits(worktree, base, head,
                                                         imported(worktree, base, head, environ)), base)
@@ -3631,9 +3645,12 @@ def predict(ahead: list[dict[str, Any]], following: dict[str, Any], deadline: fl
     for row, whose in [*((row, f"sd:{row['item']}'s") for row in ahead), (following, "its")]:
         if lane_git(pathlib.Path(row["worktree"]), "rev-parse", "HEAD") != row["expected_head"]:
             return {"skipped": f"{whose} worktree's HEAD moved from the queued head"}
-    remote = lane_git(root, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD") or ""
-    branch = remote.removeprefix("refs/remotes/origin/")
-    if not branch or branch == remote:
+    try:
+        branch = lane_base(root)
+    except LaneError as error:
+        return {"skipped": str(error)}
+    remote = f"refs/remotes/origin/{branch}"
+    if not branch:
         return {"skipped": "origin/HEAD names no base branch"}
     if scratch_git(root, "fetch", "--quiet", "--no-tags", "origin", f"refs/heads/{branch}:{remote}") is None:
         return {"skipped": f"origin/{branch} could not be fetched"}
@@ -3882,9 +3899,12 @@ def train_stack(members: list[dict[str, Any]], deadline: float = math.inf) -> di
         return {"skipped": OUT_OF_BUDGET}
     import sd_gate_receipts  # noqa: PLC0415 -- the declaration reader loads only for a train
     root = pathlib.Path(members[0]["worktree"])
-    remote = lane_git(root, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD") or ""
-    branch = remote.removeprefix("refs/remotes/origin/")
-    if not branch or branch == remote or scratch_git(
+    try:
+        branch = lane_base(root)
+    except LaneError as error:
+        return {"skipped": str(error)}
+    remote = f"refs/remotes/origin/{branch}"
+    if not branch or scratch_git(
             root, "fetch", "--quiet", "--no-tags", "origin", f"refs/heads/{branch}:{remote}") is None:
         return {"skipped": "origin/HEAD could not be fetched"}
     if clock() >= deadline:
@@ -4152,10 +4172,13 @@ def rejoin_stop(joined: list[Joined], ship: Ship, logs: pathlib.Path) -> str | N
 
 
 def train_base(tree: pathlib.Path) -> tuple[str, str] | None:
-    """`(branch, commit)` of `origin/HEAD` fetched now, or None."""
-    remote = lane_git(tree, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD") or ""
-    branch = remote.removeprefix("refs/remotes/origin/")
-    if not branch or branch == remote or scratch_git(
+    """`(branch, commit)` of the lane's base (`lane_base`) fetched now, or None."""
+    try:
+        branch = lane_base(tree)
+    except LaneError:
+        return None
+    remote = f"refs/remotes/origin/{branch}"
+    if not branch or scratch_git(
             tree, "fetch", "--quiet", "--no-tags", "origin", f"refs/heads/{branch}:{remote}") is None:
         return None
     commit = lane_git(tree, "rev-parse", "--verify", "--quiet", remote)
@@ -4693,7 +4716,11 @@ def reap_refusal(queue: Queue, entry: dict[str, Any], tree: pathlib.Path, main: 
     """'' when `reap` may remove the merged `tree`; else why it stays."""
     head = str(entry.get("head") or "")
     default = (lane_git(main, "symbolic-ref", "--short", "refs/remotes/origin/HEAD") or "").removeprefix("origin/")
-    if tree.resolve() == main or not branch or branch in {default, "main", "master"}:
+    try:
+        base = lane_base(main)
+    except LaneError as error:
+        return str(error)
+    if tree.resolve() == main or not branch or branch in {default, base, "main", "master"}:
         return "it is the main checkout or on the default branch"
     # A new task branch started at the merged head shares the tip, not the merge: removal would delete it.
     if branch != (merged := str(entry.get("branch") or "")):
@@ -4786,7 +4813,10 @@ def other_lanes_idle(lanes: pathlib.Path, own: pathlib.Path | None = None) -> It
 def fast_forward(main: pathlib.Path, environ: dict[str, str], own_lock: pathlib.Path) -> str:
     """Bring the main checkout to its merged base, never waiting on another lane."""
     branch = lane_git(main, "branch", "--show-current")
-    default = (lane_git(main, "symbolic-ref", "--short", "refs/remotes/origin/HEAD") or "").removeprefix("origin/")
+    try:
+        default = lane_base(main)
+    except LaneError as error:
+        return f"fast-forward skipped: {error}"
     if not branch or branch != (default or branch) or (not default and branch not in ("main", "master")):
         return f"fast-forward skipped: the main checkout is on {branch or 'a detached HEAD'}, not the default branch"
     # Its `make post-merge` refuses a branch checkout, so moving the code here would leave it on the
@@ -5248,8 +5278,10 @@ def record_post_merge(entries: list[dict[str, Any]], token: str, ran: str | None
 
 def origin_tip(tree: pathlib.Path) -> str | None:
     """The commit of origin's default branch as `tree` last fetched it: origin/HEAD, main or master; None if none."""
-    names = [(lane_git(tree, "symbolic-ref", "--short", "refs/remotes/origin/HEAD") or "").removeprefix("origin/"),
-             "main", "master"]
+    try:
+        names = [lane_base(tree), "main", "master"]
+    except LaneError:
+        return None
     return next((ref for ref in (lane_git(tree, "rev-parse", "--verify", "-q", f"refs/remotes/origin/{name}")
                                  for name in names if name) if ref), None)
 
@@ -5896,11 +5928,22 @@ def landed(tree: pathlib.Path, commit: str, default: list[str]) -> bool:
 
 
 def origin_default(tree: pathlib.Path) -> tuple[str, str]:
-    """The default branch `origin` advertises and its tip, fetched when missing here; no answer raises `PUBLISH_UNKNOWN`."""
-    listed = [line.split("\t") for line in read_git(tree, "ls-remote", "--symref", "origin", "HEAD").stdout.splitlines()]
-    name = next((ref.removeprefix("ref: refs/heads/") for ref, *rest in listed
-                 if rest == ["HEAD"] and ref.startswith("ref: refs/heads/")), None)
-    tip = next((ref for ref, *rest in listed if rest == ["HEAD"] and not ref.startswith("ref: ")), None)
+    """The default branch `origin` advertises and its tip, fetched when missing here; no answer raises `PUBLISH_UNKNOWN`.
+
+    A row's `policy.base` stands in for the advertised default: the lane lands there (sd:12894).
+    """
+    declared = declared_base(tree)
+    if declared:
+        listed = [line.split("\t") for line in
+                  read_git(tree, "ls-remote", "origin", f"refs/heads/{declared}").stdout.splitlines()]
+        name = declared
+        tip = next((ref for ref, *rest in listed if rest == [f"refs/heads/{declared}"]), None)
+    else:
+        listed = [line.split("\t") for line in
+                  read_git(tree, "ls-remote", "--symref", "origin", "HEAD").stdout.splitlines()]
+        name = next((ref.removeprefix("ref: refs/heads/") for ref, *rest in listed
+                     if rest == ["HEAD"] and ref.startswith("ref: refs/heads/")), None)
+        tip = next((ref for ref, *rest in listed if rest == ["HEAD"] and not ref.startswith("ref: ")), None)
     if not name or not tip:
         raise LaneError(f"origin advertised no default branch to {tree}; the entry is not skipped.",
                         code=PUBLISH_UNKNOWN)
@@ -6137,6 +6180,8 @@ def prune_landed(main: pathlib.Path, heads: list[str], *, dry_run: bool = False)
     """
     default, base = origin_default(main)
     branches, held = local_branches(main, default), held_branches(main)
+    for kept in ("main", "master"):  # GitHub's default stays when `policy.base` names another (sd:12894)
+        branches.pop(kept, None)
     known = known_heads(main, heads) if merges_from_a_base(main, base) else None
     reasons = {branch: why_kept(main, branch, tip, (default, base), known, held) for branch, tip in sorted(branches.items())}
     landed_now = [{"branch": branch, "tip": branches[branch]} for branch, why in reasons.items() if why is None]

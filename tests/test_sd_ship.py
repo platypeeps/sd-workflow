@@ -1843,6 +1843,28 @@ roles:
         _git(self.root, "commit", "-q", "-am", "fixup! change\n\nAuthored-with: human")
         return _git(self.root, "rev-parse", "origin/main")
 
+    def test_a_declared_base_opens_and_lands_the_pull_request_there(self):
+        """sd:12894. `policy.base: nightly` opens the pull request against nightly, not GitHub's default
+        branch, and the merge lands it there; main stays where it was."""
+        _git(self.remote.path, "branch", "nightly", "main")
+        main = _git(self.remote.path, "rev-parse", "main")
+        set_declaration(self.connection, str(self.operator), "policy", {"base": "nightly"})
+        self.prepare()
+        self.assertEqual([pull.base for pull in self.remote.pull_requests.values()], ["nightly"])
+        with patch.object(ship.time, "sleep"):
+            result = self.merge()
+        self.assertEqual(result["phase"], "merged")
+        self.assertEqual(result["merge_commit"], _git(self.remote.path, "rev-parse", "nightly"))
+        self.assertEqual(_git(self.remote.path, "rev-parse", "main"), main)
+
+    def test_an_unread_policy_refuses_prepare_rather_than_target_the_default(self):
+        """sd:12894. A policy that does not read leaves the base unknown: prepare refuses before it opens
+        a pull request against GitHub's default branch."""
+        with patch.object(ship.sd_lib, "policy_base", side_effect=ship.sd_lib.DatabaseUnreadable("no answer")):
+            with self.assertRaisesRegex(ship.Refusal, "base branch is unknown"):
+                self.prepare()
+        self.assertEqual(list(self.remote.pull_requests.values()), [])
+
     def test_a_rebase_policy_lands_each_commit_with_the_trailers_on_the_tip(self):
         """sd:6790. Under merge_method rebase prepare folds the fixup, puts Item:, Delivers: and
         `Reviewed-base: <base> ~2` on the tip, and force-pushes it with a lease; the merge lands both

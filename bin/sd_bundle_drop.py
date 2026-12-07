@@ -61,7 +61,13 @@ def _names(*argv: str, cwd: str | Path) -> set[str]:
 
 
 def drop_base(repo: str | Path) -> str:
-    """The branch a build starts from, as `build_run.Supervisor.base` reads it."""
+    """The branch a build starts from, as `build_run.Supervisor.base` reads it: `policy.base` first (sd:12894)."""
+    try:
+        declared = sd_lib.policy_base(repo)
+    except sd_lib.ConfigError as error:
+        raise DropRefused(f"the repository's policy was not read, so its base branch is unknown: {error}") from None
+    if declared:
+        return f"origin/{declared}"
     done = _git("symbolic-ref", "--short", "refs/remotes/origin/HEAD", cwd=repo, check=False)
     return done.stdout.strip() if done.returncode == 0 and done.stdout.strip() else "origin/main"
 

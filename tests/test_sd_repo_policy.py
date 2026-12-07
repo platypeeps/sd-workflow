@@ -33,6 +33,19 @@ class Policy(unittest.TestCase):
                          ["the policy declaration: push is ask in a org repository; auto is for managed ones only "
                           "(note #34749)"])
 
+    def test_base_is_a_branch_name_the_readers_take(self):
+        """sd:12894: `base` names the branch pull requests target; an option, a range or markup is refused,
+        and the library reader takes exactly what the check accepts."""
+        from sd_db.writes import policy_base
+        self.assertEqual(sd_lib.declaration_problems("policy", {"base": "nightly"}), [])
+        self.assertEqual(policy_base({"policy": {"base": "release/1.2"}}), "release/1.2")
+        for bad in ("", "-x", "a..b", "HEAD", "x.lock", "a b", "nightly\n", "/a", "a/", ".a", "a/.b", 3, None,
+                    "n\u00e9", "x" * 201):
+            self.assertEqual(len(sd_lib.declaration_problems("policy", {"base": bad})), 1, bad)
+            self.assertIsNone(policy_base({"policy": {"base": bad}}), bad)
+        self.assertIsNone(policy_base({"policy": {}}))
+        self.assertIsNone(policy_base(None))
+
     def test_a_trailer_template_is_required_in_the_trailer_block(self):
         """sd:11308: `Ref: {jira}` wants a Jira key and `Signed-off-by:
         {author}` a git identity, in the last paragraph, never in a fence."""

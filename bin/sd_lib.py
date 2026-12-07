@@ -1588,6 +1588,21 @@ def repo_declaration(root: pathlib.Path | str, kind: str, environ: Mapping[str, 
     return held.get(kind)
 
 
+def policy_base(root: pathlib.Path | str, environ: Mapping[str, str] | None = None) -> str | None:
+    """`policy.base` of the row `root` is a checkout of: the branch its pull requests target (sd:12894).
+
+    None when the row declares none, so the reader keeps GitHub's default
+    branch. A read that fails raises as `repo_declaration` does, never None:
+    a guessed base would open and merge against the wrong branch.
+    """
+    declared = repo_declaration(root, "policy", environ)
+    if not declared:
+        return None
+    from sd_db.writes import policy_base as read  # noqa: PLC0415 - `repo_declaration` imported the library
+
+    return read({"policy": declared})
+
+
 def owner_policy(connection: Any, path: str, value: dict | None) -> dict | None:
     """The row's policy `value` over its GitHub owner's preset row (sd:11308); raises naming a preset that does not read.
 

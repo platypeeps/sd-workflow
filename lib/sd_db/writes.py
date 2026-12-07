@@ -192,6 +192,21 @@ def policy_ci(declarations: Any) -> str:
     return provider if isinstance(provider, str) and provider in CI_PROVIDERS else "github"
 
 
+#: `policy.base`: a branch name git and GitHub both take, never an option or a range (sd:12894).
+BASE_BRANCH = re.compile(r"(?!HEAD\Z)(?![-./])(?!.*\.\.)(?!.*//)(?!.*/[.-])(?!.*\.lock\Z)"
+                         r"[A-Za-z0-9._/-]{1,200}(?<![./])")
+
+
+def policy_base(declarations: Any) -> str | None:
+    """The branch a row's pull requests target, `policy.base`, or None for GitHub's default (sd:12894).
+
+    A value the declaration check would refuse reads as None too: `sd-db repo
+    declare` never stores one, so only a hand-edited row holds it.
+    """
+    value = policy_of(declarations).get("base")
+    return value if isinstance(value, str) and BASE_BRANCH.fullmatch(value) else None
+
+
 def policy_human(declarations: Any) -> int:
     """The approvals a row's `policy.review.human` asks for; 0, the policy default, when unset or unread."""
     review = policy_of(declarations).get("review")
