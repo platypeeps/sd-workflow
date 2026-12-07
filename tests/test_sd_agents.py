@@ -301,33 +301,18 @@ class SliceBuilderBeat(unittest.TestCase):
         self.assertIn("no open teammate run holds item", body)
         self.assertIn("skip every later beat", body)
 
-    def test_the_slice_builder_registers_its_run_when_the_lead_did_not(self) -> None:
-        """sd:12788: a builder the lead spawned with no run was missing from the Queue; it starts its own."""
+    def test_the_slice_builder_stops_when_the_lead_registered_no_run(self) -> None:
+        """sd:12788: a builder the lead spawned with no run was missing from the Queue. Operator ruling after
+        eight review rounds on self-registration: the lead registers every builder; one that finds no run
+        stops before it writes anything and asks to be registered."""
         _, body = (AGENTS / "sd-slice-builder.md").read_text(encoding="utf-8").split("\n---\n", 1)
-        start = body.index("sd builds beat --start N")
-        self.assertLess(start, body.index("\n3. "), "register before any code is written")
-        for flag in ("--worktree <worktrees>/<repo>-<slug>", "--branch <branch>", "--budget <minutes>"):
-            self.assertIn(flag, body[start:start + 200])
-        self.assertIn("sd builds beat --end N", body)
-        self.assertLess(start, body.index("sd task status N in_progress"))
-        # Lane review: a refused start is no reason to abort a valid build and strand its worktree.
-        # Lane rounds 4-5: any refused start stops the builder, and it registers before it writes anything,
-        # so a refusal strands no worktree and builds no parked, held or unapproved item.
-        self.assertIn("If that start refuses, stop: you have written nothing", body)
-        self.assertNotIn("build without a run", body)
-        self.assertLess(start, body.index("worktree add -b"))
-        # Lead-registered runs keep their beats.
-        self.assertIn("for the item step 1 beat", body)
-        # The probe and the later beats name the same item: one the builder takes, not one it skips.
-        self.assertIn("once for the first item you take", body)
-        # A cancelled self-registered builder's run is ended by the lead before a replacement refreshes it.
+        probe = body.index("run `sd builds beat N` once for the first item you take")
+        self.assertLess(probe, body.index("worktree add -b"), "probe before any write")
+        self.assertLess(probe, body.index("sd task status N in_progress"), "probe before the claim")
+        self.assertIn("stop, write nothing, and report `not verified: no run holds item N", body)
+        self.assertNotIn("sd builds beat --start N [M ...]", body)
         reference = (AGENTS.parent / "docs" / "workflow-reference.md").read_text(encoding="utf-8")
-        self.assertIn("a builder you did not register may have registered itself", reference)
-        # Only the run on the cancelled builder's worktree: another builder's run on a skipped item stays.
-        self.assertIn("end the run Today lists on its worktree", reference)
-        # A side or urgent branch starts with the bundle or reason its brief names, not refused as a second branch.
-        self.assertIn("`--into <bundle branch>` or `--reason <reason>`", body[start:start + 400])
-
+        self.assertNotIn("a builder you did not register may have registered itself", reference)
 
 class SliceBuilderTestPause(unittest.TestCase):
     """sd:3173. Lane gates timed out while builders ran their focused tests beside them;

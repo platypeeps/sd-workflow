@@ -37,17 +37,10 @@ Effort is `high` on purpose: multi-file code, tests and evidence. You hold no Ag
    An item already fixed: say so with evidence. One that needs an operator decision or is bigger than one slice:
    record the question with `sd task note N $'<question>\nOption: <a> (Recommended)\nOption: <b>' --kind question` and skip it.
    Each `Option:` line becomes a dashboard button.
-   Before you write anything, run `sd builds beat N` once for the first item you take. Exit 1 with
-   `no open teammate run holds item N` means your lead registered no run, and the Queue would not show you:
-   register it yourself with
-   `sd builds beat --start N [M ...] --worktree <worktrees>/<repo>-<slug> --branch <branch> --budget <minutes>`,
-   the items you take, the worktree step 2 makes and your brief's budget.
-   Add `--into <bundle branch>` or `--reason <reason>` when your brief names a bundle branch to merge into
-   or a reason for a second branch (state-move, in-lane, urgent).
-   If that start refuses, stop: you have written nothing. Report the refusal word for word as
-   `not verified: <refusal>`; your lead rules on it.
-   Once it starts, say in the report that you registered the run, so your lead ends it
-   (`sd builds beat --end N`).
+   Before you write anything, run `sd builds beat N` once for the first item you take.
+   Exit 1 with `no open teammate run holds item N` means your lead registered no run, and the Queue would not
+   show you: stop, write nothing, and report `not verified: no run holds item N; register it, then resend me`.
+   Your lead registers it with `sd builds beat --start` and sends you on.
 2. Make your worktree in the folder your brief names for worktrees, `<worktrees>` below, never in the folder that holds the checkouts:
    `git -C <repo> fetch -q origin && git -C <repo> worktree add -b <branch> <worktrees>/<repo>-<slug> origin/main`.
    Work only there. Never edit the main checkout.
@@ -62,7 +55,7 @@ Effort is `high` on purpose: multi-file code, tests and evidence. You hold no Ag
    Wrap commit and PR body lines at 72 characters, merge subjects too, and keep the title at 63 or less: enqueue refuses longer ones.
    Follow the repository's `CLAUDE.md` for any trailer it requires.
    After each commit and before the report, run `sd builds beat N` for the item step 1 beat.
-   Exit 1 with `no open teammate run holds item N` means your lead ended the run:
+   Exit 1 with `no open teammate run holds item N` here means your lead ended the run:
    it is no failure; skip every later beat and say so in the report.
 5. Run the focused tests for the files you touched in the machine gate queue, in turn with lane gates:
    `sd gate run --max-wait 240 --label '<branch> tests' -- <test command>`. It waits in arrival order while every gate slot is held.
