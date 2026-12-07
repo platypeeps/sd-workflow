@@ -377,6 +377,11 @@ FAKE = textwrap.dedent('''
         except sd_ship_remote.Refusal as error:
             print(json.dumps({"ok": False, "error": f"{error}; nothing was queued"}))
             sys.exit(3)
+        if mode == "conflict":  # sd:12837: enqueue's merge probe; the builder merges main, as a lane conflict's rebuild
+            print(json.dumps({"ok": False, "code": "merge_conflict",
+                              "error": "c0ffee conflicts with origin/main in work.txt: prepare's merge of origin/main "
+                                       "would fail; nothing was queued or pushed"}))
+            sys.exit(3)
         if mode in ("hub_down", "refused"):  # sd:11504: a hub that dropped, or another refusal; nothing queued
             print(json.dumps({"ok": False, "error": "HubUnreachable: peer closed the session" if mode == "hub_down"
                               else "the fixture refuses", **({"code": "hub_unavailable"} if mode == "hub_down"
@@ -5484,6 +5489,18 @@ class Supervise(Case):
         self.assertEqual(ended["outcome"], "blocked")
         self.assertIn("the fixture refuses", ended["blocked"])
         self.assertEqual(self.lane_verbs(), ["list", "enqueue", "list"])
+
+    def test_an_enqueue_merge_conflict_goes_back_to_the_builder(self):
+        """Review of sd:12837: a lane conflict queued a rebuild that merged main; enqueue's probe now refuses
+        first, so the run hands the conflict to its builder as a fix round instead of ending blocked."""
+        self.press()
+        self.write_pr()
+        self.plan(claude=["pass", "fix1"], sd_review=["clean", "clean"], sd_ship=["default", "conflict"])
+        ended = self.supervisor().run()
+        self.assertEqual(ended.get("step"), "enqueued", ended)
+        fix = [call["argv"] for call in self.calls("claude")][1]
+        self.assertIn("conflicts with origin/main in work.txt", fix[fix.index("-p") + 1])
+        self.assertEqual(self.lane_verbs().count("enqueue"), 2)
 
     def test_an_unread_lane_at_enqueuing_writes_nothing(self):
         """An unknown `lane list` is no answer: the supervisor stops unwritten, and the reap retries it."""

@@ -875,7 +875,7 @@ def enqueue_entry(worktree: pathlib.Path, item: int, title: str, body_file: path
              **({"forwarded_to": forwarded} if forwarded else {}), **session_field(environ)}
     def refuse_before_push(base: str) -> None:
         fresh = read_queue(queue)  # another lead may have queued since the pre-read (sd:11087)
-        refuse_conflict(worktree, base, head)  # fetches origin/<base>: every later check reads the fresh tip
+        refuse_conflict(worktree, base, head, branch, queue.environ)  # fetches origin/<base>: every later check reads the fresh tip
         refuse_stacked(worktree, branch, base, head, fresh)
         # One read of the imported history for lint, convention and citations: two reads could disagree.
         skip = imported(worktree, base, head, queue.environ)
@@ -1190,23 +1190,52 @@ def forwarded_to(connection: Any, queue: Queue) -> str | None:
     return sd_lib.lane_host(connection, queue.repository)[0] or "hub"
 
 
-def refuse_conflict(worktree: pathlib.Path, base: str, head: str) -> None:
-    """Refuse `MERGE_CONFLICT`, naming the files, for a head whose merge with `origin/<base>` conflicts (sd:12837).
+def refuse_conflict(worktree: pathlib.Path, base: str, head: str, branch: str,
+                    environ: dict[str, str] | None = None) -> None:
+    """Refuse `MERGE_CONFLICT`, naming the files, for a head prepare's catch-up cannot merge (sd:12837).
 
     Prepare's catch-up merges `origin/<base>` and fails on a conflict; 52
     lane runs in five days failed there. `origin/<base>` is fetched first,
     so a stale local ref neither hides a conflict nor invents one. The probe
     is `git merge-tree --write-tree`, which writes no ref, index or work
-    tree. A failed fetch or probe raises `PUBLISH_UNKNOWN`: no answer is no pass.
+    tree. It asks what prepare does, and refuses only that:
+
+    - a rebase policy replays each commit, which a merge does not answer,
+      so it is not probed (review of sd:12837);
+    - when `origin/<branch>` is prepare's catch-up of `head`, the lane
+      prepares that tip, so a conflict of `head` is probed again from it.
+
+    A failed read, fetch or probe raises `PUBLISH_UNKNOWN`: no answer is no pass.
     """
-    read_git(worktree, "fetch", "-q", "--no-tags", "origin", f"+refs/heads/{base}:refs/remotes/origin/{base}")
-    merged = read_git(worktree, "merge-tree", "--write-tree", "-z", "--name-only", "--no-messages",
-                      f"refs/remotes/origin/{base}", head, ok=(0, 1))
-    if merged.returncode == 0:
+    try:
+        declared = sd_lib.repo_declaration(worktree, "policy", environ)
+    except (sd_lib.DatabaseUnreadable, sd_lib.ConfigError) as error:
+        raise LaneError(f"the repository's policy was not read, so its merge method is unknown: {error}; "
+                        "nothing was queued", code=HUB_UNAVAILABLE) from None
+    if sd_lib.sibling("sd_repo_policy", "sd_repo_policy.py").effective(declared)["merge_method"] == "rebase":
         return
-    files = list(dict.fromkeys(name for name in merged.stdout.split("\0")[1:] if name))
+    read_git(worktree, "fetch", "-q", "--no-tags", "origin", f"+refs/heads/{base}:refs/remotes/origin/{base}")
+
+    def conflicts(commit: str) -> list[str]:
+        merged = read_git(worktree, "merge-tree", "--write-tree", "-z", "--name-only", "--no-messages",
+                          f"refs/remotes/origin/{base}", commit, ok=(0, 1))
+        return [] if merged.returncode == 0 else list(dict.fromkeys(
+            name for name in merged.stdout.split("\0")[1:] if name)) or ["files git did not name"]
+    files = conflicts(head)
+    if not files:
+        return
+    ref = f"refs/heads/{branch}"
+    tip = next((line.split("\t")[0] for line in read_git(worktree, "ls-remote", "origin", ref).stdout.splitlines()
+                if line.split("\t")[1:] == [ref]), None)
+    if tip and tip != head:
+        if read_git(worktree, "cat-file", "-e", f"{tip}^{{commit}}", ok=(0, 1, 128)).returncode != 0:
+            read_git(worktree, "fetch", "-q", "--no-tags", "origin", ref)
+        if catch_up_of(worktree, tip, head):
+            files = conflicts(tip)
+            if not files:
+                return
     shown = ", ".join(files[:10]) + (f" and {len(files) - 10} more" if len(files) > 10 else "")
-    raise LaneError(f"{head} conflicts with origin/{base} in {shown or 'files git did not name'}: prepare's merge "
+    raise LaneError(f"{head} conflicts with origin/{base} in {shown}: prepare's merge "
                     f"of origin/{base} would fail; nothing was queued or pushed. Merge origin/{base} into the "
                     "branch, resolve the conflict, and enqueue the new head.", code=MERGE_CONFLICT)
 

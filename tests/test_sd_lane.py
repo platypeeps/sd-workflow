@@ -5017,6 +5017,69 @@ class EnqueuePrechecks(SharedQueue):
         entry = sd_lane.enqueue_entry(clean, 1, "fix: t", self.body, self.environ, claim="deliver")
         self.assertEqual((entry["status"], self.remote_tip("clean")), ("pending", head))
 
+    def test_a_rebase_repository_is_not_merge_probed(self) -> None:
+        """Review of sd:12837: under a rebase policy prepare replays each commit, so a merge conflict
+        is not prepare's answer: a commit main already landed replays empty, and the branch lands."""
+        tree = self.diverged("topic", "ours\n", "theirs\n")
+        with mock.patch.object(sd_lane.sd_lib, "repo_declaration",
+                               lambda root, kind, environ=None: {"merge_method": "rebase"} if kind == "policy" else None):
+            entry = sd_lane.enqueue_entry(tree, 1, "fix: t", self.body, self.environ, claim="deliver")
+        self.assertEqual(entry["status"], "pending")
+
+    def test_an_origin_catch_up_that_merges_main_cleanly_is_queued(self) -> None:
+        """Review of sd:12837: the lane prepares origin/<branch> when it is prepare's catch-up of the head,
+        and merges main into that tip from the newer merge base. Main made the branch's change (M1), then
+        moved on (M2): the head conflicts with M2, its catch-up does not."""
+        tree = self.worktree("topic")
+        (tree / "shared.txt").write_text("h\n", encoding="utf-8")
+        git(tree, "add", "shared.txt")
+        git(tree, "commit", "-q", "-m", "fix: ours")
+        head = git(tree, "rev-parse", "HEAD")
+        other = self.tmp / "topic-main"
+        git(self.tmp, "clone", "-q", str(self.origin), str(other))
+        git(other, "config", "user.email", "t@example.test")
+        git(other, "config", "user.name", "t")
+        for text, message in (("h\n", "main makes the same change"), ("h2\n", "main moves on")):
+            (other / "shared.txt").write_text(text, encoding="utf-8")
+            git(other, "add", "shared.txt")
+            git(other, "commit", "-q", "-m", message)
+            if text == "h\n":
+                git(other, "push", "-q", "origin", "main")
+                git(tree, "fetch", "-q", "origin")
+                git(tree, "merge", "-q", "--no-ff", "-m", "Merge origin/main", "origin/main")
+                git(tree, "push", "-q", "origin", "HEAD:refs/heads/topic")
+                git(tree, "reset", "-q", "--hard", head)
+        git(other, "push", "-q", "origin", "main")
+        entry = sd_lane.enqueue_entry(tree, 1, "fix: t", self.body, self.environ, claim="deliver")
+        self.assertEqual((entry["status"], entry["expected_head"]), ("pending", head))
+
+    def test_a_catch_up_that_still_conflicts_is_refused(self) -> None:
+        """The catch-up tip is probed, not passed: one that conflicts with main too refuses."""
+        tree = self.worktree("topic")
+        (tree / "shared.txt").write_text("ours\n", encoding="utf-8")
+        git(tree, "add", "shared.txt")
+        git(tree, "commit", "-q", "-m", "fix: ours")
+        head = git(tree, "rev-parse", "HEAD")
+        other = self.tmp / "topic-main"
+        git(self.tmp, "clone", "-q", str(self.origin), str(other))
+        git(other, "config", "user.email", "t@example.test")
+        git(other, "config", "user.name", "t")
+        for name, text in (("other.txt", "m1\n"), ("shared.txt", "theirs\n")):
+            (other / name).write_text(text, encoding="utf-8")
+            git(other, "add", name)
+            git(other, "commit", "-q", "-m", f"main changes {name}")
+            git(other, "push", "-q", "origin", "main")
+            if name == "other.txt":  # a clean catch-up of the head, before main conflicts
+                git(tree, "fetch", "-q", "origin")
+                git(tree, "merge", "-q", "--no-ff", "-m", "Merge origin/main", "origin/main")
+                git(tree, "push", "-q", "origin", "HEAD:refs/heads/topic")
+                git(tree, "reset", "-q", "--hard", head)
+        with self.assertRaises(sd_lane.LaneError) as refused:
+            sd_lane.enqueue_entry(tree, 1, "fix: t", self.body, self.environ, claim="deliver")
+        self.assertEqual(refused.exception.code, sd_lane.MERGE_CONFLICT)
+        self.assertIn("shared.txt", str(refused.exception))
+        self.assertEqual(self.rows(), [])
+
     def test_a_merge_probe_git_cannot_run_is_unknown_and_queues_nothing(self) -> None:
         """An error is no pass: a merge-tree that fails for another reason refuses `publish_unknown`."""
         tree, _ = self.committed("topic", "work")

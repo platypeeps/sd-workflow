@@ -185,6 +185,9 @@ GATE_NOT_STARTED = "sd gate run: the command did not start (exit 125)"
 HUB_FAULTS = (remote.RemoteError, SchemaTooNew)
 #: The `sd-ship lane enqueue` refusal code of a hub that did not answer (`sd_ship_workflow.HUB_UNAVAILABLE`).
 HUB_UNAVAILABLE = "hub_unavailable"
+#: The refusal code of an enqueue whose head conflicts with main (`sd_lane.MERGE_CONFLICT`, sd:12837): the
+#: builder merges main in a fix round, as a lane conflict's rebuild would have it do.
+MERGE_CONFLICT = "merge_conflict"
 #: How often a run asks `sd-ship lane enqueue` when each refusal is `HUB_UNAVAILABLE` (sd:11504): a hub drop
 #: ended two MWS runs blocked at enqueuing with their work done.
 ENQUEUE_TRIES = 3
@@ -3396,6 +3399,10 @@ class Supervisor:
                     raise Cancelled
                 raise Lost
         reason = answer.get("error") if isinstance(answer, dict) else "no JSON answer"
+        if isinstance(answer, dict) and answer.get("code") == MERGE_CONFLICT:
+            # Before the probe the lane met this conflict and `build.lane_failed` queued a rebuild; the builder
+            # still holds the branch here, so it merges main now, bounded by the run's review rounds.
+            return self.blocked_round([{"path": "enqueue check", "line": "-", "summary": reason}], head)
         return self.finish("blocked", f"sd-ship lane enqueue refused: {reason}; see {out}")
 
     def hub_back(self) -> bool:
