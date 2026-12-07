@@ -307,6 +307,86 @@ class AClearedReviewOutlivesItsGate(unittest.TestCase):
         self.assertIsNone(review.state.get("reviewed_head"))
         self.assertNotIn("review_carry_forward", review.state)
 
+    def test_a_hot_items_kept_pass_carries_by_the_hotfix_rule_and_says_so(self):
+        """Failure table, clean-merge reuse: a hot item's retry at a clean merge of main reuses the lane's own
+        cleared pass, `carry_forward` asked with `hot`, logs the reuse and runs only the gate."""
+        head = "d" * 40
+        review, process = self.context(state={**self.kept(), "base": "main"}, head=head)
+        carried = {"from": HEAD, "to": head, "patch_id": None, "merges": [head], "hotfix": True}
+        with self.gate("pass") as gate, \
+                unittest.mock.patch.object(sd_ship_review, "carry_forward", return_value=carried) as carry, \
+                unittest.mock.patch("sd_ship_review.is_ancestor", return_value=True), \
+                unittest.mock.patch.object(type(review), "hot", return_value=True), \
+                contextlib.redirect_stderr(io.StringIO()) as said:
+            review.review(head)
+        self.assertEqual(carry.call_args.kwargs, {"hot": True})
+        self.assertIn("sd-ship: lead review reused across a clean merge of main: ", said.getvalue())
+        self.assertEqual((process.call_count, gate.call_args.args[1]), (0, head))
+        self.assertEqual(review.state["review_carry_forward"]["hotfix"], True)
+
+    def test_a_kept_passs_hot_carry_after_off_reviews_the_head_and_does_not_refuse(self):
+        """Review of sd:12719 round 2, save path `rerun_gate`: the gate rerun saved `reviewed_head` and a hotfix carry
+        at the merge head; after Off, prepare at that head refused before dispatch on every retry. It now drops
+        the lapsed carry and reviews the head."""
+        head = "d" * 40
+        review, _process = self.context(state={**self.kept(), "base": "main"}, head=head)
+        carried = {"from": HEAD, "to": head, "patch_id": None, "merges": [head], "hotfix": True}
+        with self.gate("pass"), unittest.mock.patch.object(sd_ship_review, "carry_forward", return_value=carried), \
+                unittest.mock.patch("sd_ship_review.is_ancestor", return_value=True), \
+                unittest.mock.patch.object(type(review), "hot", return_value=True), \
+                contextlib.redirect_stderr(io.StringIO()):
+            review.review(head)
+        self.assertEqual((review.state["reviewed_head"], review.state["review_carry_forward"]["hotfix"]), (head, True))
+        again, process = self.context(state=copy.deepcopy(review.state), head=head)
+        with self.gate("pass"), unittest.mock.patch.object(sd_ship_review, "carry_forward", return_value=None), \
+                unittest.mock.patch("sd_ship_review.is_ancestor", return_value=True), \
+                unittest.mock.patch.object(type(again), "hot", return_value=False), \
+                contextlib.redirect_stderr(io.StringIO()) as said:
+            again.review(head)
+        self.assertEqual(process.call_count, 2, "no reviewer was asked for the head the lapsed carry covered")
+        self.assertIn("the item is no longer a hotfix", said.getvalue())
+        self.assertNotIn("review_carry_forward", {k: v for k, v in again.state.items() if v})
+
+    def test_a_cleared_blocking_pass_never_saves_a_hotfix_carry(self):
+        """Review of sd:12719 round 2, save path `carried_clearance`: a blocking pass cleared by rulings carries by
+        the narrow rule alone, `carry_forward` asked with `hot` False though the item is hot, so that path saves
+        no hotfix carry that an Off could leave behind."""
+        head = "d" * 40
+        state = copy.deepcopy({**self.kept(), "base": "main", "reviewed_head": HEAD,
+                               "review_clearance": {"kind": "adjudicated"}})
+        state["passes"][-1]["report"] = {**state["passes"][-1]["report"], "status": "blocking"}
+        review, _process = self.context(state=state, head=head)
+        with unittest.mock.patch.object(sd_ship_review, "carry_forward", return_value=None) as carry, \
+                unittest.mock.patch.object(type(review), "hot", return_value=True), \
+                unittest.mock.patch.object(type(review), "carriable", return_value=True):
+            self.assertFalse(review.carried_review(head))
+        self.assertEqual(carry.call_args.kwargs, {"hot": False})
+
+    def test_a_hotfix_mark_that_does_not_read_is_no_mark(self):
+        """A failed or empty read of the item, or no item, is no hotfix: the narrow carry or a full review runs."""
+        import sqlite3
+
+        class Broken:
+            def execute(self, *args):
+                raise sqlite3.OperationalError("database is locked")
+
+        class Row:
+            def __init__(self, fields):
+                self.fields = fields
+
+            def execute(self, *args):
+                return self
+
+            def fetchone(self):
+                return None if self.fields is None else {"fields": self.fields}
+
+        self.assertFalse(sd_ship_review.hotfix_item(Broken(), 7))
+        self.assertFalse(sd_ship_review.hotfix_item(Row(None), 7))
+        self.assertFalse(sd_ship_review.hotfix_item(Row("{"), 7))
+        self.assertFalse(sd_ship_review.hotfix_item(Row('{"hotfix": "hot"}'), None))
+        self.assertFalse(sd_ship_review.hotfix_item(Row('{"hotfix": "hot"}'), True))
+        self.assertTrue(sd_ship_review.hotfix_item(Row('{"hotfix": "hot"}'), 7))
+
     def test_a_catch_up_that_does_not_carry_is_reviewed(self):
         """A base change beside the branch's files, or a merge with content of its own: `carry_forward` says no."""
         head = "d" * 40
@@ -1190,7 +1270,7 @@ class TheRerunRunsAtTheReviewedHead(unittest.TestCase):
         tree = pathlib.Path(scratch.name)
         (tree / "Makefile").write_text("GATE_ENV = slow\nVENV_PYTHON = /usr/bin/true\n"
                                        "slow:\n\tsleep 30 & echo $$! > pid; wait\n", encoding="utf-8")
-        with unittest.mock.patch.object(sd_ship_review.sd_lib, "GATE_CHECK_SECONDS", 2):
+        with unittest.mock.patch.object(sd_ship_review.sd_lib, "gate_check_seconds", return_value=2):
             self.assertIsNone(sd_ship_review.gate_python(tree, dict(os.environ)))
         pid = int((tree / "pid").read_text(encoding="utf-8"))
         alive = True

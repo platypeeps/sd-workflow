@@ -233,8 +233,8 @@ addEventListener('DOMContentLoaded', () => {
   }
 
   // pack sd:7242: each gate's refresh and view icons. Draft reads the pieces again and shows the draft; Adversarial runs
-  // Refresh review. No route runs research or a fact-check, so theirs copies the line that does, run in the content
-  // repository. A report's view opens it read only in the editor's evidence pane; a missing one's view is off.
+  // Refresh review; Research and Fact-check run their skill in the piece's repo (sd:11632). A report's view opens it read
+  // only in the editor's evidence pane; a missing one's view is off.
   const GATE = { R: ['research', 'research.md'], F: ['factcheck', 'fact-check.md'], A: ['adversarial', 'adversarial.md'] };
   const cmdIcon = (id, p, icon, label) => {
     const why = C.offWhy(CMDS.find(c => c.id === id), { id: String(p.id) }), say = why ? `${label}: ${why}` : label;
@@ -253,21 +253,11 @@ addEventListener('DOMContentLoaded', () => {
     const say = `${n}: Drive copy ${why}`;
     return html`<button class="icon-btn" type="button" data-drive="${file}" aria-label="${say}" title="${say}" disabled>${ICON('arrow-up-right')}</button>`;
   }
-  // sd:12140: the fact-check reviews the headline a publication shows, the row's, not index.md's, and its report opens
-  // with the stamp `record_gate` reads: the generation, the index.md bytes and the headline this page read, so a
-  // stage correction or an edit after the copy leaves the report refused, never certifying what no one reviewed. `headline=` takes the rest of the line: the stamp,
-  // then the text. Single quotes keep the shell from expanding the stamp's `!`; a quote in the text is closed and reopened.
-  function factLine(p) {
-    const input = `/sd-fact-check input=${p.folder}/${p.piece}/index.md`, h = p.headline;
-    if (!h || !p.digest || !p.index_sha256) return `claude "${input}"`;
-    const arg = `${input} headline=<!-- reconciled-with-draft: ${p.digest} gen=${p.generation} index=${p.index_sha256} title=${h.sha256} --> ${h.text}`;
-    return `claude '${arg.replaceAll("'", "'\\''")}'`;
-  }
   function gateActs(p, k, n) {
     if (k === 'D') return html`<button class="icon-btn" type="button" data-gate-again="" aria-label="Draft: read the pieces again" title="Draft: read the pieces again">${ICON('rotate-ccw')}</button>${cmdIcon('piece.draft', p, 'eye', 'Draft: Show draft')}${driveIcon(p, 'index.md', n)}`;
-    const line = { R: `claude "/sd-research piece=${p.piece}"`, F: factLine(p) }[k];
-    const again = line ? html`<button class="icon-btn" type="button" data-copy="${line}" aria-label="${n}: no route runs it; copy the line to run in ${p.repo}" title="Copy, to run in ${p.repo}: ${line}">${ICON('copy')}</button>`
-      : cmdIcon('piece.review', p, 'rotate-ccw', 'Adversarial: Refresh review');
+    const again = { R: () => cmdIcon('piece.research', p, 'rotate-ccw', 'Research: Refresh research'),
+      F: () => cmdIcon('piece.factcheck', p, 'rotate-ccw', 'Fact-check: Refresh fact-check') }[k]?.()
+      || cmdIcon('piece.review', p, 'rotate-ccw', 'Adversarial: Refresh review');
     const [tab, file] = GATE[k], say = p.files[file] ? `${n}: view ${file}` : `${n}: missing`;
     return html`${again}<button class="icon-btn" type="button" data-gate-view="${tab}" aria-label="${say}" title="${say}"${p.files[file] ? '' : html` disabled`}>${ICON('eye')}</button>${driveIcon(p, file, n)}`;
   }
@@ -422,6 +412,13 @@ addEventListener('DOMContentLoaded', () => {
       does: 'Starts a background review of the draft; it replaces the last review.',
       payload: o => ({ kind: 'piece', target: String(o.id) }),
       when: o => { const p = P_(o); return !p ? 'not listed' : p.words ? true : 'no draft to review yet'; } }), bar: false },
+    // sd:11632: Research and Fact-check are Fix with refresh: research or factcheck; a run blocks a second until its session ends (sd:12512).
+    // Research needs no draft; Fact-check checks one.
+    ...['research', 'factcheck'].map(gate => window.commands.refreshGate('piece', gate, { item: o => P_(o).id, post: fixPost, again: fixAgain,
+      running: o => P_(o)?.refreshing?.[gate] || null,
+      ready: o => { const p = P_(o); return !p ? 'not listed' : p.repo === 'no repository' ? 'the piece names no repository to run in'
+        : gate === 'factcheck' && !p.words ? 'no draft yet'
+        : gate === 'factcheck' && !p.files['research.md'] ? 'research.md is missing; run Refresh research first' : true; } })),
     // Apply review is the shared Fix with apply: adversarial; the page reads again once the session starts.
     window.commands.applyReview('piece', { item: o => P_(o).id,
       ready: o => { const p = P_(o); return !p ? 'not listed' : reviewed(p); },

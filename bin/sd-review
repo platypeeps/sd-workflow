@@ -96,7 +96,7 @@ SKILLS_BLOCK_MARKER = "<skills_instructions>"
 SKILL_PROBE_TIMEOUT_SECONDS = 120
 
 RATE_LIMIT_MARKERS = ("rate limit", "rate-limit", "rate_limit", "usage limit", "quota exceeded", "too many requests",
-                      "http 429", "status 429", " 429 ")
+                      "http 429", "status 429", " 429 ", "resource_exhausted")
 
 #: Where a finding's failing input comes from (sd:10288, note #77932): only `synthetic` posts as advisory; none blocks.
 TRIGGERS = {"caller": "a real caller path in the repository", "recorded": "repository history, logs or saved data",
@@ -498,9 +498,9 @@ def resolve_subject(root: pathlib.Path, scope: str, item: str | None = None, bas
             raise UsageError(f"cannot find a merge base between HEAD and {base_ref}")
         head = sd_lib.git_output(["rev-parse", "HEAD"], root) or "HEAD"
         delta = sd_review_material.fix_delta(root, base, head, _default_base(root)) if base and verify else None
-        paths, lines = _numstat(root, [delta["tree"], head] if delta else [f"{merge_base}..{head}"])
-        said = (f"the fix since reviewed head {merge_base}: {delta['tree']}..{head}, less the base's commits merged in "
-                f"since (git's merge of {merge_base} with {delta['fork']})" if delta else
+        paths, lines = _numstat(root, [delta["tree"], head, "--", *sd_review_material.delta_scope(delta)] if delta else [f"{merge_base}..{head}"])
+        said = (f"the fix since reviewed head {merge_base}: {delta['tree']}..{head} in the branch's own files, "
+                f"less main's commits merged in since (fork {delta['fork']}) to any other file (sd:12629)" if delta else
                 f"committed change {merge_base}..{head} (base branch {base_ref})")
         return Subject(scope, merge_base, head, tuple(sorted(set(paths))), lines, said,
                        merge_base if base is None else _main_base(root), delta)
@@ -785,8 +785,8 @@ def classify_failure(result: Completed) -> str:
 
 # Prompt
 
-#: The block key naming the repository's threat model, and the most of it a prompt carries (pack sd:9270).
-THREAT_MODEL_KEY, THREAT_MODEL_CHARS = "threat-model", 1000
+#: The threat-model block key, the most of it a prompt carries (pack sd:9270), and the rule every prompt carries (sd:12660).
+THREAT_MODEL_KEY, THREAT_MODEL_CHARS, OUT_OF_MODEL_RULE = "threat-model", 1000, ("A finding that needs an odd setup, rare timing or a hypothetical environment, and loses no data and leaks no secret, is outside the threat model: low severity at most, never high, and it blocks nothing.")
 
 
 def local_conventions(root: pathlib.Path) -> str:
@@ -1125,7 +1125,8 @@ def build_prompt(subject: Subject, challenge: bool, conventions: str) -> str:
         )
     else:
         target = (
-            f"the committed change `git diff {subject.delta['tree'] + ' ' if subject.delta else subject.base + '..'}{subject.head}`; do not "
+            f"the committed change `git diff {subject.delta['tree'] + ' ' if subject.delta else subject.base + '..'}{subject.head}"
+            f"{' -- ' + ' '.join(subject.paths) if subject.delta else ''}`; do not "
             "review the working tree beyond those two refs"
         )
     if challenge:
@@ -1153,7 +1154,7 @@ def build_prompt(subject: Subject, challenge: bool, conventions: str) -> str:
         "simplest change that works: a finding that matters only with several "
         "users or a team process, or that asks for more mechanism than the defect "
         "needs, is low severity at most. Security, data loss and correctness "
-        "defects still block. Do not report style, "
+        f"defects still block. {OUT_OF_MODEL_RULE} Do not report style, "
         "wording, or observations that are not defects. Do not report cosmetic "
         "findings, whose fix changes no behaviour or reader action (wording, "
         "comments, naming, formatting, drifted counts in prose); contract text, "
@@ -1656,13 +1657,17 @@ def _answer(
 def _failure(backend: str, result: Completed, argv: Sequence[str], scrubbed: Sequence[str]) -> Outcome:
     status = classify_failure(result)
     if status == RATE_LIMITED:
+        # sd:12581: a spent quota is a skip, not a failed review: the other reader's answer is the review.
         detail = (
-            f"{backend} stopped on its rate limit (exit {result.exit_code}); the "
+            f"{backend} skipped (quota): stopped on its rate limit (exit {result.exit_code}); the "
             "change is not reviewed by it"
         )
     else:
         detail = f"{backend} did not produce a usable answer (exit {result.exit_code})"
-    return _outcome(backend, status, detail, argv, scrubbed)
+    # sd:12581: the reason the reader gave (a login refusal, an error frame), its last stderr line, one bounded line.
+    said = re.sub(r"tokens used\n[\d,]+\n?\Z", "", result.stderr.rstrip() + "\n")  # codex's closing count is no reason
+    reason = next((" ".join(line.split()) for line in reversed(said.splitlines()) if line.strip()), "")
+    return _outcome(backend, status, f"{detail}: {reason[:200]}" if reason else detail, argv, scrubbed)
 
 
 # The ledger: what a `url` call is charged through
@@ -2348,14 +2353,14 @@ def phase_seconds(args: argparse.Namespace) -> int:
     return getattr(args, "timeout", None) or DEFAULT_TIMEOUT_SECONDS
 
 
-def gate_seconds(args: argparse.Namespace) -> int:
+def gate_seconds(args: argparse.Namespace, env: Mapping[str, str] | None = None) -> int:
     """The repository gate's bound: `--timeout` when given (sd:1475), else the local gate's own (sd:2041).
 
     The gate is the same `sd-check` run the merge-time gate bounds by
     `sd_lib.GATE_CHECK_SECONDS`; the reviewers' 1800-second default cut it
     short on a loaded machine where the merge gate would have passed.
     """
-    return getattr(args, "timeout", None) or sd_lib.GATE_CHECK_SECONDS
+    return getattr(args, "timeout", None) or sd_lib.gate_check_seconds(env)
 
 
 def run_gate_check(root: pathlib.Path, runner: Runner, env: Mapping[str, str], timeout: int, branch: str | None,
@@ -2736,6 +2741,8 @@ def review(
     ledger = open_ledger(env, getattr(args, "database", None), registry)
     # A lens, like the challenge stance, is a request to be read: docs_skip does not answer it.
     asked = 1 if args.provider else review_depth(plan, args.challenge or bool(getattr(args, "lens", None)), args.scope, previous)
+    merge_only = bool(verify and (subject.delta or {}).get("merge_only")) and not any(row.get("disposition") == "blocking" for row in (previous or {}).get("findings") or [])  # a held blocker keeps both (pack sd:9769)
+    asked = min(asked, 1) if merge_only else asked  # a merge-only head: one reader, the primaries in turn (sd:12661)
     meter_candidates, selection_refusal = ([], "") if not asked else sd_review_readiness.select_ready_candidates(
         registry, args.provider, explain=args.explain, consent=consent, readers=READERS,
     )
@@ -2775,10 +2782,12 @@ def review(
     chosen, selection_refusal = ([], selection_refusal) if not asked else sd_review_readiness.select_ready_candidates(
         registry, args.provider, explain=args.explain, consent=consent, capped_bills=capped, readers=READERS,
     )
+    if merge_only and len(chosen) > 1 and (previous or {}).get("reviewed_by") == [chosen[0].name]:
+        chosen = [chosen[1], chosen[0], *chosen[2:]]  # the other primary's turn (sd:12661)
     chosen = sorted(chosen, key=unready)  # an unready reader falls back (sd:10231)
     depth = sd_route.reader_depth(asked, ready := sum(not unready(provider) for provider in chosen))  # cut to the ready readers (#43332, sd:12530)
     providers = [provider.name for provider in chosen[:depth]]
-    phase, check_seconds, gated = phase_seconds(args), gate_seconds(args), not (args.scope == "branch" and not any(getattr(args, name, None) for name in ("gate_check", "challenge", "precheck_only", *UNRECORDED_OPTIONS)))  # sd:11422, sd:11530: a lead's plain branch review runs and plans no gate; sd-ship passes --challenge
+    phase, check_seconds, gated = phase_seconds(args), gate_seconds(args, env), not (args.scope == "branch" and not any(getattr(args, name, None) for name in ("gate_check", "challenge", "precheck_only", *UNRECORDED_OPTIONS)))  # sd:11422, sd:11530: a lead's plain branch review runs and plans no gate; sd-ship passes --challenge
     timing: dict[str, Any] = {"setup_seconds": SETUP_TIMEOUT_SECONDS, "phase_seconds": phase,
               "check_seconds": check_seconds if gated else 0, "slot_seconds": sd_lib.gate_slot_bound(args) if gated else 0,
               "candidates": [{"name": provider.name, "recipient": str(sd_registry.recipient(provider))}
@@ -3325,7 +3334,7 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         default=None,
         metavar="SECONDS",
-        help=f"per phase (default: gate {sd_lib.GATE_CHECK_SECONDS}, provider {DEFAULT_TIMEOUT_SECONDS})",
+        help=f"per phase (default: gate sd.gate_check_seconds or {sd_lib.GATE_CHECK_SECONDS}, provider {DEFAULT_TIMEOUT_SECONDS})",
     )
     parser.add_argument("--slot-timeout", type=sd_lib.slot_bound_seconds, metavar="SECONDS", help="the gate's slot wait")
     return parser

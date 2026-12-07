@@ -2480,9 +2480,10 @@ def piece_docs(
     docs: dict[str, list[dict[str, Any]]] = {}
     problems: list[str] = []
     rows = [row for row in connection.execute(
-        "SELECT * FROM item WHERE kind = 'idea' AND piece IS NOT NULL AND parked_at IS NULL "
+        "SELECT * FROM item WHERE kind = 'idea' AND piece IS NOT NULL "
         "AND repo IS NOT NULL ORDER BY id")
-            if (items is None or row["id"] in items) and row["stage"] in PIECE_FOLDERS]
+            if (items is None or row["id"] in items) and row["stage"] in PIECE_FOLDERS
+            and not writing.piece_parked(row)]
     if not rows:  # no realm or account read for nothing to queue
         return docs, problems
     from sd_db import paths  # noqa: PLC0415 - the checkout's `lib/`

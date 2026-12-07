@@ -239,7 +239,8 @@ def _edit_changes(args: argparse.Namespace) -> dict[str, Any]:
     """
     # sd:10758: `work_kind` is `fields.work_kind`, which `edit_item` folds and `build._slots` reads.
     changes: dict[str, Any] = {
-        field: getattr(args, field) for field in ("title", "body", "priority", "due", "work_kind", "urgent")
+        field: getattr(args, field) for field in ("title", "body", "priority", "due", "work_kind", "urgent",
+                                                 "hotfix")
         if getattr(args, field) is not None
     }
     if args.clear_priority:
@@ -298,13 +299,13 @@ def _edit_changes(args: argparse.Namespace) -> dict[str, Any]:
 
 
 def _park_changes(args: argparse.Namespace) -> dict:
-    """`--park` or `--unpark` as a `parked_at` change; `--reason` needs `--park` (sd:9520)."""
+    """`--park` or `--unpark` as a `parked` change; `--reason` needs `--park` (sd:9520, sd:11275)."""
     if getattr(args, "reason", None) is not None and not args.park:
         raise WorkRefusal("--reason needs --park")
     if args.unpark:
-        return {"parked_at": None}
+        return {"parked": False}
     if args.park:
-        return {"parked_at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")}
+        return {"parked": True}
     return {}
 
 
@@ -320,9 +321,9 @@ def _edit(workflow: Any, args: argparse.Namespace, connection: Any, who: str,
     reason = {"park_reason": args.reason} if args.reason is not None else {}
     result = workflow.edit_item(
         connection, args.item, changes, who=who, expected_revision=revision, **reason)
-    if before and before["parked_at"] and not args.json:
-        # `edit_item` keeps a parked item's first stamp (sd:5905).
-        print(f"already parked since {before['parked_at']}; not parked again")
+    if before and before["status"] == "parked" and not args.json:
+        # `edit_item` keeps a parked item's first park (sd:5905).
+        print("already parked; not parked again")
     if moved:
         _repo_landed(args, changes["repo"], result)
     return result, moved
@@ -1901,6 +1902,10 @@ def register(groups: Any, store: Any) -> None:
                         help="let the item build on a second branch beside its repository's bundle")
     urgent.add_argument("--not-urgent", dest="urgent", action="store_false",
                         help="drop the urgent flag; the item waits for the repository's one bundle")
+    # `fields.hotfix`: the lane puts a hot item's entry first and reuses its review across a clean main merge.
+    edit.add_argument("--hotfix", choices=("hot", "super", "off"),
+                      help="hot: the lane takes the item's entry next and reuses its review across a clean merge "
+                           "of main; the gate still runs. super is not available yet. off drops the mark")
     # sd:10758: `fields.work_kind`, which `build._slots` reads.
     edit.add_argument("--work-kind", choices=("mechanical", "normal", "design"),
                       help="mechanical: a small, low-risk item that takes half a bundle slot; normal: a whole one; "
