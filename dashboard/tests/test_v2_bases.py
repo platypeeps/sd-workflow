@@ -236,20 +236,16 @@ class TheScriptForBases(Bases, ScreenCase):
         self.doc = tasks_screen.document(self.connection, now=NOW)
         self.details = {str(i): tasks_screen.details(self.connection, i, now=NOW) for i in (self.idea, self.task)}
 
-    def test_the_base_filter_the_stage_column_and_the_score_sort(self):
-        out = self.run_page("""R.filters = ELS.filters.html;
-ELS.filters.listeners.change[0]({ target: { dataset: { pick: 'kind' }, value: 'base:blog-idea' } });
-R.board = ELS['view-board'].html; R.url = OUT.urls[OUT.urls.length - 1];""")
-        # One Kind filter holds the plugin kinds (sd:5644).
-        self.assertIn('<option value="base:blog-idea">blog-idea (plugin kind)</option></select>', out["R"]["filters"])
-        self.assertIn("An idea", out["R"]["board"])
-        self.assertNotIn("Plan the review", out["R"]["board"])
-        self.assertIn("kind=base%3Ablog-idea", out["R"]["url"])
-        # pack sd:6743: an idea lists only when Kind picks it, here beside the tasks.
-        out = self.run_page("R.list = ELS['view-list'].html;", search="?view=list&sort=score&kind=task,base:blog-idea")
-        self.assertRegex(out["R"]["list"], r"An idea</button><span class=\"fold mono\">[^<]*</span></td><td class=\"mono rp\"><span[^>]*>[^<]*</span></td>"
-                         r"<td class=\"st\">Planning</td><td>inbox<span class=\"fold mono\">score 7</span></td><td class=\"mono sc\">7</td>")
-        self.assertLess(out["R"]["list"].index("An idea"), out["R"]["list"].index("Plan the review"))
+    def test_a_base_row_is_decides_not_tasks(self):
+        """sd:11216: a vault base row is an idea, so Decide's Ideas lists it: Tasks' Kind offers no plugin kind,
+        and no address, an old ?base= or ?kind=base: one, brings the row onto Tasks."""
+        for search in ("", "?base=blog-idea", "?view=list&sort=score&kind=task,base:blog-idea"):
+            with self.subTest(search=search):
+                out = self.run_page("R.filters = ELS.filters.html; R.board = ELS['view-board'].html; R.list = ELS['view-list'].html;",
+                                    search=search)
+                self.assertNotIn("base:blog-idea", out["R"]["filters"])
+                self.assertNotIn("An idea", out["R"]["board"] + (out["R"]["list"] or ""))
+                self.assertIn("Plan the review", out["R"]["board"] + (out["R"]["list"] or ""))
 
     def test_every_base_field_label_carries_help(self):
         # sd:5903: the Base section's stage and declared fields carry the shared help icon, as Tasks' fields do.
