@@ -546,7 +546,8 @@ function human(schedule) {
   // class pass). A draft storage refused lives in this page alone (UNSTORED), and the reload after five minutes hidden
   // discarded it: while one is held, the page asks before it unloads (the browser's own "leave this page?").
   const DRAFTS = new Map(), UNSTORED = new Set();
-  window.addEventListener('beforeunload', e => { if (UNSTORED.size) { e.preventDefault(); e.returnValue = true; } }); // older engines read returnValue
+  // An open dialog holds typed text until it closes, so a reload then would discard it too (lead review at ef51c561).
+  window.addEventListener('beforeunload', e => { if (UNSTORED.size || document.querySelector('dialog[open]')) { e.preventDefault(); e.returnValue = true; } }); // older engines read returnValue
   const draftKey = item => `health.routine-draft.${item}`;
   const draft = o => {
     const item = String(o.routine?.item);

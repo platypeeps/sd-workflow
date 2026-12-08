@@ -3338,6 +3338,17 @@ FULL = false; await c.run(o, { body: '# Stored\\n' }).catch(() => {});
 flip(true); now += 6 * 60 * 1000; flip(false); R.stored = reloads;""", doc, view="jobs", pre=self.FULL + refused)
         self.assertEqual((out["R"]["held"], out["R"]["stored"]), (0, 1))
 
+    def test_an_open_editor_asks_before_the_page_unloads(self):
+        """Lead review at ef51c561 (sd:11887): Cmd-R with Edit routine open discarded the typed prompt; the text is in
+        the dialog until it closes, so the page asks while a dialog is open, and lets go once none is."""
+        item, doc = self.doc()
+        out = self.run_page("""const leave = () => { const e = { prevented: false, preventDefault() { e.prevented = true; } };
+ (WIN_LISTENERS.beforeunload || []).forEach(f => f(e)); return e.prevented; };
+const realQuery = document.querySelector; let open = true;
+document.querySelector = sel => sel === 'dialog[open]' ? (open ? { open: true } : null) : realQuery.call(document, sel);
+R.open = leave(); open = false; R.closed = leave();""", doc, view="jobs")
+        self.assertEqual((out["R"]["open"], out["R"]["closed"]), (True, False))
+
     def test_a_confirmed_body_equal_to_the_stored_one_drops_the_kept_draft(self):
         """Lead review at f0459c63 (sd:11887): the operator confirmed the stored body over a kept draft; nothing posts,
         but the draft stayed, outlived reloads and later showed over a newer stored body. A confirm drops it."""
