@@ -3195,6 +3195,31 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
                             " R.only = kids();", search="?show=parked", answers=answers)
         self.assertEqual(out["R"]["only"], ["parked"])
 
+    def test_a_count_press_never_writes_the_advisories_setting(self):
+        """Lane review of sd:12211, class: a view-local filter press that writes the fleet-wide Advisories row.
+        Instances: another filter's count with the row on; Advisories' count with the row off; a label press
+        that only ends a count's view. Each shows or hides advisory rows in this view alone."""
+        from sd_dashboard import tasks_screen
+        made = self.item("Lane advisory", kind="task", priority=4, repo=str(self.checkout))
+        self.connection.execute("UPDATE item SET source = 'task-ref', external_id = ? WHERE id = ?",
+                                (f"advisory:sd:{made}", made))
+        count = ("const count = v => ELS['queue-filters'].listeners.click[0]({ target: { closest: s =>"
+                 " s === 'button[data-f=\"qshow\"]' ? { dataset: { v } } : s === '.n' ? {} : null } });")
+        for show, script, rows, pressed in (
+                (True, "count('suggested');", "suggested", "false"),
+                (False, "count('advisory');", "advisory", "true"),
+                (True, "count('suggested'); press('advisory');", "advisory", "true")):
+            with self.subTest(show=show, script=script):
+                self.doc["advisories"] = {"key": "dashboard.queue_advisories", "ids": [made],
+                                          "row": "on" if show else None, "show": show, "error": ""}
+                answers = {"/api/tasks": [200, tasks_screen.document(self.connection, now=NOW)]}
+                out = self.run_view(count + " open('system'); " + script + " await flush(); R.kids = kids();"
+                                    " R.filters = ELS['queue-filters'].html;", search="?show=suggested",
+                                    answers=answers)
+                self.assertEqual([p[0] for p in out["posts"] if p[0] == "/api/settings/row"], [])
+                self.assertEqual("advisory" in out["R"]["kids"], rows == "advisory", out["R"]["kids"])
+                self.assertIn(f'data-v="advisory" aria-pressed="{pressed}"', out["R"]["filters"])
+
     def test_a_press_on_suggesteds_count_turns_all_items_off(self):
         """sd:12211 (operator 2026-12-04): with All items on, a press on Suggested's count shows suggested rows
         alone; All items and Parked go off, so no other item shows."""

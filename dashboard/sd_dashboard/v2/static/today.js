@@ -60,7 +60,10 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
   const advHidden = doc => { const a = (doc || {}).advisories; return a && !a.error && !a.show ? new Set((a.ids || []).map(Number)) : new Set(); };
   // A task row's own `advisory` flag hides it too while the filter is off: a refresh of /api/tasks can bring one filed
   // after /api/now's ids were read (sd:10915 lane review).
-  const advOff = () => { const a = (DOC || {}).advisories; return !!a && !a.error && !a.show; };
+  const advRowOff = () => { const a = (DOC || {}).advisories; return !!a && !a.error && !a.show; };
+  // Lane review of sd:12211: a count press shows or hides advisory rows in this view alone (qOnly), never the
+  // fleet-wide row; the row holds otherwise.
+  const advOff = () => qOnly ? qOnly !== 'advisory' : advRowOff();
   const advTask = t => ADV.has(Number(t.id)) || (!!t.advisory && advOff());
   const SROW = new Map();
   const listedTask = k => OPENI.get(k) || PARKI.get(k) || ADVI.get(k) || (SUGG.has(k) ? TASKS.get(k) : undefined);
@@ -796,7 +799,7 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     if (adv && adv.error) unread.push(`Advisory items not read: ${adv.error}`);
     // sd:11198: it sits right after Suggested and is drawn as Suggested is: label, count and pressed state alone.
     // sd:11499 (operator 2026-12-01): All items and Ended builds first, Suggested and Advisories last.
-    const advSeg = adv && !adv.error ? [{ v: 'advisory', pressed: !!adv.show, label: html`Advisories <span class="n">${String((adv.ids || []).length)}</span>` }] : [];
+    const advSeg = adv && !adv.error ? [{ v: 'advisory', pressed: !advOff(), label: html`Advisories <span class="n">${String((adv.ids || []).length)}</span>` }] : [];
     const seg = ([v, label]) => ({ v, pressed: qShow.has(v), label: n(v) === null ? html`${label}` : html`${label} <span class="n">${String(n(v))}</span>` });
     const hostNames = hostList(), hostSeg = hostNames.length < 2 ? '' : shell.list.fseg('qhost', 'Lane host', [{ v: '', pressed: !pick, label: 'All', title: 'Every lane host' },
       ...hostNames.map(h => ({ v: h, pressed: pick === h, label: h, title: `Only the repos whose lane runs on ${h}` }))]);
@@ -1522,14 +1525,14 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
       const v = b.dataset.v;
       if (e.target.closest('.n')) {
         // Lead review of sd:12211: a count press shows its type alone, so a pressed tile lets go.
+        // Advisories follows qOnly here, not its setting row: the row is the fleet's (lane review of sd:12211).
         qOnly = v; qTile = null; qShow.clear(); if (v !== 'advisory') qShow.add(v); qUrl();
-        // Advisories is the setting row: on for its own count, off for another's.
-        if ((v === 'advisory') === advOff()) advToggle();
         if (v === 'open' || !QV.tasks) loadQueue(); else qAdopt();
         return;
       }
-      qOnly = '';
-      if (v === 'advisory') { advToggle(); return; }
+      // Ending a count's view may flip Advisories back to its row; only a press the row decides writes it.
+      const shown = !advOff(); qOnly = '';
+      if (v === 'advisory') { if (shown === !advOff()) advToggle(); else queueView(); return; }
       if (!qShow.delete(v)) qShow.add(v);
       // An empty show= is every filter off (pack sd:7314): no key would turn Suggested back on at the next load.
       qUrl();
