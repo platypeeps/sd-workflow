@@ -458,6 +458,26 @@ class Enqueue(Lane):
             sd_lane.retry(self.repo, 3, self.environ)
         self.assertEqual([row["status"] for row in self.entries()], ["failed", "pending"])
 
+    def test_a_retry_checks_a_contribution_policy_before_the_push(self) -> None:
+        """sd:12016 review: retry pushes the entry's head again; a fork-only policy declared since
+        refuses before `require_published`, as enqueue does."""
+        self.answers[(3, "prepare")] = {"ok": False, "phase": "reviewed", "error": "red"}
+        sd_lane.enqueue_entry(self.feature, 3, "fix: t", self.body, self.environ, claim="deliver")
+        sd_lane.run_lane(self.repo, self.environ, self.ship)
+        import sd_db
+        from sd_db.repos import set_declaration
+        self.register_items(0)
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            set_declaration(connection, str(self.repo), "policy", {"contribution": {"via": "fork"}})
+        finally:
+            connection.close()
+        with mock.patch.object(sd_lane, "require_published", side_effect=AssertionError("pushed")), \
+                self.assertRaises(sd_lane.LaneError) as refused:
+            sd_lane.retry(self.repo, 3, self.environ)
+        self.assertEqual(refused.exception.code, "fork_unsupported")
+        self.assertEqual([row["status"] for row in self.entries()], ["failed"])
+
     def test_the_live_check_reads_stored_closes_of_any_shape(self) -> None:
         """sd:11087 gate: a stored entry's `closes` is JSON of any shape. One that is no list names no
         item and raises nothing; a number kept as text still names its item."""
@@ -8934,18 +8954,63 @@ class CommitConvention(SharedQueue):
     def test_a_preset_holds_only_keys_every_reader_takes_from_it(self) -> None:
         """sd:11308 review: prepare and merge read ci, merge and the other
         policy keys from the row, not the preset, so a preset `ci: local`
-        changed enqueue's view and not the gate's. A preset holds only
-        commit_convention until those readers take it (sd:11412)."""
+        changed enqueue's view and not the gate's. sd:12018 routes the
+        library's readers of issues, issues_scope, merge_method and
+        runtime_data through the preset; ci, merge, mode and review stay
+        row settings their raw readers take from the row alone."""
         self.register_items(0)
-        for key, value in (("ci", {"provider": "local"}), ("merge", "ask"), ("mode", "org"), ("issues", "read"),
-                           ("review", {"human": 1}), ("merge_method", "squash"), ("runtime_data", ["x/*"])):
+        for number, (key, value) in enumerate((("issues", "read"), ("issues_scope", "mine"),
+                                               ("merge_method", "rebase"), ("runtime_data", ["x/*"]),
+                                               ("test", {"setup": "make db"})), start=1):
+            with self.subTest(key=key):
+                self.preset("example", {key: value})
+                tree, _ = self.committed(f"taken-{key}", "chore: no body")
+                self.assertEqual(self.enqueue(tree, "chore: the slice", number)["status"], "pending")
+        for key, value in (("ci", {"provider": "local"}), ("merge", "ask"), ("mode", "org"),
+                           ("review", {"human": 1})):
             with self.subTest(key=key):
                 self.preset("example", {key: value})
                 tree, _ = self.committed(f"topic-{key}", "chore: no body")
+                queued = self.rows()
                 with self.assertRaises(sd_lane.LaneError) as refused:
-                    self.enqueue(tree, "chore: the slice")
-                self.assertEqual((refused.exception.code, self.rows()), (sd_lane.HUB_UNAVAILABLE, []))
+                    self.enqueue(tree, "chore: the slice", 9)
+                self.assertEqual((refused.exception.code, self.rows()), (sd_lane.HUB_UNAVAILABLE, queued))
                 self.assertIn(f"policy.owner.example holds {key}", str(refused.exception))
+
+    def contribute(self, contribution: dict) -> None:
+        import sd_db
+        from sd_db.repos import set_declaration
+        self.register_items(0)
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            set_declaration(connection, str(self.repo), "policy", {"contribution": contribution})
+        finally:
+            connection.close()
+
+    def test_a_contribution_policy_refuses_before_the_lane_pushes(self) -> None:
+        """sd:12016 review: enqueue pushed the branch to origin, and only prepare read the
+        contribution policy, so a fork-only, issue-first or template rule was met after the push."""
+        template = "## Summary\n\n## Test plan\n"
+        cases = (({"via": "fork"}, "fork_unsupported"), ({"issue_first": True}, "issue_first"),
+                 ({"pr_template": ".github/pull_request_template.md"}, "pr_template"),
+                 ({"pr_template": ".github/absent.md"}, "pr_template"))
+        for number, (contribution, code) in enumerate(cases):
+            with self.subTest(contribution=contribution):
+                self.contribute(contribution)
+                tree, _ = self.committed(f"topic-{number}", "fix: x")
+                (tree / ".github").mkdir(exist_ok=True)
+                (tree / ".github/pull_request_template.md").write_text(template, encoding="utf-8")
+                git(tree, "add", ".github")
+                git(tree, "commit", "-q", "-m", "chore: template")
+                self.body.write_text("## Summary\n\nWords.\n", encoding="utf-8")
+                self.git_verbs.clear()
+                with self.assertRaises(sd_lane.LaneError) as refused:
+                    self.enqueue(tree, "fix: the slice")
+                self.assertEqual((refused.exception.code, self.rows(), "push" in self.git_verbs),
+                                 (code, [], False))
+        self.contribute({"pr_template": ".github/pull_request_template.md"})
+        self.body.write_text("## Summary\n\nWords.\n\n## Test plan\n\nRan.\n", encoding="utf-8")
+        self.assertEqual(self.enqueue(tree, "fix: the slice")["status"], "pending")
 
     def test_another_owners_preset_and_an_unreadable_one(self) -> None:
         self.register_items(0)
