@@ -14,6 +14,7 @@ For itemless records, replace `--item ID` below with `--no-item --review-id ID`.
    Preserve its bindings and every indexed raw finding.
 2. Fill each blocking finding's `response_disposition`, `reason` and `test`.
    The template holds `rebutted|parked`: replace it with one of the two.
+   A row that arrives filled, its reason starting `Carried from the review of`, repeats a finding already rebutted: keep it as it is.
    A finding names a defect class, not only a line: before you fix or rebut it, check every sibling site of the same shape.
    A fix at the reported line alone leaves the class live at its siblings.
    Use `rebutted` for a rejection, with a reason a reader can check.
@@ -39,6 +40,7 @@ For itemless records, replace `--item ID` below with `--no-item --review-id ID`.
    For rows with no `test`, one line replaces steps 2 and 3:
    `sd-ship adjudicate --item ID --reject DIGEST "<reason>" --park DIGEST "<reason>" --json`.
    `DIGEST` is the finding's `finding_digest`, or its first 12 or more characters; give each blocking finding one flag.
+   A carried row needs no flag: it keeps its rebuttal, and a flag that names it replaces that.
    A digest, not an index: a newer review of the same head can put another finding at an index.
    Identical findings share a digest, so one flag answers each of them alike.
    It records the same rows the file would; a digest that names no single finding refuses, naming the valid ones.
