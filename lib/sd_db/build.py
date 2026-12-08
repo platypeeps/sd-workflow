@@ -2364,8 +2364,8 @@ def _pull_url(connection, item: int) -> str | None:
 
 def lane_waits(connection, item: int, lanes: dict | None = None) -> bool:
     """Whether a lane entry of `item` still holds it: live, or its newest uncancelled one failed or skipped and
-    waiting on Retry or Fix. The newest that is not cancelled, as Landing and `reads.stale_lane_ended` read it:
-    a Retry cancelled while pending leaves the failed entry behind it standing. `lanes` is
+    waiting on Retry or Fix, or merged and owing its delivery. The newest that is not cancelled, as Landing and
+    `reads.stale_lane_ended` read it: a Retry cancelled while pending leaves the failed entry behind it standing. `lanes` is
     `reads.lane_entries_by_item`, read once by a caller that judges many items (sd:12336).
 
     A failed or skipped bundle entry holds no member once it is proved ended (`_bundle_ended`), nor does one
@@ -2377,6 +2377,9 @@ def lane_waits(connection, item: int, lanes: dict | None = None) -> bool:
                 if entry.get("status") != "cancelled"]
     if not standing or any(entry.get("status") in reads.LANE_LIVE for _first, entry in standing):
         return bool(standing)
+    # A newest merge that owes its delivery holds until `sd-ship reconcile` clears it (sd:12572).
+    if standing[-1][1].get("status") == "merged" and standing[-1][1].get("delivery_pending"):
+        return True
     if standing[-1][1].get("status") not in LANE_HOLDS:
         return False
     for first, entry in reversed(standing):
