@@ -423,6 +423,88 @@ class Queue(Case):
         self.assertEqual(sorted(found), sorted(items[1:]))
         self.assertEqual(len(scans), 1, scans)
 
+    def test_a_failed_bundle_entry_holds_no_member_once_its_lead_merged_later(self):
+        """sd:12472: a failed bundle entry stood for its member after the lead merged on a newer entry and every
+        newer member entry was cancelled; no command cleared it. A lead's later delivered merge ends it, but only
+        when the failed entry sent no merge: one that may have put the bundle on main still owes a reconcile."""
+        lead, member = self.item(), self.item()
+        count = iter(range(1000))
+
+        def entry(item, status, **fields):
+            ident = f"e{next(count)}"
+            body = {"id": ident, "item": item, "closes": [], "status": status} | fields
+            self.db.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
+                            (f"lane:v1:example/repo:{ident}", build.clock(), json.dumps(body)))
+
+        def holds(failed: dict, merged: dict | None = None, *, before=(), after=True, own=None,
+                  cancel="member") -> bool:
+            self.db.execute("DELETE FROM state WHERE key LIKE 'lane:v1:%'")
+            if own is not None:
+                entry(member, **{"status": "merged", "expected_head": "m0", "claim": "deliver", **own})
+            for older in before:
+                entry(lead, **{"status": "failed", "closes": [member], "expected_head": "h0", "step": "prepare",
+                               **older})
+            done = {"status": "merged", "expected_head": "h2", "claim": "deliver", "branch": "build/b1",
+                    **(merged or {})}
+            merger = done.pop("item", lead)
+            if not after:
+                entry(merger, **done)
+            entry(lead, **{"status": "failed", "closes": [member], "expected_head": "h1", "step": "prepare",
+                           "branch": "build/b1", **failed})
+            if cancel == "member":
+                entry(member, "cancelled")
+            elif cancel == "retry":  # the bundle's Retry, cancelled while pending, as in the incident
+                entry(lead, "cancelled", closes=[member], expected_head="h1", step="prepare", branch="build/b1")
+            if after:
+                entry(merger, **done)
+            self.db.commit()
+            found = build.lane_waits(self.db, member)
+            self.assertEqual(found, build.lane_waits(self.db, member, build.reads.lane_entries_by_item(self.db)))
+            return found
+
+        self.assertFalse(holds({}))
+        self.assertFalse(holds({"step": "worktree", "status": "skipped"}))
+        self.assertFalse(holds({}, {"train_landing": "t1"}))  # a merge that landed on a train is delivered
+        self.assertFalse(holds({"train": {"items": [lead], "status": "skipped"}}))  # the incident's entry
+        self.assertFalse(holds({}, own={}))  # its own delivered merge behind it is history
+        self.assertFalse(holds({}, cancel="retry"))
+        held: list[tuple[str, dict, dict | None, dict]] = [
+            ("the lead merged before the failure", {}, None, {"after": False}),
+            # Lane review at 6b51fb0d: the lead shipped alone from another branch, and nothing since the failure
+            # cancelled an entry of the member: the bundle still waits on its Retry.
+            ("no entry of the member was cancelled since", {}, {"branch": "build/other"}, {"cancel": None}),
+            # Lane review at d19efe89: the same solo merge after the bundle's Retry was cancelled while pending;
+            # the member's work sits only on the bundle's branch, which neither merged nor was dropped.
+            ("the lead merged alone after a cancelled Retry", {}, {"branch": "build/other"}, {"cancel": "retry"}),
+            ("the lead merged alone after the member's entry was cancelled", {}, {"branch": "build/other"}, {}),
+            ("the lead's merge names no branch", {}, {"branch": None}, {"cancel": "retry"}),
+            ("the failed entry names no branch", {"branch": None}, None, {"cancel": "retry"}),
+            ("a merge was sent", {"step": "merge"}, None, {}),
+            ("a train ran", {"step": "train"}, None, {}),
+            ("an unknown step", {"step": "later"}, None, {}),
+            ("prepare read the pull request merged", {"phase": "merged"}, None, {}),
+            ("a train code", {"code": "train_landed"}, None, {}),
+            ("a train mark", {"train_sent": True}, None, {}),
+            ("a landed train mark", {"train_landed": True}, None, {}),
+            ("an unread train code", {"code": "train_unread"}, None, {}),
+            ("a train that ran", {"train": {"items": [lead], "status": "sent"}}, None, {}),
+            ("a train record of no shape", {"train": "skipped"}, None, {}),
+            ("a merge commit", {"merge_commit": "c1"}, None, {}),
+            ("the lead's merge is associate-only", {}, {"claim": "associate-only"}, {}),
+            ("the lead's merge names no claim", {}, {"claim": None}, {}),
+            ("the merge is another item's that closes the lead", {}, {"item": member + 1000, "closes": [lead]}, {}),
+            ("the member's own merge behind it is associate-only", {}, None, {"own": {"claim": "associate-only"}}),
+            ("landed", {"landed": True}, None, {}),
+            ("no head", {"expected_head": None}, None, {}),
+            ("the lead merged the bundle's own head", {"expected_head": "h2"}, None, {}),
+            ("the lead's merge owes its delivery", {}, {"delivery_pending": True}, {}),
+            ("an older failed entry sent a merge", {}, None, {"before": [{"step": "merge"}]}),
+            ("the member's own merge behind it owes its delivery", {}, None, {"own": {"delivery_pending": True}}),
+        ]
+        for name, failed, merged, how in held:
+            with self.subTest(name):
+                self.assertTrue(holds(failed, merged, **how))
+
 
 class Claim(Case):
     def test_a_bundle_is_one_run_one_lease_and_its_items_in_progress(self):

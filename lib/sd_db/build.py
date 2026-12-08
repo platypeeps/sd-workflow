@@ -2411,12 +2411,72 @@ def lane_waits(connection, item: int, lanes: dict | None = None) -> bool:
     """Whether a lane entry of `item` still holds it: live, or its newest uncancelled one failed or skipped and
     waiting on Retry or Fix. The newest that is not cancelled, as Landing and `reads.stale_lane_ended` read it:
     a Retry cancelled while pending leaves the failed entry behind it standing. `lanes` is
-    `reads.lane_entries_by_item`, read once by a caller that judges many items (sd:12336)."""
-    found = reads.item_lane_entries(connection, item) if lanes is None else lanes.get(item, [])
-    standing = [entry for _key, _first, entry in found
+    `reads.lane_entries_by_item`, read once by a caller that judges many items (sd:12336).
+
+    A failed or skipped bundle entry holds no member once it is proved ended (`_bundle_ended`), nor does one
+    behind it back to the member's newest merge: Retry went with the lead's merge, and no command cleared it
+    (sd:12472)."""
+    if lanes is None:
+        lanes = reads.lane_entries_by_item(connection)
+    standing = [(first, entry) for _key, first, entry in lanes.get(item, [])
                 if entry.get("status") != "cancelled"]
-    return bool(standing and (standing[-1].get("status") in LANE_HOLDS
-                              or any(entry.get("status") in reads.LANE_LIVE for entry in standing)))
+    if not standing or any(entry.get("status") in reads.LANE_LIVE for _first, entry in standing):
+        return bool(standing)
+    if standing[-1][1].get("status") not in LANE_HOLDS:
+        return False
+    for first, entry in reversed(standing):
+        if entry.get("status") == "merged":
+            # Its own merge ends the walk only as a delivery: an associate-only merge is an earlier pull
+            # request, its work still owed (`sd_lane.build_ended_last`), so it holds.
+            return not _delivered(entry)
+        if not _bundle_ended(item, first, entry, lanes):
+            return True
+    return False
+
+
+#: The steps a failed entry stops at before any merge of its work is sent (`_bundle_ended`).
+LANE_UNSENT_STEPS = ("prepare", "worktree")
+#: The fields of a failed entry that say a merge was sent, landed or is owed its delivery (`_bundle_ended`): the
+#: train marks `sd_lane.train_marked` reads among them. A `train` record alone names a train it joined, often
+#: one that was skipped, as on the entry of sd:12472.
+LANE_OWED = ("landed", "delivery_pending", "merge_commit", "merge_log", "train_sent", "train_landed")
+#: The prepare codes that say a train may have landed (`sd_lane.train_may_have_landed`).
+LANE_TRAIN_CODES = ("train_landed", "train_unread")
+
+
+def _bundle_ended(item: int, first: int, entry: dict, lanes: dict) -> bool:
+    """Whether a failed or skipped bundle entry is proved ended for its member `item` (sd:12472): an allow-list, so an
+    unknown step or field holds. The entry is another item's, names its head, stopped at a step that sends no merge, and
+    carries no read that main may hold its work (prepare read the pull request merged, a train code or a train whose
+    status is not skipped, or `LANE_OWED`); an entry of the member since was cancelled; then an entry of the lead's own
+    delivered it (`_delivered`), newer, of another head and on the bundle's branch. A merge of the bundle's own head put the member on main,
+    which a reconcile closes, not a rebuild; another item's merge that closes the lead is not the lead's delivery."""
+    lead, head = entry.get("item"), entry.get("expected_head")
+    if (entry.get("status") not in ("failed", "skipped") or lead is None or lead == item
+            or not (isinstance(head, str) and head) or entry.get("step") not in LANE_UNSENT_STEPS
+            or entry.get("phase") == "merged"
+            or any(key in entry for key in LANE_OWED) or entry.get("code") in LANE_TRAIN_CODES
+            or ("train" in entry and not (isinstance(entry["train"], dict)
+                                          and entry["train"].get("status") == "skipped"))):
+        return False
+    # The member moved on: an entry of it since was cancelled, its own or the bundle's Retry, as in the incident.
+    # With none, the bundle still waits on its Retry, whatever the lead shipped alone (lane review at 6b51fb0d).
+    if not any(later > first and other.get("status") == "cancelled" for _key, later, other in lanes.get(item, [])):
+        return False
+    # The bundle's own branch delivered it: a solo merge of the lead from another branch leaves the member's work
+    # on the bundle's branch alone, so the member holds until that branch merges (lane review at d19efe89).
+    branch = entry.get("branch")
+    if not (isinstance(branch, str) and branch):
+        return False
+    return any(later > first and merged.get("item") == lead and _delivered(merged) and merged.get("branch") == branch
+               and isinstance(merged.get("expected_head"), str) and merged["expected_head"] not in ("", head)
+               for _key, later, merged in lanes.get(lead, []))
+
+
+def _delivered(entry: dict) -> bool:
+    """Whether a merged lane entry delivered its work: a `deliver` claim, no delivery owed
+    (`sd_lane.merge_delivered`). An `associate-only` merge, or one that names no claim, is not proof."""
+    return entry.get("status") == "merged" and entry.get("claim") == "deliver" and not entry.get("delivery_pending")
 
 
 def _pull_waits(connection, item: int) -> bool | None:
@@ -4273,12 +4333,13 @@ def _send_back_candidates(connection, read: dict) -> list[dict]:
 
 
 def _split_away(connection, read: dict) -> list[dict]:
-    """The members of `read`'s bundle a hand split moved to a lane entry of their own (`held_elsewhere`): their
+    """The members of `read`'s bundle a hand split moved to a lane entry of their own (`left_bundle`): their
     commits stay on the bundle's branch, so Fix and a conflict rebuild refuse the bundle (lead review round 3 of
-    sd:12374)."""
+    sd:12374). One whose own entry merged counts, its item done or not, as `split_left` counts it: else Fix
+    resent the lead on the branch that still holds its commits (lane review at d19efe89)."""
     lane = reads.lane_entries_by_item(connection)
-    return [member for member in _send_back_candidates(connection, read)
-            if held_elsewhere(connection, member["item"], read["branch"], lane)]
+    return [member for member in _members(connection, read["build"], "done")
+            if _current(connection, member) and left_bundle(connection, member["item"], read["branch"], lane)]
 
 
 def left_with_commits(items: list[int], at: str) -> str:
