@@ -12365,6 +12365,16 @@ class Bounds(unittest.TestCase):
                     bound = sd_lane.slot_wait_seconds(now + sign * 2.0 ** exponent, now)
                     self.assertTrue(type(bound) is int and 1 <= bound <= cap, (exponent, sign, now, bound))
 
+    def test_the_speculative_gate_queues_as_speculative(self) -> None:
+        """sd:13046: its slot ticket stands behind the running entry's prepare, which waited out its budget."""
+        import sd_gate_run
+        seen: list[dict[str, Any]] = []
+        with mock.patch.object(sd_gate_run, "check_in_worktree",
+                               lambda *_args, **kwargs: seen.append(kwargs) or {"status": "success"}), \
+                mock.patch.object(sd_lane.sd_lib, "import_sd_db", return_value=argparse.Namespace(module=mock.Mock())):
+            sd_lane.default_gate(pathlib.Path.cwd(), "0" * 40, "1" * 40)
+        self.assertIs(seen[0].get("speculative"), True)
+
     def test_a_gate_child_that_starts_after_the_cancel_is_ended_at_once(self) -> None:
         """sd:3361, the step between the cancel and the gate's `sd-check` start: the late group is ended too."""
         go, answers = threading.Event(), []

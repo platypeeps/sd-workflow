@@ -620,6 +620,32 @@ class LoadRule(unittest.TestCase):
         self.release()
         self.assertEqual(self.admit(behind, rule)[0], 0)
 
+    def test_a_speculative_gate_waits_behind_every_later_waiter(self):
+        """sd:13046: the lane's own prepare queued behind its speculative gates and its slot wait ran out."""
+        rule = sd_gate_slots.LoadRule(limit=0.0, settle=0.0, source="test")
+        spec = self.queue.enter("speculative", "/", wall=self.wall, speculative=True)
+        later = self.queue.enter("speculative two", "/", wall=self.wall, speculative=True)
+        prepare = self.queue.enter("prepare", "/", wall=self.wall, lane=True)
+        taken, reason = self.admit(spec, rule)
+        self.assertIsNone(taken)
+        self.assertIn("place 2 of 3", reason)
+        self.assertEqual(self.admit(prepare, rule)[0], 0)
+        self.release()
+        self.assertIsNone(self.admit(later, rule)[0], "speculative gates keep their own order")
+        self.assertEqual(self.admit(spec, rule)[0], 0)
+
+    def test_acquire_queues_as_speculative_only_when_the_variable_says_so(self):
+        seen = []
+        def wait(*_args, **kwargs):
+            seen.append(kwargs["speculative"])
+            return 0
+        with mock.patch.object(sd_gate_slots, "wait_for_slot", wait):
+            for environ in ({}, {sd_gate_slots.SPECULATIVE_VARIABLE: "1"}):
+                slot = sd_gate_slots.acquire(1, {sd_gate_slots.DIRECTORY_VARIABLE: str(self.where), **environ},
+                                             stream=io.StringIO())
+                slot.release()
+        self.assertEqual(seen, [False, True])
+
     def test_a_damaged_state_file_does_not_stop_the_queue(self):
         first = self.queue.enter("first", "/", wall=self.wall)
         (self.where / sd_gate_slots.QUEUE_STATE).write_text('{"next": "x"}')
