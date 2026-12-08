@@ -134,11 +134,15 @@ def pin_subject(connection: Any, item: Any) -> tuple[pathlib.Path, str, str, str
     if not branch:
         raise refuse("HEAD is detached; the review a pin needs is recorded for a branch",
                      "Run it in the item's worktree, on its branch.")
-    row = connection.execute("SELECT status FROM item WHERE id = ?", (item,)).fetchone() if workflow.is_item_id(
-        item) else None
+    row = connection.execute("SELECT id, kind, status, fields FROM item WHERE id = ?", (item,)).fetchone() if (
+        workflow.is_item_id(item)) else None
     if row is None or row["status"] == "done":
         raise refuse(f"sd:{item} {'is done' if row else 'names no item'}; a pin returns when its lane entry "
-                     "lands, so it needs an open item", "Name the open item the branch delivers.")
+                     "lands, so it needs an open item; nothing moved", "Name the open item the branch delivers.")
+    # The mark comes after the hub moves: a row it would refuse is refused here, before any pin locks out another.
+    if why := workflow.hotfix_refusal(row):
+        raise refuse(f"sd:{item} cannot be marked super: {why}; nothing moved",
+                     "Name the open task, followup or work item the branch delivers.")
     return root, f"{owner}/{name}", branch, head
 
 

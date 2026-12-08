@@ -4,7 +4,13 @@
 import json
 from typing import Any
 
-from sd_db.workflow import WorkflowError, edit_item, item_hotfix, item_state
+from sd_db.workflow import (
+    WorkflowError,
+    edit_item,
+    hotfix_refusal,
+    item_hotfix,
+    item_state,
+)
 
 from .test_build import Case
 
@@ -58,3 +64,21 @@ class TheSuperMark(Case):
         self.assertEqual(again["revision"], state["revision"], "a second pin of a super item writes nothing")
         cleared = edit_item(self.db, item, {"hotfix": "off"}, who="operator")
         self.assertIsNone(item_hotfix(cleared["item"]))
+
+    def test_hotfix_refusal_names_each_row_edit_item_refuses_and_no_other(self):
+        """`sd-ship hotfix pin` asks `hotfix_refusal` before it moves the hub, so it must agree with the edit."""
+        rows = [self.item(kind="task"), self.item(kind="followup"), self.item(kind="idea", status="planning"),
+                self.item(fields={"area": "home"})]
+        rows.append(self.item())
+        self.db.execute("UPDATE item SET fields = '[' WHERE id = ?", (rows[-1],))
+        for item in rows:
+            row = item_state(self.db, item)["item"]
+            said = hotfix_refusal(row)
+            with self.subTest(kind=row["kind"], fields=row["fields"]):
+                try:
+                    edit_item(self.db, item, {"hotfix": "super"}, who="operator", pinned=self.PIN)
+                except WorkflowError as error:
+                    self.assertIsNotNone(said, f"edit refused ({error}) where hotfix_refusal said nothing")
+                    self.assertIn(said, str(error))
+                else:
+                    self.assertIsNone(said)

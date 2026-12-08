@@ -167,6 +167,18 @@ def item_hotfix(item: Any) -> str | None:
     return mark if mark in HOTFIX_MARKS else None
 
 
+def hotfix_refusal(row: Any) -> str | None:
+    """Why `edit_item` would refuse a hotfix mark on item `row`, or None: a kind with its own editing workflow,
+    or fields that do not read as an object (`_hotfix`). `sd-ship hotfix pin` asks before it moves the hub."""
+    if row["kind"] not in DETAIL_KINDS:
+        return f"{row['kind']} items use their own editing workflow"
+    try:
+        fields = json.loads(row["fields"] or "{}")
+    except (TypeError, ValueError, RecursionError):
+        fields = None
+    return None if isinstance(fields, dict) else f"item {row['id']} has unreadable fields"
+
+
 #: A hot entry's index among the pending entries just before its mark promoted it: Off puts it back there.
 HOTFIX_SLOT = "hotfix_slot"
 #: The lane's entry keys, `sd_lane.KEY_PREFIX`: `lane:v1:<repository>:<entry id>`, one checkpoint row per change.

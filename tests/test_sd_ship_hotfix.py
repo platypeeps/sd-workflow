@@ -145,6 +145,21 @@ class Pin(unittest.TestCase):
         self.assertEqual(self.mark(), "super")
         self.assertEqual([call for call in self.calls if call[0] == "sync"], [("sync", self.head, self.item)] * 2)
 
+    def test_an_item_the_mark_would_refuse_refuses_before_any_check_or_pin(self):
+        """Every row the super mark refuses is refused before the hub moves, so no pin is left locking out the
+        intended one: a kind with its own editing workflow, and fields that do not read as an object."""
+        idea = create_item(self.connection, kind="idea", title="Lane idea", status="planning")
+        for item, said in ((idea, "idea items use their own editing workflow"),
+                           (self.item, "has unreadable fields")):
+            if item == self.item:
+                self.connection.execute("UPDATE item SET fields = '[' WHERE id = ?", (item,))
+                self.connection.commit()
+            with self.subTest(item=item), self.assertRaises(Refusal) as caught:
+                sd_ship_hotfix.pin(self.connection, item, self.database, self.environ)
+            self.assertIn(said, str(caught.exception))
+            self.assertIn("nothing moved", str(caught.exception))
+        self.assertEqual(self.calls, [], "no review, gate or refresh ran")
+
     def test_another_repository_a_done_item_and_a_detached_head_refuse(self):
         with patch.object(sd_ship_hotfix, "BIN", self.tmp / "elsewhere" / "bin"):
             self.refused("is not the pack")
