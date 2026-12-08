@@ -52,6 +52,7 @@ from sd_ship_remote import (
     refuse_behind,
     run,
     slug,
+    unchecked,
 )
 from sd_ship_review import (
     HOTFIX_REUSED,
@@ -539,13 +540,13 @@ def required_approvals(protection: dict | None) -> int:
     return count if type(count) is int and count > 0 else 0
 
 
-def requested_reviewers(pull: dict) -> str:
-    """The logins and teams GitHub requested on `pull`, joined, or "" (sd:12011)."""
+def requested_reviewers(pull: dict) -> list[str]:
+    """The logins and teams GitHub requested on `pull`, or none (sd:12011)."""
     named = [f"@{person['login']}" for person in pull.get("requested_reviewers") or []
              if isinstance(person, dict) and isinstance(person.get("login"), str)]
     named += [f"team {team['slug']}" for team in pull.get("requested_teams") or []
               if isinstance(team, dict) and isinstance(team.get("slug"), str)]
-    return ", ".join(named)
+    return named
 
 
 def merge_allowed(base: str, protection: dict, method: str = "squash") -> None:
@@ -2652,13 +2653,15 @@ class Ship(SharedReview):
 
     def merges_here(self) -> bool:
         """Whether this account merges in the repository, so the policy's merge method must be one GitHub
-        allows (sd:12251): any mode but guest, and a guest the remote lowered for co-ownership alone whose
-        row says `auto`, the one such repository `merge_ownership` merges in (sd:1347, `row_merges`). A
-        written guest, a fork, a repository not administered or a co-owned one under a `manual` row leaves
-        the merge, and its method, to the maintainer. It writes no demotion note: `resolve_mode` does,
-        later in the same prepare."""
+        allows (sd:12251): any mode but guest, and a guest the remote lowered for co-ownership alone, or
+        for admin alone on a repository it may push to (sd:12222), whose row says `auto`: the guests
+        `merge_ownership` merges for unasked (sd:1347, `row_merges`). A written guest, a fork, a repository
+        it may not push to, or a co-owned or push-only one under a `manual` row leaves the merge, and its
+        method, to the maintainer; a `--manual` merge meets merge's own method check. It writes no
+        demotion note: `resolve_mode` does, later in the same prepare."""
         mode, lowered = sd_lib.mode_answer(self.root, ask=lambda endpoint, root: self._mode_ask(endpoint))
-        return mode != "guest" or (sd_lib.coownership_only(lowered) and self.row_merges())
+        return mode != "guest" or ((sd_lib.coownership_only(lowered) or sd_lib.push_only(lowered))
+                                   and self.row_merges())
 
     def base_branch(self, metadata: dict) -> str | None:
         """The branch pull requests here target: the row's `policy.base`, else GitHub's default (sd:12894)."""
@@ -2676,10 +2679,12 @@ class Ship(SharedReview):
         about co-ownership: `runner_merge: auto` on a matching row overrides
         it, and overrides nothing else.
 
-        The other two still refuse. A repository you do not administer cannot
-        be granted to you by a row -- the merge would fail at GitHub anyway --
-        and merging a fork's pull request is a different act with a different
-        blast radius. So does an answer that was never given: `answered=False`
+        Push in place of admin is the second override (sd:12222): GitHub lets
+        a user with push merge, subject to branch protection, so an answered
+        `admin` no from a non-fork the token may push to clears when the row
+        says `auto`, and only then: a `--manual` merge still needs admin.
+        GitHub's own refusal stays a stop. Merging a fork's pull request still refuses:
+        it is a different act with a different blast radius. So does an answer that was never given: `answered=False`
         is not a permission, which is why `sd_lib.coownership_only` is a
         positive test on the named question rather than a reading of the
         refusal's wording. An absent, unreadable or `manual` row refuses too:
@@ -2706,6 +2711,11 @@ class Ship(SharedReview):
         except Refusal:
             answer = self.api.answer
             if sd_lib.coownership_only(answer) and self.api.metadata is not None and self.row_merges():
+                self.row_authority = self.row_authority_record(answer)
+                return self.api.metadata
+            # sd:12222: push without admin merges where GitHub allows it, only
+            # when the row says `auto`; a `--manual` merge still needs admin.
+            if sd_lib.push_only(answer) and self.api.metadata is not None and self.row_merges():
                 self.row_authority = self.row_authority_record(answer)
                 return self.api.metadata
             if answer is not None and not answer.full and sd_lib.remote_can_lower(sd_lib.written_mode(self.root)):
@@ -3172,7 +3182,7 @@ class Ship(SharedReview):
         # The remedy is a merge, not a rebase, as in `assert_current_base`:
         # a rebase rewrites the reviewed commits (sd:2034).
         unstrict = any(gap.get("id") == "strict" for gap in protection.get("accepted_gaps") or [])
-        if ("declared_gap" in protection or unstrict) and self.api.commits_behind(base, head) != 0:
+        if (unchecked(protection) or unstrict) and self.api.commits_behind(base, head) != 0:
             raise Refusal(f"the default branch advanced after the readiness check; merge origin/{base} "
                           "into the branch and re-review", code="base_moved", boundary="ci",
                           state="retryable_failure",
@@ -3683,7 +3693,8 @@ class Ship(SharedReview):
         approved = policy.approvals(reviews, head)
         decided = ""
         if declared > len(approved):
-            rule, need, who = "this repository's policy", declared, ", ".join(held["review"].get("reviewers") or [])
+            rule, need = "this repository's policy", declared
+            named = [str(name) for name in held["review"].get("reviewers") or []]
         else:
             if not required:
                 return
@@ -3694,14 +3705,16 @@ class Ship(SharedReview):
                 return
             approved = policy.approvals(
                 [{**review, "commit_id": head} for review in reviews if isinstance(review, dict)], head)
-            rule, need, who = "GitHub's branch protection", required, ""
+            rule, need, named = "GitHub's branch protection", required, []
             decided = f" (GitHub's review decision is {decision})"
-        who = who or requested_reviewers(self.api.pull(number)) or \
+        # The names ride the answer as `reviewers`, so the lane entry and Queue name them (sd:12463).
+        named = named or requested_reviewers(self.api.pull(number))
+        who = ", ".join(named) or \
             "a reviewer on the pull request (GitHub requested none: CODEOWNERS names no owner of this change)"
         raise Refusal(f"waits on review: {rule} requires {need} human approval{'s' if need > 1 else ''} of "
                       f"{head[:12]}; {len(approved)} approve it{': ' + ', '.join(approved) if approved else ''}"
                       f"{decided}",
-                      code="approval_required", state="operator_decision",
+                      code="approval_required", state="operator_decision", details={"reviewers": named},
                       next_action=f"Ask {who} to approve the pull request at this head, then retry merge.")
 
     def jenkins_ci(self) -> dict | None:
