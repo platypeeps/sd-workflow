@@ -56,7 +56,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Collection
+from collections.abc import Collection, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable
@@ -185,6 +185,15 @@ GATE_NOT_STARTED = "sd gate run: the command did not start (exit 125)"
 HUB_FAULTS = (remote.RemoteError, SchemaTooNew)
 #: The `sd-ship lane enqueue` refusal code of a hub that did not answer (`sd_ship_workflow.HUB_UNAVAILABLE`).
 HUB_UNAVAILABLE = "hub_unavailable"
+#: The `sd-ship lane enqueue` refusal code of a body with no failure table (`sd_lane.UNTABLED`, sd:12832).
+UNTABLED = "no_failure_table"
+
+#: The refusal code of an enqueue whose head conflicts with main (`sd_lane.MERGE_CONFLICT`, sd:12837): the
+#: builder merges main in a fix round, as a lane conflict's rebuild would have it do.
+MERGE_CONFLICT = "merge_conflict"
+#: How the lead's note for one such fix round starts: the count of them is that fix's own bound,
+#: `build.CONFLICT_REBUILDS`, as the lane's conflict rebuild had; it spends no review round.
+CONFLICT_FIX = "Enqueue conflict fix: "
 #: How often a run asks `sd-ship lane enqueue` when each refusal is `HUB_UNAVAILABLE` (sd:11504): a hub drop
 #: ended two MWS runs blocked at enqueuing with their work done.
 ENQUEUE_TRIES = 3
@@ -1656,6 +1665,9 @@ class Supervisor:
         self.body = self.logs / f"sd-{lead_id}.body.md"
         # The last blocking round's findings whole, for a fix a usage limit interrupted (`walk`).
         self.round_file = self.logs / f"sd-{lead_id}.blockers.json"
+        # The enqueue conflict a fix is working on, kept apart from `round_file` (sd:12837): a fix a usage limit
+        # interrupted resumes on it, and the ruling round's record stays as it was.
+        self.conflict_file = self.logs / f"sd-{lead_id}.conflict.json"
         # The ruling round's rulings, one per blocker of `round_file` (sd:10286).
         self.rulings = self.logs / f"sd-{lead_id}.rulings.json"
         self.log = self.logs / f"{ident}.jsonl"
@@ -1877,8 +1889,15 @@ class Supervisor:
         steps = {"claimed": self.worktree, "worktree": self.worktree, "building": self.building,
                  "reviewing": self.reviewing, "fixing": self.reviewing, "enqueuing": self.enqueuing,
                  "checking": self.checking, "cleaning": self.cleaning}
+        conflict = self.conflict_blockers() if step == "fixing" else []
         if self.held is not None and self.held["name"] == "claude" and self.held.get("as") == self.fix_role():
+            self.blockers = self.blockers or conflict
             steps["fixing"] = self.fix  # a kept builder is the fix itself, not the review after it
+        elif step == "fixing" and self.fresh()["start_step"] == "fixing" and conflict:
+            # A claim after a usage limit in a conflict fix: the conflict again, with the plain fix brief,
+            # its conflict round already counted (sd:12837).
+            self.blockers = self.blockers or conflict
+            steps["fixing"] = self.fix
         elif step == "fixing" and self.fresh()["start_step"] == "fixing":
             # A claim after a usage limit in a fix (`build.claim`): the fix runs again on the round's blockers,
             # its round already counted (review of build/sd-1557). A walk again after a hub fault keeps the ones
@@ -2199,6 +2218,7 @@ class Supervisor:
 
     def reviewing(self) -> str | dict:
         self.enter("reviewing")
+        self.conflict_file.unlink(missing_ok=True)  # the conflict fix, if one ran, is over: review its head
         head = self.head()
         if (self.fresh()["review_round"] or 0) == REVIEW_ROUNDS + 1:
             asked = self.ruled(head)  # the ruling round ran: its rulings, before the review that reads them
@@ -3101,7 +3121,29 @@ class Supervisor:
         except ValueError:  # not UTF-8: the builder rewrites it, as for any other refusal
             return [f"the title at {self.title} or the body at {self.body} is not UTF-8 text"]
         refused = self.checked(self.work, self.base(), head, title.strip(), body) if self.checked else []
-        return refused + self.untabled(head, body) + self.undesigned(head, body) + self.unplanned(head, body)
+        # What enqueue refuses `no_failure_table` comes back here first, before a review is spent (sd:12832).
+        # An unmanaged build reaches no lane, so nothing asks it for the table.
+        rounds = None if build.unmanaged(self.db, self.row["repo"]) else untabled_rounds(
+            self.db, self.delivering(head, body), body)
+        return (refused + self.untabled(head, body) + self.undesigned(head, body)
+                + self.unplanned(head, body) + ([rounds] if rounds else []))
+
+    def delivering(self, head: str, body: str) -> list[int]:
+        """The items the lane's failure-table rule will read at enqueue (class pass of sd:12832): the members
+        the run delivers (`build.delivery_hold`), so not one the builder skipped or asked about, and each open
+        item outside the bundle a trailer cites, which the lane's merge closes, less those a `Refs:` line will
+        keep open (`outside`). Unread citations read as every member; `enqueuing` refuses those itself. A
+        citation only the lane reads (a review-fix line) comes back from its refusal (`enqueuing`)."""
+        members = [self.lead, *self.others]
+        cited = self.cited(self.work, self.base(), head, body)
+        if cited is None:
+            return members
+        delivered, asked, outside, _ = build.delivery_hold(self.db, self.row["build"], members, cited,
+                                                           self.row["asked_since"])
+        kept = {*members, *asked, *outside}
+        others = [item for item in sorted(cited) if item not in kept and self.db.execute(
+            "SELECT 1 FROM item WHERE id = ? AND status NOT IN ('done', 'cancelled')", (item,)).fetchone()]
+        return [*delivered, *others]
 
     def unplanned(self, head: str, body: str) -> list[str]:
         """The refusal for a member that adds a new mechanism (`build.mechanism`) when neither the body nor a
@@ -3182,6 +3224,7 @@ class Supervisor:
 
     def blocked_round(self, blockers: list[dict], head: str) -> str | dict:
         self.blockers = blockers
+        self.conflict_file.unlink(missing_ok=True)  # this round's blockers are the fix's now, not a conflict
         # The head these blockers were found at, for the ruling round's rulings: a run a usage limit
         # resumes has another id, so its own review file is no record of it (sd:10286).
         record_state(self.db, "checkpoint", key=f"{ROUND_HEAD}{self.row['build']}", body=head)
@@ -3207,6 +3250,39 @@ class Supervisor:
         if rounds <= REVIEW_ROUNDS + 1 and unasked:
             return self.fix(self.late_brief(rounds), rounds=rounds)
         return self.finish("blocked", f"{rounds} review rounds left blockers: {self.summary(self.blockers)}")
+
+    def conflict_fix(self, reason: str, head: str) -> str | dict:
+        """One fix round for a head enqueue refused `MERGE_CONFLICT` (sd:12837), or the blocked end past its bound.
+
+        No review round: it is counted by its own notes on the lead, up to `build.CONFLICT_REBUILDS`, as the
+        lane's conflict rebuild was, so a run at its review bound still recovers. It keeps the last blocking
+        round's record (`round_file`, its head) as it was: the ruling round's rulings stay applied to it.
+        """
+        done = self.db.execute("SELECT COUNT(*) FROM note WHERE item = ? AND body LIKE ?",
+                               (self.lead, CONFLICT_FIX + "%")).fetchone()[0]
+        # Marked by the refusing enqueue child, not the head: a fix that leaves the head as it was is one more
+        # attempt, and a head-keyed mark let it pass the bound forever (sd:12837). A replay of this enqueue holds
+        # the same child, so its note, already counted, does not count twice.
+        mark = f"conflict:{(self.last or {}).get('pid')}"
+        if mark not in self.marks and done >= build.CONFLICT_REBUILDS:
+            return self.finish("blocked", f"sd-ship lane enqueue refused after {done} conflict fix rounds: {reason}")
+        self.once(mark, lambda: add_note(
+            self.db, self.lead, "comment",
+            f"{CONFLICT_FIX}{min(done + 1, build.CONFLICT_REBUILDS)} of {build.CONFLICT_REBUILDS} at {head[:12]}: "
+            f"{reason}"[:build.FINDING_MAX]))
+        self.blockers = [{"path": "enqueue check", "line": "-", "summary": reason}]
+        part = self.conflict_file.with_name(f".{self.conflict_file.name}.{os.getpid()}.part")
+        part.write_text(json.dumps(self.blockers))
+        os.replace(part, self.conflict_file)
+        return self.fix()
+
+    def conflict_blockers(self) -> list[dict]:
+        """The enqueue conflict a fix is working on, as `conflict_fix` kept it; [] for none or an unreadable file."""
+        try:
+            rows = json.loads(self.conflict_file.read_text())
+        except (OSError, ValueError):
+            return []
+        return [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
 
     @staticmethod
     def late_brief(rounds: int) -> str:
@@ -3416,6 +3492,15 @@ class Supervisor:
                     raise Cancelled
                 raise Lost
         reason = answer.get("error") if isinstance(answer, dict) else "no JSON answer"
+        if isinstance(answer, dict) and answer.get("code") == UNTABLED:
+            # The lane read an item the precheck did not (`delivering`): the builder adds the table, as for a
+            # precheck refusal, and the head is reviewed again; nothing was queued (class pass of sd:12832).
+            return self.blocked_round([{"path": "enqueue check", "line": "-", "summary": str(reason)}], head)
+
+        if isinstance(answer, dict) and answer.get("code") == MERGE_CONFLICT:
+            # Before the probe the lane met this conflict and `build.lane_failed` queued a rebuild; the builder
+            # still holds the branch here, so it merges main now, bounded by the run's review rounds.
+            return self.conflict_fix(str(reason), head)
         return self.finish("blocked", f"sd-ship lane enqueue refused: {reason}; see {out}")
 
     def hub_back(self) -> bool:
@@ -4305,6 +4390,31 @@ class DraftSupervisor(Supervisor):
         except draft.Moved as moved:
             return self.finish("blocked", f"{moved}; log {self.log}")
         return {"run": self.ident, "outcome": "done", "questions": len(parsed[1])}
+
+
+#: sd:12832. From this many blocking review rounds of an item, build and lane together, its body needs a failure
+#: table: 34 of 82 blocking rounds repeated a prior blocker, and the table is the class pass's record.
+TABLE_ROUNDS = 2
+
+
+def untabled_rounds(connection: sqlite3.Connection, items: Iterable[int], body: str) -> str | None:
+    """The refusal for a body with no failure table once any of `items` has had `TABLE_ROUNDS` blocking review
+    rounds (its build rounds that left blockers and its lane passes that blocked, `reads.review_costs`), or None.
+    One rule for `sd-ship lane enqueue` and `retry` and the build's precheck, so neither refuses what the other
+    passed (review of sd:12832)."""
+    if failure_table(body):
+        return None
+    from . import reads  # noqa: PLC0415
+    wanted = list(dict.fromkeys(items))
+    costs = reads.review_costs(connection, wanted)
+    for item in wanted:
+        row = costs.get(item, {})
+        blocking = row.get("blocking", 0) + row.get("lane_blocking", 0)
+        if blocking >= TABLE_ROUNDS:
+            return (f"sd:{item} has had {blocking} blocking review rounds, and the body carries no failure table "
+                    "(step | state moved | failure | recovery | test, a header and a row per instance of the "
+                    "blocker class), fenced; add it to the body (sd:12832)")
+    return None
 
 
 def failure_table(text: str) -> bool:
