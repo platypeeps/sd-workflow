@@ -488,7 +488,7 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     return [type, s, html`<tr class="child" data-type="${type}"${id ? html` data-id="${id}" aria-selected="${String(row() === id)}"` : ''}${r.held ? html` data-held=""` : ''}${p ? html` data-pr="${String(p.item)}"` : ''}>${marker(s, type)}
       <td class="what">${r.state === 'building' ? html`<code>${r.builder}</code>` : itemLink(r.item, r.title, !['cancelled', 'landed'].includes(r.state))}</td>
       <td class="detail">${p ? html`${prFacts(p)} · ` : review ? html`<b>awaiting review</b> · ` : ''}${facts}${shots(r)}</td><td class="num">${r.state === 'next' ? `#${r.position}` : p ? dur(p.waited) : ''}</td>
-      <td class="act">${ctl}${waitLinks([p, ...(waits || [])])}${id ? shell.commands.rowActions(id) : ''}</td></tr>`, review];
+      <td class="act">${ctl}${waitLinks([p, ...(waits || [])])}${id ? shell.commands.rowActions(id) : ''}</td></tr>`, review, undefined, p && p.approved];
   }
   // A build run's state (pack sd:6095): working; merging (in the lane, waits on review, sd:8960); waiting on me (held,
   // or an open question asks); stalled (the log has not grown for 15 min); lost (no supervisor beat for 3 min, which the
@@ -572,7 +572,7 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     <td class="what">${p.item == null ? html`<a href="${p.url}" target="_blank" rel="noopener noreferrer">${p.slug || p.repo}#${p.url.split('/').pop()} ${p.title}</a>`
       : itemLink(p.item, p.title)}</td>
     <td class="detail">${prFacts(p)}</td><td class="num">${p.stale ? '' : dur(p.waited)}</td>
-    <td class="act">${p.item == null ? '' : prWaitLink(p)}</td></tr>`, p.on]; };
+    <td class="act">${p.item == null ? '' : prWaitLink(p)}</td></tr>`, p.on, undefined, p.approved]; };
   // A suggested row (pack sd:7271) is a task: a click shows the Tasks page's Details, and its act is Build on a ready one,
   // else its next status, as on Tasks. Its detail says why it is suggested (pack sd:7314): ready, due today or before
   // (pack sd:8238), planned for its due date, or unscheduled, with its priority; a row not ready shows its status too.
@@ -643,10 +643,10 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
   // Each repo's children, from the four reads, each with the rows the filters show; queueView draws a repo that shows one.
   function qGroups() {
     // sd:12922: `items`, the items the row stands for, so a rider's row folds under its lead's.
-    const G = new Map(), add = (repo, [type, s, tr, pr, build], items = []) => {
+    const G = new Map(), add = (repo, [type, s, tr, pr, build, approved], items = []) => {
       const k = repoKey(repo);
       if (!G.has(k)) G.set(k, { key: k, host: '', rows: [] });
-      G.get(k).rows.push({ type, s, tr, pr, build, items: items.filter(i => i != null).map(Number) });
+      G.get(k).rows.push({ type, s, tr, pr, build, approved: !!approved, items: items.filter(i => i != null).map(Number) });
     };
     const live = new Map(), prs = ((QV.lanes || {}).prs || {}).rows || [], waits = new Set(prs.filter(p => p.item != null).map(p => Number(p.item)));
     // sd:12787 (operator 2026-12-06): each item is one row, in the box of its current state. `took` holds the items a
@@ -771,8 +771,12 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
       return html`<td class="detail${unread || g.n.parked || g.n.advisory ? ' pipe' : ''}"><span class="g-unknown" aria-hidden="true">${GLYPH.unknown}</span> lane not read${unread || g.n.advisory ? advPip() : ''}${unread || g.n.parked ? parkedPip() : ''}</td>`;
     // pack sd:7470: merging is the leftmost box; pack sd:8137: review follows it.
     const { working: w, building: bd, merging: m, next: n, blocked: b, review: v, suggested: s, advisory: ad, parked: pk } = g.n, you = g.rows.filter(c => c.pr === 'you').length;
+    // sd:12237: the review box's approved PRs, a green count beside its total; every one approved lights it green, unless
+    // one waits on you (caution wins).
+    const ok = g.rows.filter(c => c.pr && c.approved).length, okSay = ok ? `, ${ok} approved` : '';
+    const reviewPip = () => html`<button type="button" class="tile" data-repo="${g.key}" data-tile="review" aria-pressed="${String(!!qTile && qTile.repo === g.key && qTile.box === 'review')}" aria-label="${`Only the ${v} review rows${okSay}`}"${v ? '' : html` disabled`}><span class="pip${!v ? '' : you ? ' caution' : ok === v ? ' ok' : ' on'}" title="${`${v} review: pull requests waiting on a review, ${you} on you, ${v - you} on reviewers${okSay}`}">${String(v)}${ok ? html`<b class="ok">${String(ok)}</b>` : ''}</span></button>`;
     // Each box says its count and what it counts, in its title (pack sd:7383); the label above says all six at once.
-    return html`<td class="detail pipe" aria-label="${m} merging, ${v} review, ${bd} building, ${w} working, ${n} next, ${b} blocked, ${s} suggested, ${unread ? 'advisory not read' : `${ad} advisory`}, ${unread ? 'parked not read' : `${pk} parked`}">${pip('merging', m, ' on', 'merging: claimed by the lane runner, being merged')}${pip('review', v, you ? ' caution' : ' on', `review: pull requests waiting on a review, ${you} on you, ${v - you} on reviewers`)}${pip('building', bd, ' on', 'building: build runs that hold a builder now, not queued or waiting')}${pip('working', w, ' on', 'working: live sessions, queued builds and lane gates; a building run counts in building only')}${pip('next', n, ' on', 'next: queued in the lane, not started')}${pip('blocked', b, ' warn', 'blocked: stopped in the lane or a build until someone acts')}${pip('suggested', s, ' on', 'suggested: items to do next: ready, due today or overdue, planned or unscheduled')}${advPip()}${parkedPip()}</td>`;
+    return html`<td class="detail pipe" aria-label="${m} merging, ${v} review${ok ? ` (${ok} approved)` : ''}, ${bd} building, ${w} working, ${n} next, ${b} blocked, ${s} suggested, ${unread ? 'advisory not read' : `${ad} advisory`}, ${unread ? 'parked not read' : `${pk} parked`}">${pip('merging', m, ' on', 'merging: claimed by the lane runner, being merged')}${reviewPip()}${pip('building', bd, ' on', 'building: build runs that hold a builder now, not queued or waiting')}${pip('working', w, ' on', 'working: live sessions, queued builds and lane gates; a building run counts in building only')}${pip('next', n, ' on', 'next: queued in the lane, not started')}${pip('blocked', b, ' warn', 'blocked: stopped in the lane or a build until someone acts')}${pip('suggested', s, ' on', 'suggested: items to do next: ready, due today or overdue, planned or unscheduled')}${advPip()}${parkedPip()}</td>`;
   }
   function queueView() {
     const unread = [];

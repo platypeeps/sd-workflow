@@ -910,14 +910,12 @@ def one_migration_back(database):
     """
     raw = sqlite3.connect(database, isolation_level=None)
     try:
-        # The reverse of 057_item_status_parked.sql, which its header carries as `--   ` lines:
-        # `parked_at` comes back, `parked` leaves the CHECK, and the version goes to 56. The helper is rewritten
-        # with every migration: a migration that adds a table or a column would be refused if left in place.
-        text = (SCHEMA_DIR / "057_item_status_parked.sql").read_text()
-        script = "\n".join(line[4:] for line in text.splitlines() if line.startswith("--   "))
-        assert "PRAGMA user_version = 56" in script, \
-            "057's reverse is not where this helper expects it"
-        raw.executescript(script)
+        # The reverse of 059_old_shapes.sql: it only rewrites old row shapes, each UPDATE matching
+        # the old shape alone, so a replay changes nothing and its reverse is the version, back to 58.
+        # The helper is rewritten with every migration: a migration that adds a table or a column
+        # would be refused if left in place.
+        assert (SCHEMA_DIR / "059_old_shapes.sql").exists(), "059 is not the newest migration this helper expects"
+        raw.execute("PRAGMA user_version = 58")
         assert raw.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION - 1
     finally:
         raw.close()

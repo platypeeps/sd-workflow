@@ -183,6 +183,16 @@ class TheSections(TodayCase):
         self.assertEqual([row["id"] for row in today.queues(self.connection, repos=[LIB], now=NOW)], [stuck])
         self.assertEqual(today.sections(self.connection, now=NOW)["summary"]["queues"], 5)
 
+    def test_a_lane_entry_in_review_names_its_reviewers_in_queues(self):
+        """sd:12463: a merge held for approval names the reviewers it waits on, or that none were requested."""
+        two, none = self.item("Two", repo=APP), self.item("None", repo=APP)
+        held = {"status": "failed", "step": "merge", "code": "approval_required"}
+        self.lane("example-owner/app", "e1", item=two, position=1, reviewers=["@reviewer-a", "@reviewer-b"], **held)
+        self.lane("example-owner/app", "e2", item=none, position=2, reviewers=[], **held)
+        rows = {row["id"]: row["detail"] for row in today.queues(self.connection, now=NOW) if row["queue"] == "lane"}
+        self.assertEqual(rows, {two: "merge · reviewers @reviewer-a, @reviewer-b",
+                                none: "merge · reviewers: none requested"})
+
     def test_ready_queues_only_what_a_build_takes(self):
         """Sd:12010: a ready followup is the operator's step: no build takes it, so it is no Ready row, and
         Suggested still offers it, not as ready."""

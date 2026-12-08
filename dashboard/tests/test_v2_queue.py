@@ -390,6 +390,9 @@ class TheRows(Lane, ScreenCase):
         from sd_db import workflow
         while (self.connection.execute("SELECT max(id) FROM item").fetchone()[0] or 0) < 12:
             create_item(self.connection, kind="task", title="Filler", status="planning", priority=3)
+        # A mark is for the pack and system only (sd:12792).
+        upsert_repo(self.connection, "~/repos/example/sd-workflow", managed=1)
+        self.connection.execute("UPDATE item SET repo = '~/repos/example/sd-workflow'")
         workflow.edit_item(self.connection, 12, {"hotfix": "hot"}, who="test")
         self.list([{**e, "closes": [9, "x"]} if e["item"] == 12 else e for e in self.entries()])
         rows = {(row.get("item"), row["state"]): row for row in self.doc()["lanes"][0]["rows"]}
@@ -424,6 +427,21 @@ class TheRows(Lane, ScreenCase):
         self.assertEqual([(r["item"], r["on"], r["since"], r["waited"]) for r in prs["rows"]],
                          [(mine, "you", "2026-09-06T11:00:00+00:00", 3600), (theirs, "reviewers", "2026-09-06T10:00:00+00:00", 7200)])
         self.assertEqual(prs["rows"][0]["url"], url)
+
+    def test_a_pr_row_says_whether_its_pull_request_is_approved(self):
+        """sd:12237: the shadow sync's review decision rides on each PR row; one not read is not approved."""
+        from sd_db.writes import upsert_shadow
+
+        approved, url = self.pr_item(920, ("2026-09-06T10:00:00Z", "awaiting_them"))
+        waiting, other = self.pr_item(921, ("2026-09-06T10:00:00Z", "awaiting_them"))
+        unread, _ = self.pr_item(922, ("2026-09-06T10:00:00Z", "awaiting_them"))
+        upsert_shadow(self.connection, tracker="github", url=url, repo="example/system", number=920, kind="pull",
+                      state="open", review_decision="approved")
+        upsert_shadow(self.connection, tracker="github", url=other, repo="example/system", number=921, kind="pull",
+                      state="open", review_decision="review_required")
+        self.connection.commit()
+        rows = {r["item"]: r["approved"] for r in self.doc()["prs"]["rows"]}
+        self.assertEqual(rows, {approved: True, waiting: False, unread: False})
 
     def test_an_unlinked_pull_request_says_what_the_wait_rests_on(self):
         """sd:8116: the wait runs from GitHub's newest event, marked approximate; a linked one is one row."""
@@ -558,6 +576,15 @@ class TheRows(Lane, ScreenCase):
         [held] = [row for row in self.doc()["lanes"][0]["rows"] if row.get("item") == 5]
         self.assertEqual((held["state"], held["who"]), ("blocked", "reviewers"))
         self.assertTrue(held["reason"].startswith("waits on review:"), held["reason"])
+
+    def test_a_merge_held_for_approval_names_its_requested_reviewers(self):
+        # sd:12463: the row names the reviewers the pull request requested, or that it requested none.
+        held = {"status": "failed", "step": "merge", "code": "approval_required", "expected_head": "f" * 40,
+                "reason": "waits on review: 0 approve it", "finished_at": "2026-09-06T11:00:00Z"}
+        self.list(self.entries() + [{**held, "item": 5, "title": "Two", "reviewers": ["@reviewer-a", "@reviewer-b"]},
+                                    {**held, "item": 6, "title": "None", "reviewers": []}])
+        who = {row["item"]: row["who"] for row in self.doc()["lanes"][0]["rows"] if row.get("item") in (5, 6)}
+        self.assertEqual(who, {5: "reviewers @reviewer-a, @reviewer-b", 6: "reviewers: none requested"})
 
     def test_a_new_blocked_head_changes_the_revision(self):
         # sd:3012 review: a later run that ends blocked at another head leaves the pending order alone, so the
@@ -3010,6 +3037,37 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         out = self.run_view("R.tally = ELS['queue-tally'].html;")
         self.assertIn("<span>1 PR review: 1 on you, 0 on reviewers</span>", out["R"]["tally"],
                       "no PR wait: item 5's prepared entry alone (sd:12787)")
+
+    def test_the_review_box_counts_approved_pull_requests_in_green(self):
+        """sd:12237: the review box keeps its total and shows the approved ones as a green count, in its title and label."""
+        lanes = queue_screen.document(self.connection, now=NOW)
+
+        def pr(item, on, approved):
+            return {"item": item, "title": f"PR {item}", "repo": "~/repos/example/system", "on": on, "approved": approved,
+                    "url": f"https://github.com/example/system/pull/{item}", "lane": "awaiting_them",
+                    "since": "2026-09-06T10:00:00+00:00", "waited": 60}
+
+        def system(rows):
+            lanes["prs"] = {"error": "", "rows": rows}
+            out = self.run_view("R.html = ELS.queue.html;", answers={"/api/queue": [200, lanes]})
+            found = re.search(rf'<tr class="repo" data-repo="{re.escape(str(self.checkout))}".*?</tr>', out["R"]["html"], re.S)
+            assert found is not None
+            return found.group(0)
+
+        # Item 5's PR row stands in for its prepared entry, on you (sd:12787).
+        one = system([pr(5, "reviewers", True), pr(44, "reviewers", False)])
+        self.assertIn('<span class="pip on" title="2 review: pull requests waiting on a review, 0 on you, 2 on reviewers,'
+                      ' 1 approved">2<b class="ok">1</b></span>', one)
+        self.assertIn("2 review (1 approved)", one)
+        self.assertIn('aria-label="Only the 2 review rows, 1 approved"', one)
+        none = system([pr(5, "reviewers", False), pr(44, "reviewers", False)])
+        self.assertNotIn('class="ok"', none)
+        self.assertNotIn("approved", none)
+        every = system([pr(5, "reviewers", True), pr(44, "reviewers", True)])
+        self.assertIn('<span class="pip ok" title="2 review: pull requests waiting on a review, 0 on you, 2 on reviewers,'
+                      ' 2 approved">2<b class="ok">2</b></span>', every)
+        mine = system([pr(40, "you", True), pr(44, "reviewers", True)])
+        self.assertIn('<span class="pip caution"', mine, "a PR on you keeps the caution lamp over green")
 
     def test_the_tally_counts_in_the_boxes_order_then_pr_waits_then_parked(self):
         """sd:11499 (operator 2026-12-01): the tally above the table reads as a repo row's boxes do, left to right
