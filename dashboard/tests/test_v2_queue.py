@@ -3535,6 +3535,37 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
             self.assertEqual(len([tr for tr in rows if f'data-item="{rider}"' in tr]), 1, rider)
         self.assertNotIn("riders on #60", out["R"]["html"])
 
+    # sd:12922 review round 3, class: the fold decided by item id alone, not by what the rider's own row is (a state
+    # row with its status and controls) nor by which pull request the lead's row is on.
+    def test_a_rider_with_a_state_row_of_its_own_keeps_that_row_and_its_controls(self):
+        """A rider that waits on a pull request of its own is that PR row, with its Open PR link: only a rider's
+        open or suggested row folds. The other rider still folds."""
+        lead, riders, answers = self.rider_answers()
+        mine = "https://github.com/example/system/pull/77"
+        answers["/api/queue"][1]["prs"]["rows"].append(
+            {"item": riders[0], "title": "Rider 0", "repo": str(self.checkout), "url": mine,
+             "lane": "awaiting_you", "on": "you", "since": NOW, "waited": 60})
+        out = self.run_view("open('system'); R.html = ELS.queue.html;", search="?show=open", answers=answers)
+        rows = out["R"]["html"].split('<tr class="child"')[1:]
+        own = [tr for tr in rows if f'data-pr="{riders[0]}"' in tr]
+        self.assertEqual(len(own), 1, rows)
+        self.assertIn(f'href="{mine}"', own[0])
+        self.assertEqual([tr for tr in rows if f'data-item="{riders[1]}"' in tr], [])
+
+    def test_riders_of_another_pull_request_than_the_leads_row_keep_their_rows(self):
+        """A rider names its draft by number. A lead whose row is on another pull request (the draft was replaced),
+        one whose number only starts the same, or on none that is known, folds nothing and lists no rider."""
+        for url in ("https://github.com/example/system/pull/61", "https://github.com/example/system/pull/600", None):
+            with self.subTest(url=url):
+                self.setUp()
+                lead, riders, answers = self.rider_answers()
+                answers["/api/queue"][1]["prs"]["rows"][0]["url"] = url
+                out = self.run_view("open('system'); R.html = ELS.queue.html;", search="?show=open", answers=answers)
+                rows = out["R"]["html"].split('<tr class="child"')[1:]
+                for rider in riders:
+                    self.assertEqual(len([tr for tr in rows if f'data-item="{rider}"' in tr]), 1, (url, rider))
+                self.assertNotIn("riders on #60", out["R"]["html"])
+
     def test_a_click_on_a_folded_riders_link_opens_the_rider_not_the_leads_details(self):
         """sd:12922 review: the lead's row is selectable, and its click handler cancelled a plain click on any link in
         it, so a rider's link selected the lead. A rider's link is left to the browser, which opens the rider."""

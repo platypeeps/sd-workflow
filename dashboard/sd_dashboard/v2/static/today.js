@@ -459,8 +459,18 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
   // A lead's row names its riders after its link: their count and pull request, open to list each one.
   // sd:12922 review: only a row that folds them (a state row of a lead that is no rider, as qGroups folds) names them;
   // an open, suggested, ended, parked or advisory row, or an ended lane entry, folds nothing, so it lists none.
-  const riderFold = id => { const rows = riderRows()[String(id)] || [];
-    if (!rows.length || riderLeads().has(Number(id))) return '';
+  // sd:12922 review round 3: a rider names its pull request by number, so a lead folds only the riders of a pull
+  // request its own rows are on: its PR wait's, or its build run's. A lead on another one (the draft was replaced) or
+  // on none that is read folds nothing. The number is the whole last path part, so #600 is not #60.
+  const pullNo = url => { const m = /\/pull\/(\d+)\/?$/.exec(String(url || '')); return m ? Number(m[1]) : null; };
+  const leadPulls = id => new Set([
+    ...(((QV.lanes || {}).prs || {}).rows || []).filter(p => p.item != null && Number(p.item) === Number(id)).map(p => pullNo(p.url)),
+    ...(QV.built && !QV.built.error ? QV.built.runs || [] : []).filter(r => (r.items || []).some(m => Number(m.item) === Number(id))).map(r => pullNo(r.pull)),
+  ].filter(n => n != null));
+  const foldable = id => { if (riderLeads().has(Number(id))) return [];
+    const pulls = leadPulls(id); return (riderRows()[String(id)] || []).filter(r => pulls.has(Number(r.pr))); };
+  const riderFold = id => { const rows = foldable(id);
+    if (!rows.length) return '';
     const pulls = [...new Set(rows.map(r => `#${r.pr}`))].join(', ');
     return html` <details class="riders"><summary>${String(rows.length)} ${rows.length === 1 ? 'rider' : 'riders'} on ${pulls}</summary><ul>${rows.map(r => html`<li><a href="${shell.itemHref(r.id)}">#${String(r.id)} ${r.title}</a></li>`)}</ul></details>`; };
   const itemLink = (id, title, fold = true) => html`<a href="${shell.itemHref(id)}">#${id} ${title}</a>${fold ? riderFold(id) : ''}`;
@@ -721,8 +731,11 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     // row keeps its own. A folded rider counts in no box, and All items leaves it out, its row drawn or not.
     const rider = riderLeads(), leads = new Set([...G.values()].flatMap(g => g.rows).filter(c => !QSHOW.includes(c.type))
       .flatMap(c => c.items).filter(i => !rider.has(i)));
-    const folded = i => rider.has(i) && leads.has(rider.get(i));
-    G.forEach(g => { g.rows = g.rows.filter(c => !(c.items.length && c.items.every(folded))); });
+    // sd:12922 review round 3: only the riders of a pull request the lead is on fold (foldable), and only a rider's
+    // open or suggested row: a rider's own state, parked or advisory row carries its status and its controls
+    // (Retry, Cancel, Fix, Open PR), which no list entry under the lead offers, so it stays.
+    const folded = i => rider.has(i) && leads.has(rider.get(i)) && foldable(rider.get(i)).some(r => Number(r.id) === i);
+    G.forEach(g => { g.rows = g.rows.filter(c => !(['open', 'suggested'].includes(c.type) && c.items.length && c.items.every(folded))); });
     rider.forEach((_, i) => { if (folded(i)) QV.taken.add(i); });
     const RANK = { warning: 0, caution: 1, unknown: 2, ok: 3, queued: 4 };
     // pack sd:7679: the busiest repo first, box by box in the boxes' order, each most first; then the name. Unassociated last.
