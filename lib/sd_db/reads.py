@@ -325,6 +325,22 @@ def review_batches(connection: sqlite3.Connection, items: Iterable[int]) -> set[
         f"SELECT item.id FROM item WHERE item.id IN ({','.join('?' * len(ids))}) AND {REVIEW_BATCH}", ids)}
 
 
+def approved_pull_urls(connection: sqlite3.Connection) -> set[str]:
+    """Lowercased URLs of pull requests the shadow sync stored as approved (sd:12237)."""
+    return {str(row[0]).lower() for row in connection.execute(
+        "SELECT url FROM shadow WHERE tracker = 'github' AND kind = 'pull' AND review_decision = 'approved'")}
+
+
+def item_repos_and_moves(connection: sqlite3.Connection, ids: list[int]) -> tuple[list[str], dict[int, Any]]:
+    """For `ids`, the comment bodies that mention a repo, then `{id: repo}`: Suggest's consent read (sd:12212)."""
+    if not ids:
+        return [], {}
+    marks = ", ".join("?" for _ in ids)
+    moves = [str(row[0] or "") for row in connection.execute(
+        f"SELECT body FROM note WHERE item IN ({marks}) AND kind = 'comment' AND body LIKE '%repo%'", ids)]
+    return moves, {row[0]: row[1] for row in connection.execute(f"SELECT id, repo FROM item WHERE id IN ({marks})", ids)}
+
+
 def repo_in(column: str, keep: set[str | None] | None) -> tuple[str, list[Any]]:
     """A SQL condition keeping `keep`'s repositories, None for a NULL `column`, and its parameters."""
     if keep is None:
