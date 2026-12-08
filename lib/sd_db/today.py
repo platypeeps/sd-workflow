@@ -27,6 +27,7 @@ from .reads import (
     _parse,
     _unparked_clause,
     backlog_items,
+    lane_reviewers,
     open_notes,
     repo_in,
     scheduled_clause,
@@ -556,6 +557,7 @@ def landing(connection: sqlite3.Connection, *, repos: Iterable[str | None] | Non
             place = places[repository] = places.get(repository, 0) + 1
         found.append({"id": entry.get("item"), "repo": keys.get(repository.lower()), "entry": entry["id"],
                       "repository": repository, "status": entry.get("status"), "step": entry.get("step"),
+                      "reviewers": lane_reviewers(entry),
                       "place": place, "since": entry.get("started_at") or entry["queued_at"],
                       "title": row["title"] if row is not None else entry.get("title", ""),
                       # A prepared entry waits on its merge: what the item waits on, which Blocked leaves to this
@@ -599,8 +601,9 @@ def queues(connection: sqlite3.Connection, *, repos: Iterable[str | None] | None
                "since": row["since"]} for row in built]
     entries = (lane if lane is not None else landing(connection, repos=keep))["entries"]
     found += [{"queue": "lane", "id": entry["id"], "repo": entry["repo"], "title": entry["title"],
-               "status": entry["status"], "detail": entry.get("why") or entry.get("step") or "-",
-               "since": entry["since"],
+               "status": entry["status"], "since": entry["since"],
+               "detail": " · ".join(part for part in (entry.get("why") or entry.get("step") or "-",
+                                                      entry.get("reviewers")) if part),
                "place": entry["place"]} for entry in entries]
     return found
 
