@@ -1093,6 +1093,19 @@ class RemoteAnswer:
     #: said no; empty everywhere else. The names are already in `reason`, but
     #: a receipt that has to list them should not parse a sentence to do it.
     others: tuple[str, ...] = ()
+    #: sd:12222: on an `admin` no, whether the token may still push to this
+    #: repository and it is not a fork: GitHub lets such a user merge, subject
+    #: to branch protection. False everywhere else.
+    push: bool = False
+
+
+def push_only(answer: "RemoteAnswer | None") -> bool:
+    """Whether admin is the whole of what stands between this remote and a
+    merge GitHub would allow: an answered `admin` no from a non-fork the
+    token may push to (sd:12222). False for `answered=False`, as
+    `coownership_only` is."""
+    return (answer is not None and not answer.full and answer.answered
+            and answer.question == ADMIN_QUESTION and answer.push)
 
 
 def coownership_only(answer: "RemoteAnswer | None") -> bool:
@@ -1164,7 +1177,10 @@ def remote_permits_full(root: pathlib.Path, *, ask: Asker = gh_api) -> RemoteAns
         return RemoteAnswer(False, False, f"the remote did not say what you may do: {error or 'no permissions'}")
     name = str(repo.get("full_name") or "the remote")
     if not rights.get("admin"):
-        return RemoteAnswer(False, True, f"you do not administer {name}", ADMIN_QUESTION)
+        # sd:12222: the push right and the fork flag ride along, so a merge
+        # gate can accept push in place of admin without asking again.
+        pushes = rights.get("push") is True and repo.get("fork") is False
+        return RemoteAnswer(False, True, f"you do not administer {name}", ADMIN_QUESTION, push=pushes)
     if repo.get("fork"):
         parent = repo.get("parent")
         upstream = parent.get("full_name") if isinstance(parent, dict) else None
