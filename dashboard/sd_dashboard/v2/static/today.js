@@ -463,10 +463,12 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
   // request its own rows are on: its PR wait's, or its build run's. A lead on another one (the draft was replaced) or
   // on none that is read folds nothing. The number is the whole last path part, so #600 is not #60.
   const pullNo = url => { const m = /\/pull\/(\d+)\/?$/.exec(String(url || '')); return m ? Number(m[1]) : null; };
-  const leadPulls = id => new Set([
-    ...(((QV.lanes || {}).prs || {}).rows || []).filter(p => p.item != null && Number(p.item) === Number(id)).map(p => pullNo(p.url)),
-    ...(QV.built && !QV.built.error ? QV.built.runs || [] : []).filter(r => (r.items || []).some(m => Number(m.item) === Number(id))).map(r => pullNo(r.pull)),
-  ].filter(n => n != null));
+  // Round 4: the lead's PR wait is its current pull request and the link its row offers, so it alone answers while
+  // there is one; a run's receipt can still name the draft it replaced. A lead with no wait answers from its runs.
+  const leadPulls = id => { const nums = urls => new Set(urls.map(pullNo).filter(n => n != null));
+    const waits = (((QV.lanes || {}).prs || {}).rows || []).filter(p => p.item != null && Number(p.item) === Number(id));
+    return waits.length ? nums(waits.map(p => p.url))
+      : nums((QV.built && !QV.built.error ? QV.built.runs || [] : []).filter(r => (r.items || []).some(m => Number(m.item) === Number(id))).map(r => r.pull)); };
   const foldable = id => { if (riderLeads().has(Number(id))) return [];
     const pulls = leadPulls(id); return (riderRows()[String(id)] || []).filter(r => pulls.has(Number(r.pr))); };
   const riderFold = id => { const rows = foldable(id);

@@ -3566,6 +3566,21 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
                     self.assertEqual(len([tr for tr in rows if f'data-item="{rider}"' in tr]), 1, (url, rider))
                 self.assertNotIn("riders on #60", out["R"]["html"])
 
+    def test_a_leads_pr_wait_outranks_a_run_that_still_names_the_old_draft(self):
+        """sd:12922 round 4: a lead that waits on replacement PR #61 can still have a run in the lane whose receipt
+        names draft #60. The lead's row links #61, so #60's riders keep their rows and are not listed beside it."""
+        lead, riders, answers = self.rider_answers()
+        answers["/api/queue"][1]["prs"]["rows"][0]["url"] = "https://github.com/example/system/pull/61"
+        run = {**self.BUILDS["runs"][0], "step": "enqueued", "state": "merging", "why": "waits on review",
+               "repo": str(self.checkout), "pull": "https://github.com/example/system/pull/60",
+               "items": [{"item": lead, "build": 7, "status": "running", "title": "Lead of the PR"}]}
+        answers["/api/queue/builds?show=all"] = [200, {**self.BUILDS, "runs": [run]}]
+        out = self.run_view("open('system'); R.html = ELS.queue.html;", search="?show=open", answers=answers)
+        rows = out["R"]["html"].split('<tr class="child"')[1:]
+        for rider in riders:
+            self.assertEqual(len([tr for tr in rows if f'data-item="{rider}"' in tr]), 1, rider)
+        self.assertNotIn("riders on #60", out["R"]["html"])
+
     def test_a_click_on_a_folded_riders_link_opens_the_rider_not_the_leads_details(self):
         """sd:12922 review: the lead's row is selectable, and its click handler cancelled a plain click on any link in
         it, so a rider's link selected the lead. A rider's link is left to the browser, which opens the rider."""
