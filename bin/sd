@@ -1591,6 +1591,14 @@ def roll_back(checkout: pathlib.Path, members: list[dict], others: list[str], ta
     if problems:
         refused = "; ".join(problems)
         if back == target:
+            # A pin at HEAD's commit detached HEAD: put it back on its branch (lane review of sd:12211).
+            if (branch and plugin_git(checkout, "symbolic-ref", "--quiet", "HEAD")[0]
+                    and plugin_git(checkout, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}") == (0, back)):
+                code, out = plugin_git(checkout, *CHECKOUT, "--quiet", branch)
+                if code:
+                    raise Refusal(f"{checkout} at {target[:12]} is refused: {refused}. Going back to {branch} "
+                                  f"failed: {out}. Run: {said_checkout(checkout, branch)}")
+                raise Refusal(f"{checkout} at {target[:12]} is refused, so it is back on {branch}: {refused}")
             raise Refusal(f"{checkout} at {target[:12]} is refused and no earlier commit is known to go back to "
                           f"(no cut-off update's journal names one): {refused}. Move it with: {said_checkout(checkout, '--detach', '<commit>')}")
         # The branch only while it is still at the commit: a branch moved since would not be the way back.

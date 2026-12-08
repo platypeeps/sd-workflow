@@ -1455,6 +1455,20 @@ class LifecycleTests(PluginFixture):
         self.assertIn("HEAD is detached", updated.stderr)
         self.assertEqual(self.head(), old)
 
+    def test_a_refused_pin_at_the_current_commit_puts_the_branch_back(self) -> None:
+        """Lane review of sd:12211: `--commit HEAD` detached HEAD, a stale committed lock refused it, and the
+        refusal had no earlier commit to go back to, so it left HEAD detached. A refusal after the checkout
+        moved puts the branch back."""
+        self.manifest(self.work / "alpha", {"prefix": "aa", "interface": 1, "config": ConfigTests.DECLARED})
+        self.assertEqual(self.run_sd("plugin", "lock", str(self.work / "alpha")).returncode, 0)
+        self.manifest(self.work / "alpha", {"prefix": "aa", "interface": 2, "config": ConfigTests.DECLARED})
+        new = self.push("alpha's lock goes stale")
+        self.git("pull", "--quiet", cwd=self.checkout)
+        self.registered()
+        pinned = self.run_sd("plugin", "update", "aa", "--commit", "HEAD")
+        self.assertEqual(pinned.returncode, 1, pinned.stdout)
+        self.assertEqual((self.head(), self.branch()), (new, "main"))
+
     def test_a_re_run_refuses_a_registered_root_the_cut_off_update_deleted(self) -> None:
         """Lead review of sd:12211: the target deleted beta's folder and the update stopped after its
         checkout. The re-run read no checkout for the missing root, so it validated alpha alone and
