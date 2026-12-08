@@ -540,13 +540,13 @@ def required_approvals(protection: dict | None) -> int:
     return count if type(count) is int and count > 0 else 0
 
 
-def requested_reviewers(pull: dict) -> str:
-    """The logins and teams GitHub requested on `pull`, joined, or "" (sd:12011)."""
+def requested_reviewers(pull: dict) -> list[str]:
+    """The logins and teams GitHub requested on `pull`, or none (sd:12011)."""
     named = [f"@{person['login']}" for person in pull.get("requested_reviewers") or []
              if isinstance(person, dict) and isinstance(person.get("login"), str)]
     named += [f"team {team['slug']}" for team in pull.get("requested_teams") or []
               if isinstance(team, dict) and isinstance(team.get("slug"), str)]
-    return ", ".join(named)
+    return named
 
 
 def merge_allowed(base: str, protection: dict, method: str = "squash") -> None:
@@ -3693,7 +3693,8 @@ class Ship(SharedReview):
         approved = policy.approvals(reviews, head)
         decided = ""
         if declared > len(approved):
-            rule, need, who = "this repository's policy", declared, ", ".join(held["review"].get("reviewers") or [])
+            rule, need = "this repository's policy", declared
+            named = [str(name) for name in held["review"].get("reviewers") or []]
         else:
             if not required:
                 return
@@ -3704,14 +3705,16 @@ class Ship(SharedReview):
                 return
             approved = policy.approvals(
                 [{**review, "commit_id": head} for review in reviews if isinstance(review, dict)], head)
-            rule, need, who = "GitHub's branch protection", required, ""
+            rule, need, named = "GitHub's branch protection", required, []
             decided = f" (GitHub's review decision is {decision})"
-        who = who or requested_reviewers(self.api.pull(number)) or \
+        # The names ride the answer as `reviewers`, so the lane entry and Queue name them (sd:12463).
+        named = named or requested_reviewers(self.api.pull(number))
+        who = ", ".join(named) or \
             "a reviewer on the pull request (GitHub requested none: CODEOWNERS names no owner of this change)"
         raise Refusal(f"waits on review: {rule} requires {need} human approval{'s' if need > 1 else ''} of "
                       f"{head[:12]}; {len(approved)} approve it{': ' + ', '.join(approved) if approved else ''}"
                       f"{decided}",
-                      code="approval_required", state="operator_decision",
+                      code="approval_required", state="operator_decision", details={"reviewers": named},
                       next_action=f"Ask {who} to approve the pull request at this head, then retry merge.")
 
     def jenkins_ci(self) -> dict | None:
