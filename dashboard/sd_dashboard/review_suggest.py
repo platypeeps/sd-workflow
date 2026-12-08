@@ -32,6 +32,8 @@ import subprocess
 import threading
 import time
 
+from sd_db.reads import item_repos_and_moves
+
 __all__ = ["MAX_BATCH", "NO_PROVIDER", "ROLE", "available", "request", "suggest"]
 
 #: The registry role Suggest labels calls.
@@ -145,14 +147,10 @@ def item_repos(connection, items) -> dict | None:
     wanted = sorted({item for item in items if type(item) is int and 1 <= item <= MAX_ID})
     found: dict = {}
     for start in range(0, len(wanted), ITEMS_A_READ):
-        some = wanted[start:start + ITEMS_A_READ]
-        marks = ", ".join("?" for _ in some)
-        moves = connection.execute(f"SELECT body FROM note WHERE item IN ({marks}) AND kind = 'comment' "
-                                   "AND body LIKE '%repo%'", some)
-        if any(_MOVED.search(str(row[0] or "")) for row in moves):
+        moves, repos = item_repos_and_moves(connection, wanted[start:start + ITEMS_A_READ])
+        if any(_MOVED.search(body) for body in moves):
             return None
-        found.update((row[0], row[1]) for row in connection.execute(
-            f"SELECT id, repo FROM item WHERE id IN ({marks})", some))
+        found.update(repos)
     return found
 
 
