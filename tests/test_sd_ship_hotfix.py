@@ -250,10 +250,11 @@ class Pin(unittest.TestCase):
                 self.assertEqual([call[0] for call in self.calls], ["review", "gate"], "no refresh ran")
 
     def enqueue(self, item: int, status: str, seq: int, closes: tuple[int, ...] = ()) -> None:
-        """A lane entry of the pack's queue, as `sd_lane.add_entry` stores it."""
+        """A row of lane entry `e<seq>` of the pack's queue, with the keys `sd_lane.enqueue_entry` stores: no
+        `enqueue_seq`, which `lane list` adds from the order of each entry's first row. Call in enqueue order."""
         workflow.lane_store(self.connection, "example/pack",
-                            {"id": f"e{seq}", "item": item, "closes": list(closes), "status": status,
-                             "enqueue_seq": seq, "position": seq, "branch": "topic"})
+                            {"id": f"e{seq}", "repository": "example/pack", "item": item, "closes": list(closes),
+                             "status": status, "position": seq, "branch": "topic"})
         self.connection.commit()
 
     def test_an_item_whose_newest_lane_entry_ended_refuses_before_any_check_or_pin(self):

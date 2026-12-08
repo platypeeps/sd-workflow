@@ -181,20 +181,20 @@ def refuse_lane(connection: Any, item: int, repository: str) -> None:
     """Refuse unless the item's newest lane entry leaves a pin standing and leading the queue.
 
     The newest entry is read as repo-sync's `lane_state` reads it: the item's own or a bundle's whose `closes`
-    holds it, by `enqueue_seq`. One merged or cancelled would have the next refresh return the pin at once,
+    holds it, newest by the order the hub took the entries in (`workflow.lane_enqueue_order`), which is what
+    `sd-ship lane list` prints as `enqueue_seq`: a stored row holds no such key. One merged or cancelled would have the next refresh return the pin at once,
     before a replacement entry reaches the lane; one led by another item is ordered by that lead's mark
     (`workflow.place_marked`), so this item's super mark would not move it. No entry yet passes: the pin may
     come first, and the entry enqueued for the item then reads its mark."""
     sd_lib.import_sd_db()
     import sd_db.workflow as workflow  # noqa: PLC0415 -- imported by `sd-ship` before this runs
 
+    order = workflow.lane_enqueue_order(connection, repository)
     mine = [entry for entry in workflow.lane_stored(connection, repository)
-            if type(entry.get("enqueue_seq")) is int
-            and (entry.get("item") == item
-                 or (isinstance(entry.get("closes"), list) and item in entry["closes"]))]
+            if entry.get("item") == item or (isinstance(entry.get("closes"), list) and item in entry["closes"])]
     if not mine:
         return
-    newest = max(mine, key=lambda entry: entry["enqueue_seq"])
+    newest = max(mine, key=lambda entry: order.get(str(entry.get("id")), 0))
     if (status := newest.get("status")) in ("merged", "cancelled"):
         raise refuse(f"sd:{item}'s newest lane entry is {status}: the next refresh would return the pin to main "
                      "at once; nothing moved", "Enqueue the item again, then pin.")
