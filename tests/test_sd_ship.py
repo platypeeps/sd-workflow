@@ -55,6 +55,16 @@ loader.exec_module(ship)
 #: The *Development / Code, before merge* cap. Read from the module that
 #: owns it, so these fixtures follow the row instead of restating it.
 CAP = importlib.import_module("sd_ship_history").AUTOMATIC_CODE_REVIEW_PASSES
+
+
+def sd_review_module():
+    """`bin/sd-review` as a module, for its record writer (`_blockers`); it has no `.py` suffix."""
+    review_loader = importlib.machinery.SourceFileLoader("sd_review_for_ship", str(ROOT / "bin/sd-review"))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(review_loader.name, review_loader))
+    review_loader.exec_module(module)
+    return module
+
+
 #: A clean answer clears each prior blocker by id (sd:10087); an id no blocker has is ignored.
 FIXED_VERDICTS = [{"id": f"B{n}", "verdict": "fixed", "evidence": "src.py:1 fixed"} for n in range(1, 61)]
 FIXED_SCRIPT = "[{'id': 'B%d' % n, 'verdict': 'fixed', 'evidence': 'src.py:1 fixed'} for n in range(1, 61)]"
@@ -8094,7 +8104,9 @@ roles:
         calls = self.lead_reviewed_branch()
         held = {"path": "src.py", "line": 1, "severity": "high", "family": "correctness", "disposition": "advisory",
                 "summary": "fixture repeat [downgraded: repeats a rebutted finding, no evidence cited]"}
-        self.rewrite_lead_record(status="advisory", findings=[held])
+        # The record's shape comes from sd-review's own writer: a hand-written one hid that it kept no held row.
+        written = sd_review_module()._blockers({"status": "advisory", "findings": [held]})
+        self.rewrite_lead_record(status="advisory", **written)
         reviewed = _git(self.root, "rev-parse", "HEAD")
         self.remote.commit_on("main", "caller\n\nAuthored-with: human", files={"far/caller.py": "import src\n"})
         _git(self.root, "fetch", "-q", "origin")

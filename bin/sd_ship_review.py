@@ -409,7 +409,7 @@ def held_back(report: Any) -> list[dict]:
 
     findings = report.get("findings") if isinstance(report, dict) else None
     return [row for row in findings if isinstance(row, dict) and isinstance(row.get("summary"), str)
-            and row["summary"].endswith(HELD_NOTES)] if isinstance(findings, list) else []
+            and row["summary"].rstrip().endswith(HELD_NOTES)] if isinstance(findings, list) else []
 
 
 def lead_review(connection: Any, root: pathlib.Path, repository: str, branch: str, head: str, base: str,
@@ -444,7 +444,7 @@ def lead_review(connection: Any, root: pathlib.Path, repository: str, branch: st
         return None, "it blocks, and a ruling answers not every blocker"
     if record.get("status") == "blocking":  # every blocker ruled (sd:11501): its rulings judged that tree alone
         record = {**record, "status": "ruled", "head_only": True}
-    elif held_back(record):  # sd:12672: a repeat held back rests on a rebuttal of that tree alone
+    elif held_back({"findings": record.get("held")}):  # sd:12672: `sd-review` keeps a held-back repeat as `held`
         record = {**record, "head_only": True}
     if binding is None or not sd_lib.same_review_binding(record.get("binding"), binding):
         return None, "the review tools or policy changed since, or do not read"
