@@ -177,7 +177,8 @@ class Policy(unittest.TestCase):
                     written = None
                 self.assertEqual(written, read)
         self.assertEqual(sd_repo_policy.preset_problems("policy.owner.example", {"merge": "auto"}),
-                         ["policy.owner.example holds merge; a preset holds only commit_convention (sd:11412)"])
+                         ["policy.owner.example holds merge; a preset holds only commit_convention, issues, "
+                          "issues_scope, merge_method, runtime_data, test (sd:11412)"])
 
     def test_the_issues_scope_key_takes_all_or_mine(self):
         """pack sd:7672: `issues_scope` sits beside `issues` and governs what intake lists."""
@@ -371,6 +372,67 @@ class Policy(unittest.TestCase):
     def test_runtime_data_is_a_list_of_globs(self):
         """sd:10906: a build's ruling round reads the declared runtime data; the reader takes a list of globs."""
         self.assertEqual(sd_repo_policy.problems({"runtime_data": ["data/**", "templates/*.py"]}), [])
+
+    def test_bot_order_and_contribution_are_declared_and_checked(self):
+        """sd:12016: review.bot_order is an ordered list of bot logins; contribution
+        holds issue_first, cla and pr_template, a path inside the checkout."""
+        good = {"review": {"bot_order": ["linter[bot]", "scanner[bot]"]},
+                "contribution": {"via": "branch", "issue_first": True, "cla": True,
+                                 "pr_template": ".github/pull_request_template.md"}}
+        self.assertEqual(sd_repo_policy.problems(good), [])
+        for value in ({"review": {"bot_order": "linter[bot]"}}, {"review": {"bot_order": ["a", "a"]}},
+                      {"contribution": []}, {"contribution": {"via": "mirror"}}, {"contribution": {"cla": "yes"}},
+                      {"contribution": {"issue_first": 1}}, {"contribution": {"pr_template": "/etc/passwd"}},
+                      {"contribution": {"pr_template": "../outside.md"}}, {"contribution": {"pr_template": ""}},
+                      {"contribution": {"pr_template": "a\nb.md"}}, {"contribution": {"other": 1}}):
+            with self.subTest(value=value):
+                self.assertTrue(sd_repo_policy.problems(value))
+
+    def test_the_cla_record_counts_only_on_the_head(self):
+        """sd:12016: a CLA record counts only when it passed on the head, by an exact name;
+        absent is never green."""
+        head = "a" * 40
+        passing = {"name": "license/cla", "head_sha": head, "status": "completed", "conclusion": "success"}
+        self.assertTrue(sd_repo_policy.cla_passed([passing], [], head))
+        self.assertTrue(sd_repo_policy.cla_passed([], [{"context": "license/cla", "state": "success",
+                                                        "sha": head}], head))
+        for runs, statuses in (([], []), ([{**passing, "head_sha": "b" * 40}], []),
+                               ([{**passing, "conclusion": "failure"}], []),
+                               ([{**passing, "name": "license/cla-extra"}], []),
+                               ([], [{"context": "license/cla", "state": "failure", "sha": head},
+                                     {"context": "license/cla", "state": "success", "sha": head}])):
+            with self.subTest(runs=runs, statuses=statuses):
+                self.assertFalse(sd_repo_policy.cla_passed(runs, statuses, head))
+
+    def test_bot_order_names_the_first_bot_without_a_review_of_the_head(self):
+        head = "a" * 40
+        reviews = [{"user": {"login": "Scanner[bot]"}, "state": "COMMENTED", "commit_id": head},
+                   {"user": {"login": "linter[bot]"}, "state": "COMMENTED", "commit_id": "b" * 40}, None]
+        self.assertEqual(sd_repo_policy.pending_bot(["linter[bot]", "scanner[bot]"], reviews, head),
+                         "linter[bot]")
+        reviews.append({"user": {"login": "linter[bot]"}, "state": "APPROVED", "commit_id": head})
+        self.assertIsNone(sd_repo_policy.pending_bot(["linter[bot]", "scanner[bot]"], reviews, head))
+
+    def test_a_dco_check_is_no_cla(self):
+        """sd:12016 review: a DCO check certifies each commit's origin, not a signed CLA, so its pass
+        holds no CLA requirement, as a check run or as a status."""
+        head = "a" * 40
+        for name in ("dco", "DCO"):
+            with self.subTest(name=name):
+                self.assertFalse(sd_repo_policy.cla_passed(
+                    [{"name": name, "head_sha": head, "status": "completed", "conclusion": "success"}], [], head))
+                self.assertFalse(sd_repo_policy.cla_passed(
+                    [], [{"context": name, "state": "success", "sha": head}], head))
+        self.assertNotIn("dco", sd_repo_policy.CLA_CHECKS)
+
+    def test_an_unsubmitted_bot_review_is_no_review(self):
+        """sd:12016 review: a PENDING review is a draft nobody else sees, so it does not let the merge
+        past its bot."""
+        head = "a" * 40
+        reviews = [{"user": {"login": "linter[bot]"}, "state": "PENDING", "commit_id": head}]
+        self.assertEqual(sd_repo_policy.pending_bot(["linter[bot]"], reviews, head), "linter[bot]")
+        reviews.append({"user": {"login": "linter[bot]"}, "state": "COMMENTED", "commit_id": head})
+        self.assertIsNone(sd_repo_policy.pending_bot(["linter[bot]"], reviews, head))
 
     def test_extreme_values_are_refused_not_raised(self):
         for value in ([], "x", None, 1, {"review": []}, {"review": {"human": True}}, {"review": {"human": 10 ** 30}},

@@ -742,6 +742,16 @@ def settled_followups(connection: sqlite3.Connection, item: int) -> set[int]:
         if sd_lane.lane_note(row[1], row[2])}
 
 
+def bot_order_hold(policy, order: list, reviews: list, head: str) -> None:
+    """Refuse while a bot in the policy's order has not reviewed `head`: each reviews before any human counts."""
+    waiting = policy.pending_bot(order, reviews, head)
+    if waiting:
+        raise Refusal(f"this repository's policy waits on {waiting} to review {head[:12]}, in the order "
+                      f"{', '.join(order)}", code="bot_review_pending", boundary="ci",
+                      state="retryable_failure",
+                      next_action=f"Wait for {waiting} to review this head, then retry merge.")
+
+
 class Ship(SharedReview):
     #: True while a prepare publishes a pending claim (`claimed`, sd:9268).
     publishing = False
@@ -2381,6 +2391,7 @@ class Ship(SharedReview):
         if not title or re.match(r"(?i)wip\b", title):
             raise Refusal("provide a final --title; wip titles never reach the default branch")
         body, deliver, claim, local_work = self.publication_claim()
+        self.contribution_hold(body, head)
         if self.args.deliver:
             self.refuse_design_delivery(base, head)
         mode = self.resolve_mode()
@@ -2465,6 +2476,8 @@ class Ship(SharedReview):
             if self.planning_artifacts(f"origin/{base}", head):
                 raise Refusal("guest destination cannot receive local planning artifacts")
         self.check_review(head)
+        if head != pushed_from:  # a rebase can bring in a new template; check the head it pushes (sd:12012)
+            self.contribution_hold(body, head)
         if current_head(self.root) != head:
             raise Refusal("HEAD moved before push")
         lease = self.lease(head, pushed_from) if rebase else []
@@ -2511,6 +2524,7 @@ class Ship(SharedReview):
         if type(number) is not int or number <= 0:
             raise Refusal("GitHub did not return a pull-request number")
         pull = self.pushed_pull(number, head)
+        self.published_body_hold(number, head, pull)  # the body in force, read after the push (sd:12016 review)
         reference = {"number": number, "repository": self.repository, "base": base,
                      "url": f"https://github.com/{self.repository}/pull/{number}"}
         if str(pull.get("html_url", "")).lower() != reference["url"]:
@@ -3671,6 +3685,17 @@ class Ship(SharedReview):
                           next_action="Wait for the window to end, or lift it with `sd-db repo freeze <path> off`, "
                                       "then retry merge.")
 
+    def cla_hold(self, policy, held: dict, head: str) -> None:
+        """Refuse a merge whose policy requires a CLA check that has not passed on `head`: no record is no pass."""
+        if not (held.get("contribution") or {}).get("cla"):
+            return
+        runs, statuses = self.api.check_records(head)
+        if not policy.cla_passed(runs, statuses, head):
+            raise Refusal(f"this repository's policy requires a passing CLA check on {head[:12]}, and none "
+                          f"of {', '.join(policy.CLA_CHECKS)} passed there", code="cla_pending",
+                          boundary="ci", state="retryable_failure",
+                          next_action="Sign the CLA or wait for its check on this head, then retry merge.")
+
     def policy_hold(self, number: int, head: str, protection: dict | None = None) -> None:
         """Refuse what the repository's `policy` declaration, or GitHub's own protection, does not allow at merge
         time (sd:6715).
@@ -3686,10 +3711,16 @@ class Ship(SharedReview):
         """
         policy = sd_lib.sibling("sd_repo_policy", "sd_repo_policy.py")
         held = policy.effective(self.declared_policy())
+        self.published_body_hold(number, head)  # an edit on GitHub since prepare (sd:12016 review)
+        self.cla_hold(policy, held, head)
+        order = held["review"].get("bot_order") or []
         declared, required = held["review"].get("human") or 0, required_approvals(protection)
-        if not (declared or required):
+        if not (declared or required or order):
             return
         reviews = self.api.pages(f"{self.api.prefix}/pulls/{number}/reviews")
+        bot_order_hold(policy, order, reviews, head)
+        if not (declared or required):
+            return
         approved = policy.approvals(reviews, head)
         decided = ""
         if declared > len(approved):
@@ -3716,6 +3747,52 @@ class Ship(SharedReview):
                       f"{decided}",
                       code="approval_required", state="operator_decision", details={"reviewers": named},
                       next_action=f"Ask {who} to approve the pull request at this head, then retry merge.")
+
+    def contribution_hold(self, body: str, head: str) -> None:
+        """Refuse, before any push, what the policy's `contribution` does not allow (sd:12016).
+
+        `sd_ship_body.refuse_contribution` decides, as lane enqueue and retry do before their push. The item's
+        ref is read now; the template is the one committed at `head`, not the working tree, so an uncommitted
+        or ignored file counts as none. An open pull request keeps the body GitHub shows until someone edits
+        it, as prepare never rewrites it: that body must meet the template too.
+        """
+        held = (self.declared_policy() or {}).get("contribution") or {}
+        if not held:
+            return
+        row = None if self.args.no_item else self.connection.execute(
+            "SELECT external_id FROM item WHERE id = ?", (self.args.item,)).fetchone()
+        bodies = {"the pull-request body": body}
+        if held.get("pr_template"):
+            pull = self.state.get("pull_request") or self.state.get("opened_pull_request") or {}
+            number = pull.get("number") if type(pull.get("number")) is int else self.open_pull_number()
+            if number is not None:
+                bodies[f"pull request #{number}'s body on GitHub"] = str(
+                    self.api.pull(number).get("body") or "").replace("\r\n", "\n")
+        sd_ship_body.refuse_contribution(held, self.repository, str((row or [None])[0] or ""),
+                                         lambda path: sd_lib.git_show(self.root, f"{head}:{path}"), bodies)
+
+    def published_body_hold(self, number: int, head: str, pull: dict | None = None) -> None:
+        """Refuse a pull request whose body on GitHub lacks a heading of the policy's `pr_template` (sd:12016).
+
+        The body in force is the one GitHub holds, which anyone can edit: `contribution_hold` reads it before
+        the push, minutes of review earlier. This reads it once the pull request shows the pushed head, before
+        prepare records it ready, and again at merge, before the gate and after it. The template is the one
+        committed at `head`; one that does not read refuses, as its headings are unknown.
+        """
+        template = ((self.declared_policy() or {}).get("contribution") or {}).get("pr_template")
+        if not template:
+            return
+        text = sd_lib.git_show(self.root, f"{head}:{template}")
+        body = str((pull if pull is not None else self.api.pull(number)).get("body") or "")
+        missing = None if text is None else sd_ship_body.missing_headings(text, body.replace("\r\n", "\n"))
+        if missing is None or missing:
+            why = (f"the policy's pr_template {template} is not committed at {head[:12]}" if missing is None
+                   else f"pull request #{number}'s body on GitHub lacks the heading(s) of {template}: "
+                        f"{', '.join(missing)}")
+            raise Refusal(f"{why}; the pull request is not ready", code="pr_template", boundary="policy",
+                          state="operator_decision",
+                          next_action=f"Edit pull request #{number}'s body on GitHub to hold each heading, "
+                                      "then run the command again.")
 
     def jenkins_ci(self) -> dict | None:
         """The policy's `ci` when it names Jenkins, else None (sd:6880)."""
@@ -4757,7 +4834,8 @@ def unmanaged_command(root: pathlib.Path, connection, args, store) -> dict:
         # itself and stopped before its note already wrote the method nowhere else, so `unknown` loses nothing.
         return merged_result(connection, args.item, api, pull["number"], "unknown", pull["merge_commit_sha"], None)
     method = declared_merge_method(declarations, path,
-                                   lambda value: repos.set_declaration(connection, path, "policy", value), api)
+                                   lambda value: repos.set_declaration(connection, path, "policy", value), api,
+                                   preset=repos.owner_preset(connection, path))
     ready = readiness(api, pull["number"], head, method)
     refuse_unready(ready)
     if args.command == "prepare":
@@ -4766,8 +4844,10 @@ def unmanaged_command(root: pathlib.Path, connection, args, store) -> dict:
     return merged_result(connection, args.item, api, pull["number"], method, send_merge(api, ready, method), ready)
 
 
-def declared_merge_method(declarations: dict, path: str, declare=None, api: GitHub | None = None) -> str:
-    """The `policy` declaration's `merge_method`, else one GitHub allows, declared through `declare` (sd:11360).
+def declared_merge_method(declarations: dict, path: str, declare=None, api: GitHub | None = None,
+                          preset: dict | None = None) -> str:
+    """The `policy` declaration's `merge_method`, else its owner `preset`'s (sd:12018), else one GitHub allows,
+    declared through `declare` (sd:11360). A preset's method is read, never copied into the row.
 
     One allowed method is declared; of several, the first of squash, rebase, merge. A declared method is kept,
     so a later change on GitHub refuses as `merge_method_not_allowed`. None allowed, or an unread answer,
@@ -4775,8 +4855,9 @@ def declared_merge_method(declarations: dict, path: str, declare=None, api: GitH
     """
     held = declarations.get("policy")
     policy: dict = held if isinstance(held, dict) else {}
-    if policy.get("merge_method") in ALLOW_FIELD:
-        return policy["merge_method"]
+    for held in (policy, preset or {}):
+        if held.get("merge_method") in ALLOW_FIELD:
+            return held["merge_method"]
     metadata = api.api(api.prefix) if api is not None and declare is not None else None
     allowed = [method for method, field in ALLOW_FIELD.items()
                if isinstance(metadata, dict) and metadata.get(field) is True]
