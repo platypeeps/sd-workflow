@@ -53,6 +53,8 @@ BASE = "main"
 SD_DB_BUILD = (":(glob)lib/sd_db/**/*.py", ":(glob)lib/sd_db/**/*.sql")
 #: How long the refresh may run: it waits for the lane's hold and restarts services.
 SYNC_SECONDS = 3600
+#: How long a stopped refresh may take to exit on SIGTERM before SIGKILL.
+STOP_SECONDS = 30
 SHA = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 
 
@@ -99,7 +101,7 @@ def head_gate(root: pathlib.Path, head: str, database: pathlib.Path) -> dict:
 def sync(head: str, item: int, environ: Mapping[str, str]) -> tuple[int | None, str]:
     """`repo-sync.sh refresh --to head --item N`: its exit code (None past `SYNC_SECONDS`) and its output's tail.
 
-    The script leads its own process group, so a timeout stops its children too."""
+    The script leads its own process group, so a timeout or an interrupt stops its children too."""
     import sd_db.config  # noqa: PLC0415 -- imported by `sd-ship` before this runs
 
     script = sd_db.config.system_checkout(dict(environ)) / "local-repo-sync" / "repo-sync.sh"
@@ -112,13 +114,27 @@ def sync(head: str, item: int, environ: Mapping[str, str]) -> tuple[int | None, 
     try:
         output, _ = child.communicate(timeout=SYNC_SECONDS)
     except subprocess.TimeoutExpired:
+        return None, stop(child)[-4000:]
+    except BaseException:
+        # Ctrl-C, or any other way out: the refresh leads its own session, so the terminal's interrupt never
+        # reaches it, and left running it would pin the hub with no mark set. Stop it, then go on out.
+        stop(child)
+        raise
+    return child.returncode, output[-4000:]
+
+
+def stop(child: subprocess.Popen) -> str:
+    """Stop `child`'s process group, SIGKILL past `STOP_SECONDS`, and wait for it; its remaining output."""
+    for sent in (signal.SIGTERM, signal.SIGKILL):
         try:
-            os.killpg(child.pid, signal.SIGTERM)
+            os.killpg(child.pid, sent)
         except ProcessLookupError:
             pass
-        output, _ = child.communicate()
-        return None, output[-4000:]
-    return child.returncode, output[-4000:]
+        try:
+            return child.communicate(timeout=STOP_SECONDS)[0] or ""
+        except subprocess.TimeoutExpired:
+            continue
+    return child.communicate()[0] or ""
 
 
 class DryRun(Exception):

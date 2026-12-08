@@ -281,6 +281,37 @@ class Sync(unittest.TestCase):
             os.kill(child, 9)
             self.fail("the refresh's child outlived the timeout")
 
+    def test_an_interrupt_stops_the_script_and_its_children_then_propagates(self):
+        """Ctrl-C while the refresh runs stops its process group before `pin` exits: the refresh leads its own
+        session, so the terminal's interrupt never reaches it, and left running it would pin the hub with no mark
+        to return it by."""
+        pid = self.tmp / "child.pid"
+        self.write(f'sleep 60 & echo $! > "{pid}"; wait\n')
+        real = subprocess.Popen
+
+        class Interrupted(real):
+            def communicate(self, *args, **kwargs):
+                if kwargs.get("timeout") == sd_ship_hotfix.SYNC_SECONDS:
+                    for _ in range(50):
+                        if pid.exists() and pid.read_text().strip():
+                            break
+                        time.sleep(0.1)
+                    raise KeyboardInterrupt
+                return super().communicate(*args, **kwargs)
+        with patch.object(sd_ship_hotfix.subprocess, "Popen", Interrupted), self.assertRaises(KeyboardInterrupt):
+            sd_ship_hotfix.sync("a" * 40, 12, self.environ)
+        self.assertStopped(int(pid.read_text()))
+
+    def assertStopped(self, child: int) -> None:
+        for _ in range(50):
+            try:
+                os.kill(child, 0)
+            except ProcessLookupError:
+                return
+            time.sleep(0.1)
+        os.kill(child, 9)
+        self.fail("the refresh's child outlived its stop")
+
 
 if __name__ == "__main__":
     unittest.main()
