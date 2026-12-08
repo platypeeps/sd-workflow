@@ -62,7 +62,9 @@ class Pin(unittest.TestCase):
         self.environ = {"XDG_STATE_HOME": str(self.tmp / "state"), "HOME": str(self.tmp)}
         self.calls: list[tuple] = []
         self.record_for: tuple[str, int] | None = None  # what the fake refresh writes; None writes nothing
-        for name, fake in (("head_review", self.review), ("head_gate", self.gate), ("sync", self.sync)):
+        self.published: tuple[bool, str] = (True, "")
+        for name, fake in (("head_review", self.review), ("head_gate", self.gate), ("sync", self.sync),
+                           ("push_pin_head", self.publish)):
             patcher = patch.object(sd_ship_hotfix, name, fake)
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -84,6 +86,10 @@ class Pin(unittest.TestCase):
     def gate(self, root, head, database):
         self.calls.append(("gate", head))
         return self.gated
+
+    def publish(self, root, branch, head):
+        self.calls.append(("publish", branch, head))
+        return self.published
 
     def sync(self, head, item, environ):
         self.calls.append(("sync", head, item))
@@ -112,7 +118,7 @@ class Pin(unittest.TestCase):
     def test_a_reviewed_gated_head_is_pinned_then_marked_super(self):
         result = self.pin()
         self.assertEqual(self.calls, [("review", "example/pack", "topic", self.head), ("gate", self.head),
-                                      ("sync", self.head, self.item)])
+                                      ("publish", "topic", self.head), ("sync", self.head, self.item)])
         self.assertTrue(result["ok"])
         self.assertEqual((result["head"], result["pin"]["commit"], result["pin"]["item"]),
                          (self.head, self.head, str(self.item)))
@@ -144,6 +150,12 @@ class Pin(unittest.TestCase):
         git(self.hub, "commit", "-q", "-m", "fix: landed on main")
         self.refused("the commit the hub runs")
         self.assertEqual(self.calls, [])
+
+    def test_a_push_that_fails_refuses_before_the_refresh(self):
+        """Refresh fetches the head from origin: a head only this worktree holds would never pin."""
+        self.published = (False, "rejected: non-fast-forward")
+        self.refused("could not push")
+        self.assertNotIn("sync", [call[0] for call in self.calls])
 
     def test_a_refused_or_stopped_refresh_marks_nothing(self):
         self.synced = (1, "!!! refused: --to: the hotfix pin of sd:9 at abc is live")

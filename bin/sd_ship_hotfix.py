@@ -57,6 +57,8 @@ SD_DB_BUILD = (":(glob)lib/sd_db/**/*.py", ":(glob)lib/sd_db/**/*.sql")
 SYNC_SECONDS = 3600
 #: How long a stopped refresh may take to exit on SIGTERM before SIGKILL.
 STOP_SECONDS = 30
+#: A push of one branch head to origin; a slow remote refuses, and nothing has moved yet.
+PUSH_SECONDS = 120
 SHA = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 
 
@@ -98,6 +100,17 @@ def head_gate(root: pathlib.Path, head: str, database: pathlib.Path) -> dict:
                                              slot_timeout=sd_lib.GATE_SLOT_SECONDS)
     except sd_gate_run.GateError as error:
         return {"status": "error", "summary": str(error)}
+
+
+def push_pin_head(root: pathlib.Path, branch: str, head: str) -> tuple[bool, str]:
+    """Push `head` to the branch on origin, as the lane's push would: refresh fetches the pin from origin, so a
+    head only this worktree holds never pins. Whether it landed, and git's last words."""
+    try:
+        done = subprocess.run(["git", "push", "--quiet", "origin", f"{head}:refs/heads/{branch}"], cwd=root,
+                              stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=PUSH_SECONDS)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return False, str(error)
+    return done.returncode == 0, (done.stderr or done.stdout).strip()[-500:]
 
 
 def sync(head: str, item: int, environ: Mapping[str, str]) -> tuple[int | None, str]:
@@ -294,6 +307,10 @@ def pin(connection: Any, item: Any, database: pathlib.Path, environ: Mapping[str
     refuse_unmarkable(connection, item, head, who, repository)
     why, summary = pin_prerequisites(connection, root, repository, branch, head, database)
     refuse_unmarkable(connection, item, head, who, repository)  # the gate may have run for long: the item is read again
+    pushed, said = push_pin_head(root, branch, head)
+    if not pushed:
+        raise refuse(f"could not push {head[:12]} to origin/{branch}, which refresh fetches the pin from: {said}",
+                     "Fetch and merge the branch's origin, review the new head, then pin again.")
 
     def mark_super() -> dict:
         try:
