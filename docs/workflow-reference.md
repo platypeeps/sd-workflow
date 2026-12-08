@@ -239,7 +239,13 @@ In a shared repository:
 - No merge without `runner_merge: auto` on the row or an operator request for that merge;
   see [Standing authorization](#standing-authorization). No permission covers a merge that skips
   the review lane. Ownership and protection gates still decide whether `sd-ship` can execute it;
-  a refusal is a stop.
+  a refusal is a stop. Push permission on a non-fork stands in for admin at merge time
+  only under `runner_merge: auto`; any other merge still needs admin.
+  GitHub allows that merge, subject to branch protection. Such a token cannot read
+  classic protection or a ruleset's bypass list, so the gate reads what it can: each gating
+  ruleset must say this token can never bypass it. Classic protection alone counts only when the
+  branch read names a required check it enforces; then every check at the head must pass on a
+  fresh base. GitHub enforces the rules it hides.
 - No issue filed. `sd suggest add` writes a row everywhere; `sd suggest publish`
   files it as an sd item when you run it, in the checkout you name with
   `--belongs-to`. No pack surface files a GitHub issue.
@@ -559,12 +565,13 @@ A completed Copilot review must cover the merge head, or an ancestor whose diff 
       kimi:    { url: "https://api.moonshot.ai/v1", model: kimi-k3, vendor: moonshot, bill: moonshot,
                  roles: [reviewer], max_tokens: 65536, price: { in: 3.00, out: 15.00 } }
       minimax: { url: "https://api.minimax.io/v1", model: MiniMax-M3, vendor: minimax, bill: minimax,
-                 roles: [reviewer], max_tokens: 65536, price: { in: 0, out: 0 } }
+                 roles: [reviewer, fallback], max_tokens: 65536, price: { in: 0, out: 0 } }
       baseten: { url: "https://inference.baseten.co/v1", model: deepseek-ai/DeepSeek-V4-Pro-0813, vendor: deepseek,
                  bill: baseten, roles: [reviewer], max_tokens: 65536, price: { in: 1.32, out: 3.96 } }
     roles:
       author:   [claude, codex]
       reviewer: [codex, claude, opencode]
+      fallback: [minimax]
 
 A capped bill takes `url` entries only, because the library makes those
 calls and can refuse one before it is sent; a `start` entry on a capped
@@ -595,6 +602,8 @@ Only entries on the reviewer order participate in automatic fallback.
 Enabled reviewer-capable entries outside that order require an explicit `--provider` selection.
 With a database, the order in force is its rows: `sd providers configure` sets it, `sd providers list` shows it, and `sd-review --explain` names it on its `order from` line; the file's `roles:` lists only seed those rows. The shipped seed contains Codex, then agy, then Claude, then opencode; other providers remain explicit-only until an order names them.
 Existing provider files and database orders remain unchanged until the operator migrates them.
+A third list, `fallback`, is the order Scoring's Suggest labels asks: the first enabled entry, the next when a
+call fails. It may be empty, a file may leave it out, and no check pairs it with `author`; `sd providers configure` sets it.
 The chain continues until the required count completes or eligible entries run out; the
 required readers run at once, and a failed one's slot takes the next entry. A completed
 review with findings counts; it does not trigger a replacement. Consent, author

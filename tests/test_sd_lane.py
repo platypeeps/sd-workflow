@@ -2645,6 +2645,42 @@ class Train(Trees):
 
 
 
+class TrainChecks(unittest.TestCase):
+    """sd:12222 build review: under protection no read names, the train's tip must pass every check, and in a
+    `repo.ci = local` repository that is the `sd/local-gate` status, never GitHub Actions runs it never gets."""
+
+    def test_the_train_checks_its_tip_as_the_repositorys_ci_says(self) -> None:
+        import sd_local_gate
+        import sd_ship_remote
+
+        seen: list[str] = []
+
+        class Api:
+            repository, prefix, ci = "example/repo", "repos/example/repo", "github"
+
+            def gate(self, base: str, tip: str) -> dict[str, Any]:
+                return {"source": sd_ship_remote.CLASSIC_UNSEEN}
+
+            def every_check(self, tip: str) -> None:
+                seen.append(self.ci)
+
+        with tempfile.TemporaryDirectory() as folder:
+            database = pathlib.Path(folder) / "sd.db"
+            from sd_db.database import connect
+
+            connect(database, create=True).close()
+            with (mock.patch.object(sd_lane, "scratch_git", return_value=""),
+                  mock.patch.object(sd_lane, "lane_git", return_value="https://github.com/example/repo.git"),
+                  mock.patch.object(sd_ship_remote, "GitHub", lambda root, slug: Api()),
+                  mock.patch.object(sd_local_gate, "local_gate", return_value={"status": "success"}),
+                  mock.patch.object(sd_lane, "base_moved", return_value=None),
+                  mock.patch.object(sd_lane, "train_pull", return_value=7),
+                  mock.patch.object(sd_lane, "train_message", return_value=None),
+                  mock.patch.object(sd_lane.sd_lib, "repo_ci", lambda connection, root: "local")):
+                outcome = sd_lane.land_train(pathlib.Path(folder), "a" * 40, "main", [1, 2], database=database)
+        self.assertEqual((outcome["status"], seen), ("failed", ["local"]), outcome)
+
+
 class TrainReadBack(unittest.TestCase):
     """sd:9923, class pass: once the train's PUT is sent, only proof that nothing merged fails the train."""
 
