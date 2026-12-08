@@ -444,15 +444,17 @@ class Queue(Case):
             for older in before:
                 entry(lead, **{"status": "failed", "closes": [member], "expected_head": "h0", "step": "prepare",
                                **older})
-            done = {"status": "merged", "expected_head": "h2", "claim": "deliver", **(merged or {})}
+            done = {"status": "merged", "expected_head": "h2", "claim": "deliver", "branch": "build/b1",
+                    **(merged or {})}
             merger = done.pop("item", lead)
             if not after:
                 entry(merger, **done)
-            entry(lead, **{"status": "failed", "closes": [member], "expected_head": "h1", "step": "prepare", **failed})
+            entry(lead, **{"status": "failed", "closes": [member], "expected_head": "h1", "step": "prepare",
+                           "branch": "build/b1", **failed})
             if cancel == "member":
                 entry(member, "cancelled")
             elif cancel == "retry":  # the bundle's Retry, cancelled while pending, as in the incident
-                entry(lead, "cancelled", closes=[member], expected_head="h1", step="prepare")
+                entry(lead, "cancelled", closes=[member], expected_head="h1", step="prepare", branch="build/b1")
             if after:
                 entry(merger, **done)
             self.db.commit()
@@ -471,6 +473,12 @@ class Queue(Case):
             # Lane review at 6b51fb0d: the lead shipped alone from another branch, and nothing since the failure
             # cancelled an entry of the member: the bundle still waits on its Retry.
             ("no entry of the member was cancelled since", {}, {"branch": "build/other"}, {"cancel": None}),
+            # Lane review at d19efe89: the same solo merge after the bundle's Retry was cancelled while pending;
+            # the member's work sits only on the bundle's branch, which neither merged nor was dropped.
+            ("the lead merged alone after a cancelled Retry", {}, {"branch": "build/other"}, {"cancel": "retry"}),
+            ("the lead merged alone after the member's entry was cancelled", {}, {"branch": "build/other"}, {}),
+            ("the lead's merge names no branch", {}, {"branch": None}, {"cancel": "retry"}),
+            ("the failed entry names no branch", {"branch": None}, None, {"cancel": "retry"}),
             ("a merge was sent", {"step": "merge"}, None, {}),
             ("a train ran", {"step": "train"}, None, {}),
             ("an unknown step", {"step": "later"}, None, {}),
