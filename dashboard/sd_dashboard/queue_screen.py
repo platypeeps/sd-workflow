@@ -371,18 +371,27 @@ def _line(raw: object) -> str | None:
     return re.sub(r" (?= )|(?<= ) ", r"\\u0020", json.dumps(raw, sort_keys=True))
 
 
+def _carried(row: dict) -> bool:
+    """Whether adjudicate's template filled this row in: the rebuttal a repeat of a rebutted finding carries
+    (pack sd:12740). An open row's disposition is the choice list and its reason empty, so neither reads as one."""
+    reason = row.get("reason")
+    return row.get("response_disposition") == "rebutted" and isinstance(reason, str) and bool(reason.strip())
+
+
 def shown_review(review: tuple[str, list[str]], template: dict) -> tuple[list[str], str] | None:
     """sd:9966 class pass: what Reject's dialog prints and what Reject rebuts are one read. From adjudicate's
     `template`, each blocking finding's line and the key a page binds Reject and enqueue to, over the head, the
     digests the prepare log names and those lines: the row prints them, and `rebut` makes them again from the
     template it fills, so a reason applies only to the findings the page printed. None for a template not read,
-    one whose findings are not the log's (the review ran again), or one with a finding the page cannot print."""
+    one whose findings are not the log's (the review ran again), or one with a finding the page cannot print.
+    A row the template filled in (`_carried`) keeps its own rebuttal: it prints no line and takes no reason,
+    so a row that starts or stops carrying changes the key; a template with no open row is None."""
     proposal = template.get("proposal") if template.get("exit") == 0 else None
     live = proposal.get("findings") if isinstance(proposal, dict) else None
     if not isinstance(live, list) or [row.get("finding_digest") if isinstance(row, dict) else None for row in live] != review[1]:
         return None
-    lines = [_line(row.get("raw_finding")) for row in live]
-    if not all(lines):
+    lines = [_line(row.get("raw_finding")) for row in live if not _carried(row)]
+    if not lines or not all(lines):
         return None
     return lines, hashlib.sha256(json.dumps([*review, lines]).encode()).hexdigest()[:16]
 
@@ -577,6 +586,11 @@ def shots(entry: dict, lane: Path) -> dict:
     return found
 
 
+#: The lane rows that carry the Hotfix control: an entry waiting, running or blocked, which an enqueue or a retry
+#: places, and the prepare reads.
+HOTFIX_STATES = ("next", "merging", "blocked")
+
+
 def rows(entries: list[dict], *, path: str, lane: Path, now: float, done: frozenset | set = frozenset(),
          reviews: int | None = None) -> list[dict]:
     """The lane's rows in page order: merging, next, building, blocked, cancelled, landed.
@@ -591,6 +605,9 @@ def rows(entries: list[dict], *, path: str, lane: Path, now: float, done: frozen
         status, item = entry.get("status"), entry.get("item")
         # The worktree `lane enqueue` recorded: an adversarial review of the change reads it (sd:5064).
         base = {"item": item, "title": entry.get("title") or "", "worktree": entry.get("worktree") or None,
+                # The items the entry's merge closes beside its own: a bundle's members, which a hotfix note names.
+                "closes": [number for number in entry.get("closes") or () if type(number) is int]
+                if isinstance(entry.get("closes"), list) else [],
                 **shots(entry, lane)}
         if status == "running":
             started, holder = _when(entry.get("started_at")), entry.get("holder")
@@ -611,7 +628,8 @@ def rows(entries: list[dict], *, path: str, lane: Path, now: float, done: frozen
         elif status in BLOCKED and latest.get(item) is entry and item not in done:
             finished = _when(entry.get("finished_at"))
             if finished and now - finished <= BLOCKED_DAYS * 86400:
-                who = WHO.get((status, entry.get("step"))) or WHO.get((status, None), "lane")
+                who = "reviewers" if entry.get("code") == "approval_required" else \
+                    WHO.get((status, entry.get("step"))) or WHO.get((status, None), "lane")  # sd:12011
                 reason = (str(entry.get("reason") or "").strip().splitlines() or [status])[0]
                 head = str(entry.get("expected_head") or "")
                 # The log of the step that failed: a merge failure's prepare log is of a prepare that passed (sd:8601).
@@ -724,12 +742,15 @@ def pr_rows(connection, lanes: list[dict], clock: float) -> dict:
         # sd:9258: an unlinked pull names its GitHub `owner/name`; its row carries the key of the one checkout of
         # that remote, and keeps the slug where none or several are registered: nothing says which one it is for.
         keys = {slug: found[0] for slug, found in today.repo_paths(connection).items() if len(found) == 1}
+        # sd:12237: the review decision the shadow sync stored per pull request; one not read is not approved.
+        approved = reads.approved_pull_urls(connection)
     except READ_FAILURES as error:
         return {"rows": [], "error": f"pull-request waits were not read: {type(error).__name__}: {error}"}
-    return {"rows": [{key: wait[key] for key in PR_FIELDS} for wait in waits
+    return {"rows": [{**{key: wait[key] for key in PR_FIELDS}, "approved": str(wait["url"]).lower() in approved}
+                     for wait in waits
                      if (wait["open"] or wait["stale"]) and wait["status"] != "done" and wait["item"] not in laned]
                     + [{**{key: wait[key] for key in PR_FIELDS}, "repo": keys.get(str(wait["repo"]).lower(), wait["repo"]),
-                        "slug": wait["repo"]} for wait in loose],
+                        "slug": wait["repo"], "approved": str(wait["url"]).lower() in approved} for wait in loose],
             "error": f"pull-request waits skipped {'; '.join(skipped)}" if skipped else ""}
 
 
@@ -807,6 +828,13 @@ def document(connection, *, now: str = "") -> dict:
         for row in shown:
             if row["state"] == "blocked" and row["status"] == "failed":
                 row["fix"] = lane_fix_state(connection, row["branch"])
+        # The Hotfix control on a live or blocked entry: it marks the entry's item, a bundle's lead.
+        from .builds import hotfix_marks  # noqa: PLC0415 -- builds reads the pack's lane modules
+
+        marks = hotfix_marks(connection, {row["item"]: row["closes"] for row in shown if row["state"] in HOTFIX_STATES})
+        for row in shown:
+            if row["state"] in HOTFIX_STATES and row["item"] in marks:
+                row["hotfix"] = marks[row["item"]]
         lanes.append({"repo": Path(path).name, "path": path, "key": managed[path]["path"], "realm": realm_of(path, "lane", rules, hoa), "lane": str(lane),
                       "revision": revision(entries),
                       "runner_merge": repos.policy_merge(managed[path]["declarations"]), "host": managed[path]["lane_host"] or "hub",
@@ -926,6 +954,7 @@ def rebut(entry: dict | None, lane: Path, head: str, reason: str, shown: str) ->
     review raised on `entry` at `head`, through `sd-ship adjudicate` in its worktree; `lane retry` then reuses that
     review and clears it. Raises ValueError when nothing was written; returns why when a write may have landed.
     Pressed twice, the second refuses: the first one's rebuttals are recorded dispositions, never replaced here.
+    A finding whose rebuttal the template carried keeps it; `reason` rebuts the open ones, which the dialog printed.
 
     `shown` is the review key the page's row showed (`shown_review`): a newer prepare log, or a review run again at
     the same head since, names other findings, and the reason given for the shown ones rebuts none of them. The
@@ -965,7 +994,8 @@ def rebut(entry: dict | None, lane: Path, head: str, reason: str, shown: str) ->
                                  f"Reject would replace them. Queue it with `sd-ship lane retry {entry.get('item')} "
                                  f"--expected-head {head}`.")
     for row in proposal["findings"]:
-        row.update(response_disposition="rebutted", reason=reason)
+        if not _carried(row):  # a carried row keeps its own reason and test (review of pack sd:12740)
+            row.update(response_disposition="rebutted", reason=reason)
     with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".json", prefix="sd-rebut-") as filled:
         json.dump(proposal, filled)
         filled.flush()

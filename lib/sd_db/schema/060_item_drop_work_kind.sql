@@ -18,7 +18,7 @@
 -- table's three CHECKs as written, with `work` gone and no row of the kind.
 -- A refusal fails the guard's own CHECK, in a temporary table so it does
 -- not hang on `item`'s constraints; that aborts the transaction `migrate`
--- wraps the file in and leaves the file at 55 with every row as it was.
+-- wraps the file in and leaves the store at 59 with every row as it was.
 --
 -- The reverse, run by hand with the runner, the dashboard and the serve agent
 -- stopped, after `bin/sd-db backup`. It widens the list back and makes
@@ -34,15 +34,15 @@
 --    WHERE type = 'table' AND name = 'item';
 --   PRAGMA writable_schema = RESET;
 --   UPDATE item SET kind = 'work' WHERE source = 'docs/work';
---   CREATE TABLE migration_056_cookie (x INTEGER);
---   DROP TABLE migration_056_cookie;
---   PRAGMA user_version = 55;
+--   CREATE TABLE migration_060_cookie (x INTEGER);
+--   DROP TABLE migration_060_cookie;
+--   PRAGMA user_version = 59;
 --   COMMIT;
 
-CREATE TEMP TABLE migration_056_guard (
-    refused TEXT CONSTRAINT migration_056_refuses_an_unknown_item_shape CHECK (refused IS NULL)
+CREATE TEMP TABLE migration_060_guard (
+    refused TEXT CONSTRAINT migration_060_refuses_an_unknown_item_shape CHECK (refused IS NULL)
 );
-INSERT INTO migration_056_guard
+INSERT INTO migration_060_guard
 SELECT 'item'
  WHERE NOT EXISTS (
      SELECT 1 FROM sqlite_master
@@ -62,7 +62,7 @@ UPDATE sqlite_master
 
 PRAGMA writable_schema = RESET;
 
-INSERT INTO migration_056_guard
+INSERT INTO migration_060_guard
 SELECT 'item'
  WHERE EXISTS (SELECT 1 FROM item WHERE kind = 'work')
     OR NOT EXISTS (
@@ -72,12 +72,12 @@ SELECT 'item'
                        '                                    ''followup'')),')
         AND length(sql) - length(replace(upper(sql), 'CHECK', '')) = 3 * length('CHECK')
         AND instr(sql, 'CHECK (status IN (''planning'', ''ready'', ''in_progress'',' || char(10) ||
-                       '                                      ''ready_to_send'', ''blocked'', ''done''))')
+                       '                                      ''ready_to_send'', ''blocked'', ''parked'', ''done''))')
         AND instr(sql, 'CHECK (gate_generation >= 0)')
         AND instr(sql, '''work''') = 0);
-DROP TABLE migration_056_guard;
+DROP TABLE migration_060_guard;
 
 -- `writable_schema` leaves the schema cookie untouched, so a connection that is
 -- already open would keep the old CHECK; this pair bumps it, as 051's does.
-CREATE TABLE migration_056_cookie (x INTEGER);
-DROP TABLE migration_056_cookie;
+CREATE TABLE migration_060_cookie (x INTEGER);
+DROP TABLE migration_060_cookie;

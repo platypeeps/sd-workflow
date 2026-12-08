@@ -181,6 +181,18 @@ class TheBriefs(ReportsCase):
         self.assertEqual(doc["problems_error"], "")
 
 
+class TheBriefsLine(ReportsCase):
+    def test_a_new_brief_counts_on_today_and_reading_it_clears_the_line(self):
+        """sd:11229: today's new briefs are one Today line; once read, no line."""
+        item = self.brief(f"{NOW[:10]} - Slack Digest", at=NOW)["item"]
+        [line] = [row for row in self.today()["needs"] if row["id"] == "briefs"]
+        self.assertEqual(line["what"], "Briefs: 1 new today")
+        self.assertEqual(line["links"], [{"label": "Slack Digest", "n": 1, "href": "/briefs?new=1&src=Slack%20Digest"}])
+        routine_briefs.mark_read(self.connection, [item], who="operator")
+        self.connection.commit()
+        self.assertEqual([row for row in self.today()["needs"] if row["id"] == "briefs"], [])
+
+
 class ThePage(ReportsCase):
     def test_today_draws_reports_and_briefs_as_needs_rows_not_their_own_tables(self):
         # sd:5921: one list; today-reports.js and its two tables are gone.
@@ -189,7 +201,12 @@ class ThePage(ReportsCase):
             self.assertNotIn(gone, html)
         self.assertFalse(JS.exists())
         self.report("nas-full-copy", "r1")
-        self.brief("2026-09-05 - Daily Intel Brief")
+        self.brief(f"{NOW[:10]} - Daily Intel Brief", at=NOW)
+        self.brief("2026-09-01 - Slack Digest", at="2026-09-01T12:00:00Z")
         needs = {row["kind"]: row for row in self.today()["needs"]}
         self.assertEqual((needs["report"]["band"], needs["report"]["lamp"]), ("look", "reports"))
-        self.assertEqual((needs["brief"]["band"], needs["brief"]["source"]), ("queued", "briefs"))
+        # sd:11229: today's new briefs are one line linking each series on Briefs; an older one waits there.
+        self.assertNotIn("brief", needs)
+        self.assertEqual((needs["triage"]["what"], needs["triage"]["band"]), ("Briefs: 1 new today", "queued"))
+        self.assertEqual(needs["triage"]["links"],
+                         [{"label": "Daily Intel Brief", "n": 1, "href": "/briefs?new=1&src=Daily%20Intel%20Brief"}])

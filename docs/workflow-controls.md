@@ -25,12 +25,13 @@ progress belongs to the database.
 | Record what an item waits on | `sd task edit ID --blocked-by M`, repeated for several, sets the set and replaces the old one; `--clear-blocked-by` drops it (pack sd:9570). A done item, the item itself, a missing item or a cycle among open items is refused. No build takes the item while one it names is not done: the press refuses, auto-pickup skips it, and a queued build whose dependency reopened ends blocked at its start. A done writes nothing; the next auto-pickup tick takes a ready item. `sd task show` prints `waits on:`; the item's Details list it and its Queues row says `waits on sd:M` |
 | Hold a build until a date | Park it (`sd task edit ID --park`) and Unpark it on the day: a due date is a deadline and holds no build. A recurring occurrence waits for its opening day, `recurrence_lead` days before its due date: the press refuses it with `waits on <date>` (sd:11231) |
 | Mark a small item half a bundle slot | `sd task edit ID --work-kind mechanical` sets `fields.work_kind`, so a build bundle counts it as half a slot; `--work-kind normal` drops it (sd:10758). `--work-kind design` makes it a design item, which keeps that kind, refused while a build owns it or the lane holds it; a Retry of its ended bundle leaves it out, and it builds its design first (sd:12044) |
+| Mark a workflow fix hot | `sd task edit ID --hotfix hot` sets `fields.hotfix`, with a note; the Hotfix control on the item's Details, or on a bundle's Queue row for its lead item, does the same. `lane enqueue` and `lane retry` place a hot item's entry first among the pending entries, behind earlier hot entries, and the mark's edit places an entry already waiting the same way; a prepare whose head only cleanly merges the base into a head a lead or lane review passed reuses that pass and runs the gate alone. `--hotfix off` drops the mark; `super` is refused until its hub pin exists |
 | Change task status | Item screen, or `sd task status ID STATUS` |
 | Close or reopen an idea | Item screen, or `sd task status ID done --reason TEXT` and `sd task status ID planning` — for an `idea` that is no writing piece and no vault row (`sd_db.workflow.hand_idea`); the reason is optional |
 | Close a task or followup nobody will do | `sd task cancel ID --reason TEXT` — `done` with a `cancelled` receipt, as `sd work cancel` writes; a finding carried to the row reopens |
-| Record and resolve a followup | Item notes, or `sd task note ID TEXT --kind followup` / `sd note resolve NOTE_ID` — a note on a done item prints an advisory naming its delivery, and still lands |
+| Record and resolve an action | Item notes, or `sd task note ID TEXT --kind action` / `sd note resolve NOTE_ID` — a note on a done item prints an advisory naming its delivery, and still lands |
 | Answer a question | The Decisions buttons, or `sd task note ID TEXT --kind decision --answers NOTE_ID` — records `Ruling on note #NOTE_ID: TEXT` and resolves the question in one write; it refuses a note that is not an open question on that item, and a review batch's question |
-| See the same inventory as the dashboard | `sd today` — a one-line summary, then ten tables in one order: attention, operations on this machine (each open report line that names this host, then the gate line), decisions (each with the note id `--answers` takes), landing now (position and the time each entry started or was queued), delivered in the last 24 hours by a merged PR or verified delivery (PR, merge commit, landed time, then a `+N closed by hand` line), planned (due after today), blocked, unscheduled, followups, each capped at five rows (`--all` lifts the cap), then all due and active work. An empty table prints its heading with `(0)`. `--only NAME`, repeatable, keeps one repository's rows by short name, or `fleet` for items in none, in every section, count and `--json`. `sd today --json` and `sd store items --json` give the work rows; `sd_db.today` gives every section as plain rows; the `sd-next` skill turns it into the operator's status |
+| See the same inventory as the dashboard | `sd today` — a one-line summary, then ten tables in one order: attention, operations on this machine (each open report line that names this host, then the gate line), decisions (each with the note id `--answers` takes), landing now (position and the time each entry started or was queued), delivered in the last 24 hours by a merged PR or verified delivery (PR, merge commit, landed time, then a `+N closed by hand` line), planned (due after today), blocked, unscheduled, actions (open action notes), each capped at five rows (`--all` lifts the cap), then all due and active work. An empty table prints its heading with `(0)`. `--only NAME`, repeatable, keeps one repository's rows by short name, or `fleet` for items in none, in every section, count and `--json`. `sd today --json` and `sd store items --json` give the work rows; `sd_db.today` gives every section as plain rows; the `sd-next` skill turns it into the operator's status |
 | Cancel a writing piece | `sd work cancel ID --reason TEXT` |
 | Record verified code delivery | `sd task status ID done --delivered-by FULL_COMMIT_SHA` |
 | Close a task or followup whose merge carried `Item:` without `Delivers:` | `sd work deliver ID FULL_COMMIT_SHA --associated --reason TEXT` |
@@ -38,7 +39,7 @@ progress belongs to the database.
 | Move a writing piece through its stages | Writing screen, or `sd writing stage --piece YEAR/slug --stage STAGE` |
 | Inspect current writing evidence | Item screen, or `sd writing readiness --piece YEAR/slug` |
 | Run the adversarial gate on a draft | `sd writing adversarial --piece YEAR/slug` — renders the shared `writing-draft` lens, runs codex read-only on the checkout, and writes `adversarial.md` stamped with the draft it read; `sd writing gate` records the verdict |
-| Mark a review companion current after a revision | `sd writing reconcile --piece YEAR/slug --artifact adversarial\|research --note-file PATH` — refuses an adversarial reconcile once more than 25 % of the draft is prose the last run did not read |
+| Mark a review companion current after a revision | `sd writing reconcile --piece YEAR/slug --artifact adversarial\|research --note-file PATH [--reviewed-digest DIGEST]` — refuses an adversarial reconcile once more than 25 % of the draft is prose the last run did not read, and any reconcile whose `--reviewed-digest` is not the draft's |
 | Park or revive a piece | Item screen, or `sd writing park --piece YEAR/slug [--revive]` |
 | Observe jobs and builds | Operations → Jobs, `sd jobs list`, `sd builds list`, `sd builds get ID [ID ...]` |
 | Wait until builds end | `sd builds watch [ID ...] [--item N ...] [--timeout MIN] [--until merged]`; prints a line per state change, then one JSON line `{ok, builds: [{id, item, state, worktree, report}]}` once each has left queued, claimed, running and in_session; `--item` follows the item's newest build, a teammate or design run too; `--until merged` also waits out a done build's lane entry and is `ok` only when each merged; exit 1 at the timeout (default 240 minutes, `code: timeout`) or when the database does not answer (`code: hub_unavailable`) (sd:11279) |
@@ -57,21 +58,20 @@ progress belongs to the database.
 Capture defaults to Task. Followup, Comment, Question, Decision and Proposal
 require a Related item; the short inline CLI hint follows that selection.
 `sd task note` defaults to Comment and accepts all five note kinds through
-`--kind`. Use `--kind followup` for an action that should appear in Today.
+`--kind`. Use `--kind action` for work still owed that should appear in Today.
 
-Two of those five words are also item kinds, and Capture's list is the note
-side of both. `sd task note <item> --kind followup` hangs a followup off an
-item and resolves against it; `sd task add --kind followup` files one that
-has no parent item and is worked in its own right, and it needs no Related
-item because there is no parent. The test of which half you want is whether
-the followup should survive the item it was filed against being deleted: the
-note does not, the item does. The item half is otherwise a task -- it takes
+`followup` is an item kind only: `sd task add --kind followup` files one that
+has no parent item and is worked in its own right, so it survives the item it
+was filed against being deleted. Work still owed on an item is an `action`
+note, which `sd note resolve` closes; migration 056 (sd:11276) renamed that
+note kind from `followup`, so the word has one meaning. The item is otherwise
+a task -- it takes
 the registered checkout enclosing cwd (`--no-repo` files it against none), and
 `sd task edit` changes its title, body, priority, due date and checkout.
-`proposal` is the same collision with only one live half: the
+`proposal` is a word in both lists with only one live half: the
 note exists, the item kind is reserved and nothing creates it, so neither
 `sd task add --kind` nor `sd task edit --kind` offers it. The other three --
-Comment, Question, Decision -- are notes and nothing else. [docs/sd-db-reference.md](sd-db-reference.md#the-item-kinds-and-the-two-words-called-followup)
+Comment, Question, Decision -- are notes and nothing else. [docs/sd-db-reference.md](sd-db-reference.md#the-item-kinds-and-the-note-kinds)
 holds the full table of both closed lists.
 
 The `sd` launcher is installed at `~/bin/common/sd` and is also managed by the

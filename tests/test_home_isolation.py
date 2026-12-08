@@ -10,6 +10,7 @@ shard starts, with a `HOME` that names a hub nobody serves, and the package's
 from __future__ import annotations
 
 import json
+import os
 import pathlib
 import subprocess
 import sys
@@ -57,6 +58,26 @@ class HomeIsolation(unittest.TestCase):
                 self.assertFalse(pathlib.Path(database).resolve().is_relative_to(self.home),
                                  f"{package} resolves the database to {database}")
                 self.assertFalse(satellite, f"{package} still reads the live hub.json")
+
+    def test_each_test_package_keeps_home_tmpdir_and_git_config_in_its_own_folder(self) -> None:
+        """sd:12842: a dashboard test wrote under the real `/var/folders`
+        (sd:12012). Each package gives the run a `TMPDIR` of its own, inside
+        the one it started with, holds `HOME` inside it, and reads no global
+        git config."""
+        outer = self.home / "tmp"
+        outer.mkdir()
+        probe = ("import importlib, json, os, sys; importlib.import_module(sys.argv[1]); "
+                 "print(json.dumps([os.environ[k] for k in ('TMPDIR', 'HOME', 'GIT_CONFIG_GLOBAL')]))")
+        for package in ("tests", "tests.sd_db", "dashboard.tests"):
+            with self.subTest(package=package):
+                done = subprocess.run([sys.executable, "-c", probe, package], cwd=REPO_ROOT, capture_output=True,
+                                      text=True, env={**self.environment(), "TMPDIR": str(outer)}, timeout=60,
+                                      check=True)
+                tmpdir, home, global_config = (pathlib.Path(value).resolve() for value in json.loads(done.stdout))
+                self.assertNotEqual(tmpdir, outer, f"{package} kept the inherited TMPDIR")
+                self.assertTrue(tmpdir.is_relative_to(outer), f"{package} left the inherited TMPDIR: {tmpdir}")
+                self.assertTrue(home.is_relative_to(tmpdir), f"{package} HOME {home} is outside {tmpdir}")
+                self.assertEqual(global_config, pathlib.Path(os.devnull).resolve())
 
     def test_each_test_package_checks_bodies_against_synthetic_privacy_patterns(self) -> None:
         """sd:6432. The temp `HOME` hid `<config>/privacy-patterns` where `SYSTEM_TOOLS_CONFIG` is unset, and five

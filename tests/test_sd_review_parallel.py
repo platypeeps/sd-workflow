@@ -24,6 +24,7 @@ import unittest
 import urllib.request
 from typing import Any
 
+from tests.clean_env import clean_environment
 from tests.test_sd_review import FakeRunner, ReviewFixture, namespace, sd_review
 
 #: How long a fake reader waits for its partner before it calls the run serial.
@@ -95,12 +96,12 @@ class ParallelFixture(ReviewFixture):
 
 
 class ShippedDepth(unittest.TestCase):
-    def test_every_reviewing_tier_asks_one_reader(self) -> None:
-        """Operator 2026-11-23: codex alone; claude only when codex is not eligible."""
+    def test_every_reviewing_tier_asks_two_readers(self) -> None:
+        """Operator 2026-12-05 (sd:12530): codex and agy read at once, best effort."""
         for tier in ("cheap", "standard", "deep"):
             with self.subTest(tier=tier):
-                self.assertEqual(sd_review.sd_route.TIER_DEPTH[tier], 1)
-        self.assertEqual(sd_review.sd_route.DEFAULT_DEPTH, 1)
+                self.assertEqual(sd_review.sd_route.TIER_DEPTH[tier], 2)
+        self.assertEqual(sd_review.sd_route.DEFAULT_DEPTH, 2)
         self.assertEqual(sd_review.sd_route.TIER_DEPTH["skip"], 0)
 
 
@@ -210,17 +211,17 @@ class TwoReadersAtOnce(ParallelFixture):
 
 
 class AShortChainSaysSo(ParallelFixture):
-    """#43332: depth is min(2, eligible readers), and the result names the shortfall."""
+    """#43332: depth is min(2, eligible readers); sd:12530: best effort, so a short chain is no shortfall."""
 
-    def test_one_eligible_reader_still_reviews_and_names_the_shortfall(self) -> None:
+    def test_one_eligible_reader_reviews_and_names_no_shortfall(self) -> None:
         root = self.prepare(THREE_READERS, "codex@codex")
         result = self.review(root, FakeRunner())
         self.assertEqual((result["requested_reviews"], result["completed_reviews"]), (1, 1), result.get("outcomes"))
         self.assertEqual(result["status"], "clean")
-        self.assertEqual(result["review_shortfall"], {"requested": 2, "eligible": 1})
+        self.assertIsNone(result["review_shortfall"])
         stream = io.StringIO()
         sd_review.render(result, stream)
-        self.assertIn("requested 2, eligible 1", stream.getvalue())
+        self.assertNotIn("eligible", stream.getvalue())
 
     def test_two_eligible_readers_name_no_shortfall(self) -> None:
         result = self.review(self.prepare(), FakeRunner())
@@ -539,3 +540,116 @@ class AnUnreadyFirstReaderIsNotThePlan(ParallelFixture):
         result = self.review(root, runner)
         self.assertEqual(result["reviewed_by"], ["second"])
         self.assertNotIn("codex", [call["argv"][0] for call in runner.calls if review_session(call["argv"])])
+
+
+class AnUnreadySecondReaderLeavesTheReadyOneToReview(ParallelFixture):
+    """sd:12530 review: at two readers, one unready entry blocked the review.
+
+    Readiness counted two requested against one runnable and refused, so the
+    ready reader never ran. The depth is now cut to the ready readers."""
+
+    def test_the_ready_reader_reviews_alone(self) -> None:
+        root = self.prepare(THREE_READERS, "codex@codex, second@second")
+        (self.tool_bin / "second").unlink()  # second is not installed: executable_missing
+        explained = self.review(root, FakeRunner(), explain=True)
+        self.assertEqual(explained["readiness"]["status"], "ready", explained["readiness"])
+        self.assertEqual(explained["providers"], ["codex"])
+        self.assertEqual(explained["fallback_candidates"], ["second"])
+        result = self.review(root, FakeRunner())
+        self.assertEqual(result["status"], "clean", result.get("outcomes"))
+        self.assertEqual(result["reviewed_by"], ["codex"])
+        self.assertEqual((result["requested_reviews"], result["completed_reviews"]), (1, 1))
+        self.assertIsNone(result["review_shortfall"])
+
+    def test_no_ready_reader_still_refuses(self) -> None:
+        root = self.prepare(THREE_READERS, "codex@codex, second@second")
+        (self.tool_bin / "codex").unlink()
+        (self.tool_bin / "second").unlink()
+        explained = self.review(root, FakeRunner(), explain=True)
+        self.assertEqual(explained["readiness"]["status"], "blocked")
+        self.assertEqual(explained["requested_reviews"], 1)
+
+
+class OneReaderCrashesAtRuntime(ParallelFixture):
+    """sd:12530: depth 2 is best effort (operator ruling, note #113603).
+
+    Both readers were ready, so the plan asked two; one crashed while it ran.
+    The lead receipt refused 1 of 2, so the other reader's blocker never
+    reached adjudicate, and its clean answer was no pass. Whoever answered
+    is the review."""
+
+    def run_with(self, answer: sd_review.Completed) -> dict[str, Any]:
+        def codex(argv: Any, env: Any, cwd: Any, timeout: int) -> Any:
+            return answer if review_session(argv) else sd_review.Completed(0, "[]", "")
+
+        def second(argv: Any, env: Any, cwd: Any, timeout: int) -> Any:
+            return FAILED
+
+        result = self.review(self.prepare(), FakeRunner({"codex": codex, "second": second}))
+        self.assertEqual((result["requested_reviews"], result["completed_reviews"]), (1, 1), result["outcomes"])
+        self.assertEqual([row["status"] for row in result["outcomes"]], [result["outcomes"][0]["status"], "unavailable"])
+        return result
+
+    def recorded_reason(self, result: dict[str, Any]) -> str | None:
+        head = result["subject"]["head"]
+        imported = type("Imported", (), {"module": object(), "problem": None})()
+        return sd_review.unrecorded_reason(result, head, head, "branch", imported, result["binding"])
+
+    def test_the_answered_readers_blocker_is_recorded(self) -> None:
+        result = self.run_with(sd_review.Completed(0, json.dumps({"findings": [
+            {"path": "src.py", "line": 1, "severity": "high", "instances": ["src.py:1"], "family": "correctness",
+             "summary": "the value is wrong", "evidence": "python3 src.py: Traceback"}]}), ""))
+        self.assertEqual(result["status"], "blocking")
+        self.assertEqual([row["summary"] for row in sd_review._blockers(result)["findings"]], ["the value is wrong"])
+        self.assertIsNone(self.recorded_reason(result))
+
+    def test_a_clean_answer_is_a_normal_pass(self) -> None:
+        result = self.run_with(CLEAN)
+        self.assertEqual(result["status"], "clean", result["outcomes"])
+        self.assertEqual(result["remaining"], [])
+        self.assertIsNone(self.recorded_reason(result))
+        import sd_ship_history  # noqa: PLC0415 - the lane's own reading of a whole pass
+        self.assertTrue(sd_ship_history.completed_depth(result))
+
+
+class AParallelReportIsVerified(ParallelFixture):
+    """sd:12757 (third sd:12530 advisory): the report a parallel pass writes, with a blocker two readers
+    merged into one row or one reader failed beside, is the prior report `--verify-report` reads."""
+
+    BLOCKER = {"path": "src.py", "line": 1, "severity": "high", "instances": ["src.py:1"], "family": "correctness",
+               "summary": "the value is wrong", "evidence": "python3 src.py: Traceback"}
+
+    def branch_report(self, second_answer: sd_review.Completed) -> tuple[pathlib.Path, str, pathlib.Path, str]:
+        root = self.prepare()
+        subprocess.run(["git", "checkout", "-q", "-b", "topic"], cwd=root, check=True, capture_output=True, env=clean_environment())
+        subprocess.run(["git", "add", "-A"], cwd=root, check=True, capture_output=True, env=clean_environment())
+        subprocess.run(["git", "commit", "-q", "-m", "change"], cwd=root, check=True, capture_output=True, env=clean_environment())
+        head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True, env=clean_environment()).strip()
+        blocking = sd_review.Completed(0, json.dumps({"findings": [self.BLOCKER]}), "")
+
+        def codex(argv: Any, env: Any, cwd: Any, timeout: int) -> Any:
+            return blocking if review_session(argv) else sd_review.Completed(0, "[]", "")
+
+        prior = self.review(root, FakeRunner({"codex": codex, "second": lambda *_a, **_k: second_answer}), scope="branch")
+        self.assertEqual(prior["status"], "blocking", prior["outcomes"])
+        report = self.tmp / "prior.json"
+        report.write_text(json.dumps(prior), encoding="utf-8")
+        (root / "src.py").write_text("the_review_subject = 124\n", encoding="utf-8")
+        subprocess.run(["git", "commit", "-q", "-am", "fix"], cwd=root, check=True, capture_output=True, env=clean_environment())
+        return root, head, report, prior["covers_from"]
+
+    def test_a_merged_or_failed_reader_blocker_is_read_by_verify(self) -> None:
+        blocking = sd_review.Completed(0, json.dumps({"findings": [self.BLOCKER]}), "")
+        fixed = sd_review.Completed(0, json.dumps({"findings": [], "verdicts": [
+            {"id": "B1", "verdict": "fixed", "evidence": "python3 src.py: exit 0"}]}), "")
+        for label, second in (("merged", blocking), ("failed reader", FAILED)):
+            for verdict, status in ((CLEAN, "blocking"), (fixed, "clean")):
+                with self.subTest(label, status=status):
+                    self.tmp = self.tmp / f"{label.replace(' ', '-')}-{status}"
+                    self.tmp.mkdir()
+                    root, head, report, chain = self.branch_report(second)
+                    result = self.review(root, FakeRunner({"codex": verdict, "second": verdict}), scope="branch",
+                                         base=head, verify_report=str(report))
+                    self.assertEqual((result["subject"]["base"], result["status"]), (head, status), result["findings"])
+                    self.assertEqual(result["covers_from"], chain, "the verify pass lost its prior's chain")
+                    self.assertEqual(result["reviewed_by"], ["codex", "second"])

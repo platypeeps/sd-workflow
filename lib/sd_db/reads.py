@@ -70,7 +70,7 @@ __all__ = [
 #: The note kinds a brief carries. Requirement 7: "decisions, proposals,
 #: comments and executions never inject; they are read on the item screen or
 #: by `sd note list <item>`". The schema knows seven kinds; two of them inject.
-BRIEF_KINDS = ("followup", "question")
+BRIEF_KINDS = ("action", "question")
 
 class _NoRepo:
     """The selector for "belongs to no repository", as a value and not a word.
@@ -178,16 +178,13 @@ def document_view(fields: Any) -> str | None:
     return held if isinstance(held, str) and held else None
 
 
-def _has_parked_at(connection: sqlite3.Connection) -> bool:
-    return "parked_at" in {row[1] for row in connection.execute("PRAGMA table_info(item)")}
-
-
 def _unparked_clause(connection: sqlite3.Connection, *, parked: bool = False, documents: bool = False) -> str:
     """The rows the active lists show: not parked, and in no Documents view.
 
-    A schema-2 store remains readable until its explicit migration; it parks nothing.
-    `parked` selects the other side: the items the nightly prune parked, never a
-    writing piece, which revives through its own workflow (sd:3012).
+    A parked row is one whose status is `parked` (sd:11275), or a done one the
+    park flag hid and that keeps its park closed (`_CLOSED_PARK`). `parked` selects the
+    other side: the parked items, never a writing piece, which revives through its
+    own workflow (sd:3012).
 
     A row moved to a Documents view (`NOT_A_DOCUMENT`, pack sd:6262) shows only
     there: it leaves Tasks, its Parked view, Today and their counts.
@@ -195,11 +192,19 @@ def _unparked_clause(connection: sqlite3.Connection, *, parked: bool = False, do
     the open questions Decide shows.
     """
     shown = "1" if documents else NOT_A_DOCUMENT
-    if not _has_parked_at(connection):
-        return "0" if parked else shown
     if parked:
-        return f"(item.parked_at IS NOT NULL AND item.piece IS NULL AND {shown})"
-    return f"(item.parked_at IS NULL AND {shown})"
+        return f"(item.status = 'parked' AND item.piece IS NULL AND {shown})"
+    return f"(item.status != 'parked' AND NOT {_CLOSED_PARK} AND {shown})"
+
+
+#: SQL: a done row the old `parked_at` flag hid from the active lists and that stays done now: one closed from a
+#: park (`writes.closed_park`), a piece set aside (`writing.PIECE_PARK`) or cancelled (`writing.piece_parked`)
+#: (lead review round 5 of build/sd-3003).
+#: `IS`, not `=`: a NULL would make the whole test NULL, and `NOT` NULL drops every done row.
+_CLOSED_PARK = ("(item.status = 'done' AND CASE WHEN json_valid(item.fields) THEN "
+                "json_type(item.fields, '$.park') IS 'object' OR json_type(item.fields, '$.piece_park') IS NOT NULL "
+                "OR (item.piece IS NOT NULL AND json_extract(item.fields, '$.completion.outcome') IS 'cancelled') "
+                "ELSE 0 END)")
 
 
 def opens_on_clause(connection: sqlite3.Connection) -> str:
@@ -238,22 +243,12 @@ def capture_items(connection: sqlite3.Connection) -> list[sqlite3.Row]:
     Stable IDs keep duplicate titles and repositories distinct. Finished and
     parked items remain selectable because adding context must not reopen them.
     """
-    try:
-        rows = connection.execute("""
-            SELECT id, title, kind, status, repo, parked_at
-              FROM item
-             ORDER BY CASE WHEN status != 'done' AND parked_at IS NULL THEN 0 ELSE 1 END,
-                      updated_at DESC, id DESC
-        """)
-    except sqlite3.OperationalError as error:
-        if "no such column: parked_at" not in str(error):
-            raise
-        rows = connection.execute("""
-            SELECT id, title, kind, status, repo, NULL AS parked_at
-              FROM item
-             ORDER BY CASE WHEN status != 'done' THEN 0 ELSE 1 END,
-                      updated_at DESC, id DESC
-        """)
+    rows = connection.execute("""
+        SELECT id, title, kind, status, repo
+          FROM item
+         ORDER BY CASE WHEN status NOT IN ('done', 'parked') THEN 0 ELSE 1 END,
+                  updated_at DESC, id DESC
+    """)
     return list(rows.fetchall())
 
 
@@ -302,7 +297,7 @@ def days_since_status(row: sqlite3.Row, *, now: str | None = None) -> int | None
 
 def open_followups(connection: sqlite3.Connection, *, limit: int = 200) -> list[sqlite3.Row]:
     """Unresolved followups on items that are neither done nor parked, oldest first (sd:3505)."""
-    return open_notes(connection, "followup", limit=limit)
+    return open_notes(connection, "action", limit=limit)
 
 
 #: An item that is a review batch, filed under `review.REF_SOURCE` and the ref `review:<queue>:<batch>`, whose first
@@ -328,6 +323,22 @@ def review_batches(connection: sqlite3.Connection, items: Iterable[int]) -> set[
         return set()
     return {row[0] for row in connection.execute(
         f"SELECT item.id FROM item WHERE item.id IN ({','.join('?' * len(ids))}) AND {REVIEW_BATCH}", ids)}
+
+
+def approved_pull_urls(connection: sqlite3.Connection) -> set[str]:
+    """Lowercased URLs of pull requests the shadow sync stored as approved (sd:12237)."""
+    return {str(row[0]).lower() for row in connection.execute(
+        "SELECT url FROM shadow WHERE tracker = 'github' AND kind = 'pull' AND review_decision = 'approved'")}
+
+
+def item_repos_and_moves(connection: sqlite3.Connection, ids: list[int]) -> tuple[list[str], dict[int, Any]]:
+    """For `ids`, the comment bodies that mention a repo, then `{id: repo}`: Suggest's consent read (sd:12212)."""
+    if not ids:
+        return [], {}
+    marks = ", ".join("?" for _ in ids)
+    moves = [str(row[0] or "") for row in connection.execute(
+        f"SELECT body FROM note WHERE item IN ({marks}) AND kind = 'comment' AND body LIKE '%repo%'", ids)]
+    return moves, {row[0]: row[1] for row in connection.execute(f"SELECT id, repo FROM item WHERE id IN ({marks})", ids)}
 
 
 def repo_in(column: str, keep: set[str | None] | None) -> tuple[str, list[Any]]:
@@ -1638,12 +1649,12 @@ def ruling_notes(connection: sqlite3.Connection, *, since: str) -> list[sqlite3.
 
 
 def items_by_ids(connection: sqlite3.Connection, items) -> dict[int, sqlite3.Row]:
-    """The id, title, status and repo of each of `items` that exists, by id (pack sd:6019, the 'why' search)."""
+    """The id, title, status, repo, kind and fields of each of `items` that exists, by id (pack sd:6019)."""
     items = list(items)
     if not items:
         return {}
     return {row["id"]: row for row in connection.execute(
-        f"SELECT id, title, status, repo FROM item WHERE id IN ({', '.join('?' for _ in items)})", items)}
+        f"SELECT id, title, status, repo, kind, fields FROM item WHERE id IN ({', '.join('?' for _ in items)})", items)}
 
 
 __all__ += ["items_by_ids", "ruling_notes"]
@@ -1701,7 +1712,16 @@ def item_lane_entries(connection: sqlite3.Connection, item: int) -> list[tuple[s
     text id, an integer item or none, a list of integers or none), is skipped: it is no entry of this item's to
     judge, and one malformed row must not stop every move to done (pack sd:8850).
     """
-    found = []
+    return lane_entries_by_item(connection).get(item, [])
+
+
+def lane_entries_by_item(connection: sqlite3.Connection) -> dict[int, list[tuple[str, int, dict]]]:
+    """`item_lane_entries` for every item, from one scan: a caller that judges many items reads the lane once.
+
+    Each scan reads every lane body; one per ready item ran the satellite's dispatch tick past its limit
+    (sd:12336).
+    """
+    found: dict[int, list[tuple[str, int, dict]]] = {}
     for row in connection.execute(
             "SELECT state.key, state.body, keys.first FROM state JOIN (SELECT key, MIN(id) AS first, MAX(id) AS last "
             "FROM state WHERE kind = 'checkpoint' AND key >= ? AND key < ? GROUP BY key) AS keys "
@@ -1710,9 +1730,13 @@ def item_lane_entries(connection: sqlite3.Connection, item: int) -> list[tuple[s
             entry = json.loads(row["body"])
         except (TypeError, ValueError):
             continue
-        if _lane_shaped(entry) and item in lane_delivered(entry):
-            found.append((row["key"], row["first"], entry))
-    return sorted(found, key=lambda each: each[1])
+        if _lane_shaped(entry):
+            for item in lane_delivered(entry):
+                if item is not None:
+                    found.setdefault(item, []).append((row["key"], row["first"], entry))
+    for entries in found.values():
+        entries.sort(key=lambda each: each[1])
+    return found
 
 
 def _lane_shaped(entry: Any) -> bool:
@@ -2030,7 +2054,8 @@ def review_costs(connection: sqlite3.Connection, items: Iterable[int] | None = N
     Build rounds, per build run of a bundle the item was in: `runner_run.review_round`, the rounds that left
     blockers, less what a loss or usage-limit retry carried over (it resumes the same builder session), plus one
     clean round for a run that got past review to the lane, unless it resumed one that already had. Lane rounds:
-    each pass of the item's ship receipts, those a restart set aside too. Cost: the build runs' `run` and `bound`
+    each pass of the item's ship receipts, those a restart set aside too; `lane_blocking`, those whose report
+    blocked (sd:12832). Cost: the build runs' `run` and `bound`
     cost rows, as `build.run_spent` sums them, and each lane pass's reviewer cost; a bundle's run counts for each of
     its items. The builder's own review records no cost (sd:10400)."""
     from .runner import ALONE
@@ -2050,8 +2075,8 @@ def review_costs(connection: sqlite3.Connection, items: Iterable[int] | None = N
     out: dict[int, dict[str, Any]] = {}
 
     def entry(item: int) -> dict[str, Any]:
-        return out.setdefault(item, {"item": item, "runs": 0, "blocking": 0, "clean": 0, "lane": 0, "rounds": 0,
-                                     "tokens_in": 0, "tokens_out": 0, "usd": 0.0})
+        return out.setdefault(item, {"item": item, "runs": 0, "blocking": 0, "clean": 0, "lane": 0,
+                                     "lane_blocking": 0, "rounds": 0, "tokens_in": 0, "tokens_out": 0, "usd": 0.0})
 
     prev: sqlite3.Row | None = None
     for run in connection.execute(
@@ -2087,6 +2112,8 @@ def review_costs(connection: sqlite3.Connection, items: Iterable[int] | None = N
             if not isinstance(each, dict):
                 continue
             row["lane"] += 1
+            report = each.get("report")
+            row["lane_blocking"] += int(isinstance(report, dict) and report.get("status") == "blocking")
             tokens_in, tokens_out, usd = _pass_cost(each)
             row["tokens_in"] += tokens_in
             row["tokens_out"] += tokens_out
@@ -2204,7 +2231,8 @@ def reviewer_accuracy(connection: sqlite3.Connection, since: str) -> dict[str, A
     lane's), from its backend, says `rebutted`, `filed` when it says `parked`, unless a pass of the stream after
     the ruling blocks on that copy again: the gate reopened it (sd:11369). It is `fixed` when the last later
     completed pass of its stream that its reviewer read (`reviewed_by`) lists every finding it raised and
-    repeats no copy of it, and no other provider that raised it repeats it in the last later pass it read;
+    repeats no copy of it, and no provider that raised it repeats it in the last later pass it read or any pass
+    after it, a failed answer's kept blocker too (sd:12581);
     else `open`: another reviewer's silence, or a record that keeps blockers alone, proves no fix.
     A `gate_failed` pass whose review cleared is a completed one (sd:2721).
     A ruling a newer accepted record of that copy gives another disposition no longer counts (sd:11352).
@@ -2306,9 +2334,12 @@ def reviewer_accuracy(connection: sqlite3.Connection, since: str) -> dict[str, A
             else:
                 read = {one: [later for later in range(index + 1, len(passes)) if one[0] in passes[later][1]]
                         for one in nths}  # what each provider that raised it read after
+                # a fix is read in `reviewed_by` alone; a repeat counts in its last read pass and in any pass after,
+                # where a failed answer's kept blocker is no read but still raises it (sd:12581)
                 outcome = "fixed" if read[place] and passes[read[place][-1]][3] and not any(
-                    read[one] and _repeated(lines, one, nths[one], read[one][-1], passes[read[one][-1]][2])
-                    for one in nths) else "open"
+                    _repeated(lines, one, nths[one], later, passes[later][2])
+                    for one in nths for later in range(read[one][-1] if read[one] else index + 1, len(passes))) \
+                    else "open"
             reviewer = f"{source} {row.get('backend') or 'unnamed'}"
             counts.setdefault(reviewer, dict.fromkeys(OUTCOMES, 0))[outcome] += 1
     reviewers: list[dict[str, Any]] = [{"reviewer": name, **row, "total": sum(row.values())}

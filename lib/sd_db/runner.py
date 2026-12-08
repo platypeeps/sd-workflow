@@ -102,8 +102,9 @@ def _item(connection, item: int, *, delivery=False) -> dict:
         raise RunnerRefused(f"item {item} needs a valid branch")
     if not result["remote"]:
         raise RunnerRefused(f"item {item} repository has no remote")
-    if result["status"] == "done" or (result["status"] == "ready_to_send" and not delivery):
-        raise RunnerRefused(f"item {item} is {result['status']}; reopen it explicitly before running")
+    status = writes.status_under_park(result)  # a park keeps the guard of the status it holds (sd:11275)
+    if status == "done" or (status == "ready_to_send" and not delivery):
+        raise RunnerRefused(f"item {item} is {status}; reopen it explicitly before running")
     return result
 
 
@@ -617,6 +618,9 @@ def requeue(connection, build: int, *, expected_revision: str, who) -> dict:
             raise RunnerRefused("build changed; refresh before requeuing")
         if why := requeue_refusal(current):
             raise RunnerRefused(why)
+        from . import build as builds  # build imports this module
+        # A requeue is a press: it lifts the park the cancel set, so its claim takes the item (sd:11275).
+        builds.unpark(connection, current["item"])
         connection.execute("UPDATE build SET status = 'queued', queued_at = ?, started = NULL, ended = NULL, result = ? WHERE id = ?",
                            (now(), f"requeued by {who}", build))
         return queue_state(connection, build)
@@ -852,7 +856,7 @@ def request_resume(connection, build: int, *, expected_revision: str, who) -> di
 #: `status_change` are the runner's and the transition's own; `comment` is a
 #: person's and the library's audit line (sd:3008). Item B's requirement 7
 #: names these four as what a session records.
-SESSION_NOTE_KINDS = ("followup", "decision", "proposal", "question")
+SESSION_NOTE_KINDS = ("action", "decision", "proposal", "question")
 
 #: The three hard stops item A names, in the words the row and the note carry.
 HARD_STOPS = ("failing test", "blocking review finding open past the cap", "write outside the repository")
@@ -937,7 +941,7 @@ def record_hard_stop(connection, ident: str, *, kind: str, evidence: str) -> int
         if build["item"] is None or build["role"] == "exec":
             return None
         body = f"hard stop: {kind}: {evidence}".strip()
-        return add_note(connection, build["item"], "followup", body[:8000], session=ident)
+        return add_note(connection, build["item"], "action", body[:8000], session=ident)
 
 
 def ship_receipt(connection, ident: str) -> dict:

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 
 from sd_db import repos, workflow
+from sd_db.writes import parked_since
 
 from .markup import Markup, join, tag
 
@@ -81,12 +82,13 @@ def _status_control(connection, item_id, row, revision, statuses=None):
 def _unpark_control(item_id, row, revision):
     # sd:3007: the nightly prune parks an untouched P4 item; this brings it back. A writing piece revives
     # through its own control in `writing_controls`, which moves its file.
-    if not row["parked_at"] or row["piece"] is not None:
+    since = parked_since(row)
+    if not since or row["piece"] is not None:
         return Markup("")
     return tag("section", tag("h2", "Parked"),
-        tag("p", f"Parked {row['parked_at'][:10]}: this item is off Today and the task lists. "
-                 "Unpark brings it back with its fields and history.", class_="hint"),
-        form(f"/api/items/{item_id}", tag("input", type="hidden", name="parked_at", value=""),
+        tag("p", f"Parked {since[:10]}: this item is off Today and the task lists. "
+                 "Unpark brings it back to the status it left, with its fields and history.", class_="hint"),
+        form(f"/api/items/{item_id}", tag("input", type="hidden", name="parked", value="false"),
              label="Unpark", command=f"sd task edit {item_id} --unpark", revision=revision, compact=True),
         class_="control-panel")
 
@@ -185,14 +187,14 @@ def note_capture(connection, item_id):
     return form(f"/api/items/{item_id}/notes",
         textarea("Add a note", "body", id="note-body", rows=3, required=True),
         select("Kind", "kind", [(value, value.capitalize()) for value in
-            ("comment", "followup", "question", "decision", "proposal")], "comment"),
+            ("comment", "action", "question", "decision", "proposal")], "comment"),
         label="Add note", command=f"sd task note {item_id} TEXT --kind comment", revision=revision)
 
 
 def note_resolution(note, revision):
     if note["resolved_at"]:
         return tag("span", "Resolved", class_="status status-done")
-    if note["kind"] not in ("comment", "followup", "question", "decision", "proposal"):
+    if note["kind"] not in ("comment", "action", "question", "decision", "proposal"):
         return tag("span", "Recorded", class_="hint")
     return form(f"/api/notes/{note['id']}/resolve", label="Resolve",
                 command=f"sd note resolve {note['id']}", revision=revision, compact=True)

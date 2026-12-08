@@ -27,7 +27,7 @@ from typing import Any
 import sd_handoff_rows
 import sd_jev_shadow
 import sd_lib
-from sd_notes import ITEM_HELP, item_id, note_id
+from sd_notes import ITEM_HELP, item_id, note_id, note_kind
 
 
 class WorkRefusal(Exception):
@@ -239,7 +239,8 @@ def _edit_changes(args: argparse.Namespace) -> dict[str, Any]:
     """
     # sd:10758: `work_kind` is `fields.work_kind`, which `edit_item` folds and `build._slots` reads.
     changes: dict[str, Any] = {
-        field: getattr(args, field) for field in ("title", "body", "priority", "due", "work_kind", "urgent")
+        field: getattr(args, field) for field in ("title", "body", "priority", "due", "work_kind", "urgent",
+                                                 "hotfix")
         if getattr(args, field) is not None
     }
     if args.clear_priority:
@@ -298,13 +299,13 @@ def _edit_changes(args: argparse.Namespace) -> dict[str, Any]:
 
 
 def _park_changes(args: argparse.Namespace) -> dict:
-    """`--park` or `--unpark` as a `parked_at` change; `--reason` needs `--park` (sd:9520)."""
+    """`--park` or `--unpark` as a `parked` change; `--reason` needs `--park` (sd:9520, sd:11275)."""
     if getattr(args, "reason", None) is not None and not args.park:
         raise WorkRefusal("--reason needs --park")
     if args.unpark:
-        return {"parked_at": None}
+        return {"parked": False}
     if args.park:
-        return {"parked_at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")}
+        return {"parked": True}
     return {}
 
 
@@ -320,9 +321,9 @@ def _edit(workflow: Any, args: argparse.Namespace, connection: Any, who: str,
     reason = {"park_reason": args.reason} if args.reason is not None else {}
     result = workflow.edit_item(
         connection, args.item, changes, who=who, expected_revision=revision, **reason)
-    if before and before["parked_at"] and not args.json:
-        # `edit_item` keeps a parked item's first stamp (sd:5905).
-        print(f"already parked since {before['parked_at']}; not parked again")
+    if before and before["status"] == "parked" and not args.json:
+        # `edit_item` keeps a parked item's first park (sd:5905).
+        print("already parked; not parked again")
     if moved:
         _repo_landed(args, changes["repo"], result)
     return result, moved
@@ -484,12 +485,20 @@ def _emit(value: Any, *, machine: bool, moved: bool = False, following: Any = No
           audit: bool = False, audited: Any = None, reviews: dict | None = None) -> None:
     _name_refs(value)
     if machine:
+        if isinstance(value, dict) and isinstance(value.get("item"), dict) and "fields" in value["item"]:
+            # The area lives in `fields`; a script checks an edit by it (sd:12276). Not part of the revision.
+            sd_lib.import_sd_db()  # the gateway first, as for every sd_db import here
+            from sd_db import workflow
+            value["item"]["area"] = workflow.item_area(value["item"])
         print(json.dumps(value, ensure_ascii=False))
         return
     rows = value if isinstance(value, list) else [value["item"]]
     if not rows:
         print("No items.")
     _print_rows(rows, moved=moved)
+    if isinstance(value, dict) and value.get("waits"):
+        # A Ready that lands while a waits-on item is open names it (`workflow.change_status`, sd:12261).
+        print(f"  ready; {value['waits']}: no build starts until it is done")
     if isinstance(value, dict) and "next_occurrence" in value:
         _occurrence_line(value, following)
     if isinstance(value, dict):
@@ -545,6 +554,9 @@ def _print_today(connection: Any, repos: list[str | None] | None, *, show_all: b
     if issues and repos is not None:  # `--here` (sd:8844)
         found["issues"] = today.issues(connection, repos=repos)
         found["summary"]["issues"] = len(found["issues"])
+        # sd:12224: an issue an item is filed under is the item's row, where the view prints that row
+        today.fold_issues(connection, found, {key: None if show_all or key in sd_views.UNCAPPED else sd_views.ROWS
+                                              for key in sd_views.HEADINGS})
     width = shutil.get_terminal_size((sd_views.DEFAULT_WIDTH, 24)).columns
     print(sd_views.render_sections(found, now=now, width=width, show_all=show_all), end="")
     line = _session_age_line(os.environ)
@@ -791,7 +803,8 @@ def _refuse_unlanded_branch(workflow: Any, connection: Any, args: argparse.Names
     row = state["item"]
     branch = row.get("branch") or ""
     if (row["status"] == "done" or not branch
-            or branch.removeprefix("origin/") in DEFAULT_BRANCHES or _delivered_by(state)):
+            or branch.removeprefix("origin/") in DEFAULT_BRANCHES or _delivered_by(state)
+            or workflow.branch_gone(connection, row.get("repo"), branch)):
         return
     raise WorkRefusal(
         f"item {args.item} was worked on branch {branch}, and no merge of it is recorded; "
@@ -810,14 +823,14 @@ def _change_status(workflow: Any, connection: Any, args: argparse.Namespace,
     (sd:5065), after `--delivered-by` is refused with its own reason; the
     library's refusal names the action, never a verb (sd:3503).
     """
-    if getattr(args, "resolve_followups", False) and args.status != "done":
-        raise WorkRefusal("--resolve-followups closes followups with done; give it only with done")
+    if getattr(args, "resolve_actions", False) and args.status != "done":
+        raise WorkRefusal("--resolve-actions resolves actions with done; give it only with done")
     reason = _status_reason(workflow, connection, args)
     if args.status == "done" and workflow.item_state(connection, args.item)["item"]["kind"] == "report":
         raise WorkRefusal(
             f"item {args.item} is a report, and a report closes by acknowledgement: "
-            f"`sd reports acknowledge {args.item} --resolve-followups` also resolves its open followups")
-    resolve = bool(getattr(args, "resolve_followups", False))
+            f"`sd reports acknowledge {args.item} --resolve-actions` also resolves its open actions")
+    resolve = bool(getattr(args, "resolve_actions", False))
     # sd:10430: a `--delivered-by` close is a delivery, so it keeps a person's followup open
     # and owed (`kept_followups`), as `sd work deliver` does, instead of refusing until all go.
     delivered = args.status == "done" and bool(getattr(args, "delivered_by", None)) and not resolve
@@ -825,9 +838,9 @@ def _change_status(workflow: Any, connection: Any, args: argparse.Namespace,
         result = workflow.change_status(
             connection, args.item, args.status, who=who, session=_session(who),
             expected_revision=getattr(args, "if_revision", None), reason=reason,
-            followups=() if delivered else None, resolve_followups=resolve)
+            followups=() if delivered else None, resolve_actions=resolve)
     except workflow.TransitionRefused as refused:
-        if not str(refused).startswith(f"item {args.item} has open followups; "):
+        if not str(refused).startswith(f"item {args.item} has open actions; "):
             raise
         raise WorkRefusal(f"{refused}; or close with `{_retry_with_resolve(args)}`, "
                           f"which resolves them too") from None
@@ -837,7 +850,7 @@ def _change_status(workflow: Any, connection: Any, args: argparse.Namespace,
 
 
 def _retry_with_resolve(args: argparse.Namespace) -> str:
-    """The caller's own `sd task status N done`, every option it gave kept, plus `--resolve-followups`.
+    """The caller's own `sd task status N done`, every option it gave kept, plus `--resolve-actions`.
 
     A bare retry dropped the delivery evidence and the revision guard (sd:10407)."""
     words = ["sd", "task", "status", str(args.item), "done"]
@@ -845,7 +858,7 @@ def _retry_with_resolve(args: argparse.Namespace) -> str:
                         ("--delivered-in", args.delivered_in), ("--if-revision", args.if_revision)):
         if value is not None:
             words += [flag, value]
-    return shlex.join([*words, "--resolve-followups"])
+    return shlex.join([*words, "--resolve-actions"])
 
 
 def _refuse_task_delivery(workflow: Any, connection: Any, args: argparse.Namespace) -> None:
@@ -937,7 +950,7 @@ def _deliver(workflow: Any, connection: Any, args: argparse.Namespace, who: str)
             return _delivered_again(state, args.commit)
         sentence = _delivery_reason(row, args.commit, trailer="Item")
         return workflow.change_status(
-            connection, args.item, "done", who=who, expected_revision=args.if_revision, resolve_followups=True,
+            connection, args.item, "done", who=who, expected_revision=args.if_revision, resolve_actions=True,
             reason=f"{sentence} (after the fact: {args.reason.strip()})")
     raise WorkRefusal(f"a {row['kind']} item takes no delivery; only a task or followup closes on a merge")
 
@@ -1764,7 +1777,7 @@ def _register_contributions(verbs: Any) -> None:
 def register(groups: Any, store: Any) -> None:
     """Extend the existing parser, preserving the plugin note-store verbs."""
     today = groups.add_parser(
-        "today", help="attention, decisions, followups, due and active work")
+        "today", help="attention, decisions, actions, due and active work")
     _output(today, "today")
     scope = today.add_mutually_exclusive_group()
     scope.add_argument("--only", action="append", metavar="NAME",
@@ -1870,6 +1883,10 @@ def register(groups: Any, store: Any) -> None:
                         help="let the item build on a second branch beside its repository's bundle")
     urgent.add_argument("--not-urgent", dest="urgent", action="store_false",
                         help="drop the urgent flag; the item waits for the repository's one bundle")
+    # `fields.hotfix`: the lane puts a hot item's entry first and reuses its review across a clean main merge.
+    edit.add_argument("--hotfix", choices=("hot", "super", "off"),
+                      help="hot: the lane takes the item's entry next and reuses its review across a clean merge "
+                           "of main; the gate still runs. super is not available yet. off drops the mark")
     # sd:10758: `fields.work_kind`, which `build._slots` reads.
     edit.add_argument("--work-kind", choices=("mechanical", "normal", "design"),
                       help="mechanical: a small, low-risk item that takes half a bundle slot; normal: a whole one; "
@@ -1925,10 +1942,13 @@ def register(groups: Any, store: Any) -> None:
     status.add_argument("--delivered-in", metavar="PATH",
                         help="registered checkout the --delivered-by commit landed in, "
                              "when it is not the item's own; the item keeps its checkout")
-    status.add_argument("--resolve-followups", action="store_true",
-                        help="with done: resolve every open followup too; without it, done refuses "
-                             "while a followup the machine did not write is open (sd:10407), and "
+    status.add_argument("--resolve-actions", action="store_true",
+                        help="with done: resolve every open action note too; without it, done refuses "
+                             "while an action the machine did not write is open (sd:10407), and "
                              "--delivered-by keeps it open and owed (sd:10430)")
+    # The old spelling, kept for standing operator and job text (sd:11276).
+    status.add_argument("--resolve-followups", dest="resolve_actions", action="store_true",
+                        help=argparse.SUPPRESS)
     _output(status, "status", revision=True)
 
     cancel = verbs.add_parser(
@@ -1937,15 +1957,15 @@ def register(groups: Any, store: Any) -> None:
     cancel.add_argument("--reason", required=True)
     _output(cancel, "cancel-task", revision=True)
 
-    note = verbs.add_parser("note", help="add an item note or follow-up")
+    note = verbs.add_parser("note", help="add an item note: a comment, an action still owed, a question")
     note.add_argument("item", type=item_id, help=ITEM_HELP)
     # sd:3500: positional id, then positional value. `--body` is the old
     # spelling, kept for one release; `_note_text` takes exactly one of the two.
     note.add_argument("text", nargs="?", help="the note text")
     note.add_argument("--body", help="the note text, the old spelling of TEXT")
-    note.add_argument("--kind", default="comment",
-                      choices=("comment", "followup", "question", "decision", "proposal"),
-                      help="note kind (default: comment): comment (a remark), followup (work still owed; "
+    note.add_argument("--kind", default="comment", type=note_kind,
+                      choices=("comment", "action", "question", "decision", "proposal"),
+                      help="note kind (default: comment): comment (a remark), action (work still owed; "
                            "`sd note resolve` closes it), question (an operator decision the dashboard "
                            "shows), decision (a ruling; --answers resolves its question), proposal (a "
                            "suggested change)")

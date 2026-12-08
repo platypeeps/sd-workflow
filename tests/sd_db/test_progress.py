@@ -89,7 +89,7 @@ class TaskCancellation(ProgressCase):
     def test_a_writing_piece_cancels_by_the_default_guard_and_leaves_lists(self):
         """`sd work cancel` closes a writing piece: receipt, done, parked; files untouched (sd:11392)."""
         from sd_db.writes import set_item_fields
-        from sd_db.writing import list_pieces
+        from sd_db.writing import list_pieces, piece_parked
 
         upsert_repo(self.db, str(self.repo))
         piece = create_item(self.db, kind="idea", title="Folded in", repo=str(self.repo), stage="drafting",
@@ -99,7 +99,7 @@ class TaskCancellation(ProgressCase):
         result = cancel_work(self.db, piece, reason="superseded by sd:2", who="operator")
         self.assertEqual((result["item"]["status"], result["item"]["stage"]), ("done", "drafting"))
         self.assertEqual((completion_record(result["item"]) or {}).get("outcome"), "cancelled")
-        self.assertIsNotNone(result["item"]["parked_at"])
+        self.assertTrue(piece_parked(result["item"]))
         self.assertNotIn(piece, [row["id"] for row in list_pieces(self.db)])
         self.assertEqual([row["status"] for row in list_pieces(self.db, include_parked=True)
                           if row["id"] == piece], ["done"])
@@ -119,7 +119,7 @@ class TaskCancellation(ProgressCase):
         with self.assertRaisesRegex(WorkflowError, "cancelled") as refused:
             park_piece(self.db, piece, parked=False, who="operator")
         self.assertNotIn("sd task status", str(refused.exception))  # status refuses writing pieces (review round 2)
-        self.assertIsNotNone(piece_state(self.db, piece)["item"]["parked_at"])
+        self.assertTrue(piece_state(self.db, piece)["writing"]["parked"])
 
     def test_a_published_piece_still_parks_and_revives(self):
         """sd:11392 review round 2: a published piece is done too, and it still revives."""
@@ -132,7 +132,8 @@ class TaskCancellation(ProgressCase):
         self.db.commit()
         park_piece(self.db, piece, who="operator")
         park_piece(self.db, piece, parked=False, who="operator")
-        self.assertIsNone(piece_state(self.db, piece)["item"]["parked_at"])
+        self.assertEqual(piece_state(self.db, piece)["item"]["status"], "done")
+        self.assertFalse(piece_state(self.db, piece)["writing"]["parked"])
 
     def test_an_idea_that_is_no_piece_is_refused_by_both_cancels_without_a_loop(self):
         idea = create_item(self.db, kind="idea", title="Loose idea")
@@ -163,9 +164,9 @@ class TaskCancellation(ProgressCase):
         from sd_db import reads
         from sd_db.writes import add_note
         item = self.task()
-        blocked = add_note(self.db, item, "followup", "Build blocked: gate red. Look at the log")
-        waiting = add_note(self.db, item, "followup", "Waits on an outside reply", session="operator")
-        refresh = add_note(self.db, item, "followup", "Post-merge: make post-merge failed (exit 2)",
+        blocked = add_note(self.db, item, "action", "Build blocked: gate red. Look at the log")
+        waiting = add_note(self.db, item, "action", "Waits on an outside reply", session="operator")
+        refresh = add_note(self.db, item, "action", "Post-merge: make post-merge failed (exit 2)",
                            session="sd-lane")
         result = cancel_work(self.db, item, reason="Not needed", who="operator", guard=task_guard)
         resolved = {row["id"]: row["resolved_at"] for row in result["notes"]}

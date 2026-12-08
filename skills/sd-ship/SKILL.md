@@ -114,15 +114,17 @@ The sd-workflow checkout's `WORKFLOW.md`, section **Parallel work**, is the rule
    An associated merge carries `Item:`; only whole-item delivery adds `Delivers:`.
    Each later `--item` on `sd-ship lane enqueue` names a co-delivered item; each gets `Delivers:` and closes on the merge.
    `sd-ship lane enqueue --build N` queues an ended build from what it recorded: each member a `Closes:` trailer cites, its worktree, title and body files, and the head of the branch's lead pass, with `--deliver`;
-   it refuses `head_moved` when the worktree moved since that pass, and refuses beside `--item`, `--title`, `--body-file` or `--expected-head`.
+   it refuses `head_moved` when the worktree moved since that pass, and refuses beside `--item`, `--title` or `--body-file`; `--expected-head` names a lead fix commit past that pass, which the lane reviews in full unless a pass covers it.
    A body `Closes:` line is refused, and the title and commit `Delivers:` lines close nothing.
    A delivering enqueue adds each open item of this repository that a branch commit's `Closes: sd:N` trailer, in its last paragraph, or a `Lane review fix, <repo> sd:N` line of the body or a commit, names; a subject or prose names nothing, and a commit the branch reverts closes nothing. On a build bundle's branch, a member the operator cancelled on its own is never delivered: a citation of it is dropped and listed under `## Left open`, a title or Summary heading naming it is not demanded, and naming it as the item or with `--item`, or retrying a saved entry that closes it, is refused `member_cancelled_alone`; a member cancelled after the enqueue fails the entry with that code before prepare or before the merge; `sd-ship merge` refuses it right before it publishes, whatever path led there, and those earlier checks only refuse sooner. The body gets a `## Closed by citation` list, and each such item a note on how to reopen it.
    A delivering enqueue refuses a title or `## Summary` heading `<repo> sd:N` naming an open item of this repository missing from `--item`.
    Enqueue refuses `line_too_long` for a title over 63 characters, or a body or branch commit line over 72, outside a code fence or a bare URL.
    Another repository's history imported whole (`git subtree add`, `git merge --allow-unrelated-histories`) is not the branch's: its commits skip the line, convention and attribution checks and close nothing; the import's merge commit is checked.
-   Git's default merge subject names the branch and can pass 72; merge main with `git merge --no-ff -m "chore: merge origin/main" origin/main`, and the refusal says so.
+   A merge subject, git's default or `--catch-up`'s, names the branch and is exempt from the 72 limit, as commit lints skip it; its other lines are not.
+   Under a `rebase` policy, rebase onto main instead; prepare refuses `merge_method_not_allowed` before it publishes when GitHub disables the policy's merge method.
    Enqueue refuses `title_not_conventional` for a title that is not a Conventional Commits header, `<type>[(<scope>)][!]: <summary>`, with a `@commitlint/config-conventional` type.
    Enqueue refuses `head_moved` for a head the worktree or `origin/<branch>` moved past, and a docs lint failure the branch adds, before it pushes.
+   Enqueue fetches `origin/<default>` and refuses `merge_conflict`, naming the files, for a head whose merge with it conflicts (`git merge-tree`), before it pushes. It probes the commit the runner prepares: the worktree's head or catch-up on the lane host, the `origin/<branch>` tip on another, after the fast-forward merge back of a reviewed catch-up; a rebase policy is fetched but not probed. A build run hands that refusal to its builder as a fix round that spends no review round, at most twice.
    An `--associate-only` claim closes nothing.
    A body `Refs: sd:N` line names a related or partial item; the merge leaves it open.
    Record the row only after the remote confirms the merge.
@@ -163,7 +165,9 @@ They cannot waive missing depth, incomplete transport, failed checks, or changed
 Fixes still require verification on their new head.
 A rejection that still stands after one review pass is recorded with `sd-ship adjudicate` before the next fix is pushed.
 A rebuttal needs a reason a reader can check, not operator acceptance.
+From an item's 2nd blocking review round, build and lane together, `lane enqueue` refuses `no_failure_table` for a body with no failure table (step, state moved, failure, recovery, test).
 Past 3 review rounds of an item, `lane retry` and `lane enqueue` refuse `unruled_blockers` for the head a lane review blocked until each blocker is adjudicated.
+`prepare` refuses `unruled_blockers`, before any catch-up or review, at a head the lead's `sd-review --scope branch` blocked, until `sd-ship adjudicate` rules each blocker or a fix moves the head.
 Before recording dispositions, read `skills/sd-ship/references/adjudication.md` in the sd-workflow checkout.
 
 ## Remote findings

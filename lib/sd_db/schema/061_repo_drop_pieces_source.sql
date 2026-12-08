@@ -14,17 +14,17 @@
 --
 -- `DROP COLUMN` rewrites `repo` in place. The column's own CHECK goes with
 -- it; no index, view, trigger or foreign key names the column. A rerun on
--- a store already past 57 never reaches this file.
+-- a store already past 61 never reaches this file.
 --
 -- The reverse, run by hand with the runner, the dashboard and the serve agent
 -- stopped, after `bin/sd-db backup`. `ADD COLUMN` would put the column last,
--- and a restore compares column order, so it rebuilds `repo` in 056's shape,
+-- and a restore compares column order, so it rebuilds `repo` in 060's shape,
 -- `row` for each repository that holds a piece. Foreign keys are off for the
 -- swap, as SQLite's table rebuild needs, and checked after it:
 --
 --   PRAGMA foreign_keys = OFF;
 --   BEGIN;
---   CREATE TABLE repo_056 (
+--   CREATE TABLE repo_060 (
 --       path TEXT PRIMARY KEY, remote TEXT, mode TEXT,
 --       runner_merge TEXT NOT NULL DEFAULT 'manual'
 --           CHECK (runner_merge IN ('manual', 'auto')),
@@ -46,7 +46,7 @@
 --           AND jira_project NOT GLOB '*[^A-Z0-9_]*')),
 --       declarations TEXT CHECK (declarations IS NULL OR (json_valid(declarations)
 --           AND json_type(declarations) = 'object')));
---   INSERT INTO repo_056
+--   INSERT INTO repo_060
 --   SELECT path, remote, mode, runner_merge,
 --          CASE WHEN path IN (SELECT repo FROM item WHERE piece IS NOT NULL)
 --               THEN 'row' ELSE 'file' END,
@@ -54,8 +54,8 @@
 --          clone_profiles, dependabot, jira_project, declarations
 --     FROM repo;
 --   DROP TABLE repo;
---   ALTER TABLE repo_056 RENAME TO repo;
---   PRAGMA user_version = 56;
+--   ALTER TABLE repo_060 RENAME TO repo;
+--   PRAGMA user_version = 60;
 --   COMMIT;
 --   PRAGMA foreign_keys = ON;
 --   PRAGMA foreign_key_check;

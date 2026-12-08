@@ -1312,11 +1312,19 @@ class LineBudgetTests(unittest.TestCase):
         # 5454 -> 5458: a design doc edited past HEAD blocks; measured 5458.
         # 5458 -> 5459: a typed local for mypy (lane precheck); measured 5459.
         # 5459 -> 5460: a bare-string instance is kept; measured 5460.
+        # 5460 -> 5468 is sd:12629: `fix_delta` reads the branch's files
+        # from the reviewed head (`delta_scope`), the merge delta; measured
+        # 5468 lines (2026-12-05). 5468 -> 5469: its lane fix falls back to
+        # the full review when head leaves git's clean merge; measured 5469.
+        # 5469 -> 5474 is sd:12661: a merge-only head is read by one
+        # reader, the primaries in turn; measured 5474 (2026-12-06).
+        # 5474 -> 5475: its review fix reads a merge past git's clean
+        # merge as the branch's own change; measured 5475.
         lane = sorted(REVIEW_LANE)
         total = sum(_lines(path) for path in lane)
         self.assertLessEqual(
             total,
-            5460,
+            5475,
             f"the review lane is {total} lines across {[p.name for p in lane]}",
         )
 

@@ -56,7 +56,7 @@ COLUMNS = {
     "item": {"key": "repo path external_id",
              "history": "fields body title",
              "none": "id kind branch status stage priority due source shipped_at created_at updated_at "
-                     "source_commit piece parked_at gate_generation ready_digest recurrence "
+                     "source_commit piece gate_generation ready_digest recurrence "
                      "recurrence_anchor recurrence_lead"},
     "judgment": {"history": "answer questions ordering changed override", "key": "location",
                  "none": "id timestamp caller stage arm pair shadow provider model primitive "
@@ -65,7 +65,7 @@ COLUMNS = {
                          "prompt_hash load_avg parent error_class error_detail"},
     "note": {"history": "body", "hub-only": "output_path",
              "none": "id item timestamp kind session resolved_at started ended exit_code harness_session"},
-    "provider": {"none": "name enabled reason author_rank reviewer_rank"},
+    "provider": {"none": "name enabled reason author_rank reviewer_rank fallback_rank"},
     "publication_claim": {"history": "payload",
                           "none": "id item active_item state created_at updated_at"},
     "repo": {"key": "path", "none": "remote mode runner_merge managed ci lane_host created_at updated_at "

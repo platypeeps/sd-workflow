@@ -44,9 +44,11 @@
   // ---------- Data (build) ----------
   // /api/tasks rows become the reference's task shape: p is priority, repo the short label v1 shows, key the id.
   const shape = r => ({ id: r.id, key: String(r.id), title: r.title, repo: r.repo || 'no repo', repo_path: r.repo_path, p: r.priority, due: r.due,
-    status: r.status, since: r.status_since, kind: r.kind, urgent: !!r.urgent, urgentOtherwise: !!r.urgent_otherwise, build: r.build, landing: !!r.landing, age: r.age, recurrence: r.recurrence, anchor: r.recurrence_anchor ?? null, lead: r.recurrence_lead ?? null, opensOn: r.opens_on ?? null, scheduled: !!r.scheduled, nextDue: r.next_due ?? null, revision: r.revision, allowed: r.allowed, edit: r.edit, run: r.run, parked: r.parked ?? null, split_held: !!r.split_held,
-    base: r.base ?? null, stage: r.stage ?? null, score: r.score ?? null, area: r.area ?? null, area_set: !!r.area_set, realm: r.realm ?? null, issueTargets: r.issue_targets ?? null, issueLink: r.issue_link ?? null, advisory: !!r.advisory, repo_locked: !!r.repo_locked, real: true });
+    status: r.status, since: r.status_since, kind: r.kind, urgent: !!r.urgent, urgentOtherwise: !!r.urgent_otherwise, build: r.build, landing: !!r.landing, age: r.age, recurrence: r.recurrence, anchor: r.recurrence_anchor ?? null, lead: r.recurrence_lead ?? null, opensOn: r.opens_on ?? null, scheduled: !!r.scheduled, nextDue: r.next_due ?? null, revision: r.revision, allowed: r.allowed, edit: r.edit, run: r.run, parked: r.parked ?? null, split_held: !!r.split_held, park_builds: !!r.park_builds,
+    base: r.base ?? null, stage: r.stage ?? null, score: r.score ?? null, area: r.area ?? null, area_set: !!r.area_set, hotfix: r.hotfix ?? 'off', hotfixOff: r.hotfix_off ?? null, realm: r.realm ?? null, issueTargets: r.issue_targets ?? null, issueLink: r.issue_link ?? null, advisory: !!r.advisory, repo_locked: !!r.repo_locked, real: true });
   const label = t => `#${t.id}`;
+  // `fields.hotfix` of an item readback, as `workflow.item_hotfix` reads it: hot or super, else off.
+  const hotfixOf = fields => { try { const f = JSON.parse(fields || '{}'); return f && (f.hotfix === 'hot' || f.hotfix === 'super') ? f.hotfix : 'off'; } catch (_) { return 'off'; } };
 
   function attach(host) {
     const { ICON, toast } = window.shell;
@@ -66,6 +68,7 @@
       // applies that rule to the new date until the rows are read again.
       if (dueMoved) t.urgent = t.urgentOtherwise || withinWeek(t);
       if ('body' in state.item) DET.body[t.id] = { text: bodyText(state.item.body), rev: state.revision };
+      if ('fields' in state.item) t.hotfix = hotfixOf(state.item.fields); // the edit's readback, before rows are read again
       staleDet(t.id);
       if (selected() === key) readDet(t.id); // the open Details read again, so they show the write
     }
@@ -150,6 +153,7 @@
       if ('recurrence' in ch) a.push(ch.recurrence ? `--recur ${window.shell.shq(ch.recurrence)}` : '--clear-recur');
       if ('recurrence_lead' in ch) a.push(`--recur-lead ${ch.recurrence_lead ?? 0}`);
       if ('area' in ch) a.push(ch.area ? `--area ${ch.area}` : '--clear-area');
+      if ('hotfix' in ch) a.push(`--hotfix ${ch.hotfix}`);
       return `sd task edit ${t.id} ${a.join(' ')}`;
     }
 
@@ -185,7 +189,8 @@
     }
     // The item edit route takes workflow field names: priority, due, recurrence, recurrence_anchor.
     const edit = (key, ch, opts) => write(key, t => `/api/items/${t.id}`, Object.fromEntries(Object.entries(ch).map(([k, v]) => [k === 'p' ? 'priority' : k, v])), { seconds: WRITE_SECONDS, ...opts });
-    const moveTo = (key, to, opts) => write(key, t => `/api/items/${t.id}/status`, { status: to }, { seconds: WRITE_SECONDS, ...opts });
+    // `restore` is the park a move out of one left (the move's `left_park`): its Undo sends it back, so Unpark returns the status the first park left (sd:11275).
+    const moveTo = (key, to, opts) => write(key, t => `/api/items/${t.id}/status`, { status: to, ...(opts?.restore ? { restore: opts.restore } : {}) }, { seconds: WRITE_SECONDS, ...opts });
     function failed(name, err) { toast(`${name ? name + ' ' : ''}not changed: ${err.message}`); }
     // A refused stale write loads the rows again (load(), not reread(): only a reread says a change landed), once however
     // many writes in a group were refused: a refusal joins the load it started. A landed write's reread never joins a read
@@ -294,10 +299,10 @@
       return html`<section aria-live="polite">${head}${filed}${preview}${r.reason ? html`<p class="why">${r.reason}</p>` : ''}${unread}${C.bar(`issue:${r.id}`)}</section>`;
     }
     // note.resolve: one declaration, copied on every page that lists followups (Tasks, Today; commands.md § Shared declarations).
-    const NOTE_RESOLVE = done => ({ id: 'note.resolve', on: 'note', label: 'Resolve', key: 'v', risk: 'confirm', icon: 'check', primary: o => o.kind === 'followup' && !o.resolved,
-      does: 'Closes this followup; nothing reopens it.',
-      when: o => o.kind !== 'followup' ? `a ${o.kind} note has nothing to resolve` : o.resolved ? `resolved ${o.resolved.slice(0, 10)}` : true,
-      cli: o => `sd note resolve ${o.note}`, consequence: () => 'Closes the followup. Nothing reopens it.',
+    const NOTE_RESOLVE = done => ({ id: 'note.resolve', on: 'note', label: 'Resolve', key: 'v', risk: 'confirm', icon: 'check', primary: o => o.kind === 'action' && !o.resolved,
+      does: 'Closes this action; nothing reopens it.',
+      when: o => o.kind !== 'action' ? `a ${o.kind} note has nothing to resolve` : o.resolved ? `resolved ${o.resolved.slice(0, 10)}` : true,
+      cli: o => `sd note resolve ${o.note}`, consequence: () => 'Closes the action. Nothing reopens it.',
       run: o => done(o) });
     const rowOr = (o, f) => { const t = T(o); return t ? f(t) : 'no CLI: the task is no longer listed'; };
     const coarse = matchMedia('(pointer: coarse)');
@@ -321,7 +326,9 @@
       cli: o => rowOr(o, t => cliMove(t, s)),
       run: o => { const t = must(o); let from = t.status;
         return landing(moveTo(t.key, s, { sent: r => { from = r.status; }, check: r => moveOn(s, r) }).then(v => { host.landed?.(t.key); return v; }, e => { waits(t, s, e); throw e; }),
-          () => `${label(t)} ${slabel(from)} → ${name} · ${cliMove(t, s)}`, v => moveTo(t.key, from, { rev: v.revision })); },
+          // sd:12261: a Ready that lands while a waits-on item is open names it (`waits`, workflow.change_status).
+          v => `${label(t)} ${slabel(from)} → ${name} · ${v?.waits ? `ready; ${v.waits}: no build starts until it is done · ` : ''}${cliMove(t, s)}`,
+          v => moveTo(t.key, from, { rev: v.revision, restore: v.left_park })); },
       undo: undoOf,
     }]));
     // A repeating task's completion makes workflow.change_status open the next occurrence and clear the rule on this one. A
@@ -350,38 +357,38 @@
         return landing(moveTo(t.key, 'done', { sent: r => { from = r.status; }, check: completeOn, wait: true }),
           v => `${label(t)} ${slabel(from)} → Done · ${next(v)} · ${cliMove(t, 'done')}`); } };
     // sd:10429: a Done the library refuses on a person's open followups (workflow.change_status, sd:10407) names each as
-    // `resolve followup N`. REFUSED keeps that text by item, so Details show it with each followup's Resolve and Done,
-    // resolve all, the dashboard's `sd task status N done --resolve-followups`. A landed close or a later Done clears it.
-    const REFUSED = {}, SHOWN = {}, OPEN_FOLLOWUPS = /^item \d+ has open followups; /;
+    // `resolve action N`. REFUSED keeps that text by item, so Details show it with each followup's Resolve and Done,
+    // resolve all, the dashboard's `sd task status N done --resolve-actions`. A landed close or a later Done clears it.
+    const REFUSED = {}, SHOWN = {}, OPEN_FOLLOWUPS = /^item \d+ has open actions; /;
     function waits(t, s, e) {
       if (s !== 'done') return;
       if (e && OPEN_FOLLOWUPS.test(e.message || '')) { REFUSED[t.id] = e.message; redrawDet(t.id); } else delete REFUSED[t.id];
     }
-    const openFollowups = d => d ? d.notes.filter(n => n.kind === 'followup' && !n.resolved) : [];
-    const resolveAllOn = t => { if (repeats(t)) return 'it repeats: resolve each followup, then Done → next occurrence';
+    const openFollowups = d => d ? d.notes.filter(n => n.kind === 'action' && !n.resolved) : [];
+    const resolveAllOn = t => { if (repeats(t)) return 'it repeats: resolve each action, then Done → next occurrence';
       const d = detOf(t), L = legal(t, 'done'); if (!L.ok) return L.reason;
-      return !d ? 'its followups were not read for this row' : openFollowups(d).length ? true : 'it has no open followup; Status → Done closes it'; };
-    const cliResolveAll = t => `${cliMove(t, 'done')} --resolve-followups`;
+      return !d ? 'its actions were not read for this row' : openFollowups(d).length ? true : 'it has no open action; Status → Done closes it'; };
+    const cliResolveAll = t => `${cliMove(t, 'done')} --resolve-actions`;
     const DONE_RESOLVE = { id: 'item.done.resolve', on: 'item', label: 'Done, resolve all', risk: 'confirm', executes: true,
-      does: 'Moves the task to Done and resolves every open followup on it.',
+      does: 'Moves the task to Done and resolves every open action on it.',
       when: o => { const t = T(o); return t ? resolveAllOn(t) : 'the task is no longer listed'; },
       cli: o => rowOr(o, cliResolveAll),
       // The ids the confirm lists are the ids the write names (SHOWN), never those open as it leaves: the server
       // refuses a person's followup the list does not name (server._done_resolving, review of sd:10429).
       consequence: o => { const t = T(o), ids = openFollowups(detOf(t)).map(n => n.id); SHOWN[t.id] = ids;
-        return `Resolves followup${ids.length === 1 ? '' : 's'} ${ids.join(', ')} and moves ${label(t)} to Done. Nothing reopens a resolved followup, so there is no Undo.`; },
+        return `Resolves action${ids.length === 1 ? '' : 's'} ${ids.join(', ')} and moves ${label(t)} to Done. Nothing reopens a resolved action, so there is no Undo.`; },
       run: o => { const t = must(o), ids = SHOWN[t.id]; delete SHOWN[t.id];
-        if (!ids || !ids.length) return Promise.reject(new Error('the followups to resolve were not shown; run Done, resolve all again'));
-        return landing(write(t.key, x => `/api/items/${x.id}/status`, { status: 'done', resolve_followups: ids }, { seconds: WRITE_SECONDS, check: resolveAllOn })
+        if (!ids || !ids.length) return Promise.reject(new Error('the actions to resolve were not shown; run Done, resolve all again'));
+        return landing(write(t.key, x => `/api/items/${x.id}/status`, { status: 'done', resolve_actions: ids }, { seconds: WRITE_SECONDS, check: resolveAllOn })
           .then(v => { delete REFUSED[t.id]; redrawDet(t.id); host.landed?.(t.key); return v; }),
-          () => `${label(t)} → Done, followups resolved · ${cliResolveAll(t)}`); } };
+          () => `${label(t)} → Done, actions resolved · ${cliResolveAll(t)}`); } };
     // The refusal in Details: its text, each open followup with its Resolve, and Done, resolve all.
     function doneWaits(t) {
       const why = REFUSED[t.id], open = openFollowups(detOf(t));
       if (!why || t.status === 'done' || !open.length) return '';
-      return html`<section class="done-waits" aria-live="polite"><h3>Done waits on ${plural(open.length, 'open followup')}</h3>
+      return html`<section class="done-waits" aria-live="polite"><h3>Done waits on ${plural(open.length, 'open action')}</h3>
         <p class="why">${why}</p>
-        <ol class="rec">${open.map(n => html`<li data-note="${String(n.id)}"><span><b>followup ${String(n.id)}</b> ${n.body}</span>${C.rowActions('note:' + n.id)}</li>`)}</ol>
+        <ol class="rec">${open.map(n => html`<li data-note="${String(n.id)}"><span><b>action ${String(n.id)}</b> ${n.body}</span>${C.rowActions('note:' + n.id)}</li>`)}</ol>
         <div class="actions"><button class="btn risky" type="button" data-cmd="${DONE_RESOLVE.id}" data-obj="${t.key}">${DONE_RESOLVE.label}</button></div></section>`;
     }
     // An edit's Undo sets back the fields it changed (`keep`, the row's names), as they were when the edit was sent, at the
@@ -436,26 +443,27 @@
         consequence: () => 'Each task closes as done, marked cancelled, with your reason. This cannot be undone.',
         run: (o, v) => { const t = must(o);
           return landing(write(t.key, x => `/api/items/${x.id}/cancel-task`, { reason: v.reason }), () => `${label(t)} closed · sd task cancel ${t.id} --reason ${window.shell.shq(v.reason)}`); } },
-      // Park (sd:5906) sets parked_at to now through the item edit route, by hand, as the nightly prune does; its Undo
-      // unparks. The route takes a parked_at only from a pack with sd task edit --park (pack sd:5905).
+      // Park (sd:5906) moves the status to parked through the item edit route, by hand, as the nightly prune does; its
+      // Undo unparks to the status it left (sd:11275).
       { id: 'item.park', on: 'item', label: 'Park', risk: 'undo', executes: true, bulk: true, icon: 'archive',
         does: 'Sets the task aside; it leaves the open lists until you unpark it.',
         when: o => { const t = T(o); return !t ? 'the task is no longer listed' : t.parked ? 'it is already parked' : t.status === 'done' ? 'it is done' : EDITABLE(t) || noEdit(t); },
         cli: o => rowOr(o, t => `sd task edit ${t.id} --park`),
-        sends: o => `POST /api/items/${T(o).id} {parked_at: <now>}`,
+        sends: o => `POST /api/items/${T(o).id} {parked: true}`,
         run: o => { const t = must(o);
-          return landing(write(t.key, x => `/api/items/${x.id}`, { parked_at: new Date().toISOString() }), () => `${label(t)} parked · sd task edit ${t.id} --park`,
-            v => write(t.key, x => `/api/items/${x.id}`, { parked_at: null }, { rev: v.revision })); },
+          return landing(write(t.key, x => `/api/items/${x.id}`, { parked: true }), () => `${label(t)} parked · sd task edit ${t.id} --park`,
+            v => write(t.key, x => `/api/items/${x.id}`, { parked: false }, { rev: v.revision })); },
         undo: undoOf },
-      // Unpark (sd:3012) clears parked_at through the item edit route, as the item page's Unpark does (sd:3007). No Undo:
+      // Unpark (sd:3012) returns the status the park left through the item edit route, as the item page's Unpark does
+      // (sd:3007, sd:11275). No Undo:
       // Park is a separate command, so an unpark is taken back by Park.
       { id: 'item.unpark', on: 'item', label: 'Unpark', risk: 'safe', executes: true, bulk: true, icon: 'archive-restore',
         does: 'Brings a parked task back into the open lists.',
         when: o => { const t = T(o); return !t ? 'the task is no longer listed' : !t.parked ? 'it is not parked' : true; },
         cli: o => rowOr(o, t => `sd task edit ${t.id} --unpark`),
-        sends: o => `POST /api/items/${T(o).id} {parked_at: null}`,
+        sends: o => `POST /api/items/${T(o).id} {parked: false}`,
         run: o => { const t = must(o);
-          return landing(write(t.key, x => `/api/items/${x.id}`, { parked_at: null }), () => `${label(t)} unparked · sd task edit ${t.id} --unpark`); } },
+          return landing(write(t.key, x => `/api/items/${x.id}`, { parked: false }), () => `${label(t)} unparked · sd task edit ${t.id} --unpark`); } },
       { id: 'item.note', on: 'item', label: 'Note', key: 'n', risk: 'safe', icon: 'notebook-pen',
         does: 'Opens a form to add a note to this task.',
         when: o => !!T(o) || 'the task is no longer listed',
@@ -594,7 +602,8 @@
     function renderDetails() {
       const t = byKey(selected()), el = host.details;
       if (!t) { detKey = null; put(el, html`<p class="note">${host.empty?.() || 'Select a task to see its fields and moves.'}</p>`); return; }
-      const [dt] = dueText(t), act = C.bar(t.key), gone = !live(t.key);
+      // sd:12696: the status field reads as the card and row do: a Landing task shows Landing, not Blocked.
+      const [dt] = dueText(t), act = C.bar(t.key), gone = !live(t.key), st = shown(t);
       // build (sd:3439): status, priority, due, repo and quadrant are fields; a change writes at once (fieldChange below).
       const off = gone ? 'this task was not read again after the change' : EDITABLE(t) ? '' : noEdit(t);
       const dis = off ? html` disabled aria-describedby="det-off"` : '';
@@ -612,13 +621,14 @@
           <dt>Id${hint('Id', 'The item\'s number in the workflow database; every sd command names the item by it.')}</dt><dd>#${t.id}</dd>
           <dt><label for="det-title">Title</label>${hint('Title', 'The name lists, the board and briefs show for this item.')}</dt><dd><input id="det-title" class="fld" value="${t.title}" required${dis}></dd>
           <dt><label for="det-status">Status</label>${hint('Status', 'Where the work stands; a status this item cannot move to is off, with its reason.')}</dt><dd><select id="det-status" class="fld"${gone ? html` disabled aria-describedby="det-off"` : ''}>${STATUSES.map(([s, name]) => { const L = legal(t, s);
-            return html`<option value="${s}"${s === t.status ? html` selected` : L.ok ? '' : html` disabled title="${L.reason}"`}>${name}</option>`; })}${SLABEL[t.status] ? '' : html`<option value="${t.status}" selected disabled>${slabel(t.status)}</option>`}</select></dd>
+            return html`<option value="${s}"${s === st ? html` selected` : L.ok ? '' : html` disabled title="${L.reason}"`}>${name}</option>`; })}${SLABEL[st] ? '' : html`<option value="${st}" selected disabled>${slabel(st)}</option>`}</select></dd>
           ${kindField(t, gone)}
           <dt><label for="det-p">Priority</label>${hint('Priority', 'P1 is the most important and P4 the least; P1 and P2 count as important.')}</dt><dd><select id="det-p" class="fld"${dis}>${t.p ? '' : html`<option value="" selected>not recorded</option>`}${[1, 2, 3, 4].map(n => html`<option value="${n}"${t.p === n ? html` selected` : ''}>P${n}</option>`)}</select></dd>
           <dt><label for="det-due">Due</label>${hint('Due', 'The date the work is due; a date within 7 days makes the item urgent.')}</dt><dd><input id="det-due" class="fld" type="date" value="${String(t.due || '')}"${dis}>${t.due || t.overdue ? html` <span class="why">${t.due ? dt : 'overdue · date not recorded'}</span>` : ''}</dd>
           ${repeatFields(t, off)}
           <dt><label for="det-repo">Repo</label>${hint('Repo', 'The checkout this item belongs to.')}</dt><dd><select id="det-repo" class="fld"${t.repo_locked && !off ? html` disabled title="This item belongs to the checkout its folder is in."` : dis}>${repoOptions(t, null)}</select></dd>
           ${areaField(t, dis)}
+          ${window.commands.hotfixField('det-hotfix', t.hotfix, off || t.hotfixOff, hint)}
           <dt>Urgent${hint('Urgent', 'Set by the dashboard from the due date and the item\'s state, not by hand.')}</dt><dd>${urgent(t) ? 'yes' : 'no'} <span class="why">(derived)</span></dd>
           <dt><label for="det-q">Quadrant</label>${hint('Quadrant', 'Where urgency and importance place the item; a move sets its priority or due date.')}</dt><dd>${t.status === 'done' ? 'not placed' : html`<select id="det-q" class="fld"${dis}>${QUADS.map(q => html`<option value="${q[0]}"${q[0] === quadOf(t) ? html` selected` : ''}>${q[1]}</option>`)}</select>`}</dd>
           ${t.build ? html`<dt>Build${hint('Build', 'Whether an agent is working on this task now.')}</dt><dd>${t.build}</dd>` : ''}
@@ -718,6 +728,9 @@
           .then(yes => { if (yes) commitEdit(byKey(t.key) || t, ch, `area → ${to}`, { keep: ['own'], before: r => ({ own: (r.area_set && r.area) || null }),
             check: r => ((r.area_set && r.area) || null) !== a || `its area is already ${to}` }); });
         return false; }
+      // The hotfix mark (`fields.hotfix`): Off or Hot; Super stays off until its hub pin exists.
+      if (id === 'det-hotfix') { if (v === t.hotfix || !window.commands.HOTFIX_SET.includes(v)) return false;
+        commitEdit(t, { hotfix: v }, `hotfix → ${v}`, { check: r => r.hotfix !== v || `its hotfix mark is already ${v}` }); return true; }
       if (id === 'det-q') return v !== quadOf(t) && toQuad(t.key, v);
       if (id === 'det-p') { const n = v ? +v : null; if (n === t.p) return false;
         commitEdit(t, { p: n }, `priority ${t.p ? 'P' + t.p : 'unset'} → ${n ? 'P' + n : 'unset'}`, { check: r => r.p !== n || `it is already ${n ? 'P' + n : 'unset'}` }); return true; }
@@ -754,7 +767,7 @@
       // The item's cost (sd:6031): each build's spent cost rows, `~` when any is an estimate (`bound`); no cap.
       const spent = x => ({ usd: x.builds.reduce((n, a) => n + (a.usd || 0), 0), estimated: x.builds.some(a => a.estimated) });
       const cost = a => `${a.estimated ? '~' : ''}$${Number(a.usd).toFixed(2)}`;
-      const open = d.notes.filter(n => n.kind === 'followup' && !n.resolved).length;
+      const open = d.notes.filter(n => n.kind === 'action' && !n.resolved).length;
       const docs = d.documents || [];
       return html`${desc}${baseOf(t, d)}${pull(d)}${waitsOn(t, d.blocked_by || [])}
         <h3>Documents ${src('Documents', `The files linked to this task: its path, its work folder, design files that name sd:${t.id}, and paths its notes name.`)}</h3>
@@ -763,8 +776,8 @@
         ${experiment(t, d.experiment)}
         <h3>Status history ${src('Status history', 'Every status change, from the task\'s history.', `sd task show ${t.id} --json`)}</h3>
         ${d.history.length ? html`<ol class="rec">${d.history.map(n => html`<li><time class="rel" datetime="${n.at}"></time><span>${n.body}</span></li>`)}</ol>` : html`<p class="why">This item has never changed status.</p>`}
-        <h3>Notes <span class="n">${plural(d.notes.length, 'note')} · ${open} open ${plural.word(open, 'followup')}</span> ${src('Notes', 'Every note on this task but its status changes.', `sd task show ${t.id} --json`)}</h3>
-        ${d.notes.length ? html`<ol class="rec">${d.notes.map(n => html`<li data-note="${String(n.id)}"><time class="rel" datetime="${n.at}"></time><span><b>${n.kind}</b>${n.kind === 'followup' ? (n.resolved ? ' · resolved' : ' · open') : ''} ${n.body}</span>${C.rowActions('note:' + n.id)}</li>`)}</ol>` : html`<p class="why">No notes on this item.</p>`}
+        <h3>Notes <span class="n">${plural(d.notes.length, 'note')} · ${open} open ${plural.word(open, 'action')}</span> ${src('Notes', 'Every note on this task but its status changes.', `sd task show ${t.id} --json`)}</h3>
+        ${d.notes.length ? html`<ol class="rec">${d.notes.map(n => html`<li data-note="${String(n.id)}"><time class="rel" datetime="${n.at}"></time><span><b>${n.kind}</b>${n.kind === 'action' ? (n.resolved ? ' · resolved' : ' · open') : ''} ${n.body}</span>${C.rowActions('note:' + n.id)}</li>`)}</ol>` : html`<p class="why">No notes on this item.</p>`}
         <h3>Builds${d.builds.length ? html` <span class="n">${cost(spent(d))} spent</span>` : ''} ${src('Builds', 'Agent runs on this task, with what each cost; ~ marks an estimate.', 'sd builds list --json')}</h3>
         ${d.builds.length ? html`<ol class="rec">${d.builds.map(a => html`<li><span class="mono">#${String(a.id)}</span><span>${a.role} · ${a.provider || 'no provider'} · <b>${a.status}</b>${a.usd ? ` · ${cost(a)}` : ''}${a.ended ? html` · ended <time class="rel" datetime="${a.ended.replace('+00:00', 'Z')}"></time>` : ''}${a.cancel.allowed ? '' : html`<br><small>sd builds cancel: ${a.cancel.reason}</small>`}</span>${C.rowActions('asg:' + a.id)}</li>`)}</ol>` : html`<p class="why">No build has run on this item.</p>`}
         <h3>Artifact ${src('Artifact', 'The file, repo and branch this task points to.', `sd task show ${t.id} --json`)}</h3>

@@ -17,7 +17,7 @@ from pathlib import Path
 
 from sd_db import brief, connect, create_item, reads, upsert_repo
 from sd_db.migrate import initialise
-from sd_db.writes import add_note, resolve_note, set_item_fields
+from sd_db.writes import add_note, park, resolve_note
 
 from . import support
 
@@ -43,7 +43,7 @@ class BriefCase(unittest.TestCase):
             self.connection, kind="task", title=title, status=status, repo=repo, branch=branch,
         )
 
-    def note(self, item: int, body: str, *, kind: str = "followup", at: str | None = None) -> int:
+    def note(self, item: int, body: str, *, kind: str = "action", at: str | None = None) -> int:
         """A note, with its timestamp pinned when the order under test needs one."""
         note = add_note(self.connection, item, kind, body)
         if at is not None:
@@ -74,13 +74,13 @@ class ThreeFollowups(BriefCase):
         self.assertEqual(
             [line for line in result.text.splitlines() if line.startswith("- ")],
             [
-                f"- [followup #{self.third} 2026-09-10] third thing left",
-                f"- [followup #{self.second} 2026-09-10] second thing left",
-                f"- [followup #{self.first} 2026-09-10] first thing left",
+                f"- [action #{self.third} 2026-09-10] third thing left",
+                f"- [action #{self.second} 2026-09-10] second thing left",
+                f"- [action #{self.first} 2026-09-10] first thing left",
             ],
         )
         self.assertTrue(result.text.startswith(
-            f"Open followups and questions on the work (system sd:{self.work}, branch feat/work):\n"
+            f"Open actions and questions on the work (system sd:{self.work}, branch feat/work):\n"
         ))
         self.assertNotIn("more open", result.text, "nothing was cut, so no trailer")
 
@@ -104,7 +104,7 @@ class ThreeFollowups(BriefCase):
 
         # The item screen reads `item_notes`; the mark is `resolved_at`.
         history = reads.item_notes(self.connection, self.work)
-        followups = [row for row in history if row["kind"] == "followup"]
+        followups = [row for row in history if row["kind"] == "action"]
         self.assertEqual([row["id"] for row in followups], [self.first, self.second, self.third])
         self.assertEqual(
             [row["resolved_at"] is not None for row in followups], [False, True, False]
@@ -190,7 +190,7 @@ class TheBound(BriefCase):
     def test_newest_first_puts_the_last_followup_at_the_top(self):
         result = self.brief(branch="feat/live")
         first_line = result.text.splitlines()[1]
-        self.assertTrue(first_line.startswith(f"- [followup #{self.followups[-1]} "), first_line)
+        self.assertTrue(first_line.startswith(f"- [action #{self.followups[-1]} "), first_line)
 
     def test_the_cut_renders_the_brief_once(self):
         # sd:1219 (d15d4d3e5b22): the cut rendered and encoded every prefix
@@ -251,7 +251,7 @@ class WhichItems(BriefCase):
         blocked = self.item("blocked", branch=None, status="blocked")
         finished = self.item("finished", branch="feat/finished", status="done")
         parked = self.item("parked", branch="feat/parked")
-        set_item_fields(self.connection, parked, parked_at="2026-09-01T00:00:00+00:00")
+        park(self.connection, parked, who="operator")
         elsewhere = self.item("elsewhere", branch="main", repo=OTHER)
         for item, body in ((planning, "on planning"), (blocked, "on blocked"),
                            (finished, "on finished"), (parked, "on parked"),
@@ -340,8 +340,8 @@ class BranchFromGit(unittest.TestCase):
             self.connection, kind="task", title="other", status="ready",
             repo=str(self.repo), branch="feat/other",
         )
-        add_note(self.connection, self.mine, "followup", "on mine")
-        add_note(self.connection, self.other, "followup", "on other")
+        add_note(self.connection, self.mine, "action", "on mine")
+        add_note(self.connection, self.other, "action", "on other")
 
     def test_the_branch_is_read_from_the_checkout(self):
         support.git(self.repo, "checkout", "-q", "-b", "feat/mine")

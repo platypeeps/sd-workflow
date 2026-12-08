@@ -2085,8 +2085,10 @@ def mirror_request(repo: Path, home: Path, cfg: dict[str, Any],
         "title": cfg.get("title", out),
         "source": cfg["source"] if piece else "sd:%s" % cfg.get("item") if brief else str(repo / src) if src else "",
         # The pointer line's link, read from `origin` and never
-        # composed by the drain; None where origin names no GitHub repo.
-        "source_url": source_url(repo, src),
+        # composed by the drain; None where origin names no GitHub repo,
+        # and on a team page, whose readers may not open a private repo
+        # (sd:12111).
+        "source_url": None if target.get("scope") == "team" else source_url(repo, src),
         "rendered": "" if brief else str(repo / DASHBOARD_DIR / (out + ".html")),
         # What the drain mirrors, read once here. The three paths
         # above say where it came from and where the copies sit;
@@ -2478,9 +2480,10 @@ def piece_docs(
     docs: dict[str, list[dict[str, Any]]] = {}
     problems: list[str] = []
     rows = [row for row in connection.execute(
-        "SELECT * FROM item WHERE kind = 'idea' AND piece IS NOT NULL AND parked_at IS NULL "
+        "SELECT * FROM item WHERE kind = 'idea' AND piece IS NOT NULL "
         "AND repo IS NOT NULL ORDER BY id")
-            if (items is None or row["id"] in items) and row["stage"] in PIECE_FOLDERS]
+            if (items is None or row["id"] in items) and row["stage"] in PIECE_FOLDERS
+            and not writing.piece_parked(row)]
     if not rows:  # no realm or account read for nothing to queue
         return docs, problems
     from sd_db import paths  # noqa: PLC0415 - the checkout's `lib/`

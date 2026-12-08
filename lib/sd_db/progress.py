@@ -204,8 +204,9 @@ def cancel_work(
     The caller names the guard (sd:1005): the cancel guard, the default, for
     `sd work cancel` on a writing piece; `task_guard` for a task or followup.
     The receipt and the `done` transition are the same for both.
-    A writing piece (sd:11392) is also parked, so piece lists drop it; its
-    stage, files and review Docs stay as they were.
+    A writing piece (sd:11392) reads as parked once cancelled
+    (`writing.piece_parked`), so piece lists drop it; its stage, files and
+    review Docs stay as they were.
     """
     who = _text(who, "who")
     reason = _text(reason, "reason")
@@ -231,13 +232,12 @@ def cancel_work(
         asked = [note["id"] for note in state["notes"] if note["kind"] == "question" and not note["resolved_at"]]
         # sd:11086: a cancel settles the machine's followups as a done move does (`done_resolves`);
         # a person's and the lane's `Post-merge: ` stay open, kept for Today (sd:9869).
-        followups = [note for note in state["notes"] if note["kind"] == "followup" and not note["resolved_at"]]
+        followups = [note for note in state["notes"] if note["kind"] == "action" and not note["resolved_at"]]
         owed = [note["id"] for note in followups if done_resolves(note)]
         kept = [note["id"] for note in followups if not done_resolves(note)]
         if kept:
             fields[KEPT_FOLLOWUPS] = kept
-        parked = {"parked_at": row["parked_at"] or current_time()} if _is_piece(row) else {}
-        set_item_fields(connection, item, fields=fields, **parked)
+        set_item_fields(connection, item, fields=fields)
         for note in asked + owed:
             resolve_note(connection, note)
         closed = (f"; resolved open question{'s' if len(asked) > 1 else ''} " + ", ".join(map(str, asked))

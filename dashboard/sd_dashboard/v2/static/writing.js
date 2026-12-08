@@ -169,7 +169,7 @@ addEventListener('DOMContentLoaded', () => {
       ${I.state === 'read' && I.count ? html`<div class="idea-areas">${window.shell.list.fseg('area', 'Area', areaTiles.map(([a, w]) => ({ v: a, pressed: ideaArea === a,
         title: `${w}: ${nArea(a)}`, label: html`${w} <span class="n">${nArea(a)}</span>` })))}</div>` : ''}
       <div>${queueTools('ideas', I)}<p class="refusal" role="note"></p><div class="drop">
-        ${I.state === 'read' ? html`${ideasShown.map(idea)}<p class="empty">${I.count ? `Highest ${ideasShown.length} of ${ofWhat}.` : 'No idea in the vault inbox.'} <a href="/tasks?base=blog-idea">Tasks</a> lists them all.</p>`
+        ${I.state === 'read' ? html`${ideasShown.map(idea)}<p class="empty">${I.count ? `Highest ${ideasShown.length} of ${ofWhat}.` : 'No idea in the vault inbox.'} <a href="/decide#view=ideas">Decide</a> lists them all.</p>`
           : html`<p class="empty">Not read: ${I.reason}</p>`}
       </div></div></div>`;
     // sd:8013: the inbox tips beside the ideas, the home Today's Tips link opens; no piece drops here.
@@ -177,7 +177,7 @@ addEventListener('DOMContentLoaded', () => {
     const tipCol = html`<div class="col vault" id="tips">
       <header><span class="label">Tips · vault</span>${T.state === 'read' ? html`<span class="n" title="inbox tips in the vault">${T.count}</span>` : html`<span class="n" title="vault tips not read">—</span>`}</header>
       <div>${queueTools('tips', T)}<div class="drop">
-        ${T.state === 'read' ? html`${T.rows.slice(0, T.top || T.rows.length).map(idea)}<p class="empty">${T.count ? `Highest ${Math.min(T.count, T.top || T.count)} of ${T.count} inbox tips.` : 'No tip in the vault inbox.'} <a href="/tasks?base=tip">Tasks</a> lists them all.</p>`
+        ${T.state === 'read' ? html`${T.rows.slice(0, T.top || T.rows.length).map(idea)}<p class="empty">${T.count ? `Highest ${Math.min(T.count, T.top || T.count)} of ${T.count} inbox tips.` : 'No tip in the vault inbox.'} <a href="/decide#view=ideas">Decide</a> lists them all.</p>`
           : html`<p class="empty">Not read: ${T.reason}</p>`}
       </div></div></div>`;
     put(document.getElementById('view-board'), html`<div class="board" id="board" role="listbox" aria-label="Pieces by stage">${ideaCol}${tipCol}${STAGES.map(([s, name]) => {
@@ -230,8 +230,8 @@ addEventListener('DOMContentLoaded', () => {
   }
 
   // pack sd:7242: each gate's refresh and view icons. Draft reads the pieces again and shows the draft; Adversarial runs
-  // Refresh review. No route runs research or a fact-check, so theirs copies the line that does, run in the content
-  // repository. A report's view opens it read only in the editor's evidence pane; a missing one's view is off.
+  // Refresh review; Research and Fact-check run their skill in the piece's repo (sd:11632). A report's view opens it read
+  // only in the editor's evidence pane; a missing one's view is off.
   const GATE = { R: ['research', 'research.md'], F: ['factcheck', 'fact-check.md'], A: ['adversarial', 'adversarial.md'] };
   const cmdIcon = (id, p, icon, label) => {
     const why = C.offWhy(CMDS.find(c => c.id === id), { id: String(p.id) }), say = why ? `${label}: ${why}` : label;
@@ -252,9 +252,9 @@ addEventListener('DOMContentLoaded', () => {
   }
   function gateActs(p, k, n) {
     if (k === 'D') return html`<button class="icon-btn" type="button" data-gate-again="" aria-label="Draft: read the pieces again" title="Draft: read the pieces again">${ICON('rotate-ccw')}</button>${cmdIcon('piece.draft', p, 'eye', 'Draft: Show draft')}${driveIcon(p, 'index.md', n)}`;
-    const line = { R: `claude "/sd-research piece=${p.piece}"`, F: `claude "/sd-fact-check input=${p.folder}/${p.piece}/index.md"` }[k];
-    const again = line ? html`<button class="icon-btn" type="button" data-copy="${line}" aria-label="${n}: no route runs it; copy the line to run in ${p.repo}" title="Copy, to run in ${p.repo}: ${line}">${ICON('copy')}</button>`
-      : cmdIcon('piece.review', p, 'rotate-ccw', 'Adversarial: Refresh review');
+    const again = { R: () => cmdIcon('piece.research', p, 'rotate-ccw', 'Research: Refresh research'),
+      F: () => cmdIcon('piece.factcheck', p, 'rotate-ccw', 'Fact-check: Refresh fact-check') }[k]?.()
+      || cmdIcon('piece.review', p, 'rotate-ccw', 'Adversarial: Refresh review');
     const [tab, file] = GATE[k], say = p.files[file] ? `${n}: view ${file}` : `${n}: missing`;
     return html`${again}<button class="icon-btn" type="button" data-gate-view="${tab}" aria-label="${say}" title="${say}"${p.files[file] ? '' : html` disabled`}>${ICON('eye')}</button>${driveIcon(p, file, n)}`;
   }
@@ -409,6 +409,13 @@ addEventListener('DOMContentLoaded', () => {
       does: 'Starts a background review of the draft; it replaces the last review.',
       payload: o => ({ kind: 'piece', target: String(o.id) }),
       when: o => { const p = P_(o); return !p ? 'not listed' : p.words ? true : 'no draft to review yet'; } }), bar: false },
+    // sd:11632: Research and Fact-check are Fix with refresh: research or factcheck; a run blocks a second until its session ends (sd:12512).
+    // Research needs no draft; Fact-check checks one.
+    ...['research', 'factcheck'].map(gate => window.commands.refreshGate('piece', gate, { item: o => P_(o).id, post: fixPost, again: fixAgain,
+      running: o => P_(o)?.refreshing?.[gate] || null,
+      ready: o => { const p = P_(o); return !p ? 'not listed' : p.repo === 'no repository' ? 'the piece names no repository to run in'
+        : gate === 'factcheck' && !p.words ? 'no draft yet'
+        : gate === 'factcheck' && !p.files['research.md'] ? 'research.md is missing; run Refresh research first' : true; } })),
     // Apply review is the shared Fix with apply: adversarial; the page reads again once the session starts.
     window.commands.applyReview('piece', { item: o => P_(o).id,
       ready: o => { const p = P_(o); return !p ? 'not listed' : reviewed(p); },

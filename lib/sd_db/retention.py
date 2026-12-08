@@ -27,9 +27,10 @@ its snapshot restored and compared, and never before. What the table says:
                      held 700 MB on 2026-10-12. A key whose newest row is
                      younger than `CHECKPOINT_IDLE_AGE` keeps every row, so
                      a live ship's phases stay readable. `STALE_CHECKPOINTS`:
-                     an `sd-gate-receipt:` key, or a merged `ship:` key that
-                     owes no close and whose items are done, goes whole once
-                     it sat `STALE_KEY_AGE`.
+                     an `sd-gate-receipt:` key, a merged `ship:` key that
+                     owes no close and whose items are done, or an unmerged
+                     one with no pull request and no review pass
+                     (sd:12283), goes whole once it sat `STALE_KEY_AGE`.
                      `NEWEST_AND_RESOLVED_CHECKPOINTS`: the newest row and
                      the newest resolved row, at any age: `contribution_sync`
                      and `removal` read only the newest resolved one, and
@@ -80,22 +81,26 @@ its snapshot restored and compared, and never before. What the table says:
                      that does not read is named in the report, which asks
                      for a person; so is a lane entry that does not read,
                      and that night removes no build log at all.
+    runner journals  rewritten, never removed (sd:12283).  A released run's
+                     file from before migration 014, 018 or 042 takes
+                     today's shape (`runner_journal.refresh_released`):
+                     the backup check needs a file for each run.
     kept worktrees   never.  A kept clone may hold work; this prune does not
                      touch it.
     untouched P4     thirty days, then parked (sd:3007).  An open priority-4
                      item whose newest `updated_at` or note is older than the
-                     age gets `parked_at` and a `comment` note by
+                     age moves to status `parked` and gets a `comment` note by
                      `retention`. Parked items leave Today and the backlog and
                      stay readable by id and in the capture list. Writing
                      pieces keep their own park; an item with a due date
                      waits on it; P1-P3 are never touched.
-                     `workflow.edit_item` clears `parked_at` to unpark one,
-                     and sets it to park an item by hand (sd:5905).
-    idle planning    ninety days, then parked (sd:6008).  An open item in
-                     `planning` that never ran -- no `build` row --
-                     parks by the same touch rule, any priority, with its
-                     own note. An item that ran is left to its run's
-                     outcome. Reports and followups wait for a person, and
+                     `workflow.edit_item` unparks one to the status it left,
+                     and parks an item by hand (sd:5905, sd:11275).
+    idle planning    ninety days, then parked (sd:6008, sd:11319).  An
+                     open item in `planning` parks by the same touch rule,
+                     any priority, whether or not a build ever ran it,
+                     with its own note. Reports and followups wait for a
+                     person, and
                      a recurring item, like a dated one, waits on its date.
 
 There is no request-log rule, and the prd's table no longer names one (it
@@ -124,13 +129,13 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from . import pack, reporting, sessions
+from . import pack, reporting, runner_journal, sessions
 from .backup import BULK_PATTERN, Snapshot, passed
 from .database import refuse_hub_only, transaction
 from .errors import SdDbError
 from .reads import NOT_A_DOCUMENT, lane_entries
 from .repos import item_refs
-from .writes import add_note, set_item_fields, transition
+from .writes import TransitionRefused, add_note, park, transition
 
 #: How long an `exec` note keeps its output file.
 EXEC_OUTPUT_AGE = timedelta(days=90)
@@ -150,9 +155,11 @@ NEWEST_ONLY_CHECKPOINTS = (
 #: Newest-only prefixes whose newest row goes too once the key sat
 #: `STALE_KEY_AGE` (sd:8879): after the rules above, these newest rows held
 #: most of 426 MB on 2026-11-14. A gate receipt stands six hours at most
-#: (`sd_gate_receipts.TREE_REUSE_WINDOW_SECONDS`). A ship receipt goes only
-#: once its phase is `merged`: an unfinished one, a paused prepare or an
-#: interrupted merge, is what resume, watch and reconcile read, at any age.
+#: (`sd_gate_receipts.TREE_REUSE_WINDOW_SECONDS`). A ship receipt goes once
+#: its phase is `merged`, or it opened no pull request and holds no review
+#: pass (`_unsent`, sd:12283); one whose pull request exists or may is what
+#: resume, watch, merge and reconcile read, and one with a pass is what the
+#: review cap counts, at any age.
 #: A merged one with a `closing_owed` not yet `closing_paid` stays too:
 #: `sd_ship_squash.owed_closes` pays it on a later squash. So does one
 #: whose delivered or co-delivered items are not all `done` (`_delivered`).
@@ -160,6 +167,22 @@ STALE_CHECKPOINTS = ("ship:", "sd-gate-receipt:")
 
 #: How long a `STALE_CHECKPOINTS` key goes unwritten before its newest row goes.
 STALE_KEY_AGE = timedelta(days=30)
+#: The ship phases before any pull request: a receipt in one goes whole once idle `STALE_KEY_AGE`, as a merged
+#: one does, unless it holds an `OPENED_KEYS` field or a `HISTORY_KEYS` pass (sd:12283): a new prepare starts
+#: fresh. `ready_to_send` and
+#: later have a pull request that merge and reconcile read from the receipt (review of build/sd-3042).
+UNSENT_PHASES = ("new", "reviewing", "reviewed")
+#: The receipt fields a create or its pull request leaves: a re-review after the create goes back to an
+#: `UNSENT_PHASES` phase with them still set, and its pull request still needs the receipt.
+OPENED_KEYS = ("create_dispatched", "opened_pull_request", "pull_request")
+#: The receipt fields the review cap counts (`sd_ship_history.ReviewHistory.spent`): a receipt with a pass in
+#: either keeps its newest row at any age, or a prepare resumed after `STALE_KEY_AGE` starts a fresh receipt and
+#: a fresh budget (lane review of build/sd-3042). Its superseded rows still go.
+HISTORY_KEYS = ("passes", "superseded_reviews")
+#: The receipt flags that hold an explicit `--copilot-review request|skip`, saved before lint runs: a receipt with
+#: either true keeps its newest row, or a retry with the default `auto` loses the direction (lead review of
+#: build/sd-3042).
+DIRECTION_KEYS = ("copilot_review_owed", "copilot_review_suppressed")
 
 #: Checkpoint keys, whole keys and not prefixes, whose readers take the newest
 #: row and the newest resolved row: `contribution_sync._queue` and
@@ -201,7 +224,7 @@ CLEAN_REPORT_AGE = timedelta(days=7)
 #: How long an open P4 item may go untouched before retention parks it.
 P4_PARK_AGE = timedelta(days=30)
 
-#: How long a `planning` item that never ran may go untouched before retention parks it.
+#: How long a `planning` item may go untouched before retention parks it.
 PLANNING_PARK_AGE = timedelta(days=90)
 
 #: The `who` on the status_change note a settled report carries.
@@ -259,12 +282,13 @@ class Pruned:
     parked: int = 0
     checkpoints: int = 0
     build_logs: int = 0
+    journals: int = 0
 
     @property
     def counts(self) -> dict[str, int]:
         return {"exec_outputs": self.exec_outputs, "heartbeats": self.heartbeats,
                 "checkpoints": self.checkpoints, "clean_reports": self.clean_reports, "parked": self.parked,
-                "build_logs": self.build_logs}
+                "build_logs": self.build_logs, "journals": self.journals}
 
     def __str__(self) -> str:
         return (f"{self.exec_outputs} exec output(s) expired, "
@@ -272,7 +296,8 @@ class Pruned:
                 f"{self.checkpoints} superseded checkpoint row(s) removed, "
                 f"{self.clean_reports} clean report(s) settled, "
                 f"{self.parked} untouched item(s) parked, "
-                f"{self.build_logs} old build log file(s) removed")
+                f"{self.build_logs} old build log file(s) removed, "
+                f"{self.journals} old runner journal file(s) rewritten")
 
 
 def _cutoff(now: datetime, age: timedelta) -> str:
@@ -503,11 +528,18 @@ def _victims(connection, *, now: datetime) -> list[tuple]:
         *NEWEST_AND_RESOLVED_CHECKPOINTS]
     lane, lane_args = _prefixed(FIRST_AND_NEWEST_CHECKPOINTS)
     stale, stale_args = _prefixed(STALE_CHECKPOINTS)
-    # A `ship:` row goes only once merged and owing no close: idle is not finished (review of sd:8879).
+    # A `ship:` row goes once merged and owing no close, or unmerged with no pull request opened or asked for
+    # and no review pass (`_unsent`, sd:12283): idle is not finished while a pull request may exist (review of
+    # sd:8879), and a pass still counts against the review cap (lane review of build/sd-3042).
+    unsent = ", ".join("?" for _ in UNSENT_PHASES)
+    opened = " AND ".join([*(f"json_type(row.body, '$.{key}') IS NULL" for key in OPENED_KEYS),
+                           *(f"json_type(row.body, '$.{key}[0]') IS NULL" for key in HISTORY_KEYS),
+                           *(f"json_type(row.body, '$.{key}') IS NOT 'true'" for key in DIRECTION_KEYS)])
     held = ("substr(ranked.key, 1, 5) = 'ship:' AND NOT EXISTS (SELECT 1 FROM state AS row"
-            " WHERE row.id = ranked.id AND json_valid(row.body) AND json_extract(row.body, '$.phase') = 'merged'"
+            " WHERE row.id = ranked.id AND json_valid(row.body) AND (json_extract(row.body, '$.phase') = 'merged'"
             " AND (json_extract(row.body, '$.closing_owed') IS NULL"
-            " OR json_extract(row.body, '$.closing_paid') IS NOT NULL))")
+            f" OR json_extract(row.body, '$.closing_paid') IS NOT NULL)"
+            f" OR json_extract(row.body, '$.phase') IN ({unsent}) AND {opened}))")
     sql = (
         "SELECT id, first, last, timestamp, resolved_at FROM (SELECT id, key, rule, timestamp, resolved_at,"
         "  ROW_NUMBER() OVER (PARTITION BY key ORDER BY id DESC) AS rank,"
@@ -522,13 +554,23 @@ def _victims(connection, *, now: datetime) -> list[tuple]:
     rows = [tuple(row) for row in connection.execute(sql, (
         *newest_args, *queue_args, *lane_args,
         _cutoff(now, CHECKPOINT_IDLE_AGE), _cutoff(now, LANE_IDLE_AGE), _cutoff(now, STALE_KEY_AGE),
-        *stale_args))]
+        *stale_args, *UNSENT_PHASES))]
     # A newest row here is a stale key's; a ship receipt's goes only once each item it closes is done.
     return [row for row in rows if row[0] != row[2] or _delivered(connection, row[0])]
 
 
 #: The `sd:<n>` ids a receipt's title names, as `sd_ship_body.title_ids` reads them.
 TITLE_ID = re.compile(r"\bsd:([0-9]+)\b")
+
+
+def _unsent(body: dict) -> bool:
+    """Whether a ship receipt's body is before any pull request and any review pass, the predicate `_victims`'s
+    SQL spells: an `UNSENT_PHASES` phase, no `OPENED_KEYS` field at all (one present, even null, keeps the
+    receipt, as `json_type` reads it), no entry in a `HISTORY_KEYS` list (`$.key[0]`), and no `DIRECTION_KEYS`
+    flag true."""
+    return (body.get("phase") in UNSENT_PHASES and not any(key in body for key in OPENED_KEYS)
+            and not any(isinstance(body.get(key), list) and body[key] for key in HISTORY_KEYS)
+            and not any(body.get(key) is True for key in DIRECTION_KEYS))
 
 
 def _delivered(connection, ident: int) -> bool:
@@ -546,6 +588,12 @@ def _delivered(connection, ident: int) -> bool:
         return True
     try:
         body = json.loads(row["body"])
+        if _unsent(body):
+            # No pull request, so it closed nothing (sd:12283); but it holds the inputs a retried prepare reads
+            # (title, body, delivery, Copilot choice), so it waits for its item to be done (lead review, round 4).
+            item = body.get("item")
+            return type(item) is not int or connection.execute(
+                "SELECT 1 FROM item WHERE id = ? AND status != 'done'", (item,)).fetchone() is None
         closing = body.get("closing")
         named = closing["items"] if isinstance(closing, dict) else [
             int(number) for number in TITLE_ID.findall(str(body.get("title") or ""))]
@@ -588,7 +636,8 @@ def compact_checkpoints(connection, *, now: datetime) -> int:
     The victims are read before the write lock, since that read walks
     every checkpoint body. The delete is one transaction that re-checks
     each victim by `_still_due`: a key written or cut since that read, or
-    a row resolved since, keeps its rows.
+    a row resolved since, keeps its rows. A newest row asks `_delivered`
+    again there too: an item reopened since that read keeps its receipt.
     """
     victims = {row[0]: row[1:] for row in _victims(connection, now=now)}
     if not victims:
@@ -597,7 +646,8 @@ def compact_checkpoints(connection, *, now: datetime) -> int:
     with transaction(connection):
         # Every bound is read before the first delete: a delete moves its key's MIN(id) (pack sd:8665).
         same = [row["id"] for chunk in _chunks(sorted(victims)) for row in _still_due(connection, chunk)
-                if (row["first"], row["last"], row["timestamp"], row["resolved_at"]) == victims[row["id"]]]
+                if (row["first"], row["last"], row["timestamp"], row["resolved_at"]) == victims[row["id"]]
+                and (row["id"] != row["last"] or _delivered(connection, row["id"]))]
         for chunk in _chunks(same):
             deleted += connection.execute(
                 f"DELETE FROM state WHERE id IN ({','.join('?' * len(chunk))})", chunk).rowcount
@@ -716,10 +766,17 @@ def settle_clean_reports(connection, *, now: datetime) -> int:
 
 
 #: An item's last touch: its own `updated_at` or its newest note, whichever is later. A row in a
-#: Documents view is not work that went stale (pack sd:6262), so it is never parked.
+#: Documents view is not work that went stale (pack sd:6262), so it is never parked. An item with an open
+#: question or action waits on someone, and Decisions and Followups (`reads.open_notes`) skip parked items, so it
+#: is never parked either (sd:11319). Nor is a planning item with a done draft: Decide's Drafts group
+#: (`draft.drafted`) lists it for the operator, parked or not.
 _UNTOUCHED = """
 SELECT id FROM item
- WHERE status != 'done' AND parked_at IS NULL AND piece IS NULL AND due IS NULL AND recurrence IS NULL
+ WHERE status NOT IN ('done', 'parked') AND piece IS NULL AND due IS NULL AND recurrence IS NULL
+   AND NOT EXISTS (SELECT 1 FROM note AS asked
+                    WHERE asked.item = item.id AND asked.kind IN ('question', 'action') AND asked.resolved_at IS NULL)
+   AND NOT (status = 'planning' AND EXISTS (SELECT 1 FROM build AS drafted
+             WHERE drafted.item = item.id AND drafted.scope = 'draft' AND drafted.status = 'done'))
    AND max(updated_at, coalesce((SELECT max(timestamp) FROM note WHERE note.item = item.id), '')) < ?
    AND """ + NOT_A_DOCUMENT + """ AND {rule}
  ORDER BY id
@@ -729,9 +786,8 @@ SELECT id FROM item
 _PARK_RULES = (
     (P4_PARK_AGE, "priority = 4", "Parked: P4 untouched for {days} days"),
     (PLANNING_PARK_AGE,
-     "status = 'planning' AND kind NOT IN ('report', 'followup')"
-     " AND NOT EXISTS (SELECT 1 FROM build WHERE build.item = item.id)",
-     "Parked: planning, never run, untouched for {days} days"),
+     "status = 'planning' AND kind NOT IN ('report', 'followup')",
+     "Parked: stale: untouched {days} days"),
 )
 
 
@@ -746,15 +802,18 @@ def park_untouched(connection, *, now: datetime) -> list[int]:
     IMMEDIATE` transaction, as in `settle_clean_reports`, so a note landing
     mid-sweep is seen or waits.
     """
-    stamp = now.astimezone(UTC).isoformat(timespec="seconds")
     ids: list[int] = []
     with transaction(connection):
         for age, rule, note in _PARK_RULES:
             found = [row[0] for row in connection.execute(_UNTOUCHED.format(rule=rule), (_cutoff(now, age),))]
             for item in found:
-                set_item_fields(connection, item, parked_at=stamp)
+                # One row whose fields do not read is left for a person, not the whole night's sweep (lead review).
+                try:
+                    park(connection, item, who=RETENTION)
+                except TransitionRefused:
+                    continue
                 add_note(connection, item, "comment", note.format(days=age.days), session=RETENTION)
-            ids.extend(found)
+                ids.append(item)
     return ids
 
 
@@ -796,8 +855,9 @@ def prune(connection, backup: Snapshot, *, now: datetime | None = None,
     clean_reports = settle_clean_reports(connection, now=now)
     parked = park_untouched(connection, now=now)
     build_logs, unread = expire_build_logs(connection, build_roots, now=now)
+    journals = runner_journal.refresh_released(Path(connection.execute("PRAGMA database_list").fetchone()[2]))
     result = Pruned(exec_outputs=exec_outputs, heartbeats=heartbeats, clean_reports=clean_reports, report=0,
-                    parked=len(parked), checkpoints=checkpoints, build_logs=build_logs)
+                    parked=len(parked), checkpoints=checkpoints, build_logs=build_logs, journals=journals)
     text = (f"sd-db prune after backup {backup.directory.name} ({backup.run_id}): {result}; "
             f"cost rows and exec notes are never pruned.\n")
     if parked:
@@ -826,4 +886,5 @@ def prune(connection, backup: Snapshot, *, now: datetime | None = None,
                              exit_code=0, text=text, source_path=str(backup.directory), removed=result.counts,
                              **attention)
     return Pruned(exec_outputs=exec_outputs, heartbeats=heartbeats, clean_reports=clean_reports,
-                  report=state["item"]["id"], parked=len(parked), checkpoints=checkpoints, build_logs=build_logs)
+                  report=state["item"]["id"], parked=len(parked), checkpoints=checkpoints, build_logs=build_logs,
+                  journals=journals)

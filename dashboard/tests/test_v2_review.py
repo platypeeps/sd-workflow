@@ -13,11 +13,13 @@ unknown and never an empty queue. The browser half (the widths, the themes) is r
 from __future__ import annotations
 
 import json
+import os
 import re
 import sqlite3
 import subprocess
 import unittest
 from pathlib import Path
+from typing import Any
 from unittest import mock
 
 from sd_dashboard import decisions, review_screen, v2
@@ -73,7 +75,7 @@ def questions_of(connection, item):
 class TheRegistration(Registers, unittest.TestCase):
     page, section, route = "decide", "Decide", "/decide"
     api = ("/api/decisions", "/api/decisions/answer", "/api/decisions/reverse", "/api/review", "/api/review/7/export",
-           "/api/review/rule", "/api/review/withdraw")
+           "/api/review/rule", "/api/review/withdraw", "/api/review/suggest")
 
     def test_decide_follows_today_in_now_with_reviews_chord_and_icon(self):
         now = re.search(r"\['Now',\s*\[(.*?)\]\],", GROUP_BLOCK).group(1)
@@ -443,7 +445,9 @@ class TheScript(unittest.TestCase):
     def run_page(self, body, answer, search="", doc=None, prefix=""):
         script = (STAND_IN + MARKUP_JS + "\nconst mk = window.markup.html;\n" + SHELL
                   + "\nlocation.search = " + json.dumps(search) + ";\nvar DOC = " + json.dumps(doc) + ";\nANSWER = " + answer + ";\n"
-                  + "window.shell.commands.select = id => { OUT.selected = id; };\n" + prefix
+                  + "window.shell.commands.select = id => { OUT.selected = id; };\n"
+                  + "window.shell.commands.selected = () => OUT.selected == null ? undefined"
+                  + " : { id: OUT.selected, type: /^q[0-9]/.test(OUT.selected) ? 'question' : OUT.selected.split(':')[0] };\n" + prefix
                   + "var BareEl = El; El = id => { const e = BareEl(id); e.click = () => { (OUT.saved = OUT.saved || []).push(e.download); }; return e; };\n"
                   + PAGE_JS
                   + "\nvar R = {};\nconst key = k => (DOC_LISTENERS.keydown || []).forEach(f => f({ key: k, target: { matches: () => false }, preventDefault() {} }));\n"
@@ -478,6 +482,19 @@ class TheScript(unittest.TestCase):
                             prefix="var VIEW = 'decisions'; window.shell.view.current = () => VIEW;"
                                    " const view = () => document.dispatchEvent(new CustomEvent('shell:view', { detail: { id: VIEW } }));\n")
         self.assertEqual((out["R"].get("hidden"), out["R"].get("shown"), out["R"].get("left")), (None, "q10", None))
+
+    def test_scoring_takes_no_selection_another_view_holds(self):
+        """Review of sd:11216 (decide-queue.js:114, review.js:208, :405): review.js cleared the shell's selection
+        whenever /api/review settled, Read again included, and on any view change, so the Ideas card that Decide
+        shows lost its `.` and Cmd+K. Scoring now clears only a question it selected."""
+        out = self.run_page("R.loaded = OUT.selected; await window.PAGE_AGAIN.run(); await flush(); R.again = OUT.selected;"
+                            " VIEW = 'followups'; view(); R.moved = OUT.selected;"
+                            " VIEW = 'scoring'; view(); R.shown = OUT.selected; VIEW = 'ideas'; view(); R.left = OUT.selected;",
+                            "(path, body) => [200, DOC]", doc=doc_with(),
+                            prefix="var VIEW = 'ideas'; OUT.selected = 'idea:5'; window.shell.view.current = () => VIEW;"
+                                   " const view = () => document.dispatchEvent(new CustomEvent('shell:view', { detail: { id: VIEW } }));\n")
+        self.assertEqual([out["R"].get(k) for k in ("loaded", "again", "moved", "shown", "left")],
+                         ["idea:5", "idea:5", "idea:5", "q10", None])
 
     def test_a_batch_that_did_not_read_links_its_lamp_to_the_item(self):
         # sd:5298: an unknown lamp links to its evidence; for a batch that is its sd item, where the batch is filed.
@@ -687,7 +704,7 @@ class TheScript(unittest.TestCase):
         doc["questions"] = []
         out = self.run_page("R.tally = ELS.tally.html; " + self.DOWNLOAD, self.EXPORT,
                             search="?batch=11", doc=doc)
-        self.assertIsNone(out["selected"])
+        self.assertIsNone(out.get("selected"))
         self.assertIn('id="export">Download labels</button>', out["R"]["tally"])
         self.assertNotIn("disabled", out["R"]["tally"])
         self.assertEqual(out["gets"], ["/api/review", "/api/review/11/export"])
@@ -1032,6 +1049,582 @@ class TheSweepPanel(unittest.TestCase):
                             "(path, body) => [200, DOC]", doc=doc)
         self.assertIn('<tr class="empty"><td colspan="6">No sweep has run yet.</td></tr>', out["R"]["rows"])
         self.assertEqual(out["R"]["tally"], "0 weeks · log: no log: the job has not run <b>")
+
+
+def fallback_registry(*names, model="fixture-model"):
+    """`names` as `url` entries holding the fallback role in that order, each on its own plan bill."""
+    from sd_db.registry import Bill, Provider, Registry
+
+    entries = {name: Provider(name=name, vendor=name, bill=name, url=f"https://{name}.example.test/v1", model=model,
+                              max_tokens=4096, price={"in": 0.0, "out": 0.0}, env=("FIXTURE_KEY",),
+                              roles=("reviewer", "fallback"), ranks={"fallback": rank})
+               for rank, name in enumerate(names)}
+    return Registry(path=Path("providers.yaml"), bills={name: Bill(name, "plan") for name in names}, providers=entries)
+
+
+def reply(content, status=200, down=(), by_host=None, cut=()):
+    """A transport that answers `content` as the model's message (`by_host[name]` for that host), `status` for its HTTP
+    status and 500 for a host in `down`, and records each request as (host, body)."""
+    sent = []
+
+    def transport(request, timeout):
+        host = request.full_url.split("/")[2]
+        sent.append((host, json.loads(request.data)))
+        if host.split(".")[0] in cut:
+            import http.client
+            raise http.client.IncompleteRead(b"{", 100)  # the connection closed mid-chunk
+        said = (by_host or {}).get(host.split(".")[0], content)
+        body = {"choices": [{"message": {"content": said}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 100, "completion_tokens": 20}}
+        return (500 if host.split(".")[0] in down else status), json.dumps(body).encode()
+
+    return transport, sent
+
+
+class TheReplyParse(unittest.TestCase):
+    """Lane review of sd:12222: unclosed `<think>` openers and unmatched braces made the regex scans quadratic, and a
+    20,000-opener reply held the interpreter about 7 s. One linear pass each; the answers stay the same."""
+
+    @staticmethod
+    def body(content):
+        return json.dumps({"choices": [{"message": {"content": content}}]})
+
+    def test_unclosed_think_openers_and_braces_parse_in_linear_time(self):
+        import time
+
+        from sd_dashboard import review_suggest
+
+        for content in ("<think>" * 20000 + '{"option": 1, "reason": "r"}', "{" * 20000, "<think>{" * 20000):
+            began = time.monotonic()
+            review_suggest.pick(self.body(content), ["yes", "no"])
+            self.assertLess(time.monotonic() - began, 0.5, content[:20])
+
+    def test_the_answers_stay_the_same(self):
+        from sd_dashboard import review_suggest
+
+        cases = {'<think>{"option": 1}</think>```json\n{"option": 2, "reason": "x"}\n```': (2, "x"),
+                 'prose {"option": "yes", "reason": "y"} after': (1, "y"),
+                 '<think>a</think><think>b</think>{"option": 2}': (2, ""),
+                 '<think>{"option": 1, "reason": "kept"}': (1, "kept")}
+        for content, want in cases.items():
+            with self.subTest(content=content):
+                self.assertEqual(review_suggest.pick(self.body(content), ["yes", "no"]), want)
+
+
+class TheSuggestion(ScreenCase):
+    """sd:12212: Suggest labels asks the fallback provider role about one open row; it never labels."""
+
+    def setUp(self):
+        super().setUp()
+        # The fixture batches' Source, `system@1a2b3c4`: a registered checkout with no `reviewers` line, so the
+        # machine's policy decides; a row of a checkout no row registers is never sent.
+        from sd_db.writes import upsert_repo
+
+        root = Path(self.tmp.name) / "system"
+        root.mkdir()
+        upsert_repo(self.connection, str(root))
+        self.connection.commit()
+
+    def authorize(self, policy="configured"):
+        """`sd.external_reviews` in this test's machine config (ScreenCase points XDG_CONFIG_HOME at its folder)."""
+        path = Path(os.environ["XDG_CONFIG_HOME"]) / "sd-ai-command-pack" / "config.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"config": {"sd": {"external_reviews": policy}}}) if policy else "{}")
+
+    def suggest(self, item, note, content, names=("first",), model="fixture-model", policy="configured", **changes):
+        from sd_dashboard import review_suggest
+        from sd_db import registry as registry_module
+
+        self.authorize(policy)
+        transport, sent = reply(content, **changes)
+        registry_module.seed(self.connection, fallback_registry(*names))  # the bill and provider rows the ledger names
+        self.connection.commit()
+        with mock.patch.object(registry_module, "read", lambda **_: fallback_registry(*names, model=model)):
+            found = review_suggest.suggest(self.connection, item, note, environ={"FIXTURE_KEY": "k"}, transport=transport)
+        return found, sent
+
+    def judgments(self):
+        return [tuple(row) for row in self.connection.execute(
+            "SELECT provider, stage, primitive, outcome, answer FROM judgment ORDER BY id")]
+
+    def test_a_row_gets_the_first_fallback_providers_pick_and_no_label_is_written(self):
+        ids = seed(self)
+        note = questions_of(self.connection, ids["open"])[0]
+        content = '<think>{"option": 1}</think>```json\n{"option": 2, "reason": "the diff\\nonly renames"}\n```'
+        before = review.read(self.connection, ids["open"])["labels"]
+        found, sent = self.suggest(ids["open"], note, content)
+        self.assertEqual(found, {"item": ids["open"], "note": note, "provider": "first", "position": 2, "option": "no",
+                                 "reason": "the diff only renames"})
+        self.assertEqual([host for host, _ in sent], ["first.example.test"])
+        prompt = sent[0][1]["messages"][0]["content"]
+        # Only what the row shows: the question, its subject, its evidence and its options; not the batch's purpose.
+        for shown in ("Is file 1 right? Read it whole.", "example.test/repo@1a2b3c4:file1.py",
+                      "diff: git show 1a2b3c4 -- file1.py", '"2": "no"'):
+            self.assertIn(shown, prompt)
+        self.assertNotIn("Fixture batch.", prompt)
+        # Suggest, never answer: the batch keeps its labels; the judgment ledger holds the call, its answer a position.
+        self.assertEqual(review.read(self.connection, ids["open"])["labels"], before)
+        self.assertEqual(self.judgments(), [("first", "review-suggest", "choice", "ok", "2")])
+
+    def test_a_failed_call_asks_the_next_fallback_provider(self):
+        ids = seed(self)
+        note = questions_of(self.connection, ids["open"])[0]
+        found, sent = self.suggest(ids["open"], note, '{"option": "yes", "reason": "fine"}', names=("first", "second"),
+                                   down=("first",))
+        self.assertEqual((found["provider"], found["option"]), ("second", "yes"))
+        self.assertEqual([host for host, _ in sent], ["first.example.test", "second.example.test"])
+        self.assertEqual([row[3] for row in self.judgments()], ["unavailable", "ok"])
+
+    def test_no_external_review_consent_sends_nothing(self):
+        """sd:12212 review: a row's evidence is private; with the machine's consent denied or never given, and no
+        repository line, no provider is sent the row, and no call is metered."""
+        ids = seed(self)
+        note = questions_of(self.connection, ids["open"])[0]
+        for policy in ("deny", None):
+            with self.subTest(policy=policy):
+                found, sent = self.suggest(ids["open"], note, '{"option": 1}', names=("first", "second"), policy=policy)
+                self.assertEqual(found[0], 403, found)
+                self.assertIn("Nothing was sent", found[1]["error"])
+                self.assertEqual(sent, [])
+        self.assertEqual(self.judgments(), [])
+
+    def test_the_repositorys_reviewers_line_names_the_entries_a_row_may_reach(self):
+        """sd:12212 review: the batch repository's `reviewers` line wins, as for sd-review: only its entry is asked."""
+        ids = seed(self)
+        note = questions_of(self.connection, ids["open"])[0]
+        root = Path(self.tmp.name) / "repo"
+        root.mkdir()
+        # The batch's Source, `system@`, is a source too: it says the same, so the batch repository's line decides.
+        for place in (root, Path(self.tmp.name) / "system"):
+            (place / "CLAUDE.local.md").write_text("<!-- SD-AI-COMMAND-PACK:LOCAL:START -->\n"
+                                                   "reviewers: second@second.example.test\n"
+                                                   "<!-- SD-AI-COMMAND-PACK:LOCAL:END -->\n")
+        from sd_db.writes import upsert_repo
+
+        upsert_repo(self.connection, str(root))
+        self.connection.execute("UPDATE item SET repo = ? WHERE id = ?", (str(root), ids["open"]))
+        self.connection.commit()
+        found, sent = self.suggest(ids["open"], note, '{"option": 1, "reason": "r"}', names=("first", "second"),
+                                   policy=None)
+        self.assertEqual([host for host, _ in sent], ["second.example.test"])
+        self.assertEqual(found["provider"], "second")
+        self.assertEqual([row[0] for row in self.judgments()], ["second"])
+
+    def checkout(self, name, line):
+        """A registered checkout `name` whose local block holds the `reviewers` line `line`."""
+        from sd_db.writes import upsert_repo
+
+        root = Path(self.tmp.name) / name
+        root.mkdir()
+        (root / "CLAUDE.local.md").write_text("<!-- SD-AI-COMMAND-PACK:LOCAL:START -->\n"
+                                              f"reviewers: {line}\n<!-- SD-AI-COMMAND-PACK:LOCAL:END -->\n")
+        upsert_repo(self.connection, str(root))
+        self.connection.commit()
+        return root
+
+    def asked(self, filed, **changes):
+        """The hosts one press on the first question of batch `filed` reached, under machine consent `configured`."""
+        item = review.file(self.connection, filed, who="test")["item"]
+        _, sent = self.suggest(item, questions_of(self.connection, item)[0], '{"option": 1, "reason": "r"}',
+                               names=("first", "second"), **changes)
+        return [host for host, _ in sent]
+
+    def test_every_repository_a_row_names_must_allow_the_entry(self):
+        """sd:12212 review, round 3: the consent is read for the material's repositories, not the batch's alone.
+        A batch with no repository (the priority sweep's) still carries each task's title and path."""
+        only_second = "second@second.example.test"
+        root = self.checkout("apps", only_second)
+        task = self.item("A private title", repo=str(root))
+        row = {"text": "Priority?", "evidence": ["Kind: task"], "options": ["yes", "no"]}
+        # A mention adds a line to pass; the batch's own repository, with no line, says where the row is from. The
+        # priority sweep files with no repository: there the subject's item is the source.
+        plain = str(Path(self.tmp.name) / "system")
+        cases = {
+            "the subject is an item of that repository": batch("S1", queue="priority", source="sweep", questions=[
+                {**row, "subject": f"sd:{task}", "evidence": ["Kind: task", f"Repo: {root}"]}]),
+            "the text names an item of that repository": batch("S2", source="sweep", repo=plain, questions=[
+                {**row, "subject": "none", "text": f"Priority for sd:{task}: a title"}]),
+            "the evidence names an item of that repository": batch("S3", source="sweep", repo=plain, questions=[
+                {**row, "subject": "none", "evidence": [f"See sd:{task}"]}]),
+            "the header's Source names that checkout": batch("S4", source="apps@1a2b3c4", questions=[
+                {**row, "subject": "none"}]),
+            "the subject names that checkout": batch("S5", source="sweep", repo=plain, questions=[
+                {**row, "subject": "example.test/apps@1a2b3c4:file.py"}]),
+            "the evidence names that checkout's path": batch("S6", source="sweep", repo=plain, questions=[
+                {**row, "subject": "none", "evidence": [f"Repo: {root}"]}]),
+        }
+        # Round 4: no cap on the references read; the private one comes 51st, and in each form an item is named in.
+        many = " ".join(f"sd:{number}" for number in range(900001, 900051))
+        cases["the item is the 51st reference"] = batch("S7", source="sweep", repo=plain, questions=[
+            {**row, "subject": "none", "evidence": [f"{many} sd:{task}"]}])
+        cases["the item is named item:N"] = batch("S8", queue="priority", source="sweep", questions=[
+            {**row, "subject": f"item:{task}", "evidence": ["Kind: task", f"Repo: {root}"]}])
+        cases["the item is named SD:N"] = batch("S9", source="sweep", repo=plain, questions=[
+            {**row, "subject": "none", "text": f"Priority for SD:{task}"}])
+        for label, filed in cases.items():
+            with self.subTest(label):
+                self.assertEqual(self.asked(filed), ["second.example.test"])
+
+    def test_text_filed_under_a_repository_an_item_left_needs_that_repositorys_consent(self):
+        """Review of sd:12222 at 8accf5013, class pass: consent was read from an item's current repository while the
+        row carries text filed under the one it left. A priority row saves its task's title under the `Repo:` the
+        sweep wrote; a batch saves its rows under the repository it was filed in. Moving either with
+        `sd task edit --belongs-to` sent that text under the new repository's consent alone, and once the old
+        checkout was unregistered nothing named it."""
+        from sd_db import workflow as workflow_module
+
+        def moved(name, line):
+            return self.checkout(f"{name}-filed", line), self.checkout(f"{name}-now", "first@first.example.test")
+
+        row = {"options": ["P1", "P2"]}
+        cases: dict[str, tuple] = {}
+        # The priority sweep's row, as `priority_sweep.sweep` files it: the task's title and its repository then.
+        for label, unregister in (("its old repository allows another entry", False),
+                                  ("its old repository is no longer registered", True)):
+            filed, now = moved(f"p{int(unregister)}", "second@second.example.test")
+            task = self.item("A private title", kind="task", repo=str(filed))
+            cases[f"a priority row whose task moved: {label}"] = (batch(
+                f"P{int(unregister)}", queue="priority", source="sweep", questions=[
+                    {**row, "subject": f"sd:{task}", "text": f"Priority for sd:{task}: A private title",
+                     "evidence": ["Kind: task", f"Repo: {filed}"]}]), task, now, filed if unregister else None)
+        no_line = self.item("A private title", kind="task", repo=str(self.checkout("p-none", "first@first.example.test")))
+        cases["a priority row with no Repo line"] = (batch("P9", queue="priority", source="sweep", questions=[
+            {**row, "subject": f"sd:{no_line}", "text": "Priority?", "evidence": ["Kind: task"]}]), None, None, None)
+        filed, now = moved("b", "second@second.example.test")
+        cases["a batch moved after filing"] = (batch("B9", source="sweep", repo=str(filed), questions=[
+            {"subject": "none", "text": "Right?", "evidence": [], "options": ["yes", "no"]}]), "batch", now, None)
+        for label, (found, mover, now, gone) in cases.items():
+            with self.subTest(label):
+                item = review.file(self.connection, found, who="test")["item"]
+                if mover is not None:
+                    workflow_module.edit_item(self.connection, item if mover == "batch" else mover,
+                                              {"repo": str(now)}, who="test")
+                if gone is not None:
+                    self.connection.execute("DELETE FROM repo WHERE path = ?", (str(gone),))
+                self.connection.commit()
+                _, sent = self.suggest(item, questions_of(self.connection, item)[0], '{"option": 1, "reason": "r"}',
+                                       names=("first", "second"))
+                self.assertEqual([host for host, _ in sent], [])
+        self.assertEqual(self.judgments(), [])
+
+    def test_text_written_before_an_item_moved_is_never_sent(self):
+        """Review of sd:12222 at 9b62dc985: the move came before filing. An adversarial review of a moved task quotes
+        its body and notes, written under the repository it left, but files under the one it is in, with that
+        checkout as Source; a priority row quotes the title beside the repository the task is in when the sweep runs.
+        The old repository is not recorded, so the row is not sent."""
+        from sd_db import workflow as workflow_module
+
+        rows: dict[str, dict] = {}
+        for label in ("an adversarial review of the task", "a priority row of the task"):
+            filed = self.checkout(f"before-{len(rows)}", "second@second.example.test")
+            now = self.checkout(f"after-{len(rows)}", "first@first.example.test")
+            task = self.item("A private title", kind="task", repo=str(filed))
+            workflow_module.edit_item(self.connection, task, {"repo": str(now)}, who="test")
+            if label.startswith("an adversarial"):
+                rows[label] = batch(f"V{task}", queue="adversarial", source=f"{now.name}@local-adversarial-gate; brief b",
+                                    repo=str(now), title=f"Adversarial review of task {task}: pick the recommendations "
+                                                         f"to file as tasks", questions=[
+                        {"subject": f"task {task}: a finding", "text": "A finding\n\nFrom the adversarial review.",
+                         "evidence": [], "options": ["Approve", "Reject"]}])
+            else:
+                rows[label] = batch(f"V{task}", queue="priority", source="sweep", questions=[
+                    {"subject": f"sd:{task}", "text": f"Priority for sd:{task}: A private title",
+                     "evidence": ["Kind: task", f"Repo: {now}"], "options": ["P1", "P2"]}])
+        self.connection.commit()
+        for label, filed_batch in rows.items():
+            with self.subTest(label):
+                self.assertEqual(self.asked(filed_batch), [])
+        self.assertEqual(self.judgments(), [])
+
+    def test_a_row_that_cites_an_item_that_ever_moved_is_never_sent(self):
+        """Review of sd:12222 at 450496733, round 4 of the class: an adversarial batch saves evidence quoting
+        sd:42 while sd:42 is in a repository that denies the entry; after `sd task edit 42 --belongs-to` to one
+        that allows it, the cited item resolved through its repository now. Every item id a row names (subject,
+        text, evidence, options) passes the one move check, as the batch and its reviewed item do."""
+        from sd_db import workflow as workflow_module
+
+        allow = self.checkout("allow", "first@first.example.test")
+        private = self.checkout("private", "second@second.example.test")
+        cited = self.item("A private task", kind="task", repo=str(private))
+        workflow_module.edit_item(self.connection, cited, {"repo": str(allow)}, who="test")
+        self.connection.commit()
+        row = {"subject": "task 7: a finding", "text": "A finding\n\nFrom the adversarial review.", "evidence": [],
+               "options": ["Approve", "Reject"]}
+        places = {"evidence": {**row, "evidence": [f"as sd:{cited} says"]},
+                  "text": {**row, "text": f"A finding about sd:{cited}"},
+                  "subject": {**row, "subject": f"task 7: sd:{cited} again"},
+                  "an option": {**row, "options": ["Approve", f"Reject: see sd:{cited}"]}}
+        for place, question in places.items():
+            with self.subTest(place):
+                filed = batch(f"Q-{place[-4:]}", queue="adversarial", source="allow@local-adversarial-gate; brief b",
+                              repo=str(allow), title="Adversarial review of repo allow: pick the recommendations",
+                              questions=[question])
+                self.assertEqual(self.asked(filed), [])
+        self.assertEqual(self.judgments(), [])
+
+    def test_two_repositories_that_allow_different_entries_send_nothing(self):
+        """sd:12212 review, round 3: a row of two repositories needs an entry both allow."""
+        ours = self.checkout("ours", "first@first.example.test")
+        self.checkout("theirs", "second@second.example.test")
+        filed = batch("T1", source="theirs@1a2b3c4", repo=str(ours), questions=[
+            {"subject": "none", "text": "Right?", "evidence": [], "options": ["yes", "no"]}])
+        self.assertEqual(self.asked(filed), [])
+        self.assertEqual(self.judgments(), [])
+
+    def test_an_adversarial_row_needs_the_consent_of_the_repository_it_was_read_in(self):
+        """Review at 091e67f2b: an adversarial review files a recommendation under the repository it names, but its
+        evidence comes from the checkout the review read. That source must allow the entry too; a batch of that queue
+        whose Source names no registered checkout is not sent at all."""
+        dest = self.checkout("dest", "first@first.example.test")
+        self.checkout("src", "second@second.example.test")
+        row = {"subject": "none", "text": "Right?", "evidence": [], "options": ["Approve", "Reject"]}
+        source_denies = batch("A1", queue="adversarial", source="src@local-adversarial-gate; brief b1", repo=str(dest),
+                              questions=[row])
+        self.assertEqual(self.asked(source_denies), [])
+        for label, source in (("no source", "local-adversarial-gate; brief b2"),
+                              ("an unregistered source", "gone@local-adversarial-gate; brief b3")):
+            with self.subTest(label):
+                unknown = batch(f"A-{label[:2]}", queue="adversarial", source=source, repo=str(dest), questions=[row])
+                self.assertEqual(self.asked(unknown), [])
+        self.assertEqual(self.judgments(), [])
+
+    def test_a_row_whose_source_repository_is_not_known_is_never_sent(self):
+        """Review of build/sd-3023, class pass: material from a repository whose `reviewers` line cannot be read is
+        never sent on the machine's policy alone. Every way a row's source goes unknown: a Kev label file (no
+        repository, Source `kev:<file>`), a batch with no repository whose rows name none, and a Source that names a
+        checkout no row registers, beside a repository that would allow the entry."""
+        ours = self.checkout("ours", "first@first.example.test")
+        kev = review.from_kev(json.dumps({"id": "span:a", "document": "A private document.", "proposed_label": "",
+                                          "question": {"instructions": "Label it.", "options": {"keep": "Keep."}}}),
+                              batch="K1", mode="open", source="kev:labels.jsonl")
+        row = {"subject": "none", "text": "Right?", "evidence": [], "options": ["yes", "no"]}
+        cases = {"a Kev label file": kev,
+                 "no repository and none named": batch("U1", source="sweep", questions=[row]),
+                 "a Source no row registers": batch("U2", source="gone@1a2b3c4", repo=str(ours), questions=[row])}
+        for label, filed in cases.items():
+            with self.subTest(label):
+                self.assertEqual(self.asked(filed), [])
+        self.assertEqual(self.judgments(), [])
+
+    def test_a_row_from_a_checkout_absent_on_this_host_is_never_sent(self):
+        """Round-cap ruling on build/sd-3023: a registered repository whose checkout is not on the dashboard host has
+        no readable `reviewers` line, so its rows are not sent on the machine's policy alone."""
+        import shutil
+
+        gone = self.checkout("gone", "second@second.example.test")
+        shutil.rmtree(gone)
+        row = {"subject": "none", "text": "Right?", "evidence": [], "options": ["yes", "no"]}
+        self.assertEqual(self.asked(batch("G1", source="sweep", repo=str(gone), questions=[row])), [])
+        self.assertEqual(self.judgments(), [])
+
+    def test_a_repository_a_row_only_mentions_is_never_its_source(self):
+        """Last round of build/sd-3023. Class: a repository the row's own words mention was taken as where the row
+        came from, so a private Kev document that names a work item, a path or `name@` of a checkout that allows the
+        entry was sent under that checkout's consent. A mention adds a line to pass; only what the filer declared
+        (the batch's repository, its Source, a priority row's item) says where the material is from."""
+        ours = self.checkout("ours", "first@first.example.test")
+        task = self.item("An open task", repo=str(ours))
+
+        def kev(name, **line):
+            found = {"id": "span:a", "document": "A private document.", "proposed_label": "",
+                     "question": {"instructions": "Label it.", "options": {"keep": "Keep."}}, **line}
+            return review.from_kev(json.dumps(found), batch=name, mode="open", source="kev:labels.jsonl")
+
+        row = {"text": "Right?", "evidence": [], "options": ["yes", "no"]}
+        cases = {
+            "a Kev document names a work item": kev("M1", document=f"See sd:{task} for the private detail."),
+            "a Kev document names a registered path": kev("M2", document=f"Read in {ours} last week."),
+            "a Kev id reads as an item": kev("M3", id=f"sd:{task}"),
+            "a Kev id reads as a checkout": kev("M4", id="ours@1a2b3c4:span"),
+            "a Kev judge names a work item": kev("M5", judges=[{"model": "m", "label": "keep",
+                                                                "rationale": f"as sd:{task} says"}]),
+            "a labels row's subject reads as an item": batch("M6", source="sweep", questions=[
+                {**row, "subject": f"sd:{task}"}]),
+            "a labels row's evidence names a path": batch("M7", source="sweep", questions=[
+                {**row, "subject": "none", "evidence": [f"Repo: {ours}"]}]),
+        }
+        for label, filed in cases.items():
+            with self.subTest(label):
+                self.assertEqual(self.asked(filed), [])
+        self.assertEqual(self.judgments(), [])
+
+    def test_a_path_is_matched_whole_never_as_the_prefix_of_another(self):
+        """Review at 091e67f2b (advisory): `<root>-old` names another checkout, not `<root>`."""
+        root = self.checkout("apps", "second@second.example.test")
+        filed = batch("P1", source="sweep", repo=str(Path(self.tmp.name) / "system"), questions=[
+            {"subject": "none", "text": "Right?", "evidence": [f"Repo: {root}-old"], "options": ["yes", "no"]}])
+        self.assertEqual(self.asked(filed), ["first.example.test"])
+
+    def test_every_provider_failing_is_an_error_never_a_suggestion(self):
+        ids = seed(self)
+        note = questions_of(self.connection, ids["open"])[0]
+        found, sent = self.suggest(ids["open"], note, '{"option": 1}', names=("first", "second"), status=500)
+        self.assertEqual(found[0], 502)
+        self.assertIn("first: HTTP 500", found[1]["error"])
+        self.assertEqual(len(sent), 2)
+
+    def test_an_invalid_answer_yields_no_suggestion(self):
+        ids = seed(self)
+        note = questions_of(self.connection, ids["open"])[0]
+        for content in ("I think yes.", '{"option": 3}', '{"option": 0}', '{"option": true}', '{"option": "maybe"}',
+                        '["yes"]', '{"option": 1'):
+            with self.subTest(content=content):
+                found, _ = self.suggest(ids["open"], note, content)
+                self.assertEqual(set(found), {"item", "note", "provider", "why"}, found)
+        self.assertEqual({row[3] for row in self.judgments()}, {"invalid"})
+        self.assertEqual({row[4] for row in self.judgments()}, {None})
+
+    # Review of build/sd-3015, round 1. Class: a failure after a provider's call left the chain -- it raised past the
+    # judgment row, or ended the chain -- so no row metered the call and no next provider was asked. Every instance:
+    # the answer's parse, the ledger write, and an unreadable answer from a provider that is not the last.
+
+    def test_an_option_no_number_parses_as_is_an_invalid_answer_never_a_raise(self):
+        ids = seed(self)
+        note = questions_of(self.connection, ids["open"])[0]
+        odd = ["\u00b2", "\u0661", "9" * 5000, " 2x", "", "-1", 2 ** 70, 1.0, None, {"a": 1}, [1], "[" * 50]
+        for option in odd:
+            with self.subTest(option=str(option)[:20]):
+                found, _ = self.suggest(ids["open"], note, json.dumps({"option": option, "reason": "r"}))
+                self.assertEqual(set(found), {"item", "note", "provider", "why"}, found)
+        self.assertEqual([row[3] for row in self.judgments()], ["invalid"] * len(odd))
+
+    def test_an_unreadable_answer_asks_the_next_fallback_provider(self):
+        ids = seed(self)
+        note = questions_of(self.connection, ids["open"])[0]
+        found, sent = self.suggest(ids["open"], note, '{"option": 1, "reason": "fine"}', names=("first", "second"),
+                                   by_host={"first": "I think yes."})
+        self.assertEqual((found["provider"], found["option"]), ("second", "yes"))
+        self.assertEqual(len(sent), 2)
+        self.assertEqual([row[3] for row in self.judgments()], ["invalid", "ok"])
+
+    def test_a_truncated_reply_asks_the_next_fallback_provider(self):
+        """Round 7 on build/sd-3023: a reply cut mid-chunk is a failed call, not a 500 for the page."""
+        ids = seed(self)
+        note = questions_of(self.connection, ids["open"])[0]
+        found, sent = self.suggest(ids["open"], note, '{"option": 1, "reason": "fine"}', names=("first", "second"),
+                                   cut=("first",))
+        self.assertEqual((found["provider"], found["option"]), ("second", "yes"))
+        self.assertEqual([row[3] for row in self.judgments()], ["unavailable", "ok"])
+
+    def test_every_answer_unreadable_says_why_for_each_and_is_no_label(self):
+        ids = seed(self)
+        note = questions_of(self.connection, ids["open"])[0]
+        found, _ = self.suggest(ids["open"], note, '{"option": 9}', names=("first", "second"), by_host={"first": "no"})
+        self.assertEqual(found["provider"], "second")
+        self.assertEqual(found["why"], "first: the answer is not a JSON object; second: option '9' is not one of the 2 offered")
+        self.assertNotIn("option", found)
+
+    def test_a_call_the_ledger_will_not_meter_still_answers_and_says_so(self):
+        ids = seed(self)
+        note = questions_of(self.connection, ids["open"])[0]
+        found, _ = self.suggest(ids["open"], note, '{"option": 2}', model="m" * 200)
+        self.assertEqual(found["option"], "no")
+        self.assertIn("ledger caps a name", found["unmetered"])
+        self.assertEqual(self.judgments(), [])
+
+    def test_no_fallback_provider_sends_nothing_and_the_read_says_why(self):
+        from sd_dashboard import review_suggest
+        from sd_db import registry as registry_module
+
+        ids = seed(self)
+        found, sent = self.suggest(ids["open"], questions_of(self.connection, ids["open"])[0], "{}", names=())
+        self.assertEqual(found[0], 503)
+        self.assertIn("no fallback provider enabled", found[1]["error"])
+        self.assertEqual(sent, [])
+        for names, expected in (((), {"reason": "no fallback provider enabled"}), (("first",), {"provider": "first"})):
+            with mock.patch.object(registry_module, "read", lambda names=names, **_: fallback_registry(*names)):
+                self.assertEqual(review_suggest.available(self.connection), expected)
+
+    def test_a_blind_batch_a_closed_one_and_a_note_not_open_send_nothing(self):
+        ids = seed(self)
+        for item, note, status in ((ids["blind"], questions_of(self.connection, ids["blind"])[0], 409),
+                                   (ids["closed"], questions_of(self.connection, ids["closed"])[0], 409),
+                                   (ids["open"], 999999, 409), (999999, 1, 404)):
+            with self.subTest(item=item):
+                found, sent = self.suggest(item, note, "{}")
+                self.assertEqual(found[0], status, found)
+                self.assertEqual(sent, [])
+
+    def test_a_second_press_while_one_runs_is_refused_and_sends_nothing(self):
+        from sd_dashboard import review_suggest
+
+        ids = seed(self)
+        with review_suggest.ASKING:
+            found, sent = self.suggest(ids["open"], questions_of(self.connection, ids["open"])[0], "{}")
+        self.assertEqual(found[0], 409)
+        self.assertEqual(sent, [])
+
+    def test_a_body_out_of_shape_is_refused(self):
+        from sd_dashboard import review_suggest
+
+        payloads: list[Any] = [{"item": 3}, {"item": 3, "note": 0}, {"item": 3, "note": "1"}, {"item": 3, "note": True},
+                               {"item": 3, "note": 1, "who": "operator"}, {"item": 3, "notes": [1]}, []]
+        for payload in payloads:
+            with self.subTest(payload=payload), self.assertRaises(ValueError):
+                review_suggest.request(payload)
+
+
+class TheSuggestButton(unittest.TestCase):
+    """sd:12212: the bar's Suggest labels posts each selected row and shows each suggestion on it; it never labels."""
+
+    run_page: Any = TheScript.run_page
+    PICK = TheBulkView.PICK
+    CLICK = TheScript.CLICK
+    SUGGEST = """(path, body) => path === '/api/review' ? [200, JSON.parse(JSON.stringify(DOC))]
+      : path === '/api/review/suggest' ? (body.note === 11 ? [200, { item: body.item, note: 11, provider: 'fallbackone', why: 'option 7 is not one of the 3 offered' }]
+          : body.note === 12 ? [502, { error: 'No fallback provider answered: fallbackone: HTTP 500' }]
+          : [200, { item: body.item, note: body.note, provider: 'fallbackone', position: 2, option: 'Reject', reason: 'seen <b>before</b>' }])
+      : path === '/api/review/rule' ? [200, { item: body.item, note: body.note, revision: 'c'.repeat(64), ruling: 100 + body.note }]
+      : [500, { error: 'unexpected' }]"""
+
+    def doc(self, **changes):
+        return {**two_batches(), "suggest": {"provider": "fallbackone"}, **changes}
+
+    def test_the_bar_asks_each_row_shows_each_answer_and_writes_no_label(self):
+        out = self.run_page(self.PICK + "bar('#select-all'); R.bar = ELS.bulk.html; bar('#suggest'); await settle();"
+                            " R.rows = ELS.rows.html; R.after = ELS.bulk.html;", self.SUGGEST, doc=self.doc())
+        self.assertIn('id="suggest">Suggest labels <span class="n">5</span></button>', out["R"]["bar"])
+        self.assertEqual([(p[0], p[1]) for p in out["posts"]],
+                         [("/api/review/suggest", {"item": item, "note": note}) for item, note in
+                          ((11, 10), (11, 11), (11, 12), (12, 30), (12, 31))])
+        rows = out["R"]["rows"]
+        self.assertIn('<p class="rec">Suggested by fallbackone: <button class="linkbtn" type="button" data-note="10" data-i="1">'
+                      'Reject</button> · seen &lt;b&gt;before&lt;/b&gt;</p>', rows)
+        self.assertEqual(rows.count("Suggested by fallbackone"), 3)
+        self.assertEqual(rows.count('<span class="tag">suggested</span>'), 3)
+        self.assertIn('<p class="rec none">No suggestion: option 7 is not one of the 3 offered · fallbackone</p>', rows)
+        self.assertIn("Not suggested · note #12: No fallback provider answered: fallbackone: HTTP 500", out["R"]["after"])
+        self.assertEqual(out["toasts"][-1][0], "Suggested 3 of 5 · 1 call failed")
+
+    def test_a_click_on_a_suggestion_labels_it_as_an_option_does(self):
+        out = self.run_page(self.PICK + self.CLICK + "ELS.rows.querySelector = s => ({ focus() {}, scrollIntoView() {} });"
+                            " bar('#select-all'); bar('#suggest'); await settle();"
+                            " click('button[data-i]', { note: '10', i: '1' }); await settle();", self.SUGGEST, doc=self.doc())
+        rules = [p[1] for p in out["posts"] if p[0] == "/api/review/rule"]
+        self.assertEqual([(r["note"], r["option"]) for r in rules], [(10, "Reject")])
+
+    def test_with_no_fallback_provider_the_action_is_off_and_says_why(self):
+        out = self.run_page(self.PICK + "bar('#select-all'); R.bar = ELS.bulk.html; bar('#suggest'); await settle();",
+                            self.SUGGEST, doc=self.doc(suggest={"reason": "no fallback provider enabled"}))
+        self.assertIn('id="suggest" disabled title="no fallback provider enabled">Suggest labels', out["R"]["bar"])
+        self.assertIn('<span class="why">no fallback provider enabled</span>', out["R"]["bar"])
+        self.assertEqual(out["posts"], [])
+
+    def test_a_second_press_asks_the_next_rows_not_the_same_ones(self):
+        # sd:12212 review: 26 open rows, two presses. Row 26 (note 35) is asked; a row that holds an answer is not
+        # asked again; note 12, whose post failed, holds none and is asked again.
+        out = self.run_page(self.PICK + "bar('#select-all'); bar('#suggest'); await settle(); R.bar = ELS.bulk.html;"
+                            " bar('#suggest'); await settle(); await settle();", self.SUGGEST,
+                            doc={**doc_with(26), "suggest": {"provider": "fallbackone"}})
+        notes = [p[1]["note"] for p in out["posts"] if p[0] == "/api/review/suggest"]
+        self.assertEqual(notes, list(range(10, 35)) + [12, 35])
+        self.assertIn('id="suggest">Suggest labels <span class="n">2</span></button>', out["R"]["bar"])
+
+    def test_a_blind_batch_is_never_asked(self):
+        out = self.run_page(self.PICK + "bar('#select-all'); R.bar = ELS.bulk.html; bar('#suggest'); await settle();",
+                            self.SUGGEST, doc={**doc_with(2, mode="blind"), "suggest": {"provider": "fallbackone"}})
+        self.assertIn('id="suggest" disabled>Suggest labels <span class="n">0</span></button>', out["R"]["bar"])
+        self.assertEqual(out["posts"], [])
 
 
 if __name__ == "__main__":

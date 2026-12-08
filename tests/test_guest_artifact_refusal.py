@@ -57,10 +57,15 @@ OWN_JSON = (
     '"permissions": {"admin": true, "push": true}}'
 )
 #: sd:1347 -- a repository this account may push to but does not administer.
-#: The first of the three questions, which no repository row may answer for.
+#: sd:12222: a row of `auto` accepts push in place of admin at merge time.
 NOT_ADMIN_JSON = (
     '{"full_name": "example/thing", "fork": false, '
     '"permissions": {"admin": false, "push": true}}'
+)
+#: A repository this account may read but neither administer nor push to.
+NO_PUSH_JSON = (
+    '{"full_name": "example/thing", "fork": false, '
+    '"permissions": {"admin": false, "push": false}}'
 )
 
 
@@ -1015,13 +1020,22 @@ class TheRowAuthorizedMerge(ShipMergeFixture):
         self.assertEqual(delivery.merge_ownership().get("full_name"), "example/thing")
         self.assertEqual(self.notes(), [])
 
-    def test_a_repository_the_account_does_not_administer_still_refuses(self) -> None:
-        """A row cannot grant admin the account does not hold; GitHub would refuse anyway."""
+    def test_a_repository_the_account_may_not_push_to_still_refuses(self) -> None:
+        """A row cannot grant a merge GitHub would refuse: no admin and no push."""
+
+        self.runner_merge("auto")
+        self.remote(ALONE, NO_PUSH_JSON)
+        with self.assertRaisesRegex(self.ship.Refusal, "do not administer"):
+            self.operation("merge").merge_ownership()
+
+    def test_push_without_admin_clears_under_a_row_of_auto(self) -> None:
+        """sd:12222: GitHub lets a push user merge; the row of `auto` accepts it."""
 
         self.runner_merge("auto")
         self.remote(ALONE, NOT_ADMIN_JSON)
-        with self.assertRaisesRegex(self.ship.Refusal, "do not administer"):
-            self.operation("merge").merge_ownership()
+        delivery = self.operation("merge")
+        self.assertEqual(delivery.merge_ownership().get("full_name"), "example/thing")
+        self.assertEqual(delivery.row_authority["runner_merge"], "auto")
 
     def test_a_fork_still_refuses(self) -> None:
         """Merging a fork's pull request is a different act with a different blast radius."""

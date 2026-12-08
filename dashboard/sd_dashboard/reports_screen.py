@@ -416,7 +416,7 @@ def _reports(connection) -> list[dict]:
         followups = {item: [] for item in ids}
         # `brief_notes` is newest first; reversed it is the history order `item_state` lists.
         for note in reversed(reads.brief_notes(connection, ids)):
-            if note["kind"] == "followup":
+            if note["kind"] == "action":
                 followups[note["item"]].append(note["id"])
         return [_report(connection, row, revisions[row["id"]], followups[row["id"]]) for row in rows]
 

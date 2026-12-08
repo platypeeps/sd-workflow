@@ -442,7 +442,7 @@ class ItemRefusals(Store):
         self.assertEqual(self.refused(self.plan(item), "I5"), [])
 
     def test_i7_an_open_followup_or_question(self):
-        for kind in ("followup", "question"):
+        for kind in ("action", "question"):
             with self.subTest(kind=kind):
                 item = self.item()
                 note = add_note(self.db, item, kind, "open\nOption: Yes (Recommended)\nOption: No", session="alex")
@@ -792,7 +792,7 @@ class RepoRefusals(Store):
 
     def test_one_refused_item_refuses_the_repo(self):
         item = self.item(repo=self.source)
-        add_note(self.db, item, "followup", "open", session="alex")
+        add_note(self.db, item, "action", "open", session="alex")
         self.assertEqual(len(self.refused(self.plan_repo(self.source), "I7")), 1)
 
 
@@ -1660,7 +1660,7 @@ class TheApply(Store):
         self.assertIs(fields["attention"], False)
         self.assertEqual(row["status"], "done")
         notes = self.db.execute("SELECT kind, body FROM note WHERE item=? ORDER BY id", (record,)).fetchall()
-        self.assertEqual([n["kind"] for n in notes if n["kind"] == "followup"], [])
+        self.assertEqual([n["kind"] for n in notes if n["kind"] == "action"], [])
         self.assertEqual([n["body"] for n in notes if n["kind"] == "status_change"][-1],
                          f"planning -> done by {WHO['who']}: removal record")
         other = self.item(title="an item")
@@ -1809,7 +1809,7 @@ class TheApply(Store):
         self.assertEqual(self.snapshots(), [])
         # The same for a refusal that appears after the preview.
         fingerprint = self.plan_repo(self.source)["fingerprint"]
-        add_note(self.db, self.probe, "followup", "open", session="alex")
+        add_note(self.db, self.probe, "action", "open", session="alex")
         with mock.patch.object(backup, "run", wraps=backup.run) as run, \
                 self.assertRaisesRegex(removal.RemovalRefused, "I7"):
             self.apply("repo", self.source, fingerprint)

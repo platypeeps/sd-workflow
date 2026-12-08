@@ -14,8 +14,8 @@
 # Env:
 #   PYTHON_BIN     interpreter to run (default: python3)
 #   TEST_WORKERS   workers (default: all CPUs in CI; locally sd.gate_workers,
-#                  else the CPUs over the machine's gate cap, at least one;
-#                  half the CPUs with no cap)
+#                  else five eighths of the CPUs over the machine's gate cap,
+#                  rounded up; no cap reads as a cap of two)
 #
 # sd:1955. Locally the shards also run at `nice -n 10`, so the runner daemon,
 # the dashboard and the sessions run first. CI gets every CPU at normal
@@ -32,6 +32,10 @@
 # sd:9925. `sd.gate_workers` (read by `bin/sd_gate_slots.py workers`) sets the
 # count by hand: at a cap of 8 the rule gives 2 each, and the pack gate went
 # from 28 to 51 minutes with the CPU half idle (2026-11-21).
+# sd:11819. The CPUs over the cap still overran: two gates at 8 workers on 16
+# CPUs read a load5 of 48, while 5 each held it at 18 or less (2026-12-02).
+# Each shard starts git and Python children, so a worker loads more than one
+# CPU. The rule now takes five eighths of that share, rounded up.
 set -uo pipefail
 
 REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -82,11 +86,10 @@ else
     case "$pool" in
       '' | *[!0-9]*) pool=0 ;;
     esac
-    if [ "$pool" -gt 0 ]; then
-      TEST_WORKERS=$((cores / pool))
-    else
-      TEST_WORKERS=$((cores / 2))
-    fi
+    # sd:11819: five eighths of the CPUs over the cap, rounded up; no
+    # cap reads as two gates.
+    [ "$pool" -gt 0 ] || pool=2
+    TEST_WORKERS=$(((cores * 5 + 8 * pool - 1) / (8 * pool)))
     if [ -f "$REPO_ROOT/bin/sd_gate_slots.py" ]; then
       set_workers="$("$toolchain_python" "$REPO_ROOT/bin/sd_gate_slots.py" workers)" || set_workers=
       case "$set_workers" in '' | *[!0-9]*) ;; *) TEST_WORKERS="$set_workers" ;; esac
@@ -149,6 +152,22 @@ export JEV_SD_TASK_DEDUPE=0
 export JEV_METER=0
 export JEV_CORPUS=0
 export JEV_TRACES_URL=0
+
+# sd:12842: no test reaches the real `gh`. A test that drives `gh` puts its
+# own stub first on PATH; this guard sits behind every such stub and in front
+# of the machine's `gh`, so a call that missed its stub fails and is recorded
+# with the test that made it (`SD_TEST_ID`, set by the shard main below),
+# instead of reaching GitHub with the operator's token (sd:12634). The
+# record's path is written into the guard, so a test that rebuilt its
+# environment still records. By `printf`, not `cat`, which a test fakes.
+mkdir -p "$work_dir/guard" || exit 1
+gh_calls="$work_dir/gh-calls"
+printf '%s\n' '#!/bin/sh' \
+  "calls=$(printf '%q' "$gh_calls")" \
+  'printf "%s\n" "gh $* (from ${SD_TEST_ID:-a test this run cannot name})" >> "$calls"' \
+  'echo "run-tests: a test called the real gh: gh $*" >&2' 'exit 1' > "$work_dir/guard/gh" || exit 1
+chmod +x "$work_dir/guard/gh" || exit 1
+export PATH="$work_dir/guard:$PATH"
 
 # Git 2.54 can detach automatic maintenance after commits and pushes. The test
 # suite creates and removes many short-lived repositories, so a detached repack
@@ -659,6 +678,9 @@ watchdog() {
 printf '%s\n' 'import faulthandler' 'import os' 'import signal' 'import sys' 'import unittest' \
   'sys.path[0] = os.getcwd()' 'faulthandler.register(signal.SIGUSR1, all_threads=True)' \
   'with open(os.environ.pop("SD_SHARD_PID_FILE"), "w") as pid: print(os.getpid(), file=pid)' \
+  '_start = unittest.TestResult.startTest' \
+  'def _named(result, test): os.environ["SD_TEST_ID"] = test.id(); return _start(result, test)' \
+  'unittest.TestResult.startTest = _named' \
   'sys.argv[0] = "python -m unittest"' 'unittest.main(module=None)' > "$work_dir/shard_main.py" || exit 1
 printf 'test runner: workers=%s shards=%s\n' "$TEST_WORKERS" "${#shards[@]}" >> "$run_log" || exit 1
 run_status=0
@@ -730,6 +752,13 @@ done
 # dominate. Indented, so a `^shard` parse never reads one as a shard's end line.
 slowest="$(grep '^shard .*: [0-9]*s exit=' "$run_log" | sort -t ' ' -k 3,3rn | head -n 10 | sed 's/^/  /')"
 printf '\nslowest shards:\n%s\n' "$slowest" >> "$run_log" || assembly_status=1
+
+# sd:12842: a call the gh guard recorded fails the run, naming each test.
+if [ -s "$gh_calls" ]; then
+  { printf '\n%s\n' "real gh calls: each test below must put its own gh stub first on PATH"
+    sed 's/^/  /' "$gh_calls"; } >> "$run_log" || assembly_status=1
+  run_status=1
+fi
 
 if [ "$assembly_status" -ne 0 ]; then
   printf '%s\n' \

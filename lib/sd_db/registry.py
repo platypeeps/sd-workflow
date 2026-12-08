@@ -52,9 +52,14 @@ from .yaml_lite import YamlLiteError, load
 #: Beside the database, in `~/.local/share/sd/`.
 REGISTRY_NAME = "providers.yaml"
 
-#: The two role lists. A third role is added here and in the file; nothing
-#: else in this module names one.
-ROLES = ("author", "reviewer")
+#: The role lists. A role is added here, in the file, and as a
+#: `<role>_rank` column on `provider`. `fallback` (sd:12212) is the order
+#: Scoring's Suggest labels calls; a file written before it has no list.
+ROLES = ("author", "reviewer", "fallback")
+
+#: The two roles that must not resolve to one provider, and that every file
+#: carries a list for: a review by the author is not a review.
+PAIRED = ("author", "reviewer")
 
 # A listed provider's row ranks are authoritative, including NULL exclusions.
 ORDER_POLICY_KEY = "provider-orders:v1"
@@ -362,11 +367,11 @@ def _refuse_one_provider_for_both_roles(registry: Registry) -> None:
     each is not the same one.
     """
     resolved = {}
-    for role in ROLES:
+    for role in PAIRED:
         order = registry.order(role)
         if order:
             resolved[role] = order[0].name
-    if len(resolved) == len(ROLES) and len(set(resolved.values())) == 1:
+    if len(resolved) == len(PAIRED) and len(set(resolved.values())) == 1:
         name = next(iter(resolved.values()))
         raise RegistryError(
             f"{registry.path}: {name!r} is first in both the 'author' and the "
@@ -520,7 +525,7 @@ def _merge(registry: Registry, connection: sqlite3.Connection) -> Registry:
     rows = {
         row["name"]: row
         for row in connection.execute(
-            "SELECT name, enabled, reason, author_rank, reviewer_rank FROM provider"
+            "SELECT name, enabled, reason, author_rank, reviewer_rank, fallback_rank FROM provider"
         )
     }
     caps = {
@@ -586,14 +591,15 @@ def seed(connection: sqlite3.Connection, registry: Registry) -> int:
     for provider in registry.providers.values():
         cursor = connection.execute(
             "INSERT OR IGNORE INTO provider "
-            "(name, enabled, reason, author_rank, reviewer_rank) "
-            "VALUES (?, ?, ?, ?, ?)",
+            "(name, enabled, reason, author_rank, reviewer_rank, fallback_rank) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
             (
                 provider.name,
                 int(provider.enabled),
                 provider.reason,
                 provider.ranks.get("author"),
                 provider.ranks.get("reviewer"),
+                provider.ranks.get("fallback"),
             ),
         )
         written += cursor.rowcount if cursor.rowcount > 0 else 0

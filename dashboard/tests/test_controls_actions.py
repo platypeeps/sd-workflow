@@ -197,19 +197,19 @@ class WorkflowControls(BrowserSession):
 
     def test_report_followups_gate_acknowledgement(self):
         """A followup a person wrote still refuses the dashboard's acknowledge, named in the error, and the
-        ingest's own followup stays open with it (sd:3533, sd:4755). The pack's `resolve_followups` would close
+        ingest's own followup stays open with it (sd:3533, sd:4755). The pack's `resolve_actions` would close
         both, so the one-click route checks first and never resolves a person's work."""
         state = reporting.ingest(self.connection, job="fixture", run_id="one", started="2026-09-08T00:00:00Z", ended="2026-09-08T00:01:00Z", exit_code=1, text="Failed", source_path="/fixture/log", attention=True)
         item = state["item"]["id"]
-        person = add_note(self.connection, item, "followup", "look at this first", session="operator")
+        person = add_note(self.connection, item, "action", "look at this first", session="operator")
         # Another subject: `session` alone is not the ingest's mark, so a note that only claims "cron" refuses too.
-        forged = add_note(self.connection, item, "followup", "claims the ingest's session", session="cron")
+        forged = add_note(self.connection, item, "action", "claims the ingest's session", session="cron")
         state = workflow.item_state(self.connection, item)
         before = self.snapshot()
         status, _, body = self.post(f"/api/reports/{item}/acknowledge", {"revision": state["revision"]})
         self.assertEqual(status, 400)
-        self.assertIn(f"resolve followup {person}", json.dumps(body))
-        self.assertIn(f"resolve followup {forged}", json.dumps(body))
+        self.assertIn(f"resolve action {person}", json.dumps(body))
+        self.assertIn(f"resolve action {forged}", json.dumps(body))
         self.assertEqual(before, self.snapshot())
         self.assertIn("Report source", self.request(f"/item/{item}")[2])
 
@@ -221,7 +221,7 @@ class WorkflowControls(BrowserSession):
         self.assertEqual(self.post(f"/api/reports/{item}/acknowledge", {"revision": state["revision"]})[0], 200)
         after = workflow.item_state(self.connection, item)
         self.assertEqual(after["item"]["status"], "done")
-        self.assertEqual([note["resolved_at"] is not None for note in after["notes"] if note["kind"] == "followup"], [True])
+        self.assertEqual([note["resolved_at"] is not None for note in after["notes"] if note["kind"] == "action"], [True])
 
     def test_a_folded_report_shows_its_repeats_and_a_single_one_does_not(self):
         """sd:920 -- the count and the last run are what the operator needs
@@ -529,40 +529,40 @@ class ItemStatusOnly(BrowserSession):
     def test_done_refuses_an_open_followup_and_names_its_resolve_action(self):
         """sd:10407: Done resolved a person's followup unasked; it refuses now, naming the action."""
         item = self.item("Close me", kind="task")
-        note = add_note(self.connection, item, "followup", "Ask example.test")
+        note = add_note(self.connection, item, "action", "Ask example.test")
         self.connection.commit()
         revision = Fields(self.status_form(item)).fields["revision"]["value"]
         status, _, answer = self.post(f"/api/items/{item}/status", {"revision": revision, "status": "done"})
         self.assertNotEqual(status, 200)
-        self.assertIn(f"resolve followup {note}", json.dumps(answer))
+        self.assertIn(f"resolve action {note}", json.dumps(answer))
         self.assertEqual(workflow.item_state(self.connection, item)["item"]["status"], "planning")
 
     def test_done_resolve_all_resolves_only_the_followups_it_names(self):
         """sd:10429: Done, resolve all names the followups its confirm showed. One open that it does not name
         refuses the close and resolves nothing; only a list of note ids with done is taken."""
         item = self.item("Close me too", kind="task")
-        shown = add_note(self.connection, item, "followup", "Ask example.test")
+        shown = add_note(self.connection, item, "action", "Ask example.test")
         self.connection.commit()
         revision = Fields(self.status_form(item)).fields["revision"]["value"]
-        for bad in ({"status": "ready", "resolve_followups": [shown]}, {"status": "done", "resolve_followups": True},
-                    {"status": "done", "resolve_followups": "yes"}, {"status": "done", "resolve_followups": []},
-                    {"status": "done", "resolve_followups": [True]}, {"status": "done", "resolve_followups": [0]}):
+        for bad in ({"status": "ready", "resolve_actions": [shown]}, {"status": "done", "resolve_actions": True},
+                    {"status": "done", "resolve_actions": "yes"}, {"status": "done", "resolve_actions": []},
+                    {"status": "done", "resolve_actions": [True]}, {"status": "done", "resolve_actions": [0]}):
             status, _, _ = self.post(f"/api/items/{item}/status", {"revision": revision, **bad})
             self.assertEqual(status, 400, bad)
-        unseen = add_note(self.connection, item, "followup", "Added after the confirm opened")
+        unseen = add_note(self.connection, item, "action", "Added after the confirm opened")
         self.connection.commit()
         revision = Fields(self.status_form(item)).fields["revision"]["value"]
         status, _, answer = self.post(f"/api/items/{item}/status",
-                                      {"revision": revision, "status": "done", "resolve_followups": [shown]})
+                                      {"revision": revision, "status": "done", "resolve_actions": [shown]})
         self.assertNotEqual(status, 200)
-        self.assertIn(f"followup {unseen}", json.dumps(answer))
+        self.assertIn(f"action {unseen}", json.dumps(answer))
         state = workflow.item_state(self.connection, item)
         self.assertEqual(state["item"]["status"], "planning")
-        self.assertEqual([n["id"] for n in state["notes"] if n["kind"] == "followup" and n["resolved_at"]], [])
+        self.assertEqual([n["id"] for n in state["notes"] if n["kind"] == "action" and n["resolved_at"]], [])
         status, _, state = self.post(f"/api/items/{item}/status", {"revision": state["revision"], "status": "done",
-                                                                   "resolve_followups": [shown, unseen]})
+                                                                   "resolve_actions": [shown, unseen]})
         self.assertEqual((status, state["item"]["status"]), (200, "done"))
-        self.assertTrue(all(n["resolved_at"] for n in state["notes"] if n["kind"] == "followup"))
+        self.assertTrue(all(n["resolved_at"] for n in state["notes"] if n["kind"] == "action"))
 
     def test_a_followup_with_a_queued_build_shows_the_hint_and_no_select(self):
         """The queued run owns the status, not the details. A task with a

@@ -644,7 +644,7 @@ class WhatTheThirdReviewFound(LedgerCase):
         self.assertIn("call over", text)
         self.assertIn("2.500000", text)
         self.assertIn("2.000000", text)
-        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM note WHERE kind = 'followup'").fetchone()[0], 1)
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM note WHERE kind = 'action'").fetchone()[0], 1)
         # Within the bound, and the exact fill: nothing filed.
         reserve(self.db, bill="capped", bound=2.0, call_id="under", owner_pid=ME)
         claim(self.db, "under")

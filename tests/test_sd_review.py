@@ -711,6 +711,22 @@ class SubjectTests(ReviewFixture):
             sd_review.resolve_subject(root, "worktree", "2026-01-01-thing")
 
 
+class DeclaredBaseTests(unittest.TestCase):
+    """sd:12894: a branch is measured against the row's `policy.base`, not `origin/HEAD`, so a review of a
+    nightly branch never reads main..nightly commits as the branch's own."""
+
+    def test_the_declared_base_is_the_branch_base(self) -> None:
+        root = pathlib.Path(".")
+        with unittest.mock.patch.object(sd_review.sd_lib, "policy_base", return_value="nightly"):
+            self.assertEqual(sd_review._default_base(root), "origin/nightly")
+
+    def test_an_unread_policy_names_no_base(self) -> None:
+        unread = sd_review.sd_lib.DatabaseUnreadable("no answer")
+        with unittest.mock.patch.object(sd_review.sd_lib, "policy_base", side_effect=unread), \
+                self.assertRaisesRegex(sd_review.UsageError, "no answer"):
+            sd_review._default_base(pathlib.Path("."))
+
+
 class DispositionTests(unittest.TestCase):
     def test_the_floor_decides_blocking_from_advisory(self) -> None:
         findings = [
@@ -2240,7 +2256,7 @@ class ScopeProvidersOverASkipTier(unittest.TestCase):
 
     def test_planning_scope_asks_a_provider_even_at_tier_skip(self) -> None:
         self.assertEqual(
-            sd_review.review_depth(self.skip, challenge=False, scope="planning"), 1,
+            sd_review.review_depth(self.skip, challenge=False, scope="planning"), 2,
             "scope=planning earned no reviewer at tier skip. Either `review_depth`"
             " stopped honouring FLOOR_SCOPES, or `planning` left it -- and"
             " a planning review gates `planning -> ready` on a lane that now asks nobody.")
@@ -2249,7 +2265,7 @@ class ScopeProvidersOverASkipTier(unittest.TestCase):
         """The same seam, reached by the other role that uses it."""
 
         self.assertEqual(
-            sd_review.review_depth(self.skip, challenge=True, scope="worktree"), 1)  # one reader (operator 2026-11-23)
+            sd_review.review_depth(self.skip, challenge=True, scope="worktree"), 2)  # two readers (sd:12530)
 
     def test_an_ordinary_scope_at_tier_skip_asks_nobody(self) -> None:
         """The control. Without it the two above pass on a floor that is never

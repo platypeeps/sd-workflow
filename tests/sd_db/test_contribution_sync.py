@@ -1123,6 +1123,18 @@ class MergeCloses(SyncCase):
         self.assertEqual(status, "done")
         self.assertTrue(any(f"PR {URL} merged at {self.MERGE}" in note for note in notes), notes)
 
+    def test_a_parked_item_closes_by_the_status_its_park_left(self):
+        """Lead review round 3 of build/sd-3003 (sd:11275): a parked item is open, so a merge whose commit closes it
+        closes it, as the park flag left it closable; one parked from blocked keeps the block's refusal."""
+        item = self.item()
+        writes.park(self.db, item, who="operator")
+        self.assertEqual(self.merge(item)[0], "done")
+        self.setUp()
+        held = self.item()
+        writes.transition(self.db, held, "blocked", who="operator")
+        writes.park(self.db, held, who="operator")
+        self.assertIn("its status is blocked", self.kept(held))
+
     def test_a_later_sync_does_not_close_an_item_reopened_after_the_close(self):
         item = self.item()
         self.assertEqual(self.merge(item)[0], "done")
@@ -1157,7 +1169,7 @@ class MergeCloses(SyncCase):
 
     def test_an_open_followup_keeps_it_open_and_unresolved(self):
         item = self.item()
-        note = writes.add_note(self.db, item, "followup", "Check the rollout", session="operator")
+        note = writes.add_note(self.db, item, "action", "Check the rollout", session="operator")
         self.assertIn(f"open followup #{note}", self.kept(item))
         self.assertIsNone(self.db.execute("SELECT resolved_at FROM note WHERE id = ?", (note,)).fetchone()[0])
 
@@ -1202,7 +1214,7 @@ class MergeCloses(SyncCase):
         item = self.item(depends_on=[{"kind": "item", "item": prerequisite}])
         self.assertTrue(self.run_sync([URL]).ok)
         # The observer's own unblock followup holds the item like any open followup until it is resolved.
-        for (note,) in self.db.execute("SELECT id FROM note WHERE item = ? AND kind = 'followup'", (item,)).fetchall():
+        for (note,) in self.db.execute("SELECT id FROM note WHERE item = ? AND kind = 'action'", (item,)).fetchall():
             writes.resolve_note(self.db, note)
         self.db.commit()
         self.assertEqual(self.merge(item)[0], "done")

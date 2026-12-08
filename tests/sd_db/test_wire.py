@@ -711,5 +711,64 @@ class TheLog(unittest.TestCase):
                                             "3 frames, longest gap 250.0 ms, wall 12500.0 ms, before 'COMMIT'\n")
 
 
+class Interrupted(unittest.TestCase):
+    """sd:12336: the dispatch tick's alarm cut a read mid-frame; the close after it read the rest of the
+    frame as a header and raised RemoteError, which replaced the tick's own skip."""
+
+    def test_a_call_cut_mid_frame_drops_the_socket_so_close_reads_nothing(self):
+        class Alarm(BaseException):
+            pass
+
+        ours, hub = socket.socketpair()
+        self.addCleanup(hub.close)
+        with mock.patch.object(remote.Connection, "_open", lambda self: None):
+            connection = remote.Connection("127.0.0.1", 1, path=None, write=True, create=False,
+                                           busy_timeout=0, token="example")
+        connection._socket = ours  # type: ignore[assignment]  # _open is patched out
+        hub.sendall(b"\xff" * 64)  # the rest of the cut frame: no header a read could take
+        with mock.patch.object(remote, "read_frame", side_effect=Alarm), self.assertRaises(Alarm):
+            connection.execute("SELECT 1")
+        connection.close()
+        self.assertIsNone(connection._socket)
+        self.assertEqual(ours.fileno(), -1, "the cut socket is closed")
+
+    def cut(self, unit) -> None:
+        """Run `unit` on a connection whose `BEGIN IMMEDIATE` is answered and whose next read is cut; the cut
+        must reach the caller, not a closed-database error from the rollback after it (sd:12336 review)."""
+        class Alarm(BaseException):
+            pass
+
+        ours, hub = socket.socketpair()
+        self.addCleanup(hub.close)
+        self.addCleanup(ours.close)
+        with mock.patch.object(remote.Connection, "_open", lambda self: None):
+            connection = remote.Connection("127.0.0.1", 1, path=None, write=True, create=False,
+                                           busy_timeout=0, token="example")
+        connection._socket = ours  # type: ignore[assignment]  # _open is patched out
+        begun = {"ok": True, "in_transaction": True, "rowcount": -1}
+        with mock.patch.object(remote, "read_frame", side_effect=[begun, Alarm]), self.assertRaises(Alarm):
+            unit(connection)
+        self.assertFalse(connection.in_transaction, "the hub rolls back a session that closes")
+        self.assertIsNone(connection._rid)
+        connection.close()
+
+    def test_a_cut_inside_transaction_reaches_its_caller(self):
+        """database.transaction's ROLLBACK and ROLLBACK TO after the cut raised ProgrammingError instead."""
+        def unit(connection) -> None:
+            with database.transaction(connection):
+                connection.execute("INSERT INTO item(title) VALUES ('example')")
+
+        self.cut(unit)
+
+    def test_a_cut_inside_a_with_block_reaches_its_caller(self):
+        """`Connection.__exit__` rolls back; after the cut its rollback raised ProgrammingError instead."""
+        def unit(connection) -> None:
+            with connection:
+                connection.execute("BEGIN IMMEDIATE")
+                connection.execute("INSERT INTO item(title) VALUES ('example')")
+
+        self.cut(unit)
+
+
 if __name__ == "__main__":
     unittest.main()

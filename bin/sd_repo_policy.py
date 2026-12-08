@@ -56,6 +56,8 @@ ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\Z")
 #: `runtime_data`: globs of the files code reads as data, by no name, whatever their kind (sd:10906): a build's
 #: ruling round that changes one applies no reject or file ruling (`build_run.unwalked`).
 RUNTIME_DATA = "runtime_data"
+#: `base`: the branch the lane opens and merges pull requests against, when not GitHub's default (sd:12894).
+BASE = "base"
 #: Slice 2's keys (design § Slices): accepted as objects now, so a preset written for both slices declares once.
 LATER = ("ci", "release", "test", "links")
 
@@ -260,7 +262,7 @@ def problems(value: Any) -> list[str]:
     if not isinstance(value, dict):
         return [f"{where} is a JSON object, not {type(value).__name__}"]
     known = {"mode", *ACTS, MERGE, "merge_method", "issues", "issues_scope", "review", "commit_convention",
-             RUNTIME_DATA, *LATER}
+             RUNTIME_DATA, BASE, *LATER}
     extra = sorted(set(value) - known)
     found = [f"{where}: unknown key(s) {', '.join(extra)}"] if extra else []
     found += _choice(value, "mode", MODES, where)
@@ -285,6 +287,13 @@ def problems(value: Any) -> list[str]:
         found += _test_problems(value["test"], f"{where}: test")
     if "release" in value:
         found += _release_problems(value["release"], f"{where}: release")
+    if BASE in value:
+        import sd_lib  # noqa: PLC0415 -- as in git_trailers; the readers' own check (sd:12894)
+        try:
+            if sd_lib.base_of({BASE: value[BASE]}) is None:
+                found.append(f"{where}: {BASE} is a branch name such as nightly, not {value[BASE]!r}")
+        except sd_lib.ConfigError as error:
+            found.append(f"{where}: {error}")
     if RUNTIME_DATA in value and not _words(value[RUNTIME_DATA]):
         found.append(f"{where}: {RUNTIME_DATA} is a list of path globs")
     if "links" in value and not _words(value["links"]):
@@ -306,6 +315,15 @@ def owner_key(owner: str) -> str | None:
 #: `ci`, `merge`, `mode`, `issues`, `review` and the rest are read from the row by the library's own readers
 #: (`repos.repo_ci`, `policy_merge`, `issues_policy`, ...); a preset of them would split enqueue from the gate.
 PRESET_KEYS = ("commit_convention",)
+
+
+def preset_problems(key: str, preset: Any) -> list[str]:
+    """What an owner preset row refuses on its own (sd:11412): an object of `PRESET_KEYS` that `problems` accepts."""
+    if not isinstance(preset, dict) or not preset:
+        return [f"{key} is a JSON object with at least one key"]
+    found = [f"{key} holds {name}; a preset holds only {', '.join(PRESET_KEYS)} (sd:11412)"
+             for name in sorted(set(preset) - set(PRESET_KEYS))]
+    return found or problems(preset)
 
 
 def with_preset(preset: dict | None, value: dict | None) -> dict | None:

@@ -49,6 +49,10 @@ wrongly, on:
     the generator is not consumed.
 """
 
+# This module reads the whole tree in under 5 s, so no changed-files fast
+# path may narrow it away (sd:12838).
+# select-tests: always-run
+
 from __future__ import annotations
 
 import ast
