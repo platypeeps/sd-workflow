@@ -256,7 +256,9 @@ before the job's TERM, which would spend a reclaim. A wait that ran out ran
 no gate: `sd-ship` refuses `gate_slot_wait`, and the runner puts the entry
 back, counts `slot_waits` on it, spends no reclaim and no retry, and stops.
 The review that cleared is kept (sd:2721) and serves the next prepare. A
-speculative gate still waiting at the run's deadline is cancelled.
+speculative gate still waiting at the run's deadline is cancelled. A
+speculative gate's slot ticket queues behind every other waiter, so it no
+longer stands ahead of the claimed entry's prepare (sd:13046).
 """
 
 from __future__ import annotations
@@ -3736,13 +3738,15 @@ def gate_run() -> Any:
 
 
 def default_gate(root: pathlib.Path, head: str, base: str) -> dict[str, Any]:
-    """`sd gate check`'s run at `head` against `base`, which leaves the receipt prepare reads."""
+    """`sd gate check`'s run at `head` against `base`, which leaves the receipt prepare reads.
+
+    It waits for its slot behind every other waiter, the claimed entry's prepare among them (sd:13046)."""
     import sd_gate_run  # noqa: PLC0415 -- the gate loads only for a speculation
     library = sd_lib.import_sd_db().module
     if library is None:
         raise LaneError("no sd_db library, so a pass would leave no receipt")
     return sd_gate_run.check_in_worktree(root, head, base=base, database=library.default_path(os.environ.get("HOME")),
-                                         run=gate_run(), slot_timeout=sd_lib.GATE_SLOT_SECONDS)
+                                         run=gate_run(), slot_timeout=sd_lib.GATE_SLOT_SECONDS, speculative=True)
 
 
 def scratch_git(tree: pathlib.Path, *args: str) -> str | None:
