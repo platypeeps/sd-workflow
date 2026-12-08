@@ -3042,15 +3042,16 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
             assert found is not None
             return found.group(0)
 
-        one = system([pr(40, "reviewers", True), pr(44, "reviewers", False)])
+        # Item 5's PR row stands in for its prepared entry, on you (sd:12787).
+        one = system([pr(5, "reviewers", True), pr(44, "reviewers", False)])
         self.assertIn('<span class="pip on" title="2 review: pull requests waiting on a review, 0 on you, 2 on reviewers,'
                       ' 1 approved">2<b class="ok">1</b></span>', one)
         self.assertIn("2 review (1 approved)", one)
         self.assertIn('aria-label="Only the 2 review rows, 1 approved"', one)
-        none = system([pr(40, "reviewers", False), pr(44, "reviewers", False)])
+        none = system([pr(5, "reviewers", False), pr(44, "reviewers", False)])
         self.assertNotIn('class="ok"', none)
         self.assertNotIn("approved", none)
-        every = system([pr(40, "reviewers", True), pr(44, "reviewers", True)])
+        every = system([pr(5, "reviewers", True), pr(44, "reviewers", True)])
         self.assertIn('<span class="pip ok" title="2 review: pull requests waiting on a review, 0 on you, 2 on reviewers,'
                       ' 2 approved">2<b class="ok">2</b></span>', every)
         mine = system([pr(40, "you", True), pr(44, "reviewers", True)])
