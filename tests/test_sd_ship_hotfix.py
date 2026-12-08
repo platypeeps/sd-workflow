@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import pathlib
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -12,6 +13,7 @@ import unittest
 from unittest.mock import patch
 
 from sd_db import connect, create_item, initialise, workflow
+from sd_db.database import Patient
 
 from tests.clean_env import clean_environment
 
@@ -52,7 +54,7 @@ class Pin(unittest.TestCase):
         self.addCleanup(os.chdir, before)
         self.database = self.tmp / "sd.db"
         initialise(self.database)
-        self.connection = connect(self.database)
+        self.connection = Patient(connect(self.database))  # as `sd-ship` holds it
         self.addCleanup(self.connection.close)
         self.item = create_item(self.connection, kind="task", title="Lane fix", status="in_progress")
         self.environ = {"XDG_STATE_HOME": str(self.tmp / "state"), "HOME": str(self.tmp)}
@@ -136,14 +138,66 @@ class Pin(unittest.TestCase):
         self.record_for = ("c" * 40, self.item)
         self.refused("the pin record names commit " + "c" * 40)
 
-    def test_a_mark_that_failed_after_the_pin_is_set_by_the_next_pin(self):
+    def failing_mark(self, error: Exception):
+        """`edit_item` that fails once the refresh ran, as the real mark after the pin; the dry runs before pass."""
         real = workflow.edit_item
-        with patch.object(workflow, "edit_item", side_effect=workflow.WorkflowError("database locked")):
-            self.assertEqual(self.refused("was not marked super").workflow["blocker"]["code"], "hotfix_mark_failed")
-        with patch.object(workflow, "edit_item", real):
-            self.pin()
+
+        def edit(*args, **kwargs):
+            if any(call[0] == "sync" for call in self.calls[self.before:]):
+                raise error
+            return real(*args, **kwargs)
+        self.before = len(self.calls)
+        return patch.object(workflow, "edit_item", edit)
+
+    def test_a_mark_that_failed_after_the_pin_is_set_by_the_next_pin(self):
+        """Whatever fails the mark once the hub moved, the refusal says the hub is pinned, and a second pin sets
+        the mark: a workflow refusal, a database error, a hub that stopped answering."""
+        for error in (workflow.WorkflowError("item changed"), sqlite3.OperationalError("database is locked"),
+                      OSError("the hub did not answer")):
+            with self.subTest(error=error), self.failing_mark(error):
+                refusal = self.refused(f"the hub is pinned at {self.head}, but sd:{self.item} was not marked super")
+                self.assertEqual(refusal.workflow["blocker"]["code"], "hotfix_mark_failed")
+        self.pin()
         self.assertEqual(self.mark(), "super")
-        self.assertEqual([call for call in self.calls if call[0] == "sync"], [("sync", self.head, self.item)] * 2)
+        self.assertEqual([call for call in self.calls if call[0] == "sync"], [("sync", self.head, self.item)] * 4)
+
+    def test_a_recurring_item_the_edit_refuses_refuses_before_any_check_or_pin(self):
+        """The mark is asked of the real edit, so a refusal no copy of its rules names still moves nothing: every
+        edit of a recurring item with no due date is refused (`workflow._recurring`)."""
+        self.connection.execute("UPDATE item SET recurrence = 'FREQ=WEEKLY', due = NULL WHERE id = ?", (self.item,))
+        self.connection.commit()
+        refusal = self.refused("a recurring item needs a due date")
+        self.assertIn("nothing moved", str(refusal))
+        self.assertEqual(self.calls, [], "no review, gate or refresh ran")
+
+    def test_an_item_that_changed_during_the_gate_refuses_before_the_pin(self):
+        """The item is read again once the gate passed: one closed or reclassified meanwhile moves nothing."""
+        for change, said in (("status = 'done'", "is done"), ("status = 'planning', kind = 'idea'", "idea items")):
+            self.calls.clear()
+            self.connection.execute("UPDATE item SET status = 'in_progress', kind = 'task' WHERE id = ?", (self.item,))
+            self.connection.commit()
+
+            def gate(root, head, database, change=change):
+                self.connection.execute(f"UPDATE item SET {change} WHERE id = ?", (self.item,))
+                self.connection.commit()
+                return self.gate(root, head, database)
+            with self.subTest(change=change), patch.object(sd_ship_hotfix, "head_gate", gate):
+                self.assertIn("nothing moved", str(self.refused(said)))
+                self.assertEqual([call[0] for call in self.calls], ["review", "gate"], "no refresh ran")
+
+    def test_the_dry_runs_of_the_mark_write_nothing(self):
+        """A pin refused after its dry run leaves the item as it was: no mark, no note, the same revision."""
+        before = workflow.item_state(self.connection, self.item)
+        self.gated = {"status": "failure", "summary": "make check failed"}
+        self.refused("the gate did not pass")
+        after = workflow.item_state(self.connection, self.item)
+        self.assertEqual((after["revision"], len(after["notes"])), (before["revision"], len(before["notes"])))
+        self.assertFalse(self.connection.in_transaction)
+
+    def test_a_user_name_that_does_not_read_refuses_before_any_check_or_pin(self):
+        with patch.object(sd_ship_hotfix.getpass, "getuser", side_effect=KeyError("uid")):
+            self.assertIn("nothing moved", str(self.refused("the user's name does not read")))
+        self.assertEqual(self.calls, [])
 
     def test_an_item_the_mark_would_refuse_refuses_before_any_check_or_pin(self):
         """Every row the super mark refuses is refused before the hub moves, so no pin is left locking out the

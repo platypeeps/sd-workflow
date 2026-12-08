@@ -5,6 +5,8 @@ worktree, on its branch. It reads the head once and binds every step to that
 sha, so a branch that moves meanwhile changes nothing it checks or pins:
 
 1. the checkout is the pack this `sd-ship` runs from: only the pack is pinned;
+   the item is open and takes the super mark (`refuse_unmarkable`, a dry run
+   of the real edit), asked here and again just before step 5;
 2. the head changes no `lib/sd_db` `.py` or `.sql` file against origin/main:
    a schema move cannot be undone by moving the checkout back, and a hub on
    another sd_db build refuses its satellites (`repo-sync.sh` refuses it too);
@@ -21,8 +23,10 @@ sha, so a branch that moves meanwhile changes nothing it checks or pins:
    naming the commit.
 
 A failure before step 5 moves nothing. One at step 5 leaves what refresh's
-rollback point leaves. One at step 6 leaves the pin live with no mark: the pin
-again keeps the record (and its start) and sets the mark. The system script
+rollback point leaves. One at step 6, which the dry run just before step 5
+leaves to a fault of the moment (a locked database, a hub that stopped
+answering), leaves the pin live with no mark and says so: the pin again keeps
+the record (and its start) and sets the mark. The system script
 returns the hub to main when the item's lane entry merges or is cancelled, or
 24 h after the pin.
 """
@@ -34,6 +38,7 @@ import os
 import pathlib
 import re
 import signal
+import sqlite3
 import subprocess
 from typing import Any, Mapping
 
@@ -116,10 +121,39 @@ def sync(head: str, item: int, environ: Mapping[str, str]) -> tuple[int | None, 
     return child.returncode, output[-4000:]
 
 
-def pin_subject(connection: Any, item: Any) -> tuple[pathlib.Path, str, str, str]:
-    """The checkout, its `owner/name`, branch and head; refused unless it is this pack, on a branch, for an open item."""
-    import sd_db.workflow as workflow  # noqa: PLC0415 -- imported by `sd-ship` before this runs
+class DryRun(Exception):
+    """Ends `refuse_unmarkable`'s transaction, so the edit it tried is rolled back."""
 
+
+def refuse_unmarkable(connection: Any, item: Any, head: str, who: str) -> None:
+    """Refuse unless the super mark would be written on `item` now; nothing is written.
+
+    The mark comes after the hub moves, and a pin for an item it refuses would stand until its return, refusing
+    the intended item's pin meanwhile. So the real `edit_item` is asked, in a transaction rolled back: every row
+    it refuses is refused here, with no copy of its rules to fall behind them. A done item is refused too: the pin
+    returns when its lane entry lands. `pin` asks first, and again once the gate passed, just before the refresh.
+    """
+    import sd_db.workflow as workflow  # noqa: PLC0415 -- imported by `sd-ship` before this runs
+    from sd_db.database import transaction  # noqa: PLC0415
+
+    row = connection.execute("SELECT status FROM item WHERE id = ?", (item,)).fetchone() if workflow.is_item_id(
+        item) else None
+    why = "it names no item" if row is None else "it is done" if row["status"] == "done" else None
+    if why is None:
+        try:
+            with transaction(connection):
+                workflow.edit_item(connection, item, {workflow.HOTFIX: "super"}, who=who, pinned=head)
+                raise DryRun
+        except DryRun:
+            return
+        except workflow.WorkflowError as error:
+            why = str(error)
+    raise refuse(f"sd:{item} cannot be marked super: {why}; nothing moved",
+                 "Name the open task, followup or work item the branch delivers.")
+
+
+def pin_subject() -> tuple[pathlib.Path, str, str, str]:
+    """The checkout, its `owner/name`, branch and head; refused unless it is this pack, on a branch."""
     root = sd_lib.repo_root(None)
     found = None if root is None else sd_lib.github_head(root)
     if root is None or found is None:
@@ -134,15 +168,6 @@ def pin_subject(connection: Any, item: Any) -> tuple[pathlib.Path, str, str, str
     if not branch:
         raise refuse("HEAD is detached; the review a pin needs is recorded for a branch",
                      "Run it in the item's worktree, on its branch.")
-    row = connection.execute("SELECT id, kind, status, fields FROM item WHERE id = ?", (item,)).fetchone() if (
-        workflow.is_item_id(item)) else None
-    if row is None or row["status"] == "done":
-        raise refuse(f"sd:{item} {'is done' if row else 'names no item'}; a pin returns when its lane entry "
-                     "lands, so it needs an open item; nothing moved", "Name the open item the branch delivers.")
-    # The mark comes after the hub moves: a row it would refuse is refused here, before any pin locks out another.
-    if why := workflow.hotfix_refusal(row):
-        raise refuse(f"sd:{item} cannot be marked super: {why}; nothing moved",
-                     "Name the open task, followup or work item the branch delivers.")
     return root, f"{owner}/{name}", branch, head
 
 
@@ -194,14 +219,22 @@ def pin_hub(head: str, item: int, environ: Mapping[str, str]) -> dict[str, str]:
 def pin(connection: Any, item: Any, database: pathlib.Path, environ: Mapping[str, str] | None = None) -> dict:
     """Check the prerequisites at the head, pin the hub to it, then mark the item `super`; the result object."""
     import sd_db.workflow as workflow  # noqa: PLC0415 -- imported by `sd-ship` before this runs
+    from sd_db.errors import SdDbError  # noqa: PLC0415
 
     environ = os.environ if environ is None else environ
-    root, repository, branch, head = pin_subject(connection, item)
+    try:
+        who = getpass.getuser()  # read before anything moves: the mark names who set it
+    except (KeyError, OSError) as error:
+        raise refuse(f"the user's name does not read ({error!r}), and the mark's note names it; nothing moved",
+                     "Run it as a user the system names.") from None
+    root, repository, branch, head = pin_subject()
+    refuse_unmarkable(connection, item, head, who)
     why, summary = pin_prerequisites(connection, root, repository, branch, head, database)
+    refuse_unmarkable(connection, item, head, who)  # the gate may have run for long: the item is read again
     record = pin_hub(head, item, environ)
     try:
-        state = workflow.edit_item(connection, item, {workflow.HOTFIX: "super"}, who=getpass.getuser(), pinned=head)
-    except workflow.WorkflowError as error:
+        state = workflow.edit_item(connection, item, {workflow.HOTFIX: "super"}, who=who, pinned=head)
+    except (SdDbError, sqlite3.Error, OSError) as error:  # whatever failed it, the hub is pinned: say so
         raise Refusal(f"the hub is pinned at {head}, but sd:{item} was not marked super: {error}",
                       code="hotfix_mark_failed", boundary="runtime", state="retryable_failure",
                       next_action="Pin again: refresh keeps the live pin and its start, and the mark is set.") from None
