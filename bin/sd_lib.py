@@ -1629,10 +1629,9 @@ def owner_policy(connection: Any, path: str, value: dict | None) -> dict | None:
         raise ConfigError(f"{key} is not JSON: {error}") from None
     if not isinstance(preset, dict):
         raise ConfigError(f"{key} is not a JSON object")
-    found = [f"{key} holds {name}; a preset holds only {', '.join(policy.PRESET_KEYS)} (sd:11412)"
-             for name in sorted(set(preset) - set(policy.PRESET_KEYS))]
+    found = policy.preset_problems(key, preset)
     merged = policy.with_preset(preset, value)
-    found = found or policy.problems(preset) or policy.problems(merged)
+    found = found or policy.problems(merged)
     if found:
         raise ConfigError(f"{key} over this repository's policy: " + "; ".join(found))
     return merged

@@ -125,8 +125,10 @@ class TheTabs(unittest.TestCase):
                 self.assertNotIn(gone, page)
 
     def test_decide_has_decisions_and_scoring(self):
-        self.assertEqual(views(js("decide.js")), [("decisions", "Decisions"), ("scoring", "Scoring")])
-        self.assertEqual(panels("decide.html"), ["decisions", "scoring"])
+        # sd:11216 added Ideas and Followups beside Scoring.
+        self.assertEqual(views(js("decide.js")), [("decisions", "Decisions"), ("scoring", "Scoring"), ("ideas", "Ideas"),
+                                                  ("followups", "Followups")])
+        self.assertEqual(panels("decide.html"), ["decisions", "scoring", "ideas", "followups"])
         page = (V2 / "decide.html").read_text(encoding="utf-8")
         self.assertIn("<title>Decide · system</title>", page)
         self.assertIn('data-page="Decide"', page)

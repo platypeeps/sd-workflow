@@ -1,6 +1,6 @@
 <!doctype html>
 <!--
-  Decide (sd:5781), at /decide: what waits on a ruling, in two views. /review, the old address, is a 404
+  Decide (sd:5781), at /decide: what waits on a ruling, in four views. /review, the old address, is a 404
   since sd:11307.
   Decisions (sd:3012, Today's view until sd:5781): /api/decisions, read by decisions.js when the page opens and on Read
   again; a choice posts /api/decisions/answer. A review batch's questions (sd:3709) are not rows here: one line under the
@@ -19,7 +19,9 @@
   reviewed row's Withdraw label), each sd_db.review, the code sd-db review runs;
   a comment (n) posts the shell capture's note route on the batch as "On note #N: ...". Download reads
   /api/review/<item>/export, the lines sd-db review export writes. Nothing here is sample data.
-  Each tab counts what waits there; the rail badge is their sum (pages/decide.py).
+  Ideas and Followups (sd:11216): the queues Tasks no longer lists, from /api/tasks (decide-queue.js). Ideas shows one
+  card at a time, the oldest first, drawn by item-view.js, the item page's renderer; Followups splits I owe from Others owe me.
+  Each tab counts what waits there; the rail badge is the Decisions and Scoring sum (pages/decide.py).
 -->
 <html lang="en">
 <head>
@@ -35,6 +37,7 @@
 <link rel="stylesheet" href="/ui/annunciator-strip.css">
 <link rel="stylesheet" href="/ui/decisions.css">
 <link rel="stylesheet" href="/ui/review.css">
+<link rel="stylesheet" href="/ui/item.css">
 </head>
 <body data-page="Decide" data-scope="fleet">
 <script src="/ui/icons.js"></script>
@@ -107,12 +110,43 @@
       </table>
     </section>
   </div>
+  <div id="view-ideas" aria-label="Ideas" hidden>
+    <section aria-labelledby="ideas-h">
+      <div class="sec-head">
+        <h2 id="ideas-h">Ideas <button class="help" type="button" aria-label="Help: Ideas" data-help="&lt;b&gt;One idea at a time, the oldest first.&lt;/b&gt; &lt;b&gt;p&lt;/b&gt; promotes it to a task, &lt;b&gt;k&lt;/b&gt; parks it, &lt;b&gt;d&lt;/b&gt; declines it; each has Undo, and the next idea shows. A chip narrows to one kind. A vault row moves by its stage, on its own page.">
+          <svg class="i" aria-hidden="true"><use href="#i-circle-help"/></svg></button></h2>
+        <p class="tally" id="ideas-tally"></p>
+      </div>
+      <div id="ideas-chips"></div>
+      <div id="idea-card"><p class="why">Reading the ideas…</p></div>
+    </section>
+  </div>
+  <div id="view-followups" aria-label="Followups" hidden>
+    <section aria-labelledby="owe-h">
+      <div class="sec-head">
+        <h2 id="owe-h">I owe <button class="help" type="button" aria-label="Help: I owe" data-help="&lt;b&gt;Followups you owe, overdue first, then by due date.&lt;/b&gt; Done closes one; Snooze moves its due date a week out. Both have Undo.">
+          <svg class="i" aria-hidden="true"><use href="#i-circle-help"/></svg></button></h2>
+        <p class="tally" id="owe-tally"></p>
+      </div>
+      <div id="owe-list"><p class="why">Reading the followups…</p></div>
+    </section>
+    <section aria-labelledby="owed-h">
+      <div class="sec-head">
+        <h2 id="owed-h">Others owe me <button class="help" type="button" aria-label="Help: Others owe me" data-help="&lt;b&gt;Followups someone else owes you, the longest waited first.&lt;/b&gt; Draft nudge saves a Gmail draft and sends nothing.">
+          <svg class="i" aria-hidden="true"><use href="#i-circle-help"/></svg></button></h2>
+        <p class="tally" id="owed-tally"></p>
+      </div>
+      <div id="owed-list"></div>
+    </section>
+  </div>
 </main>
 </div>
 <script src="/ui/sections.js"></script>
 <script src="/ui/decide.js"></script>
 <script src="/ui/review.js"></script>
 <script src="/ui/decisions.js"></script>
+<script src="/ui/item-view.js"></script>
+<script src="/ui/decide-queue.js"></script>
 <script src="/ui/shell.js"></script>
 </body>
 </html>

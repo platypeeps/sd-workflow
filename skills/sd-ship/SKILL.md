@@ -124,6 +124,7 @@ The sd-workflow checkout's `WORKFLOW.md`, section **Parallel work**, is the rule
    Under a `rebase` policy, rebase onto main instead; prepare refuses `merge_method_not_allowed` before it publishes when GitHub disables the policy's merge method.
    Enqueue refuses `title_not_conventional` for a title that is not a Conventional Commits header, `<type>[(<scope>)][!]: <summary>`, with a `@commitlint/config-conventional` type.
    Enqueue refuses `head_moved` for a head the worktree or `origin/<branch>` moved past, and a docs lint failure the branch adds, before it pushes.
+   Enqueue fetches `origin/<default>` and refuses `merge_conflict`, naming the files, for a head whose merge with it conflicts (`git merge-tree`), before it pushes. It probes the commit the runner prepares: the worktree's head or catch-up on the lane host, the `origin/<branch>` tip on another, after the fast-forward merge back of a reviewed catch-up; a rebase policy is fetched but not probed. A build run hands that refusal to its builder as a fix round that spends no review round, at most twice.
    An `--associate-only` claim closes nothing.
    A body `Refs: sd:N` line names a related or partial item; the merge leaves it open.
    Record the row only after the remote confirms the merge.
@@ -164,6 +165,7 @@ They cannot waive missing depth, incomplete transport, failed checks, or changed
 Fixes still require verification on their new head.
 A rejection that still stands after one review pass is recorded with `sd-ship adjudicate` before the next fix is pushed.
 A rebuttal needs a reason a reader can check, not operator acceptance.
+From an item's 2nd blocking review round, build and lane together, `lane enqueue` refuses `no_failure_table` for a body with no failure table (step, state moved, failure, recovery, test).
 Past 3 review rounds of an item, `lane retry` and `lane enqueue` refuse `unruled_blockers` for the head a lane review blocked until each blocker is adjudicated.
 `prepare` refuses `unruled_blockers`, before any catch-up or review, at a head the lead's `sd-review --scope branch` blocked, until `sd-ship adjudicate` rules each blocker or a fix moves the head.
 Before recording dispositions, read `skills/sd-ship/references/adjudication.md` in the sd-workflow checkout.

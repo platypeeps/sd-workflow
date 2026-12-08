@@ -445,7 +445,9 @@ class TheScript(unittest.TestCase):
     def run_page(self, body, answer, search="", doc=None, prefix=""):
         script = (STAND_IN + MARKUP_JS + "\nconst mk = window.markup.html;\n" + SHELL
                   + "\nlocation.search = " + json.dumps(search) + ";\nvar DOC = " + json.dumps(doc) + ";\nANSWER = " + answer + ";\n"
-                  + "window.shell.commands.select = id => { OUT.selected = id; };\n" + prefix
+                  + "window.shell.commands.select = id => { OUT.selected = id; };\n"
+                  + "window.shell.commands.selected = () => OUT.selected == null ? undefined"
+                  + " : { id: OUT.selected, type: /^q[0-9]/.test(OUT.selected) ? 'question' : OUT.selected.split(':')[0] };\n" + prefix
                   + "var BareEl = El; El = id => { const e = BareEl(id); e.click = () => { (OUT.saved = OUT.saved || []).push(e.download); }; return e; };\n"
                   + PAGE_JS
                   + "\nvar R = {};\nconst key = k => (DOC_LISTENERS.keydown || []).forEach(f => f({ key: k, target: { matches: () => false }, preventDefault() {} }));\n"
@@ -480,6 +482,19 @@ class TheScript(unittest.TestCase):
                             prefix="var VIEW = 'decisions'; window.shell.view.current = () => VIEW;"
                                    " const view = () => document.dispatchEvent(new CustomEvent('shell:view', { detail: { id: VIEW } }));\n")
         self.assertEqual((out["R"].get("hidden"), out["R"].get("shown"), out["R"].get("left")), (None, "q10", None))
+
+    def test_scoring_takes_no_selection_another_view_holds(self):
+        """Review of sd:11216 (decide-queue.js:114, review.js:208, :405): review.js cleared the shell's selection
+        whenever /api/review settled, Read again included, and on any view change, so the Ideas card that Decide
+        shows lost its `.` and Cmd+K. Scoring now clears only a question it selected."""
+        out = self.run_page("R.loaded = OUT.selected; await window.PAGE_AGAIN.run(); await flush(); R.again = OUT.selected;"
+                            " VIEW = 'followups'; view(); R.moved = OUT.selected;"
+                            " VIEW = 'scoring'; view(); R.shown = OUT.selected; VIEW = 'ideas'; view(); R.left = OUT.selected;",
+                            "(path, body) => [200, DOC]", doc=doc_with(),
+                            prefix="var VIEW = 'ideas'; OUT.selected = 'idea:5'; window.shell.view.current = () => VIEW;"
+                                   " const view = () => document.dispatchEvent(new CustomEvent('shell:view', { detail: { id: VIEW } }));\n")
+        self.assertEqual([out["R"].get(k) for k in ("loaded", "again", "moved", "shown", "left")],
+                         ["idea:5", "idea:5", "idea:5", "q10", None])
 
     def test_a_batch_that_did_not_read_links_its_lamp_to_the_item(self):
         # sd:5298: an unknown lamp links to its evidence; for a batch that is its sd item, where the batch is filed.
@@ -689,7 +704,7 @@ class TheScript(unittest.TestCase):
         doc["questions"] = []
         out = self.run_page("R.tally = ELS.tally.html; " + self.DOWNLOAD, self.EXPORT,
                             search="?batch=11", doc=doc)
-        self.assertIsNone(out["selected"])
+        self.assertIsNone(out.get("selected"))
         self.assertIn('id="export">Download labels</button>', out["R"]["tally"])
         self.assertNotIn("disabled", out["R"]["tally"])
         self.assertEqual(out["gets"], ["/api/review", "/api/review/11/export"])

@@ -48,7 +48,7 @@ addEventListener('DOMContentLoaded', () => {
   let tasks = [], READ = null, AGES = [], ATTENTION = null;
   // pack sd:5648: whether the store takes a lead (tasks_screen._has_lead). A store before schema 41 has none, so the page
   // shows no Lead field and no Lead column, and writes no lead.
-  let LEAD = false, IDEAS = new Set();
+  let LEAD = false, IDEAS = new Set(), DECIDE = null;
   // sd:5462: a linked item the read does not list, a quiet report or one done before the week, opens in Details all the
   // same. PIN is that item: its key, and its row once its /api/tasks/<id> reading answers (details' `row`), marked with why
   // the list leaves it out. The row is kept beside `tasks`, so no view, count or filter lists it; a read that lists it ends PIN.
@@ -75,10 +75,12 @@ addEventListener('DOMContentLoaded', () => {
     : LINK === t.key && !visible().some(x => x.key === t.key) ? html`<p class="why">The view or filters hide #${t.id}; it stays selected until you pick another.</p>` : '';
   // The rows every view lists: a parked row shows only under Parked or All (sd:3012, sd:6701), and a scheduled occurrence,
   // a repeating task's next row before due minus its lead (reads.opens_on_clause, pack sd:5648), under Scheduled only.
-  // pack sd:6743: an idea kind (/api/tasks' `ideas`) shows only when Kind picks its kind or base, as the Vault view.
-  const picked = t => F.kind.has(t.kind) || (!!t.base && F.kind.has(`base:${t.base}`));
-  const work = t => !IDEAS.has(t.kind) || picked(t);
-  const listed = () => tasks.filter(t => !t.parked && !t.scheduled && work(t));
+  // sd:11216: an open idea (/api/tasks' `ideas` kinds, a vault plugin row by its base) and an open followup have their
+  // Decide tabs, so no view, scope or Kind lists them here; one line links both tabs with their counts. Done, parked or
+  // scheduled, one is Tasks' again, where Parked and Unpark, Done and Scheduled only reach it (tasks_screen.on_decide).
+  const decided = t => !!window.shell.onDecide(t, IDEAS);
+  const picked = t => F.kind.has(t.kind);
+  const listed = () => tasks.filter(t => !t.parked && !t.scheduled && !decided(t));
   let PARKED = 'open';
   const scoped = t => t.parked ? window.shell.aside.shows(PARKED, true)
     : window.shell.aside.shows(PARKED, false) && !!t.scheduled === F.active.has('scheduled');
@@ -143,8 +145,9 @@ addEventListener('DOMContentLoaded', () => {
   const dueBucket = t => t.overdue || (t.due && days(t) < 0) ? 'overdue' : !t.due ? 'none' : withinWeek(t) ? 'week' : 'later';
   const DUE_OPTS = [['overdue', 'overdue'], ['week', '≤ 7 days'], ['later', 'later'], ['none', 'no due']];
   function renderFilters() {
-    const repos = [...new Set(tasks.map(t => t.repo))].sort(), kinds = [...new Set(tasks.map(t => t.kind))].sort();
-    const bases = [...new Set(tasks.map(t => t.base).filter(Boolean))].sort();
+    // An old ?base= named a vault view Tasks no longer has: it filters nothing.
+    [...F.kind].forEach(v => { if (v.startsWith('base:')) F.kind.delete(v); });
+    const repos = [...new Set(tasks.map(t => t.repo))].sort(), kinds = [...new Set(tasks.filter(t => !decided(t)).map(t => t.kind))].sort();
     // build (sd:3441, sd:5064, sd:5158): every filter is a dropdown (shell.list.pick), one value or All, and Repo a menu of
     // checkboxes, any repos at once; the active-filter chips under them are the only chips. Values the address names that no
     // row has are options too, and more than one (?p=1,2) shows as a count until one is picked. Each option is [value, label];
@@ -152,8 +155,8 @@ addEventListener('DOMContentLoaded', () => {
     const combo = (key, name, opts, help, all = 'All', multi = false) => window.shell.list.pick(key, name,
       [...new Map([...opts, ...[...F[key]].map(v => [v, fvalue(key, v)])])], F[key], { all, help, multi });
     const same = vs => vs.map(v => [v, v]);
-    // sd:5644: one Kind filter. A plugin kind (the row's base: lead, blog-idea…) is a `base:` value after the item kinds.
-    put(document.getElementById('filters'), html`${combo('kind', 'Kind', [...same(kinds), ...bases.map(b => [`base:${b}`, kindWord(`base:${b}`)])])}${combo('repo', 'Repo', same(repos), '', 'All', true)}${
+    // sd:5644: one Kind filter; sd:11216: it offers no idea, plugin or followup kind, as Decide lists those.
+    put(document.getElementById('filters'), html`${combo('kind', 'Kind', same(kinds))}${combo('repo', 'Repo', same(repos), '', 'All', true)}${
       combo('p', 'Priority', [['1', 'P1'], ['2', 'P2'], ['3', 'P3'], ['4', 'P4'], ['', 'unset']].map(([v, l]) => [v || 'unset', l]))}${
       combo('due', 'Due', DUE_OPTS, html`<button class="help" type="button" aria-label="Help: due filter" data-help="Buckets count from today. <b>≤ 7 days</b> is the same window the matrix calls urgent. An old link may name two buckets; they widen the view, and filters narrow it.">${ICON('circle-help')}</button>`)}${
       combo('age', 'In status', AGES.map(a => [a.key, a.label]), html`<button class="help" type="button" aria-label="Help: in status filter" data-help="Days since the task last changed status, in the buckets the Progress histogram counts. A bar there opens its bucket here.">${ICON('circle-help')}</button>`)}${
@@ -170,8 +173,7 @@ addEventListener('DOMContentLoaded', () => {
   }
   // Active filters above the list (shell.list, sd:2682): one chip per value, keyed field:value, and one for the text.
   const FNAME = { kind: 'Kind', repo: 'Repo', p: 'Priority', due: 'Due', status: 'Status', age: 'In status', active: 'Scope' };
-  const kindWord = v => (v.startsWith('base:') ? `${v.slice(5)} (plugin kind)` : v);
-  const fvalue = (k, v) => k === 'kind' ? kindWord(v) : k === 'p' ? (v && v !== 'unset' ? 'P' + v : 'unset') : k === 'due' ? DUE_OPTS.find(o => o[0] === v)?.[1] || v : k === 'status' ? slabel(v)
+  const fvalue = (k, v) => k === 'kind' ? v : k === 'p' ? (v && v !== 'unset' ? 'P' + v : 'unset') : k === 'due' ? DUE_OPTS.find(o => o[0] === v)?.[1] || v : k === 'status' ? slabel(v)
     : k === 'age' ? AGES.find(a => a.key === v)?.label || v : k === 'active' ? ({ scheduled: 'Scheduled only', done: 'Open and done' }[v] || 'Open only') : v;
   const activeFilters = () => [...FKEYS.flatMap(k => [...F[k]].map(v => ({ key: `${k}:${v}`, label: `${FNAME[k]}: ${fvalue(k, v)}` }))), ...(typed() ? [{ key: 'q', label: `Text: ${typed()}` }] : [])];
   document.getElementById('filters').addEventListener('click', e => {
@@ -194,7 +196,7 @@ addEventListener('DOMContentLoaded', () => {
   // A #id names one task, as the preview and Enter take it: #904 never lists #9040 (review of sd:9309).
   const matches = t => { const id = Q.match(/^#(\d+)$/); return id ? String(t.id) === id[1] : words(t).includes(Q); };
   const words = t => `#${t.id} ${t.title} ${t.repo} ${slabel(shown(t))} ${t.kind} ${t.stage || ''}`.toLowerCase();
-  const passes = t => (!F.kind.size || picked(t)) && work(t) && (!F.repo.size || F.repo.has(t.repo)) && (!F.p.size || F.p.has(t.p ? String(t.p) : 'unset')) && (!F.due.size || F.due.has(dueBucket(t)))
+  const passes = t => (!F.kind.size || picked(t)) && !decided(t) && (!F.repo.size || F.repo.has(t.repo)) && (!F.p.size || F.p.has(t.p ? String(t.p) : 'unset')) && (!F.due.size || F.due.has(dueBucket(t)))
     && (!F.status.size || F.status.has(shown(t))) && (!F.age.size || F.age.has(t.age)) && (!F.active.has('1') || t.status !== 'done') && scoped(t) && inPlace(t) && (!Q || matches(t))
     && (PQ === null || String(t.p) === String(PQ));
   const visible = () => tasks.filter(passes);
@@ -509,7 +511,13 @@ addEventListener('DOMContentLoaded', () => {
   };
   // How to move a card, in the help line under the board or the matrix (sd:5733); the view text says what the view is.
   const HOW = { board: 'Drag a card, or select it and press 1–5 or use Move to.', matrix: 'Drag a card, or select it and press 1–4.' };
+  // sd:11216: where the ideas and followups went, with what waits on each Decide tab; no line when neither waits.
+  function decideLink() {
+    const n = DECIDE || { ideas: 0, followups: 0 };
+    put(document.getElementById('decide-link'), n.ideas || n.followups ? html`Ideas and followups are on Decide: <a href="/decide#view=ideas">Ideas ${n.ideas}</a> · <a href="/decide#view=followups">Followups ${n.followups}</a>` : html``);
+  }
   function subhead() {
+    decideLink();
     const parked = tasks.filter(t => t.parked).length, scheduled = tasks.filter(t => !t.parked && t.scheduled).length;
     // Without a readable realm list (dashboard.realms) every repo row sits in Personal; a realm view says why (sd:5064).
     const why = REALMS && !['hoa', 'home', 'all'].includes(place()) && !['read', 'partial'].includes(REALMS.state)
@@ -544,11 +552,9 @@ addEventListener('DOMContentLoaded', () => {
   function readFilterURL() {
     const q = new URLSearchParams(location.search);
     FKEYS.forEach(key => (q.get(key) || '').split(',').filter(Boolean).forEach(v => F[key].add(v)));
-    // An older address's ?base= is Kind's plugin kinds now (sd:5644).
-    (q.get('base') || '').split(',').filter(Boolean).forEach(v => F.kind.add(`base:${v}`));
     // An age v1 would not accept is dropped, as v1 dropped it; active takes 1 only, as v1's ?active=1 did.
     [...F.age].forEach(v => { if (!AGES.some(a => a.key === v)) F.age.delete(v); });
-    // ?parked=1 or all picks Parked or All (sd:6701); sd:5643's ?active=parked is Parked too.
+    // ?parked=1 picks Parked (sd:6701); sd:5643's ?active=parked is Parked too.
     PARKED = window.shell.aside.mode('parked', q);
     if (F.active.delete('parked')) PARKED = 'aside';
     if (q.get('done') === '1') F.active.add('done');
@@ -683,7 +689,7 @@ addEventListener('DOMContentLoaded', () => {
   }
   const reading = shell.read({
     source: '/api/tasks', what: 'the tasks',
-    adopt: doc => { tasks = doc.rows.map(TD.shape); READ = doc.read; LEAD = !!doc.lead; IDEAS = new Set(doc.ideas || []); AGES = doc.ages || []; ATTENTION = doc.attention || null; REALMS = doc.realms || null; SWEEPS = doc.sweeps || null;
+    adopt: doc => { tasks = doc.rows.map(TD.shape); READ = doc.read; LEAD = !!doc.lead; IDEAS = new Set(doc.ideas || []); DECIDE = doc.decide || null; AGES = doc.ages || []; ATTENTION = doc.attention || null; REALMS = doc.realms || null; SWEEPS = doc.sweeps || null;
       // While a sweep runs, Tasks reads again every SWEEP_POLL ms, so its words follow the run to its end.
       if (!sweepTimer && Object.values(SWEEPS || {}).some(w => w.running)) sweepTimer = setTimeout(() => { sweepTimer = 0; reread(); }, SWEEP_POLL);
       // A row read at another revision than its cached Details changed elsewhere: they are read again (review 2026-10-12).

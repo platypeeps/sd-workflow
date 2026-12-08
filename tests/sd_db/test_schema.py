@@ -1112,5 +1112,152 @@ class TheAdvisoryRefs(SchemaCase):
         self.assertEqual(schema_version(raw), 52)
 
 
+#: A column's enum: `CHECK (col IN (...))`, or `col IS NULL OR col IN (...)`.
+ENUM_CHECK = re.compile(r"CHECK\s*\(\s*(?:(\w+)\s+IS\s+NULL\s+OR\s+)?(\w+)\s+IN\s*\(([^()]*)\)", re.IGNORECASE)
+ENUM_VALUE = re.compile(r"'((?:[^']|'')*)'|(-?\d+)")
+
+
+def documented_reverse(text):
+    """The hand-run reverse a migration file documents: its `--   ` lines."""
+
+    return "\n".join(line[len("--   "):] for line in text.splitlines() if line.startswith("--   "))
+
+
+def enums(sql):
+    """Each column's CHECK enum in a table's `CREATE` text, as {column: [values]}."""
+
+    found: dict[str, list[str | int]] = {}
+    for match in ENUM_CHECK.finditer(sql):
+        values = [int(value.group(2)) if value.group(1) is None else value.group(1).replace("''", "'")
+                  for value in ENUM_VALUE.finditer(match.group(3))]
+        found.setdefault(match.group(2), []).extend(values)
+    return found
+
+
+def seed_every_enum(raw):
+    """Every value of each table's CHECK enums, in as many rows as the widest, parents first.
+
+    A NOT NULL column with no default and no enum takes a JSON string unique
+    to its row (it passes `json_valid` and a UNIQUE key); a foreign key takes
+    its parent's rows in turn; any other nullable column stays NULL."""
+
+    tables = [name for (name,) in raw.execute(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")]
+    parents = {name: {row[2] for row in raw.execute(f'PRAGMA foreign_key_list("{name}")')} - {name}
+               for name in tables}
+    checks = {name: enums(raw.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?",
+                                      (name,)).fetchone()[0]) for name in tables}
+    # As many rows in every table as the widest enum, so a child whose key is
+    # unique has a parent row for each of its own.
+    width = max(len(choices) for values in checks.values() for choices in values.values())
+    seeded: list[str] = []
+    while len(seeded) < len(tables):
+        ready = [name for name in tables if name not in seeded and parents[name] <= set(seeded)]
+        if not ready:
+            raise AssertionError(f"foreign keys form a cycle among {sorted(set(tables) - set(seeded))}")
+        seeded.extend(ready)
+    for name in seeded:
+        columns = raw.execute(f'PRAGMA table_info("{name}")').fetchall()
+        keys = {row[3]: (row[2], row[4]) for row in raw.execute(f'PRAGMA foreign_key_list("{name}")')}
+        values = checks[name]
+        for index in range(width):
+            row = {}
+            for _cid, column, kind, notnull, default, primary in columns:
+                if primary and kind.upper() == "INTEGER":
+                    continue
+                if column in values:
+                    row[column] = values[column][index % len(values[column])]
+                elif column in keys and keys[column][0] != name:
+                    parent, target = keys[column]
+                    target = target or "rowid"
+                    choices = [value for (value,) in raw.execute(f'SELECT "{target}" FROM "{parent}" ORDER BY rowid')]
+                    row[column] = choices[index % len(choices)]
+                elif (notnull or primary) and default is None:
+                    row[column] = 1 if kind.upper() in ("INTEGER", "REAL") else f'"{column}-{index}"'
+            names = ", ".join(f'"{column}"' for column in row)
+            raw.execute(f'INSERT INTO "{name}" ({names}) VALUES ({", ".join("?" * len(row))})', list(row.values()))
+    raw.commit()
+
+
+def every_row(raw):
+    """Each table's columns and rows, in a stable order."""
+
+    tables = [name for (name,) in raw.execute(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")]
+    return {name: ([row[1] for row in raw.execute(f'PRAGMA table_info("{name}")')],
+                   sorted(raw.execute(f'SELECT * FROM "{name}"').fetchall(), key=repr))
+            for name in tables}
+
+
+def table_shapes(raw):
+    """Each table's columns, as `PRAGMA table_info` gives them."""
+
+    return {name: raw.execute(f'PRAGMA table_info("{name}")').fetchall() for (name,) in raw.execute(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")}
+
+
+class TheDocumentedReverses(SchemaCase):
+    """sd:12841. About twelve review rounds found a hand-run reverse, kept
+    as SQL comments, that had never run (054 three times, 052, 055, 057).
+    Every migration that documents one runs it here: forward from a store
+    seeded with every CHECK enum value, the reverse, then forward again.
+    The reverse must reach the file before, with every row passing its
+    CHECKs and foreign keys, and the second forward must leave the rows the
+    first one did."""
+
+    def reversible(self):
+        return [(version, documented_reverse(path.read_text(encoding="utf-8")))
+                for version, path in schema_module.migrations()
+                if documented_reverse(path.read_text(encoding="utf-8"))]
+
+    def round_trip(self, version, reverse):
+        """Forward, reverse, forward from a seeded store; each step's evidence."""
+
+        self.migrate_through(version - 1)
+        raw = sqlite3.connect(self.path, isolation_level=None)
+        self.addCleanup(raw.close)
+        seed_every_enum(raw)
+        before = table_shapes(raw)
+        self.assertEqual(self.migrate_through(version).applied, [version])
+        forward = every_row(raw)
+        raw.executescript(reverse)
+        self.assertEqual(schema_version(raw), version - 1, "the reverse left the version")
+        self.assertEqual(table_shapes(raw), before, "the reverse left another table shape")
+        self.assertEqual(raw.execute("PRAGMA integrity_check").fetchall(), [("ok",)],
+                         "a row breaks a CHECK the reverse restored")
+        self.assertEqual(raw.execute("PRAGMA foreign_key_check").fetchall(), [])
+        self.assertEqual(self.migrate_through(version).applied, [version])
+        self.assertEqual(every_row(raw), forward, "forward, reverse, forward moved a row")
+
+    def test_the_seed_holds_every_enum_value(self):
+        """A seed that missed a value would leave its rows untested."""
+
+        self.migrate_through(SCHEMA_VERSION)
+        raw = sqlite3.connect(self.path)
+        self.addCleanup(raw.close)
+        seed_every_enum(raw)
+        for (name, sql) in raw.execute(
+                "SELECT name, sql FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").fetchall():
+            for column, choices in enums(sql).items():
+                with self.subTest(table=name, column=column):
+                    held = {value for (value,) in raw.execute(f'SELECT DISTINCT "{column}" FROM "{name}"')}
+                    self.assertLessEqual(set(choices), held)
+
+    def test_every_documented_reverse_runs_forward_reverse_forward(self):
+        reversible = self.reversible()
+        self.assertGreaterEqual(len(reversible), 6, "a reverse stopped being found")
+        for version, reverse in reversible:
+            with self.subTest(version=version):
+                self.setUp()
+                self.round_trip(version, reverse)
+
+    def test_a_reverse_that_leaves_rows_its_check_refuses_fails(self):
+        version, reverse = 56, dict(self.reversible())[56]
+        broken = "\n".join(line for line in reverse.splitlines() if not line.startswith("UPDATE note"))
+        self.assertNotEqual(broken, reverse)
+        with self.assertRaisesRegex(AssertionError, "a row breaks a CHECK the reverse restored"):
+            self.round_trip(version, broken)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -34,11 +34,11 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     lane: ['Lane', 'git-merge', '/today#view=queue', 'Queue'], reports: ['Reports', 'file-text', '/reports', 'Reports'], mail: ['Mail', 'mail', '', ''], tasks: ['Tasks', 'list-checks', '/tasks', 'Tasks'], briefs: ['Briefs', 'book-open', '/briefs', 'Briefs'],
     queues: ['Decision queues', 'inbox', '', ''] };
   const TYPE = { job: 'job', pr: 'pull request', ahead: 'repo', dirty: 'repo', pinned: 'repo', worktree: 'sessions', dark: 'collector', item: 'work item',
-    report: 'report', mail: 'mail thread', lane: 'lane entry', brief: 'brief', flaky: 'flaky head', group: 'group', triage: 'decision queues' };
+    report: 'report', mail: 'mail thread', lane: 'lane entry', flaky: 'flaky head', group: 'group', triage: 'decision queues' };
   const KIND = { job: 'Job', pr: 'Pull request', ahead: 'Repo', dirty: 'Repo', pinned: 'Repo', worktree: 'Sessions', dark: 'Collector', item: 'Work item',
-    report: 'Report', mail: 'Mail', lane: 'Lane entry', brief: 'Brief', flaky: 'Flaky head', group: 'Group', triage: 'Decision queues' };
+    report: 'Report', mail: 'Mail', lane: 'Lane entry', flaky: 'Flaky head', group: 'Group', triage: 'Decision queues' };
   // A group row's command type: the briefs and the flaky heads (pack sd:7663) have their own acts; the rest are work items.
-  const GROUP = { 'group:briefs': 'brief group', 'group:flaky': 'flaky group' };
+  const GROUP = { 'group:flaky': 'flaky group' };
   // The intents (sd:5921): views over the one list, not tabs. Each says which rows it keeps.
   const INTENTS = [['fix', 'Fix', r => r.band === 'broken'], ['reply', 'Reply', r => ['reports', 'mail', 'pulls'].includes(r.lamp)],
     ['ship', 'Ship', r => r.kind === 'lane' || r.id === 'group:ready' || r.state === 'ready_to_send'], ['read', 'Read', r => r.source === 'briefs']];
@@ -141,9 +141,6 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
       <dl><dt>Repo</dt><dd>${r.repo}</dd><dt>Head</dt><dd>${r.head.slice(0, 12)}</dd>
         <dt>Gate failed</dt><dd>${r.failed.map(t => `${day(t)} ${hm(t)} UTC`).join(' · ')}</dd><dt>Passed</dt><dd>${day(r.passed)} ${hm(r.passed)} UTC · ${r.status}</dd></dl>
       <p class="why">The gate failed at this head, then passed at it with no new commit: a test that fails by chance. No store names the test.</p>${act}`;
-    if (r.kind === 'brief') return html`${head}<h2>${r.subj}</h2>
-      <dl><dt>Day</dt><dd>${r.day}</dd><dt>Series</dt><dd>${r.src}</dd><dt>Words</dt><dd>${r.words}</dd></dl>
-      <h3>Body · first lines</h3><div class="mailbody">${r.lead || ''}</div>${act}`;
     if (r.kind === 'item') return html`${head}<h2><a href="${shell.itemHref(r.item)}">${r.what}</a></h2>
       <dl><dt>Status</dt><dd>${r.state}</dd><dt>Due</dt><dd>${r.due || html`<span class="ph">none</span>`}</dd>
         ${r.repo ? html`<dt>Repo</dt><dd>${r.repo}</dd>` : ''}${r.item_kind ? html`<dt>Kind</dt><dd>${r.item_kind}</dd>` : ''}<dt>Id</dt><dd>sd:${r.item}</dd></dl>${act}`;
@@ -1413,12 +1410,6 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
         when: o => o.runnerMerge !== 'manual' ? 'this repo merges automatically, so it needs no approval' : true, run: o => lane('approve')(o).then(() => `Approved · sd:${o.item}`) },
       { id: 'today.lane.queue', on: 'lane entry', label: 'Open in Queue', does: 'Opens its repo in the Queue view, where Cancel is.', key: 'q', risk: 'safe', executes: false,
         cli: o => `sd-ship -C ${o.repoPath} lane list`, run: o => { qOpen = repoKey(o.repoKey); qReveal(qOpen); shell.view.show('queue'); queueView(); return 'Queue opens'; } },
-      // A new brief: Seen is the Today snooze held until the brief changes (sd:5752), the mark the place pages read too.
-      { id: 'today.brief.seen', on: 'brief', label: 'Seen', does: 'Hides the brief from Today until its text grows.', key: 's', icon: 'eye', risk: 'safe', bulk: true, primary: () => true,
-        cli: () => 'no sd verb: the dashboard writes the snooze (POST /api/snooze)',
-        run: o => post('/api/snooze', { page: 'today', row: o.id, until: o.until, seen: o.seen }).then(() => `Seen · ${o.label}`) },
-      { id: 'today.brief.read', on: 'brief', label: 'Read', does: 'Opens the brief on Tasks.', key: 'o', risk: 'safe', executes: false,
-        cli: o => `sd task show ${o.item}`, run: o => shell.openItem(o.item) },
       // A group row (sd:5921): one act for every member.
       { id: 'today.group.triage', on: 'item group', label: 'Triage', does: 'Opens Tasks on the past-due items, every realm.', key: 't', icon: 'list-checks', risk: 'safe', executes: false,
         primary: o => o.group === 'group:late', when: o => o.group === 'group:late' || 'only the past-due group triages',
@@ -1461,12 +1452,6 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
       FIXES[5],
       { id: 'today.landed.open', on: 'delivered item', label: 'Open item', does: 'Opens the item on Tasks.', key: 'o', icon: 'arrow-up-right', risk: 'safe', executes: false, primary: () => true,
         cli: o => `sd task show ${o.item}`, run: o => shell.openItem(o.item) },
-      { id: 'today.group.read', on: 'brief group', label: 'Read', does: 'Opens Briefs.', key: 'o', icon: 'book-open', risk: 'safe', executes: false, primary: () => true,
-        cli: () => 'sd reports brief list', run: go('/briefs', 'Briefs opens') },
-      { id: 'today.group.seen', on: 'brief group', label: 'Mark all seen', does: 'Marks every new brief seen, one mark each, until its text grows.', key: 's', risk: 'safe',
-        askFirst: o => o.members.length > BULK, consequence: o => `Marks ${o.members.length} briefs seen; each comes back when its text grows.`,
-        cli: () => 'no sd verb: the dashboard writes one snooze per brief (POST /api/snooze)',
-        run: o => each(o, m => ({ page: 'today', row: m.id, until: m.until, seen: m.seen })).then(() => `Seen · ${o.members.length} briefs`) },
     );
     C.register(...[...new Set([...Object.values(TYPE), 'item group'])].filter(t => t !== 'flaky head').map(brokenFix));
     // Snooze (sd:1896) on every row type that ends by time: the row leaves Today until then, and Unsnooze brings it back.
