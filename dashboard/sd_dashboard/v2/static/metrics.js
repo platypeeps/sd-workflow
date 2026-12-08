@@ -86,7 +86,7 @@ window.PAGE_VIEWS = [{ id: 'spend', label: 'Spend' }, { id: 'flow', label: 'Deli
     const sc = part('scorecard');
     if (!sc.error) sc.rows.forEach(r => put1(`sc:${r.provider}`, { type: 'provider', kind: `Provider · ${span()}`, title: r.provider, label: r.provider, p: r.provider, s: scState(r),
       revision: d.controls.revision, control: ctlProvider(r.provider),
-      facts: [['Author order', order('author', r.provider)], ['Reviewer order', order('reviewer', r.provider)], ['Author rank', r.author_rank ?? '—'], ['Reviewer rank', r.reviewer_rank ?? '—'], ['Passes', r.passes], ['Blocking', r.blocking], ['$/pass', money(r.usd_per_pass)], ['Skipped', r.fallthrough], ['State', r.enabled ? 'enabled' : `disabled: ${r.reason || '—'}`]],
+      facts: [['Author order', order('author', r.provider)], ['Reviewer order', order('reviewer', r.provider)], ['Fallback order', order('fallback', r.provider)], ['Author rank', r.author_rank ?? '—'], ['Reviewer rank', r.reviewer_rank ?? '—'], ['Passes', r.passes], ['Blocking', r.blocking], ['$/pass', money(r.usd_per_pass)], ['Skipped', r.fallthrough], ['State', r.enabled ? 'enabled' : `disabled: ${r.reason || '—'}`]],
       note: scState(r) === 'caution' ? `Asked ${r.fallthrough} times and fell through every time, ${span()}.` : '', cli: 'sd providers configure --file CONFIG.json' }));
     if (!d.observed.error) put1('observed', { kind: 'Observed activity', title: `${d.observed.since} → ${d.observed.until}`, facts: [['Requests recorded', d.observed.recorded_requests], ['Finished review attempts', d.observed.finished_review_attempts], ['Recorded deliveries', d.observed.recorded_deliveries], ['Source', 'reporting.metrics']], note: d.observed.interpretation, cli: '—' });
     const pc = part('ci');
@@ -537,7 +537,7 @@ window.PAGE_VIEWS = [{ id: 'spend', label: 'Spend' }, { id: 'flow', label: 'Deli
   function configureFields() {
     const c = DOC?.controls; if (!c || c.error) return [];
     return [{ name: 'enabled', label: 'Enabled providers, comma-separated', placeholder: c.providers.filter(p => p.enabled).map(p => p.name).join(', '), help: `Blank keeps them. Known: ${c.providers.map(p => p.name).join(', ')}.` },
-      ...['author', 'reviewer'].map(role => ({ name: role, label: `Automatic ${role} order, first choice first`, placeholder: c.orders[role].join(', '), help: 'Blank keeps it.' }))];
+      ...['author', 'reviewer', 'fallback'].map(role => ({ name: role, label: `Automatic ${role} order, first choice first`, placeholder: (c.orders[role] || []).join(', '), help: 'Blank keeps it.' }))];
   }
   function configure(o, v = {}) {
     const c = DOC.controls, known = c.providers.map(p => p.name);
@@ -545,7 +545,9 @@ window.PAGE_VIEWS = [{ id: 'spend', label: 'Spend' }, { id: 'flow', label: 'Deli
     const on = v.enabled ? names(v.enabled) : null, unknown = on ? on.filter(n => !known.includes(n)) : [];
     if (unknown.length) { const text = `${o.label} not changed: no provider ${unknown.join(', ')}; the registry names ${known.join(', ')}.`; said(o.id, 'refused', text); window.shell.toast(text); return null; }
     const enabled = on ? Object.fromEntries(known.map(n => [n, on.includes(n)])) : before.enabled;
-    const orders = { author: v.author ? names(v.author) : c.orders.author, reviewer: v.reviewer ? names(v.reviewer) : c.orders.reviewer };
+    // sd:12212: the fallback order (Scoring's Suggest labels) rides along; an older server's read has none to send.
+    const orders = { author: v.author ? names(v.author) : c.orders.author, reviewer: v.reviewer ? names(v.reviewer) : c.orders.reviewer,
+      ...(v.fallback ? { fallback: names(v.fallback) } : c.orders.fallback ? { fallback: c.orders.fallback } : {}) };
     return write(o, 'Providers configured', '/api/providers/configure', { revision: o.revision, enabled, orders },
       answer => window.shell.post('/api/providers/configure', { revision: answer.revision, ...before }));
   }

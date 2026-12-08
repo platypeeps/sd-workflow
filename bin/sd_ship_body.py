@@ -696,6 +696,16 @@ _REFS = re.compile(r"^Refs[ \t]*:(.*)$", re.IGNORECASE)
 #: The kinds a merge closes (`close_items`) and the statuses it would close from.
 _CLOSABLE_KINDS = ("work", "task", "followup")
 _OPEN_STATUSES = ("planning", "ready", "in_progress", "ready_to_send")
+
+
+def _state(row) -> str:
+    """The status a closing-set rule reads for item `row`: a parked one's, the one its park left; a park whose
+    record does not read holds as `blocked`, which the lane closes on no one's word (lead review round 3 of
+    build/sd-3003)."""
+    sd_lib.import_sd_db()  # every caller holds an sd_db connection, so this finds it
+    from sd_db import writes  # noqa: PLC0415
+    status = writes.status_under_park(row)
+    return "blocked" if status == writes.PARKED else status
 #: How `cited_sources` names a `Closes:` trailer citation; `trailer_cited` reads it back.
 TRAILER_SOURCE = "Closes trailer of commit "
 
@@ -971,14 +981,15 @@ def _left(connection, item: int, body: str, named, numbers, branch: str) -> set[
 
 
 def _cited_rows(connection, item: int, repo: str, cited, named, body: str, branch: str, statuses) -> tuple[int, ...]:
-    """Of `cited`, this repository's closable items in one of `statuses`, less those `_left` keeps open."""
+    """Of `cited`, this repository's closable items in one of `statuses` (`_state`), less those `_left` keeps
+    open."""
     left = _left(connection, item, body, named, cited, branch)
     kept = []
     for number in cited:
         if number in left:
             continue
-        row = connection.execute("SELECT repo, kind, status FROM item WHERE id = ?", (number,)).fetchone()
-        if row is not None and row["repo"] == repo and row["kind"] in _CLOSABLE_KINDS and row["status"] in statuses:
+        row = connection.execute("SELECT repo, kind, status, fields FROM item WHERE id = ?", (number,)).fetchone()
+        if row is not None and row["repo"] == repo and row["kind"] in _CLOSABLE_KINDS and _state(row) in statuses:
             kept.append(number)
     return tuple(kept)
 
@@ -1023,9 +1034,9 @@ def refuse_left_open(connection, item: int, repo: str, names, title: str, body: 
     for number in named_ids:
         if number in left:
             continue
-        row = connection.execute("SELECT repo, kind, status FROM item WHERE id = ?", (number,)).fetchone()
+        row = connection.execute("SELECT repo, kind, status, fields FROM item WHERE id = ?", (number,)).fetchone()
         if row is not None and row["repo"] == repo and row["kind"] in _CLOSABLE_KINDS \
-                and row["status"] in _OPEN_STATUSES:
+                and _state(row) in _OPEN_STATUSES:
             missing.append(number)
     if missing:
         raise Refusal("the title or a Summary heading names "
@@ -1065,26 +1076,31 @@ def long_lines(text: str) -> list[tuple[int, int]]:
             if len(line) > LINE_LIMIT and number not in fenced and not _BARE_URL.fullmatch(line)]
 
 
+#: A merge subject git or `sd-ship --catch-up` writes, which names the branch and so can run past
+#: `LINE_LIMIT`: a commit lint skips it, as commitlint's default ignores do, and so does the limit
+#: (sd:12256). Only a commit's first line; its other lines still count.
+_MERGE_SUBJECT = re.compile(r"Merge (?:(?:remote-tracking )?branch(?:es)? |tag |pull request )\S.*"
+                            r"|Merge \S.* into \S+")
+
+
 def refuse_long_lines(title: str, body: str, commits) -> None:
     """Refuse a title over `TITLE_LIMIT`, or a body or commit line over `LINE_LIMIT` (sd:5793).
 
-    `commits` is each `(sha, message)` the branch adds. The refusal names
+    `commits` is each `(sha, message)` the branch adds; a merge subject
+    (`_MERGE_SUBJECT`) is exempt. The refusal names
     every offending line: where it is, its length and the limit.
     """
     found = [f"the title is {len(title)} characters (limit {TITLE_LIMIT})"] if len(title) > TITLE_LIMIT else []
     found += [f"body line {number} is {length} characters (limit {LINE_LIMIT})"
               for number, length in long_lines(body)]
     found += [f"commit {sha[:12]} line {number} is {length} characters (limit {LINE_LIMIT})"
-              for sha, message in commits for number, length in long_lines(message)]
+              for sha, message in commits for number, length in long_lines(message)
+              if not (number == 1 and _MERGE_SUBJECT.fullmatch(message.split("\n", 1)[0].rstrip("\r")))]
     if found:
-        merge = any(message.startswith("Merge ") and long_lines(message.split("\n", 1)[0]) for _, message in commits)
         raise Refusal("lines too long: " + "; ".join(found),
                       code="line_too_long", boundary="input", state="operator_decision",
                       next_action=f"Keep the title at {TITLE_LIMIT} characters or less, wrap the named "
-                                  f"body and commit lines at {LINE_LIMIT}, then enqueue again."
-                                  + (' A merge subject names the branch: redo that merge with `git merge --no-ff -m '
-                                     '"chore: merge origin/main" origin/main`, or, when it is the head, '
-                                     '`git commit --amend -m "chore: merge origin/main"`.' if merge else ""))
+                                  f"body and commit lines at {LINE_LIMIT}, then enqueue again.")
 
 
 def refuse_unconventional_title(title: str) -> None:

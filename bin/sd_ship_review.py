@@ -79,7 +79,11 @@ def empty_branch_base(root: pathlib.Path, head: str) -> str | None:
     A branch of empty commits only changes no file. `sd-review` refuses
     such a subject as `subject_empty`, so the ship lane waives review for it.
     """
-    for ref in ("origin/HEAD", "main", "master"):
+    try:
+        declared = sd_lib.policy_base(root)
+    except sd_lib.ConfigError:  # an unread base waives nothing: the branch is reviewed in full (sd:12894)
+        return None
+    for ref in ((f"origin/{declared}",) if declared else ("origin/HEAD", "main", "master")):
         base = sd_lib.git_output(["merge-base", head, ref], root)
         if base:
             return base if sd_lib.git_output(["diff", "--name-only", "--no-renames", base, head], root) == "" else None
@@ -239,16 +243,21 @@ def untouched_citations(root: pathlib.Path, report: dict, reviewed: str, head: s
     return None if cited is None or changed is None or changed & set(cited) else cited
 
 
-def base_near_branch(root: pathlib.Path, reviewed: str, head: str, base_ref: str) -> bool:
-    """Whether the base's new commits touch a file, or a directory, the branch touches (sd:1485).
+def base_near_branch(root: pathlib.Path, reviewed: str, head: str, base_ref: str, *, directories: bool = False) -> bool:
+    """Whether the base's new commits touch a file the branch touches (sd:1485, sd:12629).
 
-    An unchanged patch-id does not show the branch still works on the new
-    base: main can change a callee's contract while the branch adds a
-    caller in another file. The operator's ruling narrows the carry to base
-    commits that stay out of every file the branch changes and every
-    directory holding one. A directory is a path's own parent, so a
-    top-level file shares the root with every other top-level file.
-    Unanswerable reads as near.
+    An unchanged patch-id does not show the branch's own files still read
+    the same: main can edit one of them. A sibling file in the same
+    directory no longer counts: the operator ruled on 2026-12-05 that a
+    merge of main reviews main's changes to the branch's files alone
+    (sd:12629), and in a repository whose code sits in one directory every
+    merge of main read as near and paid a full re-review. Unanswerable
+    reads as near.
+
+    `directories` keeps sd:1485's wider fence, a file in a directory that
+    holds a branch file, for a carry that rests on a ruling: a ruling
+    judged callers a reviewer never read again, and no text match on main's
+    files proves none was added (review of sd:12629, round 3).
     """
     old = sd_lib.git_output(["merge-base", reviewed, base_ref], root)
     new = sd_lib.git_output(["merge-base", head, base_ref], root)
@@ -256,30 +265,67 @@ def base_near_branch(root: pathlib.Path, reviewed: str, head: str, base_ref: str
     own = paths_between(root, new, head) if new else None
     if brought is None or own is None:
         return True
-    directories = {posixpath.dirname(path) for path in own}
-    return any(path in own or posixpath.dirname(path) in directories for path in brought)
+    if directories:
+        beside = {posixpath.dirname(path) for path in own}
+        return any(path in own or posixpath.dirname(path) in beside for path in brought)
+    return bool(brought & own)
 
 
-def carry_forward(root: pathlib.Path, reviewed: str, head: str, base_ref: str) -> dict | None:
+def carry_forward(root: pathlib.Path, reviewed: str, head: str, base_ref: str, *, hot: bool = False) -> dict | None:
     """sd:1485. Why a review of `reviewed` still covers `head`, or None.
 
     A catch-up merge moves the head, and a review of the old head used to
     count as stale. It still covers the branch when `reviewed` is an
     ancestor, every commit since is a clean merge-in of the base
     (`clean_merges`), the base's new commits stay out of the branch's files
-    and directories (`base_near_branch`), and the branch's own patch-id
+    (`base_near_branch`), and the branch's own patch-id
     against the base is unchanged. A rebase is not carried: no merge commit
     shows that nothing else changed.
+
+    `hot`, an item the operator marked hotfix, drops the nearness and
+    patch-id conditions: `clean_merges` alone decides, so every commit
+    since is a conflict-free merge of the base whose tree is git's own
+    three-way merge, and adds nothing. Such a carry says `hotfix`.
     """
     if reviewed == head or not is_ancestor(root, reviewed, head):
         return None
     merges = clean_merges(root, reviewed, head, base_ref)
-    if merges is None or base_near_branch(root, reviewed, head, base_ref):
+    if merges is None:
         return None
-    before = own_patch_id(root, reviewed, base_ref)
-    if before is None or before != own_patch_id(root, head, base_ref):
-        return None
-    return {"from": reviewed, "to": head, "patch_id": before, "merges": merges}
+    if not base_near_branch(root, reviewed, head, base_ref):
+        before = own_patch_id(root, reviewed, base_ref)
+        if before is not None and before == own_patch_id(root, head, base_ref):
+            return {"from": reviewed, "to": head, "patch_id": before, "merges": merges}
+    return {"from": reviewed, "to": head, "patch_id": None, "merges": merges, "hotfix": True} if hot else None
+
+
+#: What prepare logs when a hot item's review carries across a clean merge of the base.
+HOTFIX_REUSED = "lead review reused across a clean merge of main"
+
+
+def carried_line(head: str, base: str, carried: dict, *, kept: bool) -> str:
+    """The line prepare prints when the last review carries to `head`: a hot item's says `HOTFIX_REUSED`."""
+    again = "; the gate that failed after it runs again here" if kept else ""
+    if carried.get("hotfix"):
+        return (f"sd-ship: {HOTFIX_REUSED}: {head[:12]} adds only clean merges of origin/{base} to the lane's "
+                f"reviewed {carried['from'][:12]}, and the item is a hotfix; no provider called{again}")
+    return (f"sd-ship: {head[:12]} adds only clean merges of origin/{base} to reviewed {carried['from'][:12]}, "
+            f"and the branch's own patch-id is unchanged; its review carries forward, no provider called{again}")
+
+
+def hotfix_item(connection: Any, item: Any) -> bool:
+    """Whether `item` carries the operator's hotfix mark (`fields.hotfix`). No item, or a read that fails, is no
+    mark: the narrower carry and a full review are the safe answer."""
+    if not isinstance(item, int) or isinstance(item, bool):
+        return False
+    sd_lib.import_sd_db()
+    from sd_db.workflow import item_hotfix  # noqa: PLC0415
+
+    try:
+        row = connection.execute("SELECT fields FROM item WHERE id = ?", (item,)).fetchone()
+    except Exception:  # unknown, so no mark
+        return False
+    return row is not None and item_hotfix(row) is not None
 
 
 #: The `sd-review` statuses a lead record may carry: no blocking finding (sd:9767).
@@ -329,13 +375,34 @@ def lead_ruled(connection: Any, record: Any) -> bool:
         for bindings, rows in lead_rulings(connection))
 
 
+#: sd:12331. The refusal code of a prepare whose head the lead's blocking review left unruled: `sd_lane.UNRULED`.
+UNRULED_BLOCKERS = "unruled_blockers"
+
+
+def unruled_lead_blockers(operation: Any, head: str) -> list[dict]:
+    """sd:12331. The blockers of the lead's blocking review of exactly `head` that no accepted lead ruling answers.
+
+    The review `sd-ship adjudicate` would rule (`lead_context`: this repository, branch and head, and no ship
+    pass of `head`). Prepare once read it as another subject and reviewed in full, so a later clean lane review
+    merged a blocker the lead had found. A ruling binds this very review, as `lead_ruled` reads it."""
+    lead = sd_ship_dispositions.lead_context(operation, head)
+    if lead is None:
+        return []
+    bindings, rows = lead
+    blockers = {row["finding_digest"] for row in rows}
+    if any(all(found.get(name) == value for name, value in bindings.items()) and blockers <= ruled_findings(ruled)
+           for found, ruled in lead_rulings(operation.connection)):
+        return []
+    return [row["raw_finding"] for row in rows]
+
+
 def passing_lead(connection: Any, record: Any) -> bool:
     """A lead record that counts as a pass at its head: clean, advisory, or every blocker ruled (`lead_ruled`)."""
     return isinstance(record, dict) and (record.get("status") in PASSING_LEAD_REVIEWS or lead_ruled(connection, record))
 
 
 def lead_review(connection: Any, root: pathlib.Path, repository: str, branch: str, head: str, base: str,
-                binding: dict | None) -> tuple[dict | None, str]:
+                binding: dict | None, *, hot: bool = False) -> tuple[dict | None, str]:
     """sd:5988. The passing `sd-review --scope branch` pass recorded for `branch` that covers `head`, and why.
 
     A pass is clean or advisory only (sd:9767): a build's review that cleared
@@ -343,7 +410,8 @@ def lead_review(connection: Any, root: pathlib.Path, repository: str, branch: st
     `sd-ship adjudicate` alone (sd:10926) and covers nothing.
 
     It covers `head` when it reviewed `head`, or when `carry_forward` carries
-    it across clean merges of `origin/<base>` alone, and only when it diffed
+    it across clean merges of `origin/<base>` alone, never a pass settled on
+    rulings (sd:10919; review of sd:12629), and only when it diffed
     from the reviewed head's fork from `origin/<base>`, as prepare does. A
     record of another subject, of other review tools, or one that selected an automatic Copilot
     review (which only a lane pass requests) covers nothing. A read or a git
@@ -359,9 +427,10 @@ def lead_review(connection: Any, root: pathlib.Path, repository: str, branch: st
     if record is None:
         return None, f"none recorded for {branch}"
     reviewed = record.get("head") if isinstance(record, dict) else None
-    if (not isinstance(reviewed, str) or not passing_lead(connection, record)
-            or (record.get("repository"), record.get("branch")) != (repository, branch)):
+    if not isinstance(reviewed, str) or (record.get("repository"), record.get("branch")) != (repository, branch):
         return None, "it names another subject"
+    if not passing_lead(connection, record):
+        return None, "it blocks, and a ruling answers not every blocker"
     if record.get("status") == "blocking":  # every blocker ruled (sd:11501): its rulings judged that tree alone
         record = {**record, "status": "ruled", "head_only": True}
     if binding is None or not sd_lib.same_review_binding(record.get("binding"), binding):
@@ -377,14 +446,19 @@ def lead_review(connection: Any, root: pathlib.Path, repository: str, branch: st
         return None, f"it reviewed from {str(record.get('base'))[:12]}, not the fork from origin/{base}"
     if reviewed == head:
         return record, f"the {record['status']} pass of {head[:12]} covers it"
-    if record.get("head_only"):  # a build's settled pass: its rulings judged that tree alone (sd:10919)
+    # Its rulings judged that tree alone (sd:10919): main's merge may add the caller one said was missing,
+    # and nothing read from the merge proves it did not (review of sd:12629, round 3).
+    if record.get("head_only"):
         return None, f"the pass of {reviewed[:12]} settled on rulings, which cover that head alone"
     try:
-        carried = carry_forward(root, reviewed, head, f"refs/remotes/origin/{base}")
+        carried = carry_forward(root, reviewed, head, f"refs/remotes/origin/{base}", hot=hot)
     except Refusal:
         return None, f"git could not compare {reviewed[:12]} with {head[:12]}"
     if carried is None:
         return None, f"it changed more than a clean merge of origin/{base} since {reviewed[:12]}"
+    if carried.get("hotfix"):
+        return ({**record, "carry_forward": carried}, f"the {record['status']} pass of {reviewed[:12]} covers it; "
+                f"{head[:12]} only cleanly merges origin/{base} since, and the item is a hotfix")
     return ({**record, "carry_forward": carried},
             f"the {record['status']} pass of {reviewed[:12]} covers it; {head[:12]} only merges origin/{base} since")
 
@@ -642,6 +716,7 @@ class SharedReview:
         if not self.binding_holds():
             raise self.binding_refusal()
         subject = self.carried_from(head, passes[-1])
+        self.carried_gate(head, subject)
         try:
             report = complete_report(passes[-1], subject, subject if subject != head else self.state.get("reviewed_head"))
         except Refusal as refusal:
@@ -660,17 +735,27 @@ class SharedReview:
         if skipped.get("tier") != "lead-review":
             return True
         record, _why = lead_review(self.connection, self.root, self.repository, self.branch, head,
-                                   self.state["base"], sd_lib.lead_review_binding(self.root))
+                                   self.state["base"], sd_lib.lead_review_binding(self.root), hot=self.hot())
         try:
             return record is not None and (
                 sd_ship_dispositions.digest(record) == sd_ship_dispositions.digest(skipped.get("lead_review")))
         except Refusal:
             return False
 
+    def hot(self) -> bool:
+        """Whether this prepare's item carries the operator's hotfix mark (`hotfix_item`)."""
+        item = getattr(getattr(self, "args", None), "item", None)
+        return hotfix_item(getattr(self, "connection", None), item)
+
     def carried_from(self, head: str, last: dict) -> str:
-        """The head the last pass reviewed, when a recorded carry covers `head` (sd:1485), else `head`."""
+        """The head the last pass reviewed, when a recorded carry covers `head` (sd:1485), else `head`.
+
+        A carry the hotfix rule granted holds only while the item is hot now: after Off, the head is its own
+        subject, so the merge, the dispositions and a reused receipt all ask for a review of it (sd:12719)."""
         carried = self.state.get("review_carry_forward") or {}
         status = (last.get("report") or {}).get("status")
+        if carried.get("hotfix") and not self.hot():
+            return head
         if (carried.get("to") == head and carried.get("from") == last.get("head")
                 and self.state.get("reviewed_head") == head
                 and (status in ("clean", "advisory") or (status == "blocking" and "cited" in carried))):
@@ -682,8 +767,9 @@ class SharedReview:
 
         A clean or advisory receipt, or a blocking one its recorded
         dispositions cleared (pack sd:10999) when the merge-in leaves every
-        file its blockers cite alone (`cited_files`): the rebuttal then
-        answers the same finding at the same lines. Its clearance is read
+        file its blockers cite alone (`cited_files`) and stays behind the
+        rulings' fence (`ruling_fenced`): the rebuttal
+        then answers the same finding at the same lines. Its clearance is read
         again at the new head, each row's test run there. `carry_forward`
         decides; the receipt records what it found, and the output names it.
 
@@ -698,23 +784,80 @@ class SharedReview:
         kept = kept_gate_failure(report)
         if not passes or not base or not (self.state.get("reviewed_head") or kept) or not self.carriable(report, kept):
             return False
-        carried = carry_forward(self.root, passes[-1]["head"], head, f"refs/remotes/origin/{base}")
         blocked = report.get("status") == "blocking" and not kept
-        cited = untouched_citations(self.root, report, carried["from"], head) if carried and blocked else []
-        if carried is None or cited is None:
+        carried, cited = self.carry_of(passes[-1]["head"], head, report, blocked)
+        if carried is None:
             return False
         carried = {**carried, "recorded_at": self.runtime.clock(), **({"cited": cited} if blocked else {})}
-        print(f"sd-ship: {head[:12]} adds only clean merges of origin/{base} to reviewed {carried['from'][:12]}, "
-              "and the branch's own patch-id is unchanged; its review carries forward, no provider called"
-              + ("; the gate that failed after it runs again here" if kept else ""), file=sys.stderr)
+        print(carried_line(head, base, carried, kept=bool(kept)), file=sys.stderr)
         if kept:
             self.rerun_gate(head, carried)
         elif blocked:
-            return self.carried_clearance(head, carried)
+            return self.carried_clearance(head, self.carry_gate(head, carried))
         else:
-            self.save(reviewed_head=head, review_carry_forward=carried)
+            self.save(reviewed_head=head, review_carry_forward=self.carry_gate(head, carried))
             self.check_review(head)
         return True
+
+    def carry_of(self, reviewed: str, head: str, report: dict, blocked: bool) -> tuple[dict | None, list[str]]:
+        """The carry from `reviewed` to `head`, and the files a ruled pass's blockers cite, or None.
+
+        A ruled pass keeps its narrow carry behind the cited files and the rulings' fence. A hotfix widens
+        it too (sd:12869): the directory fence gives way to a caller check, so the merge must still leave
+        every cited file alone and no file it changes may name one (`names_any`): such a caller can make
+        a rebutted blocker reachable. The rulings' tests still run at `head` (`carried_clearance`), and
+        Off lapses the carry (`drop_lapsed_hotfix_carry`)."""
+        hot = self.hot()
+        carried = carry_forward(self.root, reviewed, head, f"refs/remotes/origin/{self.state['base']}", hot=hot)
+        cited = untouched_citations(self.root, report, carried["from"], head) if carried and blocked else []
+        if carried is None or not (cited is None or (blocked and self.ruling_fenced(carried["from"], head))):
+            return carried, cited or []
+        if not hot or cited is None or self.caller_brought(carried["from"], head, cited):
+            return None, []
+        return {**carried, "patch_id": None, "hotfix": True}, cited
+
+    def caller_brought(self, reviewed: str, head: str, cited: list[str]) -> bool:
+        """Whether a file `reviewed..head` changes names a cited file, at either head (`names_any`); a diff
+        that does not read is a caller. No cited file is a caller too: a ruling with nothing to fence
+        judged code no check can name."""
+        changed = paths_between(self.root, reviewed, head)
+        return not cited or changed is None or sd_ship_dispositions.names_any(self.root, (reviewed, head), changed, cited)
+
+    def carry_gate(self, head: str, carried: dict) -> dict:
+        """Round 4 of sd:12719, sd:12765. A carry covers the review only, hot or plain: the gate runs at `head`
+        before the carry is saved, and the carry records that check. A failed gate refuses and saves nothing, so
+        no carry names `head` and the next prepare runs the gate again."""
+        base = self.gate_check_base()
+        check = adjudicated_check(self.root, head, base, self.database if base else None,
+                                  getattr(self.args, "review_timeout", None) or sd_lib.gate_check_seconds(),
+                                  slot_timeout=getattr(self.args, "slot_timeout", None) or sd_lib.GATE_SLOT_SECONDS)
+        if check["status"] != "pass":
+            said = "\n".join(failing_check_tails(check.get("checks"))) or check.get("detail") or "no check output"
+            raise Refusal(f"the repository gate failed at {head[:12]}, the carry's head; no review pass was "
+                          f"spent: {said}", code=gate_code(check), boundary="runtime", state="retryable_failure",
+                          next_action="Fix the gate and prepare again; the carry runs the gate at the new head.")
+        return {**carried, "check": {**check, "head": head}}
+
+    def carry_gated(self, head: str) -> bool:
+        """Whether the saved carry reaches `head` with a passing gate check of `head` itself."""
+        carried = self.state.get("review_carry_forward") or {}
+        check = carried.get("check") or {}
+        return carried.get("to") == head and check.get("head") == head and check.get("status") == "pass"
+
+    def carried_gate(self, head: str, subject: str) -> None:
+        """Refuse a carry to `head` that holds no passing gate check of `head` itself (round 4 of sd:12719, hot;
+        sd:12765, plain): the receipt it reuses names the gate of the head it came from."""
+        if subject != head and not self.carry_gated(head):
+            raise Refusal(f"the carry to {head[:12]} covers the review only, and no gate passed at {head[:12]}",
+                          code=GATE_FAILED, boundary="review", state="retryable_failure",
+                          next_action="Prepare again; the carry runs the gate at this head.")
+
+    def ruling_fenced(self, reviewed: str, head: str) -> bool:
+        """Review of sd:12629. Whether main's merge comes beside a branch file: sd:1485's directory fence, which
+        sd:12629 lifts only for a pass with no ruling. A cleared blocking pass rests on rulings, and they judged
+        callers no reviewer reads again; it carries exactly as far as before sd:12629."""
+        return base_near_branch(self.root, reviewed, head, f"refs/remotes/origin/{self.state.get('base')}",
+                                directories=True)
 
     def carried_clearance(self, head: str, carried: dict | None = None) -> bool:
         """Clear a carried blocking pass at `head` (pack sd:10999); False, and a fresh review, when it fails there.
@@ -780,8 +923,8 @@ class SharedReview:
         blocking findings, which is a spent pass as it always was.
         """
         gate = self.state.get("adjudicated_gate") or {}
-        if gate.get("head") == head and gate.get("status") == "pass":
-            return
+        if (gate.get("head") == head and gate.get("status") == "pass") or self.carry_gated(head):
+            return  # a carry's own gate at `head` is that pass (sd:12765)
         if not run:
             raise Refusal(f"the review of {head[:12]} blocked before the gate ran, and no gate has passed there "
                           "since its dispositions were accepted",
@@ -790,7 +933,7 @@ class SharedReview:
                                       "adjudicated review and runs the gate at this head before clearance.")
         base = self.gate_check_base()
         check = adjudicated_check(self.root, head, base, self.database if base else None,
-                                  getattr(self.args, "review_timeout", None) or sd_lib.GATE_CHECK_SECONDS,
+                                  getattr(self.args, "review_timeout", None) or sd_lib.gate_check_seconds(),
                                   slot_timeout=getattr(self.args, "slot_timeout", None) or sd_lib.GATE_SLOT_SECONDS)
         self.save(adjudicated_gate={**check, "head": head, "recorded_at": self.runtime.clock()})
         if check["status"] != "pass":
@@ -815,7 +958,7 @@ class SharedReview:
         """
         base = self.gate_check_base()
         check = adjudicated_check(self.root, head, base, self.database if base else None,
-                                  getattr(self.args, "review_timeout", None) or sd_lib.GATE_CHECK_SECONDS,
+                                  getattr(self.args, "review_timeout", None) or sd_lib.gate_check_seconds(),
                                   slot_timeout=getattr(self.args, "slot_timeout", None) or sd_lib.GATE_SLOT_SECONDS)
         passes = self.history.native(self.state)
         flake = self.gate_flake(check, head) if check["status"] != "pass" else None
@@ -832,8 +975,10 @@ class SharedReview:
         report = passes[-1]["report"]
         passes[-1].update(exit_code=0, report={**report, "status": report["cleared_status"], "check": check,
                                                "failed_check": report["check"]})
+        # The carry names the gate it ran, as a hotfix carry's check must name its head (sd:12719).
         self.save(passes=passes, reviewed_head=head, review_preflight_error=None,
-                  **({"review_carry_forward": carried} if carried else {}), **flake_record(check))
+                  **({"review_carry_forward": {**carried, "check": {**check, "head": head}}} if carried else {}),
+                  **flake_record(check))
         self.check_review(head)
 
     def flaked(self, report: dict, head: str, passes: list[dict], exit_code: int) -> dict:
@@ -1094,6 +1239,7 @@ class SharedReview:
                 return None
 
     def reusable_review(self, head: str, prior: dict, retry: bool, additional: bool) -> bool:
+        self.drop_lapsed_hotfix_carry()
         if additional:
             return False
         requested = getattr(self.args, "provider", None)
@@ -1122,14 +1268,40 @@ class SharedReview:
         if self.state.get("reviewed_head") == head and (not retry or completed_depth(prior)):
             if self.binding_moved():
                 return False
+            self.regate_carry(head)
             self.check_review(head)
             return True
         return not retry and self.carried_review(head)
+
+    def regate_carry(self, head: str) -> None:
+        """sd:12765. A carry to `head` saved with no passing gate of `head` (one recorded before every carry ran
+        it) runs the gate here, so prepare does not refuse on it forever; a failure refuses and saves nothing."""
+        carried, passes = self.state.get("review_carry_forward") or {}, self.history.native(self.state)
+        if passes and self.carried_from(head, passes[-1]) != head and not self.carry_gated(head):
+            self.save(review_carry_forward=self.carry_gate(head, carried))
+
+    def drop_lapsed_hotfix_carry(self) -> None:
+        """Set aside a carry the hotfix rule granted once the item is no longer hot (sd:12719).
+
+        `carried_from` no longer counts it, so the head it reached is unreviewed: its `reviewed_head` and
+        clearance go with it, and prepare reviews that head as any other rather than refusing on the saved
+        receipt. The passes stay, so the review that follows verifies the merge as a fix."""
+        carried = self.state.get("review_carry_forward") or {}
+        if not carried.get("hotfix") or self.hot():
+            return
+        if not carried.get("to") or carried.get("to") != self.state.get("reviewed_head"):
+            # A later head passed its own review: its clearance stands, and only the stale record goes.
+            self.save(review_carry_forward=None)
+            return
+        print(f"sd-ship: the hotfix carry to {str(carried.get('to') or '')[:12]} lapsed: the item is no longer a "
+              "hotfix, so that head is reviewed", file=sys.stderr)
+        self.save(reviewed_head=None, review_carry_forward=None, review_clearance=None)
 
     def blocking_reuse(self, head: str, covered: str) -> bool:
         """Reuse the cleared blocking pass of `covered`; a recorded carry whose rebuttal now fails at `head`
         is dropped, and the head reviewed again (pack sd:10999)."""
         if covered != head:
+            self.regate_carry(head)
             return self.carried_clearance(head)
         clearance = self.check_review(head, refresh_adjudication=True, run_gate=True)
         self.save(reviewed_head=head, review_clearance=clearance)
@@ -1744,8 +1916,9 @@ class SharedReview:
                        f"{'; the gate did not run, so no test has passed at this head' if unrun else ''}")
             if report.get("status") != "blocking":
                 raise Refusal(f"{message}; see item ship receipt")
-            if not sd_ship_dispositions.carry_rejections(self, head):
-                raise sd_ship_dispositions.blocking_refusal(self, head, report, message)
+            recorded, carried = sd_ship_dispositions.carry_rejections(self, head)
+            if not recorded:
+                raise sd_ship_dispositions.blocking_refusal(self, head, report, message, carried)
             self.blocking_reuse(head, head)  # sd:11974: the clearance a later prepare would reach
         self.check_review(head)
         if self.runtime.current_head(self.root) != head:
@@ -2174,7 +2347,7 @@ def gate_python(tree: pathlib.Path, environment: dict[str, str]) -> str | None:
     probe = "sd-rerun-python: $(GATE_ENV)\n\t@echo $(abspath $(VENV_PYTHON))\n"
     try:  # as a group: at the deadline no provisioning child outlives `make` into the removed worktree
         done = sd_lib.run_group(["make", "-s", "--no-print-directory", "-f", "Makefile", "-f", "-", "sd-rerun-python"],
-                                cwd=tree, env=environment, input_text=probe, timeout=sd_lib.GATE_CHECK_SECONDS)
+                                cwd=tree, env=environment, input_text=probe, timeout=sd_lib.gate_check_seconds(environment))
     except (OSError, subprocess.SubprocessError, sd_lib.GroupTimeout):
         return None
     lines = done.stdout.strip().splitlines()
@@ -2227,7 +2400,7 @@ def rerun_tests(root: pathlib.Path, head: str, tests: list[str]) -> tuple[int | 
             for test in tests:  # one child per test, each with its own shard's path
                 ran, out, err = sd_gate_run.run_child([python, "-m", "unittest", test],
                                                       shard_environment(environment, tree, test), tree,
-                                                      sd_lib.GATE_CHECK_SECONDS)
+                                                      sd_lib.gate_check_seconds(environment))
                 if ran is None:
                     # `out` says why it did not finish: it ends the errors. An earlier failure keeps its code.
                     outputs.append((err, out))

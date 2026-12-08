@@ -6,6 +6,7 @@ import sqlite3
 import subprocess
 import tempfile
 import unittest
+from datetime import UTC, datetime
 from pathlib import Path
 from unittest import mock
 
@@ -406,8 +407,8 @@ class TheFoldedHandIdeas(SchemaCase):
         raw.close()
         result = self.migrate_through(self.VERSION)
         self.assertEqual((result.before, result.applied), (self.VERSION - 1, [self.VERSION]))
-        # A writable open needs the latest version; the later files add no
-        # `item` column and move no row.
+        # A writable open needs the latest version; the later files move no
+        # row here, so the store reads as the latest reference.
         migrate(self.path)
         connection = connect(self.path, write=True)
         self.addCleanup(connection.close)
@@ -424,7 +425,7 @@ class TheFoldedHandIdeas(SchemaCase):
                          notes)
         self.assertEqual(connection.execute("PRAGMA integrity_check").fetchone()[0], "ok")
         self.assertEqual(connection.execute("PRAGMA foreign_key_check").fetchall(), [])
-        self.assertEqual(self._sql(connection), self._sql(self._reference(self.VERSION)))
+        self.assertEqual(self._sql(connection), self._sql(self._reference(schema_module.SCHEMA_VERSION)))
         self.assertEqual([row[0] for row in connection.execute(
             "SELECT name FROM sqlite_master WHERE name LIKE 'migration_051%'")], [])
 
@@ -595,7 +596,7 @@ class TheHandParkField(SchemaCase):
         notes = [tuple(row) for row in raw.execute("SELECT * FROM note ORDER BY id")]
         raw.close()
         self.assertEqual(self.migrate_through(self.VERSION).applied, [self.VERSION])
-        connection = connect(self.path, write=True)
+        connection = sqlite3.connect(self.path)  # 55: `connect` wants the latest; 57 moves the hand park
         self.addCleanup(connection.close)
         held = self.HELD
         self.assertEqual(self._hand_parks(connection), [
@@ -629,13 +630,9 @@ class TheHandParkField(SchemaCase):
             (self.P, None, None, [(None, self.BLOCKED), ("retention", "Parked: planning, never run, untouched for 60 days")]))
         comments += ["retention", "retention"]
         self.migrate_through(self.VERSION)
-        connection = connect(self.path, write=True)
+        connection = sqlite3.connect(self.path)  # 55: `connect` wants the latest; 57 moves the hand park
         self.addCleanup(connection.close)
         self.assertEqual(self._hand_parks(connection), [None] * len(comments))
-        from sd_db import build  # noqa: PLC0415
-
-        build.unpark(connection, 1)
-        self.assertIsNone(connection.execute("SELECT parked_at FROM item WHERE id = 1").fetchone()[0])
 
     def test_a_carried_build_park_is_cleared_by_retry_and_a_carried_hand_park_is_not(self):
         from sd_db import build  # noqa: PLC0415
@@ -643,13 +640,14 @@ class TheHandParkField(SchemaCase):
         self._at_fifty_four((self.P, None, None, [(None, self.BLOCKED)]),
                             (self.P, None, None, [("operator", "Parked by operator")]))
         self.migrate_through(self.VERSION)
+        migrate(self.path)  # the library opens only the latest schema
         connection = connect(self.path, write=True)
         self.addCleanup(connection.close)
         self.assertEqual((build.hand_park(connection, 1), build.hand_park(connection, 2)), ("", self.HELD))
         build.unpark(connection, 1)
         build.unpark(connection, 2)
-        self.assertEqual([row[0] for row in connection.execute("SELECT parked_at FROM item ORDER BY id")],
-                         [None, self.P])
+        self.assertEqual([row[0] for row in connection.execute("SELECT status FROM item ORDER BY id")],
+                         ["ready", "parked"])
 
     def test_the_reverse_drops_the_key_and_returns_to_fifty_four(self):
         self._at_fifty_four((self.P, '{"area": "work"}', None, [("operator", "Parked by operator")]),
@@ -671,6 +669,147 @@ class TheHandParkField(SchemaCase):
         self.addCleanup(raw.close)
         self.assertEqual((schema_version(raw), raw.execute("SELECT fields FROM item").fetchall()),
                          (self.VERSION - 1, [("[1]",)]))
+
+
+class TheNoteKindAction(SchemaCase):
+    """Migration 56 (sd:11276): the note kind `followup` becomes `action`, with
+    no alias. Every followup note moves and nothing else on it; the item kind
+    `followup` stays; the CHECK refuses the old word; a replay changes nothing."""
+
+    VERSION = 56
+
+    def _at_fifty_five(self):
+        self.migrate_through(self.VERSION - 1)
+        raw = sqlite3.connect(self.path)
+        item = raw.execute("INSERT INTO item (kind, title, status, created_at, updated_at) "
+                           "VALUES ('followup', 't', 'ready', 't1', 't2')").lastrowid
+        raw.executemany("INSERT INTO note (item, timestamp, kind, body, session, resolved_at) "
+                        "VALUES (?, 't', ?, ?, ?, ?)",
+                        [(item, "followup", "open one", "cron", None), (item, "followup", "done one", None, "t3"),
+                         (item, "comment", "a remark", "operator", None)])
+        raw.commit()
+        raw.close()
+
+    def test_every_followup_note_becomes_an_action_and_nothing_else_moves(self):
+        self._at_fifty_five()
+        self.assertEqual(self.migrate_through(self.VERSION).applied, [self.VERSION])
+        migrate(self.path)  # the later files: the library opens only the latest schema
+        connection = connect(self.path, write=True)
+        self.addCleanup(connection.close)
+        self.assertEqual([tuple(row) for row in connection.execute(
+            "SELECT kind, body, session, resolved_at FROM note ORDER BY id")],
+            [("action", "open one", "cron", None), ("action", "done one", None, "t3"),
+             ("comment", "a remark", "operator", None)])
+        self.assertEqual(connection.execute("SELECT kind FROM item").fetchone()[0], "followup")
+        with self.assertRaises(sqlite3.IntegrityError):
+            connection.execute("INSERT INTO note (item, timestamp, kind, body) VALUES (1, 't', 'followup', 'x')")
+        before = [tuple(row) for row in connection.execute("SELECT * FROM note ORDER BY id")]
+        body = dict(schema_module.migrations())[self.VERSION].read_text(encoding="utf-8")
+        connection.executescript("BEGIN;\n" + body + "\nCOMMIT;")
+        self.assertEqual([tuple(row) for row in connection.execute("SELECT * FROM note ORDER BY id")], before)
+
+    def test_the_reverse_returns_the_old_word_and_fifty_five(self):
+        self._at_fifty_five()
+        self.migrate_through(self.VERSION)
+        text = dict(schema_module.migrations())[self.VERSION].read_text(encoding="utf-8")
+        raw = sqlite3.connect(self.path, isolation_level=None)
+        self.addCleanup(raw.close)
+        raw.executescript("\n".join(line[4:] for line in text.splitlines() if line.startswith("--   ")))
+        self.assertEqual(schema_version(raw), self.VERSION - 1)
+        self.assertEqual([row[0] for row in raw.execute("SELECT kind FROM note ORDER BY id")],
+                         ["followup", "followup", "comment"])
+
+    def test_a_read_of_a_store_at_fifty_five_shows_its_followup_notes_as_actions(self):
+        """Review of build/sd-2993: a read-only open of a store not yet migrated filtered on `action`
+        and hid every open followup note. `open_local` shows them as `action` through the
+        connection's temp view (`current_names`), so each reader below, the library's and the
+        dashboard's, reads one word; the file stays unwritten."""
+        from sd_db import reads, reporting, today, workflow  # noqa: PLC0415
+
+        self.migrate_through(self.VERSION - 1)
+        raw = sqlite3.connect(self.path)
+        task = int(raw.execute("INSERT INTO item (kind, title, status, created_at, updated_at) "
+                               "VALUES ('task', 't', 'ready', 't1', 't2')").lastrowid or 0)
+        report = raw.execute("INSERT INTO item (kind, title, status, source, fields, created_at, updated_at) "
+                             "VALUES ('report', 'r', 'planning', 'cron-report', '{\"attention\": false}', "
+                             "'2026-12-01T00:00:00+00:00', 't2')").lastrowid
+        raw.executemany("INSERT INTO note (item, timestamp, kind, body, session) "
+                        "VALUES (?, '2026-12-01T00:00:00+00:00', ?, ?, 'operator')",
+                        [(task, "followup", "still owed"), (task, "comment", "a remark"),
+                         (report, "followup", "check the disk")])
+        raw.commit()
+        raw.close()
+        before = self.path.read_bytes()
+        connection = connect(self.path, write=False)
+        self.addCleanup(connection.close)
+        self.assertEqual([row["body"] for row in reads.open_followups(connection)], ["still owed", "check the disk"])
+        self.assertEqual([row["kind"] for row in reads.brief_notes(connection, [task])], ["action"])
+        self.assertEqual([row["note"] for row in today.followups(connection)], [1, 3])
+        self.assertEqual([note["kind"] for note in workflow.item_state(connection, task)["notes"]],
+                         ["action", "comment"])
+        cutoff = reporting.cutoff("2026-12-02")
+        declined = reporting.clean_reports(connection, before=cutoff, now=datetime(2026, 12, 3, tzinfo=UTC))["declined"]
+        self.assertEqual(declined, [{"id": report, "why": "it has an unresolved action"}])
+        self.assertEqual(connection.execute("SELECT count(*) FROM note WHERE kind = 'followup'").fetchone()[0], 0)
+        connection.close()
+        self.assertEqual(self.path.read_bytes(), before)
+        self.assertEqual(schema_version(sqlite3.connect(self.path)), self.VERSION - 1)
+
+    def test_an_unknown_note_shape_is_refused_and_left_at_fifty_five(self):
+        self._at_fifty_five()
+        old = "'followup', 'decision', 'proposal',"
+        raw = sqlite3.connect(self.path, isolation_level=None)
+        raw.execute("PRAGMA writable_schema = ON")
+        raw.execute("UPDATE sqlite_master SET sql = replace(sql, ?, ?) WHERE name = 'note'",
+                    (old, "'followup', 'other', 'decision', 'proposal',"))
+        raw.execute("PRAGMA writable_schema = RESET")
+        raw.close()
+        with self.assertRaisesRegex(sqlite3.IntegrityError, "migration_056_refuses"):
+            migrate(self.path)
+        raw = sqlite3.connect(self.path)
+        self.addCleanup(raw.close)
+        self.assertEqual((schema_version(raw), raw.execute(
+            "SELECT count(*) FROM note WHERE kind = 'followup'").fetchone()[0]), (self.VERSION - 1, 2))
+
+
+class TheFallbackRank(SchemaCase):
+    """Migration 58 (sd:12212): `provider.fallback_rank`, after sd:11275's 57,
+    `057_item_status_parked`. A store at 57 takes this file alone, every
+    provider row keeps its values with no fallback rank, and the reverse
+    returns 57."""
+
+    VERSION = 58
+
+    def _at_fifty_seven(self):
+        self.migrate_through(self.VERSION - 1)
+        raw = sqlite3.connect(self.path)
+        raw.execute("INSERT INTO provider (name, enabled, reason, author_rank, reviewer_rank) "
+                    "VALUES ('codex', 1, NULL, 2, 1)")
+        raw.commit()
+        raw.close()
+
+    def test_a_store_at_fifty_seven_takes_this_file_alone(self):
+        self.assertEqual((SCHEMA_VERSION, dict(schema_module.migrations())[self.VERSION].name),
+                         (self.VERSION, "058_provider_fallback_rank.sql"))
+        self._at_fifty_seven()
+        self.assertEqual(migrate(self.path).applied, [self.VERSION])
+        connection = connect(self.path, write=True)
+        self.addCleanup(connection.close)
+        self.assertEqual([tuple(row) for row in connection.execute(
+            "SELECT name, enabled, reason, author_rank, reviewer_rank, fallback_rank FROM provider")],
+            [("codex", 1, None, 2, 1, None)])
+        self.assertIn("parked", connection.execute(
+            "SELECT sql FROM sqlite_master WHERE name = 'item'").fetchone()[0])
+
+    def test_the_reverse_returns_fifty_seven(self):
+        self._at_fifty_seven()
+        self.migrate_through(self.VERSION)
+        text = dict(schema_module.migrations())[self.VERSION].read_text(encoding="utf-8")
+        raw = sqlite3.connect(self.path, isolation_level=None)
+        self.addCleanup(raw.close)
+        raw.executescript("\n".join(line[4:] for line in text.splitlines() if line.startswith("--   ")))
+        self.assertEqual(schema_version(raw), self.VERSION - 1)
+        self.assertNotIn("fallback_rank", [row[1] for row in raw.execute("PRAGMA table_info(provider)")])
 
 
 class TheConnection(SchemaCase):
@@ -971,6 +1110,153 @@ class TheAdvisoryRefs(SchemaCase):
         reverse = "\n".join(line[len("--   "):] for line in text.splitlines() if line.startswith("--   "))
         raw.executescript(reverse)
         self.assertEqual(schema_version(raw), 52)
+
+
+#: A column's enum: `CHECK (col IN (...))`, or `col IS NULL OR col IN (...)`.
+ENUM_CHECK = re.compile(r"CHECK\s*\(\s*(?:(\w+)\s+IS\s+NULL\s+OR\s+)?(\w+)\s+IN\s*\(([^()]*)\)", re.IGNORECASE)
+ENUM_VALUE = re.compile(r"'((?:[^']|'')*)'|(-?\d+)")
+
+
+def documented_reverse(text):
+    """The hand-run reverse a migration file documents: its `--   ` lines."""
+
+    return "\n".join(line[len("--   "):] for line in text.splitlines() if line.startswith("--   "))
+
+
+def enums(sql):
+    """Each column's CHECK enum in a table's `CREATE` text, as {column: [values]}."""
+
+    found: dict[str, list[str | int]] = {}
+    for match in ENUM_CHECK.finditer(sql):
+        values = [int(value.group(2)) if value.group(1) is None else value.group(1).replace("''", "'")
+                  for value in ENUM_VALUE.finditer(match.group(3))]
+        found.setdefault(match.group(2), []).extend(values)
+    return found
+
+
+def seed_every_enum(raw):
+    """Every value of each table's CHECK enums, in as many rows as the widest, parents first.
+
+    A NOT NULL column with no default and no enum takes a JSON string unique
+    to its row (it passes `json_valid` and a UNIQUE key); a foreign key takes
+    its parent's rows in turn; any other nullable column stays NULL."""
+
+    tables = [name for (name,) in raw.execute(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")]
+    parents = {name: {row[2] for row in raw.execute(f'PRAGMA foreign_key_list("{name}")')} - {name}
+               for name in tables}
+    checks = {name: enums(raw.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?",
+                                      (name,)).fetchone()[0]) for name in tables}
+    # As many rows in every table as the widest enum, so a child whose key is
+    # unique has a parent row for each of its own.
+    width = max(len(choices) for values in checks.values() for choices in values.values())
+    seeded: list[str] = []
+    while len(seeded) < len(tables):
+        ready = [name for name in tables if name not in seeded and parents[name] <= set(seeded)]
+        if not ready:
+            raise AssertionError(f"foreign keys form a cycle among {sorted(set(tables) - set(seeded))}")
+        seeded.extend(ready)
+    for name in seeded:
+        columns = raw.execute(f'PRAGMA table_info("{name}")').fetchall()
+        keys = {row[3]: (row[2], row[4]) for row in raw.execute(f'PRAGMA foreign_key_list("{name}")')}
+        values = checks[name]
+        for index in range(width):
+            row = {}
+            for _cid, column, kind, notnull, default, primary in columns:
+                if primary and kind.upper() == "INTEGER":
+                    continue
+                if column in values:
+                    row[column] = values[column][index % len(values[column])]
+                elif column in keys and keys[column][0] != name:
+                    parent, target = keys[column]
+                    target = target or "rowid"
+                    choices = [value for (value,) in raw.execute(f'SELECT "{target}" FROM "{parent}" ORDER BY rowid')]
+                    row[column] = choices[index % len(choices)]
+                elif (notnull or primary) and default is None:
+                    row[column] = 1 if kind.upper() in ("INTEGER", "REAL") else f'"{column}-{index}"'
+            names = ", ".join(f'"{column}"' for column in row)
+            raw.execute(f'INSERT INTO "{name}" ({names}) VALUES ({", ".join("?" * len(row))})', list(row.values()))
+    raw.commit()
+
+
+def every_row(raw):
+    """Each table's columns and rows, in a stable order."""
+
+    tables = [name for (name,) in raw.execute(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")]
+    return {name: ([row[1] for row in raw.execute(f'PRAGMA table_info("{name}")')],
+                   sorted(raw.execute(f'SELECT * FROM "{name}"').fetchall(), key=repr))
+            for name in tables}
+
+
+def table_shapes(raw):
+    """Each table's columns, as `PRAGMA table_info` gives them."""
+
+    return {name: raw.execute(f'PRAGMA table_info("{name}")').fetchall() for (name,) in raw.execute(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")}
+
+
+class TheDocumentedReverses(SchemaCase):
+    """sd:12841. About twelve review rounds found a hand-run reverse, kept
+    as SQL comments, that had never run (054 three times, 052, 055, 057).
+    Every migration that documents one runs it here: forward from a store
+    seeded with every CHECK enum value, the reverse, then forward again.
+    The reverse must reach the file before, with every row passing its
+    CHECKs and foreign keys, and the second forward must leave the rows the
+    first one did."""
+
+    def reversible(self):
+        return [(version, documented_reverse(path.read_text(encoding="utf-8")))
+                for version, path in schema_module.migrations()
+                if documented_reverse(path.read_text(encoding="utf-8"))]
+
+    def round_trip(self, version, reverse):
+        """Forward, reverse, forward from a seeded store; each step's evidence."""
+
+        self.migrate_through(version - 1)
+        raw = sqlite3.connect(self.path, isolation_level=None)
+        self.addCleanup(raw.close)
+        seed_every_enum(raw)
+        before = table_shapes(raw)
+        self.assertEqual(self.migrate_through(version).applied, [version])
+        forward = every_row(raw)
+        raw.executescript(reverse)
+        self.assertEqual(schema_version(raw), version - 1, "the reverse left the version")
+        self.assertEqual(table_shapes(raw), before, "the reverse left another table shape")
+        self.assertEqual(raw.execute("PRAGMA integrity_check").fetchall(), [("ok",)],
+                         "a row breaks a CHECK the reverse restored")
+        self.assertEqual(raw.execute("PRAGMA foreign_key_check").fetchall(), [])
+        self.assertEqual(self.migrate_through(version).applied, [version])
+        self.assertEqual(every_row(raw), forward, "forward, reverse, forward moved a row")
+
+    def test_the_seed_holds_every_enum_value(self):
+        """A seed that missed a value would leave its rows untested."""
+
+        self.migrate_through(SCHEMA_VERSION)
+        raw = sqlite3.connect(self.path)
+        self.addCleanup(raw.close)
+        seed_every_enum(raw)
+        for (name, sql) in raw.execute(
+                "SELECT name, sql FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").fetchall():
+            for column, choices in enums(sql).items():
+                with self.subTest(table=name, column=column):
+                    held = {value for (value,) in raw.execute(f'SELECT DISTINCT "{column}" FROM "{name}"')}
+                    self.assertLessEqual(set(choices), held)
+
+    def test_every_documented_reverse_runs_forward_reverse_forward(self):
+        reversible = self.reversible()
+        self.assertGreaterEqual(len(reversible), 6, "a reverse stopped being found")
+        for version, reverse in reversible:
+            with self.subTest(version=version):
+                self.setUp()
+                self.round_trip(version, reverse)
+
+    def test_a_reverse_that_leaves_rows_its_check_refuses_fails(self):
+        version, reverse = 56, dict(self.reversible())[56]
+        broken = "\n".join(line for line in reverse.splitlines() if not line.startswith("UPDATE note"))
+        self.assertNotEqual(broken, reverse)
+        with self.assertRaisesRegex(AssertionError, "a row breaks a CHECK the reverse restored"):
+            self.round_trip(version, broken)
 
 
 if __name__ == "__main__":

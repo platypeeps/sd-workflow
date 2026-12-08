@@ -37,6 +37,7 @@ from sd_db.workflow import (
 from sd_db.writes import (
     TransitionRefused,
     add_note,
+    park,
     set_item_fields,
     set_setting,
     transition,
@@ -231,6 +232,20 @@ class StatusGuards(WorkflowCase):
         with self.assertRaises(TransitionRefused):
             change_status(self.db, state["item"]["id"], "shipped", who="operator")
         self.assertEqual(item_state(self.db, state["item"]["id"]), state)
+
+    def test_ready_names_an_open_waits_on_item(self):
+        """sd:12261, as ruled: the dashboard set an item ready while the item it waits on was open, with no
+        word that no build would start. Ready lands, as triage sets such items ready (sd:12338), and the reply
+        names the wait (`waits`); the press and auto-pickup hold the build. Once that item is done, it names
+        none."""
+        first, second = (self.capture()["item"]["id"] for _ in range(2))
+        edit_item(self.db, second, {"blocked_by": [first]}, who="operator")
+        moved = change_status(self.db, second, "ready", who="operator")
+        self.assertEqual((moved["item"]["status"], moved["waits"]), ("ready", f"waits on sd:{first}"))
+        change_status(self.db, second, "planning", who="operator")
+        change_status(self.db, first, "done", who="operator")
+        moved = change_status(self.db, second, "ready", who="operator")
+        self.assertEqual((moved["item"]["status"], moved.get("waits")), ("ready", None))
 
     def test_work_done_cannot_bypass_delivery_checks(self):
         upsert_repo(self.db, "/repos/work")
@@ -484,6 +499,50 @@ class BranchItemClose(WorkflowCase):
             change_status(self.db, item, "done", who="dashboard")
         self.assertEqual(item_state(self.db, item), before)
 
+    def in_checkout(self, branch, *, keep, owner="build-dispatch"):
+        """An item worked on `branch` in a real checkout that holds it only when `keep`, by a build run `owner`
+        dispatched; None for a branch no build made (sd:11623)."""
+        import subprocess
+        checkout = Path(tempfile.mkdtemp()) / "repo"
+        git = ["git", "-C", str(checkout), "-c", "user.name=operator", "-c", "user.email=operator@example.test"]
+        subprocess.run(["git", "init", "-q", str(checkout)], check=True)
+        subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "root"], check=True)
+        if keep:
+            subprocess.run([*git, "branch", branch], check=True)
+        upsert_repo(self.db, str(checkout))
+        item = create_item(self.db, kind="task", title="Chore", repo=str(checkout))
+        self.db.execute("UPDATE item SET branch = ? WHERE id = ?", (branch, item))
+        if owner is not None:
+            build = create_build(self.db, item=item, role="author", status="cancelled")
+            self.db.execute(
+                "INSERT INTO runner_run (id, build, run, repo, branch, owner, work_path, retained_path,"
+                " created_at, updated_at, released_at) VALUES ('r947', ?, 1, ?, ?, ?, '/w', '/r', 'now', 'now',"
+                " 'now')", (build, str(checkout), branch, owner))
+        self.db.commit()
+        return item
+
+    def test_a_branch_built_on_another_machine_is_refused(self):
+        # Review of build/sd-2887: a satellite's build branch is on the satellite, never on this checkout.
+        item = self.in_checkout("build/sd-947", keep=False, owner="build-dispatch@satellite-a")
+        with self.assertRaisesRegex(TransitionRefused, "worked on branch build/sd-947"):
+            change_status(self.db, item, "done", who="dashboard")
+
+    def test_a_branch_no_build_made_is_refused(self):
+        # A hand branch may live on any machine, so this checkout's git proves nothing about it.
+        item = self.in_checkout("feat/by-hand", keep=False, owner=None)
+        with self.assertRaisesRegex(TransitionRefused, "worked on branch feat/by-hand"):
+            change_status(self.db, item, "done", who="dashboard")
+
+    def test_a_branch_git_cannot_find_closes_plainly(self):
+        # sd:11623: a cancelled build removed build/sd-947, and Done still refused over it.
+        item = self.in_checkout("build/sd-947", keep=False)
+        self.assertEqual(change_status(self.db, item, "done", who="dashboard")["item"]["status"], "done")
+
+    def test_a_branch_the_checkout_still_holds_is_refused(self):
+        item = self.in_checkout("build/sd-947", keep=True)
+        with self.assertRaisesRegex(TransitionRefused, "worked on branch build/sd-947"):
+            change_status(self.db, item, "done", who="dashboard")
+
     def test_a_reason_closes_it_and_the_transition_records_it(self):
         item = self.on_branch("fleet/fixture-sd1")
         finished = change_status(self.db, item, "done", who="dashboard", reason="superseded by another merge")
@@ -523,71 +582,71 @@ class DoneResolvesOpenNotes(WorkflowCase):
 
     def test_done_resolves_open_followups_and_names_them(self):
         item = self.capture()["item"]["id"]
-        followup = add_note(self.db, item, "followup", "Check the backup")
-        second = add_note(self.db, item, "followup", "Check the restore")
+        followup = add_note(self.db, item, "action", "Check the backup")
+        second = add_note(self.db, item, "action", "Check the restore")
         comment = add_note(self.db, item, "comment", "Context only")
-        settled = add_note(self.db, item, "followup", "Already done")
+        settled = add_note(self.db, item, "action", "Already done")
         resolve_item_note(self.db, settled, who="operator")
-        finished = change_status(self.db, item, "done", who="operator", resolve_followups=True)
-        self.assertEqual(self.notes(item), {followup: ("followup", False), second: ("followup", False),
-                                            comment: ("comment", True), settled: ("followup", False)})
+        finished = change_status(self.db, item, "done", who="operator", resolve_actions=True)
+        self.assertEqual(self.notes(item), {followup: ("action", False), second: ("action", False),
+                                            comment: ("comment", True), settled: ("action", False)})
         self.assertEqual(finished["notes"][-1]["body"],
                          f"planning -> done by operator: resolved open notes {followup}, {second}")
 
     def test_done_leaves_an_unanswered_question_open(self):
         item = self.capture()["item"]["id"]
-        followup = add_note(self.db, item, "followup", "Check the backup")
+        followup = add_note(self.db, item, "action", "Check the backup")
         question = add_note(self.db, item, "question", "Move all 45?\nOption: Approve all (Recommended)\nOption: Videos only")
         finished = change_status(self.db, item, "done", who="sd-ship", reason="delivered at " + "a" * 40,
-                                 resolve_followups=True)
-        self.assertEqual(self.notes(item), {followup: ("followup", False), question: ("question", True)})
+                                 resolve_actions=True)
+        self.assertEqual(self.notes(item), {followup: ("action", False), question: ("question", True)})
         self.assertEqual(finished["notes"][-1]["body"],
                          f"planning -> done by sd-ship: delivered at {'a' * 40}; resolved open note {followup}")
 
     def test_a_reason_keeps_its_place_before_the_resolved_notes(self):
         item = self.capture()["item"]["id"]
-        followup = add_note(self.db, item, "followup", "Check the backup")
+        followup = add_note(self.db, item, "action", "Check the backup")
         finished = change_status(self.db, item, "done", who="operator", reason="shipped by hand",
-                                 resolve_followups=True)
+                                 resolve_actions=True)
         self.assertEqual(finished["notes"][-1]["body"],
                          f"planning -> done by operator: shipped by hand; resolved open note {followup}")
 
     def test_another_status_resolves_nothing(self):
         item = self.capture()["item"]["id"]
-        followup = add_note(self.db, item, "followup", "Check the backup")
+        followup = add_note(self.db, item, "action", "Check the backup")
         change_status(self.db, item, "blocked", who="operator")
-        self.assertEqual(self.notes(item), {followup: ("followup", True)})
+        self.assertEqual(self.notes(item), {followup: ("action", True)})
 
     def test_a_refused_done_leaves_the_notes_open(self):
         item = self.capture()["item"]["id"]
         self.db.execute("UPDATE item SET branch = 'fleet/fixture-sd1' WHERE id = ?", (item,))
         self.db.commit()
-        followup = add_note(self.db, item, "followup", "Check the backup")
+        followup = add_note(self.db, item, "action", "Check the backup")
         with self.assertRaises(TransitionRefused):
             change_status(self.db, item, "done", who="operator")
-        self.assertEqual(self.notes(item), {followup: ("followup", True)})
+        self.assertEqual(self.notes(item), {followup: ("action", True)})
 
     def test_a_failed_transition_rolls_the_resolution_back(self):
         item = self.capture()["item"]["id"]
-        followup = add_note(self.db, item, "followup", "Check the backup")
+        followup = add_note(self.db, item, "action", "Check the backup")
         with patch("sd_db.workflow.transition", side_effect=sqlite3.OperationalError("disk I/O error")):
             with self.assertRaises(sqlite3.OperationalError):
-                change_status(self.db, item, "done", who="operator", resolve_followups=True)
-        self.assertEqual(self.notes(item), {followup: ("followup", True)})
+                change_status(self.db, item, "done", who="operator", resolve_actions=True)
+        self.assertEqual(self.notes(item), {followup: ("action", True)})
         self.assertEqual(item_state(self.db, item)["item"]["status"], "planning")
 
     def test_done_refuses_a_persons_open_followup_and_names_each(self):
         """sd:10407: a hand close resolved a followup somebody still owed; now it refuses, as
-        `reporting.acknowledge` does, naming each as `resolve followup N`, and writes nothing."""
+        `reporting.acknowledge` does, naming each as `resolve action N`, and writes nothing."""
         item = self.capture()["item"]["id"]
-        first = add_note(self.db, item, "followup", "Check the backup")
-        second = add_note(self.db, item, "followup", "Ask the vendor\nabout <b>the</b> renewal")
-        machine = add_note(self.db, item, "followup", "Build blocked: the gate failed")
+        first = add_note(self.db, item, "action", "Check the backup")
+        second = add_note(self.db, item, "action", "Ask the vendor\nabout <b>the</b> renewal")
+        machine = add_note(self.db, item, "action", "Build blocked: the gate failed")
         before = item_state(self.db, item)
-        with self.assertRaisesRegex(TransitionRefused, rf"resolve followup {first}; resolve followup {second}$"):
+        with self.assertRaisesRegex(TransitionRefused, rf"resolve action {first}; resolve action {second}$"):
             change_status(self.db, item, "done", who="operator")
         self.assertEqual(item_state(self.db, item), before)
-        self.assertNotIn(f"resolve followup {machine}", str(self.notes(item)))
+        self.assertNotIn(f"resolve action {machine}", str(self.notes(item)))
 
     def test_done_resolves_the_machines_followups_without_being_asked(self):
         """sd:10407: Build blocked, Lane failed and Post-merge followups are no work a person
@@ -596,26 +655,26 @@ class DoneResolvesOpenNotes(WorkflowCase):
         bodies = ("Build blocked: the gate failed. Look at the log",
                   "Lane failed in prepare at aaaaaaaaaaaa: gate red",
                   "Lane skipped in merge at aaaaaaaaaaaa: stale head")
-        machine = [add_note(self.db, item, "followup", body,
+        machine = [add_note(self.db, item, "action", body,
                             session=None if body.startswith("Build") else LANE_SESSION) for body in bodies]
         change_status(self.db, item, "done", who="operator")
-        self.assertEqual(self.notes(item), {note: ("followup", False) for note in machine})
+        self.assertEqual(self.notes(item), {note: ("action", False) for note in machine})
 
     def test_a_close_leaves_a_post_merge_followup_open_and_kept(self):
         """sd:10407 B2: done resolved `Post-merge: ` before any target passed; only a covering
         pass answers it (`resolve_post_merge`). It blocks no close, and Today keeps it."""
         cases: tuple[tuple[str | None, bool], ...] = ((None, False), ("none", False), (None, True), ("named", False))
         for followups, asked in cases:
-            with self.subTest(followups=followups, resolve_followups=asked):
+            with self.subTest(followups=followups, resolve_actions=asked):
                 item = self.capture()["item"]["id"]
-                note = add_note(self.db, item, "followup", "Post-merge: make post-merge failed (exit 2)",
+                note = add_note(self.db, item, "action", "Post-merge: make post-merge failed (exit 2)",
                                 session=LANE_SESSION)
-                # Round 2: `--resolve-followups`, and every caller that passes it, or a delivery naming
+                # Round 2: `--resolve-actions`, and every caller that passes it, or a delivery naming
                 # the note, erased the failure too.
                 change_status(self.db, item, "done", who="operator", reason="delivered",
                               followups=None if followups is None else [note] if followups == "named" else [],
-                              resolve_followups=asked)
-                self.assertEqual(self.notes(item), {note: ("followup", True)})
+                              resolve_actions=asked)
+                self.assertEqual(self.notes(item), {note: ("action", True)})
                 self.assertEqual(json.loads(item_state(self.db, item)["item"]["fields"])["kept_followups"], [note])
 
     def test_a_persons_followup_that_opens_like_the_machines_is_still_owed(self):
@@ -633,19 +692,19 @@ class DoneResolvesOpenNotes(WorkflowCase):
         for body, session in cases:
             with self.subTest(body=body):
                 item = self.capture()["item"]["id"]
-                note = add_note(self.db, item, "followup", body, session=session)
-                with self.assertRaisesRegex(TransitionRefused, f"resolve followup {note}$"):
+                note = add_note(self.db, item, "action", body, session=session)
+                with self.assertRaisesRegex(TransitionRefused, f"resolve action {note}$"):
                     change_status(self.db, item, "done", who="operator")
                 change_status(self.db, item, "done", who="sd-ship", reason="delivered", followups=())
-                self.assertEqual(self.notes(item), {note: ("followup", True)})
+                self.assertEqual(self.notes(item), {note: ("action", True)})
                 self.assertEqual(json.loads(item_state(self.db, item)["item"]["fields"])["kept_followups"], [note])
 
     def test_a_prefix_inside_the_body_is_not_the_machines(self):
         for body in (" Build blocked: indented", "post-merge: lower case", "Post-merge:no space", ""):
             item = self.capture()["item"]["id"]
-            add_note(self.db, item, "followup", body or "x")
+            add_note(self.db, item, "action", body or "x")
             if not body:
-                self.db.execute("UPDATE note SET body = '' WHERE item = ? AND kind = 'followup'", (item,))
+                self.db.execute("UPDATE note SET body = '' WHERE item = ? AND kind = 'action'", (item,))
                 self.db.commit()
             with self.subTest(body=body), self.assertRaises(TransitionRefused):
                 change_status(self.db, item, "done", who="operator")
@@ -666,29 +725,29 @@ class DoneResolvesOpenNotes(WorkflowCase):
         landed = create_item(self.db, kind="task", title="Landed", repo="/repos/example", status="done")
         elsewhere = create_item(self.db, kind="task", title="Other", repo="/repos/other", status="done")
         add_note(self.db, unknown, "comment", f"Code delivery https://example.test/pull/2 at {covered}")
-        failed = add_note(self.db, earlier, "followup", f"{failure}\nMerged at {covered}", session=LANE_SESSION)
-        person = add_note(self.db, earlier, "followup", "Check the refresh by hand")
-        pasted = add_note(self.db, earlier, "followup", f"Post-merge: by hand\nMerged at {covered}", session="operator")
-        pinned = add_note(self.db, later, "followup", f"{failure}\nMerged at {newer}", session=LANE_SESSION)
-        bare = [add_note(self.db, unknown, "followup", body, session=LANE_SESSION) for body in (
+        failed = add_note(self.db, earlier, "action", f"{failure}\nMerged at {covered}", session=LANE_SESSION)
+        person = add_note(self.db, earlier, "action", "Check the refresh by hand")
+        pasted = add_note(self.db, earlier, "action", f"Post-merge: by hand\nMerged at {covered}", session="operator")
+        pinned = add_note(self.db, later, "action", f"{failure}\nMerged at {newer}", session=LANE_SESSION)
+        bare = [add_note(self.db, unknown, "action", body, session=LANE_SESSION) for body in (
             failure, f"{failure}\nMerged at {covered}\nMerge commit not recorded", f"{failure}\nMerged at {covered[:39]}",
             f"{failure} Merged at {covered}", f"{failure}\nMerged at {covered}\n")]
-        foreign = add_note(self.db, elsewhere, "followup", f"{failure}\nMerged at {covered}", session=LANE_SESSION)
-        owed = lambda item: {note: row for note, row in self.notes(item).items() if row[0] == "followup"}  # noqa: E731
+        foreign = add_note(self.db, elsewhere, "action", f"{failure}\nMerged at {covered}", session=LANE_SESSION)
+        owed = lambda item: {note: row for note, row in self.notes(item).items() if row[0] == "action"}  # noqa: E731
 
         def holds(commit: str) -> bool:
             return commit == covered
 
         self.assertEqual(resolve_post_merge(self.db, [landed], holds), [failed])
-        self.assertEqual(owed(earlier), {failed: ("followup", False), person: ("followup", True),
-                                         pasted: ("followup", True)})
-        self.assertEqual(owed(later), {pinned: ("followup", True)})
-        self.assertEqual(owed(unknown), {note: ("followup", True) for note in bare})
-        self.assertEqual(owed(elsewhere), {foreign: ("followup", True)})
+        self.assertEqual(owed(earlier), {failed: ("action", False), person: ("action", True),
+                                         pasted: ("action", True)})
+        self.assertEqual(owed(later), {pinned: ("action", True)})
+        self.assertEqual(owed(unknown), {note: ("action", True) for note in bare})
+        self.assertEqual(owed(elsewhere), {foreign: ("action", True)})
         self.assertEqual(resolve_post_merge(self.db, [landed], holds), [])
         self.assertEqual(resolve_post_merge(self.db, [], holds), [])
         self.assertEqual(resolve_post_merge(self.db, [landed], lambda commit: True), [pinned])
-        self.assertEqual(owed(unknown), {note: ("followup", True) for note in bare})
+        self.assertEqual(owed(unknown), {note: ("action", True) for note in bare})
 
     def test_a_followup_naming_its_merge_is_answered_only_by_a_pass_that_holds_it(self):
         """Round 2: the item's latest recorded delivery stood for each followup, so a pass at an
@@ -698,31 +757,31 @@ class DoneResolvesOpenNotes(WorkflowCase):
         older, newer = "a" * 40, "b" * 40
         item = create_item(self.db, kind="task", title="Twice", repo="/repos/example", status="done")
         add_note(self.db, item, "comment", f"Code delivery https://example.test/pull/1 at {older}")
-        fresh = add_note(self.db, item, "followup", f"Post-merge: make post-merge failed (exit 2)\nMerged at {newer}",
+        fresh = add_note(self.db, item, "action", f"Post-merge: make post-merge failed (exit 2)\nMerged at {newer}",
                          session=LANE_SESSION)
         self.assertEqual(resolve_post_merge(self.db, [item], lambda commit: commit == older), [])
         self.assertEqual(resolve_post_merge(self.db, [item], lambda commit: commit == newer), [fresh])
         again = create_item(self.db, kind="task", title="Again", repo="/repos/example", status="done")
         add_note(self.db, again, "comment", f"Code delivery https://example.test/pull/2 at {older}")
-        first = add_note(self.db, again, "followup", f"Post-merge: make post-merge failed (exit 2)\nMerged at {older}",
+        first = add_note(self.db, again, "action", f"Post-merge: make post-merge failed (exit 2)\nMerged at {older}",
                          session=LANE_SESSION)
         add_note(self.db, again, "comment", f"Code delivery https://example.test/pull/3 at {newer}")
         self.assertEqual(resolve_post_merge(self.db, [again], lambda commit: commit == older), [first])
 
-    def test_resolve_followups_is_exactly_a_bool(self):
+    def test_resolve_actions_is_exactly_a_bool(self):
         item = self.capture()["item"]["id"]
-        add_note(self.db, item, "followup", "Check the backup")
+        add_note(self.db, item, "action", "Check the backup")
         for value in ("yes", 1, None):
             with self.subTest(value=value), self.assertRaises(WorkflowError):
-                change_status(self.db, item, "done", who="operator", resolve_followups=value)  # type: ignore[arg-type]
+                change_status(self.db, item, "done", who="operator", resolve_actions=value)  # type: ignore[arg-type]
 
     def test_a_delivery_resolves_machine_followups_and_keeps_the_others(self):
         item = self.capture()["item"]["id"]
-        kept = add_note(self.db, item, "followup", "Waits on a reply")
-        machine = add_note(self.db, item, "followup", "Build blocked: gate red")
+        kept = add_note(self.db, item, "action", "Waits on a reply")
+        machine = add_note(self.db, item, "action", "Build blocked: gate red")
         self.assertIsNone(self.db.execute("SELECT session FROM note WHERE id = ?", (machine,)).fetchone()[0])
         change_status(self.db, item, "done", who="sd-ship", reason="delivered", followups=())
-        self.assertEqual(self.notes(item), {kept: ("followup", True), machine: ("followup", False)})
+        self.assertEqual(self.notes(item), {kept: ("action", True), machine: ("action", False)})
 
 
 class BranchClearing(WorkflowCase):
@@ -802,11 +861,12 @@ class BranchClearing(WorkflowCase):
 
 
 class Unparking(WorkflowCase):
-    """sd:3007: `edit_item` clears `parked_at`, which the nightly prune sets."""
+    """sd:3007: `edit_item` unparks an item the nightly prune parked, to the status it left (sd:11275)."""
 
     def parked(self, piece=None, **columns):
         item = create_item(self.db, title="Old idea", priority=4, **{"kind": "task", **columns})
-        set_item_fields(self.db, item, parked_at="2026-10-09T08:10:00+00:00", piece=piece)
+        set_item_fields(self.db, item, piece=piece)
+        park(self.db, item, who="retention")
         self.db.commit()
         return item_state(self.db, item)
 
@@ -814,11 +874,11 @@ class Unparking(WorkflowCase):
         state = self.parked()
         item = state["item"]["id"]
         with self.assertRaises(StaleItem):
-            edit_item(self.db, item, {"parked_at": None}, who="operator", expected_revision="0" * 64)
+            edit_item(self.db, item, {"parked": False}, who="operator", expected_revision="0" * 64)
         self.assertEqual(item_state(self.db, item), state)
-        unparked = edit_item(self.db, item, {"parked_at": None}, who="operator",
+        unparked = edit_item(self.db, item, {"parked": False}, who="operator",
                              expected_revision=state["revision"])
-        self.assertIsNone(unparked["item"]["parked_at"])
+        self.assertEqual(unparked["item"]["status"], "planning")
         self.assertEqual(unparked["notes"][-1]["body"], "Unparked by operator")
 
     def test_any_kind_but_a_writing_piece_unparks(self):
@@ -826,61 +886,64 @@ class Unparking(WorkflowCase):
         for kind, columns in (("idea", {}), ("work", {"repo": "/repos/work"})):
             with self.subTest(kind=kind):
                 state = self.parked(kind=kind, **columns)
-                self.assertIsNone(edit_item(self.db, state["item"]["id"], {"parked_at": None},
-                                            who="operator")["item"]["parked_at"])
+                self.assertEqual(edit_item(self.db, state["item"]["id"], {"parked": False},
+                                           who="operator")["item"]["status"], "planning")
         state = self.parked(kind="idea", piece="drafts/old-idea.md")
         with self.assertRaisesRegex(WorkflowError, "revives through its own park control"):
-            edit_item(self.db, state["item"]["id"], {"parked_at": None}, who="operator")
+            edit_item(self.db, state["item"]["id"], {"parked": False}, who="operator")
         self.assertEqual(item_state(self.db, state["item"]["id"]), state)
 
     def test_an_unparked_item_is_left_alone(self):
         open_item = item_state(self.db, create_item(self.db, kind="task", title="Open"))
-        self.assertEqual(edit_item(self.db, open_item["item"]["id"], {"parked_at": None}, who="operator"), open_item)
+        self.assertEqual(edit_item(self.db, open_item["item"]["id"], {"parked": False}, who="operator"), open_item)
 
 
 class Parking(WorkflowCase):
-    """sd:5905: `edit_item` parks an item by hand when given an aware
-    timestamp, which the dashboard's Park control and `sd task edit --park`
-    send; the nightly prune is no longer the only parker."""
+    """sd:5905: `edit_item` parks an item by hand given `parked: true`, which
+    the dashboard's Park control and `sd task edit --park` send; the nightly
+    prune is no longer the only parker (sd:11275)."""
 
     def test_a_park_is_written_in_one_shape_and_noted(self):
         state = item_state(self.db, create_item(self.db, kind="task", title="Later"))
         item = state["item"]["id"]
         with self.assertRaises(StaleItem):
-            edit_item(self.db, item, {"parked_at": "2026-10-23T18:00:00Z"}, who="operator",
+            edit_item(self.db, item, {"parked": True}, who="operator",
                       expected_revision="0" * 64)
-        parked = edit_item(self.db, item, {"parked_at": "2026-10-23T18:00:00Z"}, who="operator",
+        parked = edit_item(self.db, item, {"parked": True}, who="operator",
                            expected_revision=state["revision"])
-        self.assertEqual(parked["item"]["parked_at"], "2026-10-23T18:00:00+00:00")
+        self.assertEqual(parked["item"]["status"], "parked")
+        held = json.loads(parked["item"]["fields"])["park"]
+        self.assertEqual({key: held[key] for key in ("from", "hand")},
+                         {"from": "planning", "hand": "Parked by operator"})
         self.assertEqual(parked["notes"][-1]["body"], "Parked by operator")
         self.assertTrue(is_audit_note(parked["notes"][-1]))
 
     def test_a_park_reason_rides_in_the_audit_line(self):
         """sd:9520: a job proves a park was its own by the reason it gave."""
         item = create_item(self.db, kind="task", title="Later")
-        parked = edit_item(self.db, item, {"parked_at": "2026-10-23T18:00:00Z"}, who="night-triage",
+        parked = edit_item(self.db, item, {"parked": True}, who="night-triage",
                            park_reason="untouched 30 days")
         self.assertEqual(parked["notes"][-1]["body"], "Parked by night-triage: untouched 30 days")
         self.assertTrue(is_audit_note(parked["notes"][-1]))
-        again = edit_item(self.db, item, {"parked_at": "2026-10-24T18:00:00Z"}, who="operator",
+        again = edit_item(self.db, item, {"parked": True}, who="operator",
                           park_reason="second")
         self.assertEqual(again["revision"], parked["revision"])
 
     def test_a_park_reason_without_a_park_or_on_two_lines_is_refused(self):
         state = item_state(self.db, create_item(self.db, kind="task", title="Later"))
         item = state["item"]["id"]
-        for changes, reason in (({"priority": 2}, "why"), ({"parked_at": None}, "why"),
-                                ({"parked_at": "2026-10-23T18:00:00Z"}, "one\ntwo"),
-                                ({"parked_at": "2026-10-23T18:00:00Z"}, "  ")):
+        for changes, reason in (({"priority": 2}, "why"), ({"parked": False}, "why"),
+                                ({"parked": True}, "one\ntwo"),
+                                ({"parked": True}, "  ")):
             with self.subTest(changes=changes, reason=reason), self.assertRaisesRegex(WorkflowError, "reason"):
                 edit_item(self.db, item, changes, who="operator", park_reason=reason)
         self.assertEqual(item_state(self.db, item), state)
 
-    def test_a_value_that_is_not_an_aware_timestamp_is_refused(self):
+    def test_a_value_that_is_not_true_or_false_is_refused(self):
         state = item_state(self.db, create_item(self.db, kind="task", title="Later"))
-        for value in ("2026-10-10", "2026-10-10T08:00:00", "soon", True, 1):
-            with self.subTest(value=value), self.assertRaisesRegex(WorkflowError, "parked_at"):
-                edit_item(self.db, state["item"]["id"], {"parked_at": value}, who="operator")
+        for value in ("2026-10-10", "true", None, 1, 0):
+            with self.subTest(value=value), self.assertRaisesRegex(WorkflowError, "parked must be"):
+                edit_item(self.db, state["item"]["id"], {"parked": value}, who="operator")
         self.assertEqual(item_state(self.db, state["item"]["id"]), state)
 
     def test_a_done_item_is_refused(self):
@@ -889,15 +952,15 @@ class Parking(WorkflowCase):
         self.db.commit()
         state = item_state(self.db, item)
         with self.assertRaisesRegex(WorkflowError, "is done"):
-            edit_item(self.db, item, {"parked_at": "2026-10-23T18:00:00+00:00"}, who="operator")
+            edit_item(self.db, item, {"parked": True}, who="operator")
         self.assertEqual(item_state(self.db, item), state)
 
     def test_an_already_parked_item_keeps_its_stamp_and_gets_no_note(self):
         item = create_item(self.db, kind="task", title="Old idea", priority=4)
-        set_item_fields(self.db, item, parked_at="2026-10-09T08:10:00+00:00")
+        park(self.db, item, who="retention")
         self.db.commit()
         state = item_state(self.db, item)
-        self.assertEqual(edit_item(self.db, item, {"parked_at": "2026-10-23T18:00:00+00:00"},
+        self.assertEqual(edit_item(self.db, item, {"parked": True},
                                    who="operator"), state)
 
     def test_a_writing_piece_parks_through_its_own_control(self):
@@ -906,7 +969,7 @@ class Parking(WorkflowCase):
         self.db.commit()
         state = item_state(self.db, item)
         with self.assertRaisesRegex(WorkflowError, "its own park control"):
-            edit_item(self.db, item, {"parked_at": "2026-10-23T18:00:00+00:00"}, who="operator")
+            edit_item(self.db, item, {"parked": True}, who="operator")
         self.assertEqual(item_state(self.db, item), state)
 
 class KindEditing(WorkflowCase):
@@ -1244,7 +1307,7 @@ class TaskNotes(WorkflowCase):
     def test_add_and_resolve_note_are_reflected_in_revision_and_readback(self):
         state = self.capture()
         added = add_item_note(self.db, state["item"]["id"], body="Follow through",
-                              kind="followup", who="user", expected_revision=state["revision"])
+                              kind="action", who="user", expected_revision=state["revision"])
         self.assertNotEqual(added["revision"], state["revision"])
         self.assertEqual(added["note"]["session"], "user")
         resolved = resolve_item_note(self.db, added["note"]["id"], expected_revision=added["revision"], who="operator")
@@ -1373,7 +1436,7 @@ class BinaryColumns(WorkflowCase):
 
 class RefusalsNameActionsNotVerbs(unittest.TestCase):
     """sd:3503. A library refusal is the dashboard's error text too, so it names
-    the action ("resolve followup 12 first"), never a CLI verb ("sd note resolve 12").
+    the action ("resolve action 12 first"), never a CLI verb ("sd note resolve 12").
 
     Every `raise` of a `WorkflowError` class or `TransitionRefused` in
     `lib/sd_db` is read: the strings inside the call, and the strings a name

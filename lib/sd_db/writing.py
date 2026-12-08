@@ -28,14 +28,20 @@ from .progress import _fields, _git, completion_record, small_int
 from .sources.frontmatter import split as split_frontmatter
 from .workflow import StaleItem, WorkflowError, _checked_state, _text, item_state
 from .writes import (
+    PARK,
+    PARKED,
     PROMOTED_COLUMNS,
+    TransitionRefused,
     _transition,
     add_note,
     create_item,
     now,
+    park,
+    park_record,
     record_state,
     resolve_state,
     set_item_fields,
+    unpark,
     upsert_repo,
 )
 from .yaml_lite import _Flow
@@ -257,6 +263,12 @@ def _title(row, fields: dict) -> str:
     return title or row["title"]
 
 
+def shown_headline(row) -> dict:
+    """The headline a publication shows and its `title=` hash: what a fact-check reviews and stamps (sd:12140)."""
+    fields = _fields(row["fields"], readable=True)
+    return {"text": _title(row, fields), "sha256": _headline(row, fields)}
+
+
 def _attested(report: str, key: str = "index") -> str | None:
     """The index.md bytes a report's stamps attest, as one SHA-256; None when no stamp names any (sd:10719).
 
@@ -328,6 +340,100 @@ def _snapshot(row) -> dict:
             files[name] = candidate.read_bytes()
     return {"path": path, "text": text, "digest": digest, "files": files,
             "hashes": {key: _hash(value) for key, value in files.items()}}
+
+
+def _read(reviewed: str | None, snapshot: dict, artifact: str) -> tuple[str | None, bool]:
+    """What a recorder says its caller read, `<draft digest>` or `<draft digest>:<index.md sha256>:<report sha256>`:
+    the digest, and whether the caller is a refresh run.
+
+    A refresh run also names the report it saved at launch, empty for none: one edited since may hold the operator's
+    corrections, so its candidate never goes over it (lane review of sd:11506, round 11).
+
+    A refresh run names the bytes too (build/sd-2906 review, round 4): the digest ignores whitespace, and every
+    piece with no draft has the empty one. Those bytes must be the ones on disk now, whatever any report attests.
+    Only such a caller is given its `.<report>.refresh`; an ordinary command reads the installed report, so a
+    candidate a stopped run left behind is never recorded under another caller's verdict.
+    """
+    if reviewed is None or ":" not in reviewed:
+        return reviewed, False
+    if re.fullmatch(r"(?:[0-9a-f]{12})?:[0-9a-f]{64}:(?:[0-9a-f]{64})?", reviewed) is None:
+        raise WorkflowError("the reviewed digest is not a draft digest, or one, an index.md SHA-256 and the launch "
+                            "report's SHA-256 (empty for none) joined by ':'")
+    digest, index, held = reviewed.split(":")
+    if index != snapshot["hashes"]["index"]:
+        raise WorkflowError("index.md bytes changed after the caller read them; nothing was recorded or stamped")
+    if held != snapshot["hashes"].get(artifact, ""):
+        raise WorkflowError(f"{REPORTS[artifact]} changed after the run saved it; nothing was recorded or stamped. "
+                            "Merge the run's candidate by hand or delete it, then refresh again")
+    return digest, True
+
+
+#: A reconcile's note, which `reconcile_companion` appends under this heading: no report body of its own.
+_RECONCILED_NOTE = re.compile(r"(?ms)^## (?:Reconciled with the draft|Resolution ledger)\b.*?(?=^## |\Z)")
+
+
+def _refreshed(snapshot: dict, artifact: str, row, *, bound: bool = True) -> Path:
+    """The report a refresh session left to be accepted, `.<report>.refresh` beside the report; refused when absent.
+
+    Its bytes take the report's place in `snapshot`, so the caller's own checks judge them, and the caller installs
+    those same bytes with `_install` once every check has passed, inside its transaction: the check and the write
+    are one step, never a session's check followed by its `mv` (build/sd-2906 review). `bound`, a candidate must
+    name the draft and the index.md bytes its run read, since the draft digest ignores whitespace and the text
+    above the draft.
+    """
+    path = snapshot["path"].with_name(f".{REPORTS[artifact]}.refresh")
+    if not path.is_symlink() and not path.exists():
+        raise WorkflowError(f"no {path.name} to record: the refresh run left no report; nothing was recorded or stamped")
+    if path.is_symlink() or not path.is_file():
+        raise WorkflowError(f"{path.name} is not a plain file; remove it, then record again")
+    data = path.read_bytes()
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise WorkflowError(f"{path.name} is not UTF-8 text; remove it, then record again") from error
+    # A run that wrote only its stamp, or a reconcile note, left no report: installed, it would read as research, and
+    # a stamp-only ledger would record a passing fact-check gate (build/sd-3113 lane review).
+    if not _RECONCILED_NOTE.sub("", STAMP.sub("", text)).strip():
+        raise WorkflowError(f"{path.name} holds no report, only its stamp; nothing was recorded or stamped. "
+                            "Remove it, then refresh again")
+    if bound:
+        stamped = _STAMP_LINE.search(text)
+        if stamped and stamped.group(1) != snapshot["digest"]:
+            raise WorkflowError(f"{path.name} read draft {stamped.group(1)}, and the draft is now "
+                                f"{snapshot['digest'] or 'gone'}; nothing was stamped. Remove it, then refresh again.")
+        if _layout(text, artifact, snapshot["hashes"]["index"]) is None:
+            raise WorkflowError(f"{path.name} names no index.md bytes, so nothing says which layout its run read; "
+                                "remove it, then refresh again")
+        # The gate also binds the headline shown and the gate generation, neither in the digest nor the bytes: the
+        # run names the ones it read, and a rename or a stage correction since records nothing (build/sd-3113 review).
+        shown = _attested(text, "title")
+        if shown is None:
+            raise WorkflowError(f"{path.name} names no headline, so nothing says which headline its run read; "
+                                "remove it, then refresh again")
+        if shown != _headline(row, _fields(row["fields"])):
+            raise WorkflowError(f"the headline changed after the run read it; nothing was recorded or stamped. "
+                                f"Remove {path.name}, then refresh again")
+        generation = [re.search(r"\bgen=([0-9]{1,18})\b", found.group(2)) for found in STAMP.finditer(text)]
+        if len(generation) != 1 or generation[0] is None or int(generation[0][1]) != row["gate_generation"]:
+            raise WorkflowError(f"the gate generation moved after the run read the piece, or {path.name} names none; "
+                                f"nothing was recorded or stamped. Remove it, then refresh again")
+    snapshot["files"][artifact], snapshot["hashes"][artifact] = data, _hash(data)
+    return path
+
+
+def _install(candidate: Path | None, report: Path, data: bytes, held: str) -> None:
+    """Put the checked candidate's bytes in the report's place, whole, and drop the candidate.
+
+    `held`, the report's SHA-256 when it was checked ("" for none): `_replace` reads the report again just before
+    its rename, and a report edited since is kept, and the candidate with it, so the operator's edit is never lost."""
+    if candidate is None:
+        return
+    try:
+        _write_report(report, data, held=held)
+    except WorkflowError:
+        raise WorkflowError(f"{report.name} changed while it was recorded; it is kept, and {candidate.name} too. "
+                            f"Merge {candidate.name} by hand or delete it, then refresh again") from None
+    candidate.unlink(missing_ok=True)
 
 
 def piece_files(row) -> dict[str, dict | None]:
@@ -429,17 +535,54 @@ def piece_for_key(connection: sqlite3.Connection, repo: str, piece: str) -> sqli
         (*probe, _key(piece))).fetchone()
 
 
+#: The `item.fields` key that sets a done (published) piece aside: `{"at": <stamp>}`. A done item keeps its status
+#: through a park, since every reader of "is it done" reads the status (lead review round 2 of build/sd-3003).
+PIECE_PARK = "piece_park"
+
+
+def _marked(row) -> bool:
+    """Whether a done piece carries its park mark (`PIECE_PARK`); fields that do not read carry none."""
+    try:
+        return row["status"] == "done" and PIECE_PARK in _fields(row["fields"])
+    except WorkflowError:
+        return False
+
+
+def piece_parked(row) -> bool:
+    """Whether a piece is parked: its status `parked` (sd:11275), a done piece set aside (`PIECE_PARK`), or one
+    done by a cancel, which closes it for good and drops it from the piece lists as a park does (sd:11392)."""
+    return row["status"] == PARKED or _marked(row) or (
+        row["status"] == "done" and (completion_record(row) or {}).get("outcome") == "cancelled")
+
+
+def _set_aside(connection: sqlite3.Connection, item: int, parked: bool, *, who: str,
+               reason: str | None = None) -> None:
+    """Park or revive the piece `item`: an open one by its status (`writes.park`, `writes.unpark`), a done one by
+    its `PIECE_PARK` mark, its status left done."""
+    row = connection.execute("SELECT status, fields FROM item WHERE id = ?", (item,)).fetchone()
+    if row["status"] != "done":
+        if parked:
+            park(connection, item, who=who, reason=reason)
+        else:
+            unpark(connection, item, who=who)
+        return
+    fields = _fields(row["fields"])
+    if parked:
+        fields[PIECE_PARK] = {"at": now()}
+    else:
+        fields.pop(PIECE_PARK, None)
+    set_item_fields(connection, item, fields=fields or None)
+
+
 def list_pieces(connection: sqlite3.Connection, repo: str | None = None, *, include_parked: bool = False) -> list[dict]:
     where, values = ["kind = 'idea'", "piece IS NOT NULL"], []
     if repo is not None:
         probe = sdpaths.keys(repo)
         where.append(f"repo IN ({sdpaths.placeholders(probe)})")
         values.extend(probe)
-    if not include_parked:
-        where.append("parked_at IS NULL")
     return [dict(row) for row in connection.execute(
         f"SELECT * FROM item WHERE {' AND '.join(where)} ORDER BY priority IS NULL, priority, updated_at DESC, id", values,
-    )]
+    ) if include_parked or not piece_parked(row)]
 
 
 def _piece(connection: sqlite3.Connection, item: int, expected: str | None = None) -> dict:
@@ -511,11 +654,11 @@ def piece_state(connection: sqlite3.Connection, item: int) -> dict:
     try:
         snapshot = _snapshot(row)
         problems = _problems(row, snapshot, owner)
-        digest = snapshot["digest"]
+        digest, index = snapshot["digest"], snapshot["hashes"].get("index")
         document = snapshot["text"]
         companions = {name: _companion(snapshot, name) for name in COMPANIONS}
     except (OSError, UnicodeError, WorkflowError) as error:
-        problems, digest = [str(error)], ""
+        problems, digest, index = [str(error)], "", None
         document = None
         companions = {}
     if unowned:
@@ -523,13 +666,16 @@ def piece_state(connection: sqlite3.Connection, item: int) -> dict:
     stages = _normal(row["stage"])
     corrections = [target for target in ("researching", "drafting", "review")
                    if row["stage"] in STAGES and STAGES.index(target) < STAGES.index(row["stage"])]
-    if owner in ("retiring", "") or row["parked_at"]:
+    parked = piece_parked(row)
+    if owner in ("retiring", "") or parked:
         stages, corrections = [], []
     state["writing"] = {"stage": row["stage"], "available_stages": stages, "correction_stages": corrections,
-                        "owner": owner, "parked": row["parked_at"] is not None,
+                        "owner": owner, "parked": parked,
                         "metadata": _fields(row["fields"], readable=True).get("writing") or {},
                         "document": document,
-                        "gates": {"ok": not problems, "digest": digest,
+                        "gates": {"ok": not problems, "digest": digest, "index_sha256": index,
+                                  # What a fact-check stamps as `title=`; its skill compares it before it writes.
+                                  "title_sha256": _headline(row, _fields(row["fields"], readable=True)),
                                   "generation": row["gate_generation"], "problems": problems,
                                   "companions": companions}}
     if connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='publication_claim'").fetchone():
@@ -563,7 +709,12 @@ def _rewrite(text: str, changes: dict, *, remove: tuple[str, ...] = ()) -> str:
     return head + separator + body
 
 
-def _replace(path: Path, data: bytes, *, mode: int | None = None) -> None:
+def _replace(path: Path, data: bytes, *, mode: int | None = None, held: str | None = None) -> None:
+    """Write `data` in `path`'s place whole: a temporary file, synced, then one rename.
+
+    `held`, the SHA-256 the caller checked the file at ("" for none): the file is read again after the new bytes
+    are written, as the last step before the rename, and a change since refuses and keeps it (lead review of
+    build/sd-3113: a correction saved between a caller's check and its write was lost)."""
     descriptor, temporary = tempfile.mkstemp(prefix=f".{path.name}.sd-", dir=path.parent)
     try:
         with os.fdopen(descriptor, "wb") as stream:
@@ -571,6 +722,13 @@ def _replace(path: Path, data: bytes, *, mode: int | None = None) -> None:
             stream.flush()
             os.fsync(stream.fileno())
         os.chmod(temporary, mode if mode is not None else path.stat().st_mode & 0o777 if path.exists() else 0o600)
+        if held is not None:
+            try:
+                now_held = _hash(path.read_bytes())
+            except FileNotFoundError:
+                now_held = ""
+            if now_held != held:
+                raise WorkflowError(f"{path.name} changed while it was recorded; it is kept as it is")
         os.replace(temporary, path)
     finally:
         if os.path.exists(temporary):
@@ -614,15 +772,30 @@ def _import_piece(connection: sqlite3.Connection, repo: str, piece: str, *, path
             item = create_item(connection, kind="idea", title=title, status=STAGE_STATUS[stage], stage=stage,
                                repo=repo, path=relative, source=SOURCE, external_id=f"{repo}::{piece}",
                                fields=fields, body={"source": text}, session=who, source_commit=source_commit)
-            set_item_fields(connection, item, piece=piece, parked_at=now() if relative.startswith("content-parked/") else None)
+            set_item_fields(connection, item, piece=piece)
+            if relative.startswith("content-parked/"):
+                _set_aside(connection, item, True, who=who, reason="historical writing source")
         else:
             item = existing["id"]
+            target = STAGE_STATUS[stage]
+            # A parked piece stays parked: the stage moves the status it returns to (sd:11275). One with no record
+            # it could return to stays as it is, as Unpark refuses it. A done item does not park, so a parked piece
+            # the stage takes to done, or a set-aside done one it reopens, moves and then parks its other way.
+            held = park_record(existing) if existing["status"] == PARKED else None
+            aside = (held is not None and target == "done") or (_marked(existing) and target != "done")
+            if held is not None and not aside:
+                fields[PARK] = {**held, "from": target}
+            if aside:
+                fields.pop(PIECE_PARK, None)
             values = {"title": title, "stage": stage, "path": relative, "fields": fields, "body": {"source": text}, "source_commit": source_commit}
             changed = {key: value for key, value in values.items()
                        if existing[key] != (json.dumps(value, sort_keys=True) if key in ("fields", "body") else value)}
             if changed:
                 set_item_fields(connection, item, **changed)
-            _transition(connection, item, STAGE_STATUS[stage], who=who, reason="historical writing source")
+            if existing["status"] != PARKED or aside:
+                _transition(connection, item, target, who=who, reason="historical writing source")
+            if aside:
+                _set_aside(connection, item, True, who=who, reason="historical writing source")
         return piece_state(connection, item)
 
 
@@ -867,6 +1040,10 @@ def record_gate(connection: sqlite3.Connection, item: int, artifact: str, *, ver
         if pieces_owner(connection, row["repo"]) == "retiring":
             raise WorkflowError("writing cutover is in progress")
         snapshot = _snapshot(row)
+        launched = snapshot["hashes"].get(artifact, "")
+        reviewed_digest, refresh = _read(reviewed_digest, snapshot, artifact)
+        # A refresh session's new report, judged below in place of the last one and installed only after.
+        candidate = _refreshed(snapshot, artifact, row) if refresh and snapshot["digest"] else None
         if not snapshot["digest"] or artifact not in snapshot["files"] or "research" not in snapshot["files"]:
             raise WorkflowError("gate recording requires a draft, research and the full report file")
         evidence_stamps = list(STAMP.finditer(snapshot["files"][artifact].decode("utf-8")))
@@ -875,6 +1052,15 @@ def record_gate(connection: sqlite3.Connection, item: int, artifact: str, *, ver
         stamped_digest = evidence_stamps[0].group(1) if evidence_stamps else None
         if stamped_digest is not None and stamped_digest != snapshot["digest"]:
             raise WorkflowError("gate report's draft stamp is stale; review the current draft before recording it")
+        # A stage correction starts a new generation: a report stamped for an earlier one reviewed the draft before
+        # it, and must not satisfy this one. An 18-digit cap keeps int() off its 4,300-digit limit (sd:12140).
+        stamped_generation = re.findall(r"\bgen=(\S*)", evidence_stamps[0].group(2)) if evidence_stamps else []
+        if stamped_generation:
+            if len(stamped_generation) > 1 or re.fullmatch(r"\d{1,18}", stamped_generation[0]) is None:
+                raise WorkflowError(f"{artifact} report's generation stamp is not one number; run the review again")
+            if int(stamped_generation[0]) != row["gate_generation"]:
+                raise WorkflowError(f"{artifact} report is stamped for generation {int(stamped_generation[0])}, the "
+                                    f"piece is at {row['gate_generation']}; review the piece again")
         reviewed = reviewed_digest or stamped_digest
         if reviewed != snapshot["digest"]:
             raise WorkflowError("gate needs the explicitly reviewed draft digest; it must match the current draft")
@@ -898,12 +1084,15 @@ def record_gate(connection: sqlite3.Connection, item: int, artifact: str, *, ver
         if (isinstance(existing, dict) and existing.get("evidence_sha256") == record["evidence_sha256"]
                 and "title_sha256" in existing and existing["title_sha256"] != record["title_sha256"]):
             raise WorkflowError(f"{artifact} report reviewed another headline; review the piece as shown")
-        if isinstance(existing, dict) and {key: value for key, value in existing.items() if key != "at"} == record:
-            return piece_state(connection, item)
-        gates[artifact] = {**record, "at": now()}
-        set_item_fields(connection, item, fields=fields)
-        add_note(connection, item, "comment", f"{artifact} gate {verdict}: {reason}", session=who)
-        return piece_state(connection, item)
+        if not (isinstance(existing, dict) and {key: value for key, value in existing.items() if key != "at"} == record):
+            gates[artifact] = {**record, "at": now()}
+            set_item_fields(connection, item, fields=fields)
+            add_note(connection, item, "comment", f"{artifact} gate {verdict}: {reason}", session=who)
+    # After the commit (lane review of sd:11506, round 11): a stop before it leaves the report and the record as
+    # they were; a stop after it leaves the record over bytes not yet on disk, which reads as a stale gate, and the
+    # same command again installs the kept candidate, the record unchanged.
+    _install(candidate, snapshot["path"].with_name(REPORTS[artifact]), snapshot["files"][artifact], launched)
+    return piece_state(connection, item)
 
 
 def preflight(connection: sqlite3.Connection, item: int) -> dict:
@@ -1052,11 +1241,12 @@ def adversarial_brief(connection: sqlite3.Connection, item: int) -> dict:
             "index_sha256": snapshot["hashes"]["index"]}
 
 
-def _write_report(path: Path, text: str) -> None:
-    """Replace a report whole; a new one takes the umask mode, as an editor would give it."""
+def _write_report(path: Path, text: str | bytes, *, held: str | None = None) -> None:
+    """Replace a report whole; a new one takes the umask mode, as an editor would give it. `held`: see `_replace`."""
     umask = os.umask(0)
     os.umask(umask)
-    _replace(path, text.encode("utf-8"), mode=None if path.exists() else 0o666 & ~umask)
+    data = text if isinstance(text, bytes) else text.encode("utf-8")
+    _replace(path, data, mode=None if path.exists() else 0o666 & ~umask, held=held)
 
 
 def record_adversarial(connection: sqlite3.Connection, item: int, report: str, *, digest: str, record: str,
@@ -1102,51 +1292,76 @@ def record_adversarial(connection: sqlite3.Connection, item: int, report: str, *
             "verdict": verdict[-1].strip() if verdict else None}
 
 
-def reconcile_companion(connection: sqlite3.Connection, item: int, artifact: str, *, note: str) -> dict:
+def reconcile_companion(connection: sqlite3.Connection, item: int, artifact: str, *, note: str,
+                        reviewed_digest: str | None = None) -> dict:
     """Record that a companion answers the current draft, and append what was reconciled.
 
     For `adversarial` the note says what became of each finding; it refuses
     when more than `REWRITE_LIMIT` of the draft is prose the last run did not
     read, or when nothing can say how much that is. For `research` the note
     names the claims the revision added and where each is sourced.
+
+    `reviewed_digest` is the draft the caller read. Given, the stamp is that
+    draft's or none: the one snapshot read here is both compared and stamped,
+    so a draft saved during the caller's work is never certified.
     """
     if artifact not in COMPANIONS:
         raise WorkflowError(f"reconcile takes one of {', '.join(sorted(COMPANIONS))}")
     note = _text(note, "reconcile note")
-    row = _piece(connection, item)["item"]
-    snapshot = _snapshot(row)
-    piece, name = row["piece"], COMPANIONS[artifact]
-    if artifact not in snapshot["files"]:
-        raise WorkflowError(f"no {name} for {piece}; there is nothing to reconcile. "
-                            "Run the gate, or write the research, first.")
-    digest = snapshot["digest"]
-    if not digest:
-        raise WorkflowError(f"{piece} has no '## Draft' section to reconcile against")
-    before = _companion(snapshot, artifact)
-    text = snapshot["files"][artifact].decode("utf-8")
-    if before["state"] != "current" and artifact == "adversarial":
-        share, record = _adversarial_rewrite(row, snapshot, text)
-        rerun = f"Run the adversarial gate on {piece} again; a fresh run is current by construction."
-        if share is None:
-            raise WorkflowError(f"{piece} adversarial: cannot tell how much of the draft the last run read "
-                                f"({before['detail']}), so a reconcile would stamp prose nobody reviewed. {rerun}")
-        if share > REWRITE_LIMIT:
-            raise WorkflowError(f"{piece} adversarial: {share:.0%} of the draft is prose the last run did not read "
-                                f"(the limit is {REWRITE_LIMIT:.0%}), so a reconcile would stamp a rewrite nobody "
-                                f"reviewed. {rerun}")
-        if record:
-            text = f"{record}\n\n{text}"
-    day = now()[:10]
-    heading = "## Resolution ledger" if artifact == "adversarial" else "## Reconciled with the draft"
-    body = _STAMP_LINE.sub("", text).strip()
-    # A reconcile answers for the prose, never the layout: it keeps the last run's attestation as it was, so a
-    # gate on this report still refuses bytes no reviewer read; only a fresh run moves it (sd:10719).
-    kept, shown = _attested(text), _attested(text, "title")
-    layout = (f" index={kept}" if kept else "") + (f" title={shown}" if shown else "")
-    _write_report(snapshot["path"].with_name(name),
-                  f"<!-- reconciled-with-draft: {digest} on {day} gen={row['gate_generation']}{layout} -->\n\n"
-                  f"{body}\n\n{heading} — {day}\n\n{note}\n")
-    return {"piece": piece, "artifact": artifact, "digest": digest, "was": before}
+    # One write transaction: no publication claim can take the piece between the check and the write.
+    with transaction(connection):
+        from .publication import assert_mutable
+        assert_mutable(connection, item)  # the report rewritten here is evidence a publication claim stands on
+        row = _piece(connection, item)["item"]
+        snapshot = _snapshot(row)
+        piece, name = row["piece"], COMPANIONS[artifact]
+        digest = snapshot["digest"]
+        reviewed_digest, refresh = _read(reviewed_digest, snapshot, artifact)
+        if reviewed_digest is not None and reviewed_digest != digest:
+            raise WorkflowError(f"{piece} {name}: the caller read draft {reviewed_digest or 'unnamed'}, and the draft is "
+                                f"now {digest or 'gone'}; nothing was stamped. Read the current draft, then reconcile again.")
+        # The report as this command read it: every write below goes over those bytes only (lead review of
+        # build/sd-3113), before `_refreshed` puts a candidate's bytes in its place.
+        launched = snapshot["hashes"].get(artifact, "")
+        # A refresh session's new research, judged here in place of the last report and written only below.
+        candidate = _refreshed(snapshot, artifact, row, bound=bool(digest)) if refresh and artifact == "research" else None
+        if not digest and candidate is not None:
+            # Research ahead of a draft: there is nothing to stamp, so the run's report goes in as it is.
+            _install(candidate, snapshot["path"].with_name(name), snapshot["files"][artifact], launched)
+            return {"piece": piece, "artifact": artifact, "digest": "", "was": {"state": "unstamped", "detail": "no draft yet"}}
+        if artifact not in snapshot["files"]:
+            raise WorkflowError(f"no {name} for {piece}; there is nothing to reconcile. "
+                                "Run the gate, or write the research, first.")
+        if not digest:
+            raise WorkflowError(f"{piece} has no '## Draft' section to reconcile against")
+        before = _companion(snapshot, artifact)
+        text = snapshot["files"][artifact].decode("utf-8")
+        if before["state"] != "current" and artifact == "adversarial":
+            share, record = _adversarial_rewrite(row, snapshot, text)
+            rerun = f"Run the adversarial gate on {piece} again; a fresh run is current by construction."
+            if share is None:
+                raise WorkflowError(f"{piece} adversarial: cannot tell how much of the draft the last run read "
+                                    f"({before['detail']}), so a reconcile would stamp prose nobody reviewed. {rerun}")
+            if share > REWRITE_LIMIT:
+                raise WorkflowError(f"{piece} adversarial: {share:.0%} of the draft is prose the last run did not read "
+                                    f"(the limit is {REWRITE_LIMIT:.0%}), so a reconcile would stamp a rewrite nobody "
+                                    f"reviewed. {rerun}")
+            if record:
+                text = f"{record}\n\n{text}"
+        day = now()[:10]
+        heading = "## Resolution ledger" if artifact == "adversarial" else "## Reconciled with the draft"
+        body = _STAMP_LINE.sub("", text).strip()
+        # A reconcile answers for the prose, never the layout: it keeps the last run's attestation as it was, so a
+        # gate on this report still refuses bytes no reviewer read; only a fresh run moves it (sd:10719).
+        kept, shown = _attested(text), _attested(text, "title")
+        layout = (f" index={kept}" if kept else "") + (f" title={shown}" if shown else "")
+        written = (f"<!-- reconciled-with-draft: {digest} on {day} gen={row['gate_generation']}{layout} -->\n\n"
+                   f"{body}\n\n{heading} — {day}\n\n{note}\n")
+        if candidate is not None:
+            _install(candidate, snapshot["path"].with_name(name), written.encode("utf-8"), launched)
+        else:
+            _write_report(snapshot["path"].with_name(name), written, held=launched)
+        return {"piece": piece, "artifact": artifact, "digest": digest, "was": before}
 
 
 def change_stage(connection: sqlite3.Connection, item: int, target: str, *, actor: str = "human", who: str,
@@ -1166,7 +1381,7 @@ def change_stage(connection: sqlite3.Connection, item: int, target: str, *, acto
             owner = pieces_owner(connection, row["repo"])
             if require_row and owner != "row":
                 raise WorkflowError("dashboard stage controls require database ownership after writing cutover")
-            if owner == "retiring" or row["parked_at"]:
+            if owner == "retiring" or piece_parked(row):
                 raise WorkflowError("piece is parked or its source is retiring")
             current = row["stage"]
             if current == target:
@@ -1242,11 +1457,14 @@ def park_piece(connection: sqlite3.Connection, item: int, *, parked: bool = True
             raise WorkflowError("writing controls require row ownership; complete the writing cutover first")
         if owner == "retiring":
             raise WorkflowError("writing cutover is in progress")
-        if bool(state["item"]["parked_at"]) == parked:
+        if piece_parked(state["item"]) == parked:
             return piece_state(connection, item)
         if not parked and (completion_record(state["item"]) or {}).get("outcome") == "cancelled":  # sd:11392 review
             raise WorkflowError("the piece was cancelled and stays closed; start a new piece to write it again")
-        set_item_fields(connection, item, parked_at=now() if parked else None)
+        try:
+            _set_aside(connection, item, parked, who=who)
+        except TransitionRefused as error:
+            raise WorkflowError(str(error)) from None
         add_note(connection, item, "comment", "Piece parked" if parked else "Piece revived", session=who)
         return piece_state(connection, item)
 
@@ -1378,7 +1596,7 @@ def verify_pieces(connection: sqlite3.Connection, repo: str) -> dict:
                 differences.append(f"{entry['piece']}: imported metadata differs from source")
             if _fields(row["body"]).get("source") != text:
                 differences.append(f"{entry['piece']}: imported source body differs")
-            if bool(row["parked_at"]) != entry["path"].startswith("content-parked/"):
+            if piece_parked(row) != entry["path"].startswith("content-parked/"):
                 differences.append(f"{entry['piece']}: parked identity differs from source")
     differences.extend(f"{piece}: database row has no artifact" for piece in rows)
     if owner == "row":

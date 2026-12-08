@@ -60,7 +60,7 @@ DAYS = ["2026-09-04", "2026-09-05", "2026-09-06", "2026-09-07", "2026-09-08", "2
 #: The design's Reports commands (design source products/system/designs/pages/reports.js): id, object type, label, key, risk.
 COMMANDS = [
     ["report.ack", "report", "Acknowledge", "a", "undo"],  # the design's risk: reporting.reopen is its Undo (sd:2395)
-    ["report.resolve", "report", "Resolve followup", "e", "confirm"],  # sd:5064: no route reopens a note, so it asks
+    ["report.resolve", "report", "Resolve action", "e", "confirm"],  # sd:5064: no route reopens a note, so it asks
     ["report.show", "report", "Open item", "o", "safe"],
     ["report.log", "report", "Show log", "l", "safe"],
     ["report.task", "report", "Make task", "k", "safe"],
@@ -140,7 +140,7 @@ class TheDocument(ScreenCase):
         self.assertEqual((failed["job"], failed["exit"], failed["basis"], failed["attention"], failed["status"]),
                          ("nightly-sync", 7, "job exited 7", True, "planning"))
         self.assertEqual(failed["revision"], workflow.item_state(self.connection, self.ids["failed"])["revision"])
-        notes = [n["id"] for n in workflow.item_state(self.connection, self.ids["failed"])["notes"] if n["kind"] == "followup"]
+        notes = [n["id"] for n in workflow.item_state(self.connection, self.ids["failed"])["notes"] if n["kind"] == "action"]
         self.assertEqual(failed["followups"], notes)
         self.assertEqual(len(notes), 1)
         clean = rows[self.ids["clean"]]
@@ -393,11 +393,11 @@ class ThePage(BrowserSession):
             return state["item"]["id"]
 
         def followups(item):
-            return {note["id"]: note["resolved_at"] is None for note in workflow.item_state(self.connection, item)["notes"] if note["kind"] == "followup"}
+            return {note["id"]: note["resolved_at"] is None for note in workflow.item_state(self.connection, item)["notes"] if note["kind"] == "action"}
 
         item, other = failure("one"), failure("two")
         (ingest,) = followups(item)
-        closed = add_note(self.connection, item, "followup", "done already", session="operator")
+        closed = add_note(self.connection, item, "action", "done already", session="operator")
         resolve_note(self.connection, closed)
         listed = [row["id"] for row in reporting.reports(self.connection)]
         status, _, body = self.post(f"/api/reports/{item}/acknowledge", {"revision": workflow.item_state(self.connection, item)["revision"]})
@@ -411,7 +411,7 @@ class ThePage(BrowserSession):
         # Another subject: a status note that names another report's followup reopens nothing there.
         status, _, body = self.post(f"/api/reports/{other}/acknowledge", {"revision": workflow.item_state(self.connection, other)["revision"]})
         (theirs,) = followups(other)
-        reporting.transition(self.connection, item, "done", who="fixture", reason=f"resolved followup {theirs}")
+        reporting.transition(self.connection, item, "done", who="fixture", reason=f"resolved action {theirs}")
         self.assertEqual(self.post(f"/api/reports/{item}/reopen", {"revision": workflow.item_state(self.connection, item)["revision"]})[0], 200)
         self.assertEqual(followups(other), {theirs: False})
 
@@ -431,19 +431,25 @@ class ThePage(BrowserSession):
         self.assertEqual(self.snapshot(), before)
         status, _, reopened = self.post(f"/api/reports/{item}/reopen", {"revision": body["revision"]})
         self.assertEqual((status, reopened["item"]["status"]), (200, "planning"))
-        self.assertEqual([note["resolved_at"] for note in reopened["notes"] if note["kind"] == "followup"], [None])
+        self.assertEqual([note["resolved_at"] for note in reopened["notes"] if note["kind"] == "action"], [None])
 
     def test_undo_reopens_a_followup_the_older_wording_names(self):
-        """Older state: a report the dashboard acknowledged before sd:4722 names `resolved the ingest's followup <id>`."""
-        state = reporting.ingest(self.connection, job="fixture", run_id="one", started="2026-09-08T00:00:00Z", ended="2026-09-08T00:01:00Z",
-                                 exit_code=1, text="Failed", source_path="/fixture/one", attention=True)
-        item = state["item"]["id"]
-        (ingest,) = [note["id"] for note in state["notes"] if note["kind"] == "followup"]
-        reporting.resolve_note(self.connection, ingest)
-        reporting.transition(self.connection, item, "done", who="dashboard", reason=f"resolved the ingest's followup {ingest}")
-        status, _, body = self.post(f"/api/reports/{item}/reopen", {"revision": workflow.item_state(self.connection, item)["revision"]})
-        self.assertEqual((status, body["item"]["status"]), (200, "planning"))
-        self.assertEqual([note["resolved_at"] for note in body["notes"] if note["id"] == ingest], [None])
+        """Older state: a stored status note keeps the words it was written with. Before sd:4722 it named
+        `resolved the ingest's followup <id>`, before sd:11276 `resolved followup <id>`; each still undoes."""
+        for run, wording in (("one", "resolved the ingest's followup"), ("two", "resolved followup"),
+                             ("three", "resolved the ingest's action"), ("four", "resolved action")):
+            with self.subTest(wording=wording):
+                state = reporting.ingest(self.connection, job=f"fixture-{run}", run_id=run, started="2026-09-08T00:00:00Z",
+                                         ended="2026-09-08T00:01:00Z", exit_code=1, text="Failed",
+                                         source_path=f"/fixture/{run}", attention=True, host=run)
+                item = state["item"]["id"]
+                (ingest,) = [note["id"] for note in state["notes"] if note["kind"] == "action"]
+                reporting.resolve_note(self.connection, ingest)
+                reporting.transition(self.connection, item, "done", who="dashboard", reason=f"{wording} {ingest}")
+                status, _, body = self.post(f"/api/reports/{item}/reopen",
+                                            {"revision": workflow.item_state(self.connection, item)["revision"]})
+                self.assertEqual((status, body["item"]["status"]), (200, "planning"))
+                self.assertEqual([note["resolved_at"] for note in body["notes"] if note["id"] == ingest], [None])
 
     def report(self):
         from sd_db import create_item
@@ -581,11 +587,11 @@ R.exec = c.executes; shellRun(c, o); await flush();""")
         answer = f"(path, body) => path.endsWith('/resolve') ? [200, {{ revision: 'after-resolve' }}] : path === '/api/reports' ? [200, {json.dumps(self.doc)}] : [200, {{}}]"
         out = self.run_page(f"""R.off = [cmd('report.resolve').when(C.get('r{self.ids['clean']}')), cmd('report.resolve').when(C.get('r{self.ids['done']}'))];
 R.cli = cmd('report.resolve').cli(C.get('r{n}')); shellRun(cmd('report.resolve'), C.get('r{n}')); await flush();""", answer=answer)
-        self.assertEqual(out["R"]["off"], ["no open followup holds it", "already acknowledged"])
+        self.assertEqual(out["R"]["off"], ["no open action holds it", "already acknowledged"])
         self.assertEqual(out["confirms"], ["report.resolve"])
         self.assertEqual(out["posts"], [[f"/api/notes/{note}/resolve", {"revision": revision}, 64]])
         self.assertEqual(out["R"]["cli"], f"sd note resolve {note}")
-        self.assertEqual(out["toasts"][-1], [f"Followup resolved · note {note}", False])
+        self.assertEqual(out["toasts"][-1], [f"Action resolved · note {note}", False])
 
     def test_fix_asks_first_posts_the_report_revision_and_names_the_debug_session(self):
         """sd:3456. Fix on a report: a debug session, asked first; it is off once the report is acknowledged."""
@@ -691,7 +697,7 @@ R.type = C.get('r{n}').type; R.rows = ELS.rows.html;""")
         note = next(r for r in self.doc["reports"] if r["id"] == self.ids["failed"])["followups"]
         out = self.run_page(f"""R.when = [cmd('report.ack').when(C.get('r{self.ids['failed']}')), cmd('report.ack').when(C.get('r{self.ids['done']}')),
   cmd('report.ack').when(C.get('r{self.ids['clean']}'))];""")
-        self.assertEqual(out["R"]["when"], [f"an open followup holds it: sd note resolve {note[0]}", "already acknowledged", True])
+        self.assertEqual(out["R"]["when"], [f"an open action holds it: sd note resolve {note[0]}", "already acknowledged", True])
 
     def test_the_cadence_and_the_lamps_read_the_logs(self):
         doc = json.loads(json.dumps(self.doc))
@@ -898,7 +904,7 @@ TB.querySelector = () => TB.querySelectorAll()[0] || null;"""
         out = self.run_page(f"open('r{self.ids['failed']}'); R.failed = ELS.details.html; open('r{self.ids['clean']}'); R.clean = ELS.details.html;")
         self.assertIn("~/repos/system/local-cron-jobs/logs/nightly-sync.log", out["R"]["failed"])
         self.assertNotIn("/home/example", out["R"]["failed"])
-        self.assertIn("An open followup", out["R"]["failed"])
+        self.assertIn("An open action", out["R"]["failed"])
         self.assertIn("Last 1400 characters shown.", out["R"]["clean"])
         self.assertIn("Since the previous report", out["R"]["clean"])
         self.assertIn('class="del">old', out["R"]["clean"])

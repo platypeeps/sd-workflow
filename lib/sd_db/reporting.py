@@ -11,10 +11,14 @@ from pathlib import Path
 from . import reads, runner, ship, workflow
 from .database import transaction
 from .writes import (
+    PARKED,
     STATUSES,
+    UNDER_PARK,
     add_note,
+    closed_park,
     create_item,
     now,
+    park,
     record_state,
     resolve_note,
     set_item_fields,
@@ -406,7 +410,7 @@ def ingest(connection, *, job, run_id, started, ended, exit_code, text, source_p
                            status="planning", source="cron-report", external_id=external,
                            fields=fields, body={"text": text}, session=INGEST_SESSION)
         if attention:
-            add_note(connection, item, "followup", _ingest_followup(job, ended, attention_basis), session=INGEST_SESSION)
+            add_note(connection, item, "action", _ingest_followup(job, ended, attention_basis), session=INGEST_SESSION)
         return workflow.item_state(connection, item)
 
 
@@ -463,7 +467,7 @@ def _supersede(connection, *, job, host, by, recovered=None):
     for row in _host_reports(connection, job, host, but=by, failed=recovered is not None):
         ingests = _ingest_followup_for(row["fields"])
         followups = connection.execute(
-            "SELECT id, session, body FROM note WHERE item=? AND kind='followup' AND resolved_at IS NULL",
+            "SELECT id, session, body FROM note WHERE item=? AND kind = 'action' AND resolved_at IS NULL",
             (row["id"],)).fetchall()
         if any(note["session"] != INGEST_SESSION or note["body"] != ingests for note in followups):
             continue
@@ -471,7 +475,7 @@ def _supersede(connection, *, job, host, by, recovered=None):
             resolve_note(connection, note["id"])
         transition(connection, row["id"], "done", who=INGEST_SESSION, reason=(
             f"{RECOVERED}{recovered}" if recovered else f"{SUPERSEDED}{by}") + (
-            "; resolved the ingest's followup " + ", ".join(str(note["id"]) for note in followups) if followups else ""))
+            "; resolved the ingest's action " + ", ".join(str(note["id"]) for note in followups) if followups else ""))
 
 
 def _set_chain(connection, key, row, body):
@@ -868,7 +872,7 @@ def _refuse_brief(row):
         raise workflow.WorkflowError("a routine brief stays done; only filing or replacing the brief changes it")
 
 
-def acknowledge(connection, item, *, expected_revision, who, resolve_followups=False):
+def acknowledge(connection, item, *, expected_revision, who, resolve_actions=False):
     """Move one report to `done` on the operator's say-so, naming the operator.
 
     `who` has no default. The `transition` this makes is the one thing the
@@ -881,11 +885,11 @@ def acknowledge(connection, item, *, expected_revision, who, resolve_followups=F
     this refuses.
 
     An unresolved followup refuses the move, and the refusal names each note
-    as `resolve followup <id>`, the action that closes one (sd:3503). `ingest` opens such
+    as `resolve action <id>`, the action that closes one (sd:3503). `ingest` opens such
     a followup on every report for a run that needs attention, under
     `INGEST_SESSION`, so every failure report is born refusing this verb
     (sd:921: 51 watchdog reports on the live store, none acknowledgeable).
-    `resolve_followups=True` resolves every open followup the report owns --
+    `resolve_actions=True` resolves every open followup the report owns --
     the ingest's and a person's -- in the transaction that makes the
     transition, so a refusal or a failed write leaves them open, and the
     status note says which notes it resolved under the same `who`.
@@ -897,22 +901,22 @@ def acknowledge(connection, item, *, expected_revision, who, resolve_followups=F
     `False`, as `ingest` takes `attention`: it changes what is persisted, so
     a truthy string does not get to mean yes.
     """
-    if type(resolve_followups) is not bool:
-        raise workflow.WorkflowError("resolve_followups must be exactly True or False")
+    if type(resolve_actions) is not bool:
+        raise workflow.WorkflowError("resolve_actions must be exactly True or False")
     with transaction(connection):
         state = workflow._checked_state(connection, item, expected_revision)
         if state["item"]["kind"] != "report":
             raise workflow.WorkflowError("only report items can be acknowledged here")
         _refuse_brief(state["item"])
-        open_followups = [note for note in state["notes"] if note["kind"] == "followup" and not note["resolved_at"]]
-        resolving = [note["id"] for note in open_followups] if resolve_followups else []
+        open_followups = [note for note in state["notes"] if note["kind"] == "action" and not note["resolved_at"]]
+        resolving = [note["id"] for note in open_followups] if resolve_actions else []
         blocking = [note["id"] for note in open_followups if note["id"] not in resolving]
         if blocking:
-            raise workflow.WorkflowError("resolve the report's followups before acknowledging it: "
-                                         + "; ".join(f"resolve followup {note}" for note in blocking))
+            raise workflow.WorkflowError("resolve the report's actions before acknowledging it: "
+                                         + "; ".join(f"resolve action {note}" for note in blocking))
         for note in resolving:
             resolve_note(connection, note)
-        reason = ("resolved followup" + ("s " if len(resolving) > 1 else " ")
+        reason = ("resolved action" + ("s " if len(resolving) > 1 else " ")
                   + ", ".join(str(note) for note in resolving)) if resolving else None
         transition(connection, item, "done", who=who, reason=reason)
         return workflow.item_state(connection, item)
@@ -922,14 +926,16 @@ def acknowledge(connection, item, *, expected_revision, who, resolve_followups=F
 def reopen(connection, item, *, expected_revision, who, reason=None):
     """Undo `acknowledge`: move one `done` report back, naming the operator (sd:2395).
 
-    The report returns to the status its newest `<status> -> done` history
+    A report acknowledged from a park returns to that park
+    (`writes.closed_park`). Any other returns to the status its newest
+    `<status> -> done` history
     note names, which is the status it was acknowledged from; with no such
     note, or one naming no known status, it returns to `planning`, the
     status every report is filed in. A report that is not `done` is
     returned as it stands: an Undo that races a reload changes nothing.
 
     `who` has no default, as on `acknowledge`. Followups that the
-    acknowledgement resolved stay resolved: `resolve_followups`
+    acknowledgement resolved stay resolved: `resolve_actions`
     records them in the status note, and this verb does not guess which
     ones to open again. The dashboard's Acknowledge never resolves any.
     """
@@ -943,20 +949,26 @@ def reopen(connection, item, *, expected_revision, who, reason=None):
         _refuse_brief(state["item"])
         if state["item"]["status"] != "done":
             return state
-        target = "planning"
-        for note in reversed(state["notes"]):
+        # Acknowledged from a park, whose record the close kept (migration 56 kept one acknowledged on 55): the
+        # report returns to the status the park left, then parks again, its hand line kept (lead review rounds 3
+        # and 4 of build/sd-3003).
+        held = closed_park(state["item"])
+        target = held["from"] if held is not None else "planning"
+        for note in reversed(state["notes"] if held is None else ()):
             match = note["kind"] == "status_change" and re.match(r"(\w+) -> done by ", note["body"])
             if match:
-                if match[1] in STATUSES and match[1] != "done":
+                if match[1] in STATUSES and match[1] not in ("done", PARKED):
                     target = match[1]
                 break
         transition(connection, item, target, who=who, reason="reopened" + (f": {reason}" if reason else ""))
+        if held is not None:
+            park(connection, item, who=who, reason="reopened into its park", hand=held.get("hand"))
         return workflow.item_state(connection, item)
 
 def clean_candidates(connection, *, before):
     """The reports retention's rule calls clean at `before`, in id order.
 
-    `kind='report'`, `status='planning'`, `fields.attention` exactly 0 (JSON
+    `kind='report'`, `status='planning'` under any park (`writes.UNDER_PARK`), `fields.attention` exactly 0 (JSON
     false, or the number), `created_at` earlier than `before`, no
     unresolved followup, and no build in `runner.OWNING`: a runner or
     a teammate run still owns the report (pack sd:7284). Retention settles
@@ -973,11 +985,11 @@ def clean_candidates(connection, *, before):
     """
     owning = ", ".join("?" for _ in runner.OWNING)
     return [row["id"] for row in connection.execute(
-        "SELECT id FROM item WHERE kind='report' AND status='planning'"
+        f"SELECT id FROM item WHERE kind='report' AND {UNDER_PARK}='planning'"
         " AND CASE WHEN json_valid(fields) THEN json_extract(fields, '$.attention') END = 0"
         " AND created_at < ?"
         " AND NOT EXISTS (SELECT 1 FROM note WHERE note.item = item.id"
-        "                 AND note.kind='followup' AND note.resolved_at IS NULL)"
+        "                 AND note.kind = 'action' AND note.resolved_at IS NULL)"
         " AND NOT EXISTS (SELECT 1 FROM build WHERE build.item = item.id"
         f"                 AND build.status IN ({owning}))"
         " ORDER BY id", (before, *runner.OWNING))]
@@ -1076,7 +1088,7 @@ DECLINED = (
     ("record", "an operator record, not a run report"),
     ("attention", "it needs attention, which waits for a person"),
     ("unclean", "it never said it was clean"),
-    ("followup", "it has an unresolved followup"),
+    ("followup", "it has an unresolved action"),
     ("build", "work on it is queued, running or ending"),
     ("late", "its run ended after the job's newest recorded tick"),
 )
@@ -1125,10 +1137,10 @@ def clean_reports(connection, *, before, now=None):
             " CASE WHEN json_valid(fields) THEN json_extract(fields, '$.attention') END = 1 AS attention,"
             " CASE WHEN json_valid(fields) THEN json_extract(fields, '$.attention') END IS NOT 0 AS unclean,"
             " EXISTS (SELECT 1 FROM note WHERE note.item = item.id"
-            "         AND note.kind='followup' AND note.resolved_at IS NULL) AS followup,"
+            "         AND note.kind = 'action' AND note.resolved_at IS NULL) AS followup,"
             " EXISTS (SELECT 1 FROM build WHERE build.item = item.id"
             f"         AND build.status IN ({active})) AS build"
-            " FROM item WHERE kind='report' AND status='planning' AND created_at < ? ORDER BY id",
+            f" FROM item WHERE kind='report' AND {UNDER_PARK}='planning' AND created_at < ? ORDER BY id",
             (*runner.OWNING, before)).fetchall()
         beats = {}
         selected, declined = [], []

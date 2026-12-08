@@ -147,6 +147,18 @@ class TheEnvelopeIsReadBack(unittest.TestCase):
         self.assertEqual(result.exit_code, 0)
         self.assertEqual(parsed.findings[0]["summary"], "defect")
 
+    def test_a_raw_line_separator_inside_a_finding_keeps_the_frame(self) -> None:
+        """agy writes U+2028 unescaped; splitting on it would drop the blocker."""
+        finding = {"path": "src.py", "line": 1, "severity": "high", "instances": ["src.py:1"],
+                   "summary": "a\u2028b", "family": "correctness"}
+        init = {"event": "init", "init": {"model": "m"}}
+        result = {"event": "result", "result": {"status": "SUCCESS", "response": "{}",
+                  "structured_output": {"findings": [finding]}}}
+        raw = json.dumps(init) + "\n" + json.dumps(result, ensure_ascii=False) + "\n"
+        _result, parsed = self.answer(raw, expected="m")
+        self.assertIsNotNone(parsed)
+        self.assertEqual(parsed.findings[0]["summary"], "a\u2028b")
+
     def test_an_error_envelope_is_nonzero_even_at_exit_zero(self) -> None:
         result, parsed = self.answer(stream(
             {"conversation_id": "", "status": "ERROR", "response": "",
@@ -219,6 +231,46 @@ class TheEnvelopeIsReadBack(unittest.TestCase):
     def test_an_oversized_response_becomes_a_blocker(self) -> None:
         _result, parsed = self.answer("x" * (sd_review.MAX_OUTPUT_BYTES + 1))
         self.assertEqual(parsed.error, "response exceeds the declared byte limit")
+
+
+class AFailedAnswerSaysWhy(unittest.TestCase):
+    """sd:12581: a failed reader's outcome names its reason, and a quota stop reads as skipped."""
+
+    def outcome(self, stdout: str, exit_code: int, stderr: str = "") -> object:
+        result, parsed = sd_review.agy_answer(sd_review.Completed(exit_code, stdout, stderr), None)
+        return sd_review._answer("agy", result, parsed)
+
+    def test_a_login_failure_shows_its_reason(self) -> None:
+        outcome = self.outcome("", 1, "warning: cache cold\nError: not signed in; run agy login\n\n")
+        self.assertEqual(outcome.status, sd_review.UNAVAILABLE)
+        self.assertEqual(outcome.detail, "agy did not produce a usable answer (exit 1): "
+                                         "Error: not signed in; run agy login")
+
+    def test_an_error_frame_reason_reaches_the_detail(self) -> None:
+        outcome = self.outcome(stream({"status": "ERROR", "error": "authentication required"}), 0)
+        self.assertIn("(exit 1): authentication required", outcome.detail)
+
+    def test_a_long_or_marked_up_reason_is_one_bounded_line(self) -> None:
+        outcome = self.outcome("", 2, "<b>" + "x" * 500 + "</b>\tend\r")
+        reason = outcome.detail.partition("(exit 2): ")[2]
+        self.assertEqual(len(reason), 200)
+        self.assertNotIn("\n", outcome.detail)
+        self.assertNotIn("\t", outcome.detail)
+
+    def test_codex_s_closing_token_count_is_no_reason(self) -> None:
+        result = sd_review.Completed(1, "", "ERROR: stream disconnected\ntokens used\n12,345\n")
+        self.assertEqual(sd_review._answer("codex", result, None).detail,
+                         "codex did not produce a usable answer (exit 1): ERROR: stream disconnected")
+
+    def test_no_stderr_keeps_the_plain_detail(self) -> None:
+        self.assertEqual(self.outcome("", 5).detail, "agy did not produce a usable answer (exit 5)")
+
+    def test_a_resource_exhausted_quota_reads_as_skipped(self) -> None:
+        """Observed 2026-12-06: agy exits 3 with RESOURCE_EXHAUSTED on a spent quota."""
+        outcome = self.outcome("", 3, "Error: RESOURCE_EXHAUSTED (code 8): try again later")
+        self.assertEqual(outcome.status, sd_review.RATE_LIMITED)
+        self.assertTrue(outcome.detail.startswith("agy skipped (quota): stopped on its rate limit (exit 3)"),
+                        outcome.detail)
 
 
 class TheMaterialReachesTheSession(ReviewFixture):

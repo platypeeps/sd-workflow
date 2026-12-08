@@ -476,6 +476,29 @@ def checkout(root: Path, key: str) -> Path | None:
     return repo if repo.resolve().is_relative_to(root.resolve()) else None
 
 
+#: What a stored source opens as (sd:11630): the kinds Add source stores, and how each is served. HTML is sandboxed: a
+#: fetched page runs no script on the dashboard's origin.
+SOURCE_TYPES = {".pdf": "application/pdf", ".md": "text/plain; charset=utf-8", ".markdown": "text/plain; charset=utf-8",
+                ".txt": "text/plain; charset=utf-8", ".htm": "text/html; charset=utf-8", ".html": "text/html; charset=utf-8"}
+
+
+def source_file(root: Path, key: str, file: str, bulk: Path | None) -> Path | None:
+    """The stored source a ledger row links (sd:11630): a path under the checkout, or an absolute one under
+    `<bulk>/<checkout name>/`, where Add source keeps a large file. None for any other path, kind or a missing file."""
+    repo = checkout(root, key)
+    if repo is None or not file or "\0" in file or Path(file).suffix.lower() not in SOURCE_TYPES:
+        return None
+    if file.startswith("/") and bulk is None:
+        return None
+    base = bulk / repo.name if file.startswith("/") and bulk is not None else repo
+    try:
+        target = (base / file).resolve(strict=True)
+        inside = target.is_relative_to(base.resolve(strict=True))
+    except (OSError, RuntimeError):
+        return None
+    return target if inside and target.is_file() else None
+
+
 LINK = re.compile(r"\[([^\]]*)\]\((https?://[^)\s]+)\)")
 BARE = re.compile(r"<(https?://[^>\s]+)>")
 

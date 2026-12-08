@@ -1,0 +1,388 @@
+"""Decide's Ideas and Followups tabs (sd:11216).
+
+What this slice promises: Decide reads Decisions, Scoring, Ideas and Followups; Ideas shows one idea at a time, the
+oldest first, drawn by the item page's renderer, and its keys p, k and d promote, park and decline it through the
+routes Tasks already posts, each with Undo, the next idea showing at once; Followups splits "I owe", overdue first,
+from "Others owe me", the longest waited first, and only the latter takes a nudge draft; Today shows the overdue
+followups the operator owes as one count that links the tab, never the list.
+
+`decide-queue.js` runs under JavaScriptCore (osascript) against the stand-in page and shell `test_v2_tasks` uses.
+"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+from pathlib import Path
+
+from sd_dashboard import now_screen, tasks_screen, v2
+from sd_db import create_item, workflow
+from support import NOW, ScreenCase  # type: ignore[import-not-found]
+from test_v2_tasks import SHELL, STAND_IN  # type: ignore[import-not-found]
+from test_v2_today import OSASCRIPT  # type: ignore[import-not-found]
+
+V2 = Path(v2.__file__).resolve().parent
+STATIC = V2 / "static"
+JS = "".join((STATIC / name).read_text(encoding="utf-8") for name in ("markup.js",))
+PAGE = "".join((STATIC / name).read_text(encoding="utf-8") for name in ("decide.js", "item-view.js", "decide-queue.js"))
+
+
+class TheQueues(ScreenCase):
+    def setUp(self):
+        super().setUp()
+        self.old = create_item(self.connection, kind="idea", title="The oldest idea", status="planning",
+                               body={"text": "Write the whole idea down."})
+        self.connection.execute("UPDATE item SET created_at = '2026-08-01T00:00:00+00:00' WHERE id = ?", (self.old,))
+        self.new = create_item(self.connection, kind="idea", title="A newer idea", status="planning")
+        self.mine = create_item(self.connection, kind="followup", title="Send the notes", status="planning",
+                                due="2099-01-01")
+        self.late = create_item(self.connection, kind="followup", title="Reply about the date", status="planning",
+                                due="2000-01-01")
+        self.theirs = create_item(self.connection, kind="followup", title="Waiting on the quote", status="planning",
+                                  fields={"owed_by": "others"})
+        self.task = create_item(self.connection, kind="task", title="A plain task", status="planning")
+        self.connection.commit()
+        self.doc = tasks_screen.document(self.connection, now=NOW)
+        self.details = {str(i): tasks_screen.details(self.connection, i, now=NOW)
+                        for i in (self.old, self.new, self.mine, self.late, self.theirs)}
+
+    def run_page(self, body, after_post=None):
+        # after_post: the /api/tasks document once the page has posted a write, as the server reads it then.
+        later = json.dumps(after_post if after_post is not None else self.doc)
+        answer = f"""(path, body) => {{
+  if (path === '/api/tasks') return [200, JSON.parse(JSON.stringify(OUT.posts.length ? {later} : {json.dumps(self.doc)}))];
+  var m = path.match(/^\\/api\\/tasks\\/(\\d+)$/), d = {json.dumps(self.details)};
+  if (m) return m[1] in d ? [200, d[m[1]]] : [404, {{ error: 'no item' }}];
+  return [200, {{ item: {{ id: 1 }}, revision: 'b'.repeat(64) }}]; }}"""
+        script = (STAND_IN + JS + "\nconst mk = window.markup.html;\n" + SHELL + f"\nANSWER = {answer};\n"
+                  + "var VIEW = 'ideas'; window.shell.view.current = () => VIEW; var SELECTED = []; C.select = id => SELECTED.push(id);\n"
+                  + "C.selected = () => SELECTED.length && SELECTED[SELECTED.length - 1] ? C.get(SELECTED[SELECTED.length - 1]) : undefined;\n"
+                  + PAGE
+                  + "\nvar R = {};\n(async () => { try {\n(WIN_LISTENERS.DOMContentLoaded || []).forEach(f => f());\n"
+                  + "await flush(); await flush();\n" + body
+                  + "\n} catch (e) { OUT.error = String(e) + ' ' + e.stack; } })();\n"
+                  + "function run() { OUT.R = R; OUT.selected = SELECTED; OUT.toasts = OUT.toasts.map(t => [t.msg, !!t.undo]);"
+                  + " return JSON.stringify(OUT); }\n")
+        result = subprocess.run([OSASCRIPT, "-l", "JavaScript", "-e", script],
+                                capture_output=True, text=True, timeout=60, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        out = json.loads(result.stdout)
+        self.assertIsNone(out["error"])
+        return out
+
+    def test_decide_reads_four_tabs(self):
+        out = self.run_page("R.views = window.PAGE_VIEWS.map(v => v.label);")
+        self.assertEqual(out["R"]["views"], ["Decisions", "Scoring", "Ideas", "Followups"])
+        self.assertEqual((out["counts"]["ideas"], out["counts"]["followups"]), (2, 3))
+        # An idea or a followup waits on no ruling: the rail badge counts Decisions and Scoring only.
+        self.assertTrue(all(a["n"] == 0 for a in out["attention"]), out["attention"])
+
+    def test_read_again_reads_ideas_too_when_scoring_sets_its_own_after_decide(self):
+        # Lead review of sd:11216: review.js's listener runs after decide.js's and replaced the wrapper, so Read again
+        # read Scoring alone. The wrapper takes the page's later Read again as the one it runs.
+        out = self.run_page("""window.PAGE_AGAIN = { title: 'scoring', run: () => { R.scoring = (R.scoring || 0) + 1; } };
+R.title = window.PAGE_AGAIN.title; window.decideQueue.load = () => { R.queue = (R.queue || 0) + 1; };
+await window.PAGE_AGAIN.run();""")
+        self.assertEqual((out["R"].get("scoring"), out["R"].get("queue")), (1, 1))
+        self.assertIn("ideas and followups", out["R"]["title"])
+
+    def test_the_ideas_tab_shows_the_oldest_idea_in_full_and_its_keys(self):
+        out = self.run_page("R.card = ELS['idea-card'].html; R.tally = ELS['ideas-tally'].html;"
+                            "R.keys = ['idea.promote', 'idea.park', 'idea.decline'].map(id => cmd(id).key);")
+        card = out["R"]["card"]
+        self.assertIn(f"#{self.old} The oldest idea", card)
+        self.assertNotIn("A newer idea", card)
+        self.assertIn("Write the whole idea down.", card, "the item page's renderer draws the description")
+        self.assertIn("days old", card)
+        self.assertIn("2 ideas left", out["R"]["tally"])
+        self.assertEqual(out["R"]["keys"], ["p", "k", "d"])
+        self.assertEqual(out["selected"][-1], f"idea:{self.old}", "the card is the selection its keys act on")
+
+    def test_d_declines_the_card_shows_the_next_and_undo_opens_it_again(self):
+        out = self.run_page(f"""shellRun(cmd('idea.decline'), C.get('idea:{self.old}')); await flush(); await flush();
+R.card = ELS['idea-card'].html; R.tally = ELS['ideas-tally'].html;
+await OUT.toasts[OUT.toasts.length - 1].undo(); await flush();""")
+        self.assertEqual(out["posts"][0][:2], [f"/api/items/{self.old}/status",
+                                               {"status": "done", "revision": self.doc_row(self.old)["revision"]}])
+        self.assertIn(f"#{self.new} A newer idea", out["R"]["card"])
+        self.assertIn("1 idea left", out["R"]["tally"])
+        self.assertEqual(out["toasts"][0], [f"Declined · #{self.old} The oldest idea", True])
+        self.assertEqual(out["posts"][1][:2], [f"/api/items/{self.old}/status", {"status": "planning", "revision": "b" * 64}])
+
+    def test_an_empty_ideas_queue_leaves_no_card_selected(self):
+        """Lead review of sd:11216: the last card leaving kept its selection, so `.` then `d` acted on a gone idea."""
+        out = self.run_page(f"""shellRun(cmd('idea.decline'), C.get('idea:{self.old}')); await flush(); await flush();
+shellRun(cmd('idea.decline'), C.get('idea:{self.new}')); await flush(); await flush();
+R.card = ELS['idea-card'].html;""")
+        self.assertIn("No idea waits", out["R"]["card"])
+        self.assertIsNone(out["selected"][-1], out["selected"])
+
+    def test_a_vault_idea_card_shows_its_base_body(self):
+        """Lead review of sd:11216: a vault idea's text is its base body (`doc.base.body`), not the item body."""
+        self.details[str(self.old)]["item"]["body"] = "{}"
+        self.details[str(self.old)]["base"] = {"body": "The vault idea, in its own words."}
+        out = self.run_page("R.card = ELS['idea-card'].html;")
+        self.assertIn("The vault idea, in its own words.", out["R"]["card"])
+        self.assertNotIn("No description.", out["R"]["card"])
+
+    def test_read_again_reads_a_changed_card_again(self):
+        """Lead review of sd:11216: a row read at a new revision reads its card's details again, as Tasks does."""
+        out = self.run_page(f"""const answer = ANSWER, before = OUT.gets.length;
+ANSWER = (path, body) => {{ const out = answer(path, body);
+  if (path === '/api/tasks') out[1].rows.forEach(r => {{ if (r.id === {self.old}) r.revision = 'c'.repeat(64); }});
+  return out; }};
+await window.decideQueue.load(); await flush(); await flush(); R.read = OUT.gets.slice(before);""")
+        self.assertEqual(out["R"]["read"], ["/api/tasks", f"/api/tasks/{self.old}"])
+
+    def test_promote_and_park_post_the_edit_route_and_undo_reverses_each(self):
+        out = self.run_page(f"""shellRun(cmd('idea.promote'), C.get('idea:{self.old}')); await flush();
+await OUT.toasts[OUT.toasts.length - 1].undo(); await flush(); await flush();
+shellRun(cmd('idea.park'), C.get('idea:{self.new}')); await flush();
+await OUT.toasts[OUT.toasts.length - 1].undo(); await flush();""")
+        bodies = [(path, {k: v for k, v in body.items() if k != "revision"}) for path, body, _ in out["posts"]]
+        self.assertEqual(bodies[:2], [(f"/api/items/{self.old}", {"kind": "task"}), (f"/api/items/{self.old}", {"kind": "idea"})])
+        self.assertEqual(bodies[2][0], f"/api/items/{self.new}")
+        # The edit route parks by status (sd:11275): it takes `parked`, true or false, and no `parked_at`.
+        self.assertEqual(bodies[2:4], [(f"/api/items/{self.new}", {"parked": True}),
+                                       (f"/api/items/{self.new}", {"parked": False})])
+
+    def test_promote_of_a_repository_linked_idea_asks_first_and_is_one_write(self):
+        """Last class pass of sd:11216. Class: one action sent as several writes. An idea may carry a repository
+        (sd:5142), and a move back to kind idea must clear it in the same edit (workflow.REPO_LESS_KINDS), so no one
+        edit undoes its Promote: a two-edit Undo cut short left the idea with no repository. Such an idea takes
+        Promote → task, which asks first, says so and offers no Undo; every other act stays one write."""
+        from sd_db import workflow
+
+        checkout = self.repo("/repos/ideas")
+        workflow.edit_item(self.connection, self.old, {"repo": checkout}, who="test")
+        self.connection.commit()
+        plain = self.run_page(f"const o = C.get('idea:{self.old}'); R.off = [C.offWhy(cmd('idea.promote'), o), C.offWhy(cmd('idea.promote-linked'), o)];")
+        self.assertEqual(plain["R"]["off"], ["", "it has no repository: Promote moves it"])
+        self.doc = tasks_screen.document(self.connection, now=NOW)
+        out = self.run_page(f"""const o = C.get('idea:{self.old}');
+R.off = [C.offWhy(cmd('idea.promote'), o), C.offWhy(cmd('idea.promote-linked'), o)];
+R.said = cmd('idea.promote-linked').consequence(o); R.undo = typeof cmd('idea.promote-linked').undo;
+R.keys = [cmd('idea.promote').key, cmd('idea.promote-linked').key];
+shellRun(cmd('idea.promote-linked'), o); await flush(); await flush();""")
+        r = out["R"]
+        self.assertEqual(r["off"], ["it has a repository: Promote → task moves it", ""])
+        self.assertEqual(r["keys"], ["p", "p"])
+        self.assertEqual(r["undo"], "undefined")
+        self.assertIn("no Undo", r["said"])
+        self.assertEqual(out["confirms"], ["idea.promote-linked"])
+        self.assertEqual([{k: v for k, v in body.items() if k != "revision"} for _, body, _ in out["posts"]], [{"kind": "task"}])
+        self.assertEqual(out["toasts"][-1], [f"Promoted to a task · #{self.old} The oldest idea", False])
+        # The library's rule this follows: no single edit makes the task an idea with its repository.
+        workflow.edit_item(self.connection, self.old, {"kind": "task"}, who="test")
+        for one in ({"kind": "idea"}, {"kind": "idea", "repo": checkout}):
+            with self.subTest(one=one), self.assertRaises(workflow.WorkflowError):
+                workflow.edit_item(self.connection, self.old, one, who="test")
+
+    def test_every_act_on_the_queues_is_one_write(self):
+        """The class, held: each run and each Undo on Ideas and Followups posts once, so none can stop half done."""
+        out = self.run_page(f"""const acts = [['idea.promote', 'idea:{self.old}'], ['idea.park', 'idea:{self.new}'],
+  ['idea.decline', 'idea:{self.new}'], ['followup.done', 'followup:{self.mine}'], ['followup.snooze', 'followup:{self.late}']];
+R.counts = [];
+for (const [id, key] of acts) {{
+  let n = OUT.posts.length; shellRun(cmd(id), C.get(key)); await flush(); await flush(); R.counts.push([id, 'run', OUT.posts.length - n]);
+  n = OUT.posts.length; await OUT.toasts[OUT.toasts.length - 1].undo(); await flush(); await flush(); R.counts.push([id, 'undo', OUT.posts.length - n]);
+}}""")
+        self.assertEqual([c for c in out["R"]["counts"] if c[2] != 1], [])
+        self.assertEqual(len(out["R"]["counts"]), 10)
+
+    def test_a_vault_row_offers_none_of_the_three(self):
+        row = next(r for r in self.doc["rows"] if r["id"] == self.old)
+        row["base"] = "blog-idea"
+        out = self.run_page(f"R.off = ['idea.promote', 'idea.park', 'idea.decline'].map(id => C.offWhy(cmd(id), C.get('idea:{self.old}')));")
+        self.assertEqual(set(out["R"]["off"]), {"a blog-idea row moves by its stage: open its page"})
+
+    def test_a_writing_piece_offers_neither_promote_nor_park(self):
+        # Lead review of sd:11216: the server refuses both for a piece (workflow.py: its kind stays idea, and it parks
+        # through its own control, which moves its file), so the card must not offer them.
+        row = next(r for r in self.doc["rows"] if r["id"] == self.old)
+        row["piece"] = "2026-12-01-a-post"
+        out = self.run_page(f"R.off = ['idea.promote', 'idea.promote-linked', 'idea.park'].map(id => C.offWhy(cmd(id), C.get('idea:{self.old}')));")
+        self.assertEqual(set(out["R"]["off"]), {"a writing piece moves through sd writing: open its page"})
+
+    def test_followups_split_who_owes_with_the_overdue_row_first(self):
+        out = self.run_page(f"""R.owe = ELS['owe-list'].html; R.owed = ELS['owed-list'].html; R.tally = ELS['owe-tally'].html;
+R.nudge = [C.offWhy(cmd('followup.nudge'), C.get('followup:{self.theirs}')), C.offWhy(cmd('followup.nudge'), C.get('followup:{self.mine}'))];
+shellRun(cmd('followup.nudge'), C.get('followup:{self.theirs}')); await flush();
+R.said = (cmd('followup.nudge').consequence || (() => ''))(C.get('followup:{self.theirs}'));""")
+        owe, owed = out["R"]["owe"], out["R"]["owed"]
+        self.assertLess(owe.index("Reply about the date"), owe.index("Send the notes"), "the overdue row leads")
+        self.assertIn("overdue · due 2000-01-01", owe)
+        self.assertNotIn("Waiting on the quote", owe)
+        self.assertIn("Waiting on the quote", owed)
+        self.assertIn("waited", owed)
+        self.assertIn("2 followups, 1 overdue", out["R"]["tally"])
+        self.assertEqual(out["R"]["nudge"], ["", "only a followup someone else owes takes a nudge"])
+        self.assertEqual(out["posts"][0][0], f"/api/items/{self.theirs}/draft-email")
+        # Class pass of sd:11216: the nudge sends the item to Claude and writes to Gmail, so it asks first.
+        self.assertEqual(out["confirms"], ["followup.nudge"])
+        self.assertIn("Nothing is sent", out["R"]["said"])
+
+    def test_done_and_snooze_take_undo(self):
+        import datetime
+
+        # Snooze reads the queue again: the server's next read carries the new due date.
+        to = (datetime.date.today() + datetime.timedelta(days=7)).isoformat()
+        later = json.loads(json.dumps(self.doc))
+        next(r for r in later["rows"] if r["id"] == self.late)["due"] = to
+        out = self.run_page(f"""shellRun(cmd('followup.snooze'), C.get('followup:{self.late}')); await flush();
+R.owe = ELS['owe-list'].html; await OUT.toasts[OUT.toasts.length - 1].undo(); await flush(); await flush();
+shellRun(cmd('followup.done'), C.get('followup:{self.mine}')); await flush();
+await OUT.toasts[OUT.toasts.length - 1].undo(); await flush();""", after_post=later)
+        bodies = [(path, {k: v for k, v in body.items() if k != "revision"}) for path, body, _ in out["posts"]]
+        self.assertEqual(bodies[0][0], f"/api/items/{self.late}")
+        self.assertRegex(bodies[0][1]["due"], r"^\d{4}-\d\d-\d\d$")
+        # Lead review of sd:11216: the queue lists a followup whatever its due date (`onDecide`), so a row that left
+        # on Snooze came back on the next read; it stays, at its new date, as every read will draw it.
+        self.assertIn("Reply about the date", out["R"]["owe"])
+        self.assertIn(f"due {bodies[0][1]['due']}", out["R"]["owe"])
+        self.assertEqual(bodies[1], (f"/api/items/{self.late}", {"due": "2000-01-01"}))
+        self.assertEqual(bodies[2:], [(f"/api/items/{self.mine}/status", {"status": "done"}),
+                                      (f"/api/items/{self.mine}/status", {"status": "planning"})])
+
+    def test_a_snoozed_repeating_followup_that_turns_scheduled_leaves_the_queue(self):
+        """Review of sd:11216 (decide-queue.js:142): Snooze moved a repeating followup's due date past its opening day,
+        which makes it a scheduled occurrence (reads.opens_on_clause), Tasks' again; the queue kept the row and its
+        Done, which would close the occurrence before it opens. Snooze reads the queue again."""
+        import datetime
+
+        rep = create_item(self.connection, kind="followup", title="Weekly check-in", status="planning",
+                          due="2026-09-06", recurrence="FREQ=WEEKLY", recurrence_lead=0)
+        self.connection.commit()
+        self.doc = tasks_screen.document(self.connection, now=NOW)
+        self.assertEqual(tasks_screen.on_decide(self.doc_row(rep)), "followups")
+        to = (datetime.date.today() + datetime.timedelta(days=7)).isoformat()
+        workflow.edit_item(self.connection, rep, {"due": to}, who="operator")
+        self.connection.commit()
+        later = tasks_screen.document(self.connection, now=NOW)
+        self.assertIsNone(tasks_screen.on_decide(next(r for r in later["rows"] if r["id"] == rep)))
+        out = self.run_page(f"""shellRun(cmd('followup.snooze'), C.get('followup:{rep}')); await flush(); await flush();
+R.owe = ELS['owe-list'].html;""", after_post=later)
+        self.assertEqual(out["posts"][0][0], f"/api/items/{rep}")
+        self.assertNotIn("Weekly check-in", out["R"]["owe"])
+
+    def test_a_snoozed_repeating_followup_leaves_before_the_read_again_answers(self):
+        """sd:12307: between Snooze's write and the queue's next read, the row and its Done stayed on screen, so a
+        second key closed an occurrence the write had just scheduled. It leaves at once, and a read that never
+        answers does not bring it back."""
+        rep = create_item(self.connection, kind="followup", title="Weekly check-in", status="planning",
+                          due="2026-09-06", recurrence="FREQ=WEEKLY", recurrence_lead=0)
+        self.connection.commit()
+        self.doc = tasks_screen.document(self.connection, now=NOW)
+        out = self.run_page(f"""const A = ANSWER;
+ANSWER = (path, body) => path === '/api/tasks' && OUT.posts.length ? new Promise(() => {{}}) : A(path, body);
+shellRun(cmd('followup.snooze'), C.get('followup:{rep}')); await flush(); await flush();
+R.owe = ELS['owe-list'].html;""")
+        self.assertEqual([p[0] for p in out["posts"]], [f"/api/items/{rep}"])
+        self.assertNotIn("Weekly check-in", out["R"]["owe"])
+
+    def test_the_idea_card_is_the_selection_only_while_ideas_shows(self):
+        """Review of sd:11216 (decide-queue.js:114): Scoring no longer clears every selection on a view change, so
+        Ideas releases its own card when another view shows, or p, k and d would act on an idea no one sees."""
+        out = self.run_page("""R.shown = SELECTED[SELECTED.length - 1];
+VIEW = 'followups'; document.dispatchEvent(new CustomEvent('shell:view', { detail: { id: VIEW } })); await flush();
+R.left = SELECTED[SELECTED.length - 1];
+VIEW = 'ideas'; document.dispatchEvent(new CustomEvent('shell:view', { detail: { id: VIEW } })); await flush();
+R.back = SELECTED[SELECTED.length - 1];""")
+        self.assertEqual((out["R"].get("shown"), out["R"].get("left"), out["R"].get("back")),
+                         (f"idea:{self.old}", None, f"idea:{self.old}"))
+
+    def test_a_parked_idea_leaves_the_tab_for_tasks_and_the_tally_links_it(self):
+        """Class pass of sd:11216: Park left an idea on no page. A parked idea is Tasks' again, where Unpark is; the
+        Ideas tally links it, and the tab and its count leave it out."""
+        workflow.edit_item(self.connection, self.old, {"parked": True}, who="operator")
+        self.connection.commit()
+        self.doc = tasks_screen.document(self.connection, now=NOW)
+        self.assertEqual(self.doc["decide"]["ideas"], 1)
+        self.assertIsNone(tasks_screen.on_decide(self.doc_row(self.old)))
+        out = self.run_page("R.card = ELS['idea-card'].html; R.tally = ELS['ideas-tally'].html;")
+        self.assertNotIn("The oldest idea", out["R"]["card"])
+        self.assertIn('<a href="/tasks?parked=1">1 parked, on Tasks</a>', out["R"]["tally"])
+
+    def test_the_last_idea_of_the_picked_kind_leaving_shows_the_rest(self):
+        """Class pass of sd:11216: with a kind picked, its last idea leaving hid the chips and kept the pick, so the
+        tab showed no idea though one waited under another kind. The pick clears once its kind is gone."""
+        row = self.doc_row(self.new)
+        self.doc["rows"].append({**row, "id": 990, "title": "A vault idea", "base": "blog-idea", "created": "2026-01-01"})
+        out = self.run_page(f"""ELS['ideas-chips'].listeners.click[0]({{ target: {{ closest: () => ({{ dataset: {{ kind: 'idea' }} }}) }} }});
+shellRun(cmd('idea.decline'), C.get('idea:{self.old}')); await flush(); await flush();
+shellRun(cmd('idea.decline'), C.get('idea:{self.new}')); await flush(); await flush();
+R.card = ELS['idea-card'].html; R.chips = ELS['ideas-chips'].html;""")
+        self.assertIn("A vault idea", out["R"]["card"])
+
+    def test_the_page_and_the_server_put_every_row_on_the_same_tab(self):
+        """Last class pass of sd:11216: which tab lists a row was written three times (the server, Tasks' script,
+        Decide's script), and they drifted: a parked idea was on no page. The scripts ask one copy, shell.onDecide,
+        and this holds it to tasks_screen.on_decide over every kind, status, park and schedule."""
+        base = self.doc_row(self.task)
+        rows = [{**base, "kind": kind, "status": status, "parked": parked, "scheduled": scheduled}
+                for kind in ("task", "work", "idea", "followup", "report") for status in ("planning", "ready", "done")
+                for parked in (False, True) for scheduled in (None, "2026-12-01")]
+        out = self.run_page(f"R.tabs = {json.dumps(rows)}.map(t => window.shell.onDecide(t, new Set({json.dumps(self.doc['ideas'])})));")
+        self.assertEqual(out["R"]["tabs"], [tasks_screen.on_decide(row) for row in rows])
+        self.assertEqual({tab for tab in out["R"]["tabs"]}, {None, "ideas", "followups"})
+
+    def test_a_repeating_followups_done_asks_first_and_offers_no_undo(self):
+        """Class pass of sd:11216: Done on a repeating followup opens its next occurrence and moves the rule to it, so
+        a move back left two open rows. Like Tasks' Done → next occurrence, it asks first and offers no Undo; a repeating
+        idea's Decline, the same close, is refused for its page. A one-off row keeps Done and Decline with Undo."""
+        self.doc_row(self.mine).update(recurrence="FREQ=WEEKLY", next_due="2099-01-08")
+        self.doc_row(self.old)["recurrence"] = "FREQ=MONTHLY"
+        out = self.run_page(f"""const o = C.get('followup:{self.mine}'), i = C.get('idea:{self.old}');
+R.off = [C.offWhy(cmd('followup.done'), o), C.offWhy(cmd('followup.complete'), o), C.offWhy(cmd('followup.complete'), C.get('followup:{self.late}')),
+  C.offWhy(cmd('idea.decline'), i)];
+R.keys = [cmd('followup.done').key, cmd('followup.complete').key, cmd('followup.complete').risk];
+R.said = cmd('followup.complete').consequence(o);
+shellRun(cmd('followup.complete'), o); await flush(); await flush();""")
+        off = out["R"]["off"]
+        self.assertIn("repeats", off[0])
+        self.assertEqual(off[1], "")
+        self.assertIn("does not repeat", off[2])
+        self.assertIn("repeats", off[3])
+        self.assertEqual(out["R"]["keys"], ["x", "x", "confirm"])
+        self.assertIn("2099-01-08", out["R"]["said"])
+        self.assertIn("no Undo", out["R"]["said"])
+        self.assertEqual(out["confirms"], ["followup.complete"])
+        self.assertEqual([(p, b["status"]) for p, b, _ in out["posts"]], [(f"/api/items/{self.mine}/status", "done")])
+        self.assertFalse(any(undo for _, undo in out["toasts"]), out["toasts"])
+
+    def test_skip_moves_past_an_idea_the_card_cannot_act_on(self):
+        """Class pass of sd:11216: the card is the oldest idea, and a vault row takes none of p, k and d, so the oldest
+        vault idea hid every idea behind it; Writing and Tasks send vault ideas here. Skip moves the card to the back of
+        the queue and writes nothing: each idea is reachable, and after the last the first comes round again."""
+        self.doc["rows"].append({**self.doc_row(self.new), "id": 990, "title": "A vault idea", "base": "blog-idea",
+                                 "created": "2000-01-01"})
+        out = self.run_page("""const card = () => ELS['idea-card'].html.match(/#(\\d+) /)[1], seen = [card()];
+R.off = C.offWhy(cmd('idea.skip'), C.get('idea:990')); R.key = cmd('idea.skip').key;
+for (let n = 0; n < 3; n++) { shellRun(cmd('idea.skip'), C.get('idea:' + seen[seen.length - 1])); await flush(); seen.push(card()); }
+R.seen = seen;""")
+        self.assertEqual((out["R"]["off"], out["R"]["key"]), ("", "s"))
+        self.assertEqual(out["R"]["seen"], ["990", str(self.old), str(self.new), "990"])
+        self.assertEqual(out["posts"], [])
+
+    def doc_row(self, item):
+        return next(r for r in self.doc["rows"] if r["id"] == item)
+
+
+class TheTodayLine(ScreenCase):
+    def test_today_counts_the_overdue_followups_i_owe_and_links_the_tab(self):
+        """Today lists no followup row; the overdue ones the operator owes are one count linking Decide's Followups."""
+        late = create_item(self.connection, kind="followup", title="Reply about the date", status="planning",
+                           due="2000-01-01")
+        create_item(self.connection, kind="followup", title="Also late", status="planning", due="2000-01-02")
+        create_item(self.connection, kind="followup", title="They are late", status="planning", due="2000-01-01",
+                    fields={"owed_by": "others"})
+        task = create_item(self.connection, kind="task", title="A late task", status="planning", due="2000-01-01")
+        self.connection.commit()
+        work = now_screen.work_rows(self.connection, NOW)
+        listed = now_screen.needs([], work=work, live=set(), today=NOW[:10], lanes=[], briefs=[])
+        members = [m for row in listed for m in (row.get("members") or [row])]
+        self.assertNotIn(late, [m.get("item") for m in members])
+        self.assertIn(task, [m.get("item") for m in members])
+        [line] = [row for row in listed if row["id"] == "followups"]
+        self.assertEqual(line["links"], [{"label": "I owe, overdue", "n": 2, "href": "/decide#view=followups"}])
+        self.assertEqual(line["what"], "2 followups you owe are overdue")

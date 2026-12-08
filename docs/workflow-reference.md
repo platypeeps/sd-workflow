@@ -239,7 +239,13 @@ In a shared repository:
 - No merge without `runner_merge: auto` on the row or an operator request for that merge;
   see [Standing authorization](#standing-authorization). No permission covers a merge that skips
   the review lane. Ownership and protection gates still decide whether `sd-ship` can execute it;
-  a refusal is a stop.
+  a refusal is a stop. Push permission on a non-fork stands in for admin at merge time
+  only under `runner_merge: auto`; any other merge still needs admin.
+  GitHub allows that merge, subject to branch protection. Such a token cannot read
+  classic protection or a ruleset's bypass list, so the gate reads what it can: each gating
+  ruleset must say this token can never bypass it. Classic protection alone counts only when the
+  branch read names a required check it enforces; then every check at the head must pass on a
+  fresh base. GitHub enforces the rules it hides.
 - No issue filed. `sd suggest add` writes a row everywhere; `sd suggest publish`
   files it as an sd item when you run it, in the checkout you name with
   `--belongs-to`. No pack surface files a GitHub issue.
@@ -385,6 +391,8 @@ Workers:
 - **Keep one open bundle branch per repository**, one commit per row; rows that change the same files always group.
   Open a second pull request only for a change that moves state in steps, when the bundle is already in the lane, or for an urgent item, alone or with items of its own area.
   `--start` refuses a second open branch of the repository, naming the open one; `--into <branch>` starts a side branch that merges into it, and `--reason state-move|in-lane|urgent` opens a second one and notes why; `urgent` takes an urgent item first and only items of its area after it.
+  Exception: an item naming dashboard state or lane code (`build.STATE_CODE`: `v2/static/*.js`, `lib/sd_db/build*.py`, `retention.py`, `writing.py`, `bin/sd_lane.py`) builds alone, as its own bundle under the same repository slot; docs, skills and simple changes still bundle.
+  Why: bundles of 2-4 such items gave reviewers a large surface and failed 3-8 rounds each.
   Name every grouped row in the pull request. Where goldens exist, bless them once per bundle.
   Add a bundle's shadow columns in one schema migration, not one per feature.
   Bundling comes before parallel lanes: revisit them only when Metrics' Lane times median wait passes 30 min.
@@ -530,12 +538,15 @@ sentence.
 The provider registry maps roles to providers.
 Reusable skill procedures name roles; operator policy owns preferred entries.
 
-Cheap, standard, and deep changes ask one local review: codex raised 120 of 129 blockers in 7 days.
-The reader is the first eligible entry on the reviewer order: with the shipped order, codex, else Claude.
+Cheap, standard, and deep changes ask two local reviews, run at once.
+The readers are the first two eligible entries on the reviewer order: with the shipped order, codex and agy.
+Depth is best effort: the findings are unioned, and the review passes when every reader that answered passes.
 A reader that fails gives its slot to the next entry; the receipt keeps the registry order.
+With one ready reader, or one left after a runtime failure, that reader is the review.
 Claude's reader also gets the ranked addition: trace callers and config readers, rank by production impact.
-Skip requires none; planning, lensed and challenged reviews ask the same one reader.
-Tier selection still follows repository policy; the tier never adds a second reader.
+Skip requires none; planning, lensed and challenged reviews ask the same two readers.
+A head whose only new commits merge main into branch files asks one reader, the two primaries in turn.
+Tier selection still follows repository policy; the tier never adds a third reader.
 Complete local review before any Copilot request; [Standing authorization](#standing-authorization) holds the policy.
 A completed Copilot review must cover the merge head, or an ancestor whose diff to it touches only skippable `docs/` paths.
 
@@ -554,12 +565,13 @@ A completed Copilot review must cover the merge head, or an ancestor whose diff 
       kimi:    { url: "https://api.moonshot.ai/v1", model: kimi-k3, vendor: moonshot, bill: moonshot,
                  roles: [reviewer], max_tokens: 65536, price: { in: 3.00, out: 15.00 } }
       minimax: { url: "https://api.minimax.io/v1", model: MiniMax-M3, vendor: minimax, bill: minimax,
-                 roles: [reviewer], max_tokens: 65536, price: { in: 0, out: 0 } }
+                 roles: [reviewer, fallback], max_tokens: 65536, price: { in: 0, out: 0 } }
       baseten: { url: "https://inference.baseten.co/v1", model: deepseek-ai/DeepSeek-V4-Pro-0813, vendor: deepseek,
                  bill: baseten, roles: [reviewer], max_tokens: 65536, price: { in: 1.32, out: 3.96 } }
     roles:
       author:   [claude, codex]
       reviewer: [codex, claude, opencode]
+      fallback: [minimax]
 
 A capped bill takes `url` entries only, because the library makes those
 calls and can refuse one before it is sent; a `start` entry on a capped
@@ -588,8 +600,10 @@ run says which one reviewed and why the earlier ones did not. With none left,
 the review refuses by name rather than reading its own work.
 Only entries on the reviewer order participate in automatic fallback.
 Enabled reviewer-capable entries outside that order require an explicit `--provider` selection.
-With a database, the order in force is its rows: `sd providers configure` sets it, `sd providers list` shows it, and `sd-review --explain` names it on its `order from` line; the file's `roles:` lists only seed those rows. The shipped seed contains Codex, then Claude, then opencode; other providers remain explicit-only until an order names them.
+With a database, the order in force is its rows: `sd providers configure` sets it, `sd providers list` shows it, and `sd-review --explain` names it on its `order from` line; the file's `roles:` lists only seed those rows. The shipped seed contains Codex, then agy, then Claude, then opencode; other providers remain explicit-only until an order names them.
 Existing provider files and database orders remain unchanged until the operator migrates them.
+A third list, `fallback`, is the order Scoring's Suggest labels asks: the first enabled entry, the next when a
+call fails. It may be empty, a file may leave it out, and no check pairs it with `author`; `sd providers configure` sets it.
 The chain continues until the required count completes or eligible entries run out; the
 required readers run at once, and a failed one's slot takes the next entry. A completed
 review with findings counts; it does not trigger a replacement. Consent, author
@@ -685,9 +699,13 @@ The reserved `sd` namespace declares these settings:
   less. It grants nothing.
 - `sd.bundle_max_low`: how many items one build bundle takes while every member reads low risk: marked
   `risk=low` in its fields, or its area averaged 0.5 blocking build rounds per item or fewer over 30 days.
-  A low item that names a file already in the bundle stops it; `risk=normal`, an item naming a `docs/work/`
-  design, or an area with no build history caps it at `sd.bundle_max`. Absence reads 8. The claim notes on
-  each item why it joined or was left out. It grants nothing.
+  Low items that name one file group into one bundle of at most three; past three, or on a migration
+  (`build.MIGRATIONS`), a low item naming a file already in the bundle stops it; `risk=normal`, an item naming a `docs/work/`
+  design, or an area with no build history caps it at `sd.bundle_max`; an item naming `build.STATE_CODE`
+  builds alone, whatever the cap. Absence reads 8. The claim notes on
+  each item why it joined or was left out. It grants nothing. An item marked `risk=mechanism` adds a
+  new mechanism: it builds alone, and its build reaches no review until the body or its design.md holds
+  a failure table.
 - `sd.build_model`: the model every build bundle this machine claims runs its builder on, as the builder's
   `--model` takes it (`opus`, `sonnet`, `fable` or a model id). Absence runs opus, and sonnet for an
   all-mechanical bundle. It grants nothing.
@@ -704,6 +722,7 @@ The reserved `sd` namespace declares these settings:
 - `sd.gate_load_max`: the gate queue starts a gate only while load1 is below this; `0` is no load condition.
   Below 90% CPU busy, averaged over at least the last minute and over the last few seconds, load1 and load5 read busy times cores instead.
   Absence is no load condition. `SD_GATE_LOAD_MAX` overrides it for one run. It grants nothing.
+- `sd.gate_check_seconds`: seconds one repository gate run may take, the merge gate's and `sd-review`'s check alike; unset is 7200, and a value past 9000 reads 9000, which the 180-minute lane-run job bounds.
 - `sd.gate_settle_seconds`: seconds between two gate starts, and of low load1 while load5 is high; `0` is none.
   Absence reads 45. `SD_GATE_SETTLE_SECONDS` overrides it for one run. It grants nothing.
 - `sd.fleet_owners`: comma-separated GitHub logins whose repositories `sd fleet stamp` treats as the operator's own.

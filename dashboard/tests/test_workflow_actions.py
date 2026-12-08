@@ -12,7 +12,15 @@ from pathlib import Path
 from unittest.mock import patch
 
 from sd_dashboard import server
-from sd_db import database, reads, set_item_fields, upsert_repo, upsert_shadow, workflow
+from sd_db import (
+    database,
+    reads,
+    set_item_fields,
+    upsert_repo,
+    upsert_shadow,
+    workflow,
+    writes,
+)
 from sd_db.testing import patience
 from support import ScreenCase
 
@@ -119,7 +127,7 @@ class BrowserActions(BrowserSession):
             self.assertEqual(status, 200)
             self.assertIn(item, [row["id"] for row in reads.today_items(self.connection, now=self.now)])
             status, _, state = self.post(f"/api/items/{item}/notes", {
-                "revision": state["revision"], "body": "Bring results", "kind": "followup"})
+                "revision": state["revision"], "body": "Bring results", "kind": "action"})
             self.assertEqual(status, 200)
             note = state["note"]["id"]
             status, _, state = self.post(f"/api/notes/{note}/resolve", {"revision": state["revision"]})
@@ -134,6 +142,45 @@ class BrowserActions(BrowserSession):
             self.assertEqual(status, 200)
             self.assertIn("Discuss the <strong>results</strong>", body)
             self.assertIn("Resolved", body)
+
+    def test_the_undo_of_a_move_out_of_a_park_returns_the_park_and_unpark_the_blocked_status(self):
+        # sd:11275, lead review: park a blocked task, move it to Ready, Undo, Unpark. The move answers with the
+        # park it left; the Undo posts it back as `restore`, so Unpark returns blocked, not ready.
+        state = workflow.capture_task(self.connection, title="Wait on the vendor", who="operator")
+        item = state["item"]["id"]
+        status, _, state = self.post(f"/api/items/{item}/status", {"revision": state["revision"], "status": "blocked"})
+        self.assertEqual(status, 200)
+        status, _, state = self.post(f"/api/items/{item}", {"revision": state["revision"], "parked": True})
+        self.assertEqual((status, state["item"]["status"]), (200, "parked"))
+        status, _, moved = self.post(f"/api/items/{item}/status", {"revision": state["revision"], "status": "ready"})
+        self.assertEqual((status, moved["item"]["status"], moved["left_park"]["from"]), (200, "ready", "blocked"))
+        status, _, back = self.post(f"/api/items/{item}/status", {
+            "revision": moved["revision"], "status": "parked", "restore": moved["left_park"]})
+        self.assertEqual((status, back["item"]["status"]), (200, "parked"))
+        self.assertNotIn("left_park", back)
+        status, _, state = self.post(f"/api/items/{item}", {"revision": back["revision"], "parked": False})
+        self.assertEqual((status, state["item"]["status"]), (200, "blocked"))
+        status, _, refused = self.post(f"/api/items/{item}/status", {
+            "revision": state["revision"], "status": "parked", "restore": {"from": "parked", "at": "t"}})
+        self.assertEqual(status, 400)
+        self.assertEqual(reads.item_by_id(self.connection, item)["status"], "blocked")
+
+    def test_the_undo_of_a_done_move_from_a_park_reopens_it_parked(self):
+        # sd:12301: park a task, move it to Done, Undo. Done keeps a closed park, and the Undo posts `parked`
+        # from done; it must reopen the task into the park it left, not refuse that only an open item parks.
+        state = workflow.capture_task(self.connection, title="Wait on the vendor", who="operator")
+        item = state["item"]["id"]
+        status, _, state = self.post(f"/api/items/{item}/status", {"revision": state["revision"], "status": "blocked"})
+        status, _, state = self.post(f"/api/items/{item}", {"revision": state["revision"], "parked": True})
+        self.assertEqual((status, state["item"]["status"]), (200, "parked"))
+        status, _, closed = self.post(f"/api/items/{item}/status", {"revision": state["revision"], "status": "done"})
+        self.assertEqual((status, closed["item"]["status"], closed["left_park"]["from"]), (200, "done", "blocked"))
+        status, _, back = self.post(f"/api/items/{item}/status", {
+            "revision": closed["revision"], "status": "parked", "restore": closed["left_park"]})
+        self.assertEqual(status, 200, back)
+        self.assertEqual(back["item"]["status"], "parked")
+        status, _, state = self.post(f"/api/items/{item}", {"revision": back["revision"], "parked": False})
+        self.assertEqual((status, state["item"]["status"]), (200, "blocked"))
 
     def test_completing_a_recurring_task_here_creates_its_next_occurrence(self):
         # sd:1099. The recurrence hook sits in `workflow.change_status`, and
@@ -338,7 +385,7 @@ class Unparking(BrowserSession):
 
     def parked(self, **columns):
         item = self.item("Old idea", priority=4, **columns)
-        set_item_fields(self.connection, item, parked_at="2026-10-09T08:10:00+00:00")
+        writes.park(self.connection, item, who="retention")
         self.connection.commit()
         return workflow.item_state(self.connection, item)
 
@@ -353,7 +400,7 @@ class Unparking(BrowserSession):
                 state = self.parked(kind=kind)
                 form = self.unpark_form(state["item"]["id"])
                 self.assertIsNotNone(form, "no Unpark form on the parked item's page")
-                self.assertIn('<input type="hidden" name="parked_at" value="">', form.group(1))
+                self.assertIn('<input type="hidden" name="parked" value="false">', form.group(1))
                 self.assertIn(f'name="revision" value="{state["revision"]}"', form.group(1))
         self.assertIsNone(self.unpark_form(self.item("Open", kind="task")))
 
@@ -368,9 +415,9 @@ class Unparking(BrowserSession):
         self.assertIsNone(self.unpark_form(item))
         self.assertIn("Writing progress", self.request(f"/item/{item}")[2])
         status, _, _ = self.post(f"/api/items/{item}", {
-            "revision": workflow.item_state(self.connection, item)["revision"], "parked_at": None})
+            "revision": workflow.item_state(self.connection, item)["revision"], "parked": False})
         self.assertNotEqual(status, 200)
-        self.assertIsNotNone(workflow.item_state(self.connection, item)["item"]["parked_at"])
+        self.assertEqual(workflow.item_state(self.connection, item)["item"]["status"], "parked")
 
     def test_a_repo_less_empty_piece_still_opens_its_page(self):
         """Bundle review round 2: since sd:9324 an idea whose piece is '' reaches `writing.piece_state`, whose repo
@@ -391,20 +438,19 @@ class Unparking(BrowserSession):
         item = state["item"]["id"]
         workflow.add_item_note(self.connection, item, body="Touched elsewhere", who="operator")
         before = self.snapshot()
-        status, _, result = self.post(f"/api/items/{item}", {"revision": state["revision"], "parked_at": None})
+        status, _, result = self.post(f"/api/items/{item}", {"revision": state["revision"], "parked": False})
         self.assertEqual((status, result["reload"]), (409, True))
         self.assertEqual(self.snapshot(), before)
         fresh = workflow.item_state(self.connection, item)
-        status, _, result = self.post(f"/api/items/{item}", {"revision": fresh["revision"], "parked_at": None})
+        status, _, result = self.post(f"/api/items/{item}", {"revision": fresh["revision"], "parked": False})
         self.assertEqual(status, 200)
-        self.assertIsNone(workflow.item_state(self.connection, item)["item"]["parked_at"])
+        self.assertNotEqual(workflow.item_state(self.connection, item)["item"]["status"], "parked")
         self.assertIn(item, [row["id"] for row in reads.backlog_items(self.connection, now="2026-10-09T12:00:00Z")])
 
-    def test_the_form_script_sends_a_blank_parked_at_as_null(self):
+    def test_the_form_script_sends_parked_as_a_boolean(self):
+        """sd:11275: the Unpark form's hidden `parked` is the text "false"; the edit route takes a boolean."""
         script = (Path(server.__file__).parent / "static" / "dashboard.js").read_text(encoding="utf-8")
-        blank = re.search(r'\[([^\]]*)\]\.forEach\(function \(key\) \{\s*if \(Object\.prototype\.hasOwnProperty\.call\(values, key\) && values\[key\] === ""\)', script)
-        self.assertIsNotNone(blank)
-        self.assertIn('"parked_at"', blank.group(1))
+        self.assertIn('if (values.parked !== undefined) { values.parked = values.parked === "true"; }', script)
 
 
 class TheWaitBudget(BrowserSession):

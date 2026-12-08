@@ -39,6 +39,7 @@ from .writes import (
     resolve_note,
     set_item_fields,
     stamp,
+    status_under_park,
 )
 
 FIELDS = frozenset({"local_clone", "local_branch", "tested_commit", "pull_url", "evidence",
@@ -573,7 +574,7 @@ def _publish_attention(connection, state, attention, item=None) -> None:
             continue
         notice = {"status": "pending", "event": event, "created_at": now()}
         if item is not None:
-            notice["note_id"] = add_note(connection, item, "followup", event["reason"] +
+            notice["note_id"] = add_note(connection, item, "action", event["reason"] +
                                         ("\n" + event["url"] if event.get("url") else ""), session=OBSERVER)
         state["notifications"][event["id"]] = notice
 
@@ -658,7 +659,8 @@ def observe_pull(connection, url, observation, *, expected_revision) -> dict:
         return result
 
 
-#: The statuses a merge may close from; `blocked` and `ready_to_send` wait on something a merge does not give.
+#: The statuses a merge may close from; `blocked` and `ready_to_send` wait on something a merge does not give. A
+#: parked item is read by the status its park left (`status_under_park`), as the park flag left it closable.
 MERGE_CLOSES_FROM = ("planning", "ready", "in_progress")
 
 
@@ -677,7 +679,7 @@ def _close_merged(connection, row: dict, metadata: dict, value: dict, merged: st
     try:
         why = _merge_close_refusal(connection, row, metadata, metadata["pull_url"], value.get("opened_at"))
         if why is None:
-            change_status(connection, item, "done", who=OBSERVER, resolve_followups=True,
+            change_status(connection, item, "done", who=OBSERVER, resolve_actions=True,
                           reason=f"{merged}; its commit says Closes: sd:{item}")
             return
     except (WorkflowError, TransitionRefused) as error:
@@ -694,11 +696,11 @@ def _merge_close_refusal(connection, row: dict, metadata: dict, url: str, opened
     and the sd:8455 review).
     """
     item = row["id"]
-    if row["status"] not in MERGE_CLOSES_FROM:
-        return f"its status is {row['status']}"
+    if (status := status_under_park(row)) not in MERGE_CLOSES_FROM:
+        return f"its status is {status}"
     if (metadata.get("blocked_on") or "").strip():
         return f"it is blocked on: {metadata['blocked_on'].strip()}"
-    followup = connection.execute("SELECT id FROM note WHERE item = ? AND kind = 'followup' AND resolved_at IS NULL "
+    followup = connection.execute("SELECT id FROM note WHERE item = ? AND kind = 'action' AND resolved_at IS NULL "
                                   "ORDER BY id LIMIT 1", (item,)).fetchone()
     if followup is not None:
         return f"open followup #{followup['id']}"
@@ -1056,7 +1058,7 @@ def _history(connection, item, url, state) -> tuple[list[tuple[str, str, str]], 
         events.append((created, 0))
     raised = {notice.get("note_id") for notice in snapshot(connection, "github:" + url)["notifications"].values()
               if isinstance(notice, dict)}
-    for note in connection.execute("SELECT id, timestamp, resolved_at FROM note WHERE item = ? AND kind = 'followup' "
+    for note in connection.execute("SELECT id, timestamp, resolved_at FROM note WHERE item = ? AND kind = 'action' "
                                    "AND session = ? ORDER BY id", (item, OBSERVER)):
         if note["id"] not in raised or not instant(note["timestamp"]):
             continue

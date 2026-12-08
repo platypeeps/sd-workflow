@@ -1,4 +1,4 @@
-"""Migration 56 and `old_shapes.counts`: each old stored shape migrates to 0 rows left (pack sd:12175)."""
+"""Migration 59 and `old_shapes.counts`: each old stored shape migrates to 0 rows left (pack sd:12175)."""
 
 import json
 import os
@@ -19,7 +19,7 @@ from sd_db.migrate import migrate
 
 from . import support
 
-VERSION = 56
+VERSION = 59
 NOW = "2026-10-01T00:00:00+00:00"
 RUN = "0123456789abcdef0123456789abcdef"
 BARE = "2026-10-01T02:50:05.456066+00:00"
@@ -43,7 +43,7 @@ class OldShapes(unittest.TestCase):
                     (key, stamp, json.dumps(body, sort_keys=True)))
 
     def _at_fifty_five(self):
-        """A store at 55 with each shape 56 rewrites, and a current row of each kind beside it."""
+        """A store at 58 with each shape 59 rewrites, and a current row of each kind beside it."""
         self.migrate_through(VERSION - 1)
         raw = sqlite3.connect(self.path)
         state = "INSERT INTO state (kind, key, timestamp, body) VALUES (?, ?, ?, ?)"
@@ -120,17 +120,17 @@ class OldShapes(unittest.TestCase):
         self.migrate_through(VERSION)
         raw = sqlite3.connect(self.path)
         once = [tuple(row) for row in raw.execute("SELECT * FROM state ORDER BY id")]
-        script = (Path(schema_module.__file__).parent / "schema" / "056_old_shapes.sql").read_text(encoding="utf-8")
+        script = (Path(schema_module.__file__).parent / "schema" / "059_old_shapes.sql").read_text(encoding="utf-8")
         raw.executescript(script)
         self.assertEqual([tuple(row) for row in raw.execute("SELECT * FROM state ORDER BY id")], once)
         raw.close()
 
     def test_a_failure_inside_56_leaves_the_store_at_55_with_every_shape_in_place(self):
-        """Step table row 4: 56 runs in one transaction with its version bump."""
+        """Step table row 4: 59 runs in one transaction with its version bump."""
         self._at_fifty_five()
         before = self._left()
-        script = (Path(schema_module.__file__).parent / "schema" / "056_old_shapes.sql").read_text(encoding="utf-8")
-        broken = self.tmp.name + "/056_old_shapes.sql"
+        script = (Path(schema_module.__file__).parent / "schema" / "059_old_shapes.sql").read_text(encoding="utf-8")
+        broken = self.tmp.name + "/059_old_shapes.sql"
         Path(broken).write_text(script + "\nUPDATE no_such_table SET x = 1;\n", encoding="utf-8")
         through = [m for m in schema_module.migrations() if m[0] < VERSION] + [(VERSION, Path(broken))]
         with mock.patch("sd_db.migrate.migrations", return_value=through), self.assertRaises(sqlite3.Error):
@@ -143,7 +143,7 @@ class OldShapes(unittest.TestCase):
         self.assertEqual(set(self._left().values()), {0})
 
     def test_extreme_row_ids_and_texts_keep_their_value(self):
-        """Property pass over the edges 56 reads: cost row ids and checkpoint text."""
+        """Property pass over the edges 59 reads: cost row ids and checkpoint text."""
         texts = ["", " ", "0", "-1", "1e309", "NaN", "inf", "é☃\U0001F600", "'\"", "\\", "x" * 100_000,
                  "{", "[1,", "2026-10-01T02:50:05+00:00\n", "\x01"]
         ids = [1, 2, 2**31 - 1, 2**31, 2**53 + 1, 2**63 - 2]

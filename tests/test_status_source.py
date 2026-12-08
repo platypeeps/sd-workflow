@@ -224,7 +224,7 @@ class TheRowDecides(Fixture):
 
         connection = self.seed("in_progress")
         row = sd_db.writes.item_by_external(connection, sd_lib.ITEM_ROW_SOURCE, self.identity())
-        note = sd_db.add_note(connection, row["id"], "followup", "Keep the original history")
+        note = sd_db.add_note(connection, row["id"], "action", "Keep the original history")
         moved = self.work / "2026-09-08-renamed"
         self.item.rename(moved)
         progress.relink_artifact(connection, row["id"], "docs/work/2026-09-08-renamed/prd.md", who="user")
@@ -268,6 +268,19 @@ class TheRowDecides(Fixture):
                 self.seed(word)
                 self.assertEqual(self.only().status, word)
                 self.assertEqual(self.picked(), [])
+
+    def test_a_parked_row_reads_parked_and_is_not_picked(self) -> None:
+        """Lead review round 3 of build/sd-3003 (sd:11275): `parked` is a status, so a parked row read as a word
+        this version had none for, an unknown with a problem, where a park left its status readable before."""
+        connection = self.seed("in_progress")
+        from sd_db.writes import park
+
+        item = connection.execute("SELECT id FROM item WHERE external_id = ?", (self.identity(),)).fetchone()[0]
+        park(connection, item, who="the test")
+        connection.commit()
+        self.assertEqual(self.only().status, "parked")
+        self.assertFalse([line for line in self.only().inconsistencies if "which is not one of" in line])
+        self.assertEqual(self.picked(), [])
 
     def test_the_row_key_is_the_registered_checkout_and_the_prd_path(self) -> None:
         rows = sd_lib.Rows(self.root)
@@ -371,7 +384,7 @@ class TheRowDecides(Fixture):
         self.assertEqual(self.picked(), [])
 
     def test_a_row_whose_status_is_not_a_word_is_unknown_and_not_open(self) -> None:
-        """The schema's own CHECK stops the six-word list being widened by a
+        """The schema's own CHECK stops the seven-word list being widened by a
         write, so the guard is exercised where a widened schema would reach
         it: a row that comes back saying something this version has no word
         for. It must not be read as an item nobody has started."""

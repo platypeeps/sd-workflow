@@ -27,7 +27,7 @@ from __future__ import annotations
 import re
 import uuid
 
-from . import build, paths, reads, sessions
+from . import build, paths, reads, sessions, writes
 from .build import LOSSES, REAP_READS, RETRIES, Probe, kill_group
 from .database import transaction
 from .runner import RUNNABLE_KINDS, restoration_pending
@@ -184,6 +184,8 @@ def repo_refusal(row, connection) -> str | None:
 
 def _refusal(connection, row) -> str | None:
     designing = is_design(connection, row["item"])
+    if row["status"] == writes.PARKED:
+        return f"item {row['item']} {build.parked_why(connection, row['item'])} before its draft ran"
     if row["status"] not in (("planning", "ready") if designing else ("planning",)):
         return f"item {row['item']} moved to {row['status']} before its draft ran"
     found = connection.execute(build._REPO, (row["item"],)).fetchone()
@@ -408,7 +410,7 @@ def _block(connection, build, reason: str, stamp: str, *, note: bool) -> None:
     connection.execute("UPDATE build SET status = 'blocked', ended = ?, result = ? WHERE id = ?",
                        (stamp, reason, build["id"]))
     if note:
-        add_note(connection, build["item"], "followup",
+        add_note(connection, build["item"], "action",
                  f"{BLOCKED} {reason}. Read the log, then write the spec by hand or capture the item again.")
 
 

@@ -20,6 +20,7 @@ import pathlib
 import re
 import secrets
 import shlex
+import shutil
 import subprocess
 import sys
 import time
@@ -264,6 +265,11 @@ CORE_CONFIG = {
                       "description": "The most gigabytes the local gate's warm Rust build folders may hold; past it the "
                                      "gate removes the least recently used free folders. 0 is no bound. Unset reads 40; "
                                      "SD_GATE_CACHE_GB overrides it for one run. It grants nothing."},
+    "gate_check_seconds": {"pattern": "[1-9][0-9]{1,5}",
+                           "description": "Seconds one repository gate run may take, the merge gate's and "
+                                          "sd-review's check alike, before it fails as a timeout. Unset reads "
+                                          "7200; past 9000 reads 9000, the lane job's bound (sd:12683). It "
+                                          "grants nothing."},
     "gate_settle_seconds": {"pattern": "[0-9]+",
                             "description": "Seconds between two gate starts, and of low load1 while load5 is high; "
                                            "0 is none. Unset reads 45; SD_GATE_SETTLE_SECONDS overrides it for one run."},
@@ -327,6 +333,8 @@ PRECHECK_NAME = "precheck"
 CONSENT_KEY = "reviewers"
 
 GIT_TIMEOUT_SECONDS = 15
+#: A `git worktree remove` deletes ignored build output too; killed partway it leaves a listed, half-deleted tree.
+REMOVE_TIMEOUT_SECONDS = 600
 GH_TIMEOUT_SECONDS = 20
 #: The one `git` setting the pack overrides (sd:2993): a repository's `core.fsmonitor=true` starts a daemon on a
 #: fresh worktree's first index read, which took 24.7 s idle and passed the gate's 60 s bound under load.
@@ -499,7 +507,7 @@ def git_read_memo() -> Iterator[None]:
         _GIT_READS, _FETCHED = saved
 
 
-def _git(args: list[str], cwd: pathlib.Path) -> str | None:
+def _git(args: list[str], cwd: pathlib.Path, *, timeout: float = GIT_TIMEOUT_SECONDS) -> str | None:
     """Run one `git` command; None when git cannot answer."""
     key = (str(cwd), *args)
     memo = _GIT_READS if _GIT_READS is not None and _reads_only(args) else None
@@ -513,7 +521,7 @@ def _git(args: list[str], cwd: pathlib.Path) -> str | None:
             cwd=str(cwd),
             capture_output=True,
             text=True,
-            timeout=GIT_TIMEOUT_SECONDS,
+            timeout=timeout,
             check=False,
             # No sd tool can answer a credential prompt: a remote read fails instead (sd:3495).
             env={**without_fsmonitor(os.environ), "GIT_TERMINAL_PROMPT": "0"},
@@ -724,6 +732,50 @@ def enter_directory_from_argv(argv: list[str], *, error: type[Exception]) -> lis
     selected, rest = parser.parse_known_args(argv)
     enter_directory(selected.chdir, error=error)
     return rest
+
+
+def remove_worktree(main: pathlib.Path, tree: pathlib.Path, *config: str) -> str:
+    """`git worktree remove` of `main`'s linked `tree`: '' once it is gone, else why it stays (sd:11506).
+
+    Git deletes the tree's files before its own entry, and stops at the first
+    one it cannot delete, then drops the entry anyway: a read-only folder in
+    ignored build output left a tree with every tracked file deleted. Once
+    git dropped the entry there is no going back, so this deletes the rest,
+    making a read-only folder writable first. A tree git still lists was
+    refused whole (dirty, locked) and stays as it is.
+    """
+    real = os.path.realpath(tree)
+
+    def linked_now() -> bool | None:
+        found = _git(["worktree", "list", "--porcelain"], cwd=main)
+        return None if found is None else any(os.path.realpath(line[9:]) == real for line in found.splitlines()[1:]
+                                              if line.startswith("worktree "))
+    # Only a tree git lists as linked is removed: the rest below deletes what git began, never a folder it never had.
+    if real == os.path.realpath(main) or not linked_now():
+        return f"it is not a linked worktree of {main}, or git worktree list gave no answer"
+    _git([*config, "worktree", "remove", str(tree)], cwd=main, timeout=REMOVE_TIMEOUT_SECONDS)
+    if not os.path.lexists(tree):
+        return ""
+    after = linked_now()
+    if after is None:
+        return "git worktree remove kept it, and git worktree list gave no answer"
+    return "git worktree remove refused it" if after else finish_removal(tree)
+
+
+def finish_removal(tree: pathlib.Path) -> str:
+    """Delete what a `git worktree remove` that dropped `tree`'s entry left of it, read-only folders too; '' once
+    gone, else why it stays (sd:11506). The caller has seen git drop the entry: this never asks git."""
+    def unlock(function: Callable[..., Any], path: str, _error: BaseException) -> None:
+        os.chmod(os.path.dirname(path), 0o700)
+        if os.path.isdir(path) and not os.path.islink(path):
+            os.chmod(path, 0o700)
+        function(path)
+
+    try:
+        shutil.rmtree(tree, onexc=unlock)
+    except OSError as error:
+        return f"git worktree remove stopped partway, and the rest was not deleted: {error}"
+    return ""
 
 
 def main_worktree_root(root: pathlib.Path) -> pathlib.Path:
@@ -1041,6 +1093,19 @@ class RemoteAnswer:
     #: said no; empty everywhere else. The names are already in `reason`, but
     #: a receipt that has to list them should not parse a sentence to do it.
     others: tuple[str, ...] = ()
+    #: sd:12222: on an `admin` no, whether the token may still push to this
+    #: repository and it is not a fork: GitHub lets such a user merge, subject
+    #: to branch protection. False everywhere else.
+    push: bool = False
+
+
+def push_only(answer: "RemoteAnswer | None") -> bool:
+    """Whether admin is the whole of what stands between this remote and a
+    merge GitHub would allow: an answered `admin` no from a non-fork the
+    token may push to (sd:12222). False for `answered=False`, as
+    `coownership_only` is."""
+    return (answer is not None and not answer.full and answer.answered
+            and answer.question == ADMIN_QUESTION and answer.push)
 
 
 def coownership_only(answer: "RemoteAnswer | None") -> bool:
@@ -1112,7 +1177,10 @@ def remote_permits_full(root: pathlib.Path, *, ask: Asker = gh_api) -> RemoteAns
         return RemoteAnswer(False, False, f"the remote did not say what you may do: {error or 'no permissions'}")
     name = str(repo.get("full_name") or "the remote")
     if not rights.get("admin"):
-        return RemoteAnswer(False, True, f"you do not administer {name}", ADMIN_QUESTION)
+        # sd:12222: the push right and the fork flag ride along, so a merge
+        # gate can accept push in place of admin without asking again.
+        pushes = rights.get("push") is True and repo.get("fork") is False
+        return RemoteAnswer(False, True, f"you do not administer {name}", ADMIN_QUESTION, push=pushes)
     if repo.get("fork"):
         parent = repo.get("parent")
         upstream = parent.get("full_name") if isinstance(parent, dict) else None
@@ -1278,11 +1346,12 @@ def demotion_note_key(marker: str) -> str:
 #: The pair is that table's unique index.
 ITEM_ROW_SOURCE = "docs/work"
 
-#: The six words a row may carry, two more than a `status:` line ever said.
-#: `ready_to_send` and `blocked` are states the file vocabulary had no word
-#: for; they pass through rather than being folded into one of the four,
-#: because folding is how `blocked` would become workable.
-ROW_STATUSES = ("planning", "ready", "in_progress", "ready_to_send", "blocked", "done")
+#: The seven words a row may carry, three more than a `status:` line ever said.
+#: `ready_to_send`, `blocked` and `parked` (sd:11275) are states the file
+#: vocabulary had no word for; they pass through rather than being folded
+#: into one of the four, because folding is how `blocked` would become
+#: workable.
+ROW_STATUSES = ("planning", "ready", "in_progress", "ready_to_send", "blocked", "parked", "done")
 
 
 @dataclass(frozen=True)
@@ -1418,7 +1487,25 @@ LOCAL_GATE_CONTEXT = "sd/local-gate"
 #: gate and `sd-review`'s check both hand it to `sd-check --timeout` (sd:2041).
 #: `sd-check`'s own 900-second default is for an interactive run; a gate that
 #: builds its environment on a loaded machine ran past 900 s, and past 1800 s.
-GATE_CHECK_SECONDS = 3600
+#: One repository's whole check took 2536 s on an idle machine, so the lane's
+#: fresh, loaded gate ran past 3600 s twice (sd:12683): twice that idle run.
+GATE_CHECK_SECONDS = 7200
+#: The most `sd.gate_check_seconds` reads: past it, the lane-run job's 180-minute TERM
+#: would stop an entry mid-merge (`sd_lane.run_budget_seconds`, sd:3481).
+GATE_CHECK_MAX = 9000
+
+
+def gate_check_seconds(environ: Mapping[str, str] | None = None) -> int:
+    """The gate's bound: this machine's `sd.gate_check_seconds`, else `GATE_CHECK_SECONDS`.
+
+    A setting, so a slow repository's gate is raised with `sd config set`, not a
+    pack change (sd:12683); a malformed or unreadable value reads the default.
+    """
+    try:
+        text = core_setting("gate_check_seconds", environ)
+    except ConfigError:
+        return GATE_CHECK_SECONDS
+    return min(int(text), GATE_CHECK_MAX) if text is not None else GATE_CHECK_SECONDS
 #: How long `sd gate check` queues for a gate slot, apart from that bound (sd:2607).
 GATE_SLOT_SECONDS = 4 * 3600
 
@@ -1517,6 +1604,45 @@ def repo_declaration(root: pathlib.Path | str, kind: str, environ: Mapping[str, 
     return held.get(kind)
 
 
+def policy_base(root: pathlib.Path | str, environ: Mapping[str, str] | None = None) -> str | None:
+    """`policy.base` of the row `root` is a checkout of: the branch its pull requests target (sd:12894).
+
+    None when the row declares none, so the reader keeps GitHub's default
+    branch. A read that fails raises as `repo_declaration` does, never None:
+    a guessed base would open and merge against the wrong branch.
+    """
+    return base_of(repo_declaration(root, "policy", environ))
+
+
+def base_of(policy: Any) -> str | None:
+    """`base` of a `policy` object, by the library's one check (`writes.policy_base`); None for none or a
+    value that check refuses. A library that does not import raises `ConfigError`, never None."""
+    if not isinstance(policy, dict) or "base" not in policy:
+        return None
+    imported = import_sd_db()
+    if imported.module is None:
+        raise ConfigError(f"policy.base is checked by the workflow library, which is not importable: {imported.problem}")
+    from sd_db.writes import policy_base as read  # noqa: PLC0415 - after the helper (sd:745)
+
+    return read({"policy": policy})
+
+
+def branch_base(root: pathlib.Path, environ: Mapping[str, str] | None = None) -> str:
+    """The ref a branch is measured against: `origin/<policy.base>` when the row declares one (sd:12894),
+    else `origin/HEAD`, else `main` or `master`. Raises `ConfigError` for none, and for an unread policy:
+    unread is not "none declared", and main would count the base's commits as the branch's own."""
+    declared = policy_base(root, environ)
+    if declared:
+        return f"origin/{declared}"
+    remote = git_output(["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"], root)
+    if remote and remote.strip().startswith("refs/remotes/"):
+        return remote.strip()[len("refs/remotes/"):]
+    for candidate in ("main", "master"):
+        if git_output(["rev-parse", "--verify", "--quiet", candidate], root) is not None:
+            return candidate
+    raise ConfigError("cannot resolve a base branch: no origin/HEAD, and neither main nor master exists")
+
+
 def owner_policy(connection: Any, path: str, value: dict | None) -> dict | None:
     """The row's policy `value` over its GitHub owner's preset row (sd:11308); raises naming a preset that does not read.
 
@@ -1542,10 +1668,9 @@ def owner_policy(connection: Any, path: str, value: dict | None) -> dict | None:
         raise ConfigError(f"{key} is not JSON: {error}") from None
     if not isinstance(preset, dict):
         raise ConfigError(f"{key} is not a JSON object")
-    found = [f"{key} holds {name}; a preset holds only {', '.join(policy.PRESET_KEYS)} (sd:11412)"
-             for name in sorted(set(preset) - set(policy.PRESET_KEYS))]
+    found = policy.preset_problems(key, preset)
     merged = policy.with_preset(preset, value)
-    found = found or policy.problems(preset) or policy.problems(merged)
+    found = found or policy.problems(merged)
     if found:
         raise ConfigError(f"{key} over this repository's policy: " + "; ".join(found))
     return merged

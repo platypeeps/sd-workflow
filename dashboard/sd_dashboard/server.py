@@ -318,12 +318,12 @@ def capture_followup(connection, *, followup_of=None, who, **values):
 
 def _shown_followups(values):
     """The followup note ids Done, resolve all names (sd:10429): the ones its confirm showed; None when not asked."""
-    if "resolve_followups" not in values:
+    if "resolve_actions" not in values:
         return None
-    named = values["resolve_followups"]
+    named = values["resolve_actions"]
     if (values["status"] != "done" or not isinstance(named, list) or not named
             or any(type(note) is not int or not 1 <= note <= 9223372036854775807 for note in named)):
-        raise ValueError("resolve_followups is the list of followup note ids the confirm showed, with done only.")
+        raise ValueError("resolve_actions is the list of followup note ids the confirm showed, with done only.")
     return named
 
 
@@ -334,18 +334,18 @@ def _refuse_unseen(connection, item, revision, named):
     done, as `workflow.change_status` decides. The caller's transaction holds this read and the close.
     """
     state = workflow._checked_state(connection, item, revision)
-    unseen = [note["id"] for note in state["notes"] if note["kind"] == "followup" and not note["resolved_at"]
+    unseen = [note["id"] for note in state["notes"] if note["kind"] == "action" and not note["resolved_at"]
               and not workflow.machine_followup(note) and note["id"] not in named]
     if unseen:
         raise workflow.WorkflowError(
-            "the confirm did not show " + ", ".join(f"followup {note}" for note in unseen)
+            "the confirm did not show " + ", ".join(f"action {note}" for note in unseen)
             + "; nothing was resolved: read the item again and confirm Done, resolve all once more")
 
 
 def _acknowledge_report(connection, item, *, expected_revision):
     """The Reports page's Acknowledge: the ingest's own followup goes with the report, a person's refuses (sd:3533, sd:4755).
 
-    The pack's `resolve_followups=True` resolves every open followup since sd:4722, and its `reopen` opens none
+    The pack's `resolve_actions=True` resolves every open followup since sd:4722, and its `reopen` opens none
     again, so a one-click call would close a person's work for good. The ingest's followup is the one whose
     `session` is `INGEST_SESSION` and whose text `_ingest_followup_for` derives from the report's own fields,
     the rule the pack's `resolve_ingest_followups` used before sd:4722. One transaction holds the check and the
@@ -356,18 +356,20 @@ def _acknowledge_report(connection, item, *, expected_revision):
     with workflow.transaction(connection):
         state = workflow._checked_state(connection, item, expected_revision)
         ingests = reporting._ingest_followup_for(state["item"]["fields"])
-        blocking = [note["id"] for note in state["notes"] if note["kind"] == "followup" and not note["resolved_at"]
+        blocking = [note["id"] for note in state["notes"] if note["kind"] == "action" and not note["resolved_at"]
                     and (note["session"] != reporting.INGEST_SESSION or note["body"] != ingests)]
         if blocking:
-            raise workflow.WorkflowError("resolve the report's followups before acknowledging it: "
-                                         + "; ".join(f"resolve followup {note}" for note in blocking))
+            raise workflow.WorkflowError("resolve the report's actions before acknowledging it: "
+                                         + "; ".join(f"resolve action {note}" for note in blocking))
         return reporting.acknowledge(connection, item, expected_revision=expected_revision, who="dashboard",
-                                     resolve_followups=True)
+                                     resolve_actions=True)
 
 
-#: The reason `reporting.acknowledge` writes on its `<status> -> done by <who>` note: `resolved followup(s) <ids>`
-#: since sd:4722, `resolved the ingest's followup(s) <ids>` before it, so a report an older pack acknowledged undoes too.
-_ACKNOWLEDGED_FOLLOWUPS = re.compile(r"\w+ -> done by .*?: resolved (?:the ingest's )?followups? ([0-9]+(?:, [0-9]+)*)")
+#: The reason `reporting.acknowledge` writes on its `<status> -> done by <who>` note: `resolved action(s) <ids>`
+#: since sd:11276, `resolved followup(s) <ids>` since sd:4722, `resolved the ingest's followup(s) <ids>` before
+#: it, so a report an older pack acknowledged undoes too: stored notes keep the words they were written with.
+_ACKNOWLEDGED_FOLLOWUPS = re.compile(
+    r"\w+ -> done by .*?: resolved (?:the ingest's )?(?:followups?|actions?) ([0-9]+(?:, [0-9]+)*)")
 
 
 def _reopen_report(connection, item, *, expected_revision):
@@ -388,7 +390,7 @@ def _reopen_report(connection, item, *, expected_revision):
         named = _ACKNOWLEDGED_FOLLOWUPS.fullmatch(acknowledged)
         resolved = {int(note) for note in named[1].split(", ")} if named else set()
         for note in state["notes"]:
-            if note["id"] in resolved and note["kind"] == "followup" and note["resolved_at"]:
+            if note["id"] in resolved and note["kind"] == "action" and note["resolved_at"]:
                 writes.reopen_note(connection, note["id"])
         return workflow.item_state(connection, item)
 
@@ -698,11 +700,13 @@ def action_route(path, payload, *, principal, operations_backend=None, services_
     options = {"who": "dashboard", "expected_revision": revision}
     number = int(number)
     if entity == "items" and suffix is None:
+        # A bundle row's Hotfix names the bundle's items; `edit_item` takes them on a hotfix mark alone.
+        bundle = {"bundle": values.pop("bundle")} if "bundle" in values else {}
         return lambda connection: (_edit_base_row(connection, number, revision, values)
-                                   if _base_kind(connection, number) else
-                                   workflow.edit_item(connection, number, values, **options))
+                                   if _base_kind(connection, number) and not bundle else
+                                   workflow.edit_item(connection, number, values, **options, **bundle))
     if entity == "items" and suffix == "/status":
-        if set(values) - {"status", "reason", "resolve_followups"} or "status" not in values:
+        if set(values) - {"status", "reason", "resolve_actions", "restore"} or "status" not in values:
             raise ValueError("A status and optional reason are required.")
         named = _shown_followups(values)
 
@@ -713,7 +717,8 @@ def action_route(path, payload, *, principal, operations_backend=None, services_
                 if named is not None:
                     _refuse_unseen(connection, number, revision, named)
                 return workflow.change_status(connection, number, values["status"],
-                                              reason=values.get("reason") or None, followups=named, **options)
+                                              reason=values.get("reason") or None, followups=named,
+                                              restore=values.get("restore"), **options)
         return move
     if entity == "items" and suffix == "/notes":
         if set(values) - {"body", "kind"} or "body" not in values:
@@ -981,6 +986,8 @@ class Dashboard(BaseHTTPRequestHandler):
             return self._lane_shot(path[len("/lane-shots/") :])
         if path.startswith("/research/deck/"):
             return self._research_deck(context, path[len("/research/deck/") :])
+        if path.startswith("/research/source/"):
+            return self._research_source(context, path[len("/research/source/") :], split.query)
         if path == "/home/assistant":
             return self._home_assistant(context)
         if path.startswith("/api/adversarial/") and not split.query:
@@ -1123,7 +1130,7 @@ class Dashboard(BaseHTTPRequestHandler):
                 # picker response. Full note history stays on the item page.
                 return self._json(200, {
                     "item": {key: state["item"][key]
-                             for key in ("id", "title", "kind", "status", "repo", "parked_at")},
+                             for key in ("id", "title", "kind", "status", "repo")},
                     "revision": state["revision"],
                 })
             body = route(connection, path, parameters, now=self.clock())
@@ -1391,6 +1398,10 @@ class Dashboard(BaseHTTPRequestHandler):
                     invalidate = getattr(kept, "invalidate", None)
                     if invalidate is not None:
                         invalidate()
+                # Queue's shared document too: an item edit moves a lane entry and its revision (sd:12719).
+                from . import queue_screen
+
+                queue_screen.forget()
         except (workflow.MissingItem, workflow.MissingNote) as problem:
             return self._json(404, {"error": str(problem)})
         except workflow.StaleItem as problem:
@@ -1446,6 +1457,31 @@ class Dashboard(BaseHTTPRequestHandler):
         if location is None:
             return self._send(503, error_page(503, f"Home Assistant cannot open: {why}.").encode("utf-8"), "text/html; charset=utf-8")
         return self._send(302, b"", "text/plain; charset=utf-8", overrides={"Location": location})
+
+    def _research_source(self, context, key: str, query: str) -> None:
+        """A ledger row's stored file, from its checkout or the bulk root, opened in its own tab (sd:11630)."""
+        from . import research_screen
+        from .research_deck import _root
+        from .source_intake import _bulk_root
+
+        if not self._session(context):
+            return self._send(403, error_page(403, f"Reload the page to open a source: {SESSION_ENDED}").encode("utf-8"),
+                              "text/html; charset=utf-8")
+        file = (parse_qs(query).get("file") or [""])[0]
+        try:
+            found = research_screen.source_file(_root(), key, file, _bulk_root() if file.startswith("/") else None)
+            if found is None:
+                return self._send(404, error_page(404, "No stored source at this address.").encode("utf-8"),
+                                  "text/html; charset=utf-8")
+            body = found.read_bytes()
+        except (OSError, subprocess.SubprocessError) as problem:
+            return self._send(503, error_page(503, str(problem)).encode("utf-8"), "text/html; charset=utf-8")
+        kind = research_screen.SOURCE_TYPES[found.suffix.lower()]
+        # A stored page is someone else's markup: it runs sandboxed, with no script and an opaque origin.
+        policy = ("sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'none'"
+                  if kind.startswith("text/html") else "default-src 'none'; object-src 'self'; frame-ancestors 'none'"
+                  if kind == "application/pdf" else None)
+        self._send(200, body, kind, policy=policy)
 
     def _research_deck(self, context, key: str) -> None:
         """One experiment's built status deck, `docs/dashboard/deck.pptx` in its checkout, as a download (pack sd:5525)."""

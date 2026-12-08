@@ -5,6 +5,7 @@ import unittest
 from unittest.mock import patch
 
 from sd_db import create_build
+from sd_db.repos import set_runner_merge
 from sd_db.workflow import WorkflowError
 
 from tests import test_sd_ship_dispositions as disposition_fixture
@@ -130,9 +131,13 @@ class DispositionGuardTests(unittest.TestCase):
         operation = self.operation("merge", "--expected-head", self.head)
         with self.assertRaisesRegex(ship.Refusal, "explicit --manual invocation"):
             operation.merge()
+        # sd:12222: push stands in for admin only under a row of `auto`; a
+        # `manual` row still needs admin, `--manual` or not.
         self.double.admin = False
+        set_runner_merge(self.connection, str(self.operator), "manual")
         with self.assertRaisesRegex(ship.Refusal, "administer"):
             self.merge()
+        set_runner_merge(self.connection, str(self.operator), "auto")
         self.double.admin = True
         self.remote.protection["enforce_admins"]["enabled"] = False
         with self.assertRaisesRegex(ship.Refusal, "administrators"):

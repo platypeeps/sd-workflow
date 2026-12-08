@@ -111,8 +111,21 @@ class ShipDouble(GitHubDouble):
         # this module's wall clock (sd:1605). Same server, shorter poll.
         self._thread = threading.Thread(target=self._server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
         self.admin = True
+        #: sd:12222: the token's push right, the repository's fork flag, and a
+        #: repository read that carries no permissions at all.
+        self.push = True
+        self.fork = False
+        self.no_permissions = False
+        #: What GitHub answers a token that does not administer the repository for classic protection: 404, or
+        #: 403 (sd:12222). `branch_refusal` is the branch read failing; it otherwise says `protection.enabled`.
+        self.classic_status = 404
+        self.branch_refusal = None
+        #: The branch read as GitHub documents it: `protection` without `enabled` (sd:12222 review).
+        self.branch_documented = False
         self.moved = False
         self.lose_merge = False
+        #: Raised by the merge `PUT` before it merges anything: a GitHub fault, not a lost answer (sd:12215).
+        self.fail_merge = None
         self.lose_create = False
         self.no_create_result = False
         self.statuses = []
@@ -147,6 +160,9 @@ class ShipDouble(GitHubDouble):
         #: what it answers instead when a test sets one (sd:3098).
         self.review_threads = []
         self.threads_answer = None
+        #: The `reviewDecision` a `POST /graphql` readiness query answers, or the
+        #: refusal it raises: GitHub's own count under its stale-review rules.
+        self.review_decision = "REVIEW_REQUIRED"
 
     def _pull(self, pull):
         head = getattr(pull, "merged_head", None) or pull.head_sha(self.remote)
@@ -171,6 +187,10 @@ class ShipDouble(GitHubDouble):
             code, value = super()._route(method, path, body)
             value.update(allow_squash_merge=True, allow_rebase_merge=True, allow_merge_commit=True)
             value["permissions"]["admin"] = self.admin
+            value["permissions"]["push"] = self.push
+            value["fork"] = self.fork
+            if self.no_permissions:
+                del value["permissions"]
             return code, value
         if method == "GET" and path == f"{prefix}/collaborators":
             page = int(query.get("page", [1])[0])
@@ -209,6 +229,22 @@ class ShipDouble(GitHubDouble):
             return 200, self.statuses
         if method == "GET" and path.endswith("/protection") and isinstance(self.remote.protection, RemoteRefusal):
             raise self.remote.protection  # a 403 or 5xx, which is not "absent" (sd:1110)
+        if method == "GET" and path.endswith("/protection") and not self.admin:
+            # GitHub shows classic protection to an administrator alone, whether or not there is any (sd:12222).
+            raise RemoteRefusal(self.classic_status, "Not Found" if self.classic_status == 404
+                                else "Must have admin rights to Repository.")
+        if method == "GET" and re.fullmatch(re.escape(prefix) + r"/branches/[^/]+", path):
+            if self.branch_refusal is not None:
+                raise self.branch_refusal
+            classic = isinstance(self.remote.protection, dict)
+            checks = (self.remote.protection or {}).get("required_status_checks") or {} if classic else {}
+            summary = {"required_status_checks": {
+                "enforcement_level": "non_admins" if classic else "off",
+                "contexts": checks.get("contexts", []), "checks": checks.get("checks", [])}}
+            if not self.branch_documented:
+                summary["enabled"] = classic
+            return 200, {"name": path.rsplit("/", 1)[1], "protected": classic or bool(self.rules),
+                         "protection": summary}
         if method == "GET" and "/rules/branches/" in path:
             # Paged as the endpoint pages: thirty a page unless asked otherwise.
             size, page = int(query.get("per_page", [30])[0]), int(query.get("page", [1])[0])
@@ -225,6 +261,16 @@ class ShipDouble(GitHubDouble):
                     if (wanted_sha is None or run.get("head_sha") == wanted_sha)
                     and (wanted_event is None or run.get("event") == wanted_event)]
             return 200, {"total_count": len(runs), "workflow_runs": runs}
+        if method == "POST" and path == "/graphql" and "reviewDecision" in body["query"]:
+            if isinstance(self.review_decision, RemoteRefusal):
+                raise self.review_decision
+            if isinstance(self.review_decision, dict):
+                return 200, {"data": {"repository": {"pullRequest": self.review_decision}}}
+            pull = self.remote.pull(body["variables"]["number"])
+            return 200, {"data": {"repository": {"pullRequest": {
+                "number": pull.number, "state": pull.state, "headRefOid": pull.head_sha(self.remote),
+                "reviewDecision": self.review_decision, "mergeStateStatus": pull.merge_state_status,
+                "commits": {"nodes": []}}}}}
         if method == "POST" and path == "/graphql":
             if isinstance(self.threads_answer, RemoteRefusal):
                 raise self.threads_answer
@@ -256,6 +302,8 @@ class ShipDouble(GitHubDouble):
             return 200, value
         if method == "PUT" and path.endswith("/merge"):
             number = int(path.split("/")[-2])
+            if self.fail_merge is not None:
+                raise self.fail_merge
             pull = self.remote.pull(number)
             if self.moved:
                 self.remote.commit_on(pull.head, "raced\n\nAuthored-with: human", files={"raced.py": "changed\n"})
@@ -777,7 +825,9 @@ roles:
         # (no rebase, no force push) and the new head's pass is a full-branch
         # one, so it reviews merge-base..head and not the code main brought.
         # sd:1485: main's change here moves the branch's own patch-id, so the
-        # earlier review is not carried forward.
+        # earlier review is not carried forward. sd:12629: the head only merges
+        # main, whose edit reaches the branch's shared.txt, so the pass reviews
+        # that file's merge delta from the reviewed head, not the whole branch.
         before = self.shared_context()
         self.assertEqual(self.prepare("--catch-up")["phase"], "ready_to_send")
         head = _git(self.root, "rev-parse", "HEAD")
@@ -786,8 +836,9 @@ roles:
         self.assertEqual(_git(self.remote.path, "rev-parse", "refs/heads/topic"), head)
         fresh = self.operation().state["passes"][-1]
         self.assertEqual(fresh["head"], head)
-        self.assertIsNone(fresh["base"], "a fix verification from the old head reviews main's commits too")
-        self.assertEqual(fresh["catch_up"]["from"], before)
+        self.assertEqual(fresh["base"], before, "a merge of main reviewed the whole branch again")
+        self.assertNotIn("catch_up", fresh)
+        self.assertEqual(fresh["report"]["subject"]["paths"], ["shared.txt"])
         self.assertNotIn("review_carry_forward", self.operation().state)
         # The merge gate runs at the new head or not at all.
         with self.assertRaisesRegex(ship.Refusal, "--expected-head must name the current exact reviewed commit"):
@@ -854,13 +905,15 @@ roles:
         self.assertNotIn("origin/main", str(caught.exception))
 
     def test_a_hand_merge_of_the_base_is_scoped_like_a_catch_up(self):
+        # sd:12629: as `--catch-up` is, a merge delta of the branch's shared.txt.
         before = self.shared_context()
         _git(self.root, "fetch", "-q", "origin", "main:refs/remotes/origin/main")
         _git(self.root, "merge", "-q", "--no-ff", "-m", "Merge origin/main into topic\n\nAuthored-with: human", "origin/main")
         self.assertEqual(self.prepare()["phase"], "ready_to_send")
         fresh = self.operation().state["passes"][-1]
-        self.assertIsNone(fresh["base"])
-        self.assertEqual(fresh["catch_up"]["from"], before)
+        self.assertEqual(fresh["base"], before)
+        self.assertNotIn("catch_up", fresh)
+        self.assertEqual(fresh["report"]["subject"]["paths"], ["shared.txt"])
 
     def test_a_merge_with_content_of_its_own_is_not_carried(self):
         # An edit folded into the merge commit is not git's merge result, so
@@ -903,11 +956,11 @@ roles:
         self.assertNotIn("review_carry_forward", state)
         self.assertEqual(len(state["passes"]), 2)
 
-    def test_a_base_change_beside_the_branchs_files_is_not_carried(self):
-        # sd:1485 review: an unchanged patch-id does not show the branch still
-        # works on the new base -- main can change a callee the branch calls
-        # from another file. Main's commit here shares the branch's directory,
-        # so the branch is reviewed again although its patch-id is unchanged.
+    def test_a_base_change_beside_the_branchs_files_is_carried(self):
+        # sd:12629: main's commit here shares the branch's directory but no file
+        # of it, and the branch's patch-id is unchanged, so the review carries;
+        # sd:1485's directory rule had every merge of main in a repository whose
+        # code sits in one directory reviewed again.
         self.assertEqual(self.prepare()["phase"], "ready_to_send")
         before = _git(self.root, "rev-parse", "HEAD")
         self.remote.commit_on("main", "change the callee\n\nAuthored-with: human", files={"callee.py": "def value():\n    return 2\n"})
@@ -919,8 +972,8 @@ roles:
                          "the premise: the branch's own patch-id is unchanged")
         self.assertEqual(self.prepare()["phase"], "ready_to_send")
         state = self.operation().state
-        self.assertNotIn("review_carry_forward", state)
-        self.assertEqual(state["passes"][-1]["catch_up"]["from"], before)
+        self.assertEqual([entry["head"] for entry in state["passes"]], [before], "a pass was spent")
+        self.assertEqual(state["review_carry_forward"]["from"], before)
 
     def other_reviewer(self) -> str:
         first = self.operation().state["passes"][0]["report"]["reviewed_by"]
@@ -1127,8 +1180,8 @@ roles:
         self.assertEqual(fresh["base"], reviewed, "a fix verification of what changed since the reviewed head")
         self.assertEqual(fresh["report"]["subject"]["paths"], ["src.py"], "main's commits reached the reviewer")
 
-    def test_a_fix_after_a_lane_catch_up_with_main_moved_beside_the_fix_is_scoped_as_a_catch_up(self):
-        # Review of sd:11510: main's commit beside a file only the fix touches may break the fix.
+    def test_a_fix_after_a_lane_catch_up_with_main_moved_beside_the_fix_verifies_the_fix_alone(self):
+        # sd:12629: main's commit beside a file only the fix touches is no branch file.
         reviewed, program, payload = self.blocked_lane_catch_up()
         self.remote.commit_on("main", "more main work\n\nAuthored-with: human", files={"lib/more.txt": "main\n"})
         self.fix_and_clear(program, payload)
@@ -1138,12 +1191,14 @@ roles:
         _git(self.root, "commit", "-qm", "fix beside main\n\nAuthored-with: human")
         self.assertEqual(self.prepare("--catch-up")["phase"], "ready_to_send")
         fresh = self.operation().state["passes"][-1]
-        self.assertEqual(fresh["catch_up"]["from"], reviewed, "main's change beside the fix was left out")
-        self.assertIsNone(fresh["base"])
+        # sd:12629: main's file is no branch file, so the pass verifies the fix alone.
+        self.assertNotIn("catch_up", fresh)
+        self.assertEqual(fresh["base"], reviewed)
+        self.assertFalse({"lib/more.txt", "near.py"} & set(fresh["report"]["subject"]["paths"]))
 
-    def test_a_fix_that_matches_main_s_edit_after_a_lane_catch_up_is_scoped_as_a_catch_up(self):
-        # Review of sd:11510: the fix adds main's own lib/fix.txt, so the merged tree
-        # hides it, yet main's lib/more.txt beside it may break the fix.
+    def test_a_fix_that_matches_main_s_edit_after_a_lane_catch_up_verifies_the_fix_alone(self):
+        # Review of sd:11510: the fix adds main's own lib/fix.txt; sd:12629: main's
+        # lib/more.txt beside it is no branch file.
         reviewed, program, payload = self.blocked_lane_catch_up()
         self.remote.commit_on("main", "main work\n\nAuthored-with: human",
                               files={"lib/fix.txt": "fix\n", "lib/more.txt": "main\n"})
@@ -1154,17 +1209,21 @@ roles:
         _git(self.root, "commit", "-qm", "fix as main has it\n\nAuthored-with: human")
         self.assertEqual(self.prepare("--catch-up")["phase"], "ready_to_send")
         fresh = self.operation().state["passes"][-1]
-        self.assertEqual(fresh["catch_up"]["from"], reviewed, "main's change beside the fix was left out")
-        self.assertIsNone(fresh["base"])
+        # sd:12629: main's file is no branch file, so the pass verifies the fix alone.
+        self.assertNotIn("catch_up", fresh)
+        self.assertEqual(fresh["base"], reviewed)
+        self.assertFalse({"lib/more.txt", "near.py"} & set(fresh["report"]["subject"]["paths"]))
 
-    def test_a_fix_after_a_lane_catch_up_with_main_moved_near_the_branch_is_scoped_as_a_catch_up(self):
+    def test_a_fix_after_a_lane_catch_up_with_main_moved_near_the_branch_verifies_the_fix_alone(self):
         reviewed, program, payload = self.blocked_lane_catch_up()
         self.remote.commit_on("main", "near main work\n\nAuthored-with: human", files={"near.py": "main\n"})
         self.fix_and_clear(program, payload)
         self.assertEqual(self.prepare("--catch-up")["phase"], "ready_to_send")
         fresh = self.operation().state["passes"][-1]
-        self.assertEqual(fresh["catch_up"]["from"], reviewed)
-        self.assertIsNone(fresh["base"])
+        # sd:12629: main's file is no branch file, so the pass verifies the fix alone.
+        self.assertNotIn("catch_up", fresh)
+        self.assertEqual(fresh["base"], reviewed)
+        self.assertFalse({"lib/more.txt", "near.py"} & set(fresh["report"]["subject"]["paths"]))
 
     def test_a_clean_reviewed_lane_catch_up_carries_forward_when_main_moves(self):
         # The same orphan follows a clean review whose lane run failed later.
@@ -1815,6 +1874,56 @@ roles:
         _git(self.root, "commit", "-q", "-am", "fixup! change\n\nAuthored-with: human")
         return _git(self.root, "rev-parse", "origin/main")
 
+    def test_a_declared_base_opens_and_lands_the_pull_request_there(self):
+        """sd:12894. `policy.base: nightly` opens the pull request against nightly, not GitHub's default
+        branch, and the merge lands it there; main stays where it was."""
+        _git(self.remote.path, "branch", "nightly", "main")
+        main = _git(self.remote.path, "rev-parse", "main")
+        set_declaration(self.connection, str(self.operator), "policy", {"base": "nightly"})
+        self.prepare()
+        self.assertEqual([pull.base for pull in self.remote.pull_requests.values()], ["nightly"])
+        # The clone's `origin/HEAD` stays GitHub's default: a base cleared later leaves no stale symref.
+        self.assertEqual(_git(self.root, "symbolic-ref", "refs/remotes/origin/HEAD"), "refs/remotes/origin/main")
+        with patch.object(ship.time, "sleep"):
+            result = self.merge()
+        self.assertEqual(result["phase"], "merged")
+        self.assertEqual(result["merge_commit"], _git(self.remote.path, "rev-parse", "nightly"))
+        self.assertEqual(_git(self.remote.path, "rev-parse", "main"), main)
+        # A policy changed after the merge does not strand its delivery: the pull request's own base decides.
+        set_declaration(self.connection, str(self.operator), "policy", {})
+        self.assertEqual(self.operation("reconcile").reconcile()["phase"], "merged")
+
+    def test_an_unread_policy_refuses_prepare_rather_than_target_the_default(self):
+        """sd:12894. A policy that does not read leaves the base unknown: prepare refuses as a retryable
+        `policy_unread`, before it opens a pull request against GitHub's default branch."""
+        unread = ship.sd_lib.DatabaseUnreadable("no answer")
+        with patch.object(ship.sd_lib, "repo_declaration", side_effect=unread):
+            with self.assertRaisesRegex(ship.Refusal, "policy was not read") as refused:
+                self.prepare()
+        self.assertEqual((refused.exception.workflow["blocker"]["code"], refused.exception.workflow["state"]),
+                         ("policy_unread", "retryable_failure"))
+        self.assertEqual(list(self.remote.pull_requests.values()), [])
+
+    def test_a_declared_base_measures_an_empty_branch_and_a_catch_up(self):
+        """sd:12894. A branch empty against `origin/nightly` waives review, and a merge of nightly into a
+        head is a lane catch-up, with the base read from the policy, not `origin/HEAD`."""
+        head = _git(self.root, "rev-parse", "HEAD")
+        _git(self.remote.path, "branch", "nightly", head)
+        _git(self.root, "fetch", "-q", "origin", "nightly:refs/remotes/origin/nightly")
+        set_declaration(self.connection, str(self.operator), "policy", {"base": "nightly"})
+        self.assertEqual(sd_ship_review.empty_branch_base(self.root, head), head)
+        (self.root / "nightly.txt").write_text("nightly\n")
+        _git(self.root, "checkout", "-q", "-b", "scratch", "origin/nightly")
+        _git(self.root, "add", "nightly.txt")
+        _git(self.root, "commit", "-q", "-m", "nightly only")
+        _git(self.root, "push", "-q", "origin", "HEAD:refs/heads/nightly")
+        _git(self.root, "fetch", "-q", "origin", "+nightly:refs/remotes/origin/nightly")
+        _git(self.root, "checkout", "-q", "topic")
+        _git(self.root, "merge", "-q", "--no-ff", "--no-edit", "origin/nightly")
+        import sd_ship_dispositions
+        self.assertTrue(sd_ship_dispositions.lane_catch_up(self.root, _git(self.root, "rev-parse", "HEAD"), head,
+                                                           None))
+
     def test_a_rebase_policy_lands_each_commit_with_the_trailers_on_the_tip(self):
         """sd:6790. Under merge_method rebase prepare folds the fixup, puts Item:, Delivers: and
         `Reviewed-base: <base> ~2` on the tip, and force-pushes it with a lease; the merge lands both
@@ -2124,6 +2233,90 @@ roles:
                 self.merge()
         self.assertNotEqual(self.remote.pull(1).state, "MERGED")
 
+    def test_prepare_refuses_a_method_github_disables_before_it_publishes(self):
+        """sd:12251. A rebase-only repository whose policy said squash published a pull request, was
+        reviewed and approved, and refused only at merge; prepare now refuses first, naming the methods
+        GitHub allows."""
+        route = self.double._route
+        def rebase_only(method, path, body):
+            code, value = route(method, path, body)
+            if method == "GET" and path == f"/repos/{self.remote.slug}":
+                value.update(allow_squash_merge=False, allow_merge_commit=False)
+            return code, value
+        with patch.object(self.double, "_route", rebase_only):
+            with self.assertRaisesRegex(ship.Refusal, "allows only rebase") as caught:
+                self.delivering()
+        self.assertEqual(caught.exception.workflow["blocker"]["code"], "merge_method_not_allowed")
+        self.assertEqual(self.remote.pull_requests, {})
+
+    def test_a_guest_prepare_publishes_whatever_method_github_disables(self):
+        """Review of sd:12251: guest mode leaves the merge to the maintainer, so prepare's merge-method
+        check refused a guest pull request sd-ship never merges."""
+        self.set_written_mode("guest")
+        route = self.double._route
+        def no_method(method, path, body):
+            code, value = route(method, path, body)
+            if method == "GET" and path == f"/repos/{self.remote.slug}":
+                value.update(allow_squash_merge=False, allow_rebase_merge=False, allow_merge_commit=False)
+            return code, value
+        with patch.object(self.double, "_route", no_method):
+            self.assertEqual(self.prepare()["phase"], "ready_to_send")
+
+    def disabling(self, **fields):
+        """The remote, its repository answer saying GitHub disables `fields`' merge methods."""
+        route = self.double._route
+        def disabled(method, path, body):
+            code, value = route(method, path, body)
+            if method == "GET" and path == f"/repos/{self.remote.slug}":
+                value.update(fields)
+            return code, value
+        return patch.object(self.double, "_route", disabled)
+
+    def test_a_coowned_prepare_still_checks_the_merge_method(self):
+        """Review of sd:12251, round 3: the remote lowers a co-owned repository to guest, but its operator
+        administers it and merges there (sd:1347), so the skip for guests let the disabled method through."""
+        self.remote.collaborators = [{"login": "fixture", "permissions": {"push": True}},
+                                     {"login": "someone", "permissions": {"push": True}}]
+        with self.disabling(allow_squash_merge=False, allow_merge_commit=False):
+            with self.assertRaisesRegex(ship.Refusal, "allows only rebase") as caught:
+                self.prepare()
+        self.assertEqual(caught.exception.workflow["blocker"]["code"], "merge_method_not_allowed")
+        self.assertEqual(self.remote.pull_requests, {})
+
+    def test_a_coowned_prepare_under_a_manual_row_skips_the_merge_method(self):
+        """Review of sd:12251, round 4: merge refuses a co-owned repository whose row says `manual`
+        (`merge_ownership`), so its maintainer merges; prepare refused that pull request for a method
+        sd-ship never sends."""
+        set_runner_merge(self.connection, str(self.operator), "manual")
+        self.remote.collaborators = [{"login": "fixture", "permissions": {"push": True}},
+                                     {"login": "someone", "permissions": {"push": True}}]
+        with self.disabling(allow_squash_merge=False, allow_merge_commit=False):
+            self.assertEqual(self.prepare()["phase"], "ready_to_send")
+
+    def test_a_push_only_prepare_under_an_auto_row_checks_the_merge_method(self):
+        """Review of sd:12222: a push user under an `auto` row merges (`merge_ownership`), so prepare
+        must refuse a method GitHub disables there too; it skipped the check and refused only at merge."""
+        self.double.admin = False
+        with self.disabling(allow_squash_merge=False, allow_merge_commit=False):
+            with self.assertRaisesRegex(ship.Refusal, "allows only rebase") as caught:
+                self.prepare()
+        self.assertEqual(caught.exception.workflow["blocker"]["code"], "merge_method_not_allowed")
+        self.assertEqual(self.remote.pull_requests, {})
+
+    def test_a_prepare_on_a_repository_not_administered_skips_the_merge_method(self):
+        """The other side of that rule: with no admin and no push, or push under a `manual` row, the
+        maintainer merges (a `--manual` merge meets merge's own method check)."""
+        self.double.admin = False
+        self.double.push = False
+        with self.disabling(allow_squash_merge=False, allow_merge_commit=False):
+            self.assertEqual(self.prepare()["phase"], "ready_to_send")
+
+    def test_a_push_only_prepare_under_a_manual_row_skips_the_merge_method(self):
+        self.double.admin = False
+        set_runner_merge(self.connection, str(self.operator), "manual")
+        with self.disabling(allow_squash_merge=False, allow_merge_commit=False):
+            self.assertEqual(self.prepare()["phase"], "ready_to_send")
+
     def test_the_squash_message_takes_the_declared_convention(self):
         """sd:6715, run 210 blocker. The squash subject's alias type is rewritten before GitHub writes it; a
         squash message the convention still refuses (no footer) refuses the merge, naming the rule."""
@@ -2228,6 +2421,68 @@ roles:
             {**review, "user": {"login": "reviewer-a", "type": "User"}, "commit_id": head})
         with patch.object(ship.time, "sleep"):
             self.assertEqual(self.merge()["phase"], "merged")
+
+    def test_github_required_approvals_hold_the_merge_as_waiting_on_review(self):
+        """sd:12011: a base whose protection requires an approving review, under no policy declaration, sent
+        the merge and GitHub refused it 405. The merge now holds as `approval_required`, waiting on review, and
+        names the reviewers GitHub requested; an approval, even of an earlier head when stale reviews stay,
+        merges."""
+        self.remote.protection["required_pull_request_reviews"] = {
+            "required_approving_review_count": 1, "dismiss_stale_reviews": False}
+        self.prepare()
+        head = _git(self.root, "rev-parse", "HEAD")
+        with patch.object(ship.time, "sleep"):
+            with self.assertRaisesRegex(ship.Refusal, r"^waits on review: GitHub's branch protection requires "
+                                                      r"1 human approval of .*; 0 approve it") as caught:
+                self.merge()
+        self.assertEqual(caught.exception.workflow["blocker"]["code"], "approval_required")
+        self.assertIn("CODEOWNERS", caught.exception.workflow["next_action"])
+        self.assertNotEqual(self.remote.pull(1).state, "MERGED")
+        self.double.review_payload["reviews"] = [
+            {"state": "APPROVED", "submitted_at": "2026-09-19T20:00:00Z", "body": "",
+             "user": {"login": "reviewer-a", "type": "User"}, "commit_id": "0" * 40}]
+        self.double.review_decision = "APPROVED"
+        self.assertNotEqual(head, "0" * 40)
+        with patch.object(ship.time, "sleep"):
+            self.assertEqual(self.merge()["phase"], "merged")
+
+    def test_an_approval_github_keeps_past_a_push_merges_under_stale_dismissal(self):
+        """Lane review of build/sd-2988: with stale reviews dismissed, GitHub keeps an approval of an earlier
+        commit while the diff is unchanged, such as a reworded tip. The lane asked for a new approval of the
+        exact head; GitHub's own rule is read from its review decision, and an unread decision is no pass."""
+        self.remote.protection["required_pull_request_reviews"] = {
+            "required_approving_review_count": 1, "dismiss_stale_reviews": True}
+        self.prepare()
+        self.double.review_payload["reviews"] = [
+            {"state": "APPROVED", "submitted_at": "2026-09-19T20:00:00Z", "body": "",
+             "user": {"login": "reviewer-a", "type": "User"}, "commit_id": "0" * 40}]
+        self.double.review_decision = RemoteRefusal(502, "graphql answer lost")
+        with patch.object(ship.time, "sleep"):
+            with self.assertRaises(ship.Refusal) as caught:
+                self.merge()
+        self.assertEqual(caught.exception.workflow["state"], "retryable_failure")
+        self.double.review_decision = {"no": "pull request"}  # an answer that names no pull request
+        with patch.object(ship.time, "sleep"):
+            with self.assertRaises(ship.Refusal) as caught:
+                self.merge()
+        self.assertEqual(caught.exception.workflow["blocker"]["code"], "readiness_unread")
+        self.double.review_decision = "REVIEW_REQUIRED"  # GitHub dismissed it: the diff changed
+        with patch.object(ship.time, "sleep"):
+            with self.assertRaisesRegex(ship.Refusal, r"^waits on review: .*review decision is REVIEW_REQUIRED"):
+                self.merge()
+        self.assertNotEqual(self.remote.pull(1).state, "MERGED")
+        self.double.review_decision = "APPROVED"
+        with patch.object(ship.time, "sleep"):
+            self.assertEqual(self.merge()["phase"], "merged")
+
+    def test_requested_reviewers_names_people_and_teams(self):
+        self.assertEqual(ship.requested_reviewers({"requested_reviewers": [{"login": "owner-a"}, "junk"],
+                                                   "requested_teams": [{"slug": "core"}]}), "@owner-a, team core")
+        self.assertEqual(ship.requested_reviewers({}), "")
+        self.assertEqual([ship.required_approvals(value) for value in (
+            None, {}, {"required_pull_request_reviews": None},
+            {"required_pull_request_reviews": {"required_approving_review_count": True}},
+            {"required_pull_request_reviews": {"required_approving_review_count": 2}})], [0, 0, 0, 0, 2])
 
     def test_a_jenkins_policy_holds_the_merge_until_the_head_build_is_green(self):
         """sd:6880, design § Failure table. A policy naming Jenkins makes its job the CI: an unreachable Jenkins
@@ -3406,6 +3661,11 @@ roles:
                     self.merge()
                 self.assertEqual(caught.exception.workflow["blocker"]["code"], "review_threads_unread")
                 self.assertIn("review threads on #1 could not be read", str(caught.exception))
+                # sd:12215: only the read GitHub failed (a 5xx) is the lane's to retry in place.
+                import sd_ship_workflow
+                self.assertEqual(sd_ship_workflow.transient_github(
+                    {"ok": False, "error": str(caught.exception), "workflow": caught.exception.workflow}),
+                    isinstance(answer, RemoteRefusal))
         self.assertEqual(self.remote.pull(1).state, "OPEN")
 
     def test_an_unresolved_thread_past_the_first_page_refuses_the_merge(self):
@@ -3474,6 +3734,45 @@ roles:
         self.assertEqual(authority["repository"], ship.slug(self.remote_url))
         # And the same sentence when a separate process reconciles the receipt.
         self.assertEqual(self.operation("reconcile").reconcile()["row_authorized_merge"], authority)
+
+    def test_push_without_admin_merges_when_the_row_says_auto(self):
+        """sd:12222: GitHub lets a push user merge; a row of `auto` accepts it."""
+        self.prepare()
+        self.double.admin = False
+        result = self.merge()
+        self.assertEqual(result["phase"], "merged")
+        authority = result["row_authorized_merge"]
+        self.assertEqual(authority["runner_merge"], "auto")
+        self.assertIn("administer", authority["remote_said"])
+
+    def test_push_without_admin_and_a_manual_row_refuses_even_with_manual(self):
+        """sd:12222: push-only is for a row of `auto`; a --manual merge needs admin."""
+        self.prepare()
+        self.double.admin = False
+        set_runner_merge(self.connection, str(self.operator), "manual")
+        head = _git(self.root, "rev-parse", "HEAD")
+        with self.assertRaises(ship.Refusal):
+            self.operation("merge", "--expected-head", head).merge()
+        with self.assertRaisesRegex(ship.Refusal, "administer"):
+            self.merge()
+        self.assertFalse(any(call.method == "PUT" for call in self.remote.calls))
+
+    def test_push_without_admin_still_refuses_a_fork_or_no_answer(self):
+        """sd:12222: the fork refusal and the answered=False refusal stand under a row of auto."""
+        self.prepare()
+        self.double.admin = False
+        self.double.fork = True
+        with self.assertRaisesRegex(ship.Refusal, "administer"):
+            self.merge()
+        self.double.fork = False
+        self.double.no_permissions = True
+        with self.assertRaisesRegex(ship.Refusal, "did not say what you may do"):
+            self.merge()
+        self.double.no_permissions = False
+        self.double.push = False
+        with self.assertRaisesRegex(ship.Refusal, "administer"):
+            self.merge()
+        self.assertFalse(any(call.method == "PUT" for call in self.remote.calls))
 
     def test_a_merge_this_account_owns_outright_claims_no_row_authority(self):
         """The regression guard: three yeses consult no row and claim none."""
@@ -3564,10 +3863,10 @@ roles:
 
     def test_remote_ownership_protection_and_rules_are_fresh(self):
         self.prepare()
-        self.double.admin = False
+        self.double.admin = self.double.push = False
         with self.assertRaisesRegex(ship.Refusal, "administer"):
             self.merge()
-        self.double.admin = True
+        self.double.admin = self.double.push = True
         # sd:1347 -- co-ownership is the one answer the repository row may
         # override, and this fixture's row says `auto`. `manual` is what makes
         # it a refusal again; the override's own case is
@@ -3637,6 +3936,34 @@ roles:
         self.assertEqual([call.body["sha"] for call in dispatched], [head])
         self.assertNotEqual(self.remote.pull(1).state, "MERGED")
         self.assertEqual(self.connection.execute("SELECT status FROM item WHERE id=?", (self.item,)).fetchone()[0], "in_progress")
+
+    def test_a_merge_put_github_failed_transiently_refuses_as_the_put_did(self):
+        """sd:12215: a 500 from the merge `PUT` answered "GitHub has not confirmed this pull request merged",
+        not retryable, so the lane's in-place retry never saw a transient fault. The refusal is the `PUT`'s
+        own, in the shape the lane reads, and a rerun at the same head lands."""
+        import sd_ship_workflow
+        self.prepare()
+        for fault in (RemoteRefusal(500, "diff temporarily unavailable"), RemoteRefusal(503, "service unavailable")):
+            with self.subTest(fault=fault.status):
+                self.double.fail_merge = fault
+                with self.assertRaises(ship.Refusal) as caught:
+                    self.merge()
+                answer = {"ok": False, "error": str(caught.exception), "workflow": caught.exception.workflow}
+                self.assertTrue(sd_ship_workflow.transient_github(answer), answer)
+                self.assertEqual(self.remote.pull(1).state, "OPEN")
+        self.double.fail_merge = None
+        self.assertEqual(self.merge()["phase"], "merged")
+        self.assertEqual(len([call for call in self.remote.calls if call.method == "PUT"]), 3)
+
+    def test_a_merge_put_github_refused_outright_is_not_transient(self):
+        """A 4xx is GitHub's word that it merged nothing: the refusal stays as it was, and the lane fails at once."""
+        import sd_ship_workflow
+        self.prepare()
+        self.double.fail_merge = RemoteRefusal(405, "Pull Request is not mergeable")
+        with self.assertRaisesRegex(ship.Refusal, "has not confirmed this pull request merged") as caught:
+            self.merge()
+        self.assertFalse(sd_ship_workflow.transient_github(
+            {"ok": False, "error": str(caught.exception), "workflow": caught.exception.workflow}))
 
     def test_lost_merge_response_reconciles_without_a_second_merge(self):
         self.prepare()
@@ -3861,16 +4188,16 @@ roles:
         own blockers; no line of its message, a `Settles:` trailer included,
         resolves another (class pass after round 7)."""
         self.task_item("task")
-        waiting = sd_db.add_note(self.connection, self.item, "followup", "Waits on the reviewer's reply")
-        sd_db.add_note(self.connection, self.item, "followup", "Lane failed in prepare at aaaaaaaaaaaa: gate red",
+        waiting = sd_db.add_note(self.connection, self.item, "action", "Waits on the reviewer's reply")
+        sd_db.add_note(self.connection, self.item, "action", "Lane failed in prepare at aaaaaaaaaaaa: gate red",
                        session=ship.sd_lane.LANE_SESSION)
-        named = sd_db.add_note(self.connection, self.item, "followup", "Rename the flag")
+        named = sd_db.add_note(self.connection, self.item, "action", "Rename the flag")
         self.connection.commit()
         body = self.directory / "body.md"
         # An ordinary PR reference or URL fragment with the same number settles nothing.
-        unrelated = sd_db.add_note(self.connection, self.item, "followup", "Waits on PR 42's author")
+        unrelated = sd_db.add_note(self.connection, self.item, "action", "Waits on PR 42's author")
         self.connection.commit()
-        left = sd_db.add_note(self.connection, self.item, "followup", "Left open on purpose")
+        left = sd_db.add_note(self.connection, self.item, "action", "Left open on purpose")
         self.connection.commit()
         body.write_text(f"Renames the flag.\nDepends on PR #{unrelated}; "
                         f"see https://example.test/pull/1#{unrelated}.\n"
@@ -3882,7 +4209,7 @@ roles:
             self.merge()
         self.assertEqual(self.status_of(self.item), "done")
         still = {row[0] for row in self.connection.execute(
-            "SELECT id FROM note WHERE item = ? AND kind = 'followup' AND resolved_at IS NULL", (self.item,))}
+            "SELECT id FROM note WHERE item = ? AND kind = 'action' AND resolved_at IS NULL", (self.item,))}
         self.assertEqual(still, {waiting, unrelated, left, named})
 
     def test_a_design_only_branch_cannot_deliver_its_build_item(self):
@@ -4031,6 +4358,22 @@ roles:
         (kept / "notes.tsbuildinfo.bak").write_text("data")
         self.assertEqual(ship.clean_up_merged(self.root, "nextbak", head)["kept"].get(str(kept)),
                          "it holds ignored notes.tsbuildinfo.bak")
+
+    def test_a_merge_cleanup_finishes_a_removal_git_stopped_at_a_read_only_folder(self):
+        """sd:11506. `git worktree remove` deleted the tracked files, stopped at a read-only folder in
+        `target/` and dropped its entry, so the merge left a half tree behind."""
+        head = _git(self.root, "rev-parse", "HEAD")
+        with (self.root / ".git/info/exclude").open("a") as stream:
+            stream.write("target/\n")
+        tree = self.merged_worktree("readonly")
+        locked = tree / "target/debug/locked"
+        locked.mkdir(parents=True)
+        (locked / "build.o").write_text("object")
+        locked.chmod(0o555)
+        self.addCleanup(lambda: locked.exists() and locked.chmod(0o755))
+        self.assertEqual(ship.clean_up_merged(self.root, "readonly", head),
+                         {"removed": [str(tree), "readonly", "origin/readonly"], "kept": {}})
+        self.assertFalse(tree.exists())
 
     def test_a_merge_cleanup_keeps_an_ignored_directory_named_like_typescript_build_state(self):
         """sd:10985 review. The suffix names a file TypeScript writes; a directory that only ends in it
@@ -7241,11 +7584,330 @@ roles:
         _git(self.root, "commit", "-qam", "code\n\nAuthored-with: human")
         self.assert_full_review(calls, "it changed more than a clean merge of origin/main")
 
-    def test_a_catch_up_merge_near_the_branch_gets_a_full_review(self):
+    def test_a_catch_up_merge_beside_the_branch_s_files_is_carried(self):
+        """sd:12629: main's other.py shares src.py's directory, no file of the branch."""
         calls = self.lead_reviewed_branch()
         self.remote.commit_on("main", "near work\n\nAuthored-with: human", files={"other.py": "near = 1\n"})
         _git(self.root, "fetch", "-q", "origin")
         _git(self.root, "merge", "-q", "--no-ff", "-m", "Merge origin/main\n\nAuthored-with: human", "origin/main")
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            self.assertEqual(self.prepare()["review_skipped"], "lead-review", said.getvalue())
+        self.assertFalse(calls.exists(), "a reader reviewed a merge that leaves the branch's files alone")
+
+    def test_a_catch_up_merge_into_a_branch_file_gets_a_review(self):
+        """sd:12629: main's clean edit to a file the branch changed is no carry, whatever the patch-id."""
+        lines = [f"line {number}\n" for number in range(12)]
+        self.remote.commit_on("main", "shared\n\nAuthored-with: human", files={"shared.txt": "".join(lines)})
+        calls = self.tiered_branch({"src.py": "value = 2\n", "shared.txt": "".join(["branch\n", *lines[1:]])})
+        self.assertEqual(self.lead_review()["status"], "clean")
+        calls.unlink()
+        self.remote.commit_on("main", "edit shared\n\nAuthored-with: human",
+                              files={"shared.txt": "".join([*lines[:11], "main\n"])})
+        _git(self.root, "fetch", "-q", "origin")
+        _git(self.root, "merge", "-q", "--no-ff", "-m", "Merge origin/main\n\nAuthored-with: human", "origin/main")
+        self.assert_full_review(calls, "it changed more than a clean merge of origin/main")
+
+    def mark_hot(self) -> None:
+        from sd_db.writes import set_item_fields
+        set_item_fields(self.connection, self.item, fields=json.dumps({"hotfix": "hot"}))
+
+    def merge_main(self, files: dict[str, str], *, extra: dict[str, str] | None = None) -> None:
+        """A commit on main changing `files`, merged into the branch; `extra` files ride in the merge commit."""
+        self.remote.commit_on("main", "main work\n\nAuthored-with: human", files=files)
+        _git(self.root, "fetch", "-q", "origin")
+        _git(self.root, "merge", "-q", "--no-ff", "--no-commit", "origin/main")
+        for name, text in (extra or {}).items():
+            (self.root / name).write_text(text)
+            _git(self.root, "add", name)
+        _git(self.root, "commit", "-q", "-m", "Merge origin/main\n\nAuthored-with: human")
+
+    #: A file on main the branch edits at its top; main edits its bottom, so git merges the two cleanly.
+    SHARED = "top = 1\n" + "\n".join(f"line{n} = {n}" for n in range(8)) + "\nbottom = 1\n"
+
+    def shared_reviewed_branch(self) -> pathlib.Path:
+        """A lead-reviewed branch that edits the top of `SHARED`, a file main holds."""
+        self.remote.commit_on("main", "shared\n\nAuthored-with: human", files={"shared.py": self.SHARED})
+        calls = self.tiered_branch({"shared.py": self.SHARED.replace("top = 1", "top = 2")})
+        self.assertEqual(self.lead_review()["status"], "clean")
+        calls.unlink()
+        return calls
+
+    def test_a_hot_items_clean_merge_into_a_branch_file_reuses_the_lead_review(self):
+        """Failure table, clean-merge reuse: a hot item's retry head that only cleanly merges main into the head a
+        lead review passed reuses that pass, though main edited a file the branch edits; the gate still runs."""
+        calls = self.shared_reviewed_branch()
+        self.mark_hot()
+        self.merge_main({"shared.py": self.SHARED.replace("bottom = 1", "bottom = 2")})
+        self.assertEqual((self.root / "shared.py").read_text(),
+                         self.SHARED.replace("top = 1", "top = 2").replace("bottom = 1", "bottom = 2"))
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            result = self.prepare()
+        self.assertEqual(result["review_skipped"], "lead-review")
+        self.assertIn("sd-ship: lead review reused across a clean merge of main\n", said.getvalue())
+        self.assertFalse(calls.exists(), "a reader was called for a clean merge of a hot item's reviewed head")
+        self.assertEqual(self.operation().state["review_skipped"]["check"]["status"], "pass", "the gate did not run")
+
+    def test_an_unmarked_items_clean_merge_into_a_branch_file_is_not_reused(self):
+        """The same merge on an item with no hotfix mark keeps the narrow carry: the lead's pass is not reused."""
+        calls = self.shared_reviewed_branch()
+        self.merge_main({"shared.py": self.SHARED.replace("bottom = 1", "bottom = 2")})
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            result = self.prepare()
+        self.assertNotIn("review_skipped", result)
+        self.assertIn("lead review not reused: it changed more than a clean merge of origin/main", said.getvalue())
+        self.assertNotIn("reused across a clean merge", said.getvalue())
+        self.assertTrue(calls.exists(), "no reader reviewed the merge of an unmarked item")
+
+    def lane_pass_then_hot_lead_pass(self) -> tuple[pathlib.Path, str, str]:
+        """The lane passes H on `SHARED`'s top; the lead fixes a middle line and passes H2; the item is marked
+        hot; main then edits `SHARED`'s bottom, a file the branch edits. Returns the calls file, H and H2."""
+        self.remote.commit_on("main", "shared\n\nAuthored-with: human", files={"shared.py": self.SHARED})
+        top = self.SHARED.replace("top = 1", "top = 2")
+        calls = self.tiered_branch({"shared.py": top})
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(self.prepare()["phase"], "ready_to_send")
+        lane = _git(self.root, "rev-parse", "HEAD")
+        (self.root / "shared.py").write_text(top.replace("line3 = 3", "line3 = 33"))
+        _git(self.root, "commit", "-qam", "lead fix\n\nAuthored-with: human")
+        self.assertEqual(self.lead_review()["status"], "clean")
+        lead = _git(self.root, "rev-parse", "HEAD")
+        calls.unlink()
+        self.mark_hot()
+        self.remote.commit_on("main", "main work\n\nAuthored-with: human",
+                              files={"shared.py": self.SHARED.replace("bottom = 1", "bottom = 2")})
+        return calls, lane, lead
+
+    def test_a_hot_items_newer_lead_pass_supersedes_across_a_merge_into_a_branch_file(self):
+        """Review of sd:12719, blocker 1: `lead_supersedes` asked `lead_review` without the item's hotfix mark, so
+        a hot retry whose catch-up cleanly merged main into a branch file kept the lane's older pass."""
+        calls, lane, lead = self.lane_pass_then_hot_lead_pass()
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            result = self.prepare("--catch-up")
+        self.assertEqual(result.get("review_skipped"), "lead-review", said.getvalue())
+        self.assertIn(f"the lead's passing review of {lead[:12]} supersedes the lane's of {lane[:12]}",
+                      said.getvalue())
+        self.assertFalse(calls.exists(), "a reader reviewed a head the lead's newer pass covers")
+
+    def test_a_hot_carry_does_not_cover_the_head_once_hotfix_is_off(self):
+        """Review of sd:12719, blocker 2: the lane's own pass carried to a hot item's clean merge into a branch
+        file; after Off, the saved carry still covered the head, and merge took it. The mark is read now."""
+        from sd_db.writes import set_item_fields
+        self.remote.commit_on("main", "shared\n\nAuthored-with: human", files={"shared.py": self.SHARED})
+        calls = self.tiered_branch({"shared.py": self.SHARED.replace("top = 1", "top = 2")})
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(self.prepare()["phase"], "ready_to_send")
+        calls.unlink()
+        self.mark_hot()
+        self.remote.commit_on("main", "main work\n\nAuthored-with: human",
+                              files={"shared.py": self.SHARED.replace("bottom = 1", "bottom = 2")})
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            self.assertEqual(self.prepare("--catch-up")["phase"], "ready_to_send", said.getvalue())
+        self.assertIn("lead review reused across a clean merge of main: ", said.getvalue())
+        self.assertFalse(calls.exists(), "the hot carry called a reader")
+        head = _git(self.root, "rev-parse", "HEAD")
+        self.assertIsNone(self.operation().check_review(head), "the hot carry does not cover its own head")
+        set_item_fields(self.connection, self.item, fields=None)
+        with self.assertRaises(ship.Refusal):
+            self.operation().check_review(head)
+        # Review of sd:12719 round 2, save path `carried_review`: the retry at that head refused before dispatch on
+        # every prepare. It drops the lapsed carry and reviews the head.
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            result = self.prepare()
+        self.assertEqual(result["phase"], "ready_to_send", said.getvalue())
+        self.assertIn("the item is no longer a hotfix", said.getvalue())
+        self.assertTrue(calls.exists(), "no reader reviewed the head the lapsed carry covered")
+        self.assertIsNone(self.operation().check_review(head))
+
+    def test_a_hot_carry_runs_the_gate_at_the_head_it_publishes(self):
+        """Review of sd:12719 round 4: a hot retry after a clean lane pass and a failed publication, main then
+        editing a branch file cleanly. The carry took the new head M as reviewed and check_review read H's gate:
+        prepare pushed M with no gate run there. A hot carry covers the review only; the gate runs at M."""
+        gates = self.directory / "gate-heads"
+        self.remote.commit_on("main", "shared\n\nAuthored-with: human", files={"shared.py": self.SHARED})
+        calls = self.tiered_branch({"shared.py": self.SHARED.replace("top = 1", "top = 2")},
+                                   check=f"git rev-parse HEAD >> {gates}")
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(self.prepare()["phase"], "ready_to_send")
+        calls.unlink()
+        self.mark_hot()
+        self.remote.commit_on("main", "main work\n\nAuthored-with: human",
+                              files={"shared.py": self.SHARED.replace("bottom = 1", "bottom = 2")})
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            self.assertEqual(self.prepare("--catch-up")["phase"], "ready_to_send", said.getvalue())
+        self.assertIn("lead review reused across a clean merge of main: ", said.getvalue())
+        self.assertFalse(calls.exists(), "the hot carry called a reader")
+        head = _git(self.root, "rev-parse", "HEAD")
+        self.assertIn(head, gates.read_text().split(), "prepare published a hot carry's head the gate never ran at")
+        carried = self.operation().state["review_carry_forward"]
+        self.assertEqual((carried["check"]["head"], carried["check"]["status"]), (head, "pass"))
+        # A carry whose gate receipt names another head clears nothing: merge reads the receipt of this head.
+        operation = self.operation()
+        operation.state["review_carry_forward"] = {**carried, "check": {**carried["check"], "head": "f" * 40}}
+        with self.assertRaisesRegex(ship.Refusal, "no gate passed at"):
+            operation.check_review(head)
+
+    def test_a_plain_carry_runs_the_gate_at_the_head_it_publishes(self):
+        """sd:12765: a clean catch-up whose main work stays off the branch's files carries the review (sd:1485)
+        without the hotfix mark. The carry took the merge head M as reviewed and check_review read the old head's
+        gate: prepare published M with no gate run there. Every carry covers the review only; the gate runs at M."""
+        gates = self.directory / "gate-heads"
+        calls = self.tiered_branch({"own.py": "value = 1\n"}, check=f"git rev-parse HEAD >> {gates}")
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(self.prepare()["phase"], "ready_to_send")
+        calls.unlink()
+        self.remote.commit_on("main", "main work\n\nAuthored-with: human", files={"elsewhere.py": "other = 1\n"})
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            self.assertEqual(self.prepare("--catch-up")["phase"], "ready_to_send", said.getvalue())
+        self.assertIn("its review carries forward", said.getvalue())
+        self.assertFalse(calls.exists(), "the plain carry called a reader")
+        head = _git(self.root, "rev-parse", "HEAD")
+        self.assertIn(head, gates.read_text().split(), "prepare published a plain carry's head the gate never ran at")
+        carried = self.operation().state["review_carry_forward"]
+        self.assertNotIn("hotfix", carried)
+        self.assertEqual((carried["check"]["head"], carried["check"]["status"]), (head, "pass"))
+        # A carry saved before sd:12765, with no gate of its head, clears nothing: publish refuses it,
+        # and the next prepare runs the gate at that head rather than refuse again.
+        operation = self.operation()
+        operation.state["review_carry_forward"] = {key: value for key, value in carried.items() if key != "check"}
+        operation.save()
+        with self.assertRaisesRegex(ship.Refusal, "no gate passed at"):
+            self.operation().check_review(head)
+        gates.unlink()
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(self.prepare()["phase"], "ready_to_send")
+        self.assertEqual(gates.read_text().split(), [head])
+        self.assertIsNone(self.operation().check_review(head))
+
+    def test_a_saved_plain_carry_whose_missing_gate_fails_refuses_and_clears_nothing(self):
+        """Review of sd:12765, the saved-carry matrix for a plain carry. Held check: the next prepare runs no
+        gate. Missing check and a gate that fails: prepare refuses, the carry stays un-gated, no reader is
+        called and merge refuses. Once the gate passes, the carry records it."""
+        gates, broken = self.directory / "gate-heads", self.directory / "gate-broken"
+        calls = self.tiered_branch({"own.py": "value = 1\n"},
+                                   check=f"git rev-parse HEAD >> {gates}; ! test -e {broken}")
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(self.prepare()["phase"], "ready_to_send")
+        calls.unlink()
+        self.remote.commit_on("main", "main work\n\nAuthored-with: human", files={"elsewhere.py": "other = 1\n"})
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(self.prepare("--catch-up")["phase"], "ready_to_send")
+            head = _git(self.root, "rev-parse", "HEAD")
+            self.assertEqual(self.prepare()["phase"], "ready_to_send")
+        self.assertEqual(gates.read_text().split().count(head), 1, "a carry that holds its head's gate ran it again")
+        operation = self.operation()
+        saved = {key: value for key, value in operation.state["review_carry_forward"].items() if key != "check"}
+        operation.state["review_carry_forward"] = saved
+        operation.save()
+        broken.write_text("x")
+        with self.assertRaisesRegex(ship.Refusal, "gate failed at .* the carry's head"), \
+                contextlib.redirect_stderr(io.StringIO()):
+            self.prepare()
+        state = self.operation().state
+        self.assertEqual((state["reviewed_head"], state["review_carry_forward"]), (head, saved))
+        self.assertFalse(calls.exists(), "a failed gate spent a review pass")
+        with self.assertRaisesRegex(ship.Refusal, "no gate passed at"):
+            self.merge()
+        broken.unlink()
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(self.prepare()["phase"], "ready_to_send")
+        check = self.operation().state["review_carry_forward"]["check"]
+        self.assertEqual((check["head"], check["status"]), (head, "pass"))
+        self.assertFalse(calls.exists(), "the recovered carry called a reader")
+
+    def test_a_plain_carrys_failed_gate_saves_no_carry(self):
+        """sd:12765: the gate a plain carry runs fails at the merge head; nothing records that head as reviewed,
+        and no review pass is spent."""
+        gates = self.directory / "gate-heads"
+        calls = self.tiered_branch({"own.py": "value = 1\n"},
+                                   check=f"git rev-parse HEAD >> {gates}; ! test -e elsewhere.py")
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(self.prepare()["phase"], "ready_to_send")
+        reviewed = _git(self.root, "rev-parse", "HEAD")
+        calls.unlink()
+        self.remote.commit_on("main", "main work\n\nAuthored-with: human", files={"elsewhere.py": "other = 1\n"})
+        with self.assertRaisesRegex(ship.Refusal, "gate failed"), contextlib.redirect_stderr(io.StringIO()):
+            self.prepare("--catch-up")
+        state = self.operation().state
+        self.assertEqual(state["reviewed_head"], reviewed)
+        self.assertIsNone(state.get("review_carry_forward"))
+        self.assertFalse(calls.exists(), "a failed gate spent a review pass")
+
+    def test_a_hot_carrys_failed_gate_saves_no_carry(self):
+        """Round 4 of sd:12719: the gate a hot carry runs fails at the new head; nothing records that head as
+        reviewed, and the next prepare runs the gate again rather than publish."""
+        gates = self.directory / "gate-heads"
+        self.remote.commit_on("main", "shared\n\nAuthored-with: human", files={"shared.py": self.SHARED})
+        calls = self.tiered_branch({"shared.py": self.SHARED.replace("top = 1", "top = 2")},
+                                   check=f"git rev-parse HEAD >> {gates}; ! grep -q 'bottom = 2' shared.py")
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(self.prepare()["phase"], "ready_to_send")
+        reviewed = _git(self.root, "rev-parse", "HEAD")
+        calls.unlink()
+        self.mark_hot()
+        self.remote.commit_on("main", "main work\n\nAuthored-with: human",
+                              files={"shared.py": self.SHARED.replace("bottom = 1", "bottom = 2")})
+        with self.assertRaisesRegex(ship.Refusal, "gate failed"), contextlib.redirect_stderr(io.StringIO()):
+            self.prepare("--catch-up")
+        head = _git(self.root, "rev-parse", "HEAD")
+        self.assertNotEqual(head, reviewed)
+        state = self.operation().state
+        self.assertEqual(state["reviewed_head"], reviewed)
+        self.assertIsNone(state.get("review_carry_forward"))
+        self.assertFalse(calls.exists(), "a failed gate spent a review pass")
+
+    def test_off_keeps_the_review_of_a_newer_head_that_passed_on_its_own(self):
+        """Review of sd:12719 round 3: A reviewed; while hot, its review carried to the clean merge B; commit C was
+        then reviewed on its own, which kept B's carry record. After Off, the lapsed carry cleared C's clearance
+        and prepare refused: this head was already reviewed. Only the stale record goes now."""
+        from sd_db.writes import set_item_fields
+        self.remote.commit_on("main", "shared\n\nAuthored-with: human", files={"shared.py": self.SHARED})
+        top = self.SHARED.replace("top = 1", "top = 2")
+        calls = self.tiered_branch({"shared.py": top})
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(self.prepare()["phase"], "ready_to_send")
+        self.mark_hot()
+        self.remote.commit_on("main", "main work\n\nAuthored-with: human",
+                              files={"shared.py": self.SHARED.replace("bottom = 1", "bottom = 2")})
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            self.assertEqual(self.prepare("--catch-up")["phase"], "ready_to_send", said.getvalue())
+        self.assertIn("lead review reused across a clean merge of main: ", said.getvalue())
+        (self.root / "shared.py").write_text((self.root / "shared.py").read_text().replace("line3 = 3", "line3 = 33"))
+        _git(self.root, "commit", "-qam", "fix C\n\nAuthored-with: human")
+        head = _git(self.root, "rev-parse", "HEAD")
+        calls.unlink(missing_ok=True)
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            self.assertEqual(self.prepare()["phase"], "ready_to_send", said.getvalue())
+        self.assertTrue(calls.exists(), "C was not reviewed on its own")
+        state = self.operation().state
+        self.assertEqual((state["reviewed_head"], state["review_carry_forward"]["hotfix"]), (head, True))
+        calls.unlink()
+        set_item_fields(self.connection, self.item, fields=None)
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            self.assertEqual(self.prepare()["phase"], "ready_to_send", said.getvalue())
+        self.assertFalse(calls.exists(), "C's own pass was reviewed again")
+        state = self.operation().state
+        self.assertEqual((state["reviewed_head"], state.get("review_carry_forward")), (head, None))
+        self.assertIsNone(self.operation().check_review(head))
+
+    def test_a_hot_items_conflicted_merge_gets_a_full_review(self):
+        """Failure table: a merge whose conflict was resolved by hand is no clean merge, hot or not."""
+        calls = self.lead_reviewed_branch()
+        self.mark_hot()
+        self.remote.commit_on("main", "main work\n\nAuthored-with: human", files={"src.py": "value = 9\n"})
+        _git(self.root, "fetch", "-q", "origin")
+        conflict = subprocess.run(["git", "-C", str(self.root), "merge", "-q", "--no-ff", "origin/main"],
+                                  capture_output=True, text=True, check=False, env=clean_environment())
+        self.assertNotEqual(conflict.returncode, 0, "the fixture merge did not conflict")
+        (self.root / "src.py").write_text("value = 2\n")
+        _git(self.root, "add", "src.py")
+        _git(self.root, "commit", "-q", "-m", "Merge origin/main\n\nAuthored-with: human")
+        self.assert_full_review(calls, "it changed more than a clean merge of origin/main")
+
+    def test_a_hot_items_merge_with_an_extra_file_gets_a_full_review(self):
+        """Failure table: a merge commit that also adds a file of its own is no clean merge, hot or not."""
+        calls = self.lead_reviewed_branch()
+        self.mark_hot()
+        self.merge_main({"far/data.txt": "far\n"}, extra={"extra.py": "added = 1\n"})
         self.assert_full_review(calls, "it changed more than a clean merge of origin/main")
 
     def test_a_lead_review_under_other_review_tools_stands_for_the_lane_review(self):
@@ -7282,12 +7944,54 @@ roles:
         self.assert_other_subject("it names another subject", repository="fixture/other")
 
     def test_a_blocking_lead_record_is_not_reused(self):
-        self.assert_other_subject("it names another subject", status="blocking")
+        self.assert_other_subject("it blocks, and a ruling answers not every blocker", status="blocking")
 
-    def rule_lead_record(self, **bindings) -> None:
+    def assert_unruled_refusal(self, head: str, calls: pathlib.Path, *extra: str) -> None:
+        """sd:12331. Prepare refuses `unruled_blockers` before any catch-up, review or gate."""
+        with self.assertRaises(ship.Refusal) as refused, contextlib.redirect_stderr(io.StringIO()):
+            self.prepare(*extra)
+        self.assertEqual(refused.exception.workflow["blocker"]["code"], "unruled_blockers", str(refused.exception))
+        self.assertIn(f"sd-ship adjudicate --item {self.item} --expected-head {head}",
+                      refused.exception.workflow["next_action"])
+        self.assertIn("src.py:1 new", str(refused.exception))
+        self.assertFalse(calls.exists(), "a reader reviewed a head the lead's review blocked")
+        self.assertEqual(_git(self.root, "rev-parse", "HEAD"), head, "prepare caught up past an unruled head")
+        with self.assertRaisesRegex(ship.Refusal, "no completed local review receipt"):
+            self.operation().check_review(head)
+
+    def test_an_unruled_blocking_lead_review_of_the_head_refuses_until_ruled(self):
+        """sd:12331: a later clean lane review merged a blocker the lead's review of that head had found."""
+        import sd_lane
+
+        calls = self.lead_reviewed_branch()
+        self.newer_unruled_review()
+        head = _git(self.root, "rev-parse", "HEAD")
+        self.remote.commit_on("main", "far work\n\nAuthored-with: human", files={"far/data.txt": "far\n"})
+        self.assertEqual(sd_lane.UNRULED, "unruled_blockers")
+        self.assert_unruled_refusal(head, calls, "--catch-up")
+        self.assert_unruled_refusal(head, calls, "--retry-review")
+        self.rule_lead_record()  # rules a review of the head, then a newer one blocks again
+        self.newer_unruled_review()
+        self.assert_unruled_refusal(head, calls)
+        self.rule_lead_record()
+        # ruled: prepare catches up, and the ruling covers that head alone, so the merge gets a full review
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            result = self.prepare("--catch-up")
+        self.assertEqual(result["phase"], "ready_to_send", said.getvalue())
+        self.assertIn(f"the pass of {head[:12]} settled on rulings", said.getvalue())
+        self.assertTrue(calls.exists())
+
+    def test_an_unruled_blocking_lead_review_of_an_older_head_does_not_refuse_a_fix(self):
+        calls = self.lead_reviewed_branch()
+        self.newer_unruled_review()
+        (self.root / "src.py").write_text("value = 3\n")
+        _git(self.root, "commit", "-qam", "fix\n\nAuthored-with: human")
+        self.assert_full_review(calls, "it blocks, and a ruling answers not every blocker")
+
+    def rule_lead_record(self, path: str = "src.py", **bindings) -> None:
         """sd:11501. The lead review turned blocking, and `sd-ship adjudicate`'s accepted ruling of its blocker."""
         from sd_db.writes import record_state
-        finding = {"disposition": "blocking", "severity": "high", "path": "src.py", "line": 1, "summary": "x"}
+        finding = {"disposition": "blocking", "severity": "high", "path": path, "line": 1, "summary": "x"}
         self.rewrite_lead_record(status="blocking", findings=[finding])
         record = self.lead_record()
         proposal = {"schema_version": 1, "bindings": {
@@ -7326,8 +8030,8 @@ roles:
         # merge and publication read `review_inputs`: the cached pass no longer stands
         with self.assertRaisesRegex(ship.Refusal, "no completed local review receipt"):
             self.operation().check_review(head)
-        # a second prepare reads the lead record again, not its cached gate pass
-        self.assert_full_review(calls, "it names another subject")
+        # a second prepare reads the lead record again, not its cached gate pass, and refuses its blocker
+        self.assert_unruled_refusal(head, calls)
 
     def test_a_cached_ruled_lead_pass_yields_to_a_newer_unruled_review(self):
         self.assert_cached_lead_pass_is_reread(self.rule_lead_record)
@@ -7338,16 +8042,129 @@ roles:
     def test_a_lead_ruling_of_another_head_gets_a_full_review(self):
         calls = self.lead_reviewed_branch()
         self.rule_lead_record(head="0" * 40)
-        self.assert_full_review(calls, "it names another subject")
+        with self.assertRaises(ship.Refusal) as refused, contextlib.redirect_stderr(io.StringIO()):
+            self.prepare()
+        self.assertEqual(refused.exception.workflow["blocker"]["code"], "unruled_blockers")
+        self.assertFalse(calls.exists(), "a reader reviewed a head the lead's review blocked")
 
     def test_a_ruled_lead_review_is_not_carried_across_a_merge(self):
+        """sd:10919; review of sd:12629, round 3: main's far/data.txt names nothing the ruling cites, yet no
+        read of the merge proves it is not the caller the ruling said was missing, so the lane reviews."""
         calls = self.lead_reviewed_branch()
         self.rule_lead_record()
         reviewed = _git(self.root, "rev-parse", "HEAD")
         self.remote.commit_on("main", "far work\n\nAuthored-with: human", files={"far/data.txt": "far\n"})
         _git(self.root, "fetch", "-q", "origin")
         _git(self.root, "merge", "-q", "--no-ff", "-m", "Merge origin/main\n\nAuthored-with: human", "origin/main")
+        self.assert_full_review(calls, f"the pass of {reviewed[:12]} settled on rulings, which cover that head alone")
+
+    def test_a_ruled_lead_review_is_not_carried_past_a_merge_into_a_file_it_cites(self):
+        calls = self.lead_reviewed_branch()
+        self.rule_lead_record(path="far/data.txt")
+        reviewed = _git(self.root, "rev-parse", "HEAD")
+        self.remote.commit_on("main", "far work\n\nAuthored-with: human", files={"far/data.txt": "far\n"})
+        _git(self.root, "fetch", "-q", "origin")
+        _git(self.root, "merge", "-q", "--no-ff", "-m", "Merge origin/main\n\nAuthored-with: human", "origin/main")
         self.assert_full_review(calls, f"the pass of {reviewed[:12]} settled on rulings")
+
+    def test_a_build_settled_pass_is_not_carried_across_a_merge(self):
+        """sd:12629 review: a build's settled pass lists none of the blockers it ruled, so a merge cannot be
+        shown to leave them alone; it stays at its head (sd:10919)."""
+        calls = self.lead_reviewed_branch()
+        self.rewrite_lead_record(head_only=True, settled_by="build run fixture")
+        reviewed = _git(self.root, "rev-parse", "HEAD")
+        self.remote.commit_on("main", "far work\n\nAuthored-with: human", files={"far/data.txt": "far\n"})
+        _git(self.root, "fetch", "-q", "origin")
+        _git(self.root, "merge", "-q", "--no-ff", "-m", "Merge origin/main\n\nAuthored-with: human", "origin/main")
+        self.assert_full_review(calls, f"the pass of {reviewed[:12]} settled on rulings")
+
+    def test_a_ruled_lead_review_is_not_carried_past_a_merge_that_adds_a_caller(self):
+        """sd:12629 review: main brings far/caller.py importing the ruled src.py; the ruling may no longer hold."""
+        calls = self.lead_reviewed_branch()
+        self.rule_lead_record()
+        reviewed = _git(self.root, "rev-parse", "HEAD")
+        self.remote.commit_on("main", "caller\n\nAuthored-with: human", files={"far/caller.py": "import src\n"})
+        _git(self.root, "fetch", "-q", "origin")
+        _git(self.root, "merge", "-q", "--no-ff", "-m", "Merge origin/main\n\nAuthored-with: human", "origin/main")
+        self.assert_full_review(calls, f"the pass of {reviewed[:12]} settled on rulings")
+
+    def test_a_lead_pass_of_a_later_head_supersedes_the_lane_s_own(self):
+        """sd:12629: the lane reviewed H; the lead fixed it, passed H2; the lane's catch-up then verified H..head
+        against its old report instead of reusing the lead's newer pass."""
+        calls = self.tiered_branch({"src.py": "value = 2\n"})
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(self.prepare()["phase"], "ready_to_send")
+        lane = _git(self.root, "rev-parse", "HEAD")
+        (self.root / "src.py").write_text("value = 3\n")
+        _git(self.root, "commit", "-qam", "lead fix\n\nAuthored-with: human")
+        self.assertEqual(self.lead_review()["status"], "clean")
+        lead = _git(self.root, "rev-parse", "HEAD")
+        calls.unlink()
+        self.remote.commit_on("main", "far work\n\nAuthored-with: human", files={"far/data.txt": "far\n"})
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            result = self.prepare("--catch-up")
+        self.assertEqual(result["review_skipped"], "lead-review", said.getvalue())
+        self.assertFalse(calls.exists(), "a reader reviewed a head the lead's newer pass covers")
+        state = self.operation().state
+        self.assertEqual(state.get("passes") or [], [])
+        [superseded] = state["superseded_reviews"]
+        self.assertEqual(([entry["head"] for entry in superseded["passes"]], superseded["lead_review_head"]),
+                         ([lane], lead))
+        self.assertIsNone(self.operation().check_review(_git(self.root, "rev-parse", "HEAD")))
+
+    def lane_blocker_then_lead_pass(self, ruled: bool) -> pathlib.Path:
+        """sd:12629 review: the lane's pass blocks on src.py, ruled or not; the lead then fixes and passes."""
+        calls = self.tiered_branch({"src.py": "value = 2\n"})
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(self.prepare()["phase"], "ready_to_send")
+        operation = self.operation()
+        passes = operation.state["passes"]
+        finding = {"disposition": "blocking", "severity": "high", "path": "src.py", "line": 1, "summary": "lane"}
+        passes[-1]["report"] = {**passes[-1]["report"], "status": "blocking", "findings": [finding]}
+        operation.save(passes=passes)
+        if ruled:
+            digest = ship.sd_ship_dispositions.digest(finding)
+            key = ship.sd_ship_dispositions.key(operation)
+            revision, _value = operation.store.read(operation.connection, key)
+            operation.store.save(operation.connection, key, revision, {"decision": "accepted", "proposal": {
+                "bindings": {"head": passes[-1]["head"]}, "findings": [
+                    {"finding_digest": digest, "raw_finding": finding, "response_disposition": "rebutted",
+                     "reason": "a reason"}]}})
+        (self.root / "src.py").write_text("value = 3\n")
+        _git(self.root, "commit", "-qam", "lead fix\n\nAuthored-with: human")
+        self.assertEqual(self.lead_review()["status"], "clean")
+        calls.unlink()
+        self.remote.commit_on("main", "far work\n\nAuthored-with: human", files={"far/data.txt": "far\n"})
+        return calls
+
+    def test_a_lead_pass_does_not_supersede_an_unruled_lane_blocker(self):
+        """sd:12629 review: a newer lead pass set aside the lane's open blocker though nothing answered it."""
+        self.lane_blocker_then_lead_pass(ruled=False)
+        with contextlib.suppress(ship.Refusal), contextlib.redirect_stderr(io.StringIO()):
+            self.prepare("--catch-up")
+        state = self.operation().state
+        self.assertNotIn("superseded_reviews", state, "an unruled lane blocker was set aside")
+        self.assertNotEqual(state.get("passes") or [], [])
+
+    def test_a_lead_pass_supersedes_a_ruled_lane_blocker(self):
+        calls = self.lane_blocker_then_lead_pass(ruled=True)
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            self.assertEqual(self.prepare("--catch-up")["review_skipped"], "lead-review", said.getvalue())
+        self.assertFalse(calls.exists())
+        self.assertEqual(len(self.operation().state["superseded_reviews"]), 1)
+
+    def test_a_lead_pass_of_the_lane_s_own_head_leaves_its_passes(self):
+        calls = self.tiered_branch({"src.py": "value = 2\n"})
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(self.prepare()["phase"], "ready_to_send")
+        self.assertEqual(self.lead_review()["status"], "clean")
+        calls.unlink()
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(self.prepare()["phase"], "ready_to_send")
+        state = self.operation().state
+        self.assertEqual(len(state["passes"]), 1)
+        self.assertNotIn("superseded_reviews", state)
+        self.assertFalse(calls.exists())
 
     def test_an_advisory_build_review_of_the_head_runs_the_gate_only(self):
         # sd:9767: a build's review that cleared with advisory findings alone
@@ -8064,8 +8881,10 @@ roles:
         """sd:2147. Every reviewer failed and none left a finding: the request stays unspent."""
         provider, working, prior = self.spent_reviews()
         head = _git(self.root, "rev-parse", "HEAD")
-        # The fixture registry holds two reviewers, so the pass asks both (sd:7519).
-        with self.assertRaisesRegex(ship.Refusal, "0/1 completed.*nothing was reviewed, so the operator request was not consumed"):
+        # The fixture registry holds two reviewers and the pass asks both at
+        # once (sd:12530), so each one's failure counts against two.
+        with self.assertRaisesRegex(ship.Refusal, "0/2 completed \\(reviewer .*; reviewer2 .*\\)"
+                                    "; nothing was reviewed, so the operator request was not consumed"):
             self.additional()
         state = self.operation().state
         self.assertEqual(state["passes"], prior)
@@ -8447,11 +9266,13 @@ roles:
             self.operation().review(_git(self.root, "rev-parse", "HEAD"))
         state = self.operation().state
         # sd:2611: the execution watchdog also counts the gate-slot phase.
-        self.assertEqual(stages, [(True, 3600), (False, 10800 + sd_review.sd_lib.GATE_SLOT_SECONDS)])
-        # sd:2605: the reviewer runs before the gate; sd:10193: one of them.
-        self.assertEqual(trace, ["provider", "check"])
+        # sd:12683: the gate's own bound is `sd.gate_check_seconds`, between two hours of provider and setup time.
+        self.assertEqual(stages, [(True, 3600), (False, 7200 + sd_review.sd_lib.gate_check_seconds()
+                                                       + sd_review.sd_lib.GATE_SLOT_SECONDS)])
+        # sd:2605: the reviewers run before the gate; sd:12530: two of them.
+        self.assertEqual(trace, ["provider", "provider", "check"])
         self.assertEqual(len(state["passes"]), 1)
-        self.assertEqual(state["passes"][0]["report"]["completed_reviews"], 1)
+        self.assertEqual(state["passes"][0]["report"]["completed_reviews"], 2)
 
     def test_planning_timeout_saves_diagnostics_without_dispatch_or_reservation(self):
         diagnostic = {"kind": "watchdog_expired", "allowed_seconds": 3600,
@@ -9340,6 +10161,23 @@ roles:
         self.assertEqual([call for call in self.remote.calls if call.method == "PUT"], [])
         self.assertEqual(_git(self.remote.path, "rev-parse", "main"), main)
 
+    def test_land_train_under_a_declared_gap_in_a_ci_local_repo_needs_no_actions_run(self):
+        """sd:12267: the train left the adapter at ci='github', so every_check
+        asked a `ci = local` repository for Actions runs it never makes."""
+        tip = self.joined_tip()
+        self.remote.protection = None
+        set_declaration(self.connection, str(self.operator), "status", DeclaredGapCase.DECLARATION)
+        patcher = patch.object(ship.sd_lib, "repo_ci", lambda connection, root: "local")
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.double.workflow_runs = []
+        self.double.statuses = [{"context": "sd/local-gate", "state": "success", "sha": tip,
+                                 "creator": {"login": "fixture"}}]
+        with patch.object(ship.GitHub, "expected_workflows",
+                          lambda api, head: [(".github/workflows/tests.yml", "Tests")]):
+            landed, _ = self.landed_by_lane(tip)
+        self.assertEqual(landed["status"], "merged", landed.get("reason"))
+
     def test_land_train_that_github_refuses_lands_nothing(self):
         tip = self.joined_tip()
         saved = self.double._route
@@ -9368,10 +10206,10 @@ class SettledFollowupTests(unittest.TestCase):
         self.addCleanup(connection.close)
         connection.execute("CREATE TABLE note (id INTEGER, item INTEGER, kind TEXT, body TEXT, resolved_at TEXT,"
                            " session TEXT)")
-        connection.execute("INSERT INTO note VALUES (42, 1, 'followup', ?, NULL, ?)", (body, session))
-        connection.execute("INSERT INTO note VALUES (43, 1, 'followup', ?, NULL, ?)",
+        connection.execute("INSERT INTO note VALUES (42, 1, 'action', ?, NULL, ?)", (body, session))
+        connection.execute("INSERT INTO note VALUES (43, 1, 'action', ?, NULL, ?)",
                            ("Lane failed in prepare at aaaaaaaaaaaa: gate red", ship.sd_lane.LANE_SESSION))
-        connection.execute("INSERT INTO note VALUES (44, 1, 'followup', 'Lane failed in gate at bbbbbbbbbbbb: red',"
+        connection.execute("INSERT INTO note VALUES (44, 1, 'action', 'Lane failed in gate at bbbbbbbbbbbb: red',"
                            " '2026-01-01', ?)", (ship.sd_lane.LANE_SESSION,))
         return ship.settled_followups(connection, 1)
 
@@ -10605,6 +11443,169 @@ class DeclaredGapCase(unittest.TestCase):
         self.green()
         self.refuse("did not show its bypass actors", "prerequisite_failed")
         self.assertEqual(self.puts(), 0)
+
+    CLASSIC = {"enforce_admins": {"enabled": True}, "required_pull_request_reviews": {"required_approving_review_count": 1},
+               "required_status_checks": {"strict": True, "contexts": ["route"], "checks": [{"context": "route", "app_id": 7}]}}
+
+    def push_only(self, can_bypass=None, *, rules=True, classic=None) -> None:
+        """sd:12222 review: the token may push, not administer. GitHub then answers 404 (or 403) for classic
+        protection, there or not, and withholds `bypass_actors`; it still says whether this caller can bypass a
+        ruleset, and the branch read says whether classic protection is on."""
+        self.commit({".github/workflows/tests.yml": self.TESTS, ".github/workflows/sd-review-route.yml": self.ROUTE})
+        self.double.admin = False
+        self.double.rules = self.gating_rules() if rules else []
+        self.double.rulesets = {42: {"id": 42, "name": "main", "enforcement": "active",
+                                     **({"current_user_can_bypass": can_bypass} if can_bypass else {})}}
+        self.remote.protection = classic
+        self.green()
+
+    def test_a_push_only_token_merges_under_a_ruleset_it_cannot_bypass(self):
+        self.push_only("never")
+        result = self.merge()
+        self.assertEqual(self.puts(), 1)
+        self.assertEqual(result["protection"]["source"], "ruleset")
+        self.assertIs(result["protection"]["push_only"], True)
+
+    def test_a_push_only_token_reads_a_classic_403_as_unseen(self):
+        for rules, classic in ((True, None), (False, self.CLASSIC)):
+            with self.subTest(rules=rules):
+                self.push_only("never", rules=rules, classic=classic)
+                self.double.classic_status = 403
+                self.merge()
+                self.assertEqual(self.puts(), 1)
+            self.restart()
+
+    def test_a_push_only_token_merges_under_classic_protection_it_cannot_read(self):
+        """Round 3: classic protection alone. The branch read says it is on; GitHub enforces what it hides, and
+        every check at the head must pass, as under a declared gap. The receipt says the object was not seen."""
+        self.push_only(rules=False, classic=self.CLASSIC)
+        result = self.merge()
+        self.assertEqual(self.puts(), 1)
+        self.assertEqual(result["protection"]["source"], "classic-unseen")
+        self.assertIs(result["protection"]["push_only"], True)
+
+    def test_the_base_advancing_before_the_put_refuses_under_unseen_classic_protection(self):
+        """sd:12222 class pass: classic protection a push-only token cannot read may not be strict, so the
+        freshness read runs again before the PUT, as under a declared gap."""
+        self.push_only(rules=False, classic=self.CLASSIC)
+        seen = {"count": 0}
+        saved = self.double._route
+
+        def route(method, path, body):
+            if method == "GET" and "/compare/" in path:
+                seen["count"] += 1
+                if seen["count"] >= 2:
+                    return 200, {"behind_by": 3, "ahead_by": 1, "status": "diverged"}
+            return saved(method, path, body)
+        self.double._route = route
+        self.refuse("default branch advanced after the readiness check", "base_moved")
+        self.assertEqual(self.puts(), 0)
+
+    def test_under_unseen_classic_protection_every_check_must_pass(self):
+        self.push_only(rules=False, classic=self.CLASSIC)
+        pull = next(iter(self.remote.pull_requests.values()))
+        pull.checks.append(self.check("lint", conclusion="failure"))
+        self.refuse("lint")
+
+    def test_a_push_only_token_on_an_unprotected_branch_refuses(self):
+        self.push_only(rules=False)
+        self.refuse("not protected", "protection_required")
+
+    def test_a_push_only_branch_read_with_no_merge_gate_in_sight_refuses(self):
+        """sd:12222 review at b4f320c67: `protected` (or `protection.enabled`) is no merge gate. A ruleset of
+        `deletion` and `non_fast_forward` alone sets it, and classic protection that names no required check
+        shows none this token can see; each read as classic-unseen and merged."""
+        deletion = [{"type": "deletion", "ruleset_id": 42}, {"type": "non_fast_forward", "ruleset_id": 42}]
+        no_checks = {key: value for key, value in self.CLASSIC.items() if key != "required_status_checks"}
+        for case in ("ruleset protected", "ruleset enabled", "classic without checks"):
+            with self.subTest(case=case):
+                self.push_only("never", rules=False, classic=no_checks if case.startswith("classic") else None)
+                if case.startswith("ruleset"):
+                    self.double.rules = deletion
+                self.double.branch_documented = case != "ruleset enabled"
+                route = self.double._route
+                def enabled(method, path, body, route=route, case=case):
+                    code, value = route(method, path, body)
+                    if case == "ruleset enabled" and method == "GET" and re.fullmatch(
+                            re.escape(f"/repos/{self.remote.slug}") + r"/branches/[^/]+", path):
+                        value["protection"]["enabled"] = True
+                    return code, value
+                with patch.object(self.double, "_route", enabled):
+                    self.refuse("nothing this token can see gates a merge", "protection_required")
+            self.restart()
+
+    def test_a_push_only_token_that_cannot_read_the_branch_refuses(self):
+        self.push_only(rules=False, classic=self.CLASSIC)
+        self.double.branch_refusal = RemoteRefusal(502, "bad gateway")
+        self.refuse("could not be observed")
+
+    def test_a_push_only_read_github_failed_is_retryable(self):
+        """sd:12222 review: `push_gate` refused a 5xx on its ruleset or branch read as a policy block, so
+        the lane did not retry GitHub's fault in place as it does under `gate` (sd:12215). A 4xx stays a
+        block."""
+        import sd_ship_workflow
+        for read, status, transient in (("rules", 502, True), ("rules", 404, False),
+                                         ("branch", 502, True), ("branch", 403, False)):
+            with self.subTest(read=read, status=status):
+                self.push_only(rules=False, classic=self.CLASSIC)
+                route = self.double._route
+                def failing(method, path, body, route=route, read=read, status=status):
+                    if read == "rules" and method == "GET" and "/rules/branches/" in path:
+                        raise RemoteRefusal(status, "Bad Gateway" if status >= 500 else "Not Found")
+                    return route(method, path, body)
+                if read == "branch":
+                    self.double.branch_refusal = RemoteRefusal(status, "Forbidden" if status < 500 else "Bad Gateway")
+                with patch.object(self.double, "_route", failing):
+                    refusal = self.refuse(f"HTTP {status}")
+                self.assertEqual(sd_ship_workflow.transient_github(
+                    {"ok": False, "error": str(refusal), "workflow": refusal.workflow}), transient)
+            self.restart()
+
+    def test_a_push_only_token_reads_the_documented_branch_response(self):
+        """sd:12222 review at 661c06aaa: GitHub's documented Get-a-branch body has `protected` and a
+        `protection` object with no `enabled`; it is an answer, not a failed read."""
+        self.push_only(rules=False, classic=self.CLASSIC)
+        self.double.branch_documented = True
+        self.assertEqual(self.merge()["protection"]["source"], "classic-unseen")
+        self.assertEqual(self.puts(), 1)
+        self.restart()
+        self.push_only(rules=False)
+        self.double.branch_documented = True
+        self.refuse("not protected", "protection_required")
+
+    def test_a_ruleset_gates_a_push_only_merge_whatever_the_branch_read_says(self):
+        """sd:12222 review at 661c06aaa: a valid ruleset was blocked by the branch read before it."""
+        for refusal in (None, RemoteRefusal(502, "bad gateway")):
+            with self.subTest(refusal=refusal):
+                self.push_only("never")
+                self.double.branch_documented = True
+                self.double.branch_refusal = refusal
+                self.assertEqual(self.merge()["protection"]["source"], "ruleset")
+                self.assertEqual(self.puts(), 1)
+            self.restart()
+
+    def test_a_declaration_beside_unseen_classic_protection_is_a_contradiction(self):
+        self.declare()
+        self.double.admin = False
+        self.remote.protection = self.CLASSIC
+        self.green()
+        self.refuse("declares main unprotected, but")
+
+    def test_the_gate_reads_as_the_token_sees_with_no_ownership_read_before_it(self):
+        """The lane's train lands through `GitHub.gate` on an adapter `owned()` never ran on."""
+        self.push_only(rules=False, classic=self.CLASSIC)
+        self.assertEqual(self.adapter().gate("main", self.head())["source"], "classic-unseen")
+        self.double.rules = self.gating_rules()
+        self.double.rulesets[42]["current_user_can_bypass"] = "never"
+        self.assertEqual(self.adapter().gate("main", self.head())["source"], "ruleset")
+
+    def test_a_push_only_token_that_can_bypass_the_ruleset_or_is_not_told_refuses(self):
+        for index, can_bypass in enumerate(("always", "pull_requests_only", "exempt", None)):
+            if index:
+                self.restart()
+            with self.subTest(can_bypass=can_bypass):
+                self.push_only(can_bypass)
+                self.refuse("this token can bypass" if can_bypass else "did not say whether this token")
 
     def test_a_ruleset_that_only_forbids_deletion_is_not_protection(self):
         """example-org/simulator's ruleset 21772988: `deletion` and

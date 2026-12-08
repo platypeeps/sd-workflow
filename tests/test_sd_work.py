@@ -191,45 +191,61 @@ class TaskCLI(unittest.TestCase):
         with database(home=self.home) as connection:
             item = sd_db.create_item(connection, kind="report", title="Example report")
         refused = self.call("task", "status", item, "done", code=1)
-        self.assertIn(f"`sd reports acknowledge {item} --resolve-followups`", refused.stderr)
+        self.assertIn(f"`sd reports acknowledge {item} --resolve-actions`", refused.stderr)
 
     def test_task_status_done_refuses_an_open_followup_until_asked_to_resolve_it(self):
         """sd:10407: `done` resolved a person's followup unasked; it refuses now and names the flag."""
         item = json.loads(self.call("task", "add", "--priority", "3", "A task", "--json").stdout)["item"]["id"]
-        note = json.loads(self.call("task", "note", item, "Ask example.test", "--kind", "followup",
+        note = json.loads(self.call("task", "note", item, "Ask example.test", "--kind", "action",
                                     "--json").stdout)["note"]["id"]
         refused = self.call("task", "status", item, "done", code=1)
-        self.assertIn(f"resolve followup {note}", refused.stderr)
-        self.assertIn(f"`sd task status {item} done --resolve-followups`", refused.stderr)
-        self.assertIn("--resolve-followups closes followups with done",
-                      self.call("task", "status", item, "blocked", "--resolve-followups", code=1).stderr)
+        self.assertIn(f"resolve action {note}", refused.stderr)
+        self.assertIn(f"`sd task status {item} done --resolve-actions`", refused.stderr)
+        self.assertIn("--resolve-actions resolves actions with done",
+                      self.call("task", "status", item, "blocked", "--resolve-actions", code=1).stderr)
         # sd:10407 class pass: a person's followup that opens like the lane's is still a person's.
-        pasted = json.loads(self.call("task", "note", item, "Post-merge: check by hand", "--kind", "followup",
+        pasted = json.loads(self.call("task", "note", item, "Post-merge: check by hand", "--kind", "action",
                                       "--json").stdout)["note"]["id"]
         self.call("note", "resolve", note)
-        self.assertIn(f"resolve followup {pasted}", self.call("task", "status", item, "done", code=1).stderr)
-        closed = json.loads(self.call("task", "status", item, "done", "--resolve-followups", "--json").stdout)
+        self.assertIn(f"resolve action {pasted}", self.call("task", "status", item, "done", code=1).stderr)
+        closed = json.loads(self.call("task", "status", item, "done", "--resolve-actions", "--json").stdout)
         self.assertEqual(closed["item"]["status"], "done")
         self.assertTrue(next(row for row in closed["notes"] if row["id"] == pasted)["resolved_at"])
 
+    def test_the_old_followup_spellings_still_write_and_resolve_an_action(self):
+        """sd:11276 lane review: standing operator text uses `--kind followup` on a note and
+        `--resolve-followups` on done; the rename keeps both as the new words' aliases."""
+        item = json.loads(self.call("task", "add", "--priority", "3", "A task", "--json").stdout)["item"]["id"]
+        note = json.loads(self.call("task", "note", item, "Ask example.test", "--kind", "followup",
+                                    "--json").stdout)["note"]
+        self.assertEqual(note["kind"], "action")
+        self.assertIn(f"resolve action {note['id']}", self.call("task", "status", item, "done", code=1).stderr)
+        closed = json.loads(self.call("task", "status", item, "done", "--resolve-followups", "--json").stdout)
+        self.assertEqual(closed["item"]["status"], "done")
+        self.assertTrue(next(row for row in closed["notes"] if row["id"] == note["id"])["resolved_at"])
+        # The help names the new words only.
+        helped = self.call("task", "status", "--help").stdout
+        self.assertIn("--resolve-actions", helped)
+        self.assertNotIn("--resolve-followups", helped)
+
     def test_the_suggested_retry_keeps_the_evidence_and_the_revision_guard(self):
-        """sd:10407 review: the refusal suggested a bare `done --resolve-followups`, which dropped
+        """sd:10407 review: the refusal suggested a bare `done --resolve-actions`, which dropped
         `--reason`, `--delivered-by`, `--delivered-in` and `--if-revision` the caller gave."""
         item = json.loads(self.call("task", "add", "--priority", "3", "A task", "--json").stdout)["item"]
-        self.call("task", "note", item["id"], "Ask example.test", "--kind", "followup")
+        self.call("task", "note", item["id"], "Ask example.test", "--kind", "action")
         revision = json.loads(self.call("task", "show", item["id"], "--json").stdout)["revision"]
         reason = "shipped by hand; it's <b>done</b>"
         refused = self.call("task", "status", item["id"], "done", "--reason", reason,
                             "--if-revision", revision, code=1).stderr
         suggested = shlex.split(re.search(r"`(sd task status [^`]+)`", refused).group(1))
         self.assertEqual(suggested, ["sd", "task", "status", str(item["id"]), "done", "--reason", reason,
-                                     "--if-revision", revision, "--resolve-followups"])
+                                     "--if-revision", revision, "--resolve-actions"])
         # `--delivered-by` is verified before the close, so its retry is read from the helper.
         given = argparse.Namespace(item=7, reason=None, delivered_by="a" * 40,
                                    delivered_in="/repos/example dir", if_revision=None)
         self.assertEqual(shlex.split(sd_work._retry_with_resolve(given)),
                          ["sd", "task", "status", "7", "done", "--delivered-by", "a" * 40,
-                          "--delivered-in", "/repos/example dir", "--resolve-followups"])
+                          "--delivered-in", "/repos/example dir", "--resolve-actions"])
         closed = json.loads(self.call("task", *suggested[2:], "--json").stdout)
         self.assertEqual(closed["item"]["status"], "done")
         self.assertIn(reason, closed["notes"][-1]["body"])
@@ -268,16 +284,16 @@ class TaskCLI(unittest.TestCase):
                               " ".join(refused.stderr.split()))
 
     def test_store_items_parked_lists_the_parked_items_only(self):
-        """sd:9729: `store items` hid a parked item silently; `--parked` lists it, with parked_at."""
+        """sd:9729: `store items` hid a parked item silently; `--parked` lists it, parked."""
         kept = json.loads(self.call("task", "add", "--priority", "3", "Kept", "--json").stdout)["item"]["id"]
         parked = json.loads(self.call("task", "add", "--priority", "3", "Parked", "--json").stdout)["item"]["id"]
         with database(sd_db.default_path(self.home), write=True) as connection:
-            connection.execute("UPDATE item SET parked_at = '2026-01-02T00:00:00+00:00' WHERE id = ?", (parked,))
+            connection.execute("UPDATE item SET status = 'parked', fields = json_set(COALESCE(fields, '{}'), '$.park', json_object('from', status, 'at', '2026-01-02T00:00:00+00:00')) WHERE id = ?", (parked,))
             connection.commit()
         listed = json.loads(self.call("store", "items", "--json").stdout)
         self.assertEqual([row["id"] for row in listed], [kept])
         listed = json.loads(self.call("store", "items", "--parked", "--json").stdout)
-        self.assertEqual([(row["id"], row["parked_at"]) for row in listed], [(parked, "2026-01-02T00:00:00+00:00")])
+        self.assertEqual([(row["id"], row["status"]) for row in listed], [(parked, "parked")])
 
     def test_store_items_json_carries_the_latest_status_reason(self):
         """sd:9883: "blocked items whose reason says Parked" read a note per item; the row now carries it."""
@@ -792,7 +808,7 @@ class TaskCLI(unittest.TestCase):
         self.assertEqual(state["note"]["body"], f"Ruling on note #{picked}: Pack store")
 
     def test_all_public_note_kinds_parse_and_persist_without_internal_kinds(self):
-        self.assertEqual(set(NOTE_KINDS), {"comment", "followup", "question", "decision", "proposal"})
+        self.assertEqual(set(NOTE_KINDS), {"comment", "action", "question", "decision", "proposal"})
         state = json.loads(self.call("task", "add", "--priority", "3", "Parent task", "--json").stdout)
         item = state["item"]["id"]
         initial_notes = state["notes"]
@@ -978,6 +994,15 @@ class TaskCLI(unittest.TestCase):
         self.assertEqual(set_to["item"]["branch"], "feat/new")
         self.call("task", "edit", item, "--branch", "x", "--clear-branch", code=2)
 
+    def test_task_show_json_names_the_items_area(self):
+        """sd:12276. A script checks `--area` through `show --json`; the revision stays the row's."""
+        item = json.loads(self.call("task", "add", "--priority", "3", "Area shown", "--json").stdout)["item"]["id"]
+        self.assertIsNone(json.loads(self.call("task", "show", item, "--json").stdout)["item"]["area"])
+        tagged = json.loads(self.call("task", "edit", item, "--area", "home", "--json").stdout)
+        shown = json.loads(self.call("task", "show", item, "--json").stdout)
+        self.assertEqual(shown["item"]["area"], "home")
+        self.assertEqual(shown["revision"], tagged["revision"])
+
     def test_edit_area_sets_and_clears_the_items_own_area_and_refuses_another(self):
         """pack sd:8010. `--area home` keeps the area in `fields`; `--clear-area` drops it."""
         state = json.loads(self.call("task", "add", "--priority", "3", "Clean the gutters", "--json").stdout)
@@ -1013,6 +1038,13 @@ class TaskCLI(unittest.TestCase):
         self.assertIn(f"Waits on sd:{first}, sd:{second}; set by", shown)
         self.call("task", "status", first, "done")
         self.assertIn("  planning  Waits", self.call("task", "show", item).stdout, "a done moves no dependent")
+        # sd:12261 ruling: Ready lands while a waits-on item is open, and the reply names the wait.
+        self.assertEqual(json.loads(self.call("task", "status", item, "ready", "--json").stdout)["waits"],
+                         f"waits on sd:{second}")
+        self.call("task", "status", item, "planning")
+        moved = self.call("task", "status", item, "ready").stdout
+        self.assertIn("  ready  Waits", moved)
+        self.assertIn(f"  ready; waits on sd:{second}: no build starts until it is done\n", moved)
         cleared = json.loads(self.call("task", "edit", item, "--clear-blocked-by", "--json").stdout)
         self.assertIsNone(cleared["item"]["fields"])
         self.assertNotIn("waits on:", self.call("task", "show", item).stdout)
@@ -1051,6 +1083,27 @@ class TaskCLI(unittest.TestCase):
         cleared = json.loads(self.call("task", "edit", item, "--not-urgent", "--json").stdout)
         self.assertIsNone(cleared["item"]["fields"])
 
+    def test_edit_hotfix_sets_hot_refuses_super_and_off_drops_it(self):
+        """`--hotfix hot` sets `fields.hotfix` with a note; `super` is refused until its pin exists; `off` drops it."""
+        item = json.loads(self.call("task", "add", "--priority", "1", "Lane fix", "--json").stdout)["item"]["id"]
+        state = json.loads(self.call("task", "edit", item, "--hotfix", "hot", "--json").stdout)
+        self.assertEqual(json.loads(state["item"]["fields"]), {"hotfix": "hot"})
+        self.assertEqual(state["notes"][-1]["body"], f"Hotfix hot by {getpass.getuser()}")
+        refused = self.call("task", "edit", item, "--hotfix", "super", code=1).stderr
+        self.assertIn("super-hotfix is not available yet", refused)
+        cleared = json.loads(self.call("task", "edit", item, "--hotfix", "off", "--json").stdout)
+        self.assertIsNone(cleared["item"]["fields"])
+        self.assertEqual(cleared["notes"][-1]["body"], f"Hotfix off by {getpass.getuser()}")
+
+    def test_edit_hotfix_with_a_stale_revision_refuses(self):
+        """Failure table, mark set: an edit that raced another edit refuses, and the mark is not written."""
+        item = json.loads(self.call("task", "add", "--priority", "1", "Lane fix", "--json").stdout)["item"]["id"]
+        before = json.loads(self.call("task", "show", item, "--json").stdout)
+        self.call("task", "edit", item, "--title", "Lane fix, renamed")
+        self.call("task", "edit", item, "--hotfix", "hot", "--if-revision", before["revision"], code=1)
+        after = json.loads(self.call("task", "show", item, "--json").stdout)
+        self.assertIsNone(after["item"]["fields"])
+
     def test_edit_area_takes_personal_and_the_realm_ids_the_setting_names(self):
         """pack sd:8062. `--area` takes home, hoa, personal and each
         dashboard.realms id, checked when the edit runs."""
@@ -1067,7 +1120,7 @@ class TaskCLI(unittest.TestCase):
 
     # Stands in for the library's `edit_item` and records what it was handed:
     # the pin may predate the unpark (sd:3007), and the library's own tests
-    # cover what it does with `parked_at`.
+    # cover what it does with the park.
     RECORDING_EDIT = (
         "import json, os\n"
         "import sd_db.workflow as workflow\n"
@@ -1077,8 +1130,8 @@ class TaskCLI(unittest.TestCase):
         "    return workflow.item_state(connection, item)\n"
         "workflow.edit_item = edit_item\n")
 
-    def test_edit_unpark_hands_edit_item_a_parked_at_clear_and_the_revision(self):
-        """sd:3007. `--unpark` clears `parked_at`, checked against `--if-revision`."""
+    def test_edit_unpark_hands_edit_item_an_unpark_and_the_revision(self):
+        """sd:3007. `--unpark` ends the park, checked against `--if-revision`."""
         environment = self.shimmed(self.RECORDING_EDIT)
         record = self.home / "edit.json"
         environment["SD_TEST_EDIT"] = str(record)
@@ -1086,18 +1139,18 @@ class TaskCLI(unittest.TestCase):
         item = state["item"]["id"]
         self.call("task", "edit", item, "--unpark", "--if-revision", state["revision"], env=environment)
         self.assertEqual(json.loads(record.read_text()), {
-            "item": item, "changes": {"parked_at": None}, "who": getpass.getuser(),
+            "item": item, "changes": {"parked": False}, "who": getpass.getuser(),
             "expected_revision": state["revision"]})
         self.assertIn("--unpark", self.call("task", "edit", "--help").stdout)
 
     def test_edit_park_parks_once_and_refuses_unpark_and_a_done_item(self):
-        """sd:5905. `--park` stamps `parked_at` now, the reverse of `--unpark`."""
+        """sd:5905. `--park` moves the item to parked, the reverse of `--unpark` (sd:11275)."""
         item = json.loads(self.call("task", "add", "--priority", "3", "Not now", "--json").stdout)["item"]["id"]
         parked = json.loads(self.call("task", "edit", item, "--park", "--json").stdout)
-        self.assertRegex(parked["item"]["parked_at"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\+00:00$")
+        self.assertEqual(parked["item"]["status"], "parked")
         self.assertEqual(parked["notes"][-1]["body"], f"Parked by {getpass.getuser()}")
         again = self.call("task", "edit", item, "--park").stdout
-        self.assertIn(f"already parked since {parked['item']['parked_at']}; not parked again", again)
+        self.assertIn("already parked; not parked again", again)
         self.assertEqual(json.loads(self.call("task", "show", item, "--json").stdout)["revision"],
                          parked["revision"])
         self.assertIn("not allowed with argument",
@@ -2019,10 +2072,10 @@ class TodayIsTheDashboardsToday(unittest.TestCase):
         later = self.task("Later one", "--due", "2020-01-01")
         self.call("task", "status", late, "in_progress")
         open_item = self.task("Has a followup")
-        self.call("task", "note", open_item, "--body", "Chase the vendor", "--kind", "followup")
+        self.call("task", "note", open_item, "--body", "Chase the vendor", "--kind", "action")
         closed = self.task("Done with a followup")
-        self.call("task", "note", closed, "--body", "Owed on a done item", "--kind", "followup")
-        self.call("task", "status", closed, "done", "--reason", "test", "--resolve-followups")
+        self.call("task", "note", closed, "--body", "Owed on a done item", "--kind", "action")
+        self.call("task", "status", closed, "done", "--reason", "test", "--resolve-actions")
         asked = json.loads(self.call("task", "note", open_item, "--kind", "question", "--json",
                                      "--body", "Which store?\nOption: Pack store (Recommended)\nOption: Database rows").stdout)
         log = self.home / "run.log"
@@ -2035,7 +2088,7 @@ class TodayIsTheDashboardsToday(unittest.TestCase):
         # sd:5098: every section prints, in one order, as a table; a hand close is one line, not a row.
         heads = [line for line in lines if line.endswith(")") and line.split(" (")[0] in HEADINGS.values()]
         self.assertEqual(heads, ["Attention (1)", "Operations, this machine (0)", "Decisions (1)", "Landing now (0)", "Queues (0)", "Delivered (0)", "Planned (0)",
-                                 "Blocked (0)", "Unscheduled (1)", "Followups (1)", "Work (2)"])
+                                 "Blocked (0)", "Unscheduled (1)", "Actions (1)", "Work (2)"])
         self.assertEqual(lines[lines.index("Delivered (0)") + 1], "+1 closed by hand")
         text = "\n".join(lines)
         self.assertRegex(text, rf"#{report} +fleet +planning ")
@@ -2084,6 +2137,48 @@ class TodayIsTheDashboardsToday(unittest.TestCase):
         refused = self.call("today", "--here", code=1).stderr
         self.assertIn("--here", refused)
         self.assertIn("not a registered repository", refused)
+
+    def test_today_here_never_folds_an_issue_into_a_row_the_view_cuts(self):
+        """Review of sd:12224: the default view prints five rows a capped section; an issue folded into the sixth
+        showed nowhere. It stays an Issues row unless a printed row names it; `--all` prints the item's row."""
+        root = self._checkout("app")
+        with database(sd_db.default_path(self.home), write=True) as connection:
+            sd_db.repos.add(connection, root, remote="https://github.com/example/app.git", home=self.home)
+            sd_db.writes.upsert_shadow(connection, tracker="github", repo="example/app", number=902,
+                                       url="https://github.com/example/app/issues/902", title="Issue 902",
+                                       kind="issue", state="open", reason="assigned")
+        for number in range(8):  # rows of one rank sort by id, so the mapped item comes ninth, past the cut
+            self.task(f"Other {number}", "--belongs-to", root)
+        mapped = self.task("Fix the crash", "--belongs-to", root, "--ref", "github:example/app#902")
+
+        cut = self.call("today", "--here", cwd=root).stdout.splitlines()
+        printed = [line for line in cut if line.startswith(f"#{mapped} ")]
+        listed = [line for line in cut if line.startswith("#902 ")]
+        self.assertTrue(any("app#902 · Fix the crash" in line for line in printed) or listed, cut)
+        self.assertFalse(printed and listed, cut)
+        whole = self.call("today", "--here", "--all", cwd=root).stdout.splitlines()
+        self.assertTrue(any(line.startswith(f"#{mapped} ") and "app#902 · " in line for line in whole), whole)
+        self.assertFalse(any(line.startswith("#902 ") for line in whole), whole)
+
+    def test_today_here_shows_an_issue_an_item_maps_to_once_as_the_items_row(self):
+        """sd:12224: an open issue an open item is filed under is that item's row, naming the issue; no Issues row."""
+        root = self._checkout("app")
+        with database(sd_db.default_path(self.home), write=True) as connection:
+            sd_db.repos.add(connection, root, remote="https://github.com/example/app.git", home=self.home)
+            for number in (901, 902):
+                sd_db.writes.upsert_shadow(connection, tracker="github", repo="example/app", number=number,
+                                           url=f"https://github.com/example/app/issues/{number}",
+                                           title=f"Issue {number}", kind="issue", state="open", reason="assigned")
+        mapped = self.task("Fix the crash", "--belongs-to", root, "--ref", "github:example/app#902")
+
+        lines = self.call("today", "--here", "--all", cwd=root).stdout.splitlines()
+        rows = [line for line in lines if line.startswith(f"#{mapped} ")]
+        self.assertEqual(len(rows), 1, lines)
+        self.assertIn("app#902 · Fix the crash", rows[0])
+        issues = lines[lines.index("Issues (1)") + 3:]
+        self.assertRegex(issues[0], r"^#901 +app +open +needs you +Issue 901")
+        self.assertFalse(any(line.startswith("#902 ") for line in lines), lines)
+        self.assertIn("1 issues", lines[0])
 
     def test_today_shows_gate_holders_and_an_unknown_gate(self):
         """sd:5098: the holders `sd gate status --json` reads; a failed read is unknown, not an idle gate."""
@@ -2154,7 +2249,7 @@ class TodayIsTheDashboardsToday(unittest.TestCase):
             for repo in (app, lib, None):
                 made[repo] = item = sd_db.create_item(connection, kind="task", title=f"Open {repo}", repo=repo)
                 sd_db.create_item(connection, kind="task", title=f"Busy {repo}", repo=repo, status="in_progress")
-                sd_db.writes.add_note(connection, item, "followup", f"Chase {repo}")
+                sd_db.writes.add_note(connection, item, "action", f"Chase {repo}")
             connection.commit()
         env = {**self.environment, "COLUMNS": "120"}
 
@@ -2163,13 +2258,13 @@ class TodayIsTheDashboardsToday(unittest.TestCase):
             return lines[0], [line for line in lines if line.endswith(")") and line.split(" (")[0] in HEADINGS.values()]
 
         summary, found = heads("--only", "app")
-        self.assertIn("1 unscheduled · 1 followups · 1 work", summary)
-        self.assertIn("Followups (1)", found)
+        self.assertIn("1 unscheduled · 1 actions · 1 work", summary)
+        self.assertIn("Actions (1)", found)
         text = self.call("today", "--only", "app", env=env).stdout
         self.assertRegex(text, rf"#{made[app]} +app ")
         self.assertNotRegex(text, rf"(?m)^#({made[lib]}|{made[None]}) ")
         summary, found = heads("--only", "app", "--only", "fleet")
-        self.assertIn("2 unscheduled · 2 followups · 2 work", summary)
+        self.assertIn("2 unscheduled · 2 actions · 2 work", summary)
         self.assertRegex(self.call("today", "--only", "fleet", env=env).stdout, rf"#{made[None]} +fleet ")
         rows = json.loads(self.call("today", "--only", "lib", "--json").stdout)
         self.assertEqual([(row["title"], row["repo"]) for row in rows], [(f"Busy {lib}", lib)])

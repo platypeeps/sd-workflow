@@ -11,7 +11,7 @@ from urllib.parse import quote
 
 import sd_lib
 import sd_protection
-from sd_ship_workflow import blocked
+from sd_ship_workflow import TRANSIENT_GITHUB, blocked
 
 COPILOT_REVIEWER = "copilot-pull-request-reviewer[bot]"
 COPILOT_LOGINS = frozenset({COPILOT_REVIEWER, "copilot-pull-request-reviewer", "copilot"})
@@ -62,6 +62,24 @@ def completed_process(root: Path, argv: list[str], *, input: str | None = None, 
                       code="command_failed", boundary="runtime", state="retryable_failure",
                       next_action="Inspect the command error, resolve its cause, then retry.")
     return result
+
+
+def transient_fields(text: str) -> dict:
+    """The refusal fields of a read GitHub failed, as a failed command's; `{}` when `text` names no such fault.
+
+    A 5xx on a protection or ruleset read refused as a policy block, so the
+    lane's in-place merge retry took GitHub's fault for the repository's (sd:12215).
+    """
+    if not TRANSIENT_GITHUB.search(text):
+        return {}
+    return {"code": "command_failed", "boundary": "runtime", "state": "retryable_failure"}
+
+
+def unobserved_fields(status: int, text: str) -> dict:
+    """The refusal fields of a protection read `gate` could not take: `protection_required` on a 404,
+    `prerequisite_failed` on any other status, retryable on a 5xx GitHub failed (sd:12215)."""
+    return {"code": "protection_required" if status == 404 else "prerequisite_failed",
+            **(transient_fields(text) if status >= 500 else {})}
 
 
 def unread_threads(number: int, reason: str) -> Refusal:
@@ -134,6 +152,16 @@ def slug(remote: str) -> str:
     if not match:
         raise Refusal("origin must identify one github.com repository")
     return match[1].lower()
+
+
+#: The `source` of the gate a push-only token gets where classic protection it cannot read guards the branch (sd:12222).
+CLASSIC_UNSEEN = "classic-unseen"
+
+
+def unchecked(protection: dict) -> bool:
+    """Whether no protection object this reader saw names the required checks, so every check at the head must pass:
+    a declared gap, and classic protection a push-only token cannot read (sd:12222)."""
+    return "declared_gap" in protection or protection.get("source") == CLASSIC_UNSEEN
 
 
 class GitHub:
@@ -255,9 +283,13 @@ class GitHub:
         # caller that catches this refusal can still see a repository these
         # three clauses cleared. The disjunction below is unchanged: the same
         # calls refuse, with the same reason (sd:1347).
+        # sd:12222: push stands in for admin only on the answer `push_only` reads.
+        granted = metadata.get("permissions")
+        rights: dict = granted if isinstance(granted, dict) else {}
         self.metadata = metadata if (str(metadata.get("full_name", "")).lower() == self.repository
                                      and metadata.get("fork") is False
-                                     and metadata.get("permissions", {}).get("admin") is True) else None
+                                     and (rights.get("admin") is True
+                                          or (rights.get("push") is True and sd_lib.push_only(answer)))) else None
         if not answer.full or self.metadata is None:
             raise Refusal(answer.reason or "GitHub ownership did not match origin", code="ownership_refused",
                           next_action="Resolve repository ownership or use the existing authorized manual workflow.")
@@ -359,11 +391,12 @@ class GitHub:
         status, value = self.protection_observed(base)
         if status != 200:
             message = value.get("message") if isinstance(value, dict) else None
-            raise Refusal(f"{message or 'branch protection could not be observed'} (HTTP {status})")
+            text = f"{message or 'branch protection could not be observed'} (HTTP {status})"
+            raise Refusal(text, **transient_fields(text))
         return self.validate_protection(value)
 
     @staticmethod
-    def validate_protection(value: Any, acceptances: list[dict] | None = None) -> dict:
+    def validate_protection(value: Any, acceptances: list[dict] | None = None, *, push_only: bool = False) -> dict:
         """The guards, over a classic object or the one `sd_protection.synthesize`
         shapes from a ruleset. The ruleset spelling of the administrator guard
         is `bypass_actors`: a ruleset that names anyone exempts them, and the
@@ -390,8 +423,10 @@ class GitHub:
         checks = value.get("required_status_checks") or {}
         noun = "ruleset protection" if value.get("source") == sd_protection.RULESET_SOURCE else "branch protection"
         if value.get("source") in (sd_protection.RULESET_SOURCE, sd_protection.COMBINED_SOURCE):
-            GitHub.validate_ruleset_bypass(value, honours)
-        if value.get("enforce_admins", {}).get("enabled") is not True:
+            GitHub.validate_ruleset_bypass(value, honours, push_only=push_only)
+        # sd:12222: a push-only token is no administrator and `push_rulesets` found it can bypass no ruleset; who
+        # else may bypass is GitHub's to enforce, and its refusal stays a stop.
+        if not push_only and value.get("enforce_admins", {}).get("enabled") is not True:
             raise Refusal("branch protection does not enforce administrators", code="protection_required",
                           next_action="Restore required branch protection; this command cannot bypass it.")
         if not isinstance(value.get("required_pull_request_reviews"), dict):
@@ -405,7 +440,8 @@ class GitHub:
         return {**value, "accepted_gaps": honoured} if honoured else value
 
     @staticmethod
-    def validate_ruleset_bypass(value: dict, honours: Callable[[str], bool] = lambda gap: False) -> None:
+    def validate_ruleset_bypass(value: dict, honours: Callable[[str], bool] = lambda gap: False, *,
+                                push_only: bool = False) -> None:
         """A named bypass actor refuses, naming it: an app or a team that can
         walk past the ruleset is no more authority than an admin who can,
         and the refusal says which entry to remove. A bypass list GitHub did
@@ -435,11 +471,119 @@ class GitHub:
             raise Refusal(f"ruleset {entry.get('name')} (#{entry.get('id')}) can be bypassed by {actors}",
                           code="protection_required",
                           next_action="Remove the bypass actors from the ruleset; this command cannot bypass it.")
-        for entry in sd_protection.hidden_bypass(value):
+        # A push-only token is never shown the list; `push_rulesets` asked what GitHub does tell it (sd:12222).
+        for entry in [] if push_only else sd_protection.hidden_bypass(value):
             raise Refusal(f"ruleset {entry.get('name')} (#{entry.get('id')}) did not show its bypass actors, "
                           "so whether anyone can bypass it is unknown",
                           next_action="Read the ruleset with a token that can edit it, so GitHub returns "
                                       "bypass_actors; this command cannot treat a bypass list it was not shown as empty.")
+
+    def push_view(self, status: int, value: Any) -> bool:
+        """Whether the classic read's 404 or 403 is GitHub hiding protection from a token that may push to this
+        repository and not administer it (sd:12222), read from the repository itself so every caller of `gate`
+        gets the same view: `sd-ship merge`, its last read before the `PUT`, and the lane's train. A plan's 403 is
+        its own answer. This grants nothing: `sd-ship`'s `merge_ownership` decides who may merge."""
+        message = value.get("message") if isinstance(value, dict) else None
+        if status not in (403, 404) or sd_protection.plan_limited(message):
+            return False
+        found = self.api(self.prefix)
+        rights = found.get("permissions") if isinstance(found, dict) else None
+        return (isinstance(rights, dict) and rights.get("admin") is not True and rights.get("push") is True
+                and found.get("fork") is False)
+
+    def push_gate(self, base: str, head: str) -> dict:
+        """The gate as a push-only token can see it (sd:12222), in `gate`'s order: the rulesets, then classic
+        protection it cannot read, then the declared gap.
+
+        A ruleset that gates the merge is validated as for any token, but by `current_user_can_bypass`, since
+        GitHub hides `bypass_actors` (`push_rulesets`). With none, the branch read says whether classic protection
+        is on: GitHub shows that to every reader and hides the rules. They stay GitHub's to enforce on this token,
+        which is no administrator, and its refusal of the `PUT` is a stop; this reader makes up what it cannot
+        see by requiring every check at the head and a fresh base (`unchecked`), as under a declared gap. A branch
+        read that fails is not an answer. A declaration beside either kind of protection is the same contradiction.
+
+        `protected` and `protection.enabled` are no merge gate: a ruleset of `deletion` rules sets them, and so
+        does classic protection that only blocks force pushes. Classic-unseen passes only when the branch read
+        names a required check it enforces (`classic_gates`), the one classic rule GitHub shows this token.
+        """
+        declaration, where = self.declared_gap(head), sd_lib.ACKNOWLEDGEMENT_SOURCE
+        read = self.rulesets_observed(base)
+        if read["error"]:  # a 5xx is GitHub's fault, the lane's to retry, as under `gate` (sd:12215)
+            raise Refusal(read["error"], **transient_fields(read["error"]),
+                          next_action="Restore read access to the repository's rulesets, then retry merge.")
+        synthesized = sd_protection.synthesize(read["rules"], read["rulesets"])
+        if synthesized is not None:
+            if declaration is not None:
+                raise Refusal(f"{where} declares main unprotected, but a ruleset gates it; the declaration does not "
+                              "match the observed state")
+            return self.validate_protection(self.push_rulesets(synthesized, read["rulesets"]),
+                                            self.accepted_gaps(head), push_only=True)
+        status, branch = self.api_status(f"{self.prefix}/branches/{quote(base, safe='')}")
+        enabled = self.classic_enabled(branch) if status == 200 else None
+        if enabled is None:
+            text = f"branch protection could not be observed: the read of {base} did not say (HTTP {status})"
+            raise Refusal(text, **transient_fields(text))
+        if declaration is not None and enabled:
+            raise Refusal(f"{where} declares main unprotected, but classic protection gates it; the declaration "
+                          "does not match the observed state")
+        if enabled and not self.classic_gates(branch):
+            raise Refusal(f"branch {base} reads as protected, but nothing this token can see gates a merge: no "
+                          "active ruleset requires a pull request or checks, and the branch read names no "
+                          "required check", code="protection_required",
+                          next_action="Add a ruleset with pull_request and required_status_checks rules, or "
+                                      "merge with a token that administers the repository.")
+        if enabled:
+            return {"source": CLASSIC_UNSEEN, "push_only": True}
+        if declaration is not None:
+            return declaration
+        raise Refusal(f"branch {base} is not protected; " + "; ".join(self.declaration_faults),
+                      code="protection_required",
+                      next_action=f"Restore branch protection, or declare the accepted gap in {where}.")
+
+    @staticmethod
+    def classic_enabled(branch: Any) -> bool | None:
+        """Whether a branch read says classic protection is on, or `None` when it does not say (sd:12222).
+
+        GitHub's documented Get-a-branch body carries `protected` and a `protection` object that may omit
+        `enabled`; `protection.enabled` wins when it is a boolean, else `protected` answers. `protected` also
+        counts rulesets that gate nothing, so this says protection is on, not that a merge is gated:
+        `classic_gates` says that."""
+        if not isinstance(branch, dict):
+            return None
+        summary = branch.get("protection")
+        if isinstance(summary, dict) and type(summary.get("enabled")) is bool:
+            return summary["enabled"]
+        protected = branch.get("protected")
+        return protected if type(protected) is bool else None
+
+    @staticmethod
+    def classic_gates(branch: Any) -> bool:
+        """Whether a branch read shows a classic merge gate (sd:12222 review): required checks it enforces,
+        named. The only classic rule GitHub shows a token that does not administer the repository."""
+        summary = branch.get("protection") if isinstance(branch, dict) else None
+        checks = summary.get("required_status_checks") if isinstance(summary, dict) else None
+        return (isinstance(checks, dict) and checks.get("enforcement_level") in ("non_admins", "everyone")
+                and bool(checks.get("contexts") or checks.get("checks")))
+
+    @staticmethod
+    def push_rulesets(value: dict, rulesets: dict) -> dict:
+        """`value` for a push-only token (sd:12222): each contributing ruleset must say this token can never bypass it.
+
+        GitHub withholds `bypass_actors` from a token that cannot edit a ruleset, but tells every reader
+        `current_user_can_bypass`. `never` passes; any other word refuses, and so does a ruleset that does not say.
+        """
+        for entry in value.get("rulesets") or []:
+            word = (rulesets.get(entry.get("id")) or {}).get("current_user_can_bypass")
+            name = f"ruleset {entry.get('name')} (#{entry.get('id')})"
+            if word is None:
+                raise Refusal(f"{name} did not say whether this token can bypass it",
+                              next_action="Read the ruleset again, or merge with a token that administers the "
+                                          "repository.")
+            if word != "never":
+                raise Refusal(f"{name}: this token can bypass it ({word})", code="protection_required",
+                              next_action="Remove this account from the ruleset's bypass list; this command "
+                                          "cannot bypass it.")
+        return {**value, "push_only": True}
 
     def declared_gap(self, head: str) -> dict | None:
         """The `unprotected` acceptance on the repository row, or `None` with the reasons.
@@ -503,6 +647,8 @@ class GitHub:
         as `protection` always has (sd:1323).
         """
         status, value = self.protection_observed(base)
+        if self.push_view(status, value):
+            return self.push_gate(base, head)
         declaration = self.declared_gap(head)
         message = value.get("message") if isinstance(value, dict) else None
         where = sd_lib.ACKNOWLEDGEMENT_SOURCE
@@ -531,7 +677,7 @@ class GitHub:
         if status == 404:
             read = self.rulesets_observed(base)
             if read["error"]:
-                raise Refusal(read["error"],
+                raise Refusal(read["error"], **transient_fields(read["error"]),
                               next_action="Restore read access to the repository's rulesets, then retry merge.")
             synthesized = sd_protection.synthesize(read["rules"], read["rulesets"])
             if synthesized is not None:
@@ -543,9 +689,9 @@ class GitHub:
             if declaration is not None:
                 return declaration
         detail = "; ".join(self.declaration_faults) if status == 404 else ""
-        raise Refusal(f"{message or 'branch protection could not be observed'} (HTTP {status})"
-                      + (f"; {detail}" if detail else ""),
-                      code="protection_required" if status == 404 else "prerequisite_failed",
+        text = f"{message or 'branch protection could not be observed'} (HTTP {status})"
+        raise Refusal(text + (f"; {detail}" if detail else ""),
+                      **unobserved_fields(status, text),
                       next_action="Restore branch protection, or declare the accepted gap in "
                                   f"{where}.")
 
@@ -719,7 +865,7 @@ class GitHub:
             # `base_moved`, as `refuse_behind` names it: a lane hands a satellite's entry back on it (sd:2704).
             raise Refusal("the reviewed branch is behind the current default branch", code="base_moved", boundary="ci",
                           state="retryable_failure", next_action=catch_up_action(base))
-        if "declared_gap" in protection:
+        if unchecked(protection):
             self.every_check(head)
             return
         if self.ci == "local":

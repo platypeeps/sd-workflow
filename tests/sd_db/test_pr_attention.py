@@ -114,12 +114,12 @@ class Alerts(unittest.TestCase):
         url = "https://github.com/example/widget/pull/7"
         self.run_(Gh(author=[pull(7, rollup="FAILURE")]))
         item = self.db.execute("SELECT id FROM item WHERE kind = 'report'").fetchone()["id"]
-        mine = add_note(self.db, item, "followup", "find why checks flake", session="operator")
+        mine = add_note(self.db, item, "action", "find why checks flake", session="operator")
         done, _ = self.run_(Gh())
         self.assertEqual(done["cleared"], [], "checks turning green is not the operator's work done")
         self.assertEqual(self.reports()[0][1], "planning")
         open_ = {row["id"]: row["session"] for row in self.db.execute(
-            "SELECT id, session FROM note WHERE item = ? AND kind = 'followup' AND resolved_at IS NULL", (item,))}
+            "SELECT id, session FROM note WHERE item = ? AND kind = 'action' AND resolved_at IS NULL", (item,))}
         self.assertEqual(open_, {mine: "operator"}, "the alert's own followup closes; the operator's stays open")
         resolve_note(self.db, mine)
         done, _ = self.run_(Gh())
@@ -131,12 +131,12 @@ class Alerts(unittest.TestCase):
         url = "https://github.com/example/widget/pull/7"
         self.run_(Gh(author=[pull(7, rollup="FAILURE")]))
         item = self.db.execute("SELECT id FROM item WHERE kind = 'report'").fetchone()["id"]
-        agents = add_note(self.db, item, "followup", "rerun the flaky check by hand", session="cron")
+        agents = add_note(self.db, item, "action", "rerun the flaky check by hand", session="cron")
         done, _ = self.run_(Gh())
         self.assertEqual(done["cleared"], [])
         self.assertEqual(self.reports()[0][1], "planning")
         open_ = [row["id"] for row in self.db.execute(
-            "SELECT id FROM note WHERE item = ? AND kind = 'followup' AND resolved_at IS NULL", (item,))]
+            "SELECT id FROM note WHERE item = ? AND kind = 'action' AND resolved_at IS NULL", (item,))]
         self.assertEqual(open_, [agents], "the alert's own followup closes; the scheduled agent's stays open")
         resolve_note(self.db, agents)
         done, _ = self.run_(Gh())

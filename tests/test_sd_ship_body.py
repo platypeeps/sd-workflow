@@ -153,6 +153,39 @@ class ClosingTests(unittest.TestCase):
         self.assertIn(f"`sd reports acknowledge {report}`", caught.exception.workflow["next_action"])
 
 
+class ParkedCitationTests(unittest.TestCase):
+    """Lead review round 3 of build/sd-3003 (sd:11275): a parked item is open, read by the status its park left.
+    A cited task parked from ready was dropped from the closing set, one parked from blocked skipped the blocked
+    refusal, and a title citation of a parked one skipped the missing --item refusal."""
+
+    def test_a_parked_item_is_cited_by_the_status_its_park_left(self) -> None:
+        import tempfile
+
+        from sd_db import connect, create_item, initialise, upsert_repo
+        from sd_db.writes import park
+
+        repo = "/repos/example"
+        with tempfile.TemporaryDirectory() as scratch:
+            path = pathlib.Path(scratch) / "sd.db"
+            initialise(path)
+            with connect(path) as connection:
+                upsert_repo(connection, repo)
+                lead, ready, blocked, unread = (
+                    create_item(connection, kind="task", title=f"Task {status}", repo=repo, status=status)
+                    for status in ("in_progress", "ready", "blocked", "ready"))
+                for item in (ready, blocked, unread):
+                    park(connection, item, who="operator")
+                connection.execute("UPDATE item SET fields = NULL WHERE id = ?", (unread,))
+                cited = (ready, blocked, unread)
+                self.assertEqual(sd_ship_body.open_cited(connection, lead, repo, cited, (), ""), (ready,))
+                # A park whose record does not read holds, as a block does: the lane closes none on its own.
+                self.assertEqual(sd_ship_body.blocked_cited(connection, lead, repo, cited, (), ""), (blocked, unread))
+                with self.assertRaises(ship.Refusal) as caught:
+                    sd_ship_body.refuse_left_open(connection, lead, repo, ("example",), f"Fix sd:{ready}", "", (),
+                                                  True)
+        self.assertEqual(caught.exception.workflow["blocker"]["code"], "closing_set_incomplete")
+
+
 class ClosableKindTests(unittest.TestCase):
     def test_the_closable_kinds_are_kinds_the_schema_allows(self):
         """sd:7004: `personal` left `item.kind`, so a merge closes no such row."""
@@ -229,15 +262,23 @@ class LineLengthTests(unittest.TestCase):
                       "(limit 72); commit 111111111111 line 4 is 90 characters (limit 72)", message)
         self.assertNotIn("222222222222", message)
 
-    def test_a_long_default_merge_subject_is_told_the_short_form(self) -> None:
-        """sd:6342: git's own merge subject runs past 72 on a long branch name."""
-        subject = "Merge remote-tracking branch 'origin/main' into " + "b" * 30
-        for commits, named in (([("1" * 40, subject + "\n")], True), ([("1" * 40, "s" * 80 + "\n")], False)):
-            with self.subTest(named=named):
+    def test_a_long_merge_subject_git_or_sd_ship_wrote_passes(self) -> None:
+        """sd:12256: git's own merge subject names the branch and runs past 72 on a
+        long name; enqueue refused it, and the redo moved the reviewed head. A commit
+        lint skips a merge subject, so the limit does too; its other lines still count."""
+        branch = "docs/" + "b" * 60
+        for subject in (f"Merge remote-tracking branch 'origin/main' into {branch}",
+                        f"Merge branch 'main' into {branch}", f"Merge origin/main into {branch}",
+                        f"Merge reviewed {'1' * 12} into {branch}"):
+            with self.subTest(subject=subject):
+                sd_ship_body.refuse_long_lines("t", "", [("1" * 40, subject + "\n")])
+        for message, line in ((f"Merge origin/main into {branch}\n\n" + "w" * 73, 3),
+                              ("fix: " + "s" * 70, 1), ("Merge " + "s" * 70, 1),
+                              (f"x\nMerge origin/main into {branch}", 2)):
+            with self.subTest(message=message):
                 with self.assertRaises(ship.Refusal) as caught:
-                    sd_ship_body.refuse_long_lines("t", "", commits)
-                action = caught.exception.workflow["next_action"]
-                self.assertEqual('git merge --no-ff -m "chore: merge origin/main"' in action, named)
+                    sd_ship_body.refuse_long_lines("t", "", [("1" * 40, message)])
+                self.assertIn(f"commit 111111111111 line {line} ", str(caught.exception))
 
     def test_only_a_fenced_line_or_one_bare_url_is_exempt(self) -> None:
         url = "https://example.test/" + "p" * 80

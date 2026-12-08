@@ -97,6 +97,29 @@ class Controls(unittest.TestCase):
             provider_controls.configure(self.db, enabled=enabled, orders=orders, expected_revision=state["revision"], who="operator")
         self.assertEqual(before, self.snapshot()); self.assertNotEqual(changed["revision"], state["revision"])
 
+    def test_the_fallback_role_orders_like_the_others_and_may_be_empty(self):
+        """sd:12212: `fallback` is a third role list that `configure` orders and may empty."""
+        self.providers.write_text(REGISTRY.replace("bill: c, roles: [reviewer]}", "bill: c, roles: [reviewer, fallback]}")
+                                  + "  fallback: [minimax]\n")
+        self.assertEqual([p.name for p in registry.read(connection=self.db).order("fallback")], ["minimax"])
+        state = provider_controls.snapshot(self.db)
+        self.assertEqual(state["orders"]["fallback"], ["minimax"])
+        enabled = {entry["name"]: entry["enabled"] for entry in state["providers"]}
+        emptied = provider_controls.configure(self.db, enabled=enabled, orders={**state["orders"], "fallback": []},
+            expected_revision=state["revision"], who="operator")
+        self.assertEqual(registry.read(connection=self.db).order("fallback"), [])
+        # A caller that sends only the two older orders keeps the fallback order it did not name.
+        kept = provider_controls.configure(self.db, enabled=enabled,
+            orders={"author": emptied["orders"]["author"], "reviewer": ["codex", "claude"]},
+            expected_revision=emptied["revision"], who="operator")
+        self.assertEqual(kept["orders"]["fallback"], [])
+        restored = provider_controls.configure(self.db, enabled=enabled, orders={**kept["orders"], "fallback": ["minimax"]},
+            expected_revision=kept["revision"], who="operator")
+        self.assertEqual([p.name for p in registry.read(connection=self.db).order("fallback")], ["minimax"])
+        with self.assertRaisesRegex(SdDbError, "fallback order requires capable providers: claude"):
+            provider_controls.configure(self.db, enabled=enabled, orders={**restored["orders"], "fallback": ["claude"]},
+                expected_revision=restored["revision"], who="operator")
+
     def file_hash(self):
         return hashlib.sha256(self.providers.read_bytes()).hexdigest()
 
@@ -421,10 +444,10 @@ class Controls(unittest.TestCase):
         self.assertNotIn("Earlier", state["item"]["body"])
         before = self.snapshot(); reporting.ingest_log(self.db, **args); self.assertEqual(before, self.snapshot())
         item = state["item"]["id"]
-        with self.assertRaisesRegex(workflow.WorkflowError, "followups"):
+        with self.assertRaisesRegex(workflow.WorkflowError, "actions"):
             reporting.acknowledge(self.db, item, expected_revision=state["revision"], who="operator")
         for note in state["notes"]:
-            if note["kind"] == "followup": resolve_note(self.db, note["id"])
+            if note["kind"] == "action": resolve_note(self.db, note["id"])
         state = workflow.item_state(self.db, item)
         self.assertEqual(reporting.acknowledge(self.db, item, expected_revision=state["revision"], who="operator")["item"]["status"], "done")
         self.assertIn("planning -> done by operator",
@@ -515,7 +538,7 @@ class AnAcknowledgementResolvesTheIngestsOwnFollowup(unittest.TestCase):
     Every report `ingest` opens for a failed run carries one unresolved
     followup, written by the ingest itself under session `"cron"`, and a
     person may add more. The refusal at `acknowledge` blocks them all.
-    `resolve_followups=True` resolves every open one inside the same
+    `resolve_actions=True` resolves every open one inside the same
     transaction as the transition, and the status note records that it did
     under the same `who`. Without the keyword the refusal names the notes
     and the verb that resolves one.
@@ -536,7 +559,7 @@ class AnAcknowledgementResolvesTheIngestsOwnFollowup(unittest.TestCase):
 
     def followups(self, item):
         return [(note["id"], note["session"], note["resolved_at"] is not None)
-                for note in workflow.item_state(self.db, item)["notes"] if note["kind"] == "followup"]
+                for note in workflow.item_state(self.db, item)["notes"] if note["kind"] == "action"]
 
     def statuses(self, item):
         return [(note["body"], note["session"]) for note in workflow.item_state(self.db, item)["notes"]
@@ -548,7 +571,7 @@ class AnAcknowledgementResolvesTheIngestsOwnFollowup(unittest.TestCase):
         self.assertEqual((session, resolved), ("cron", False))
         with self.assertRaises(workflow.WorkflowError) as raised:
             reporting.acknowledge(self.db, item, expected_revision=revision, who="operator")
-        self.assertIn(f"resolve followup {note}", str(raised.exception))
+        self.assertIn(f"resolve action {note}", str(raised.exception))
         self.assertEqual(workflow.item_state(self.db, item)["item"]["status"], "planning")
         self.assertEqual(self.followups(item), [(note, "cron", False)])
 
@@ -556,36 +579,36 @@ class AnAcknowledgementResolvesTheIngestsOwnFollowup(unittest.TestCase):
         item, revision = self.failed_run()
         (note, _, _), = self.followups(item)
         state = reporting.acknowledge(self.db, item, expected_revision=revision, who="operator",
-                                      resolve_followups=True)
+                                      resolve_actions=True)
         self.assertEqual(state["item"]["status"], "done")
         self.assertEqual(self.followups(item), [(note, "cron", True)])
         self.assertEqual(self.statuses(item), [("opened as planning", "cron"),
-                                               (f"planning -> done by operator: resolved followup {note}", "operator")])
+                                               (f"planning -> done by operator: resolved action {note}", "operator")])
 
     def test_a_followup_a_person_wrote_blocks_without_the_keyword(self):
         item, _ = self.failed_run()
-        owed = add_note(self.db, item, "followup", "check the disk too", session="alex")
+        owed = add_note(self.db, item, "action", "check the disk too", session="alex")
         revision = workflow.item_state(self.db, item)["revision"]
         (cron, _, _), _ = self.followups(item)
         with self.assertRaises(workflow.WorkflowError) as raised:
             reporting.acknowledge(self.db, item, expected_revision=revision, who="operator")
-        self.assertIn(f"resolve followup {owed}", str(raised.exception))
-        self.assertIn(f"resolve followup {cron}", str(raised.exception))
+        self.assertIn(f"resolve action {owed}", str(raised.exception))
+        self.assertIn(f"resolve action {cron}", str(raised.exception))
         self.assertEqual(workflow.item_state(self.db, item)["item"]["status"], "planning")
         self.assertEqual(self.followups(item), [(cron, "cron", False), (owed, "alex", False)])
 
     def test_the_keyword_resolves_a_followup_a_person_wrote_too(self):
         """sd:4722: the keyword covers every open followup, not only the ingest's."""
         item, _ = self.failed_run()
-        owed = add_note(self.db, item, "followup", "check the disk too", session="alex")
+        owed = add_note(self.db, item, "action", "check the disk too", session="alex")
         revision = workflow.item_state(self.db, item)["revision"]
         (cron, _, _), _ = self.followups(item)
         state = reporting.acknowledge(self.db, item, expected_revision=revision, who="operator",
-                                      resolve_followups=True)
+                                      resolve_actions=True)
         self.assertEqual(state["item"]["status"], "done")
         self.assertEqual(self.followups(item), [(cron, "cron", True), (owed, "alex", True)])
         self.assertEqual(self.statuses(item)[-1],
-                         (f"planning -> done by operator: resolved followups {cron}, {owed}", "operator"))
+                         (f"planning -> done by operator: resolved actions {cron}, {owed}", "operator"))
 
     def test_the_keyword_works_on_a_report_whose_fields_are_unreadable(self):
         """Nothing reads `fields` any more, so a report with broken ones still finishes."""
@@ -594,7 +617,7 @@ class AnAcknowledgementResolvesTheIngestsOwnFollowup(unittest.TestCase):
         self.db.execute("UPDATE item SET fields=? WHERE id=?", ("{not json", item)); self.db.commit()
         revision = workflow.item_state(self.db, item)["revision"]
         state = reporting.acknowledge(self.db, item, expected_revision=revision, who="operator",
-                                      resolve_followups=True)
+                                      resolve_actions=True)
         self.assertEqual(state["item"]["status"], "done")
         self.assertEqual(self.followups(item), [(note, "cron", True)])
 
@@ -605,7 +628,7 @@ class AnAcknowledgementResolvesTheIngestsOwnFollowup(unittest.TestCase):
             with self.subTest(value=value):
                 with self.assertRaisesRegex(workflow.WorkflowError, "exactly True or False"):
                     reporting.acknowledge(self.db, item, expected_revision=revision, who="operator",
-                                          resolve_followups=value)
+                                          resolve_actions=value)
         self.assertEqual(workflow.item_state(self.db, item)["item"]["status"], "planning")
         self.assertEqual(self.followups(item), [(note, "cron", False)])
 
@@ -616,7 +639,7 @@ class AnAcknowledgementResolvesTheIngestsOwnFollowup(unittest.TestCase):
         with patch.object(reporting, "transition", side_effect=RuntimeError("fixture")):
             with self.assertRaises(RuntimeError):
                 reporting.acknowledge(self.db, item, expected_revision=revision, who="operator",
-                                      resolve_followups=True)
+                                      resolve_actions=True)
         self.assertEqual(self.followups(item), [(note, "cron", False)])
         self.assertEqual(workflow.item_state(self.db, item)["item"]["status"], "planning")
 
@@ -627,14 +650,14 @@ class AnAcknowledgementResolvesTheIngestsOwnFollowup(unittest.TestCase):
                            body={"text": "all quiet"}, session="cron")
         revision = workflow.item_state(self.db, item)["revision"]
         state = reporting.acknowledge(self.db, item, expected_revision=revision, who="operator",
-                                      resolve_followups=True)
+                                      resolve_actions=True)
         self.assertEqual(state["item"]["status"], "done")
         self.assertEqual(self.statuses(item), [("opened as planning", "cron"), ("planning -> done by operator", "operator")])
 
     def test_the_keyword_is_off_by_default_and_who_still_has_no_default(self):
         parameters = inspect.signature(reporting.acknowledge).parameters
-        self.assertIs(parameters["resolve_followups"].default, False)
-        self.assertIs(parameters["resolve_followups"].kind, inspect.Parameter.KEYWORD_ONLY)
+        self.assertIs(parameters["resolve_actions"].default, False)
+        self.assertIs(parameters["resolve_actions"].kind, inspect.Parameter.KEYWORD_ONLY)
         self.assertIs(parameters["who"].default, inspect.Parameter.empty)
 
 

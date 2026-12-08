@@ -14,6 +14,7 @@ from sd_db.migrate import initialise
 from sd_db.testing.wire import hub_only
 from sd_db.writes import (
     add_note,
+    park,
     record_state,
     resolve_state,
     set_item_fields,
@@ -82,8 +83,8 @@ class OpenFollowups(unittest.TestCase):
             self.addCleanup(connection.close)
             live = create_item(connection, kind="task", title="Live", status="planning")
             done = create_item(connection, kind="task", title="Done", status="done")
-            owed = add_note(connection, live, "followup", "Still owed")
-            add_note(connection, done, "followup", "Left behind")
+            owed = add_note(connection, live, "action", "Still owed")
+            add_note(connection, done, "action", "Left behind")
             self.assertEqual([row["id"] for row in reads.open_followups(connection)], [owed])
 
     def test_a_followup_a_delivery_kept_open_is_still_owed(self):
@@ -95,13 +96,13 @@ class OpenFollowups(unittest.TestCase):
             connection = connect(path)
             self.addCleanup(connection.close)
             item = create_item(connection, kind="task", title="Delivered", status="in_progress")
-            waiting = add_note(connection, item, "followup", "Waits on an outside reply")
-            settled = add_note(connection, item, "followup", "Rename the flag")
+            waiting = add_note(connection, item, "action", "Waits on an outside reply")
+            settled = add_note(connection, item, "action", "Rename the flag")
             workflow.change_status(connection, item, "done", who="sd-ship", reason="delivered", followups={settled})
             closed = create_item(connection, kind="task", title="Closed by hand", status="in_progress")
-            add_note(connection, closed, "followup", "Not owed after a hand close")
+            add_note(connection, closed, "action", "Not owed after a hand close")
             workflow.change_status(connection, closed, "done", who="operator", reason="test",
-                                   resolve_followups=True)
+                                   resolve_actions=True)
             self.assertEqual([row["id"] for row in reads.open_followups(connection)], [waiting])
 
     def test_a_close_reason_that_names_a_followup_does_not_keep_it_owed(self):
@@ -115,7 +116,7 @@ class OpenFollowups(unittest.TestCase):
             item = create_item(connection, kind="task", title="Closed by hand", status="in_progress")
             named = ", ".join(str(note) for note in range(1, 50))
             workflow.change_status(connection, item, "done", who="operator", reason=f"kept open notes {named}")
-            self.assertLess(add_note(connection, item, "followup", "Left behind"), 50)
+            self.assertLess(add_note(connection, item, "action", "Left behind"), 50)
             self.assertEqual(reads.open_followups(connection), [])
 
 
@@ -127,7 +128,7 @@ class ParkedWritingReads(unittest.TestCase):
             connection = connect(path)
             self.addCleanup(connection.close)
             item = create_item(connection, kind="idea", title="Parked due idea", status="planning", due="2026-09-01")
-            set_item_fields(connection, item, parked_at=WHEN)
+            park(connection, item, who="test")
             self.assertEqual(reads.today_items(connection, now=NOW), [])
             self.assertEqual(reads.backlog_items(connection, now=NOW), [])
 
@@ -145,7 +146,7 @@ class ParkedWritingReads(unittest.TestCase):
             self.addCleanup(connection.close)
             upsert_repo(connection, str(repo))
             piece = import_piece(connection, str(repo), "2026/a-piece", who="operator")["item"]["id"]
-            followup = add_note(connection, piece, "followup", "Resume the parked piece only when revived")
+            followup = add_note(connection, piece, "action", "Resume the parked piece only when revived")
             preview = cutover_preview(connection, str(repo))
             cutover_pieces(connection, str(repo), expected_fingerprint=preview["fingerprint"], who="operator")
             task = create_item(connection, kind="task", title="Due ordinary task", status="planning", due="2026-09-01")
@@ -239,7 +240,9 @@ class TheUnscopedBacklog(unittest.TestCase):
     def test_parked_reads_the_open_items_the_prune_parked_and_nothing_else(self):
         """sd:3012. The default read hides a parked item, so nothing listed one to unpark.
         `parked=True` reads the open parked items: not a parked piece, which revives
-        through its own workflow, and not a done one, which has nothing to come back to."""
+        through its own workflow, and not a done one, which has nothing to come back to.
+        A done one closed from a park keeps it closed (sd:11275) and stays out of the
+        week of finished work, as the flag kept it (lead review round 5 of build/sd-3003)."""
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / "sd.db"
             initialise(path)
@@ -248,9 +251,9 @@ class TheUnscopedBacklog(unittest.TestCase):
             parked = create_item(writer, kind="task", title="Parked by the prune", status="planning")
             piece = create_item(writer, kind="idea", title="A parked piece", status="planning")
             finished = create_item(writer, kind="task", title="Parked, then done", status="planning")
-            set_item_fields(writer, parked, parked_at="2026-09-01T02:00:00Z")
-            set_item_fields(writer, piece, piece="a-parked-piece", parked_at="2026-09-01T02:00:00Z")
-            set_item_fields(writer, finished, parked_at="2026-09-01T02:00:00Z")
+            set_item_fields(writer, piece, piece="a-parked-piece")
+            for item in (parked, piece, finished):
+                park(writer, item, who="test")
             transition(writer, finished, "done", who="test")
             writer.commit()
             writer.close()
@@ -467,7 +470,8 @@ class CaptureItems(unittest.TestCase):
                 item = create_item(writer, kind=kind, title="Same title", status=status,
                                    repo=repo, body={"text": "Private body omitted from selector"})
                 ids.append(item)
-                writer.execute("UPDATE item SET updated_at=?, parked_at=? WHERE id=?", (updated, parked, item))
+                writer.execute("UPDATE item SET updated_at = ?, status = CASE WHEN ? IS NOT NULL AND status != 'done' "
+                               "THEN 'parked' ELSE status END WHERE id = ?", (updated, parked, item))
             writer.commit()
             writer.close()
             connection = connect(path, write=False)
@@ -481,7 +485,7 @@ class CaptureItems(unittest.TestCase):
             self.assertTrue(statements[0].lstrip().startswith("SELECT"))
             self.assertEqual([row["id"] for row in rows], [ids[i] for i in (2, 1, 0, 8, 7, 6, 4, 3, 5)])
             self.assertEqual({row["repo"] for row in rows}, {*repositories, None})
-            self.assertTrue(all(row.keys() == ["id", "title", "kind", "status", "repo", "parked_at"] for row in rows))
+            self.assertTrue(all(row.keys() == ["id", "title", "kind", "status", "repo"] for row in rows))
             self.assertEqual(connection.total_changes, 0)
             self.assertEqual(tuple(connection.iterdump()), before)
 
@@ -660,7 +664,7 @@ class TheSessionReads(unittest.TestCase):
         report = create_item(self.connection, kind="report", title="A run report", status="planning")
         done = create_item(self.connection, kind="task", title="Finished", status="done")
         first = add_note(self.connection, task, "comment", "Fix: started a builder session in pane w1:p1")
-        add_note(self.connection, task, "followup", "Fix: started a builder session in pane w1:p2")
+        add_note(self.connection, task, "action", "Fix: started a builder session in pane w1:p2")
         add_note(self.connection, task, "comment", "Unrelated: Fix: started")
         resolved = add_note(self.connection, report, "comment", "Fix: started a fix session in pane w2:p1")
         self.connection.execute("UPDATE note SET resolved_at = ? WHERE id = ?", (NOW, resolved))
@@ -687,7 +691,7 @@ class BatchedRevisions(unittest.TestCase):
         bare = create_item(self.connection, kind="task", title="No notes")
         noted = create_item(self.connection, kind="task", title="Two notes", status="planning")
         add_note(self.connection, noted, "comment", "first")
-        add_note(self.connection, noted, "followup", "second")
+        add_note(self.connection, noted, "action", "second")
         moved = create_item(self.connection, kind="task", title="Moved", status="planning")
         transition(self.connection, moved, "in_progress", who="operator")
         resolved = add_note(self.connection, moved, "question", "which?\nOption: Yes (Recommended)\nOption: No")
@@ -809,6 +813,17 @@ class ReviewCosts(unittest.TestCase):
         found = reads.review_costs(self.db)
         self.assertEqual((found[lead_item]["lane"], found[lead_item]["rounds"], found[lead_item]["usd"]), (3, 5, 2.75))
         self.assertEqual((found[member]["lane"], found[member]["rounds"], found[member]["usd"]), (0, 2, 2.0))
+
+    def test_lane_blocking_counts_the_passes_whose_report_blocked(self):
+        """sd:12832: the lane's blocking rounds, which `sd_lane.refuse_untabled` adds to the build's."""
+        item = create_item(self.db, kind="task", title="Laned", repo="/example/repo", status="done")
+        passes = [{"head": "a", "report": {"status": "blocking"}}, {"head": "b", "report": {"status": "clean"}},
+                  {"head": "c", "report": "blocking"}, {"head": "d"}]
+        record_state(self.db, "checkpoint", key="ship:laned", body={
+            "item": item, "passes": passes, "protocol": 1,
+            "superseded_reviews": [{"passes": [{"head": "e", "report": {"status": "blocking"}}]}]})
+        found = reads.review_costs(self.db, [item])[item]
+        self.assertEqual((found["lane"], found["lane_blocking"], found["rounds"]), (5, 2, 5))
 
 
 class TheReviewGeneration(unittest.TestCase):

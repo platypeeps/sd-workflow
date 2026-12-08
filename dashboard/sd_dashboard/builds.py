@@ -130,7 +130,8 @@ def plan(connection, items: list[int], *, now: str, sessions=None, gate=None) ->
     taken, refused = [], []
     for item in items:
         try:
-            taken.append(build._item(connection, item))  # the Build's own check, so the dialog never disagrees with it
+            # The Build's own check, so the dialog never disagrees with it; a build's park reads as the press lifts it.
+            taken.append(build._item(connection, item, lift=True))
         except build.BuildRefused as refusal:
             refused.append({"id": item, "why": str(refusal)})
     revisions = reads.revisions(connection, [row["id"] for row in taken]) if taken else {}
@@ -339,6 +340,31 @@ def review_rounds(connection, items: list[int]) -> dict[int, int]:
     return rounds
 
 
+def hotfix_marks(connection, bundles: dict[int, list[int]]) -> dict[int, dict]:
+    """The Hotfix control of each bundle row, by its lead item: `{item, mark, revision, bundle}`, `bundle` the
+    items its note names, lead first. The mark is the lead's `fields.hotfix` (`off` for none), and the revision the
+    one the edit route checks. A lead that is gone or does not read, or one `edit_item` refuses (a kind it does
+    not edit, fields that do not read), gets `off_reason` and no write."""
+    from .tasks_screen import _edit_capability, hotfix_unread  # noqa: PLC0415 -- the Tasks rows' checks
+
+    leads = [lead for lead in bundles if isinstance(lead, int)]
+    found: dict[int, dict] = {}
+    try:
+        rows = reads.items_by_ids(connection, leads)
+        seen = reads.revisions(connection, list(rows)) if rows else {}
+    except (SdDbError, sqlite3.Error) as failure:
+        return {lead: {"item": lead, "off_reason": f"the item was not read: {failure}"} for lead in leads}
+    for lead in leads:
+        refused = None if lead not in rows else (_edit_capability(rows[lead])["reason"] or hotfix_unread(rows[lead]))
+        if lead not in rows or refused:
+            found[lead] = {"item": lead, "off_reason": refused or "the item is not in the workflow database"}
+            continue
+        members = [lead, *(item for item in bundles[lead] if item != lead)]
+        found[lead] = {"item": lead, "mark": workflow.item_hotfix(rows[lead]) or "off", "revision": seen[lead],
+                       "bundle": members}
+    return found
+
+
 def _members(connection, run: dict) -> list[dict]:
     rows = build.run(connection, run["id"])["members"]
     titles = reads.items_by_ids(connection, [row["item"] for row in rows])
@@ -381,7 +407,10 @@ def _open_row(connection, run: dict, now: str) -> dict:
     if cancel["allowed"] and step not in build.CANCELLABLE:
         cancel.update(allowed=False, reason=f"the run is at {step}; " + build.stop_step(
             connection, run["id"], members[0]["item"] if members else "<item>"))
+    # The bundle's lead item: the member whose build is the run's own, the item its lane entry names.
+    lead = next((m["item"] for m in members if m["build"] == run["build"]), members[0]["item"] if members else None)
     return {"run": run["id"], "attempt": run["run"], "repo": run["repo"], "name": Path(run["repo"]).name, "host": host,
+            "hotfix": None if lead is None else hotfix_marks(connection, {lead: [m["item"] for m in members]}).get(lead),
             "items": members, "model": run["model"] or "", "step": step, "state": state, "why": waiting,
             # pack sd:10306: a run at a lane step released its builder slot (`build.LANE_STEPS`).
             "builder": state in ("working", "stalled") and step not in build.LANE_STEPS,
@@ -404,7 +433,9 @@ def _teammate_row(connection, run: dict, now: str) -> dict:
     late = bool(due and clock and clock >= due)
     overdue = teammate.overdue(run, now)
     first = members[0]["item"] if members else "<item>"
+    lead = next((m["item"] for m in members if m["build"] == run["build"]), members[0]["item"] if members else None)
     return {"run": run["id"], "attempt": run["run"], "teammate": True, "repo": run["repo"],
+            "hotfix": None if lead is None else hotfix_marks(connection, {lead: [m["item"] for m in members]}).get(lead),
             "name": Path(run["repo"]).name, "items": members, "model": "", "step": "building",
             "state": "stalled" if late else "working", "why": overdue or ("past its budget" if late else ""),
             "outcome": run["outcome"], "started": run["created_at"], "elapsed": _seconds(run["created_at"], now),
@@ -465,18 +496,22 @@ def panel(connection, *, now: str, show: str = "active") -> dict:
                 continue
             newest[items] = {"earlier": 0}
             recent.append(newest[items])
+            # A removed repository's run holds repo NULL and the old path in `detached_from` (sd:2581).
+            home = row["repo"] or row["detached_from"] or ""
             recent[-1].update({"run": row["id"], "build": row["build"], "repo": row["repo"],
                                "host": build.lane_of(connection, build.run_host(row["owner"])) or "",
-                               "name": Path(row["repo"]).name, "items": members,
-                               "pull": build.pull_url(connection, row["repo"], row["branch"], [m["item"] for m in members]),
+                               "name": Path(home).name, "items": members,
+                               "pull": build.pull_url(connection, home, row["branch"], [m["item"] for m in members])
+                               if home else "",
                                "outcome": row["outcome"], "detail": row["detail"] or "",
                                "ended": row["released_at"], "step": row["step"] or "claimed", "model": row["model"] or "",
                                "usd": round(build.run_spent(connection, row["id"]), 2), "log": row["log_path"] or "",
                                "worktree": row["work_path"] or "", "retry": build.retry_state(connection, row),
                                "prefill": build.parked_finding(row["detail"])})
     except (SdDbError, sqlite3.Error, ValueError, TypeError, KeyError) as failure:
+        # The repository Pause and Resume buttons read `pickup`, which needs no run: keep them on a failed read.
         return {"runs": [], "recent": [], "error": str(failure) or "the build runs could not be read", "read": now,
-                "show": show}
+                "show": show, "pickup": _pickup(connection, now)}
     return {"runs": rows, "recent": recent, "unclaimed": unclaimed, "error": "", "read": now, "quiet_seconds": QUIET_SECONDS,
             "stale_seconds": build.STALE_SECONDS, "show": show, "pickup": _pickup(connection, now)}
 
