@@ -6,8 +6,8 @@ sha, so a branch that moves meanwhile changes nothing it checks or pins:
 
 1. the checkout is a worktree of the pack the hub runs (`hub_pack`): the registered repository its origin
    names, which repo-sync refreshes and reads as a pack; only the pack is pinned. The item is open, belongs
-   to that repository, and takes the super mark (`refuse_unmarkable`, a dry run of the real edit), asked
-   here and again just before step 5;
+   to that repository, its newest lane entry is live and its own (`refuse_lane`), and it takes the super
+   mark (`refuse_unmarkable`, a dry run of the real edit), asked here and again just before step 5;
 2. the head holds the commit that checkout runs, and changes no `lib/sd_db` `.py` or `.sql` file against it:
    a schema move cannot be undone by moving the checkout back, and a hub on
    another sd_db build refuses its satellites (`repo-sync.sh` refuses it too);
@@ -177,7 +177,34 @@ def refuse_foreign(connection: Any, item: int, pack: pathlib.Path) -> None:
                      f"not {pack}; nothing moved", "Name the pack's item the branch delivers.")
 
 
-def refuse_unmarkable(connection: Any, item: Any, head: str, who: str, pack: pathlib.Path) -> None:
+def refuse_lane(connection: Any, item: int, repository: str) -> None:
+    """Refuse unless the item's newest lane entry leaves a pin standing and leading the queue.
+
+    The newest entry is read as repo-sync's `lane_state` reads it: the item's own or a bundle's whose `closes`
+    holds it, by `enqueue_seq`. One merged or cancelled would have the next refresh return the pin at once,
+    before a replacement entry reaches the lane; one led by another item is ordered by that lead's mark
+    (`workflow.place_marked`), so this item's super mark would not move it. No entry yet passes: the pin may
+    come first, and the entry enqueued for the item then reads its mark."""
+    sd_lib.import_sd_db()
+    import sd_db.workflow as workflow  # noqa: PLC0415 -- imported by `sd-ship` before this runs
+
+    mine = [entry for entry in workflow.lane_stored(connection, repository)
+            if type(entry.get("enqueue_seq")) is int
+            and (entry.get("item") == item
+                 or (isinstance(entry.get("closes"), list) and item in entry["closes"]))]
+    if not mine:
+        return
+    newest = max(mine, key=lambda entry: entry["enqueue_seq"])
+    if (status := newest.get("status")) in ("merged", "cancelled"):
+        raise refuse(f"sd:{item}'s newest lane entry is {status}: the next refresh would return the pin to main "
+                     "at once; nothing moved", "Enqueue the item again, then pin.")
+    if (lead := newest.get("item")) != item:
+        raise refuse(f"sd:{item} rides in bundle lead sd:{lead}'s lane entry, which the lane orders by the lead's "
+                     f"mark; nothing moved", f"Pin the bundle: sd-ship hotfix pin --item {lead}.")
+
+
+def refuse_unmarkable(connection: Any, item: Any, head: str, who: str, pack: pathlib.Path,
+                      repository: str) -> None:
     """Refuse unless the super mark would be written on `item` now; nothing is written.
 
     The mark comes after the hub moves, and a pin for an item it refuses would stand until its return, refusing
@@ -194,6 +221,7 @@ def refuse_unmarkable(connection: Any, item: Any, head: str, who: str, pack: pat
     why = "it names no item" if row is None else "it is done" if row["status"] == "done" else None
     if why is None:
         refuse_foreign(connection, item, pack)
+        refuse_lane(connection, item, repository)
         try:
             with transaction(connection):
                 workflow.edit_item(connection, item, {workflow.HOTFIX: "super"}, who=who, pinned=head)
@@ -319,9 +347,9 @@ def pin(connection: Any, item: Any, database: pathlib.Path, environ: Mapping[str
         raise refuse(f"the user's name does not read ({error!r}), and the mark's note names it; nothing moved",
                      "Run it as a user the system names.") from None
     root, pack, repository, branch, head = pin_subject(connection)
-    refuse_unmarkable(connection, item, head, who, pack)
+    refuse_unmarkable(connection, item, head, who, pack, repository)
     why, summary = pin_prerequisites(connection, root, pack, repository, branch, head, database)
-    refuse_unmarkable(connection, item, head, who, pack)  # the gate may have run for long: the item is read again
+    refuse_unmarkable(connection, item, head, who, pack, repository)  # the gate may have run for long: the item is read again
     pushed, said = push_pin_head(root, branch, head)
     if not pushed:
         raise refuse(f"could not push {head[:12]} to origin/{branch}, which refresh fetches the pin from: {said}",

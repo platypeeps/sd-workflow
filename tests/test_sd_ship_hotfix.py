@@ -249,6 +249,45 @@ class Pin(unittest.TestCase):
                 self.assertIn("nothing moved", str(self.refused(said)))
                 self.assertEqual([call[0] for call in self.calls], ["review", "gate"], "no refresh ran")
 
+    def enqueue(self, item: int, status: str, seq: int, closes: tuple[int, ...] = ()) -> None:
+        """A lane entry of the pack's queue, as `sd_lane.add_entry` stores it."""
+        workflow.lane_store(self.connection, "example/pack",
+                            {"id": f"e{seq}", "item": item, "closes": list(closes), "status": status,
+                             "enqueue_seq": seq, "position": seq, "branch": "topic"})
+        self.connection.commit()
+
+    def test_an_item_whose_newest_lane_entry_ended_refuses_before_any_check_or_pin(self):
+        """repo-sync returns a pin once the item's newest entry reads merged or cancelled: a pin made after a
+        cancellation, before the replacement entry, would be returned by the next refresh."""
+        for status in ("cancelled", "merged"):
+            self.calls.clear()
+            self.enqueue(self.item, "pending", 1)
+            self.enqueue(self.item, status, 2)
+            with self.subTest(status=status):
+                self.assertIn("nothing moved", str(self.refused(f"newest lane entry is {status}")))
+                self.assertEqual(self.calls, [])
+        self.enqueue(self.item, "pending", 3)
+        self.assertTrue(self.pin()["ok"], "a replacement entry, newest, lets the pin through")
+
+    def test_a_bundle_member_refuses_and_names_the_lead_to_pin(self):
+        """The lane orders an entry by its lead item's mark: a member marked super would not lead the queue."""
+        lead = create_item(self.connection, kind="task", title="Bundle lead", status="in_progress",
+                           repo=str(self.hub))
+        self.enqueue(lead, "pending", 1, closes=(self.item,))
+        self.assertIn(f"--item {lead}", self.refused(f"bundle lead sd:{lead}").workflow["next_action"])
+        self.assertEqual(self.calls, [])
+
+    def test_a_lane_entry_that_ended_during_the_gate_refuses_before_the_pin(self):
+        """The lane is read again once the gate passed, with the item: an entry cancelled meanwhile moves nothing."""
+        self.enqueue(self.item, "pending", 1)
+
+        def gate(root, head, database):
+            self.enqueue(self.item, "cancelled", 1)
+            return self.gate(root, head, database)
+        with patch.object(sd_ship_hotfix, "head_gate", gate):
+            self.refused("newest lane entry is cancelled")
+        self.assertEqual([call[0] for call in self.calls], ["review", "gate"], "no push or refresh ran")
+
     def test_the_dry_runs_of_the_mark_write_nothing(self):
         """A pin refused after its dry run leaves the item as it was: no mark, no note, the same revision."""
         before = workflow.item_state(self.connection, self.item)
