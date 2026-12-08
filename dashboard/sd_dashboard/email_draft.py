@@ -7,7 +7,8 @@ revision it read; `request` checks the body before the server opens a writer, an
 1. The item as it is now. Its revision must be the one the page read (`StaleItem`, a 409), so a second click from the
    same page, after the first one's note landed, drafts nothing. Its kind must be one of `KINDS`, and the Gmail account
    must be set: `EMAIL_FROM`, the account `local-notify` sends from and Notes reads (`notes_screen.workspace`), for a
-   Personal or HOA item; any other realm's item drafts in its own `google.accounts.<realm>.email` or is refused.
+   Personal, HOA or Home item; any other realm's item, and any item a realm sweep filed (`<realm>-sweep:` ref), drafts
+   in that realm's `google.accounts.<realm>.email` or is refused.
 2. `claude -p` writes the draft: the fixed `PROMPT` and the item's title, description and notes, all on stdin, never in
    argv or a shell line. It runs with no tools and no MCP servers, sources `~/.config/shell/env.sh` on the same line for
    its token, and is bounded by `MODEL_TIMEOUT`: past it the whole process group is killed. The reply must be a
@@ -235,6 +236,12 @@ def _realm_account(connection, row) -> tuple[str | None, str, str]:
     from .hoa_screen import checkout
     from .places import realm_of, realms
 
+    swept = _swept_by(row)
+    if swept:
+        # Lane review of build/sd-3311: a sweep-filed item's thread is in the account that sweep read, whatever its
+        # area says; Personal's notify account may be another address.
+        key = realm_sweep.ACCOUNT.format(realm=swept)
+        return (swept, *realm_sweep.account(swept, writes.read_settings(connection, [key])))
     realm = workflow.item_area(row)
     if not realm and _others_owe(row):
         # Round 3: a followup others owe is correspondence, and a repository no realm glob matches reads Personal
@@ -252,6 +259,15 @@ def _realm_account(connection, row) -> tuple[str | None, str, str]:
         return realm, "", "no Gmail account is set for that realm"
     key = realm_sweep.ACCOUNT.format(realm=realm)
     return (realm, *realm_sweep.account(realm, writes.read_settings(connection, [key])))
+
+
+def _swept_by(row) -> str | None:
+    """The realm sweep that filed the item, by its ref's source part exactly (`<realm>-sweep:...`), or None."""
+    from . import realm_sweep
+
+    ref = row["external_id"] if row["source"] == "task-ref" and isinstance(row["external_id"], str) else ""
+    source = ref.split(":", 1)[0]
+    return next((realm for realm in realm_sweep.REALMS if source == f"{realm}-sweep"), None)
 
 
 def _others_owe(row) -> bool:

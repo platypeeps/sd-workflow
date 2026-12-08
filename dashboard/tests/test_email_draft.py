@@ -348,6 +348,37 @@ class TheRefusals(DraftCase):
         self.assertEqual([args["user_google_email"] for _, args in self.tools()],
                          ["operator@work.example.test", "operator@example.test"])
 
+    def test_a_sweep_filed_item_drafts_in_the_account_its_sweep_read(self):
+        """Lane review of build/sd-3311 (sd:11218). Class: a draft saved in another Gmail account than the one that
+        holds the item's source thread. A followup a realm sweep filed (`--ref <realm>-sweep:...`) came from that
+        realm's `google.accounts.<realm>.email`; its draft goes there, whatever its area says, and with that account
+        unset nothing is drafted. Personal used the notify account, which may be another address. A hand-filed
+        Personal item keeps the notify account."""
+        from sd_db import writes
+
+        writes.set_setting(self.connection, "google.accounts.personal.email", "operator@personal.example.test")
+        writes.set_setting(self.connection, "google.accounts.work.email", "operator@work.example.test")
+        waits = self.task("Waiting on the plumber", kind="followup", source="task-ref",
+                          external_id="personal-sweep:gmail-m1", fields={"area": "personal", "owed_by": "others"})
+        owes = self.task("Answer the plumber", kind="followup", source="task-ref",
+                         external_id="personal-sweep:gmail-m2")
+        moved = self.task("A work thread marked personal", kind="followup", source="task-ref",
+                          external_id="work-sweep:gmail-m3", fields={"area": "personal"})
+        hand = self.task("Answer Pat", kind="followup")
+        self.connection.commit()
+        for item in (waits, owes, moved, hand):
+            self.assertEqual(self.draft(item)[0], 200)
+        self.assertEqual([args["user_google_email"] for _, args in self.tools()],
+                         ["operator@personal.example.test", "operator@personal.example.test",
+                          "operator@work.example.test", "operator@example.test"])
+        writes.set_setting(self.connection, "google.accounts.personal.email", None)
+        self.connection.commit()
+        status, _, answer = self.draft(self.task("Waiting again", kind="followup", source="task-ref",
+                                                 external_id="personal-sweep:gmail-m4",
+                                                 fields={"area": "personal", "owed_by": "others"}))
+        self.assertEqual(status, 409, answer)
+        self.assertEqual(len(self.tools()), 4, "nothing was drafted with the sweep's account unset")
+
     def test_a_home_task_drafts_in_the_notify_account(self):
         """Lane review of build/sd-3311 (sd:11218). A task tagged with the built-in Home area drafted from the notify
         account before the realm check, and that check refused it with 409: Home keeps the notify route."""
