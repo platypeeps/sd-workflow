@@ -390,6 +390,9 @@ class TheRows(Lane, ScreenCase):
         from sd_db import workflow
         while (self.connection.execute("SELECT max(id) FROM item").fetchone()[0] or 0) < 12:
             create_item(self.connection, kind="task", title="Filler", status="planning", priority=3)
+        # A mark is for the pack and system only (sd:12792).
+        upsert_repo(self.connection, "~/repos/example/sd-workflow", managed=1)
+        self.connection.execute("UPDATE item SET repo = '~/repos/example/sd-workflow'")
         workflow.edit_item(self.connection, 12, {"hotfix": "hot"}, who="test")
         self.list([{**e, "closes": [9, "x"]} if e["item"] == 12 else e for e in self.entries()])
         rows = {(row.get("item"), row["state"]): row for row in self.doc()["lanes"][0]["rows"]}
