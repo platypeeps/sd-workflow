@@ -51,6 +51,7 @@ from typing import Any, Callable, Mapping
 
 import sd_gate_cache
 import sd_gate_receipts
+import sd_gate_slots
 import sd_lib
 import sd_tmpdisk
 
@@ -64,10 +65,11 @@ REPORT_GRACE_SECONDS = 60
 #: The tail of `sd-check`'s own stderr the receipt keeps, as `sd-check` tails each check's.
 STDERR_TAIL_CHARS = 4000
 LOCAL_BLOCK = "CLAUDE.local.md"
-#: Variables the child must not inherit from the caller: Python package selectors, forced colour,
-#: and the operator's Rust build folder, which `sd_gate_cache.cargo_target` replaces with the gate's own (sd:2493).
-DROPPED_ENVIRONMENT = ("PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV", "CONDA_PREFIX", "__PYVENV_LAUNCHER__",
-                       "FORCE_COLOR", "CLICOLOR_FORCE", "PY_COLORS", "CARGO_TARGET_DIR")
+#: Variables the child must not inherit from the caller: Python package selectors, forced colour, a speculative mark
+#: (only `speculative` sets it, in the child, sd:13046), and the operator's Rust build folder, which
+#: `sd_gate_cache.cargo_target` replaces with the gate's own (sd:2493).
+DROPPED_ENVIRONMENT = ("PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV", "CONDA_PREFIX", "__PYVENV_LAUNCHER__", "FORCE_COLOR",
+                       "CLICOLOR_FORCE", "PY_COLORS", "CARGO_TARGET_DIR", sd_gate_slots.SPECULATIVE_VARIABLE)
 #: Session variables, by name or prefix: dropped so two sessions' passes at one head bind equal (sd:1912, D1; fnm's per-shell folder, sd:2602; `jev`'s per-run id, sd:3013).
 SESSION_ENVIRONMENT = ("CLAUDECODE", "TERM_SESSION_ID", "PWD", "OLDPWD", "SHLVL", "_", "FNM_MULTISHELL_PATH", "JEV_RUN")
 SESSION_PREFIXES = ("CLAUDE_", "HERDR_", "ITERM_")
@@ -164,7 +166,7 @@ def check_in_worktree(root: pathlib.Path, head: str, *, timeout: int | None = No
                       database: pathlib.Path | None = None, run: Run | None = None,
                       environ: Mapping[str, str] | None = None, reuse: bool = True,
                       record: bool = True, slot_timeout: int = 0, only: str | None = None,
-                      handover: pathlib.Path | None = None) -> dict[str, Any]:
+                      handover: pathlib.Path | None = None, speculative: bool = False) -> dict[str, Any]:
     """`sd-check --json` in a clean detached worktree of `head`; the worktree is removed after.
 
     Returns `{"head", "status", "exit_code", "summary", "report", "stderr"}`,
@@ -182,6 +184,8 @@ def check_in_worktree(root: pathlib.Path, head: str, *, timeout: int | None = No
     `only` is `sd-check --only`: one check, which takes no base and leaves no receipt (sd:11147).
     `handover` is the lane's hand-over folder (sd:11885): a pass handed over there answers when no receipt
     does, and a pass is held for `sd_gate_receipts.hand_over`; `handover_refused` names a file that did not.
+    `speculative` queues the child's slot wait behind every other waiter (sd:13046); only the child's
+    environment carries it, so the binding, and the receipt prepare reuses, is the same as without it.
     """
     sd_gate_receipts._held = None  # a pass belongs to the gate that ran last
     timeout = timeout or sd_lib.gate_check_seconds(environ)
@@ -208,7 +212,8 @@ def check_in_worktree(root: pathlib.Path, head: str, *, timeout: int | None = No
                 return {"head": gate_git(tree, "rev-parse", "HEAD"), **answer}
             argv = check_argv(tree, own, timeout, base, slot_timeout, only)
             with sd_gate_cache.cargo_environment(root, tree, env) as child:
-                code, output, errors = (run or run_child)(argv, {**child, "TMPDIR": sd_gate_cache.check_temporary(parent)},
+                marked = {sd_gate_slots.SPECULATIVE_VARIABLE: "1"} if speculative else {}
+                code, output, errors = (run or run_child)(argv, {**child, "TMPDIR": sd_gate_cache.check_temporary(parent), **marked},
                                                           tree, timeout + slot_timeout + REPORT_GRACE_SECONDS)
             checked = gate_git(tree, "rev-parse", "HEAD")
             reading = check_reading(code, output, errors, sd_tmpdisk.low_note(parent))  # sd:11070
