@@ -1908,8 +1908,8 @@ def register(groups: Any, store: Any) -> None:
     # `fields.hotfix`: the lane puts a hot item's entry first and reuses its review across a clean main merge.
     edit.add_argument("--hotfix", choices=("hot", "super", "off"),
                       help="hot: the lane takes the item's entry next and reuses its review across a clean merge "
-                           "of main; the gate still runs. super is refused here: `sd-ship hotfix pin --item N` sets it "
-                           "once it pinned the hub. off drops the mark")
+                           "of main; the gate still runs. Pack and system items only. super is refused here: "
+                           "`sd-ship hotfix pin --item N` sets it once it pinned the hub. off drops the mark")
     # sd:10758: `fields.work_kind`, which `build._slots` reads.
     edit.add_argument("--work-kind", choices=("mechanical", "normal", "design"),
                       help="mechanical: a small, low-risk item that takes half a bundle slot; normal: a whole one; "

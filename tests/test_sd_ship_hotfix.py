@@ -60,7 +60,7 @@ class Pin(unittest.TestCase):
         self.addCleanup(self.connection.close)
         # The hub's pack checkout, the one repo-sync refreshes, is the registered row; the item's worktree is a
         # worktree of it that no row names, as a builder's is, so the origin finds the row (`registered_for`).
-        self.hub = self.tmp / "hub"
+        self.hub = self.tmp / "sd-workflow"  # a hotfix mark is for the pack and system only (sd:12792)
         git(self.repo, "worktree", "add", "-q", "--detach", str(self.hub), "main")
         upsert_repo(self.connection, str(self.hub), remote="https://github.com/example/pack.git")
         self.item = create_item(self.connection, kind="task", title="Lane fix", status="in_progress",

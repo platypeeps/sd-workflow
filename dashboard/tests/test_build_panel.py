@@ -18,7 +18,7 @@ from sd_db.writes import park_record, record_state, transition
 from support import NOW
 from test_workflow_actions import BrowserSession
 
-REPO = "/fixture/repos/alpha"
+REPO = "/fixture/repos/sd-workflow"
 IDLE = {"load": 1.0, "load_cap": 40.0, "interactive": []}
 
 
@@ -283,7 +283,7 @@ class BuildRoutes(Fixture):
             out = plan()
         self.assertEqual(out["refused"], [])
         self.assertEqual([(bundle["name"], bundle["host"], bundle["room"], bundle["beat"])
-                          for bundle in out["bundles"]], [("alpha", "", build.REPO_CAP, None), ("sat", "work", 0, 42)])
+                          for bundle in out["bundles"]], [("sd-workflow", "", build.REPO_CAP, None), ("sat", "work", 0, 42)])
 
     def test_the_plan_shows_no_room_when_the_load_was_not_read(self):
         out = builds.plan(self.connection, [self.ready()], now=NOW,
@@ -478,6 +478,14 @@ class BuildsPanel(Fixture):
         self.assertEqual([key for key in ("revision", "mark") if key in marks[report] or key in marks[broken]], [])
         plain = self.ready()
         self.assertNotIn("off_reason", builds.hotfix_marks(self.connection, {plain: [plain]})[plain])
+        # sd:12792: a lead outside the pack and system takes no mark; one already marked keeps Off.
+        upsert_repo(self.connection, "/fixture/repos/other", remote="/fixture/remote-other", managed=1)
+        other = self.item("Build me", kind="task", status="ready", repo="/fixture/repos/other")
+        marked = self.item("Build me", kind="task", status="ready", repo="/fixture/repos/other",
+                           fields={"hotfix": "hot"})
+        marks = builds.hotfix_marks(self.connection, {other: [other], marked: [marked]})
+        self.assertIn("pack and system only, not other", marks[other]["off_reason"])
+        self.assertEqual(marks[marked]["mark"], "hot")
 
     def test_only_a_run_at_a_builder_step_holds_a_builder(self):
         """pack sd:10306 review 4: a run at a lane step (checking, cleaning) released its builder slot."""
@@ -755,7 +763,7 @@ class BuildsPanel(Fixture):
         panel = self.panel(clock())
         self.assertEqual(panel["error"], "")
         self.assertEqual((panel["recent"][0]["run"], panel["recent"][0]["pull"]), (run["id"], ""))
-        self.assertEqual(panel["recent"][0]["name"], "alpha")
+        self.assertEqual(panel["recent"][0]["name"], "sd-workflow")
 
     def test_a_detached_cancelled_run_offers_no_retry_and_retry_refuses_it(self):
         """Retry or Send to builder on a removed repository's run would build where its item lives now, without the

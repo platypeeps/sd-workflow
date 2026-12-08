@@ -93,6 +93,9 @@ SUPER_BY_PIN = ("super-hotfix is set by `sd-ship hotfix pin --item N`, which che
 PINNED_AT = ": the hub is pinned at "
 #: A full commit sha, as `sd-ship hotfix pin` names the commit it pinned.
 PIN_SHA = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
+#: The repositories a mark may go on, by a repository key's last part, matched whole (`repos.short`): the
+#: design keeps hotfix to the pack and system (sd:12792). Off clears a mark anywhere.
+HOTFIX_REPOS = frozenset({"sd-workflow", "system"})
 #: `blocked_by`, the items an item waits on (pack sd:9570), kept as
 #: `item.fields.blocked_by`, a sorted list of ids. `edit_item` sets the whole
 #: set and clears it; a build reads it (`build._item`) and nothing writes on a done.
@@ -159,6 +162,13 @@ def item_area(item: Any) -> str | None:
     area = fields.get("area") if isinstance(fields, dict) else None
     return area if isinstance(area, str) and AREA_ID.fullmatch(area) else None
 
+def hotfix_scope(item: Any) -> str | None:
+    """Why an item row's repository takes no hotfix mark (`HOTFIX_REPOS`), or None."""
+    if (name := repos.short(item["repo"])) in HOTFIX_REPOS:
+        return None
+    return f"a hotfix mark is for the pack and system only, not {name or 'an item in no repository'}"
+
+
 def item_hotfix(item: Any) -> str | None:
     """An item row's hotfix mark, `hot` or `super`, or None: no mark, unreadable fields, or another value."""
     try:
@@ -169,7 +179,10 @@ def item_hotfix(item: Any) -> str | None:
     return mark if mark in HOTFIX_MARKS else None
 
 
-#: A hot entry's index among the pending entries just before its mark promoted it: Off puts it back there.
+#: The ids of the pending entries ahead of a hot entry in the order the queue would hold with no mark, just
+#: before its mark promoted it: Off puts it back behind the last of them still waiting and not hot. An anchor,
+#: not an index, which a second mark would make stale (sd:12771). An int, written before that, is an index
+#: that the next placement turns into an anchor (`_anchor_index_slots`).
 HOTFIX_SLOT = "hotfix_slot"
 #: The lane's entry keys, `sd_lane.KEY_PREFIX`: `lane:v1:<repository>:<entry id>`, one checkpoint row per change.
 LANE_PREFIX = "lane:v1:"
@@ -205,9 +218,13 @@ def place_marked(connection: sqlite3.Connection, entries: list[dict[str, Any]], 
     """Read every pending entry's hotfix mark into its `hotfix` key, then place pending `entry`.
 
     `sd_lane.add_entry` runs it on the entry it appends, and an edit of the mark, Undo's too, on the item whose
-    entry is pending (`_replace_lane_entries`), which passes the hub's enqueue `order`. A hot entry goes behind
+    entry is pending (`_replace_lane_entries`); both pass the hub's enqueue `order`. A hot entry goes behind
     the hot entries that lead (`place_hot`); one no longer hot goes back to the slot it left, or with none
     recorded among the ordinary entries by that order (`place_unmarked`). A read that fails raises."""
+    # Against the marks the queue was placed by, before this edit, and without an entry being added, which the
+    # hub has not taken yet (`order`) and no index counted.
+    _anchor_index_slots([row for row in _pending_order(entries)
+                         if row is not entry or order is None or str(row.get("id")) in order])
     pending = [row for row in entries if row.get("status") == "pending"]
     ids = sorted({item for row in pending if type(item := row.get("item")) is int})
     marks = {row["id"]: mark for row in connection.execute(
@@ -221,8 +238,8 @@ def place_marked(connection: sqlite3.Connection, entries: list[dict[str, Any]], 
     if entry not in rows:  # a running entry keeps its claim and its place
         return
     if entry.get(HOTFIX):
-        place_hot(entries, entry)
-    elif type(entry.get(HOTFIX_SLOT)) is int or (order is not None and entry.get("id") in order):
+        place_hot(entries, entry, order)
+    elif entry.get(HOTFIX_SLOT) is not None or entry.get("id") in (order or {}):
         place_unmarked(entries, entry, order or {})
 
 
@@ -242,22 +259,54 @@ def place_requeued(connection: sqlite3.Connection, repository: str, entries: lis
 
 
 def place_unmarked(entries: list[dict[str, Any]], entry: dict[str, Any], order: dict[str, int]) -> None:
-    """Move pending `entry`, no longer hot, back to the index it held before its mark (`HOTFIX_SLOT`), behind the
-    leading hot entries; with none recorded, before the first ordinary entry the hub took after it (`order`).
+    """Move pending `entry`, no longer hot, back behind the last ordinary entry still waiting of those ahead of it
+    before its mark (`_anchor`), or behind the leading hot entries when none waits.
     The pending positions stay the slots, as `place_hot` keeps them."""
     rows = _pending_order(entries)
     slots = [row.get("position") for row in rows]
+    ahead = _anchor(rows, entry, order)
+    entry.pop(HOTFIX_SLOT, None)
     rows.remove(entry)
     lead = next((index for index, row in enumerate(rows) if not row.get(HOTFIX)), len(rows))
-    if type(left := entry.pop(HOTFIX_SLOT, None)) is int:
-        at = max(lead, min(left, len(rows)))
-    else:
-        mine = order[entry["id"]]
-        at = next((index for index in range(lead, len(rows)) if not rows[index].get(HOTFIX)
-                   and order.get(str(rows[index].get("id")), mine + 1) > mine), len(rows))
+    at = max([lead, *(index + 1 for index in range(lead, len(rows))
+                      if not rows[index].get(HOTFIX) and rows[index].get("id") in ahead)])
     rows.insert(at, entry)
     for row, slot in zip(rows, slots, strict=True):
         row["position"] = slot
+
+
+def _anchor(rows: list[dict[str, Any]], entry: dict[str, Any], order: dict[str, int]) -> list[Any]:
+    """The ids of the entries ahead of `entry` before its mark: the anchor its mark saved (`HOTFIX_SLOT`, an
+    index turned into one by `_anchor_index_slots`), or with none, as a mark saved before slots holds nothing,
+    the pending entries the hub took before it (`order`)."""
+    if type(ahead := entry.get(HOTFIX_SLOT)) is list:
+        return ahead
+    if (mine := order.get(str(entry.get("id")))) is None:
+        return []
+    return [row.get("id") for row in rows if order.get(str(row.get("id")), mine) < mine]
+
+
+def _anchor_index_slots(rows: list[dict[str, Any]]) -> None:
+    """Save each pending row's slot saved as an index as an anchor: the rows ahead of it in the queue with every
+    mark undone. The hot rows lead in the order their marks were saved, so the marks are undone newest first:
+    each row goes back to its index in the queue as it then stands, which is the queue its index counted; one
+    that holds an anchor goes behind the last of it. Read once, at the first placement after the upgrade, so no
+    later mark makes the index stale (sd:12771)."""
+    # ponytail: an entry that left the queue, or a move, since a mark leaves its index one place off; nothing
+    # records either, and only marks saved before the anchor hold an index.
+    if not any(type(row.get(HOTFIX_SLOT)) is int for row in rows):
+        return
+    unmarked = list(rows)
+    for row in reversed([row for row in rows if row.get(HOTFIX)]):
+        if type(slot := row.get(HOTFIX_SLOT)) is int:
+            unmarked.remove(row)
+            unmarked.insert(max(0, slot), row)
+        elif type(slot) is list:
+            unmarked.remove(row)
+            unmarked.insert(max([0, *(at + 1 for at, held in enumerate(unmarked) if held.get("id") in slot)]), row)
+    for row in rows:
+        if type(row.get(HOTFIX_SLOT)) is int:
+            row[HOTFIX_SLOT] = [held.get("id") for held in unmarked[:unmarked.index(row)]]
 
 
 def _pending_order(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -265,15 +314,31 @@ def _pending_order(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
                   key=lambda row: (int(row.get("position") or 0), str(row.get("id"))))
 
 
-def place_hot(entries: list[dict[str, Any]], entry: dict[str, Any]) -> None:
+def _unmarked_order(rows: list[dict[str, Any]], entry: dict[str, Any], order: dict[str, int]) -> list[dict[str, Any]]:
+    """The pending `rows` as they would stand with no mark but `entry`'s own read as none: each other hot row
+    behind the last of its anchor (`_anchor`) in the order so far, in its lead order."""
+    unmarked = [row for row in rows if row is entry or not row.get(HOTFIX)]
+    for row in rows:
+        if row is entry or not row.get(HOTFIX):
+            continue
+        ahead = _anchor(rows, row, order)
+        unmarked.insert(max([0, *(index + 1 for index, held in enumerate(unmarked) if held.get("id") in ahead)]),
+                        row)
+    return unmarked
+
+
+def place_hot(entries: list[dict[str, Any]], entry: dict[str, Any], order: dict[str, int] | None = None) -> None:
     """Move pending `entry` behind the hot entries that lead the pending ones, keeping their positions as slots.
 
     The pending entries are reordered among their own positions, as `sd_lane.move` does; finished and running
     ones keep theirs. A hot entry an operator moved down no longer leads, so a later one goes ahead of it. The
-    first promotion records the index the entry left (`HOTFIX_SLOT`); a later one keeps it."""
+    first promotion records the ordinary entries ahead of it (`HOTFIX_SLOT`), with the other hot entries read
+    by `order` where they hold no anchor; a later one keeps the slot."""
     rows = _pending_order(entries)
     slots = [row.get("position") for row in rows]
-    entry.setdefault(HOTFIX_SLOT, rows.index(entry))
+    if type(entry.get(HOTFIX_SLOT)) not in (list, int):
+        unmarked = _unmarked_order(rows, entry, order or {})
+        entry[HOTFIX_SLOT] = [row.get("id") for row in unmarked[:unmarked.index(entry)]]
     rows.remove(entry)
     lead = next((index for index, row in enumerate(rows) if not row.get(HOTFIX)), len(rows))
     rows.insert(lead, entry)
@@ -1019,6 +1084,8 @@ def _hotfix(item: int, row: Any, values: dict, *, who: str,
     wanted = None if wanted == "off" else wanted
     if fields.get(HOTFIX) == wanted:
         return values, None  # no change: no write, no note, the revision holds
+    if wanted is not None and (scope := hotfix_scope({"repo": values.get("repo", row["repo"])})):
+        raise WorkflowError(f"item {item}: {scope}")
     if wanted is None:
         del fields[HOTFIX]
     else:
