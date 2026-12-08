@@ -106,6 +106,7 @@ def routine_of(connection, dirs, name: str) -> dict | None:
     from pathlib import Path
 
     from sd_db import records
+    from sd_db.reads import item_notes
     from sd_db.workflow import MissingItem, WorkflowError
 
     path = next((Path(folder) / f"{name}.job" for folder in dirs if (Path(folder) / f"{name}.job").is_file()), None)
@@ -131,8 +132,9 @@ def routine_of(connection, dirs, name: str) -> dict | None:
     routine = named[0]
     try:
         row = records.get_row(connection, kind="routine", title=routine)
-        notes = connection.execute("SELECT timestamp, body FROM note WHERE item = ? AND kind = 'comment' ORDER BY id DESC",
-                                   (row["id"],)).fetchall()
+        # Newest first; the library reads them (criterion 12: no SQL in the dashboard).
+        notes = sorted((note for note in item_notes(connection, row["id"]) if note["kind"] == "comment"),
+                       key=lambda note: note["id"], reverse=True)
     except MissingItem as failure:
         return {"name": routine, "error": f"{failure}: the job reads no row; add it with `sd store import sys.routine "
                                           f"<folder>` or `sd store add sys.routine {routine} --body-file <file>`"}

@@ -563,7 +563,7 @@ function human(schedule) {
   };
   const reopen = (o, body, why) => { keep(o.routine.item, { body, why }); return load(); };
   const editRoutine = (o, values) => {
-    // The field is raw: what was typed is the body. A textarea turns CR LF and CR into LF, so the stored body is
+    // The field is verbatim: what was typed is the body. A textarea turns CR LF and CR into LF, so the stored body is
     // compared after the same step: an untouched confirm posts nothing (sd:11887 review).
     const r = o.routine, body = values?.body ?? '';
     // A still-rendered button and the palette call run() without `when`: the save itself refuses a second (lane review).
@@ -695,7 +695,7 @@ function human(schedule) {
         executes: true, primary: () => false, when: routineReady,
         cli: o => `no sd verb: the dashboard writes sd:${o.routine?.item}'s body (records.edit_row); sd store get sys.routine ${o.routine?.name} --field body reads it`,
         sends: o => `POST /api/items/${o.routine?.item} {body, revision}`,
-        fields: o => [{ name: 'body', label: `${o.routine?.name || o.job} prompt`, required: true, multiline: true, raw: true, rows: 16,
+        fields: o => [{ name: 'body', label: `${o.routine?.name || o.job} prompt`, required: true, multiline: true, verbatim: true, rows: 16,
           value: draft(o)?.body ?? (o.routine?.body || ''), check: v => o.routine ? tooLarge(o.routine, v) : '' }],
         consequence: o => `${draft(o)?.why ? `${draft(o).why} ` : ''}Replaces the prompt ${o.job} runs from its next run on. The text it replaces stays in Routine history.`,
         run: (o, values) => editRoutine(o, values) },

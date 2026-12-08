@@ -496,8 +496,8 @@ function shellRun(c, o) {
   if (off !== true) { OUT.toasts.push({ msg: 'off: ' + off }); return; }
   // ON_CONFIRM(c, o) is what happens while the dialog is open: the shell's confirm resolves later, so the row can be gone.
   if (c.risk === 'confirm' || c.fields || asksFirst(c, o)) { OUT.confirms.push(c.id); if (typeof ON_CONFIRM === 'function') ON_CONFIRM(c, o); }
-  // A raw field (Edit routine's prompt, sd:11887) keeps what was typed, as shell.js's confirm does; required still trims.
-  var v = c.fields ? Object.fromEntries(c.fields(o).map(f => { var t = String((f.name in FIELD_VALUES ? FIELD_VALUES[f.name] : f.value) || ''); return [f.name, f.raw ? t : t.trim()]; })) : undefined;
+  // A verbatim field (Edit routine's prompt, sd:11887) keeps what was typed, as shell.js's confirm does; required still trims.
+  var v = c.fields ? Object.fromEntries(c.fields(o).map(f => { var t = String((f.name in FIELD_VALUES ? FIELD_VALUES[f.name] : f.value) || ''); return [f.name, f.verbatim ? t : t.trim()]; })) : undefined;
   var checked = c.fields ? c.fields(o).map(f => f.check ? f.check(v[f.name]) : '').find(Boolean) : '';
   if (checked) { OUT.toasts.push({ msg: 'not run: ' + checked }); return; }
   if (c.fields && c.fields(o).some(f => f.required && !v[f.name].trim())) { OUT.toasts.push({ msg: 'not run: OK is off until ' + c.fields(o).filter(f => f.required && !v[f.name].trim()).map(f => f.label).join(', ') + ' is typed' }); return; }
@@ -874,13 +874,13 @@ OUT.form = confirmDlg.html; close('yes'); OUT.result = await p;""")
         self.assertIn('<textarea class="cap-in" id="cf-body" name="body" rows="16" spellcheck="false">\nx</textarea>', out["form"])
 
     def test_a_raw_field_keeps_what_was_typed_and_a_blank_one_keeps_ok_off(self):
-        """sd:11887: a routine's prompt is Markdown, where leading spaces make a code block; its field is raw, untrimmed.
+        """sd:11887: a routine's prompt is Markdown, where leading spaces make a code block; its field is verbatim, untrimmed.
         Required still means more than white space."""
         out = self.confirm("""inputs.body = { value: '    Print this example.\\n', tagName: 'TEXTAREA' };
-const p = confirmAction({ title: 'Edit routine: digest?', fields: [{ name: 'body', label: 'Prompt', multiline: true, raw: true, required: true, value: 'x' }] });
+const p = confirmAction({ title: 'Edit routine: digest?', fields: [{ name: 'body', label: 'Prompt', multiline: true, verbatim: true, required: true, value: 'x' }] });
 close('yes'); OUT.result = await p;
 inputs.body = { value: '   ', tagName: 'TEXTAREA' };
-const q = confirmAction({ title: 'Edit routine: digest?', fields: [{ name: 'body', label: 'Prompt', multiline: true, raw: true, required: true, value: 'x' }] });
+const q = confirmAction({ title: 'Edit routine: digest?', fields: [{ name: 'body', label: 'Prompt', multiline: true, verbatim: true, required: true, value: 'x' }] });
 OUT.off = yes.disabled; close('yes'); OUT.blank = await q;""")
         self.assertEqual(out["result"], {"yes": True, "from": None, "values": {"body": "    Print this example.\n"}})
         self.assertTrue(out["off"])
@@ -893,12 +893,12 @@ OUT.off = yes.disabled; close('yes'); OUT.blank = await q;""")
         for value in ("\n# Digest\n", "\n\nTwo blank lines first\n", "a & b <c> &amp; &lt; \"q\" 'q'",
                       "</textarea><b>x</b>", "    indented\n\ttabbed\n", "trailing   \n\n", "", "x"):
             with self.subTest(value=value):
-                self.assertEqual(textarea_value({"name": "body", "label": "Prompt", "multiline": True, "raw": True,
+                self.assertEqual(textarea_value({"name": "body", "label": "Prompt", "multiline": True, "verbatim": True,
                                                  "value": value}), value)
 
     def test_a_drawn_textarea_turns_cr_into_lf_and_nul_into_a_replacement(self):
         """The two changes the parser makes that drawing cannot undo; health.js's Edit routine handles each."""
-        field = {"name": "body", "label": "Prompt", "multiline": True, "raw": True}
+        field = {"name": "body", "label": "Prompt", "multiline": True, "verbatim": True}
         self.assertEqual(textarea_value({**field, "value": "a\r\nb\rc\n"}), "a\nb\nc\n")
         self.assertEqual(textarea_value({**field, "value": "a\u0000b"}), "a\ufffdb")
 
@@ -906,7 +906,7 @@ OUT.off = yes.disabled; close('yes'); OUT.blank = await q;""")
         """sd:11887 round 3: a prompt past the server's limit is refused in the dialog, which stays open with the reason
         and the text; OK on it runs nothing."""
         out = self.confirm("""inputs.body = { value: 'short', tagName: 'TEXTAREA' };
-const p = confirmAction({ title: 'Edit routine: digest?', fields: [{ name: 'body', label: 'Prompt', multiline: true, raw: true, value: 'short',
+const p = confirmAction({ title: 'Edit routine: digest?', fields: [{ name: 'body', label: 'Prompt', multiline: true, verbatim: true, value: 'short',
   check: v => v.length > 8 ? `${v.length} characters; the limit is 8` : '' }] });
 OUT.form = confirmDlg.html; OUT.steps = [[yes.disabled, checked.textContent]];
 inputs.body.value = 'much too long'; (L.input || []).forEach(f => f({})); OUT.steps.push([yes.disabled, checked.textContent]);

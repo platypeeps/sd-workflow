@@ -898,8 +898,8 @@
         ${line({}) ? html`<div class="cli"><code id="confirm-cli">${line({})}</code></div>` : ''}
         <div class="actions"><button class="btn quiet" value="no" formnovalidate data-cancel>${keep}</button><button class="btn${danger ? ' danger' : ''}" value="yes">${ok}</button></div></form>`);
       const f = confirmDlg.querySelector('form'), yes = f.querySelector('[value="yes"]');
-      // A raw field keeps what was typed (sd:11887): a routine's prompt is Markdown, where an indent is a code block.
-      const values = () => Object.fromEntries(fields.map(x => { const v = f.elements[x.name].value; return [x.name, x.raw ? v : v.trim()]; }));
+      // A verbatim field keeps what was typed (sd:11887): a routine's prompt is Markdown, where an indent is a code block.
+      const values = () => Object.fromEntries(fields.map(x => { const v = f.elements[x.name].value; return [x.name, x.verbatim ? v : v.trim()]; }));
       // A field's check(value) answers why its value cannot be sent ('' when it can): OK stays off and the dialog stays
       // open with the reason and the text (a routine's prompt past the server's limit, sd:11887).
       const why = () => fields.map(x => x.check ? x.check(values()[x.name]) : '').find(Boolean) || '';

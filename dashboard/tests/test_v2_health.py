@@ -3067,7 +3067,7 @@ FIELD_VALUES = { body: '# Digest v3' }; OUT.gets = []; shellRun(c, o); await flu
         self.assertTrue(out["R"]["cli"].startswith("no sd verb:"), out["R"]["cli"])
         self.assertEqual(out["R"]["off"], "this job's prompt names no routine")
         self.assertEqual(out["confirms"], ["routine.edit"])
-        # The field is raw: the body posted is what was typed (lead review of dac344067).
+        # The field is verbatim: the body posted is what was typed (lead review of dac344067).
         self.assertEqual([post[:2] for post in out["posts"]], [[f"/api/items/{item}", {"revision": revision, "body": "# Digest v3"}]])
         self.assertEqual([t[0] for t in out["toasts"]], ["Routine saved · daily-digest"])
         self.assertIn("/api/health/jobs", out["gets"])
@@ -3083,17 +3083,17 @@ shellRun(c, o); await flush(); FIELD_VALUES = { body: 'other' }; shellRun(c, o);
 
     def test_edit_routine_keeps_an_indented_body_as_typed(self):
         """Lead review of dac344067: the dialog trimmed the prompt, so confirming an unchanged body that opens with a
-        Markdown code block posted it without its indent. The field is raw: unchanged posts nothing, an edit keeps it."""
+        Markdown code block posted it without its indent. The field is verbatim: unchanged posts nothing, an edit keeps it."""
         item = self.routine(body="    Print this example.\n")
         revision = records.get_row(self.connection, item)["revision"]
         jobs = self.backend({"digest": self.PROMPT})
         doc = {**self.run_doc(), "schedules": health_page.schedules(self.connection, jobs, NOW)}
         answer = ("ANSWER = (path, body) => HEALTH_READ(path) ? HEALTH(path) : path === '/api/items/" + str(item)
                   + "' ? [200, { item: {}, revision: 'r2' }] : [404, { error: 'no answer' }];\n")
-        out = self.run_page(answer + """const c = cmd('routine.edit'), o = C.get('cron:digest'); R.raw = c.fields(o)[0].raw;
+        out = self.run_page(answer + """const c = cmd('routine.edit'), o = C.get('cron:digest'); R.verbatim = c.fields(o)[0].verbatim;
 shellRun(c, o); await flush(); FIELD_VALUES = { body: '    Print this example twice.\\n' }; shellRun(c, o); await flush();""",
                             doc, view="jobs")
-        self.assertIs(out["R"]["raw"], True)
+        self.assertIs(out["R"]["verbatim"], True)
         self.assertEqual(out["toasts"][0][0], "digest not changed: the body is the same")
         self.assertEqual([post[:2] for post in out["posts"]],
                          [[f"/api/items/{item}", {"revision": revision, "body": "    Print this example twice.\n"}]])
