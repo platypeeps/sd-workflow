@@ -45,7 +45,7 @@
   // /api/tasks rows become the reference's task shape: p is priority, repo the short label v1 shows, key the id.
   const shape = r => ({ id: r.id, key: String(r.id), title: r.title, repo: r.repo || 'no repo', repo_path: r.repo_path, p: r.priority, due: r.due,
     status: r.status, since: r.status_since, kind: r.kind, urgent: !!r.urgent, urgentOtherwise: !!r.urgent_otherwise, build: r.build, landing: !!r.landing, age: r.age, recurrence: r.recurrence, anchor: r.recurrence_anchor ?? null, lead: r.recurrence_lead ?? null, opensOn: r.opens_on ?? null, scheduled: !!r.scheduled, nextDue: r.next_due ?? null, revision: r.revision, allowed: r.allowed, edit: r.edit, run: r.run, parked: r.parked ?? null, split_held: !!r.split_held, park_builds: !!r.park_builds,
-    base: r.base ?? null, stage: r.stage ?? null, score: r.score ?? null, area: r.area ?? null, area_set: !!r.area_set, hotfix: r.hotfix ?? 'off', hotfixOff: r.hotfix_off ?? null, realm: r.realm ?? null, issueTargets: r.issue_targets ?? null, issueLink: r.issue_link ?? null, advisory: !!r.advisory, real: true });
+    base: r.base ?? null, stage: r.stage ?? null, score: r.score ?? null, area: r.area ?? null, area_set: !!r.area_set, hotfix: r.hotfix ?? 'off', hotfixOff: r.hotfix_off ?? null, realm: r.realm ?? null, issueTargets: r.issue_targets ?? null, issueLink: r.issue_link ?? null, advisory: !!r.advisory, machine: !!r.machine, real: true });
   const label = t => `#${t.id}`;
   // `fields.hotfix` of an item readback, as `workflow.item_hotfix` reads it: hot or super, else off.
   const hotfixOf = fields => { try { const f = JSON.parse(fields || '{}'); return f && (f.hotfix === 'hot' || f.hotfix === 'super') ? f.hotfix : 'off'; } catch (_) { return 'off'; } };
