@@ -219,8 +219,8 @@ def start(connection, item: int, *, expected_revision: str, who: str):
 
 
 #: The realms whose items draft in the notify account (`notes_screen.workspace`), as before the review of
-#: build/sd-3311: Personal and HOA. Every other realm drafts in its own account or not at all.
-NOTIFY_REALMS = ("personal", "hoa")
+#: build/sd-3311: Personal, HOA and the built-in Home area. Every other realm drafts in its own account or not at all.
+NOTIFY_REALMS = ("personal", "hoa", "home")
 
 
 def _realm_account(connection, row) -> tuple[str | None, str, str]:

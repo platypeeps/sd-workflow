@@ -348,6 +348,15 @@ class TheRefusals(DraftCase):
         self.assertEqual([args["user_google_email"] for _, args in self.tools()],
                          ["operator@work.example.test", "operator@example.test"])
 
+    def test_a_home_task_drafts_in_the_notify_account(self):
+        """Lane review of build/sd-3311 (sd:11218). A task tagged with the built-in Home area drafted from the notify
+        account before the realm check, and that check refused it with 409: Home keeps the notify route."""
+        item = self.task("Flush the water heater", fields={"area": "home"})
+        self.connection.commit()
+        status, _, answer = self.draft(item)
+        self.assertEqual(status, 200, answer)
+        self.assertEqual([args["user_google_email"] for _, args in self.tools()], ["operator@example.test"])
+
     def test_a_second_click_from_the_same_page_is_stale_and_drafts_nothing(self):
         item = self.task()
         revision = self.revision(item)
