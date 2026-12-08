@@ -1229,7 +1229,10 @@ def sweep(connection, *, git: Collection[str] = ("git",), hosts: Collection[str 
             entry["lead"] = row["item"]
     removed = []
     for work, entry in paths_.items():
-        if entry["keep"]:
+        # A run row that names no repository (early fleet runs, some plugin builds) cannot be put back or
+        # removed through its checkout: leave its tree. paths.expand(None) raised on every tick (health
+        # 2026-12-07), and no queued build started.
+        if entry["keep"] or not entry["repo"]:
             continue
         repo = str(paths.expand(entry["repo"]))
         try:
