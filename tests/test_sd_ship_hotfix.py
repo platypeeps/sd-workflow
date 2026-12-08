@@ -12,7 +12,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-from sd_db import connect, create_item, initialise, workflow
+from sd_db import connect, create_item, initialise, upsert_repo, workflow
 from sd_db.database import Patient
 
 from tests.clean_env import clean_environment
@@ -56,7 +56,9 @@ class Pin(unittest.TestCase):
         initialise(self.database)
         self.connection = Patient(connect(self.database))  # as `sd-ship` holds it
         self.addCleanup(self.connection.close)
-        self.item = create_item(self.connection, kind="task", title="Lane fix", status="in_progress")
+        upsert_repo(self.connection, str(self.repo), remote="https://github.com/example/pack.git")
+        self.item = create_item(self.connection, kind="task", title="Lane fix", status="in_progress",
+                                repo=str(self.repo))
         self.environ = {"XDG_STATE_HOME": str(self.tmp / "state"), "HOME": str(self.tmp)}
         self.calls: list[tuple] = []
         self.record_for: tuple[str, int] | None = None  # what the fake refresh writes; None writes nothing
@@ -202,7 +204,7 @@ class Pin(unittest.TestCase):
     def test_an_item_the_mark_would_refuse_refuses_before_any_check_or_pin(self):
         """Every row the super mark refuses is refused before the hub moves, so no pin is left locking out the
         intended one: a kind with its own editing workflow, and fields that do not read as an object."""
-        idea = create_item(self.connection, kind="idea", title="Lane idea", status="planning")
+        idea = create_item(self.connection, kind="idea", title="Lane idea", status="planning", repo=str(self.repo))
         for item, said in ((idea, "idea items use their own editing workflow"),
                            (self.item, "has unreadable fields")):
             if item == self.item:
@@ -212,6 +214,22 @@ class Pin(unittest.TestCase):
                 sd_ship_hotfix.pin(self.connection, item, self.database, self.environ)
             self.assertIn(said, str(caught.exception))
             self.assertIn("nothing moved", str(caught.exception))
+        self.assertEqual(self.calls, [], "no review, gate or refresh ran")
+
+    def test_an_item_of_another_repository_refuses_before_any_check_or_pin(self):
+        """The item must belong to the pinned checkout's repository, as `sd-ship` asks of `--item` elsewhere: a pin
+        for another repository's item would mark it super while the hub runs this branch."""
+        other = self.tmp / "other"
+        upsert_repo(self.connection, str(other), remote="https://github.com/example/other.git")
+        foreign = create_item(self.connection, kind="task", title="Other fix", status="in_progress", repo=str(other))
+        loose = create_item(self.connection, kind="task", title="No repo", status="in_progress")
+        for item, said in ((foreign, "belongs to example/other, not example/pack"),
+                           (loose, "registered repository")):
+            with self.subTest(item=item), self.assertRaises(Refusal) as caught:
+                sd_ship_hotfix.pin(self.connection, item, self.database, self.environ)
+            self.assertIn(said, str(caught.exception))
+            self.assertIn("nothing moved", str(caught.exception))
+            self.assertIsNone(workflow.item_hotfix(workflow.item_state(self.connection, item)["item"]))
         self.assertEqual(self.calls, [], "no review, gate or refresh ran")
 
     def test_another_repository_a_done_item_and_a_detached_head_refuse(self):

@@ -5,7 +5,7 @@ worktree, on its branch. It reads the head once and binds every step to that
 sha, so a branch that moves meanwhile changes nothing it checks or pins:
 
 1. the checkout is the pack this `sd-ship` runs from: only the pack is pinned;
-   the item is open and takes the super mark (`refuse_unmarkable`, a dry run
+   the item is open, belongs to that repository, and takes the super mark (`refuse_unmarkable`, a dry run
    of the real edit), asked here and again just before step 5;
 2. the head changes no `lib/sd_db` `.py` or `.sql` file against origin/main:
    a schema move cannot be undone by moving the checkout back, and a hub on
@@ -45,7 +45,7 @@ from typing import Any, Mapping
 import sd_gate_run
 import sd_lib
 import sd_ship_review
-from sd_ship_remote import Refusal
+from sd_ship_remote import Refusal, slug
 
 BIN = pathlib.Path(__file__).resolve().parent
 BASE = "main"
@@ -125,7 +125,28 @@ class DryRun(Exception):
     """Ends `refuse_unmarkable`'s transaction, so the edit it tried is rolled back."""
 
 
-def refuse_unmarkable(connection: Any, item: Any, head: str, who: str) -> None:
+def refuse_foreign(connection: Any, item: int, repository: str) -> None:
+    """Refuse unless `item` belongs to `repository`, the pinned checkout's, as `sd-ship` asks of every `--item`
+    (`ship.identity`, `foreign_item`): a pin for another repository's item would mark it super while the hub runs
+    a branch that does not deliver it, and its lane entry would never return the pin."""
+    from sd_db import ship  # noqa: PLC0415 -- imported by `sd-ship` before this runs
+    from sd_db.workflow import WorkflowError  # noqa: PLC0415
+
+    try:
+        remote = ship.identity(connection, item)["repo"]["remote"] or ""
+    except WorkflowError as error:
+        raise refuse(f"sd:{item} cannot be pinned: {error}; nothing moved",
+                     "Register the item's repository, or name the pack's item the branch delivers.") from None
+    try:
+        theirs = slug(remote)
+    except Refusal:
+        theirs = remote or "no github.com remote"
+    if theirs != repository:
+        raise refuse(f"item repository does not match this checkout's origin: sd:{item} belongs to {theirs}, "
+                     f"not {repository}; nothing moved", "Name the pack's item the branch delivers.")
+
+
+def refuse_unmarkable(connection: Any, item: Any, head: str, who: str, repository: str) -> None:
     """Refuse unless the super mark would be written on `item` now; nothing is written.
 
     The mark comes after the hub moves, and a pin for an item it refuses would stand until its return, refusing
@@ -140,6 +161,7 @@ def refuse_unmarkable(connection: Any, item: Any, head: str, who: str) -> None:
         item) else None
     why = "it names no item" if row is None else "it is done" if row["status"] == "done" else None
     if why is None:
+        refuse_foreign(connection, item, repository)
         try:
             with transaction(connection):
                 workflow.edit_item(connection, item, {workflow.HOTFIX: "super"}, who=who, pinned=head)
@@ -228,9 +250,9 @@ def pin(connection: Any, item: Any, database: pathlib.Path, environ: Mapping[str
         raise refuse(f"the user's name does not read ({error!r}), and the mark's note names it; nothing moved",
                      "Run it as a user the system names.") from None
     root, repository, branch, head = pin_subject()
-    refuse_unmarkable(connection, item, head, who)
+    refuse_unmarkable(connection, item, head, who, repository)
     why, summary = pin_prerequisites(connection, root, repository, branch, head, database)
-    refuse_unmarkable(connection, item, head, who)  # the gate may have run for long: the item is read again
+    refuse_unmarkable(connection, item, head, who, repository)  # the gate may have run for long: the item is read again
     record = pin_hub(head, item, environ)
     try:
         state = workflow.edit_item(connection, item, {workflow.HOTFIX: "super"}, who=who, pinned=head)
