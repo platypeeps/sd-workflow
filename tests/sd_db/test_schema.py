@@ -596,7 +596,7 @@ class TheHandParkField(SchemaCase):
         notes = [tuple(row) for row in raw.execute("SELECT * FROM note ORDER BY id")]
         raw.close()
         self.assertEqual(self.migrate_through(self.VERSION).applied, [self.VERSION])
-        connection = sqlite3.connect(self.path)  # 55: `connect` wants 57, which moves the hand park
+        connection = sqlite3.connect(self.path)  # 55: `connect` wants the latest; 57 moves the hand park
         self.addCleanup(connection.close)
         held = self.HELD
         self.assertEqual(self._hand_parks(connection), [
@@ -630,7 +630,7 @@ class TheHandParkField(SchemaCase):
             (self.P, None, None, [(None, self.BLOCKED), ("retention", "Parked: planning, never run, untouched for 60 days")]))
         comments += ["retention", "retention"]
         self.migrate_through(self.VERSION)
-        connection = sqlite3.connect(self.path)  # 55: `connect` wants 57, which moves the hand park
+        connection = sqlite3.connect(self.path)  # 55: `connect` wants the latest; 57 moves the hand park
         self.addCleanup(connection.close)
         self.assertEqual(self._hand_parks(connection), [None] * len(comments))
 
@@ -693,7 +693,7 @@ class TheNoteKindAction(SchemaCase):
     def test_every_followup_note_becomes_an_action_and_nothing_else_moves(self):
         self._at_fifty_five()
         self.assertEqual(self.migrate_through(self.VERSION).applied, [self.VERSION])
-        migrate(self.path)  # the library opens only the latest schema
+        migrate(self.path)  # the later files: the library opens only the latest schema
         connection = connect(self.path, write=True)
         self.addCleanup(connection.close)
         self.assertEqual([tuple(row) for row in connection.execute(
@@ -770,6 +770,46 @@ class TheNoteKindAction(SchemaCase):
         self.addCleanup(raw.close)
         self.assertEqual((schema_version(raw), raw.execute(
             "SELECT count(*) FROM note WHERE kind = 'followup'").fetchone()[0]), (self.VERSION - 1, 2))
+
+
+class TheFallbackRank(SchemaCase):
+    """Migration 58 (sd:12212): `provider.fallback_rank`, after sd:11275's 57,
+    `057_item_status_parked`. A store at 57 takes this file alone, every
+    provider row keeps its values with no fallback rank, and the reverse
+    returns 57."""
+
+    VERSION = 58
+
+    def _at_fifty_seven(self):
+        self.migrate_through(self.VERSION - 1)
+        raw = sqlite3.connect(self.path)
+        raw.execute("INSERT INTO provider (name, enabled, reason, author_rank, reviewer_rank) "
+                    "VALUES ('codex', 1, NULL, 2, 1)")
+        raw.commit()
+        raw.close()
+
+    def test_a_store_at_fifty_seven_takes_this_file_alone(self):
+        self.assertEqual((SCHEMA_VERSION, dict(schema_module.migrations())[self.VERSION].name),
+                         (self.VERSION, "058_provider_fallback_rank.sql"))
+        self._at_fifty_seven()
+        self.assertEqual(migrate(self.path).applied, [self.VERSION])
+        connection = connect(self.path, write=True)
+        self.addCleanup(connection.close)
+        self.assertEqual([tuple(row) for row in connection.execute(
+            "SELECT name, enabled, reason, author_rank, reviewer_rank, fallback_rank FROM provider")],
+            [("codex", 1, None, 2, 1, None)])
+        self.assertIn("parked", connection.execute(
+            "SELECT sql FROM sqlite_master WHERE name = 'item'").fetchone()[0])
+
+    def test_the_reverse_returns_fifty_seven(self):
+        self._at_fifty_seven()
+        self.migrate_through(self.VERSION)
+        text = dict(schema_module.migrations())[self.VERSION].read_text(encoding="utf-8")
+        raw = sqlite3.connect(self.path, isolation_level=None)
+        self.addCleanup(raw.close)
+        raw.executescript("\n".join(line[4:] for line in text.splitlines() if line.startswith("--   ")))
+        self.assertEqual(schema_version(raw), self.VERSION - 1)
+        self.assertNotIn("fallback_rank", [row[1] for row in raw.execute("PRAGMA table_info(provider)")])
 
 
 class TheConnection(SchemaCase):

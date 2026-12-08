@@ -27,6 +27,7 @@ from .reads import (
     _parse,
     _unparked_clause,
     backlog_items,
+    lane_reviewers,
     open_notes,
     repo_in,
     scheduled_clause,
@@ -435,8 +436,39 @@ def issues(connection: sqlite3.Connection, *, repos: Iterable[str | None]) -> li
         "ORDER BY last_seen DESC, id DESC", list(by_slug)).fetchall()
     found = [{"id": row["number"], "repo": by_slug[row["repo"].lower()], "status": "open",
               "why": "needs you" if row["reason"] in MINE else "", "title": row["title"], "url": row["url"],
-              "at": row["last_seen"]} for row in rows]
+              "at": row["last_seen"], "ref": f"github:{row['repo']}#{row['number']}".lower()} for row in rows]
     return sorted(found, key=lambda row: not row["why"])
+
+
+def fold_issues(connection: sqlite3.Connection, found: dict, shown: dict[str, int | None]) -> None:
+    """sd:12224: an issue an open item shown above is filed under (`--ref github:<owner>/<repo>#N`) is that item's row.
+
+    `shown` names each section the view prints and how many of its rows, None for all: a row past that cut, or in a
+    section the view never prints, names no issue (review of sd:12224). The issue leaves `found["issues"]` and every
+    printed row of the item names it, `aura#832 · <title>`; an issue whose item is done or not printed stays listed.
+    The header count follows the list.
+    """
+    refs = {row["ref"]: row for row in found.get("issues") or []}
+    if not refs:
+        return
+    linked = {row["id"]: str(row["external_id"]).lower() for row in connection.execute(
+        "SELECT id, external_id FROM item WHERE source = 'task-ref' AND status != 'done' "
+        f"AND lower(external_id) IN ({', '.join('?' for _ in refs)})", list(refs))}
+    named = set()
+    for key, rows in found.items():
+        if key == "issues" or key not in shown or not isinstance(rows, list):
+            continue
+        for row in rows[:shown[key]]:
+            ref = linked.get(row.get("id")) if isinstance(row, dict) else None
+            if ref and row.get("title") is not None:
+                slug, _, number = ref.removeprefix("github:").partition("#")
+                tag = f"{slug.rpartition('/')[2]}#{number} · "
+                if not str(row["title"]).startswith(tag):  # one row dict can sit in two sections
+                    row["title"] = tag + str(row["title"])
+                named.add(ref)
+    found["issues"] = [row for row in found["issues"] if row["ref"] not in named]
+    if "issues" in found.get("summary", {}):
+        found["summary"]["issues"] = len(found["issues"])
 
 
 def _gate(gate: Any) -> dict | None:
@@ -525,6 +557,7 @@ def landing(connection: sqlite3.Connection, *, repos: Iterable[str | None] | Non
             place = places[repository] = places.get(repository, 0) + 1
         found.append({"id": entry.get("item"), "repo": keys.get(repository.lower()), "entry": entry["id"],
                       "repository": repository, "status": entry.get("status"), "step": entry.get("step"),
+                      "reviewers": lane_reviewers(entry),
                       "place": place, "since": entry.get("started_at") or entry["queued_at"],
                       "title": row["title"] if row is not None else entry.get("title", ""),
                       # A prepared entry waits on its merge: what the item waits on, which Blocked leaves to this
@@ -568,8 +601,9 @@ def queues(connection: sqlite3.Connection, *, repos: Iterable[str | None] | None
                "since": row["since"]} for row in built]
     entries = (lane if lane is not None else landing(connection, repos=keep))["entries"]
     found += [{"queue": "lane", "id": entry["id"], "repo": entry["repo"], "title": entry["title"],
-               "status": entry["status"], "detail": entry.get("why") or entry.get("step") or "-",
-               "since": entry["since"],
+               "status": entry["status"], "since": entry["since"],
+               "detail": " · ".join(part for part in (entry.get("why") or entry.get("step") or "-",
+                                                      entry.get("reviewers")) if part),
                "place": entry["place"]} for entry in entries]
     return found
 

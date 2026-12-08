@@ -233,6 +233,17 @@ class TheTaskReview(AdversarialCase):
         # Nothing lands in the reviewed checkout: no result file and no .gitignore line.
         self.assertEqual(git(self.work, "status", "--porcelain", "--ignored"), "")
 
+    def test_a_design_path_outside_the_items_checkout_is_not_read(self):
+        """Round-cap ruling on build/sd-3023: a design from another repository would be quoted under this one's review
+        consent, so a path outside the item's checkout is named, not read."""
+        other = Path(self.tmp.name) / "other-repo" / "design.md"
+        other.parent.mkdir(parents=True)
+        other.write_text("# private plan\n")
+        item = self.task(body={"text": "Make it."}, path=str(other))
+        found = adversarial._resolve_task(self.connection, item)
+        self.assertEqual(found["sets"]["DESIGN_PATH"], "none")
+        self.assertIn("outside the checkout, not read", found["input"])
+
     def test_the_setting_rows_name_the_model_and_effort(self):
         """sd:5109: the adversarial.model and adversarial.effort rows, not <config>/adversarial-gate/.env."""
         (self.config / "adversarial-gate").mkdir(parents=True)
@@ -292,7 +303,7 @@ class TheOutcome(AdversarialCase):
         item, done = self.filed()
         found = review.read(self.connection, done["batches"][0])
         self.assertEqual((found["header"]["queue"], found["header"]["source"]),
-                         ("adversarial", f"local-adversarial-gate; brief {done['brief']}"))
+                         ("adversarial", f"{self.work.name}@local-adversarial-gate; brief {done['brief']}"))
         self.assertEqual(found["item"]["repo"], self.key)
         self.assertEqual(found["item"]["title"],
                          f"Adversarial review of task {item}: pick the recommendations to file as tasks")
@@ -343,6 +354,13 @@ class TheOutcome(AdversarialCase):
         self.assertIn(f"- Review batches: sd:{home} ({self.key}), sd:{away} ({other_key}); approve a question there "
                       f"to file its task, reject it to drop it", text)
         self.assertIn(f"- Repo: {other_key}", text)
+        # Review at 091e67f2b: the batch filed under `other` carries its material's source checkout, and Suggest reads
+        # the consent of both before it sends a row of it.
+        from sd_dashboard import review_suggest
+
+        filed = review.read(self.connection, away)
+        self.assertTrue(filed["header"]["source"].startswith(f"{self.work.name}@"), filed["header"]["source"])
+        self.assertIn(str(self.work), review_suggest.sources(self.connection, filed, filed["questions"][0]))
         question = review.read(self.connection, away)["questions"][0]
         ruled = review.rule(self.connection, away, question["note"], "Approve",
                             expected_revision=workflow.item_state(self.connection, away)["revision"], who="operator")
