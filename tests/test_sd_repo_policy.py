@@ -164,7 +164,8 @@ class Policy(unittest.TestCase):
                     written = None
                 self.assertEqual(written, read)
         self.assertEqual(sd_repo_policy.preset_problems("policy.owner.example", {"merge": "auto"}),
-                         ["policy.owner.example holds merge; a preset holds only commit_convention (sd:11412)"])
+                         ["policy.owner.example holds merge; a preset holds only commit_convention, issues, "
+                          "issues_scope, merge_method, runtime_data, test (sd:11412)"])
 
     def test_the_issues_scope_key_takes_all_or_mine(self):
         """pack sd:7672: `issues_scope` sits beside `issues` and governs what intake lists."""
