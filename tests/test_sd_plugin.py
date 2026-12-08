@@ -1866,6 +1866,29 @@ class LifecycleTests(PluginFixture):
         self.assertIn("deleted 1 settings for bb", removed.stdout)
         self.assertEqual(self.config()["plugins"], [])
 
+    def test_a_later_registration_of_a_kept_prefix_never_deletes_the_earlier_one_s_settings(self) -> None:
+        """Lane review of sd:12211, 15:01 MST: alpha (aa) was removed with its settings kept; a different
+        checkout whose manifest also says aa registered, and its remove with `y` deleted alpha's kept
+        value. A setting belongs to the registration that wrote it, not to whoever holds its prefix now."""
+        self.registered()
+        self.with_file_key()
+        kept = self.run_in("plugin", "remove", "aa", stdin="n\n")
+        self.assertEqual(kept.returncode, 0, kept.stderr)
+        gamma = self.tmp / "gamma"
+        self.manifest(gamma, {"prefix": "aa", "interface": 1, "config": ConfigTests.DECLARED})
+        self.assertEqual(self.run_sd("plugin", "add", str(gamma)).returncode, 0)
+        self.assertEqual(self.run_sd("config", "set", "aa.google_account", "gamma").returncode, 0)
+        removed = self.run_in("plugin", "remove", "aa", stdin="y\n")
+        self.assertEqual(removed.returncode, 0, removed.stderr)
+        self.assertIn("deleted 1 settings for aa", removed.stdout)
+        self.assertIn("remove keeps aa.drive_writing_folder: another registration wrote it", removed.stderr)
+        self.assertEqual(self.config()["config"], {"aa": {"drive_writing_folder": "mine"}})
+        # Alpha's own registration, back at the same root, still owns and deletes it.
+        self.assertEqual(self.run_sd("plugin", "add", str(self.alpha)).returncode, 0)
+        again = self.run_in("plugin", "remove", "aa", stdin="y\n")
+        self.assertIn("deleted 1 settings for aa", again.stdout)
+        self.assertNotIn("config", self.config())
+
     def test_remove_keeps_the_settings_of_a_registration_with_no_recorded_prefix(self) -> None:
         """A root registered before `add` recorded its prefix names none, so `remove` deletes nothing."""
         self.registered()
