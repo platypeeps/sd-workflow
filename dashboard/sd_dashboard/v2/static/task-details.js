@@ -627,7 +627,8 @@
     function renderDetails() {
       const t = byKey(selected()), el = host.details;
       if (!t) { detKey = null; put(el, html`<p class="note">${host.empty?.() || 'Select a task to see its fields and moves.'}</p>`); return; }
-      const [dt] = dueText(t), act = C.bar(t.key), gone = !live(t.key);
+      // sd:12696: the status field reads as the card and row do: a Landing task shows Landing, not Blocked.
+      const [dt] = dueText(t), act = C.bar(t.key), gone = !live(t.key), st = shown(t);
       // build (sd:3439): status, priority, due, repo and quadrant are fields; a change writes at once (fieldChange below).
       const off = gone ? 'this task was not read again after the change' : EDITABLE(t) ? '' : noEdit(t);
       const dis = off ? html` disabled aria-describedby="det-off"` : '';
@@ -645,7 +646,7 @@
           <dt>Id${hint('Id', 'The item\'s number in the workflow database; every sd command names the item by it.')}</dt><dd>#${t.id}</dd>
           <dt><label for="det-title">Title</label>${hint('Title', 'The name lists, the board and briefs show for this item.')}</dt><dd><input id="det-title" class="fld" value="${t.title}" required${dis}></dd>
           <dt><label for="det-status">Status</label>${hint('Status', 'Where the work stands; a status this item cannot move to is off, with its reason.')}</dt><dd><select id="det-status" class="fld"${gone ? html` disabled aria-describedby="det-off"` : ''}>${STATUSES.map(([s, name]) => { const L = legal(t, s);
-            return html`<option value="${s}"${s === t.status ? html` selected` : L.ok ? '' : html` disabled title="${L.reason}"`}>${name}</option>`; })}${SLABEL[t.status] ? '' : html`<option value="${t.status}" selected disabled>${slabel(t.status)}</option>`}</select></dd>
+            return html`<option value="${s}"${s === st ? html` selected` : L.ok ? '' : html` disabled title="${L.reason}"`}>${name}</option>`; })}${SLABEL[st] ? '' : html`<option value="${st}" selected disabled>${slabel(st)}</option>`}</select></dd>
           ${kindField(t, gone)}
           <dt><label for="det-p">Priority</label>${hint('Priority', 'P1 is the most important and P4 the least; P1 and P2 count as important.')}</dt><dd><select id="det-p" class="fld"${dis}>${t.p ? '' : html`<option value="" selected>not recorded</option>`}${[1, 2, 3, 4].map(n => html`<option value="${n}"${t.p === n ? html` selected` : ''}>P${n}</option>`)}</select></dd>
           <dt><label for="det-due">Due</label>${hint('Due', 'The date the work is due; a date within 7 days makes the item urgent.')}</dt><dd><input id="det-due" class="fld" type="date" value="${String(t.due || '')}"${dis}>${t.due || t.overdue ? html` <span class="why">${t.due ? dt : 'overdue · date not recorded'}</span>` : ''}</dd>

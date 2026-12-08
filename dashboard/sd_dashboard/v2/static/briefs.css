@@ -104,3 +104,5 @@
 @media (forced-colors: active) {
   .track .tick, .track .fail { fill: CanvasText; }
 }
+/* sd:11229: a new brief's mark, in the gutter its row's glyph held. */
+.ledger .new-mark { font-size: var(--text-2xs); font-weight: 600; letter-spacing: .02em; color: var(--color-accent); }
