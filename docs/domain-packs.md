@@ -46,8 +46,10 @@ Two consequences worth knowing before you go looking for a re-register verb:
   dropped silently.
 - **A root already registered refuses** (`source:bin/sd::add`), as does a prefix
   another root holds. A root leaves with `sd plugin remove`, which keeps a
-  setting the core reads and a prefix another root names. It keeps the
-  workflow database's rows too: another machine may register the plugin.
+  setting the core reads and a prefix another root names. It deletes only
+  the settings of the prefix the root registered with, as `add` recorded it
+  in `plugin_prefixes`. It keeps the workflow database's rows too: another
+  machine may register the plugin.
 
 ## The manifest
 

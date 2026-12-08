@@ -1810,7 +1810,8 @@ class LifecycleTests(PluginFixture):
         removed = self.run_in("plugin", "remove", str(self.beta), stdin="y\n")
         self.assertEqual(removed.returncode, 0, removed.stderr)
         self.assertNotIn("[y/N]", removed.stderr)
-        self.assertIn(f"keeps the settings for aa: {self.alpha} names that prefix too", removed.stderr)
+        # It registered as bb, so it owns bb's settings alone (lane review of sd:12211).
+        self.assertIn(f"{self.beta} registered as bb and its manifest names aa now", removed.stderr)
         self.assertEqual(self.settings_row("aa.google_account"), "alias")
         self.assertEqual(self.config()["plugins"], [str(self.alpha)])
 
@@ -1834,6 +1835,32 @@ class LifecycleTests(PluginFixture):
         self.assertEqual(again.returncode, 1, again.stdout)
         self.assertIn("its prefix changed from 'bb' to 'cc'", again.stderr)
         self.assertEqual(self.head(), old)
+
+    def test_remove_keeps_settings_a_removed_plugin_kept_under_the_prefix_it_now_names(self) -> None:
+        """Lane review of sd:12211: aa was removed with its settings kept; beta, registered as bb, then
+        named aa in its manifest, and its remove deleted aa's kept keys. A registration owns the settings of
+        the prefix it registered with, not the one its manifest names now."""
+        self.registered()
+        self.write_config({**self.config(), "config": {"aa": {"drive_writing_folder": "kept"},
+                                                       "bb": {"drive_writing_folder": "beta's"}}})
+        kept = self.run_in("plugin", "remove", "aa", stdin="n\n")
+        self.assertEqual(kept.returncode, 0, kept.stderr)
+        self.manifest(self.beta, {"prefix": "aa", "interface": 1, "config": ConfigTests.DECLARED})
+        removed = self.run_in("plugin", "remove", str(self.beta), stdin="y\n")
+        self.assertEqual(removed.returncode, 0, removed.stderr)
+        self.assertEqual(self.config().get("config"), {"aa": {"drive_writing_folder": "kept"}})
+        self.assertIn("deleted 1 settings for bb", removed.stdout)
+        self.assertEqual(self.config()["plugins"], [])
+
+    def test_remove_keeps_the_settings_of_a_registration_with_no_recorded_prefix(self) -> None:
+        """A root registered before `add` recorded its prefix names none, so `remove` deletes nothing."""
+        self.registered()
+        self.write_config({"plugins": [str(self.alpha)], "config": {"aa": {"drive_writing_folder": "mine"}}})
+        removed = self.run_in("plugin", "remove", "aa", stdin="y\n")
+        self.assertEqual(removed.returncode, 0, removed.stderr)
+        self.assertNotIn("[y/N]", removed.stderr)
+        self.assertIn("no prefix recorded", removed.stderr)
+        self.assertEqual(self.config(), {"plugins": [], "config": {"aa": {"drive_writing_folder": "mine"}}})
 
     def test_remove_keeps_settings_while_another_registered_root_does_not_read(self) -> None:
         """Review of sd:12087, last round: a root whose manifest does not read names no prefix, so it may own
@@ -1870,13 +1897,14 @@ class LifecycleTests(PluginFixture):
         self.assertEqual(self.head(), old)
 
     def test_remove_names_no_settings_for_a_prefix_add_would_refuse(self) -> None:
-        """Review of sd:12087: a manifest edited after `add` to a reserved or malformed prefix reached the
-        settings selectors: `sd` named the core's rows and `%` every row. Such a prefix names no settings."""
+        """Review of sd:12087: a reserved or malformed prefix reached the settings selectors: `sd` named the
+        core's rows and `%` every row. Such a prefix names no settings, even one the config records."""
         self.with_rows()
         self.assertEqual(self.run_sd("config", "set", "sd.hub_name", "hub").returncode, 0)
         for prefix in ("sd", "%"):
             with self.subTest(prefix=prefix):
-                self.write_config({**self.config(), "plugins": [str(self.alpha), str(self.beta)]})
+                self.write_config({**self.config(), "plugins": [str(self.alpha), str(self.beta)],
+                                   "plugin_prefixes": {str(self.alpha): "aa", str(self.beta): prefix}})
                 self.manifest(self.beta, {"prefix": prefix, "interface": 1})
                 removed = self.run_in("plugin", "remove", str(self.beta), stdin="y\n")
                 self.assertEqual(removed.returncode, 0, removed.stderr)

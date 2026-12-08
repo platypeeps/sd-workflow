@@ -855,6 +855,17 @@ def registry(config: dict[str, object]) -> list[str]:
     return [str(p) for p in plugins]
 
 
+#: Root -> the prefix it registered with: the settings a remove may delete are that prefix's, not the
+#: one its manifest names now (lane review of sd:12211). `add` writes it, `remove` drops it.
+PREFIXES_KEY = "plugin_prefixes"
+
+
+def recorded_prefixes(config: dict[str, object]) -> dict[str, str]:
+    """Each registered root's prefix at `add`; a value that is not a string names none."""
+    held = config.get(PREFIXES_KEY)
+    return {str(k): v for k, v in held.items() if isinstance(v, str)} if isinstance(held, dict) else {}
+
+
 #: How long a scan waits for a plugin root to answer on a quiet machine (sd:2540).
 ROOT_READ_SECONDS = 5.0
 
@@ -1012,6 +1023,7 @@ def add(args: argparse.Namespace) -> int:
     validate_workflow(manifest, kinds, store)
 
     config["plugins"] = sorted({*roots, plugin_root})
+    config[PREFIXES_KEY] = {**recorded_prefixes(config), plugin_root: prefix}
     write_config(config, config_path)
     print(f"registered {prefix} from {plugin_root}")
     return 0
@@ -1652,37 +1664,48 @@ def setting_keys(prefix: str) -> list[str]:
 
 
 def removable_settings(entry: dict[str, object], entries: list[dict[str, object]],
-                       config: dict[str, object]) -> tuple[bool, dict[str, object]]:
-    """Whether `entry`'s prefix names settings of its own, and the `config.<prefix>` keys `remove` may delete;
+                       config: dict[str, object]) -> tuple[str | None, dict[str, object]]:
+    """The prefix whose settings `entry` owns, or None, and the `config.<prefix>` keys `remove` may delete;
     it says what it keeps. It reads no database: the remove's write must not wait on the hub (review of sd:12211).
 
-    Review of sd:12087: the prefix is read from the manifest now, which may
-    have changed since `add`. A prefix another registered root names, or a
-    key the core reads, is not this plugin's to delete.
+    Lane review of sd:12211: a registration owns the prefix it registered
+    with, as `add` recorded it; the manifest's prefix now may be one a removed
+    plugin kept settings under. A prefix another registered root names, now
+    or at its `add`, or a key the core reads, is not this plugin's to delete.
     """
 
-    root, prefix = str(entry["root"]), entry.get("prefix")
-    if not isinstance(prefix, str):
+    root, named = str(entry["root"]), entry.get("prefix")
+    if not isinstance(named, str):
         print(f"sd: {root}'s manifest does not read, so no settings can be named for it", file=sys.stderr)
-        return False, {}
+        return None, {}
+    recorded = recorded_prefixes(config)
+    prefix = recorded.get(root)
+    if prefix is None:
+        print(f"sd: {root} has no prefix recorded from its `add`, so remove keeps the settings for {named}",
+              file=sys.stderr)
+        return None, {}
+    if prefix != named:
+        print(f"sd: {root} registered as {prefix} and its manifest names {named} now; remove names {prefix}'s "
+              f"settings alone", file=sys.stderr)
     if not PREFIX_PATTERN.fullmatch(prefix) or prefix in RESERVED_PREFIXES:
         # As `add` refuses it: `sd` would name the core's rows, and `%` every row.
         print(f"sd: {root}'s prefix {prefix!r} is not a plugin prefix, so it names no settings", file=sys.stderr)
-        return False, {}
+        return None, {}
     silent = next((str(e["root"]) for e in entries if e is not entry and not isinstance(e.get("prefix"), str)), None)
     if silent:
         # As `registered` refuses for `add`: a root that names no prefix may own this one.
         print(f"sd: {root} keeps the settings for {prefix}: {silent} does not read, so it may own that prefix; "
               f"remove or repair it first", file=sys.stderr)
-        return False, {}
-    sharer = next((str(e["root"]) for e in entries if e is not entry and e.get("prefix") == prefix), None)
+        return None, {}
+    sharer = next((str(e["root"]) for e in entries if e is not entry
+                   and prefix in (e.get("prefix"), recorded.get(str(e["root"])))), None)
     if sharer:
         print(f"sd: {root} keeps the settings for {prefix}: {sharer} names that prefix too", file=sys.stderr)
-        return False, {}
+        return None, {}
     for key in sorted(k for k in CORE_SETTINGS if k.startswith(f"{prefix}.")):
         print(f"sd: remove keeps {key}: the core dashboard reads it", file=sys.stderr)
     filed = {k: v for k, v in settings(config, prefix).items() if f"{prefix}.{k}" not in CORE_SETTINGS}
-    return True, filed
+    return prefix, filed
 
 
 def shared_rows(prefix: str) -> list[str] | str:
@@ -1720,12 +1743,18 @@ def plugin_remove(args: argparse.Namespace) -> int:
     config_path = sd_lib.machine_config_path()
     entries = described(registry(sd_lib.machine_config(config_path)))
     entry = resolve_plugin(args.name, entries)
-    root, prefix = str(entry["root"]), entry.get("prefix")
+    root = str(entry["root"])
     owned, filed = removable_settings(entry, entries, sd_lib.machine_config(config_path))
+    prefix = owned or entry.get("prefix")
     count = len(filed)
     delete = bool(count) and asked(f"delete {count} settings for {prefix} from this machine's config?")
     config = sd_lib.machine_config(config_path)
     config["plugins"] = [r for r in registry(config) if r != root]
+    kept_prefixes = {k: v for k, v in recorded_prefixes(config).items() if k != root}
+    if kept_prefixes:
+        config[PREFIXES_KEY] = kept_prefixes
+    else:
+        config.pop(PREFIXES_KEY, None)
     held = config.get(SETTINGS_KEY)
     if delete and filed and isinstance(held, dict) and isinstance(held.get(prefix), dict):
         kept = {k: v for k, v in held[prefix].items() if k not in filed}
@@ -1736,7 +1765,7 @@ def plugin_remove(args: argparse.Namespace) -> int:
             config.pop(SETTINGS_KEY, None)
     write_config(config, config_path)
     print(f"removed {prefix or root} ({root}); its checkout stays on disk")
-    removed_settings(root, prefix, count=count, delete=delete, owned=owned)
+    removed_settings(root, prefix, count=count, delete=delete, owned=owned is not None)
     print(RESTART)
     return 0
 
