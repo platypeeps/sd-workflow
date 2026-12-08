@@ -1676,6 +1676,9 @@ def queue_again(connection, items: list[int], *, who: str, finding: str = "",
                     # A removed repository's run (sd:2581) has no old work to resume: Retry refuses it, so a fresh
                     # Build (lane review of sd:12519).
                     and not _detached(state["run"])
+                    # Its items moved to another repository since: the claim refuses the old work, so a fresh
+                    # Build where they read now (sd:13070).
+                    and _in_work_repo(connection, lead, state["status"], retry=item)
                     and not _undesigned(connection, item)
                     # A lead with a newer build (its design run queued its code row) owns the lead; Retry
                     # refuses, so the member builds fresh (lead review of build/sd-2933).

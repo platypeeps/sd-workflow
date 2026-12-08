@@ -2191,6 +2191,21 @@ class Reap(Case):
         self.assertEqual(len(queued), 1)
         self.assertNotIn(queued[0]["id"], old, "a fresh press, not Retry of the old repository's bundle")
 
+    def test_build_by_item_builds_fresh_after_its_ended_bundle_moved_repository(self):
+        """sd:13070: a bundle ran and ended; its items then moved to another repository, with no newer press.
+        Build read the old bundle as the newest row and retried it in the old repository, which the claim then
+        blocked ('item moved; Build it again there'), so no press ever built it where it reads now."""
+        build.write(self.db, self.bundle["id"], step="building")
+        row = build.run(self.db, build.reap(self.db, now=self.stale())[0]["retry"])
+        build.reap(self.db, now=later(row["created_at"], build.STALE_SECONDS + 1))
+        old = {member["id"] for member in build.run(self.db, row["id"])["members"]}
+        for item in self.items:
+            self.db.execute("UPDATE item SET repo = ? WHERE id = ?", (B, item))
+        queued = build.queue_again(self.db, [self.items[1]], who="operator")
+        self.assertEqual(len(queued), 1)
+        self.assertNotIn(queued[0]["id"], old, "a fresh press, not Retry of the old repository's bundle")
+        self.assertEqual((queued[0]["item"], queued[0]["status"]), (self.items[1], "queued"))
+
     def test_build_by_item_builds_fresh_when_its_bundles_lead_moved_to_another_repository(self):
         """Class pass, review round 15 of sd:9788: Build of member B read its older bundle past B's cancelled press,
         checking B's repository alone; the lead's item had moved away, so the claim refused the lead for its repository
