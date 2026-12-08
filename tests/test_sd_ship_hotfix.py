@@ -134,6 +134,17 @@ class Pin(unittest.TestCase):
         self.refused("changes the sd_db build")
         self.assertEqual(self.calls, [])
 
+    def test_a_head_behind_main_refuses_before_any_check(self):
+        """Pinning a head that lacks main's newer commits would roll the hub back past fixes that landed."""
+        git(self.repo, "checkout", "-q", "main")
+        (self.repo / "NOTES.md").write_text("a landed lane fix\n")
+        git(self.repo, "add", "NOTES.md")
+        git(self.repo, "commit", "-q", "-m", "fix: landed on main")
+        git(self.repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+        git(self.repo, "checkout", "-q", "topic")
+        self.refused("does not hold origin/main")
+        self.assertEqual(self.calls, [])
+
     def test_a_refused_or_stopped_refresh_marks_nothing(self):
         self.synced = (1, "!!! refused: --to: the hotfix pin of sd:9 at abc is live")
         self.assertIn("hotfix pin of sd:9", str(self.refused("exited 1")))

@@ -219,6 +219,11 @@ def pin_subject() -> tuple[pathlib.Path, str, str, str]:
 def pin_prerequisites(connection: Any, root: pathlib.Path, repository: str, branch: str, head: str,
                   database: pathlib.Path) -> tuple[str, Any]:
     """Why the review covers `head`, and the gate's summary; refused at the first that does not hold."""
+    held = subprocess.run(["git", "merge-base", "--is-ancestor", f"refs/remotes/origin/{BASE}", head],
+                          cwd=root, capture_output=True, text=True, check=False)
+    if held.returncode != 0:  # the hub runs main: a head without it would roll back fixes that landed
+        raise refuse(f"{head[:12]} does not hold origin/{BASE}: pinning it would roll the hub back",
+                     f"Merge origin/{BASE} into the branch, review the new head, then pin again.")
     compared = subprocess.run(["git", "diff", "--quiet", f"refs/remotes/origin/{BASE}", head, "--", *SD_DB_BUILD],
                               cwd=root, capture_output=True, text=True, check=False)
     if compared.returncode == 1:
