@@ -1085,6 +1085,10 @@ class DispositionTests(unittest.TestCase):
         self.assertEqual([entry["head"] for entry in state["passes"]], [self.head], "no pass is spent")
         self.assertEqual((state["reviewed_head"], state["review_carry_forward"]["from"]), (head, self.head))
         self.assertEqual(state["review_clearance"]["kind"], "adjudicated")
+        # sd:12765: the carry covers the review only; the gate ran at the merge head itself.
+        check = state["review_carry_forward"].get("check") or {}
+        self.assertEqual((check.get("head"), check.get("status")), (head, "pass"),
+                         "a rebuttal carry published a head with the old head's gate receipt")
         pull = self.remote.pull(result["pull_request"]["number"])
         pull.checks = [{**row, "head_sha": head} for row in pull.checks]
         self.assertEqual(self.merge()["phase"], "merged")
@@ -1112,21 +1116,110 @@ class DispositionTests(unittest.TestCase):
         self.assertEqual(len(state["passes"]), 2, "the catch-up head is reviewed again")
 
     def test_a_recorded_carry_whose_rebuttal_then_fails_is_reviewed_again(self):
-        """The second instance of the :643 class: a carry saved before its gate stopped, read by the next
-        prepare, whose rebuttal test now fails there. The carry is dropped and the head reviewed again."""
+        """The second instance of the :643 class: a carry recorded by an earlier prepare, read by the next one,
+        whose rebuttal test now fails there. The carry is dropped and the head reviewed again. sd:12765: the
+        carry is recorded by the real path, with its own gate at the head (held check, failing rebuttal)."""
+        flag, test = self.failing_rebuttal()
+        self.saved_carry(test, gated=True)
+        flag.write_text("x")
+        with contextlib.suppress(ship.Refusal):  # the fresh review's verdict is the fixture's, not this test's
+            self.prepare()
+        state = self.operation().state
+        self.assertIsNone(state.get("review_carry_forward"), "the failed rebuttal's carry is dropped")
+        self.assertEqual(len(state["passes"]), 2, "the carried head is reviewed again")
+
+    #: A gate that ran and failed, as `adjudicated_check` reports one.
+    FAILED_GATE = {"status": "fail", "exit_code": 1, "detail": "a test failed", "checks": None,
+                   "summary": "sd-check fail"}
+
+    def saved_carry(self, test=None, *, gated: bool) -> str:
+        """A rebuttal carry a finished prepare saved, at the head it reached. `gated` False drops its gate check:
+        the record a prepare before sd:12765 left, which names no gate of that head."""
+        self.rebutted_outside_the_branch(test)
+        self.remote.commit_on("main", "unrelated\n\nAuthored-with: human", files={"lib/other.txt": "main\n"})
+        with patch.object(ship, "review_process", side_effect=AssertionError("re-reviewed after the rebuttal")):
+            self.assertEqual(self.prepare("--catch-up")["phase"], "ready_to_send")
+        head, operation = fixture._git(self.root, "rev-parse", "HEAD"), self.operation()
+        check = operation.state["review_carry_forward"]["check"]
+        self.assertEqual((check["head"], check["status"]), (head, "pass"))
+        if not gated:
+            del operation.state["review_carry_forward"]["check"]
+            operation.save()
+        return head
+
+    def gate_spy(self, **mock):
+        """A patch of the one gate run a carry makes: passed through, or answered as `mock` says."""
+        return patch.object(sd_ship_review, "adjudicated_check",
+                            **(mock or {"wraps": sd_ship_review.adjudicated_check}))
+
+    def failing_rebuttal(self):
+        """A rebuttal test that fails once the returned flag file exists."""
         flag = self.directory / "reproduced"
         script = f"import pathlib, sys; sys.exit(pathlib.Path({str(flag)!r}).exists())"
-        self.rebutted_outside_the_branch([sys.executable, "-c", script])
-        self.remote.commit_on("main", "unrelated\n\nAuthored-with: human", files={"lib/other.txt": "main\n"})
-        def failed_gate(operation, head, *, run):  # the real one records its failed check, then refuses
-            operation.save(adjudicated_gate={"head": head, "status": "fail"})
-            raise ship.Refusal("fixture gate failure")
+        return flag, [sys.executable, "-c", script]
 
-        with patch.object(sd_ship_review.SharedReview, "adjudicated_gate", failed_gate), \
-                self.assertRaises(ship.Refusal):
-            self.prepare("--catch-up")
-        self.assertIsNotNone(self.operation().state.get("review_carry_forward"), "the carry is recorded")
+    # sd:12765, the saved-carry matrix: gate check of the head (held, missing) by rebuttal (holds, fails), and
+    # the gate the missing check runs (passes, fails). `recorded_carry_whose_rebuttal_then_fails` above is the
+    # held check with a failing rebuttal.
+
+    def test_a_saved_gated_carry_whose_rebuttal_holds_runs_no_gate_and_no_review(self):
+        """Held check, rebuttal holds: the next prepare reuses the carry; the gate at this head already passed."""
+        head = self.saved_carry(gated=True)
+        with patch.object(ship, "review_process", side_effect=AssertionError("re-reviewed the recorded carry")), \
+                self.gate_spy() as gate:
+            self.assertEqual(self.prepare()["phase"], "ready_to_send")
+        self.assertEqual(gate.call_count, 0, "a carry that holds its head's gate ran it again")
+        self.assertEqual(self.operation().state["review_carry_forward"]["check"]["head"], head)
+
+    def test_a_rebuttal_carry_recorded_without_a_gate_runs_it_on_the_next_prepare(self):
+        """Missing check, gate passes, rebuttal holds: the next prepare runs the gate at the head and keeps the
+        carry, rather than drop it and spend a review pass."""
+        head = self.saved_carry(gated=False)
+        with patch.object(ship, "review_process", side_effect=AssertionError("re-reviewed the recorded carry")), \
+                self.gate_spy() as gate:
+            self.assertEqual(self.prepare()["phase"], "ready_to_send")
+        self.assertEqual([call.args[1] for call in gate.call_args_list], [head])
+        state = self.operation().state
+        self.assertEqual([entry["head"] for entry in state["passes"]], [self.head], "no pass is spent")
+        self.assertEqual(state["review_carry_forward"]["check"]["head"], head)
+        self.assertEqual(state["review_clearance"]["kind"], "adjudicated")
+
+    def test_a_saved_carry_with_no_gate_and_a_failing_rebuttal_is_gated_then_reviewed_again(self):
+        """Missing check, gate passes, rebuttal fails (review of sd:12765, round 2): the gate runs at the head
+        first, then the failed rebuttal drops the carry and the head is reviewed again. No carry stays recorded,
+        gated or not."""
+        flag, test = self.failing_rebuttal()
+        head = self.saved_carry(test, gated=False)
         flag.write_text("x")
+        with self.gate_spy() as gate, contextlib.suppress(ship.Refusal):  # the fresh review's verdict is the fixture's
+            self.prepare()
+        self.assertEqual(gate.call_args_list[0].args[1], head, "the saved carry's head was never gated")
+        state = self.operation().state
+        self.assertIsNone(state.get("review_carry_forward"), "the failed rebuttal's carry is dropped")
+        self.assertEqual(len(state["passes"]), 2, "the carried head is reviewed again")
+
+    def test_a_saved_carry_whose_missing_gate_fails_refuses_and_clears_nothing(self):
+        """Missing check, gate fails, rebuttal holds or fails: prepare refuses on the gate before the rebuttal is
+        read. The carry stays as it was, no pass is spent, and merge refuses it. Once the gate passes, the
+        rebuttal decides: one that fails drops the carry."""
+        flag, test = self.failing_rebuttal()
+        head = self.saved_carry(test, gated=False)
+        before = self.operation().state
+        for rebuttal_fails in (False, True):
+            if rebuttal_fails:
+                flag.write_text("x")
+            with self.subTest(rebuttal_fails=rebuttal_fails):
+                with self.gate_spy(return_value=self.FAILED_GATE) as gate, \
+                        patch.object(ship, "review_process", side_effect=AssertionError("a failed gate spent a pass")), \
+                        self.assertRaisesRegex(ship.Refusal, "gate failed at .* the carry's head") as caught:
+                    self.prepare()
+                self.assertEqual(caught.exception.workflow["blocker"]["code"], "gate_failed")
+                self.assertEqual([call.args[1] for call in gate.call_args_list], [head])
+                state = self.operation().state
+                self.assertEqual((state["passes"], state["reviewed_head"], state["review_carry_forward"]),
+                                 (before["passes"], head, before["review_carry_forward"]))
+                with self.assertRaisesRegex(ship.Refusal, "no gate passed at"):
+                    self.merge()
         with contextlib.suppress(ship.Refusal):
             self.prepare()
         state = self.operation().state
@@ -1196,6 +1289,71 @@ class DispositionTests(unittest.TestCase):
             text = text.replace(before, after)
         provider.write_text(text)
         self.remote.commit_on("main", "far\n\nAuthored-with: human", files={"far/away.txt": "main\n"})
+
+    def findings_reviewed(self, *summaries, verdicts=()):
+        """The fixture reviewer reports the fixture's blocker on src.py once per summary, and `verdicts`."""
+        one = {"path": "src.py", "line": 1, "severity": "high", "instances": ["src.py:1"],
+               "family": "correctness", "evidence": "python3 src.py: Traceback"}
+        found = {"type": "result", "subtype": "success",
+                 "structured_output": {"findings": [{**one, "summary": text} for text in summaries],
+                                       "verdicts": list(verdicts)}}
+        (self.programs / "review-fixture").write_text(
+            "#!/usr/bin/env python3\nprint(" + repr(json.dumps(found)) + ")\n")
+
+    def test_matched_rebuttals_carry_and_only_the_new_finding_blocks(self):
+        """sd:12740: one new blocker beside two rebutted repeats failed the whole carry, so the lead ruled
+        each repeat again. The repeats carry; the refusal names the new finding alone, and a rebuttal
+        of it records the whole proposal, the two carried rows filled in."""
+        self.findings_reviewed("fixture repeat one", "fixture repeat two")
+        with self.assertRaises(ship.Refusal):
+            self.prepare()
+        self.head = fixture._git(self.root, "rev-parse", "HEAD")
+        self.proposal_file = self.directory / "dispositions.json"
+        self.accepted()
+        self.findings_reviewed("fixture repeat one", "fixture new finding", "fixture repeat two")
+        self.remote.commit_on("main", "far\n\nAuthored-with: human", files={"far/away.txt": "main\n"})
+        with self.assertRaises(ship.Refusal) as caught:
+            self.prepare("--catch-up")
+        self.head = fixture._git(self.root, "rev-parse", "HEAD")
+        message, details = str(caught.exception), caught.exception.details
+        self.assertIn("fixture new finding", message)
+        self.assertNotIn("fixture repeat", message)
+        self.assertIn("2 carried", message)
+        # Review of sd:12740: the dashboard binds Reject and enqueue to the refusal's digests and rows,
+        # which must be the template's, every blocking row, or it reads the review as run again.
+        template = json.loads(self.command().stdout)["proposal"]["findings"]
+        self.assertEqual(details["finding_digests"], [row["finding_digest"] for row in template])
+        self.assertEqual(len(details["findings"]), len(template))
+        self.assertEqual([row["response_disposition"] for row in template][::2], ["rebutted", "rebutted"])
+        result = self.command("--reject", details["finding_digests"][1], "the new one is wrong")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        rows = self.carried_proposal()["findings"]
+        self.assertEqual([row["response_disposition"] for row in rows], ["rebutted"] * 3)
+        self.assertEqual([row["reason"].startswith("Carried from the review of") for row in rows],
+                         [True, False, True])
+        self.assertEqual(self.prepare()["phase"], "ready_to_send")
+
+    def test_a_rebuttal_carries_past_a_pass_whose_own_blocker_was_fixed(self):
+        """sd:12741: pass 2 blocked on a new finding beside the rebutted repeat and was fixed, not ruled, so
+        no proposal answered it; pass 3 repeats the rebutted finding alone. The newest accepted proposal,
+        bound to pass 1, still answers it, so the rebuttal carries and no ruling is asked."""
+        self.findings_reviewed("fixture repeat one")
+        with self.assertRaises(ship.Refusal):
+            self.prepare()
+        self.head = fixture._git(self.root, "rev-parse", "HEAD")
+        self.proposal_file = self.directory / "dispositions.json"
+        self.accepted()
+        self.findings_reviewed("fixture repeat one", "fixture new finding")
+        self.remote.commit_on("main", "far\n\nAuthored-with: human", files={"far/away.txt": "main\n"})
+        with self.assertRaises(ship.Refusal):
+            self.prepare("--catch-up")
+        self.findings_reviewed("fixture repeat one", verdicts=[
+            {"id": "B2", "verdict": "fixed", "evidence": "src.py:1 now guards it"}])
+        self.remote.commit_on("main", "far again\n\nAuthored-with: human", files={"far/again.txt": "main\n"})
+        self.assertEqual(self.prepare("--catch-up")["phase"], "ready_to_send")
+        self.assertEqual(len(self.operation().state["passes"]), 3)
+        [row] = self.carried_proposal()["findings"]
+        self.assertTrue(row["reason"].startswith(f"Carried from the review of {self.head[:12]}"), row["reason"])
 
     def test_a_rejection_does_not_carry_to_a_finding_at_another_line(self):
         """sd:12739 review round 3: the cited file is unchanged, so another line is another place in the
@@ -1529,6 +1687,21 @@ class OneLineIdentityTests(unittest.TestCase):
         for short in (same[:11], same[:12].upper(), "١" * 12):
             with self.subTest(short=short), self.assertRaises(ship.Refusal):
                 sd_ship_dispositions.one_line({}, rows, self.flags(reject=[(short, "why")], park=[(other, "x")]))
+
+
+class CarriedReasonBound(unittest.TestCase):
+    """Lane review of sd:12740: a valid reason near the 4,096-byte bound grew past it once marked carried."""
+
+    def test_a_reason_at_the_bound_still_validates_once_carried(self) -> None:
+        reason = "\u00e9" * 2048
+        sd_ship_dispositions.text(reason, "reason")
+        carried = sd_ship_dispositions.carried_reason("0" * 40, reason)
+        sd_ship_dispositions.text(carried, "reason")
+        self.assertEqual(carried, reason)
+
+    def test_a_short_reason_is_marked_carried(self) -> None:
+        carried = sd_ship_dispositions.carried_reason("a" * 40, "no data lost")
+        self.assertEqual(carried, "Carried from the review of aaaaaaaaaaaa, same finding, file unchanged: no data lost")
 
 
 if __name__ == "__main__":

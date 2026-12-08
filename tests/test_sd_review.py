@@ -711,6 +711,22 @@ class SubjectTests(ReviewFixture):
             sd_review.resolve_subject(root, "worktree", "2026-01-01-thing")
 
 
+class DeclaredBaseTests(unittest.TestCase):
+    """sd:12894: a branch is measured against the row's `policy.base`, not `origin/HEAD`, so a review of a
+    nightly branch never reads main..nightly commits as the branch's own."""
+
+    def test_the_declared_base_is_the_branch_base(self) -> None:
+        root = pathlib.Path(".")
+        with unittest.mock.patch.object(sd_review.sd_lib, "policy_base", return_value="nightly"):
+            self.assertEqual(sd_review._default_base(root), "origin/nightly")
+
+    def test_an_unread_policy_names_no_base(self) -> None:
+        unread = sd_review.sd_lib.DatabaseUnreadable("no answer")
+        with unittest.mock.patch.object(sd_review.sd_lib, "policy_base", side_effect=unread), \
+                self.assertRaisesRegex(sd_review.UsageError, "no answer"):
+            sd_review._default_base(pathlib.Path("."))
+
+
 class DispositionTests(unittest.TestCase):
     def test_the_floor_decides_blocking_from_advisory(self) -> None:
         findings = [
