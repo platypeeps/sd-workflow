@@ -1,0 +1,205 @@
+"""`sd-ship hotfix pin --item N` (sd:12912): pin the hub's pack to a super-hotfix's head before the lane lands it.
+
+Slice 3 of `docs/work/2026-12-06-lane-hotfix/design.md`. Run in the item's
+worktree, on its branch. It reads the head once and binds every step to that
+sha, so a branch that moves meanwhile changes nothing it checks or pins:
+
+1. the checkout is the pack this `sd-ship` runs from: only the pack is pinned;
+2. the head changes no `lib/sd_db` `.py` or `.sql` file against origin/main:
+   a schema move cannot be undone by moving the checkout back, and a hub on
+   another sd_db build refuses its satellites (`repo-sync.sh` refuses it too);
+3. a passing `sd-review --scope branch` pass covers the head
+   (`head_review`, `sd_ship_review.lead_review`): clean, advisory, or every blocker ruled
+   through `sd-ship adjudicate`;
+4. the local gate passes at the head (`sd_gate_run.check_in_worktree`): it
+   runs the suites `make check` selects for the changed files, and reuses the
+   receipt an earlier `sd gate check` at the head left, so that is the suite
+   receipt;
+5. `repo-sync.sh refresh --to <head> --item N` moves the hub and writes the
+   pin record; the record is read back and must name this head and item;
+6. the item is marked `super` (`workflow.edit_item(pinned=)`), its note
+   naming the commit.
+
+A failure before step 5 moves nothing. One at step 5 leaves what refresh's
+rollback point leaves. One at step 6 leaves the pin live with no mark: the pin
+again keeps the record (and its start) and sets the mark. The system script
+returns the hub to main when the item's lane entry merges or is cancelled, or
+24 h after the pin.
+"""
+
+from __future__ import annotations
+
+import getpass
+import os
+import pathlib
+import re
+import signal
+import subprocess
+from typing import Any, Mapping
+
+import sd_gate_run
+import sd_lib
+import sd_ship_review
+from sd_ship_remote import Refusal
+
+BIN = pathlib.Path(__file__).resolve().parent
+BASE = "main"
+#: What `repo-sync.sh` compares, as its `pin_plan` does: the sd_db build.
+SD_DB_BUILD = (":(glob)lib/sd_db/**/*.py", ":(glob)lib/sd_db/**/*.sql")
+#: How long the refresh may run: it waits for the lane's hold and restarts services.
+SYNC_SECONDS = 3600
+SHA = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
+
+
+def refuse(message: str, next_action: str) -> Refusal:
+    return Refusal(message, code="hotfix_pin_refused", state="operator_decision", next_action=next_action)
+
+
+def pin_record(environ: Mapping[str, str]) -> pathlib.Path:
+    """`repo-sync.sh`'s `HOTFIX_PIN`: `${XDG_STATE_HOME:-$HOME/.local/state}/repo-sync/hotfix-pin`."""
+    state = environ.get("XDG_STATE_HOME") or os.path.join(environ.get("HOME") or os.path.expanduser("~"),
+                                                          ".local/state")
+    return pathlib.Path(state) / "repo-sync" / "hotfix-pin"
+
+
+def read_record(path: pathlib.Path) -> dict[str, str]:
+    """The record's `key=value` lines; empty when there is none or it does not read."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return {}
+    found: dict[str, str] = {}
+    for line in text.splitlines():
+        key, equals, value = line.partition("=")
+        if equals:
+            found.setdefault(key, value)
+    return found
+
+
+def head_review(connection: Any, root: pathlib.Path, repository: str, branch: str, head: str) -> tuple[dict | None, str]:
+    """The passing lead review that covers `head`, and why (`sd_ship_review.lead_review`)."""
+    return sd_ship_review.lead_review(connection, root, repository, branch, head, BASE,
+                                      sd_lib.lead_review_binding(root))
+
+
+def head_gate(root: pathlib.Path, head: str, database: pathlib.Path) -> dict:
+    """The local gate at `head`, as `sd gate check` runs it: a receipt at the head answers, else it runs."""
+    try:
+        return sd_gate_run.check_in_worktree(root, head, base=sd_gate_run.base_ref(BASE), database=database,
+                                             slot_timeout=sd_lib.GATE_SLOT_SECONDS)
+    except sd_gate_run.GateError as error:
+        return {"status": "error", "summary": str(error)}
+
+
+def sync(head: str, item: int, environ: Mapping[str, str]) -> tuple[int | None, str]:
+    """`repo-sync.sh refresh --to head --item N`: its exit code (None past `SYNC_SECONDS`) and its output's tail.
+
+    The script leads its own process group, so a timeout stops its children too."""
+    import sd_db.config  # noqa: PLC0415 -- imported by `sd-ship` before this runs
+
+    script = sd_db.config.system_checkout(dict(environ)) / "local-repo-sync" / "repo-sync.sh"
+    try:
+        child = subprocess.Popen([str(script), "refresh", "--to", head, "--item", str(item)], stdin=subprocess.DEVNULL,
+                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace",
+                                 start_new_session=True, env=dict(environ))
+    except OSError as error:
+        return 127, f"{script} did not start: {error}"
+    try:
+        output, _ = child.communicate(timeout=SYNC_SECONDS)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(child.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        output, _ = child.communicate()
+        return None, output[-4000:]
+    return child.returncode, output[-4000:]
+
+
+def pin_subject(connection: Any, item: Any) -> tuple[pathlib.Path, str, str, str]:
+    """The checkout, its `owner/name`, branch and head; refused unless it is this pack, on a branch, for an open item."""
+    import sd_db.workflow as workflow  # noqa: PLC0415 -- imported by `sd-ship` before this runs
+
+    root = sd_lib.repo_root(None)
+    found = None if root is None else sd_lib.github_head(root)
+    if root is None or found is None:
+        raise refuse(f"{pathlib.Path.cwd()} is no checkout of a github.com repository with a commit at HEAD",
+                     "Run it with -C the item's worktree.")
+    owner, name, head = found
+    pack = sd_lib.github_head(BIN.parent)
+    if pack is None or (pack[0], pack[1]) != (owner, name):
+        raise refuse(f"{owner}/{name} is not the pack this sd-ship runs from; only the pack is pinned",
+                     "Mark the item hot instead.")
+    branch = sd_lib.git_output(["symbolic-ref", "--quiet", "--short", "HEAD"], root)
+    if not branch:
+        raise refuse("HEAD is detached; the review a pin needs is recorded for a branch",
+                     "Run it in the item's worktree, on its branch.")
+    row = connection.execute("SELECT status FROM item WHERE id = ?", (item,)).fetchone() if workflow.is_item_id(
+        item) else None
+    if row is None or row["status"] == "done":
+        raise refuse(f"sd:{item} {'is done' if row else 'names no item'}; a pin returns when its lane entry "
+                     "lands, so it needs an open item", "Name the open item the branch delivers.")
+    return root, f"{owner}/{name}", branch, head
+
+
+def pin_prerequisites(connection: Any, root: pathlib.Path, repository: str, branch: str, head: str,
+                  database: pathlib.Path) -> tuple[str, Any]:
+    """Why the review covers `head`, and the gate's summary; refused at the first that does not hold."""
+    compared = subprocess.run(["git", "diff", "--quiet", f"refs/remotes/origin/{BASE}", head, "--", *SD_DB_BUILD],
+                              cwd=root, capture_output=True, text=True, check=False)
+    if compared.returncode == 1:
+        raise refuse(f"{head[:12]} changes the sd_db build (lib/sd_db .py or .sql) against origin/{BASE}: "
+                     "a schema move cannot be undone by moving the checkout back",
+                     "Land the change through the lane as a hot item.")
+    if compared.returncode != 0:
+        raise refuse(f"git could not compare lib/sd_db at {head[:12]} with origin/{BASE}: "
+                     f"{compared.stderr.strip()[-500:]}", "Fetch origin, then pin again.")
+    passed, why = head_review(connection, root, repository, branch, head)
+    if passed is None:
+        raise refuse(f"no passing branch review covers {head[:12]}: {why}",
+                     "Run sd-review --scope branch at the head; fix or rule each blocker, then pin again.")
+    gated = head_gate(root, head, database)
+    if gated.get("status") != "success":
+        raise refuse(f"the gate did not pass at {head[:12]}: {gated.get('summary') or gated.get('status')}",
+                     "Fix the failing check fail-first, review the new head, then pin again.")
+    return why, gated.get("summary")
+
+
+def pin_hub(head: str, item: int, environ: Mapping[str, str]) -> dict[str, str]:
+    """Run the refresh, then read its record back: it must name `head` and `item`."""
+    code, output = sync(head, item, environ)
+    if code is None:
+        raise Refusal(f"repo-sync.sh refresh --to {head[:12]} ran past {SYNC_SECONDS} s and was stopped; "
+                      f"where the hub stands is unknown. Its output ended: {output}",
+                      code="hotfix_pin_unknown", boundary="runtime", state="operator_decision",
+                      next_action="Run repo-sync.sh refresh: it returns a pin left without a record to main.")
+    if code != 0:
+        raise Refusal(f"repo-sync.sh refresh --to {head[:12]} exited {code}: {output}", code="hotfix_pin_refused",
+                      boundary="runtime", state="operator_decision",
+                      next_action="Read the refresh's refusal, resolve it, then pin again.")
+    record = read_record(pin_record(environ))
+    if record.get("commit") != head or record.get("item") != str(item):
+        raise Refusal(f"repo-sync.sh refresh exited 0, but the pin record names commit "
+                      f"{record.get('commit') or 'none'} and item {record.get('item') or 'none'}, "
+                      f"not {head} and {item}: the item is not marked super", code="hotfix_pin_unknown",
+                      boundary="runtime", state="operator_decision",
+                      next_action="Read the pin record and the refresh's output, then pin again.")
+    return record
+
+
+def pin(connection: Any, item: Any, database: pathlib.Path, environ: Mapping[str, str] | None = None) -> dict:
+    """Check the prerequisites at the head, pin the hub to it, then mark the item `super`; the result object."""
+    import sd_db.workflow as workflow  # noqa: PLC0415 -- imported by `sd-ship` before this runs
+
+    environ = os.environ if environ is None else environ
+    root, repository, branch, head = pin_subject(connection, item)
+    why, summary = pin_prerequisites(connection, root, repository, branch, head, database)
+    record = pin_hub(head, item, environ)
+    try:
+        state = workflow.edit_item(connection, item, {workflow.HOTFIX: "super"}, who=getpass.getuser(), pinned=head)
+    except workflow.WorkflowError as error:
+        raise Refusal(f"the hub is pinned at {head}, but sd:{item} was not marked super: {error}",
+                      code="hotfix_mark_failed", boundary="runtime", state="retryable_failure",
+                      next_action="Pin again: refresh keeps the live pin and its start, and the mark is set.") from None
+    return {"ok": True, "phase": "hotfix", "item": item, "head": head, "branch": branch, "review": why,
+            "gate": summary, "pin": record, "revision": state["revision"]}

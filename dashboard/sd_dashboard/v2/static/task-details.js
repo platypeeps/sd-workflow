@@ -753,7 +753,7 @@
           .then(yes => { if (yes) commitEdit(byKey(t.key) || t, ch, `area → ${to}`, { keep: ['own'], before: r => ({ own: (r.area_set && r.area) || null }),
             check: r => ((r.area_set && r.area) || null) !== a || `its area is already ${to}` }); });
         return false; }
-      // The hotfix mark (`fields.hotfix`): Off or Hot; Super stays off until its hub pin exists.
+      // The hotfix mark (`fields.hotfix`): Off or Hot; Super is set by `sd-ship hotfix pin`.
       if (id === 'det-hotfix') { if (v === t.hotfix || !window.commands.HOTFIX_SET.includes(v)) return false;
         commitEdit(t, { hotfix: v }, `hotfix → ${v}`, { check: r => r.hotfix !== v || `its hotfix mark is already ${v}` }); return true; }
       if (id === 'det-q') return v !== quadOf(t) && toQuad(t.key, v);

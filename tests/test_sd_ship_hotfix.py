@@ -1,0 +1,199 @@
+"""`sd-ship hotfix pin --item N` (sd:12912): the prerequisites at the head, the hub pin, then the super mark."""
+
+from __future__ import annotations
+
+import os
+import pathlib
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
+from sd_db import connect, create_item, initialise, workflow
+
+from tests.clean_env import clean_environment
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "bin"))
+
+import sd_ship_hotfix  # noqa: E402
+from sd_ship_remote import Refusal  # noqa: E402
+
+
+def git(cwd: pathlib.Path, *argv: str) -> str:
+    return subprocess.run(["git", *argv], cwd=cwd, check=True, capture_output=True, text=True,
+                          env=clean_environment(GIT_AUTHOR_NAME="operator", GIT_AUTHOR_EMAIL="operator@example.test",
+                                                GIT_COMMITTER_NAME="operator",
+                                                GIT_COMMITTER_EMAIL="operator@example.test")).stdout.strip()
+
+
+class Pin(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.tmp = pathlib.Path(scratch.name).resolve()
+        self.repo = self.tmp / "pack"
+        (self.repo / "lib/sd_db").mkdir(parents=True)
+        git(self.tmp, "init", "-q", "-b", "main", str(self.repo))
+        git(self.repo, "remote", "add", "origin", "https://github.com/example/pack.git")
+        (self.repo / "lib/sd_db/schema.py").write_text("SCHEMA_VERSION = 1\n")
+        (self.repo / "README.md").write_text("pack\n")
+        git(self.repo, "add", ".")
+        git(self.repo, "commit", "-q", "-m", "base")
+        git(self.repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+        git(self.repo, "checkout", "-q", "-b", "topic")
+        (self.repo / "README.md").write_text("pack, fixed\n")
+        git(self.repo, "commit", "-q", "-am", "fix: the lane")
+        self.head = git(self.repo, "rev-parse", "HEAD")
+        before = os.getcwd()
+        os.chdir(self.repo)
+        self.addCleanup(os.chdir, before)
+        self.database = self.tmp / "sd.db"
+        initialise(self.database)
+        self.connection = connect(self.database)
+        self.addCleanup(self.connection.close)
+        self.item = create_item(self.connection, kind="task", title="Lane fix", status="in_progress")
+        self.environ = {"XDG_STATE_HOME": str(self.tmp / "state"), "HOME": str(self.tmp)}
+        self.calls: list[tuple] = []
+        self.record_for: tuple[str, int] | None = None  # what the fake refresh writes; None writes nothing
+        for name, fake in (("head_review", self.review), ("head_gate", self.gate), ("sync", self.sync)):
+            patcher = patch.object(sd_ship_hotfix, name, fake)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        patcher = patch.object(sd_ship_hotfix, "BIN", self.repo / "bin")
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.reviewed: tuple[dict | None, str] = ({"status": "clean"}, "the clean pass covers it")
+        self.gated = {"status": "success", "summary": "sd-check passed"}
+        self.synced: tuple[int | None, str] = (0, "hotfix pin: set")
+
+    def review(self, connection, root, repository, branch, head):
+        self.calls.append(("review", repository, branch, head))
+        return self.reviewed
+
+    def gate(self, root, head, database):
+        self.calls.append(("gate", head))
+        return self.gated
+
+    def sync(self, head, item, environ):
+        self.calls.append(("sync", head, item))
+        if self.synced[0] == 0:
+            commit, number = self.record_for or (head, item)
+            record = sd_ship_hotfix.pin_record(environ)
+            record.parent.mkdir(parents=True, exist_ok=True)
+            record.write_text(f"commit={commit}\nitem={number}\nstarted=1\nmain={'b' * 40}\n")
+        return self.synced
+
+    def pin(self) -> dict:
+        return sd_ship_hotfix.pin(self.connection, self.item, self.database, self.environ)
+
+    def mark(self) -> str | None:
+        return workflow.item_hotfix(workflow.item_state(self.connection, self.item)["item"])
+
+    def refused(self, said: str) -> Refusal:
+        with self.assertRaises(Refusal) as caught:
+            self.pin()
+        self.assertIn(said, str(caught.exception))
+        self.assertIsNone(self.mark(), "a refused pin marks nothing")
+        return caught.exception
+
+    def test_a_reviewed_gated_head_is_pinned_then_marked_super(self):
+        result = self.pin()
+        self.assertEqual(self.calls, [("review", "example/pack", "topic", self.head), ("gate", self.head),
+                                      ("sync", self.head, self.item)])
+        self.assertTrue(result["ok"])
+        self.assertEqual((result["head"], result["pin"]["commit"], result["pin"]["item"]),
+                         (self.head, self.head, str(self.item)))
+        self.assertEqual(self.mark(), "super")
+        notes = workflow.item_state(self.connection, self.item)["notes"]
+        self.assertTrue(notes[-1]["body"].endswith(f"the hub is pinned at {self.head}"))
+
+    def test_no_review_pass_at_the_head_refuses_before_the_gate(self):
+        self.reviewed = (None, "none recorded for topic")
+        self.refused("no passing branch review covers")
+        self.assertEqual([call[0] for call in self.calls], ["review"])
+
+    def test_a_failing_gate_refuses_and_nothing_moves(self):
+        self.gated = {"status": "failure", "summary": "make check failed"}
+        self.refused("the gate did not pass")
+        self.assertNotIn("sync", [call[0] for call in self.calls])
+
+    def test_a_head_that_changes_the_sd_db_build_refuses_before_any_check(self):
+        (self.repo / "lib/sd_db/schema.py").write_text("SCHEMA_VERSION = 2\n")
+        git(self.repo, "commit", "-q", "-am", "feat: schema 2")
+        self.refused("changes the sd_db build")
+        self.assertEqual(self.calls, [])
+
+    def test_a_refused_or_stopped_refresh_marks_nothing(self):
+        self.synced = (1, "!!! refused: --to: the hotfix pin of sd:9 at abc is live")
+        self.assertIn("hotfix pin of sd:9", str(self.refused("exited 1")))
+        self.synced = (None, "waiting for the lane hold")
+        self.assertEqual(self.refused("was stopped").workflow["blocker"]["code"], "hotfix_pin_unknown")
+
+    def test_a_refresh_that_exits_0_with_another_record_marks_nothing(self):
+        self.record_for = ("c" * 40, self.item)
+        self.refused("the pin record names commit " + "c" * 40)
+
+    def test_a_mark_that_failed_after_the_pin_is_set_by_the_next_pin(self):
+        real = workflow.edit_item
+        with patch.object(workflow, "edit_item", side_effect=workflow.WorkflowError("database locked")):
+            self.assertEqual(self.refused("was not marked super").workflow["blocker"]["code"], "hotfix_mark_failed")
+        with patch.object(workflow, "edit_item", real):
+            self.pin()
+        self.assertEqual(self.mark(), "super")
+        self.assertEqual([call for call in self.calls if call[0] == "sync"], [("sync", self.head, self.item)] * 2)
+
+    def test_another_repository_a_done_item_and_a_detached_head_refuse(self):
+        with patch.object(sd_ship_hotfix, "BIN", self.tmp / "elsewhere" / "bin"):
+            self.refused("is not the pack")
+        git(self.repo, "checkout", "-q", "--detach")
+        self.refused("HEAD is detached")
+        git(self.repo, "checkout", "-q", "topic")
+        self.connection.execute("UPDATE item SET status = 'done' WHERE id = ?", (self.item,))
+        self.connection.commit()
+        self.refused("is done")
+        self.assertEqual(self.calls, [])
+
+
+class Sync(unittest.TestCase):
+    """The real `sync`: the script's arguments, its exit, and a timeout that stops its children too."""
+
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.tmp = pathlib.Path(scratch.name)
+        (self.tmp / "local-repo-sync").mkdir()
+        self.script = self.tmp / "local-repo-sync" / "repo-sync.sh"
+        self.environ = {**os.environ, "SYSTEM_TOOLS_ROOT": str(self.tmp)}
+
+    def write(self, body: str) -> None:
+        self.script.write_text("#!/bin/sh\n" + body)
+        self.script.chmod(0o755)
+
+    def test_it_passes_the_head_and_item_and_reports_the_exit(self):
+        self.write('echo "args: $*"; exit 4\n')
+        code, output = sd_ship_hotfix.sync("a" * 40, 12, self.environ)
+        self.assertEqual((code, output.strip()), (4, f"args: refresh --to {'a' * 40} --item 12"))
+
+    def test_a_timeout_stops_the_script_and_its_children(self):
+        pid = self.tmp / "child.pid"
+        self.write(f'sleep 60 & echo $! > "{pid}"; wait\n')
+        with patch.object(sd_ship_hotfix, "SYNC_SECONDS", 1):
+            code, _ = sd_ship_hotfix.sync("a" * 40, 12, self.environ)
+        self.assertIsNone(code)
+        child = int(pid.read_text())
+        for _ in range(50):
+            try:
+                os.kill(child, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.1)
+        else:
+            os.kill(child, 9)
+            self.fail("the refresh's child outlived the timeout")
+
+
+if __name__ == "__main__":
+    unittest.main()

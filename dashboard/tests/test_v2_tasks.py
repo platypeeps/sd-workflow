@@ -1450,7 +1450,7 @@ change('det-hotfix', 'hot'); await flush(); R.set = ELS.details.html;
 change('det-hotfix', 'off'); await flush();""", self.HOT_ECHO)
         [select] = re.findall(r'<select id="det-hotfix"[^>]*>.*?</select>', out["R"]["html"], re.S)
         self.assertIn('<option value="off" selected>Off</option><option value="hot">Hot</option>', select)
-        self.assertRegex(select, r'<option value="super" disabled title="not available yet[^"]*">Super \(not available yet\)</option>')
+        self.assertRegex(select, r'<option value="super" disabled title="set by sd-ship hotfix pin --item N[^"]*">Super \(sd-ship hotfix pin\)</option>')
         self.assertEqual(out["R"]["superPosts"], 0, "Super wrote nothing")
         self.assertIn('<option value="hot" selected>Hot</option>', out["R"]["set"])
         bodies = [(p[0], {k: v for k, v in p[1].items() if k != "revision"}) for p in out["posts"]]

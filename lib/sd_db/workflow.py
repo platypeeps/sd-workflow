@@ -80,13 +80,17 @@ URGENT = "urgent"
 URGENT_FIELDS = frozenset({URGENT})
 #: `hotfix`, kept as `item.fields.hotfix`: the operator's mark that a fix repairs the workflow itself. `hot` puts
 #: the item's lane entry at the top of pending (`sd_lane.add_entry`), and a retry whose head only cleanly merges
-#: the base reuses its review (`sd_ship_review.carry_forward`). `super` adds a hub pin, not built yet, so it is
-#: refused; `off` drops the key. The gate and the tests never skip.
+#: the base reuses its review (`sd_ship_review.carry_forward`). `super` adds the hub pin: only `sd-ship hotfix
+#: pin` sets it (`edit_item(pinned=)`), once the pin moved the hub; `off` drops the key. The gate and the tests
+#: never skip.
 HOTFIX = "hotfix"
 HOTFIX_FIELDS = frozenset({HOTFIX})
 HOTFIX_MARKS = ("hot", "super")
 HOTFIX_VALUES = (*HOTFIX_MARKS, "off")
-SUPER_UNAVAILABLE = "super-hotfix is not available yet: its hub pin is not built; mark the item hot"
+SUPER_BY_PIN = ("super-hotfix is set by `sd-ship hotfix pin --item N`, which checks the head's review and gate, "
+                "then pins the hub to it; mark the item hot here")
+#: A full commit sha, as `sd-ship hotfix pin` names the commit it pinned.
+PIN_SHA = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 #: `blocked_by`, the items an item waits on (pack sd:9570), kept as
 #: `item.fields.blocked_by`, a sorted list of ids. `edit_item` sets the whole
 #: set and clears it; a build reads it (`build._item`) and nothing writes on a done.
@@ -510,7 +514,7 @@ def schema_kinds(connection: sqlite3.Connection) -> tuple[str, ...]:
     return tuple(re.findall(r"'([^']*)'", match.group(1)))
 
 
-def _fields(connection: sqlite3.Connection, changes: dict) -> dict:
+def _fields(connection: sqlite3.Connection, changes: dict, *, pinned: str | None = None) -> dict:
     if not isinstance(changes, dict) or any(not isinstance(key, str) for key in changes):
         raise WorkflowError("changes must be an object with named fields")
     unknown = (set(changes) - USER_FIELDS - RECURRENCE_FIELDS - BRANCH_FIELDS - PARK_FIELDS - AREA_FIELDS
@@ -532,8 +536,11 @@ def _fields(connection: sqlite3.Connection, changes: dict) -> dict:
         raise WorkflowError("urgent must be true or false")
     if HOTFIX in result and result[HOTFIX] not in HOTFIX_VALUES:
         raise WorkflowError(f"hotfix must be one of {', '.join(HOTFIX_VALUES)}")
-    if result.get(HOTFIX) == "super":
-        raise WorkflowError(SUPER_UNAVAILABLE)
+    if pinned is not None and (set(result) != HOTFIX_FIELDS or result[HOTFIX] != "super"
+                               or not isinstance(pinned, str) or not PIN_SHA.fullmatch(pinned)):
+        raise WorkflowError("a pinned commit is one full sha, and rides on a super mark alone")
+    if result.get(HOTFIX) == "super" and pinned is None:
+        raise WorkflowError(SUPER_BY_PIN)
     if "work_kind" in result and result["work_kind"] not in WORK_KINDS:
         raise WorkflowError(f"work_kind must be one of {', '.join(WORK_KINDS)}")
     if "blocked_by" in result and result["blocked_by"] is not None:
@@ -756,7 +763,7 @@ def capture_task(
 def edit_item(
     connection: sqlite3.Connection, item: int, changes: dict, *,
     who: str, expected_revision: str | None = None, park_reason: str | None = None,
-    bundle: list[int] | None = None,
+    bundle: list[int] | None = None, pinned: str | None = None,
 ) -> dict:
     """Edit user fields without exposing status or internal source metadata.
 
@@ -776,6 +783,9 @@ def edit_item(
 
     `bundle` rides on a hotfix mark alone: the items of the bundle whose lead `item` is, which its note names,
     as the dashboard's bundle row sets the mark on its lead.
+
+    `pinned`, the commit `sd-ship hotfix pin` moved the hub to, rides on a `super` mark alone: no other path sets
+    `super`, so a super item always had a pin behind it. Its note names the commit.
     """
     who = _text(who, "who")
     if bundle is not None and (not isinstance(changes, dict) or set(changes) != HOTFIX_FIELDS
@@ -803,7 +813,7 @@ def edit_item(
         if move and "repo" in changes and row["piece"] is not None:
             raise WorkflowError(f"item {item} is writing piece {row['piece']!r}; its repository holds its file, "
                                 f"so the repository stays")
-        values = _fields(connection, changes)
+        values = _fields(connection, changes, pinned=pinned)
         if "parked" in values and row["piece"] is not None:
             raise WorkflowError("a writing piece parks and revives through its own park control, "
                                 "which moves its file")
@@ -854,7 +864,7 @@ def edit_item(
             if fields:
                 lines.append(f"Updated {', '.join(fields)} by {who}")
             if hotfix_line is not None:
-                lines.append(hotfix_line)
+                lines.append(hotfix_line + (f": the hub is pinned at {pinned}" if pinned else ""))
                 _replace_lane_entries(connection, item)
             if waits is not None:
                 lines.append(waits)

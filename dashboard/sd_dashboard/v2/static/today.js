@@ -435,7 +435,7 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     landed: r => ['ok', 'ended', html`landed · ${r.pr ? `PR #${r.pr}` : 'PR not named'} · merge ${r.commit || 'not recorded'} · ${at(r.finished)}`],
   };
   // Hotfix on a bundle's row: the mark of the bundle's lead item (`h`, the server's `hotfix_marks`), set through the
-  // item edit route with the revision this read saw; Super stays off until its hub pin exists (commands.hotfixSelect).
+  // item edit route with the revision this read saw; Super is set by `sd-ship hotfix pin` (commands.hotfixSelect).
   const hotSel = (h, id) => !h ? '' : html`<div class="ctl" role="group" aria-label="Hotfix of #${String(h.item)}">${window.commands.hotfixSelect(id, h.mark,
     h.off_reason || (QV.busy ? 'a write is running' : ''), html` data-hot-item="${String(h.item)}" data-hot-rev="${h.revision || ''}" data-hot-bundle="${JSON.stringify(h.bundle || [])}"`,
     `Hotfix of ${(h.bundle || []).length > 1 ? `bundle lead #${h.item}` : `#${h.item}`}`)}</div>`;

@@ -1084,13 +1084,13 @@ class TaskCLI(unittest.TestCase):
         self.assertIsNone(cleared["item"]["fields"])
 
     def test_edit_hotfix_sets_hot_refuses_super_and_off_drops_it(self):
-        """`--hotfix hot` sets `fields.hotfix` with a note; `super` is refused until its pin exists; `off` drops it."""
+        """`--hotfix hot` sets `fields.hotfix` with a note; `super` is refused: the pin sets it; `off` drops it."""
         item = json.loads(self.call("task", "add", "--priority", "1", "Lane fix", "--json").stdout)["item"]["id"]
         state = json.loads(self.call("task", "edit", item, "--hotfix", "hot", "--json").stdout)
         self.assertEqual(json.loads(state["item"]["fields"]), {"hotfix": "hot"})
         self.assertEqual(state["notes"][-1]["body"], f"Hotfix hot by {getpass.getuser()}")
         refused = self.call("task", "edit", item, "--hotfix", "super", code=1).stderr
-        self.assertIn("super-hotfix is not available yet", refused)
+        self.assertIn("sd-ship hotfix pin --item N", refused)
         cleared = json.loads(self.call("task", "edit", item, "--hotfix", "off", "--json").stdout)
         self.assertIsNone(cleared["item"]["fields"])
         self.assertEqual(cleared["notes"][-1]["body"], f"Hotfix off by {getpass.getuser()}")
