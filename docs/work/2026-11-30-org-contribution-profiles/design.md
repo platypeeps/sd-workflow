@@ -56,7 +56,7 @@ row. No new table, column or file kind.
    Slice 1 limits a preset to `commit_convention`: the library reads
    `ci`, `merge`, `mode`, `issues` and `review` from the row itself
    (`repos.repo_ci`, `policy_merge`, `issues_policy`), so a preset of
-   them would split enqueue from the gate. sd:11412 widens it.
+   them would split enqueue from the gate. sd:12018 widens it.
 2. **New keys**, each in `sd_repo_policy` with its validator:
    - `commit_convention.trailers`: a list of required trailer
      templates, `"Ref: {jira}"` or `"Signed-off-by: {author}"`.
@@ -124,8 +124,8 @@ behaviour silently).
    the tests. Leaves every machine working: no owner row exists until
    the operator writes one.
 2. **Review order and contribution** (pack): `bot_order`,
-   `contribution`, their `sd-ship prepare` and merge checks.
-3. **Detect** (pack): `sd repo detect`.
+   `contribution`, their `sd-ship prepare` and merge checks: sd:12016.
+3. **Detect** (pack): `sd repo detect`: sd:12017.
 4. **Prose** (system): the CLAUDE.md lines the keys replace, under
    sd:11282.
 
@@ -153,4 +153,7 @@ behaviour silently).
 
 1. Owner-level inheritance as a setting row: yes (note #98396).
 2. `sd repo detect` as a read-only verb under `sd repo`: yes (note #106459).
-3. How the operator writes the preset row: open, on sd:11412.
+3. How the operator writes the preset row: the existing verb,
+   `sd-db repo declare owner:LOGIN policy JSON|off`, and a Settings
+   field per owner row (note #98662); built on sd:11412, which split
+   slices 2 and 3 and the key widening off (note #105305).
