@@ -562,16 +562,20 @@ def folded_summary(summary: Any) -> str:
 
 
 def same_finding(old: Any, new: Any) -> bool:
-    """sd:12836. One finding twice: the same `path`, exactly, and the same summary (`folded_summary`).
+    """sd:12836. One finding twice: the same `path` and `line`, exactly, types kept, and the same summary
+    (`folded_summary`).
 
     sd:11974 and sd:12739 matched every field a reader wrote, but a reader rewords its evidence and
-    moves its line, severity or family each pass, so a rejection never stuck (sd:12012 and sd:11216
-    were each ruled 15 times). The rebuttal's ground is guarded where it is carried instead: the file
-    holds the same blob at both heads and the branch's context is unchanged (`carried_rows`). A
-    finding with no path or no summary is none.
+    changes its severity, family or instances each pass, so a rejection never stuck (sd:12012 and
+    sd:11216 were each ruled 15 times, each at one line). Another line of an unchanged file is another
+    place. The rebuttal's ground is guarded where it is carried: the file holds the same blob at both
+    heads and nothing either finding cites moved (`carried_rows`). A finding with no path or no
+    summary is none.
     """
+    line = (type(new.get("line")).__name__, new.get("line")) if isinstance(new, dict) else None
     return (isinstance(old, dict) and isinstance(new, dict)
             and isinstance(new.get("path"), str) and bool(new["path"]) and old.get("path") == new["path"]
+            and (type(old.get("line")).__name__, old.get("line")) == line
             and bool(key := folded_summary(new.get("summary"))) and folded_summary(old.get("summary")) == key)
 
 
@@ -603,7 +607,7 @@ def last_rebuttals(operation: Any) -> tuple[str, list[dict]] | None:
                  and isinstance(row.get("reason"), str)]
 
 
-def context_unchanged(operation: Any, old: str, head: str) -> bool:
+def context_unchanged(operation: Any, old: str, head: str, rebutted: list[dict]) -> bool:
     """Whether nothing a rebuttal of `old` rests on moved by `head`, as far as git can show (sd:11974 review).
 
     The cited file alone is not enough: a caller of it can change while it stays the same. So the
@@ -611,7 +615,8 @@ def context_unchanged(operation: Any, old: str, head: str) -> bool:
     stay out of the branch's files and directories (`base_near_branch` with `directories`, the sd:1485
     ruling: sd:12629's file-level rule is for a pass with no ruling); nothing between the heads touches
     a directory holding a file the blockers cite, by `path` or `instances`; and no changed file names
-    one (`names_any`).
+    one (`names_any`). The ruled findings in `rebutted` cite too: a fresh finding matches one whatever
+    its `instances`, so a file only the ruled one cited is still the rebuttal's ground (sd:12836).
     An unread base, diff or citation is a change.
     """
     import sd_ship_review  # noqa: PLC0415 -- it imports this module
@@ -624,10 +629,14 @@ def context_unchanged(operation: Any, old: str, head: str) -> bool:
     if before is None or before != sd_ship_review.own_patch_id(root, head, ref) \
             or sd_ship_review.base_near_branch(root, old, head, ref, directories=True):
         return False
+    ruled = sd_ship_review.cited_files({"findings": [
+        dict(row["raw_finding"], disposition="blocking") if isinstance(row.get("raw_finding"), dict) else {}
+        for row in rebutted]})
     cited = sd_ship_review.cited_files(operation.review_inputs(head))
     changed = sd_ship_review.paths_between(root, old, head)
-    if not cited or changed is None:
+    if not cited or ruled is None or changed is None:
         return False
+    cited = sorted({*cited, *ruled})
     beside = {posixpath.dirname(path) for path in cited}
     if any(posixpath.dirname(path) in beside for path in changed):
         return False
@@ -685,7 +694,7 @@ def carried_rows(operation: Any, head: str, bindings: dict, rows: list[dict]) ->
     if last is None or last[0] == bindings.get("head") or bindings.get("source") == sd_lib.LEAD_REVIEW_SOURCE:
         return {}
     old, rebutted = last
-    if not context_unchanged(operation, old, head):
+    if not context_unchanged(operation, old, head, rebutted):
         return {}
     found = ((row, carried_row(operation.root, old, bindings["head"], row, rebutted)) for row in rows)
     return {row["index"]: carried for row, carried in found if carried is not None}
