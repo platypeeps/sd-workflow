@@ -2150,7 +2150,9 @@ class Speculation(Trees):
         """sd:5109: an unread gate_reuse row is unknown, so the prediction names no key and gates nothing."""
         self.queue_both()
         unread = sd_lane.sd_lib.DatabaseUnreadable("down")
-        with mock.patch.object(sd_lane.sd_lib, "repo_declaration", side_effect=unread):
+        # The base read (sd:12894) answers, so the gate_reuse read is the one that fails.
+        with mock.patch.object(sd_lane.sd_lib, "repo_declaration", side_effect=unread), \
+                mock.patch.object(sd_lane.sd_lib, "policy_base", return_value=None):
             sd_lane.run_lane(self.repo, self.environ, super().ship, self.gate)
         self.assertEqual(self.gates, [])
         self.assertEqual(self.entries()[1]["speculation"]["status"], "skipped")
@@ -4898,6 +4900,43 @@ class Publishing(SharedQueue):
                          (sd_lane.DEFAULT_BRANCH, [], before, ["ls-remote"]))
         head = git(self.repo, "rev-parse", "HEAD")
         self.assertEqual(sd_lane.publish_head(self.repo, "", head), sd_lane.DEFAULT_BRANCH)
+
+    def test_a_declared_base_takes_pull_requests_only_and_is_where_the_lane_lands(self) -> None:
+        """sd:12894: `policy.base: nightly` is refused as a publish target, as origin's default is, and
+        `origin_default` answers nightly and its tip, not origin's HEAD."""
+        tree, _ = self.committed("nightly", "unreviewed")
+        git(self.repo, "push", "-q", "origin", "main:refs/heads/nightly")
+        before = self.remote_tip("nightly")
+        with mock.patch.object(sd_lane.sd_lib, "policy_base", return_value="nightly"):
+            self.assertEqual(sd_lane.publish_head(tree, "nightly", git(tree, "rev-parse", "HEAD")),
+                             sd_lane.DEFAULT_BRANCH)
+            self.assertEqual(sd_lane.origin_default(self.repo), ("nightly", before))
+        self.assertEqual((self.remote_tip("nightly"), "push" in self.git_verbs), (before, False))
+
+    def test_the_enqueue_checks_read_the_declared_base_fetched_fresh(self) -> None:
+        """sd:12894: enqueue's checks measure the branch against `policy.base`, not origin's HEAD, and
+        read `origin/<base>` as origin has it now, not a stale local copy."""
+        git(self.repo, "push", "-q", "origin", "main:refs/heads/nightly")
+        other = self.tmp / "other"
+        git(self.tmp, "clone", "-q", str(self.origin), str(other))
+        git(other, "-c", "user.email=t@example.test", "-c", "user.name=t", "commit", "-q", "--allow-empty",
+            "-m", "nightly moved")
+        git(other, "push", "-q", "origin", "HEAD:refs/heads/nightly")
+        tree, [head] = self.committed("topic", "work")
+        seen = []
+        with mock.patch.object(sd_lane.sd_lib, "policy_base", return_value="nightly"):
+            sd_lane.publish_head(tree, "topic", head, check=lambda base: seen.append(
+                (base, git(tree, "rev-parse", f"refs/remotes/origin/{base}"))))
+        self.assertEqual(seen, [("nightly", self.remote_tip("nightly"))])
+
+    def test_an_unread_policy_publishes_nothing(self) -> None:
+        """sd:12894: a policy that does not read leaves the base unknown; the publish refuses, pushes nothing."""
+        tree, _ = self.committed("topic", "work")
+        unread = sd_lane.sd_lib.DatabaseUnreadable("no answer")
+        with mock.patch.object(sd_lane.sd_lib, "policy_base", side_effect=unread), \
+                self.assertRaises(sd_lane.LaneError) as refused:
+            sd_lane.publish_head(tree, "topic", git(tree, "rev-parse", "HEAD"))
+        self.assertEqual((refused.exception.code, self.remote_tip("topic")), (sd_lane.HUB_UNAVAILABLE, None))
 
     def test_with_no_local_origin_head_the_default_branch_is_origins_not_a_guess(self) -> None:
         """Failure table, enqueue: no local `origin/HEAD`, and origin's default is `trunk`, not the local `main`."""
