@@ -23,7 +23,9 @@ sha, so a branch that moves meanwhile changes nothing it checks or pins:
    naming the commit.
 
 A failure before step 5 moves nothing. One at step 5 leaves what refresh's
-rollback point leaves. One at step 6, which the dry run just before step 5
+rollback point leaves; when the record already names the head and item (a
+later step failed, a timeout, a Ctrl-C), the pin is live, so the item is
+marked and the failure still reported. One at step 6, which the dry run just before step 5
 leaves to a fault of the moment (a locked database, a hub that stopped
 answering), leaves the pin live with no mark and says so: the pin again keeps
 the record (and its start) and sets the mark. The system script
@@ -232,26 +234,34 @@ def pin_prerequisites(connection: Any, root: pathlib.Path, repository: str, bran
     return why, gated.get("summary")
 
 
-def pin_hub(head: str, item: int, environ: Mapping[str, str]) -> dict[str, str]:
-    """Run the refresh, then read its record back: it must name `head` and `item`."""
-    code, output = sync(head, item, environ)
-    if code is None:
-        raise Refusal(f"repo-sync.sh refresh --to {head[:12]} ran past {SYNC_SECONDS} s and was stopped; "
-                      f"where the hub stands is unknown. Its output ended: {output}",
-                      code="hotfix_pin_unknown", boundary="runtime", state="operator_decision",
-                      next_action="Run repo-sync.sh refresh: it returns a pin left without a record to main.")
-    if code != 0:
-        raise Refusal(f"repo-sync.sh refresh --to {head[:12]} exited {code}: {output}", code="hotfix_pin_refused",
-                      boundary="runtime", state="operator_decision",
-                      next_action="Read the refresh's refusal, resolve it, then pin again.")
+def pinned(head: str, item: int, environ: Mapping[str, str]) -> dict[str, str] | None:
+    """The pin record when it names `head` and `item`, so the hub is pinned for this item; else None."""
     record = read_record(pin_record(environ))
-    if record.get("commit") != head or record.get("item") != str(item):
-        raise Refusal(f"repo-sync.sh refresh exited 0, but the pin record names commit "
-                      f"{record.get('commit') or 'none'} and item {record.get('item') or 'none'}, "
-                      f"not {head} and {item}: the item is not marked super", code="hotfix_pin_unknown",
-                      boundary="runtime", state="operator_decision",
-                      next_action="Read the pin record and the refresh's output, then pin again.")
-    return record
+    return record if record.get("commit") == head and record.get("item") == str(item) else None
+
+
+def refresh_failure(head: str, code: int | None, output: str) -> str:
+    """What the refresh's end says: a stop past `SYNC_SECONDS`, or its exit code, with its output's tail."""
+    if code is None:
+        return f"repo-sync.sh refresh --to {head[:12]} ran past {SYNC_SECONDS} s and was stopped. Its output ended: {output}"
+    return f"repo-sync.sh refresh --to {head[:12]} exited {code}: {output}"
+
+
+def refused_pin(head: str, item: int, code: int | None, output: str, record: dict[str, str]) -> Refusal:
+    """The refusal for a refresh that left no pin record naming `head` and `item`: the item is not marked."""
+    if code is None:
+        return Refusal(f"{refresh_failure(head, code, output)}; where the hub stands is unknown",
+                       code="hotfix_pin_unknown", boundary="runtime", state="operator_decision",
+                       next_action="Run repo-sync.sh refresh: it returns a pin left without a record to main.")
+    if code != 0:
+        return Refusal(refresh_failure(head, code, output), code="hotfix_pin_refused",
+                       boundary="runtime", state="operator_decision",
+                       next_action="Read the refresh's refusal, resolve it, then pin again.")
+    return Refusal(f"repo-sync.sh refresh exited 0, but the pin record names commit "
+                   f"{record.get('commit') or 'none'} and item {record.get('item') or 'none'}, "
+                   f"not {head} and {item}: the item is not marked super", code="hotfix_pin_unknown",
+                   boundary="runtime", state="operator_decision",
+                   next_action="Read the pin record and the refresh's output, then pin again.")
 
 
 def pin(connection: Any, item: Any, database: pathlib.Path, environ: Mapping[str, str] | None = None) -> dict:
@@ -269,12 +279,32 @@ def pin(connection: Any, item: Any, database: pathlib.Path, environ: Mapping[str
     refuse_unmarkable(connection, item, head, who, repository)
     why, summary = pin_prerequisites(connection, root, repository, branch, head, database)
     refuse_unmarkable(connection, item, head, who, repository)  # the gate may have run for long: the item is read again
-    record = pin_hub(head, item, environ)
+
+    def mark_super() -> dict:
+        try:
+            return workflow.edit_item(connection, item, {workflow.HOTFIX: "super"}, who=who, pinned=head)
+        except (SdDbError, sqlite3.Error, OSError) as error:  # whatever failed it, the hub is pinned: say so
+            raise Refusal(f"the hub is pinned at {head}, but sd:{item} was not marked super: {error}",
+                          code="hotfix_mark_failed", boundary="runtime", state="retryable_failure",
+                          next_action="Pin again: refresh keeps the live pin and its start, and the mark is set.") from None
+
+    # The record, not the refresh's exit, says whether the hub is pinned: one written before a later step failed
+    # (the hub-pin publication), a timeout or a Ctrl-C is a live pin, and the mark follows it so the two agree.
     try:
-        state = workflow.edit_item(connection, item, {workflow.HOTFIX: "super"}, who=who, pinned=head)
-    except (SdDbError, sqlite3.Error, OSError) as error:  # whatever failed it, the hub is pinned: say so
-        raise Refusal(f"the hub is pinned at {head}, but sd:{item} was not marked super: {error}",
-                      code="hotfix_mark_failed", boundary="runtime", state="retryable_failure",
-                      next_action="Pin again: refresh keeps the live pin and its start, and the mark is set.") from None
+        code, output = sync(head, item, environ)
+    except BaseException:
+        if pinned(head, item, environ) is not None:
+            mark_super()
+        raise
+    record = pinned(head, item, environ)
+    if record is None:
+        raise refused_pin(head, item, code, output, read_record(pin_record(environ)))
+    state = mark_super()
+    if code != 0:
+        raise Refusal(f"the hub is pinned at {head} and sd:{item} is marked super, but "
+                      f"{refresh_failure(head, code, output)}", code="hotfix_pin_partial", boundary="runtime",
+                      state="operator_decision",
+                      next_action="Read the refresh's output and resolve it; then refresh again, which keeps "
+                                  "the live pin, or cancel the item's lane entry to return it.")
     return {"ok": True, "phase": "hotfix", "item": item, "head": head, "branch": branch, "review": why,
             "gate": summary, "pin": record, "revision": state["revision"]}

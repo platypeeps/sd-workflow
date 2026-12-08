@@ -72,6 +72,8 @@ class Pin(unittest.TestCase):
         self.reviewed: tuple[dict | None, str] = ({"status": "clean"}, "the clean pass covers it")
         self.gated = {"status": "success", "summary": "sd-check passed"}
         self.synced: tuple[int | None, str] = (0, "hotfix pin: set")
+        self.records_anyway = False  # the fake refresh writes the record even when it fails after
+        self.interrupt = False  # the fake refresh is interrupted once it wrote what it writes
 
     def review(self, connection, root, repository, branch, head):
         self.calls.append(("review", repository, branch, head))
@@ -83,11 +85,13 @@ class Pin(unittest.TestCase):
 
     def sync(self, head, item, environ):
         self.calls.append(("sync", head, item))
-        if self.synced[0] == 0:
+        if self.synced[0] == 0 or self.records_anyway:
             commit, number = self.record_for or (head, item)
             record = sd_ship_hotfix.pin_record(environ)
             record.parent.mkdir(parents=True, exist_ok=True)
             record.write_text(f"commit={commit}\nitem={number}\nstarted=1\nmain={'b' * 40}\n")
+        if self.interrupt:
+            raise KeyboardInterrupt
         return self.synced
 
     def pin(self) -> dict:
@@ -135,6 +139,31 @@ class Pin(unittest.TestCase):
         self.assertIn("hotfix pin of sd:9", str(self.refused("exited 1")))
         self.synced = (None, "waiting for the lane hold")
         self.assertEqual(self.refused("was stopped").workflow["blocker"]["code"], "hotfix_pin_unknown")
+
+    def test_a_refresh_that_failed_after_writing_the_pin_marks_the_item_and_says_so(self):
+        """A refresh that wrote the pin record for this head and item, then failed or was stopped (the hub-pin
+        publication failed, a timeout, a Ctrl-C), leaves a live pin: the item is marked super so the two agree,
+        and the failure is still reported, never as a refusal that moved nothing."""
+        self.records_anyway = True
+        for synced, said in (((1, "!!! failed: hub-pin not published"), "exited 1"),
+                             ((None, "waiting for the satellites"), "was stopped")):
+            with self.subTest(synced=synced):
+                self.connection.execute("UPDATE item SET fields = NULL WHERE id = ?", (self.item,))
+                self.connection.commit()
+                self.synced = synced
+                with self.assertRaises(Refusal) as caught:
+                    self.pin()
+                self.assertIn(said, str(caught.exception))
+                self.assertIn(f"the hub is pinned at {self.head} and sd:{self.item} is marked super",
+                              str(caught.exception))
+                self.assertEqual(caught.exception.workflow["blocker"]["code"], "hotfix_pin_partial")
+                self.assertEqual(self.mark(), "super")
+        self.connection.execute("UPDATE item SET fields = NULL WHERE id = ?", (self.item,))
+        self.connection.commit()
+        self.synced, self.interrupt = (0, ""), True
+        with self.assertRaises(KeyboardInterrupt):
+            self.pin()
+        self.assertEqual(self.mark(), "super", "an interrupt after the record was written still marks the item")
 
     def test_a_refresh_that_exits_0_with_another_record_marks_nothing(self):
         self.record_for = ("c" * 40, self.item)
