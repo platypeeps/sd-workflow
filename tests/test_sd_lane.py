@@ -557,6 +557,95 @@ class Enqueue(Lane):
         self.mark_hot(items[2], mark="off")
         self.assertEqual(self.pending(), [(items[0], None), (items[1], None), (items[2], None)])
 
+    def requeue_claimed(self, queue: Any, claimed: dict[str, Any], how: str) -> None:
+        """Put the claimed entry back to pending the way `how` names: a put-back (gate-slot timeout), a
+        host handoff's move off, a reclaim of a dead holder, or a hub-stop record."""
+        def change(entries: list[dict[str, Any]]) -> None:
+            row = sd_lane.held(entries, claimed, "mine")
+            if how == "put_back":
+                sd_lane.back_to_pending(row, "h", requeue_reason="gate_slot_timeout")
+            elif how == "handoff":
+                sd_lane.back_to_pending(row, "h", moved_off={"host": "example.test", "at": "2026-12-06T00:00:00Z"})
+            elif how == "reclaim":
+                sd_lane.reclaim(row, released=True)
+            else:
+                sd_lane.resume_stopped(row, {"reason": "hub stopped", "at": "2026-12-06T00:00:00Z",
+                                             "expected_head": "h"})
+        sd_lane.runner_write(queue, change)
+
+    def test_an_entry_set_off_while_running_is_requeued_by_the_current_mark(self) -> None:
+        """sd:12767: Off on a running entry skips it, as the entry is not pending; a requeue then put it back at
+        its promoted slot with its stale mark, so it ran next ahead of the ordinary entry enqueued before it."""
+        for how in ("put_back", "handoff", "reclaim", "hub_stop"):
+            with self.subTest(how=how):
+                items = self.register_items(3)
+                queue = self.store()
+                for number, item in enumerate(items[:2]):
+                    sd_lane.add_entry(queue, {"id": f"{how}{number}", "status": "pending", "item": item,
+                                              "branch": f"b{item}", "expected_head": "h"})
+                self.mark_hot(items[2])
+                sd_lane.add_entry(queue, {"id": f"{how}2", "status": "pending", "item": items[2],
+                                          "branch": f"b{items[2]}", "expected_head": "h"})
+                claimed = sd_lane.claim_entry(queue, "mine")
+                self.assertEqual(claimed["item"], items[2])
+                self.mark_hot(items[2], mark="off")
+                self.requeue_claimed(queue, claimed, how)
+                mine = [(item, mark) for item, mark in self.pending() if item in items]
+                self.assertEqual(mine, [(items[0], None), (items[1], None), (items[2], None)])
+                self.assertNotIn("hotfix_slot", next(row for row in self.entries() if row["item"] == items[2]))
+                self.assertEqual(sd_lane.claim_entry(queue, "next")["item"], items[0])
+                sd_lane.update(queue, lambda entries: [row.update(status="cancelled") for row in entries])
+
+    def test_an_entry_set_off_while_running_keeps_enqueue_order_after_a_cancel(self) -> None:
+        """sd:12767 lane round: enqueue B, A, C; A goes hot and runs; B is cancelled; A is set Off and requeued.
+        A's saved slot (1) no longer names its place once B left, so it went behind C. Every requeue path puts
+        A back by enqueue order among the ordinary entries, ahead of the newer C."""
+        for how in ("put_back", "handoff", "reclaim", "hub_stop"):
+            with self.subTest(how=how):
+                items = self.register_items(3)
+                b, a, c = items
+                queue = self.store()
+                for number, item in enumerate(items):
+                    if item == a:
+                        self.mark_hot(a)
+                    sd_lane.add_entry(queue, {"id": f"c{how}{number}", "status": "pending", "item": item,
+                                              "branch": f"b{item}", "expected_head": "h"})
+                claimed = sd_lane.claim_entry(queue, "mine")
+                self.assertEqual(claimed["item"], a)
+                sd_lane.cancel(self.repo, b, self.environ)
+                self.mark_hot(a, mark="off")
+                self.requeue_claimed(queue, claimed, how)
+                mine = [(item, mark) for item, mark in self.pending() if item in items]
+                self.assertEqual(mine, [(a, None), (c, None)])
+                self.assertEqual(sd_lane.claim_entry(queue, "next")["item"], a)
+                sd_lane.update(queue, lambda entries: [row.update(status="cancelled") for row in entries])
+
+    def test_an_entry_marked_hot_while_running_leads_once_requeued(self) -> None:
+        """sd:12767, the other way: Hot on a running entry is read when a requeue puts it back."""
+        items = self.register_items(3)
+        queue = self.store()
+        for number, item in enumerate(items):
+            sd_lane.add_entry(queue, {"id": f"p{number}", "status": "pending", "item": item,
+                                      "branch": f"b{item}", "expected_head": "h"})
+        claimed = sd_lane.claim_entry(queue, "mine")
+        self.assertEqual(claimed["item"], items[0])
+        self.mark_hot(items[0], items[1])
+        self.assertEqual(self.pending(), [(items[1], "hot"), (items[2], None)])
+        self.requeue_claimed(queue, claimed, "put_back")
+        self.assertEqual(self.pending(), [(items[1], "hot"), (items[0], "hot"), (items[2], None)])
+
+    def test_a_requeued_entry_whose_mark_held_keeps_its_place(self) -> None:
+        """sd:12767: a requeue with no mark change moves nothing, an operator's move included."""
+        items = self.register_items(3)
+        queue = self.store()
+        for number, item in enumerate(items):
+            sd_lane.add_entry(queue, {"id": f"p{number}", "status": "pending", "item": item,
+                                      "branch": f"b{item}", "expected_head": "h"})
+        sd_lane.move(self.repo, items[2], "top", self.environ)
+        claimed = sd_lane.claim_entry(queue, "mine")
+        self.requeue_claimed(queue, claimed, "put_back")
+        self.assertEqual(self.pending(), [(items[2], None), (items[0], None), (items[1], None)])
+
     def test_hot_entries_go_first_behind_a_running_one_in_enqueue_order(self) -> None:
         """Failure table, enqueue to top: two hot entries keep their enqueue order, ahead of the plain pending
         ones and behind the running one, which keeps its claim and position."""

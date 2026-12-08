@@ -8175,6 +8175,18 @@ class Sweep(Case):
                                     load=1.0, load_cap=40.0, interactive=[], root=self.root / "worktrees")
         self.assertEqual(result["swept"], [str(work)])
 
+    def test_a_run_row_with_no_repository_is_skipped_not_a_crash(self):
+        """Health 2026-12-07: old runs whose row names no repository reached the sweep once their items closed,
+        and paths.expand(None) raised TypeError on every dispatch tick, so no queued build started. The sweep
+        leaves such a tree and sweeps the rest."""
+        work = self.blocked()
+        self.done()
+        self.db.execute("INSERT INTO runner_run (id, build, run, repo, branch, owner, work_path, created_at, updated_at,"
+                        " released_at, retained_path) SELECT 'norepo', build, 'norepo-run', NULL, branch, owner, ?, created_at,"
+                        " updated_at, created_at, retained_path FROM runner_run LIMIT 1", (str(self.root / "gone-tree"),))
+        self.db.commit()
+        self.assertEqual(build_run.sweep(self.db), [str(work)])
+
     def test_sweep_leaves_another_hosts_worktree(self):
         """Pack sd:7933: a done bundle's worktree another host's run names is on that host's disk."""
         work = self.blocked()

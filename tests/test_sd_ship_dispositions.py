@@ -1197,6 +1197,71 @@ class DispositionTests(unittest.TestCase):
         provider.write_text(text)
         self.remote.commit_on("main", "far\n\nAuthored-with: human", files={"far/away.txt": "main\n"})
 
+    def findings_reviewed(self, *summaries, verdicts=()):
+        """The fixture reviewer reports the fixture's blocker on src.py once per summary, and `verdicts`."""
+        one = {"path": "src.py", "line": 1, "severity": "high", "instances": ["src.py:1"],
+               "family": "correctness", "evidence": "python3 src.py: Traceback"}
+        found = {"type": "result", "subtype": "success",
+                 "structured_output": {"findings": [{**one, "summary": text} for text in summaries],
+                                       "verdicts": list(verdicts)}}
+        (self.programs / "review-fixture").write_text(
+            "#!/usr/bin/env python3\nprint(" + repr(json.dumps(found)) + ")\n")
+
+    def test_matched_rebuttals_carry_and_only_the_new_finding_blocks(self):
+        """sd:12740: one new blocker beside two rebutted repeats failed the whole carry, so the lead ruled
+        each repeat again. The repeats carry; the refusal names the new finding alone, and a rebuttal
+        of it records the whole proposal, the two carried rows filled in."""
+        self.findings_reviewed("fixture repeat one", "fixture repeat two")
+        with self.assertRaises(ship.Refusal):
+            self.prepare()
+        self.head = fixture._git(self.root, "rev-parse", "HEAD")
+        self.proposal_file = self.directory / "dispositions.json"
+        self.accepted()
+        self.findings_reviewed("fixture repeat one", "fixture new finding", "fixture repeat two")
+        self.remote.commit_on("main", "far\n\nAuthored-with: human", files={"far/away.txt": "main\n"})
+        with self.assertRaises(ship.Refusal) as caught:
+            self.prepare("--catch-up")
+        self.head = fixture._git(self.root, "rev-parse", "HEAD")
+        message, details = str(caught.exception), caught.exception.details
+        self.assertIn("fixture new finding", message)
+        self.assertNotIn("fixture repeat", message)
+        self.assertIn("2 carried", message)
+        # Review of sd:12740: the dashboard binds Reject and enqueue to the refusal's digests and rows,
+        # which must be the template's, every blocking row, or it reads the review as run again.
+        template = json.loads(self.command().stdout)["proposal"]["findings"]
+        self.assertEqual(details["finding_digests"], [row["finding_digest"] for row in template])
+        self.assertEqual(len(details["findings"]), len(template))
+        self.assertEqual([row["response_disposition"] for row in template][::2], ["rebutted", "rebutted"])
+        result = self.command("--reject", details["finding_digests"][1], "the new one is wrong")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        rows = self.carried_proposal()["findings"]
+        self.assertEqual([row["response_disposition"] for row in rows], ["rebutted"] * 3)
+        self.assertEqual([row["reason"].startswith("Carried from the review of") for row in rows],
+                         [True, False, True])
+        self.assertEqual(self.prepare()["phase"], "ready_to_send")
+
+    def test_a_rebuttal_carries_past_a_pass_whose_own_blocker_was_fixed(self):
+        """sd:12741: pass 2 blocked on a new finding beside the rebutted repeat and was fixed, not ruled, so
+        no proposal answered it; pass 3 repeats the rebutted finding alone. The newest accepted proposal,
+        bound to pass 1, still answers it, so the rebuttal carries and no ruling is asked."""
+        self.findings_reviewed("fixture repeat one")
+        with self.assertRaises(ship.Refusal):
+            self.prepare()
+        self.head = fixture._git(self.root, "rev-parse", "HEAD")
+        self.proposal_file = self.directory / "dispositions.json"
+        self.accepted()
+        self.findings_reviewed("fixture repeat one", "fixture new finding")
+        self.remote.commit_on("main", "far\n\nAuthored-with: human", files={"far/away.txt": "main\n"})
+        with self.assertRaises(ship.Refusal):
+            self.prepare("--catch-up")
+        self.findings_reviewed("fixture repeat one", verdicts=[
+            {"id": "B2", "verdict": "fixed", "evidence": "src.py:1 now guards it"}])
+        self.remote.commit_on("main", "far again\n\nAuthored-with: human", files={"far/again.txt": "main\n"})
+        self.assertEqual(self.prepare("--catch-up")["phase"], "ready_to_send")
+        self.assertEqual(len(self.operation().state["passes"]), 3)
+        [row] = self.carried_proposal()["findings"]
+        self.assertTrue(row["reason"].startswith(f"Carried from the review of {self.head[:12]}"), row["reason"])
+
     def test_a_rejection_does_not_carry_to_a_finding_at_another_line(self):
         """sd:12739 review round 3: the cited file is unchanged, so another line is another place in the
         same code; the rebuttal answered the first. Nothing carries."""
@@ -1529,6 +1594,21 @@ class OneLineIdentityTests(unittest.TestCase):
         for short in (same[:11], same[:12].upper(), "١" * 12):
             with self.subTest(short=short), self.assertRaises(ship.Refusal):
                 sd_ship_dispositions.one_line({}, rows, self.flags(reject=[(short, "why")], park=[(other, "x")]))
+
+
+class CarriedReasonBound(unittest.TestCase):
+    """Lane review of sd:12740: a valid reason near the 4,096-byte bound grew past it once marked carried."""
+
+    def test_a_reason_at_the_bound_still_validates_once_carried(self) -> None:
+        reason = "\u00e9" * 2048
+        sd_ship_dispositions.text(reason, "reason")
+        carried = sd_ship_dispositions.carried_reason("0" * 40, reason)
+        sd_ship_dispositions.text(carried, "reason")
+        self.assertEqual(carried, reason)
+
+    def test_a_short_reason_is_marked_carried(self) -> None:
+        carried = sd_ship_dispositions.carried_reason("a" * 40, "no data lost")
+        self.assertEqual(carried, "Carried from the review of aaaaaaaaaaaa, same finding, file unchanged: no data lost")
 
 
 if __name__ == "__main__":
