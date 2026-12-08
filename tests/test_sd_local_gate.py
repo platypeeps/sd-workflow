@@ -542,6 +542,18 @@ class Receipts(ReceiptFixture):
         self.assertEqual(second["summary"], "sd-check pass (check pass) (reused)")
         self.assertEqual(second["reused"]["revision"], first["receipt_revision"])
 
+    def test_a_speculative_pass_tells_its_slot_wait_and_binds_as_prepares_gate(self) -> None:
+        """sd:13046: the speculative gate queues behind prepare's; its receipt still serves that prepare."""
+        head, seen = self.counted(), []
+        def run(argv, env, tree, timeout):  # type: ignore[no-untyped-def]
+            seen.append(env.get(sd_gate_slots.SPECULATIVE_VARIABLE))
+            return sd_gate_run.run_child(argv, env, tree, timeout)
+        with mock.patch.dict(os.environ, {sd_gate_slots.SPECULATIVE_VARIABLE: "1"}):
+            first = self.gate(head, run=run, speculative=True)
+        second = self.gate(head, run=run)
+        self.assertEqual((first["status"], second["status"], "reused" in second), ("success", "success", True))
+        self.assertEqual((seen, self.runs()), (["1"], 1))
+
     def test_a_failure_leaves_no_receipt(self) -> None:
         head = self.counted("false")
         self.assertEqual([self.gate(head)["status"] for _ in range(2)], ["failure", "failure"])

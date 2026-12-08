@@ -65,7 +65,7 @@ COLUMNS = {
                          "prompt_hash load_avg parent error_class error_detail"},
     "note": {"history": "body", "hub-only": "output_path",
              "none": "id item timestamp kind session resolved_at started ended exit_code harness_session"},
-    "provider": {"none": "name enabled reason author_rank reviewer_rank"},
+    "provider": {"none": "name enabled reason author_rank reviewer_rank fallback_rank"},
     "publication_claim": {"history": "payload",
                           "none": "id item active_item state created_at updated_at"},
     "repo": {"key": "path", "none": "remote mode runner_merge managed ci lane_host pieces_source created_at updated_at "

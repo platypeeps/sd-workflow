@@ -554,6 +554,9 @@ def _print_today(connection: Any, repos: list[str | None] | None, *, show_all: b
     if issues and repos is not None:  # `--here` (sd:8844)
         found["issues"] = today.issues(connection, repos=repos)
         found["summary"]["issues"] = len(found["issues"])
+        # sd:12224: an issue an item is filed under is the item's row, where the view prints that row
+        today.fold_issues(connection, found, {key: None if show_all or key in sd_views.UNCAPPED else sd_views.ROWS
+                                              for key in sd_views.HEADINGS})
     width = shutil.get_terminal_size((sd_views.DEFAULT_WIDTH, 24)).columns
     print(sd_views.render_sections(found, now=now, width=width, show_all=show_all), end="")
     line = _session_age_line(os.environ)
@@ -1905,7 +1908,8 @@ def register(groups: Any, store: Any) -> None:
     # `fields.hotfix`: the lane puts a hot item's entry first and reuses its review across a clean main merge.
     edit.add_argument("--hotfix", choices=("hot", "super", "off"),
                       help="hot: the lane takes the item's entry next and reuses its review across a clean merge "
-                           "of main; the gate still runs. super is not available yet. off drops the mark")
+                           "of main; the gate still runs. Pack and system items only. super is not available yet. "
+                           "off drops the mark")
     # sd:10758: `fields.work_kind`, which `build._slots` reads.
     edit.add_argument("--work-kind", choices=("mechanical", "normal", "design"),
                       help="mechanical: a small, low-risk item that takes half a bundle slot; normal: a whole one; "
