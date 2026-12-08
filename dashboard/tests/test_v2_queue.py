@@ -554,6 +554,14 @@ class TheRows(Lane, ScreenCase):
             prs = self.doc()["prs"]
         self.assertEqual(prs, {"rows": [], "error": "pull-request waits were not read: OperationalError: database is locked"})
 
+    def test_a_riders_read_that_failed_says_so_and_folds_nothing(self):
+        # sd:12922 failure table: a failed riders read is no error page and no fold; it says why.
+        from sd_db import today
+
+        with mock.patch.object(today, "riders", side_effect=sqlite3.OperationalError("database is locked")):
+            riders = self.doc()["riders"]
+        self.assertEqual(riders, {"rows": {}, "error": "riders were not read: OperationalError: database is locked"})
+
     def test_building_reads_the_builder_gate_logs(self):
         running, done = self.doc()["lanes"][0]["rows"][3:5]
         self.assertEqual((running["gate"], running["summary"]), ("running", None))
@@ -3499,6 +3507,33 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
                 for rider in riders:
                     self.assertEqual(len([tr for tr in rows if f'data-item="{rider}"' in tr]), 1, (status, rider))
                 self.assertNotIn("riders on #60", out["R"]["html"] + out["R"]["parked"])
+
+    def test_a_riders_read_that_failed_keeps_each_riders_row_and_is_said(self):
+        """sd:12922 failure table: with no riders read, nothing folds, each rider keeps its row, and the note
+        under the Queue says the read failed."""
+        lead, riders, answers = self.rider_answers()
+        answers["/api/queue"][1]["riders"] = {"rows": {}, "error": "riders were not read: OperationalError: locked"}
+        out = self.run_view("open('system'); R.html = ELS.queue.html; R.note = ELS['queue-note'].textContent;",
+                            search="?show=open", answers=answers)
+        rows = out["R"]["html"].split('<tr class="child"')[1:]
+        for rider in riders:
+            self.assertEqual(len([tr for tr in rows if f'data-item="{rider}"' in tr]), 1, rider)
+        self.assertNotIn("riders on #60", out["R"]["html"])
+        self.assertIn("riders were not read: OperationalError: locked", out["R"]["note"])
+
+    def test_a_lead_that_rides_another_pr_folds_none_of_its_riders(self):
+        """sd:12922 failure table: a lead that itself rides another item's PR is no lead: were it folded away
+        too, its riders would leave sight with it. Its riders keep their own rows."""
+        from sd_db.writes import transition
+        other = self.item("Other lead", kind="task", priority=2, repo=str(self.checkout), status="in_progress")
+        lead, riders, answers = self.rider_answers()
+        transition(self.connection, lead, "blocked", who="operator", reason=f"rides draft #61 (sd:{other})")
+        answers["/api/queue"][1]["riders"] = queue_screen.rider_rows(self.connection)
+        out = self.run_view("open('system'); R.html = ELS.queue.html;", search="?show=open", answers=answers)
+        rows = out["R"]["html"].split('<tr class="child"')[1:]
+        for rider in riders:
+            self.assertEqual(len([tr for tr in rows if f'data-item="{rider}"' in tr]), 1, rider)
+        self.assertNotIn("riders on #60", out["R"]["html"])
 
     def test_a_click_on_a_folded_riders_link_opens_the_rider_not_the_leads_details(self):
         """sd:12922 review: the lead's row is selectable, and its click handler cancelled a plain click on any link in
