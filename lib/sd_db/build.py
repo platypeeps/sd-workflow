@@ -4279,12 +4279,13 @@ def _send_back_candidates(connection, read: dict) -> list[dict]:
 
 
 def _split_away(connection, read: dict) -> list[dict]:
-    """The members of `read`'s bundle a hand split moved to a lane entry of their own (`held_elsewhere`): their
+    """The members of `read`'s bundle a hand split moved to a lane entry of their own (`left_bundle`): their
     commits stay on the bundle's branch, so Fix and a conflict rebuild refuse the bundle (lead review round 3 of
-    sd:12374)."""
+    sd:12374). One whose own entry merged counts, its item done or not, as `split_left` counts it: else Fix
+    resent the lead on the branch that still holds its commits (lane review at d19efe89)."""
     lane = reads.lane_entries_by_item(connection)
-    return [member for member in _send_back_candidates(connection, read)
-            if held_elsewhere(connection, member["item"], read["branch"], lane)]
+    return [member for member in _members(connection, read["build"], "done")
+            if _current(connection, member) and left_bundle(connection, member["item"], read["branch"], lane)]
 
 
 def left_with_commits(items: list[int], at: str) -> str:
