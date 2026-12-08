@@ -202,8 +202,11 @@ def _rows(connection, rows, found, *, now: str) -> list[dict]:
     out = []
     filing = {}
     sources = None
+    lane = None  # `reads.lane_entries_by_item`, read once for the page's split rows (sd:12761)
     for row in rows:
         state = workflow.item_state(connection, row["id"])
+        if row["status"] == "in_progress" and lane is None:
+            lane = reads.lane_entries_by_item(connection)
         if row["kind"] == "report" and sources is None:
             sources = _report_sources(connection)
         if row["repo"] not in filing:
@@ -233,10 +236,13 @@ def _rows(connection, rows, found, *, now: str) -> list[dict]:
             # its own build blocked whose bundle Retry no longer takes (pack sd:10294): `build._item`'s two
             # blocked cases, so the row's Build is on exactly where the press takes the item.
             # And an in_progress member a hand split left behind (`build.split_left`, lead review round 5 of
-            # sd:12374): the Build Fix's refusal names takes it fresh, so Tasks offers it.
+            # sd:12374): the Build Fix's refusal names takes it fresh, so Tasks offers it, unless its own work
+            # is held (`build._split_holds`), which the press refuses (sd:12761).
             "split_held": (row["status"] == "blocked" and (
                 build.split_held(connection, row["id"]) or build._rebuild_since(connection, row["id"]) is not None))
-                or (row["status"] == "in_progress" and build.split_left(connection, row["id"]) is not None),
+                or (row["status"] == "in_progress"
+                    and (away := build.split_left(connection, row["id"], lane=lane)) is not None
+                    and not build._split_holds(connection, row["id"], away, lane)),
             # A park a build or prune set lifts at the press to the status it left (`build._item(lift=True)`), so
             # Build is on where that status takes one; a park by hand holds (lead review of build/sd-3003).
             "park_builds": _park_builds(connection, row),
