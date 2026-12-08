@@ -1604,6 +1604,45 @@ def repo_declaration(root: pathlib.Path | str, kind: str, environ: Mapping[str, 
     return held.get(kind)
 
 
+def policy_base(root: pathlib.Path | str, environ: Mapping[str, str] | None = None) -> str | None:
+    """`policy.base` of the row `root` is a checkout of: the branch its pull requests target (sd:12894).
+
+    None when the row declares none, so the reader keeps GitHub's default
+    branch. A read that fails raises as `repo_declaration` does, never None:
+    a guessed base would open and merge against the wrong branch.
+    """
+    return base_of(repo_declaration(root, "policy", environ))
+
+
+def base_of(policy: Any) -> str | None:
+    """`base` of a `policy` object, by the library's one check (`writes.policy_base`); None for none or a
+    value that check refuses. A library that does not import raises `ConfigError`, never None."""
+    if not isinstance(policy, dict) or "base" not in policy:
+        return None
+    imported = import_sd_db()
+    if imported.module is None:
+        raise ConfigError(f"policy.base is checked by the workflow library, which is not importable: {imported.problem}")
+    from sd_db.writes import policy_base as read  # noqa: PLC0415 - after the helper (sd:745)
+
+    return read({"policy": policy})
+
+
+def branch_base(root: pathlib.Path, environ: Mapping[str, str] | None = None) -> str:
+    """The ref a branch is measured against: `origin/<policy.base>` when the row declares one (sd:12894),
+    else `origin/HEAD`, else `main` or `master`. Raises `ConfigError` for none, and for an unread policy:
+    unread is not "none declared", and main would count the base's commits as the branch's own."""
+    declared = policy_base(root, environ)
+    if declared:
+        return f"origin/{declared}"
+    remote = git_output(["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"], root)
+    if remote and remote.strip().startswith("refs/remotes/"):
+        return remote.strip()[len("refs/remotes/"):]
+    for candidate in ("main", "master"):
+        if git_output(["rev-parse", "--verify", "--quiet", candidate], root) is not None:
+            return candidate
+    raise ConfigError("cannot resolve a base branch: no origin/HEAD, and neither main nor master exists")
+
+
 def owner_policy(connection: Any, path: str, value: dict | None) -> dict | None:
     """The row's policy `value` over its GitHub owner's preset row (sd:11308); raises naming a preset that does not read.
 
