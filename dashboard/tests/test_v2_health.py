@@ -3319,6 +3319,25 @@ window.shell.post = () => Promise.resolve({}); await c.run(o, { body: '# Landed\
                             doc, view="jobs", pre=self.FULL + landed)
         self.assertEqual((out["R"]["held"], out["R"]["landed"]), (True, False))
 
+    def test_returning_to_a_hidden_tab_keeps_a_draft_only_this_page_holds(self):
+        """Lane review at 5ee3f7d0 (sd:11887): with no dialog open, the reload after five minutes hidden still ran
+        while a draft the storage refused lived in this page alone, and discarded it; it now waits, and reloads once
+        the draft is stored."""
+        item, doc = self.doc()
+        shell_js = (Path(__file__).resolve().parents[1] / "sd_dashboard" / "v2" / "static" / "shell.js").read_text(encoding="utf-8")
+        block = re.search(r"  let hiddenAt = 0;\n  document\.addEventListener\('visibilitychange'.*?\n  \}\);\n", shell_js, re.S)
+        assert block is not None, "the shell's hidden-tab reload moved"
+        refused = "ANSWER = (path, body) => HEALTH_READ(path) ? HEALTH(path) : [409, { error: 'state changed' }];\n"
+        out = self.run_page(block.group(0) + """let reloads = 0; location.reload = () => { reloads += 1; };
+const realNow = Date.now; let now = realNow(); Date.now = () => now;
+const flip = hidden => { document.hidden = hidden; (DOC_LISTENERS.visibilitychange || []).forEach(f => f()); };
+const c = cmd('routine.edit'), o = C.get('cron:digest');
+FULL = true; await c.run(o, { body: '# Only here\\n' }).catch(() => {});
+flip(true); now += 6 * 60 * 1000; flip(false); R.held = reloads;
+FULL = false; await c.run(o, { body: '# Stored\\n' }).catch(() => {});
+flip(true); now += 6 * 60 * 1000; flip(false); R.stored = reloads;""", doc, view="jobs", pre=self.FULL + refused)
+        self.assertEqual((out["R"]["held"], out["R"]["stored"]), (0, 1))
+
     def test_a_confirmed_body_equal_to_the_stored_one_drops_the_kept_draft(self):
         """Lead review at f0459c63 (sd:11887): the operator confirmed the stored body over a kept draft; nothing posts,
         but the draft stayed, outlived reloads and later showed over a newer stored body. A confirm drops it."""

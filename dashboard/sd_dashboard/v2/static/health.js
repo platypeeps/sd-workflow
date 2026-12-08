@@ -559,6 +559,7 @@ function human(schedule) {
     DRAFTS.set(item, value || null); UNSTORED.delete(item);
     try { if (value) localStorage.setItem(draftKey(item), JSON.stringify(value)); else localStorage.removeItem(draftKey(item)); }
     catch (_) { if (value) UNSTORED.add(item); /* blocked or full: the draft lasts this page */ }
+    window.unsavedDraft = UNSTORED.size > 0; // the shell's hidden-tab reload waits while one is held (lane review)
   };
   const reopen = (o, body, why) => { keep(o.routine.item, { body, why }); return load(); };
   const editRoutine = (o, values) => {
