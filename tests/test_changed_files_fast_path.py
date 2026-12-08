@@ -57,9 +57,14 @@ def load_selector() -> types.ModuleType:
 # grep was left out of the hand-typed tuple and narrowed away by every fast
 # path. The slow whole-tree modules and the citation sweep left the set with
 # sd:11313; the fixture keeps them as ordinary modules naming nothing.
+# The import gateway, the citation-free docs and the killpg sweep joined
+# with sd:12838: each takes under 5 s, walks the tree, and failed ~20 lane
+# gates its builder's narrowed run had skipped.
 ALWAYS_RUN_NAMES = (
-    "test_governed_pathspec", "test_loc_caps", "test_ls_files_form",
-    "test_no_shipped_shell", "test_retired", "test_verb_inventory", "test_workflow_policy",
+    "test_governed_pathspec", "test_live_docs_cite_no_items", "test_loc_caps",
+    "test_ls_files_form", "test_no_shipped_shell", "test_process_groups",
+    "test_retired", "test_sd_db_import_gateway", "test_verb_inventory",
+    "test_workflow_policy",
 )
 
 # Each optional module names what it tests the way real ones do: a path, a
@@ -369,6 +374,15 @@ class TheSelectorHere(unittest.TestCase):
                    if not (REPO_ROOT / "tests" / f"{name.split('.')[1]}.py").is_file()]
         self.assertEqual(missing, [], "a declared module is not a file")
         self.assertEqual(set(declared), {f"tests.{name}" for name in ALWAYS_RUN_NAMES})
+
+    def test_one_changed_file_runs_every_declared_module(self) -> None:
+        """sd:12838: `make check CHANGED=<one file>` runs the fast
+        whole-tree modules, so a builder meets their failure before the
+        lane gate does."""
+        own = pathlib.Path(__file__).relative_to(REPO_ROOT).as_posix()
+        selection, reason = load_selector().select(REPO_ROOT, [own])
+        self.assertIsNotNone(selection, reason)
+        self.assertLessEqual({f"tests.{name}" for name in ALWAYS_RUN_NAMES}, set(selection))
 
     def test_the_denylist_grep_is_declared(self) -> None:
         """sd:1389: a whole-tree grep was once the one left out."""
