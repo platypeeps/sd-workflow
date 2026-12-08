@@ -66,7 +66,9 @@ class Pin(unittest.TestCase):
             patcher = patch.object(sd_ship_hotfix, name, fake)
             patcher.start()
             self.addCleanup(patcher.stop)
-        patcher = patch.object(sd_ship_hotfix, "BIN", self.repo / "bin")
+        self.hub = self.tmp / "hub"  # the checkout sd-ship runs from: the commit the hub runs
+        git(self.repo, "worktree", "add", "-q", "--detach", str(self.hub), "main")
+        patcher = patch.object(sd_ship_hotfix, "BIN", self.hub / "bin")
         patcher.start()
         self.addCleanup(patcher.stop)
         self.reviewed: tuple[dict | None, str] = ({"status": "clean"}, "the clean pass covers it")
@@ -134,15 +136,13 @@ class Pin(unittest.TestCase):
         self.refused("changes the sd_db build")
         self.assertEqual(self.calls, [])
 
-    def test_a_head_behind_main_refuses_before_any_check(self):
-        """Pinning a head that lacks main's newer commits would roll the hub back past fixes that landed."""
-        git(self.repo, "checkout", "-q", "main")
-        (self.repo / "NOTES.md").write_text("a landed lane fix\n")
-        git(self.repo, "add", "NOTES.md")
-        git(self.repo, "commit", "-q", "-m", "fix: landed on main")
-        git(self.repo, "update-ref", "refs/remotes/origin/main", "HEAD")
-        git(self.repo, "checkout", "-q", "topic")
-        self.refused("does not hold origin/main")
+    def test_a_head_behind_the_hub_refuses_before_any_check_even_with_a_stale_origin_ref(self):
+        """Pinning a head that lacks what the hub runs would roll the hub back past fixes that landed; the
+        worktree's cached origin/main is stale here, as it is when the hub refreshed after the branch fetched."""
+        (self.hub / "NOTES.md").write_text("a landed lane fix\n")
+        git(self.hub, "add", "NOTES.md")
+        git(self.hub, "commit", "-q", "-m", "fix: landed on main")
+        self.refused("the commit the hub runs")
         self.assertEqual(self.calls, [])
 
     def test_a_refused_or_stopped_refresh_marks_nothing(self):
