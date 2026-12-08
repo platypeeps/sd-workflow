@@ -56,7 +56,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Collection
+from collections.abc import Collection, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable
@@ -185,6 +185,9 @@ GATE_NOT_STARTED = "sd gate run: the command did not start (exit 125)"
 HUB_FAULTS = (remote.RemoteError, SchemaTooNew)
 #: The `sd-ship lane enqueue` refusal code of a hub that did not answer (`sd_ship_workflow.HUB_UNAVAILABLE`).
 HUB_UNAVAILABLE = "hub_unavailable"
+#: The `sd-ship lane enqueue` refusal code of a body with no failure table (`sd_lane.UNTABLED`, sd:12832).
+UNTABLED = "no_failure_table"
+
 #: The refusal code of an enqueue whose head conflicts with main (`sd_lane.MERGE_CONFLICT`, sd:12837): the
 #: builder merges main in a fix round, as a lane conflict's rebuild would have it do.
 MERGE_CONFLICT = "merge_conflict"
@@ -3118,7 +3121,29 @@ class Supervisor:
         except ValueError:  # not UTF-8: the builder rewrites it, as for any other refusal
             return [f"the title at {self.title} or the body at {self.body} is not UTF-8 text"]
         refused = self.checked(self.work, self.base(), head, title.strip(), body) if self.checked else []
-        return refused + self.untabled(head, body) + self.undesigned(head, body) + self.unplanned(head, body)
+        # What enqueue refuses `no_failure_table` comes back here first, before a review is spent (sd:12832).
+        # An unmanaged build reaches no lane, so nothing asks it for the table.
+        rounds = None if build.unmanaged(self.db, self.row["repo"]) else untabled_rounds(
+            self.db, self.delivering(head, body), body)
+        return (refused + self.untabled(head, body) + self.undesigned(head, body)
+                + self.unplanned(head, body) + ([rounds] if rounds else []))
+
+    def delivering(self, head: str, body: str) -> list[int]:
+        """The items the lane's failure-table rule will read at enqueue (class pass of sd:12832): the members
+        the run delivers (`build.delivery_hold`), so not one the builder skipped or asked about, and each open
+        item outside the bundle a trailer cites, which the lane's merge closes, less those a `Refs:` line will
+        keep open (`outside`). Unread citations read as every member; `enqueuing` refuses those itself. A
+        citation only the lane reads (a review-fix line) comes back from its refusal (`enqueuing`)."""
+        members = [self.lead, *self.others]
+        cited = self.cited(self.work, self.base(), head, body)
+        if cited is None:
+            return members
+        delivered, asked, outside, _ = build.delivery_hold(self.db, self.row["build"], members, cited,
+                                                           self.row["asked_since"])
+        kept = {*members, *asked, *outside}
+        others = [item for item in sorted(cited) if item not in kept and self.db.execute(
+            "SELECT 1 FROM item WHERE id = ? AND status NOT IN ('done', 'cancelled')", (item,)).fetchone()]
+        return [*delivered, *others]
 
     def unplanned(self, head: str, body: str) -> list[str]:
         """The refusal for a member that adds a new mechanism (`build.mechanism`) when neither the body nor a
@@ -3467,6 +3492,11 @@ class Supervisor:
                     raise Cancelled
                 raise Lost
         reason = answer.get("error") if isinstance(answer, dict) else "no JSON answer"
+        if isinstance(answer, dict) and answer.get("code") == UNTABLED:
+            # The lane read an item the precheck did not (`delivering`): the builder adds the table, as for a
+            # precheck refusal, and the head is reviewed again; nothing was queued (class pass of sd:12832).
+            return self.blocked_round([{"path": "enqueue check", "line": "-", "summary": str(reason)}], head)
+
         if isinstance(answer, dict) and answer.get("code") == MERGE_CONFLICT:
             # Before the probe the lane met this conflict and `build.lane_failed` queued a rebuild; the builder
             # still holds the branch here, so it merges main now, bounded by the run's review rounds.
@@ -4360,6 +4390,31 @@ class DraftSupervisor(Supervisor):
         except draft.Moved as moved:
             return self.finish("blocked", f"{moved}; log {self.log}")
         return {"run": self.ident, "outcome": "done", "questions": len(parsed[1])}
+
+
+#: sd:12832. From this many blocking review rounds of an item, build and lane together, its body needs a failure
+#: table: 34 of 82 blocking rounds repeated a prior blocker, and the table is the class pass's record.
+TABLE_ROUNDS = 2
+
+
+def untabled_rounds(connection: sqlite3.Connection, items: Iterable[int], body: str) -> str | None:
+    """The refusal for a body with no failure table once any of `items` has had `TABLE_ROUNDS` blocking review
+    rounds (its build rounds that left blockers and its lane passes that blocked, `reads.review_costs`), or None.
+    One rule for `sd-ship lane enqueue` and `retry` and the build's precheck, so neither refuses what the other
+    passed (review of sd:12832)."""
+    if failure_table(body):
+        return None
+    from . import reads  # noqa: PLC0415
+    wanted = list(dict.fromkeys(items))
+    costs = reads.review_costs(connection, wanted)
+    for item in wanted:
+        row = costs.get(item, {})
+        blocking = row.get("blocking", 0) + row.get("lane_blocking", 0)
+        if blocking >= TABLE_ROUNDS:
+            return (f"sd:{item} has had {blocking} blocking review rounds, and the body carries no failure table "
+                    "(step | state moved | failure | recovery | test, a header and a row per instance of the "
+                    "blocker class), fenced; add it to the body (sd:12832)")
+    return None
 
 
 def failure_table(text: str) -> bool:

@@ -9,8 +9,9 @@ database and runs it under one runner lock per repository:
            63 characters or a body or commit line over 72 (sd:5793), a
            title that is not a Conventional Commits header (sd:6059),
            a head the lane would skip as moved, or a docs lint failure
-           (sd:5989), publish the head, then add a worktree, its item, branch and
-           head, a title and the body text to the repository's queue;
+           (sd:5989), or from the item's 2nd blocking review round a
+           body with no failure table (sd:12832), publish the head,
+           then add a worktree, its item, branch and head, a title and the body text to the repository's queue;
            `--build N`, from any folder, reads all of it from build
            build N's record (sd:11250);
   list     print the queue, each body as its size;
@@ -382,6 +383,9 @@ HANDED_BACK = "handed_back"
 #: sd:10287. Past `ROUND_CAP` counted review rounds of an item (`reads.review_costs`: build and lane rounds
 #: together), a re-prepare of the head a lane review blocked waits on the lead's rulings: refused `UNRULED`.
 ROUND_CAP, UNRULED = 3, "unruled_blockers"
+#: sd:12832. From `build_run.TABLE_ROUNDS` blocking review rounds of an item, enqueue and retry refuse a body with
+#: no failure table.
+UNTABLED = "no_failure_table"  # `build_run.UNTABLED` is the same word: a build's enqueue reads it
 #: An entry on a build bundle's branch would deliver a member the operator cancelled on its own (sd:9222).
 MEMBER_LEFT = "member_cancelled_alone"
 #: A `Closes:` trailer cites a blocked item that no `--item` names and no `Refs:` keeps (sd:9918).
@@ -914,6 +918,8 @@ def enqueue_entry(worktree: pathlib.Path, item: int, title: str, body_file: path
             except sd_ship_body.Refusal as refused:  # an open fence or comment would hide the section
                 raise LaneError(str(refused), code=refused.workflow["blocker"]["code"]) from None
         refuse_live(fresh, item, branch, entry["closes"])  # with its cited closes, before the push
+        # Every item the entry delivers, its cited closes too (review of sd:12832); the body as written.
+        on_hub(queue, lambda connection: refuse_untabled(connection, (item, *entry["closes"]), body))
         on_hub(queue, lambda connection: refuse_teammate(connection, entry))  # the whole set
     require_published(worktree, branch, head, f"{head} names no commit in {worktree}", refuse_before_push,
                       lambda tip: tip_past(worktree, branch, tip, head))
@@ -1120,6 +1126,16 @@ def refuse_unruled(connection: Any, repository: str, item: int, last: dict[str, 
         raise LaneError(f"sd:{item} has had {rounds} review rounds, past {ROUND_CAP}, and its lane review blocked "
                         f"at {reviewed}; nothing was queued. Rule each blocker with `sd-ship adjudicate --item "
                         f"{item} --expected-head {reviewed} --json`, or fix it on a new head", code=UNRULED)
+
+
+def refuse_untabled(connection: Any, items: Any, body: str) -> None:
+    """Refuse `UNTABLED` a body with no failure table once any of `items`, every item the entry delivers, has
+    had `build_run.TABLE_ROUNDS` blocking review rounds (`build_run.untabled_rounds`, sd:12832)."""
+    require_sd_db()
+    from sd_db import build_run  # noqa: PLC0415
+    refused = build_run.untabled_rounds(connection, items, body)
+    if refused:
+        raise LaneError(f"{refused}; nothing was queued. Enqueue again with the table", code=UNTABLED)
 
 
 def ruled(connection: Any, repository: str, item: int, branch: str, head: str) -> tuple[str, bool]:
@@ -3079,9 +3095,12 @@ def retry(root: pathlib.Path, item: int, environ: dict[str, str], *, manual: boo
         check_unmerged(root, queue, last)
     else:
         worktree_unmoved(last)
-    on_hub(queue, lambda connection: check_item(connection, root, item, last["body"], last.get("claim"),
-                                                tuple(last.get("closes") or ()), str(last.get("title") or ""),
-                                                last["branch"]))
+    def retried_body(connection: Any) -> None:
+        check_item(connection, root, item, last["body"], last.get("claim"), tuple(last.get("closes") or ()),
+                   str(last.get("title") or ""), last["branch"])
+        # The stored body is republished: from the 2nd blocking round it needs its table (review of sd:12832).
+        refuse_untabled(connection, (item, *(last.get("closes") or ())), last["body"])
+    on_hub(queue, retried_body)
     worktree, head = pathlib.Path(str(last.get("worktree"))), last["expected_head"]
     if last.get("enqueued_on") == this_host() and worktree.is_dir():
         head = caught_up(worktree, head)

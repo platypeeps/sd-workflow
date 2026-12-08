@@ -429,7 +429,7 @@ class ABlockingReviewRunsNoGate(unittest.TestCase):
         review, _process = self.context(report_changes=self.blocked())
         review.args.item = 42
         # The fake store reads nothing; no rebuttal carries here (sd:11974 adds the carry).
-        with unittest.mock.patch("sd_ship_dispositions.carry_rejections", return_value=False), \
+        with unittest.mock.patch("sd_ship_dispositions.carry_rejections", return_value=(False, frozenset())), \
                 self.assertRaises(ship.Refusal) as caught:
             review.review(HEAD)
         self.assertEqual(caught.exception.workflow["blocker"]["code"], "review_blocking")

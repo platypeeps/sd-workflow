@@ -871,6 +871,67 @@ class RoundCap(Lane):
         self.assertEqual(sd_lane.retry(self.repo, 7, self.environ)["status"], "pending")
 
 
+class FailureTableAfterBlocking(Lane):
+    """sd:12832. From an item's 2nd blocking review round, build and lane together, enqueue refuses a body with
+    no failure table; a later round that blocks again is the class pass's to answer, with its table."""
+
+    TABLE = ("## Failure table\n\n```\n| step | state moved | failure | recovery | test |\n"
+             "| --- | --- | --- | --- | --- |\n| enqueue | none | refused | add the table | test_x |\n```\n")
+
+    def lane_rounds(self, *statuses: str) -> None:
+        """Item 7's ship receipt with one lane pass per status, each with its report."""
+        import sd_db
+        from sd_db import ship
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            ship.save(connection, "ship:example/pack:feature:7", 0, {
+                "item": 7, "repository": "example/pack", "branch": "feature",
+                "passes": [{"head": "a" * 40, "report": {"status": status}} for status in statuses]})
+        finally:
+            connection.close()
+
+    def test_two_blocking_rounds_refuse_a_body_with_no_table_and_push_nothing(self) -> None:
+        self.lane_rounds("blocking", "blocking")
+        with self.assertRaises(sd_lane.LaneError) as caught:
+            sd_lane.enqueue_entry(self.feature, 7, "fix: Topic", self.body, self.environ, claim="deliver")
+        self.assertEqual(caught.exception.code, sd_lane.UNTABLED)
+        self.assertIn("2 blocking review rounds", str(caught.exception))
+        self.assertEqual(self.entries(), [])
+        self.assertEqual(git(self.repo, "ls-remote", "origin", "feature"), "")
+        self.body.write_text("## Summary\n\nFix.\n\n" + self.TABLE, encoding="utf-8")
+        self.assertEqual(sd_lane.enqueue_entry(self.feature, 7, "fix: Topic", self.body, self.environ,
+                                               claim="deliver")["status"], "pending")
+
+    def test_retry_of_an_entry_past_two_blocking_rounds_refuses_its_table_free_body(self) -> None:
+        """Review of sd:12832: retry republishes the stored body; the second blocking lane round asks for the
+        table there too, and the old entry stays failed."""
+        self.answers[(7, "prepare")] = {"ok": False, "phase": "reviewed", "error": "blocking findings",
+                                        "workflow": {"blocker": {"code": "review_blocking"}}}
+        sd_lane.enqueue_entry(self.feature, 7, "fix: Topic", self.body, self.environ, claim="deliver")
+        sd_lane.run_lane(self.repo, self.environ, self.ship)
+        self.lane_rounds("blocking", "blocking")
+        with self.assertRaises(sd_lane.LaneError) as caught:
+            sd_lane.retry(self.repo, 7, self.environ)
+        self.assertEqual(caught.exception.code, sd_lane.UNTABLED)
+        self.assertEqual([row["status"] for row in self.entries()], ["failed"])
+
+    def test_the_build_reads_the_refusal_code_the_lane_writes(self) -> None:
+        from sd_db import build_run
+        self.assertEqual(build_run.UNTABLED, sd_lane.UNTABLED)
+
+    def test_prose_naming_the_columns_is_no_table(self) -> None:
+        self.lane_rounds("blocking", "blocking")
+        self.body.write_text("Step, state moved, failure, recovery, test: none apply.\n", encoding="utf-8")
+        with self.assertRaises(sd_lane.LaneError) as caught:
+            sd_lane.enqueue_entry(self.feature, 7, "fix: Topic", self.body, self.environ, claim="deliver")
+        self.assertEqual(caught.exception.code, sd_lane.UNTABLED)
+
+    def test_one_blocking_round_and_clean_ones_queue_with_no_table(self) -> None:
+        self.lane_rounds("blocking", "clean", "advisory")
+        self.assertEqual(sd_lane.enqueue_entry(self.feature, 7, "fix: Topic", self.body, self.environ,
+                                               claim="deliver")["status"], "pending")
+
+
 class Runner(Lane):
     def test_entries_run_in_order_and_a_failure_does_not_stop_the_next(self) -> None:
         first, second = self.worktree("first"), self.worktree("second")
@@ -6427,6 +6488,25 @@ class CitedCloses(SharedQueue):
             self.enqueue("## Summary\n\nWords.\n", f"fix(lane): the slice\n\nCloses: sd:{a}")
         self.assertEqual(refused.exception.code, "teammate_held")
         self.assertIn(f"sd:{a} is held by teammate run {run['id']}", str(refused.exception))
+        self.assertEqual((len(self.entries()), "push" in self.git_verbs), (before, False))
+
+    def test_a_cited_close_past_two_blocking_rounds_needs_a_failure_table(self) -> None:
+        """Review of sd:12832: a cited close is delivered too, so its blocking rounds ask for the table; the
+        cited set is known only before the push, and nothing is pushed or queued."""
+        import sd_db
+        from sd_db import ship
+        a = self.open[0]
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            ship.save(connection, "ship:example/pack:old:cited", 0, {"item": a, "passes": [
+                {"head": "a" * 40, "report": {"status": "blocking"}}] * 2})
+        finally:
+            connection.close()
+        before = len(self.entries())
+        with self.assertRaises(sd_lane.LaneError) as refused:
+            self.enqueue("## Summary\n\nWords.\n", f"fix(lane): the slice\n\nCloses: sd:{a}")
+        self.assertEqual(refused.exception.code, sd_lane.UNTABLED)
+        self.assertIn(f"sd:{a} has had 2 blocking review rounds", str(refused.exception))
         self.assertEqual((len(self.entries()), "push" in self.git_verbs), (before, False))
 
     def test_a_merge_whose_delivery_is_pending_notes_no_close_by_citation(self) -> None:
