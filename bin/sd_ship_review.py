@@ -1901,8 +1901,9 @@ class SharedReview:
                        f"{'; the gate did not run, so no test has passed at this head' if unrun else ''}")
             if report.get("status") != "blocking":
                 raise Refusal(f"{message}; see item ship receipt")
-            if not sd_ship_dispositions.carry_rejections(self, head):
-                raise sd_ship_dispositions.blocking_refusal(self, head, report, message)
+            recorded, carried = sd_ship_dispositions.carry_rejections(self, head)
+            if not recorded:
+                raise sd_ship_dispositions.blocking_refusal(self, head, report, message, carried)
             self.blocking_reuse(head, head)  # sd:11974: the clearance a later prepare would reach
         self.check_review(head)
         if self.runtime.current_head(self.root) != head:
