@@ -9,8 +9,9 @@ database and runs it under one runner lock per repository:
            63 characters or a body or commit line over 72 (sd:5793), a
            title that is not a Conventional Commits header (sd:6059),
            a head the lane would skip as moved, or a docs lint failure
-           (sd:5989), publish the head, then add a worktree, its item, branch and
-           head, a title and the body text to the repository's queue;
+           (sd:5989), or from the item's 2nd blocking review round a
+           body with no failure table (sd:12832), publish the head,
+           then add a worktree, its item, branch and head, a title and the body text to the repository's queue;
            `--build N`, from any folder, reads all of it from build
            build N's record (sd:11250);
   list     print the queue, each body as its size;
@@ -382,6 +383,9 @@ HANDED_BACK = "handed_back"
 #: sd:10287. Past `ROUND_CAP` counted review rounds of an item (`reads.review_costs`: build and lane rounds
 #: together), a re-prepare of the head a lane review blocked waits on the lead's rulings: refused `UNRULED`.
 ROUND_CAP, UNRULED = 3, "unruled_blockers"
+#: sd:12832. From `build_run.TABLE_ROUNDS` blocking review rounds of an item, enqueue and retry refuse a body with
+#: no failure table.
+UNTABLED = "no_failure_table"  # `build_run.UNTABLED` is the same word: a build's enqueue reads it
 #: An entry on a build bundle's branch would deliver a member the operator cancelled on its own (sd:9222).
 MEMBER_LEFT = "member_cancelled_alone"
 #: A `Closes:` trailer cites a blocked item that no `--item` names and no `Refs:` keeps (sd:9918).
@@ -408,6 +412,8 @@ DEFAULT_BRANCH = "default_branch"
 HEAD_MOVED, BRANCH_BUSY = "head_moved", "branch_busy"
 #: The refusal code of an enqueue whose branch holds another open entry's head (sd:6493).
 STACKED = "stacked_branch"
+#: The refusal code of an enqueue whose head conflicts with origin's default branch, as prepare's merge would (sd:12837).
+MERGE_CONFLICT = "merge_conflict"
 #: The code of a lane verb off its lane host, and of an `sd-ship merge` that met a lane move (sd:3003).
 LANE_ELSEWHERE = "lane_elsewhere"
 #: Each entry is the latest `state` row, kind `checkpoint`, of its key `lane:v1:<owner/repo>:<id>` (sd:3282).
@@ -860,11 +866,15 @@ def enqueue_entry(worktree: pathlib.Path, item: int, title: str, body_file: path
     closes = tuple(dict.fromkeys(number for number in closes if number != item))
     refuse_live(queued, item, branch, closes)
     body = body_file.read_text(encoding="utf-8")
-    def checked(connection: Any) -> str | None:
+    def checked(connection: Any) -> tuple[str | None, bool | None]:
         check_item(connection, worktree, item, body, claim, closes, title, branch)
         refuse_unruled(connection, queue.repository, item, newest_entry(connection, queue.repository, item), head)
-        return forwarded_to(connection, queue)
-    forwarded = on_hub(queue, checked)
+        try:  # which start the probe reads (`refuse_conflict`); unread is neither host, not this one
+            here: bool | None = bool(sd_lib.hosts_lane(connection, hub_database(queue.environ), queue.repository))
+        except Exception:  # noqa: BLE001 -- `LaneUnknown`, as `forwarded_to` reads it
+            here = None
+        return forwarded_to(connection, queue), here
+    forwarded, here = on_hub(queue, checked)
     entry = {"id": entry_id(), "repository": queue.repository, "item": item, "branch": branch, "expected_head": head,
              "title": title, "body": body, "closes": list(closes),
              "acceptance": acceptance_file.read_text(encoding="utf-8") if acceptance_file else None,
@@ -873,6 +883,7 @@ def enqueue_entry(worktree: pathlib.Path, item: int, title: str, body_file: path
              **({"forwarded_to": forwarded} if forwarded else {}), **session_field(environ)}
     def refuse_before_push(base: str) -> None:
         fresh = read_queue(queue)  # another lead may have queued since the pre-read (sd:11087)
+        refuse_conflict(worktree, base, head, branch, queue, item, here)  # fetches origin/<base>: every later check reads the fresh tip
         refuse_stacked(worktree, branch, base, head, fresh)
         # One read of the imported history for lint, convention and citations: two reads could disagree.
         skip = imported(worktree, base, head, queue.environ)
@@ -901,6 +912,8 @@ def enqueue_entry(worktree: pathlib.Path, item: int, title: str, body_file: path
             except sd_ship_body.Refusal as refused:  # an open fence or comment would hide the section
                 raise LaneError(str(refused), code=refused.workflow["blocker"]["code"]) from None
         refuse_live(fresh, item, branch, entry["closes"])  # with its cited closes, before the push
+        # Every item the entry delivers, its cited closes too (review of sd:12832); the body as written.
+        on_hub(queue, lambda connection: refuse_untabled(connection, (item, *entry["closes"]), body))
         on_hub(queue, lambda connection: refuse_teammate(connection, entry))  # the whole set
     require_published(worktree, branch, head, f"{head} names no commit in {worktree}", refuse_before_push,
                       lambda tip: tip_past(worktree, branch, tip, head))
@@ -1109,6 +1122,16 @@ def refuse_unruled(connection: Any, repository: str, item: int, last: dict[str, 
                         f"{item} --expected-head {reviewed} --json`, or fix it on a new head", code=UNRULED)
 
 
+def refuse_untabled(connection: Any, items: Any, body: str) -> None:
+    """Refuse `UNTABLED` a body with no failure table once any of `items`, every item the entry delivers, has
+    had `build_run.TABLE_ROUNDS` blocking review rounds (`build_run.untabled_rounds`, sd:12832)."""
+    require_sd_db()
+    from sd_db import build_run  # noqa: PLC0415
+    refused = build_run.untabled_rounds(connection, items, body)
+    if refused:
+        raise LaneError(f"{refused}; nothing was queued. Enqueue again with the table", code=UNTABLED)
+
+
 def ruled(connection: Any, repository: str, item: int, branch: str, head: str) -> tuple[str, bool]:
     """The head `item`'s newest ship receipt on `branch` last reviewed (`head` when none says), and whether an
     accepted adjudication binds that review: its head and its passes, as `sd-ship adjudicate` binds them, so
@@ -1186,6 +1209,111 @@ def forwarded_to(connection: Any, queue: Queue) -> str | None:
     except Exception:  # noqa: BLE001 -- `LaneUnknown`: no name to record, and the queue is shared either way
         return None
     return sd_lib.lane_host(connection, queue.repository)[0] or "hub"
+
+
+def refuse_conflict(worktree: pathlib.Path, base: str, head: str, branch: str, queue: Queue, item: int,
+                    here: bool | None) -> None:
+    """Refuse `MERGE_CONFLICT`, naming the files, for a head prepare's catch-up cannot merge (sd:12837).
+
+    Prepare's catch-up merges `origin/<base>` and fails on a conflict; 52
+    lane runs in five days failed there. `origin/<base>` is fetched first,
+    under every policy, so the checks after this one read the fresh base and
+    a stale local ref neither hides a conflict nor invents one. The probe is
+    `git merge-tree --write-tree`, which writes no ref, index or work tree.
+    It models the runner's own merge, and refuses only what that would:
+
+    - a rebase policy replays each commit, which a merge does not answer,
+      so it is not probed;
+    - the start is the commit the runner prepares (`checkout_for`): on this
+      host (`here`) the entry's worktree, at `head` or its catch-up; on
+      another the `origin/<branch>` tip, `head` or its catch-up. With the
+      lane host unread (`here` is None) either may run, and only a conflict
+      on both refuses;
+    - prepare first merges back each reviewed catch-up the start lacks
+      (`sd_ship_review.dropped_catch_up`, sd:4925); a fast-forward moves
+      the start, and a true merge is past this probe, so the lane decides.
+
+    A failed read, fetch or probe raises `PUBLISH_UNKNOWN`: no answer is no pass.
+    """
+    remote = f"refs/remotes/origin/{base}"
+    read_git(worktree, "fetch", "-q", "--no-tags", "origin", f"+refs/heads/{base}:{remote}")
+    try:
+        declared = sd_lib.repo_declaration(worktree, "policy", queue.environ)
+    except (sd_lib.DatabaseUnreadable, sd_lib.ConfigError) as error:
+        raise LaneError(f"the repository's policy was not read, so its merge method is unknown: {error}; "
+                        "nothing was queued", code=HUB_UNAVAILABLE) from None
+    if sd_lib.sibling("sd_repo_policy", "sd_repo_policy.py").effective(declared)["merge_method"] == "rebase":
+        return
+
+    def probe_conflicts(commit: str) -> list[str]:
+        merged = read_git(worktree, "merge-tree", "--write-tree", "-z", "--name-only", "--no-messages",
+                          remote, commit, ok=(0, 1))
+        return [] if merged.returncode == 0 else list(dict.fromkeys(
+            name for name in merged.stdout.split("\0")[1:] if name)) or ["files git did not name"]
+
+    def origin_branch_start() -> str:
+        ref = f"refs/heads/{branch}"
+        tip = next((line.split("\t")[0] for line in read_git(worktree, "ls-remote", "origin", ref).stdout.splitlines()
+                    if line.split("\t")[1:] == [ref]), None)
+        if not tip or tip == head:
+            return head
+        if read_git(worktree, "rev-parse", "--verify", "--quiet", f"{tip}^{{commit}}", ok=(0, 1)).returncode != 0:
+            read_git(worktree, "fetch", "-q", "--no-tags", "origin", ref)
+        return tip if catch_up_of(worktree, tip, head) else head
+    starts = list(dict.fromkeys([*([caught_up(worktree, head)] if here is not False else []),
+                                 *([origin_branch_start()] if here is not True else [])]))
+    found: list[str] = []
+    reviewed: list[str] | None = None
+    for start in starts:
+        files = probe_conflicts(start)
+        if files:
+            if reviewed is None:
+                reviewed = reviewed_heads(queue, branch, item)
+            moved = merged_back_start(worktree, start, reviewed, remote)
+            files = probe_conflicts(moved) if moved and moved != start else files if moved else []
+        if not files:
+            return
+        found = found or files
+    shown = ", ".join(found[:10]) + (f" and {len(found) - 10} more" if len(found) > 10 else "")
+    raise LaneError(f"{head} conflicts with origin/{base} in {shown}: prepare's merge "
+                    f"of origin/{base} would fail; nothing was queued or pushed. Merge origin/{base} into the "
+                    "branch, resolve the conflict, and enqueue the new head.", code=MERGE_CONFLICT)
+
+
+def reviewed_heads(queue: Queue, branch: str, item: int) -> list[str]:
+    """The heads `item`'s ship receipt for `branch` holds a review pass at, newest first; a failed read raises."""
+    require_sd_db()
+    from sd_db import ship  # noqa: PLC0415
+    from sd_db.workflow import WorkflowError  # noqa: PLC0415
+
+    def pass_receipt(connection: Any) -> Any:
+        try:
+            return ship.read(connection, ship.receipt_key(queue.repository, branch, item))[1]
+        except WorkflowError as error:
+            raise LaneError(f"sd:{item}'s ship receipt for {branch} cannot be read ({error}), so the catch-ups "
+                            "its prepare merges back are unknown; nothing was queued", code=PUBLISH_UNKNOWN) from None
+    found = on_hub(queue, pass_receipt, write=False)
+    passes = found.get("passes") if isinstance(found, dict) else None
+    heads = [str(row["head"]) for row in passes or [] if isinstance(row, dict) and isinstance(row.get("head"), str)]
+    return list(dict.fromkeys(reversed(heads)))
+
+
+def merged_back_start(worktree: pathlib.Path, start: str, reviewed: list[str], remote: str) -> str | None:
+    """`start` after prepare's merge back of each reviewed catch-up it lacks (sd:4925), or None when one of
+    them is a true merge, not a fast-forward: no probe here answers that, so the lane decides."""
+    import sd_ship_review  # noqa: PLC0415
+    from sd_ship_remote import Refusal  # noqa: PLC0415
+    try:
+        for commit in reviewed:
+            if not sd_ship_review.dropped_catch_up(worktree, commit, start, remote):
+                continue
+            if not sd_ship_review.is_ancestor(worktree, start, commit):
+                return None
+            start = commit
+    except Refusal as error:
+        raise LaneError(f"Cannot read the reviewed catch-ups of {start}: {error}. Nothing was queued or pushed.",
+                        code=PUBLISH_UNKNOWN) from None
+    return start
 
 
 def refuse_stacked(worktree: pathlib.Path, branch: str, base: str, head: str, entries: list[dict[str, Any]]) -> None:
@@ -2991,9 +3119,12 @@ def retry(root: pathlib.Path, item: int, environ: dict[str, str], *, manual: boo
         check_unmerged(root, queue, last)
     else:
         worktree_unmoved(last)
-    on_hub(queue, lambda connection: check_item(connection, root, item, last["body"], last.get("claim"),
-                                                tuple(last.get("closes") or ()), str(last.get("title") or ""),
-                                                last["branch"]))
+    def retried_body(connection: Any) -> None:
+        check_item(connection, root, item, last["body"], last.get("claim"), tuple(last.get("closes") or ()),
+                   str(last.get("title") or ""), last["branch"])
+        # The stored body is republished: from the 2nd blocking round it needs its table (review of sd:12832).
+        refuse_untabled(connection, (item, *(last.get("closes") or ())), last["body"])
+    on_hub(queue, retried_body)
     worktree, head = pathlib.Path(str(last.get("worktree"))), last["expected_head"]
     if last.get("enqueued_on") == this_host() and worktree.is_dir():
         head = caught_up(worktree, head)

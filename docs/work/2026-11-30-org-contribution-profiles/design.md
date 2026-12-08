@@ -129,7 +129,7 @@ behaviour silently).
 2. **Review order and contribution** (pack, sd:12016): `bot_order`,
    `contribution`, their `sd-ship prepare` and merge checks. Fork
    push is sd:12074; until it lands, `via: fork` refuses.
-3. **Detect** (pack): `sd repo detect`.
+3. **Detect** (pack): `sd repo detect`: sd:12017.
 4. **Prose** (system): the CLAUDE.md lines the keys replace, under
    sd:11282.
 
@@ -157,4 +157,7 @@ behaviour silently).
 
 1. Owner-level inheritance as a setting row: yes (note #98396).
 2. `sd repo detect` as a read-only verb under `sd repo`: yes (note #106459).
-3. How the operator writes the preset row: open, on sd:11412.
+3. How the operator writes the preset row: the existing verb,
+   `sd-db repo declare owner:LOGIN policy JSON|off`, and a Settings
+   field per owner row (note #98662); built on sd:11412, which split
+   slices 2 and 3 and the key widening off (note #105305).

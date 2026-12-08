@@ -154,6 +154,10 @@ FAKE = textwrap.dedent('''
             sys.exit(1)
         if mode == "asked-dirty":  # asked, then left an uncommitted file: a block the question did not cause
             Path("stray.txt").write_text("stray")
+        if mode == "unchanged":  # sd:12837: a fix that ends well with no commit, the head unchanged
+            line({"type": "result", "subtype": "success", "is_error": False, "permission_denials": [],
+                  "session_id": session, "result": "nothing to change"})
+            sys.exit(0)
         if mode.startswith("asked"):  # skipped every item with a question: a passing reply, no commit (sd:9219)
             line({"type": "result", "subtype": "success", "is_error": False, "permission_denials": [],
                   "session_id": session, "result": "skipped (asked)"})
@@ -376,6 +380,15 @@ FAKE = textwrap.dedent('''
             sd_ship_body.normalize(body, args.items[0])
         except sd_ship_remote.Refusal as error:
             print(json.dumps({"ok": False, "error": f"{error}; nothing was queued"}))
+            sys.exit(3)
+        if mode == "untabled":  # sd:12832: the lane's failure-table rule, for an item the precheck did not read
+            print(json.dumps({"ok": False, "code": "no_failure_table", "error": "sd:9 has had 2 blocking review "
+                              "rounds, and the body carries no failure table; nothing was queued"}))
+            sys.exit(3)
+        if mode == "conflict":  # sd:12837: enqueue's merge probe; the builder merges main, as a lane conflict's rebuild
+            print(json.dumps({"ok": False, "code": "merge_conflict",
+                              "error": "c0ffee conflicts with origin/main in work.txt: prepare's merge of origin/main "
+                                       "would fail; nothing was queued or pushed"}))
             sys.exit(3)
         if mode in ("hub_down", "refused"):  # sd:11504: a hub that dropped, or another refusal; nothing queued
             print(json.dumps({"ok": False, "error": "HubUnreachable: peer closed the session" if mode == "hub_down"
@@ -625,8 +638,11 @@ class Case(unittest.TestCase):
         # The fixtures name a satellite lane `work`, which a real machine may be called too: each test runs as the
         # hub `hub` unless it says otherwise (review round 3). A real `hub.json` in this HOME would make it a
         # satellite under the wire harness, so it reads none (pack sd:7955).
+        # Most fixtures run several blocking rounds with no PR body; the failure-table rule from round 2
+        # (sd:12832) is its own tests', which set `TABLE_ROUNDS` back to 2.
         for pinned in (mock.patch.object(build, "this_host", return_value="hub"),
-                       mock.patch("sd_db.hub.configured", return_value=False)):
+                       mock.patch("sd_db.hub.configured", return_value=False),
+                       mock.patch.object(build_run, "TABLE_ROUNDS", 10 ** 6)):
             pinned.start()
             self.addCleanup(pinned.stop)
         self.database = self.root / "sd.db"
@@ -2569,7 +2585,121 @@ class Supervise(Case):
         self.assertEqual(ended.get("step"), "enqueued", ended)
         self.assertEqual(len(self.calls("sd-review")), 1)
 
+    def test_a_new_mechanism_needs_a_failure_table_before_round_1(self):
+        """sd:11508: a member marked risk=mechanism reaches no review without a failure table, even with no
+        docs/work design.md; the body's table lets it through."""
+        self.press()
+        self.db.execute("UPDATE item SET fields = ? WHERE id = ?",
+                        (json.dumps({"risk": "mechanism"}), self.items[0]))
+        self.write_pr()
+        self.plan(claude=["pass"], sd_review=["clean"])
+        with mock.patch.object(build_run, "REVIEW_ROUNDS", 1):
+            ended = self.supervisor().run()
+        self.assertEqual(ended.get("outcome"), "blocked", ended)
+        self.assertEqual(self.calls("sd-review"), [], "no review ran")
+        self.assertIn(f"sd:{self.items[0]} adds a new mechanism", self.latest()["detail"])
+
+    def test_a_new_mechanism_with_a_failure_table_reaches_review(self):
+        self.press()
+        self.db.execute("UPDATE item SET fields = ? WHERE id = ?",
+                        (json.dumps({"risk": "mechanism"}), self.items[0]))
+        self.write_pr(body=f"## Summary\n\nx\n\n```\n{self.TABLE}```\n\n## Test plan\n\ny\n")
+        self.plan(claude=["pass"], sd_review=["clean"])
+        ended = self.supervisor().run()
+        self.assertEqual(ended.get("step"), "enqueued", ended)
+
     TABLE = "| Step | State moved | Failure | Recovery | Test |\n| --- | --- | --- | --- | --- |\n| w | n | c | r | t |\n"
+
+    def blocked_twice(self, body):
+        """Two blocking review rounds, then a clean one, with `body` as the PR body throughout."""
+        self.press()
+        self.write_pr(body=body)
+        self.plan(claude=["pass", "fix", "fix", "fix", "fix"], sd_review=["blocking", "blocking", "clean"])
+        with mock.patch.object(build_run, "TABLE_ROUNDS", 2):
+            return self.supervisor().run()
+
+    def test_from_the_second_blocking_round_a_table_free_body_spends_no_review(self):
+        """Review of sd:12832: enqueue refuses `no_failure_table` from an item's 2nd blocking round, so the
+        precheck sends that back to the builder before a third review is spent, not to a blocked enqueue."""
+        ended = self.blocked_twice("## Summary\n\nx\n\n## Test plan\n\ny\n")
+        self.assertNotEqual(ended.get("step"), "enqueued", ended)
+        self.assertEqual(len(self.calls("sd-review")), 2, "no third review ran")
+        fix = self.calls("claude")[3]["argv"]
+        self.assertIn("2 blocking review rounds", fix[fix.index("-p") + 1])
+
+    def lane_blocked_twice(self, item):
+        """Two blocking lane passes of `item`, in a ship receipt of an earlier branch."""
+        record_state(self.db, "checkpoint", key=f"ship:fixture/repo:old:{item}", body={
+            "item": item, "passes": [{"head": "a" * 40, "report": {"status": "blocking"}}] * 2})
+        self.db.commit()
+
+    def test_a_skipped_members_blocking_rounds_ask_no_table_of_the_work_that_ships(self):
+        """Class pass of sd:12832: the precheck reads the items enqueue delivers, not every member. A member
+        the builder skipped is not delivered, so its rounds refuse nothing."""
+        self.press(2)
+        self.write_pr()
+        self.lane_blocked_twice(self.items[1])
+        self.plan(claude=["skip"], sd_review=["clean"])
+        with mock.patch.object(build_run, "TABLE_ROUNDS", 2):
+            ended = self.supervisor().run()
+        self.assertEqual(ended.get("step"), "enqueued", ended)
+        self.assertEqual(len(self.calls("sd-review")), 1)
+
+    def cited_outside(self, status):
+        """A run whose branch also cites an item outside the bundle, in `status`, with two blocking rounds."""
+        self.press()
+        self.write_pr()
+        other = create_item(self.db, kind="task", title="Cited", repo=str(self.repo), status=status)
+        self.lane_blocked_twice(other)
+        self.plan(claude=["pass", "fix", "fix", "fix"], sd_review=["clean"])
+        with mock.patch.object(build_run, "TABLE_ROUNDS", 2):
+            return other, self.supervisor(cited=lambda *a, **k: ADAPTER.cited(*a, **k) | {other}).run()
+
+    def test_a_cited_item_outside_the_bundle_asks_for_the_table_before_review(self):
+        """Class pass of sd:12832: the lane closes an open item a trailer cites, and its table rule reads it;
+        so the precheck does too, before a review is spent."""
+        other, ended = self.cited_outside("in_progress")
+        self.assertNotEqual(ended.get("step"), "enqueued", ended)
+        self.assertEqual(self.calls("sd-review"), [], "no review ran")
+        fix = self.calls("claude")[1]["argv"]
+        self.assertIn(f"sd:{other} has had 2 blocking review rounds", fix[fix.index("-p") + 1])
+
+    def test_a_cited_done_item_outside_the_bundle_asks_for_no_table(self):
+        """The lane closes no done item, so its rounds refuse nothing."""
+        _, ended = self.cited_outside("done")
+        self.assertEqual(ended.get("step"), "enqueued", ended)
+
+    def test_an_enqueue_that_refuses_for_the_table_goes_back_to_the_builder(self):
+        """Class pass of sd:12832: the lane reads citations the precheck cannot (a review-fix line), so its
+        `no_failure_table` is a fix round for the builder, not a build blocked after a clean review."""
+        self.press()
+        self.write_pr()
+        self.plan(claude=["pass", "fix"], sd_review=["clean", "clean"], sd_ship=["default", "untabled"])
+        ended = self.supervisor().run()
+        self.assertEqual(ended.get("step"), "enqueued", ended)
+        fix = self.calls("claude")[1]["argv"]
+        self.assertIn("the body carries no failure table", fix[fix.index("-p") + 1])
+        self.assertEqual(len([call for call in self.calls("sd-ship") if "enqueue" in call["argv"]]), 2)
+
+    def test_from_the_second_blocking_round_a_body_with_a_table_is_reviewed_and_enqueued(self):
+        ended = self.blocked_twice(f"## Summary\n\nx\n\n```\n{self.TABLE}```\n\n## Test plan\n\ny\n")
+        self.assertEqual(ended.get("step"), "enqueued", ended)
+        self.assertEqual(len(self.calls("sd-review")), 3)
+
+    def test_a_new_mechanism_takes_the_table_of_the_design_it_rides_with(self):
+        """Lead review of sd:11216: a mechanism lead takes the design it waits on into its claim
+        (`build.claim`), and that design's design.md names the design item, not the mechanism; its table counts."""
+        self.press(count=2)
+        mechanism, design = self.items
+        self.db.execute("UPDATE item SET fields = ? WHERE id = ?", (json.dumps({"risk": "mechanism"}), mechanism))
+        (self.plans / "extra.json").write_text(json.dumps({"files": {
+            "docs/work/2026-12-03-example/design.md": f"# Example\n\nitem: sd:{design}\n\n{self.TABLE}".encode().hex()}}))
+        self.write_pr()
+        self.plan(claude=["extra"], sd_review=["clean"])
+        with mock.patch.object(build_run, "REVIEW_ROUNDS", 1):
+            self.supervisor().run()
+        self.assertNotIn("adds a new mechanism", self.latest().get("detail") or "")
+        self.assertEqual(len(self.calls("sd-review")), 1, "review ran")
 
     def designs_block(self, files, unadded=None, body="## Summary\n\nx\n\n## Test plan\n\ny\n"):
         (self.plans / "extra.json").write_text(json.dumps({
@@ -4602,6 +4732,56 @@ class Supervise(Case):
         self.assertIn("- work.txt:1 a blocker", fix[fix.index("-p") + 1])
         self.assertEqual(build.run(self.db, again["id"])["review_round"], 1, "the resumed fix charged no round")
 
+    def resume_limited(self):
+        """The claim after the builder's usage limit resets: the build again, at its `fixing` step."""
+        reset = int((self.plans / "reset.txt").read_text())
+        later = datetime.fromtimestamp(reset + 1, UTC).isoformat(timespec="seconds")
+        with mock.patch.object(build, "clock", return_value=later):
+            again = build.claim(self.db, owner="fixture", load=1.0, load_cap=40.0, interactive=[],
+                                root=self.root / "worktrees")
+        assert again is not None
+        self.assertEqual(build.run(self.db, again["id"])["step"], "fixing")
+        return again
+
+    def conflict_notes(self):
+        return self.db.execute("SELECT COUNT(*) FROM note WHERE item = ? AND body LIKE ?",
+                               (self.items[0], build_run.CONFLICT_FIX + "%")).fetchone()[0]
+
+    def test_a_usage_limit_in_a_conflict_fix_resumes_that_conflict_fix(self):
+        """Review of sd:12837: the conflict's blocker lived in memory alone, so the claim after a limit found
+        no round's blockers at round 0 and skipped the fix: the next enqueue met the conflict again and
+        spent another of its `CONFLICT_REBUILDS`. The claim resumes the conflict fix itself."""
+        self.press()
+        self.write_pr()
+        self.plan(claude=["pass", "rate_limited"], sd_review=["clean"], sd_ship=["default", "conflict"])
+        self.assertEqual(self.supervisor().run()["outcome"], "rate_limited")
+        again = self.resume_limited()
+        self.plan(claude=["fix1"], sd_review=["clean"], sd_ship=["default"])
+        before = len(self.calls("claude"))
+        self.assertEqual(self.supervisor(again["id"]).run().get("step"), "enqueued")
+        resumed = [call["argv"] for call in self.calls("claude")][before:]
+        self.assertEqual(len(resumed), 1, "the claim ran the limited conflict fix again")
+        self.assertIn("conflicts with origin/main in work.txt", resumed[0][resumed[0].index("-p") + 1])
+        self.assertEqual(self.conflict_notes(), 1, "the resumed fix spent no second conflict round")
+
+    def test_a_usage_limit_in_a_late_conflict_fix_resumes_it_not_the_class_pass(self):
+        """Review of sd:12837: past the review bound the claim resumed with the last review round's blockers
+        and its class pass brief, not the conflict the limited fix was working on."""
+        R = build_run.REVIEW_ROUNDS
+        self.press()
+        self.write_pr()
+        self.plan(claude=["pass", *(f"fix{n}" for n in range(1, R + 1)), "rate_limited"],
+                  sd_review=["blocking"] * R + ["clean"], sd_ship=["default", "conflict"])
+        self.assertEqual(self.supervisor().run()["outcome"], "rate_limited")
+        again = self.resume_limited()
+        self.plan(claude=["fixz"], sd_review=["clean"], sd_ship=["default"])
+        self.assertEqual(self.supervisor(again["id"]).run().get("step"), "enqueued")
+        fix = [call["argv"] for call in self.calls("claude")][-1]
+        prompt = fix[fix.index("-p") + 1]
+        self.assertIn("conflicts with origin/main in work.txt", prompt)
+        self.assertNotIn("do one class pass", prompt)
+        self.assertNotIn("- work.txt:1 a blocker", prompt)
+
     def test_a_usage_limit_in_a_fix_keeps_the_prior_review_to_verify(self):
         """pack sd:10236: the resumed fix is a new run, whose own log names hold no review, so the next review
         lost the blocking round's report and reviewed the branch afresh, clearing without verifying it. The
@@ -5497,6 +5677,57 @@ class Supervise(Case):
         self.assertIn("the fixture refuses", ended["blocked"])
         self.assertEqual(self.lane_verbs(), ["list", "enqueue", "list"])
 
+    def test_an_enqueue_merge_conflict_goes_back_to_the_builder(self):
+        """Review of sd:12837: a lane conflict queued a rebuild that merged main; enqueue's probe now refuses
+        first, so the run hands the conflict to its builder as a fix round instead of ending blocked."""
+        self.press()
+        self.write_pr()
+        self.plan(claude=["pass", "fix1"], sd_review=["clean", "clean"], sd_ship=["default", "conflict"])
+        ended = self.supervisor().run()
+        self.assertEqual(ended.get("step"), "enqueued", ended)
+        fix = [call["argv"] for call in self.calls("claude")][1]
+        self.assertIn("conflicts with origin/main in work.txt", fix[fix.index("-p") + 1])
+        self.assertEqual(self.lane_verbs().count("enqueue"), 2)
+
+    def test_an_enqueue_merge_conflict_spends_no_review_round(self):
+        """Ruling round of sd:12837: the hand-back counted a review round, so a run at its round bound ended
+        blocked on a conflict the lane's rebuild used to recover. The conflict fix has its own bound."""
+        self.press()
+        self.write_pr()
+        build.write(self.db, self.bundle["id"], review_round=build_run.REVIEW_ROUNDS)
+        self.plan(claude=["pass", "fix1"], sd_review=["clean", "clean"], sd_ship=["default", "conflict"])
+        ended = self.supervisor().run()
+        self.assertEqual(ended.get("step"), "enqueued", ended)
+        self.assertEqual(self.latest()["review_round"], build_run.REVIEW_ROUNDS)
+        fix = [call["argv"] for call in self.calls("claude")][1]
+        self.assertIn("conflicts with origin/main in work.txt", fix[fix.index("-p") + 1])
+
+    def test_enqueue_merge_conflicts_past_their_bound_end_the_run_blocked(self):
+        """The conflict fix is bounded as the lane's rebuild was (`build.CONFLICT_REBUILDS`), then the
+        operator decides."""
+        self.press()
+        self.write_pr()
+        tries = build.CONFLICT_REBUILDS + 1
+        self.plan(claude=["pass", *["fix1"] * tries], sd_review=["clean"] * (tries + 1),
+                  sd_ship=["default", "conflict", "default"] * tries)
+        ended = self.supervisor().run()
+        self.assertEqual(ended["outcome"], "blocked")
+        self.assertIn("conflicts with origin/main in work.txt", ended["blocked"])
+        self.assertEqual(len(self.calls("claude")), 1 + build.CONFLICT_REBUILDS)
+
+    def test_conflict_fixes_that_leave_the_head_unchanged_end_blocked_at_the_bound(self):
+        """Lead ruling on sd:12837: a conflict fix that kept the head skipped the bound, as each was marked
+        by its head, and looped. Every attempt counts, the head moved or not."""
+        self.press()
+        self.write_pr()
+        tries = build.CONFLICT_REBUILDS + 2
+        self.plan(claude=["pass", *["unchanged"] * tries], sd_review=["clean"] * (tries + 1),
+                  sd_ship=["default", "conflict", "default"] * tries)
+        ended = self.supervisor().run()
+        self.assertEqual(ended["outcome"], "blocked", ended)
+        self.assertIn(f"after {build.CONFLICT_REBUILDS} conflict fix rounds", ended["blocked"])
+        self.assertEqual(len(self.calls("claude")), 1 + build.CONFLICT_REBUILDS)
+
     def test_an_unread_lane_at_enqueuing_writes_nothing(self):
         """An unknown `lane list` is no answer: the supervisor stops unwritten, and the reap retries it."""
         self.press()
@@ -5958,6 +6189,20 @@ class Unmanaged(Case):
         notes = [r["body"] for r in self.db.execute("SELECT body FROM note WHERE item = ?", (self.items[0],))]
         self.assertTrue(any(f"`{sd_quote(PASS)}` passed at" in body for body in notes), notes)
         self.assertTrue(any(url in body and "owners merge" in body for body in notes), notes)
+
+    def test_no_lane_asks_an_unmanaged_build_for_a_failure_table(self):
+        """Ruling round of sd:12832: the table rule is the lane's enqueue's, which an unmanaged build never
+        reaches; its precheck asks for none."""
+        self.press()
+        self.write_pr()
+        record_state(self.db, "checkpoint", key="ship:fixture/repo:old:1", body={
+            "item": self.items[0], "passes": [{"head": "a" * 40, "report": {"status": "blocking"}}] * 2})
+        self.db.commit()
+        self.plan(claude=["pass", "fix", "fix"], sd_review=["clean"])
+        with mock.patch.object(build_run, "TABLE_ROUNDS", 2):
+            ended = self.supervisor(checks=lambda work: [PASS]).run()
+        self.assertEqual(ended.get("step"), "enqueued", ended)
+        self.assertEqual(len(self.calls("claude")), 1)
 
     def test_a_failing_check_goes_back_to_the_builder(self):
         self.press()

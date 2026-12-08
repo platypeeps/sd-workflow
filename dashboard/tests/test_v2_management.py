@@ -1736,7 +1736,7 @@ R.off = cmd('repo.adversarial-review').when(busy); selectRow('repo:{path}');
 C.run(cmd('repo.adversarial-review'), C.get('repo:{path}')); await flush(); await flush(); R.det = ELS.details.html;""", answer=answer)
         self.assertEqual(out["posts"], [["/api/adversarial", {"kind": "repo", "target": path}, 64]])
         self.assertEqual(out["R"]["off"], "register this repo first (sd-db repo add)")
-        self.assertIn('<a href="/item/77">brief sd:77</a>', out["R"]["det"])
+        self.assertIn('<a href="/items/77">brief sd:77</a>', out["R"]["det"])
 
     def github_doc(self, pulls):
         doc = json.loads(json.dumps(self.doc))
@@ -1762,7 +1762,7 @@ FIELD_VALUES = {{ pr: '9' }}; C.run(c, o); await flush(); await flush(); R.det =
             {"value": "12", "label": "#12 Add x"}, {"value": "9", "label": "#9 Fix y"}]}])
         self.assertEqual(out["posts"], [["/api/adversarial", {"kind": "change", "target": path, "pr": 9}, 64]])
         self.assertIn("<h3>Adversarial review: PR</h3>", out["R"]["det"])
-        self.assertIn('<a href="/item/78">brief sd:78</a>', out["R"]["det"])
+        self.assertIn('<a href="/items/78">brief sd:78</a>', out["R"]["det"])
 
     def test_adversarial_review_pr_is_off_with_its_reason(self):
         path = self.ids["checkout"]
@@ -1792,7 +1792,7 @@ selectRow('repo:{path}'); C.run(c, o); await flush(); await flush(); R.end = ELS
         self.assertEqual(out["posts"], [["/api/adversarial", {"kind": "deep", "target": path}, 64]])
         self.assertIn("<h3>Deep review</h3>", out["R"]["det"])
         self.assertIn("Run d1 is running, 10 of at most 90 min.", out["R"]["det"])
-        self.assertIn('<a href="/item/79">brief sd:79</a>', out["R"]["end"])
+        self.assertIn('<a href="/items/79">brief sd:79</a>', out["R"]["end"])
 
     def test_deep_review_settings_show_in_details_and_point_at_settings(self):
         """sd:5109, sd:5784: Details shows each setting and where it comes from; the Settings page changes them, so
