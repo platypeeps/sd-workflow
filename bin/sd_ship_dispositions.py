@@ -174,14 +174,6 @@ def lead_context(operation: Any, head: str) -> tuple[dict, list[dict]] | None:
              "source": sd_lib.LEAD_REVIEW_SOURCE, "lead_review_digest": digest(record)}, rows) if rows else None
 
 
-def choices(bindings: dict) -> tuple[str, ...]:
-    """The dispositions a proposal may give: a lead review's takes a rebuttal alone, as nothing reads a parked
-    row in its store and the finding would block again (ruling round, sd:10926)."""
-    import sd_lib  # noqa: PLC0415
-
-    return DISPOSITIONS[:1] if bindings.get("source") == sd_lib.LEAD_REVIEW_SOURCE else DISPOSITIONS
-
-
 def recorded_key(operation: Any, bindings: dict) -> str:
     """Where a proposal records: a lead review's apart from the ship review's, which prepare reads (sd:10926)."""
     import sd_lib  # noqa: PLC0415
@@ -325,9 +317,9 @@ def validate(operation: Any, head: str, proposal: Any, *, run_tests: bool = Fals
         if (not isinstance(row, dict) or set(row) - {"test"} != set(identity) | {"response_disposition", "reason"}
                 or type(row.get("index")) is not int or digest({name: row.get(name) for name in identity}) != digest(identity)):
             raise Refusal("disposition finding indices, raw findings or digests changed")
-        if row["response_disposition"] not in choices(bindings):
+        if row["response_disposition"] not in DISPOSITIONS:
             raise Refusal("only a rebuttal or a parked risk can clear a blocker: response_disposition is "
-                          f"{' or '.join(map(repr, choices(bindings)))}, not {row['response_disposition']!r}")
+                          f"{' or '.join(map(repr, DISPOSITIONS))}, not {row['response_disposition']!r}")
         text(row["reason"], "reason")
     tests = [test_argv(row.get("test")) for row in rows]
     if run_tests:
@@ -515,7 +507,7 @@ def adjudicate(operation: Any) -> dict:
     proposal: Any  # a file's proposal is unchecked JSON until `validate` reads it
     if not records(args):
         proposal = {"schema_version": 1, "bindings": bindings, "findings": [
-            carried.get(row["index"]) or dict(row, response_disposition="|".join(choices(bindings)), reason="", test=[])
+            carried.get(row["index"]) or dict(row, response_disposition="|".join(DISPOSITIONS), reason="", test=[])
             for row in rows]}
         # sd:9966: the dispositions this review already holds, which a filled template replaces whole.
         revision, value = operation.store.read(operation.connection, recorded_key(operation, bindings))
