@@ -786,7 +786,7 @@
       // edit_item takes a body for a task or a followup only.
       const desc = body === undefined || !['task', 'followup'].includes(t.kind) ? ''
         : body === null ? html`<h3>Description</h3><p class="why">The saved description is not valid JSON, so it is hidden and nothing here can overwrite it. Fix it from the terminal: <code>sd task edit ${t.id} --body</code>.</p>`
-        : html`<h3><label for="det-body">Description</label></h3><textarea id="det-body" class="fld" rows="4"${dis}>${body}</textarea>`;
+        : html`<h3><label for="det-body">Description</label></h3><textarea id="det-body" class="fld" rows="4"${dis}>\n${body}</textarea>`;
       if (!d) return html`${desc}<h3>History, notes and builds</h3><p class="why">${DET.failed[t.id] ? `Not read: ${DET.failed[t.id]}` : 'Reading the history, notes and builds…'}</p>`;
       const it = d.item;
       // The item's cost (sd:6031): each build's spent cost rows, `~` when any is an estimate (`bound`); no cap.
