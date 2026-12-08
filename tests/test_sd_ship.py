@@ -2438,6 +2438,14 @@ roles:
                 self.merge()
         self.assertEqual(caught.exception.workflow["blocker"]["code"], "approval_required")
         self.assertIn("CODEOWNERS", caught.exception.workflow["next_action"])
+        # sd:12463: the answer names the requested reviewers, or none, for the lane entry and Queue.
+        self.assertEqual(caught.exception.details["reviewers"], [])
+        self.double.copilot_pending.add(1)
+        with patch.object(ship.time, "sleep"):
+            with self.assertRaises(ship.Refusal) as caught:
+                self.merge()
+        self.assertEqual(caught.exception.details["reviewers"], [f"@{self.double.copilot_requested_login}"])
+        self.double.copilot_pending.discard(1)
         self.assertNotEqual(self.remote.pull(1).state, "MERGED")
         self.double.review_payload["reviews"] = [
             {"state": "APPROVED", "submitted_at": "2026-09-19T20:00:00Z", "body": "",
@@ -2478,8 +2486,8 @@ roles:
 
     def test_requested_reviewers_names_people_and_teams(self):
         self.assertEqual(ship.requested_reviewers({"requested_reviewers": [{"login": "owner-a"}, "junk"],
-                                                   "requested_teams": [{"slug": "core"}]}), "@owner-a, team core")
-        self.assertEqual(ship.requested_reviewers({}), "")
+                                                   "requested_teams": [{"slug": "core"}]}), ["@owner-a", "team core"])
+        self.assertEqual(ship.requested_reviewers({}), [])
         self.assertEqual([ship.required_approvals(value) for value in (
             None, {}, {"required_pull_request_reviews": None},
             {"required_pull_request_reviews": {"required_approving_review_count": True}},
