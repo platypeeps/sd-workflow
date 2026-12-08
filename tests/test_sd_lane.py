@@ -2150,7 +2150,9 @@ class Speculation(Trees):
         """sd:5109: an unread gate_reuse row is unknown, so the prediction names no key and gates nothing."""
         self.queue_both()
         unread = sd_lane.sd_lib.DatabaseUnreadable("down")
-        with mock.patch.object(sd_lane.sd_lib, "repo_declaration", side_effect=unread):
+        # The base read (sd:12894) answers, so the gate_reuse read is the one that fails.
+        with mock.patch.object(sd_lane.sd_lib, "repo_declaration", side_effect=unread), \
+                mock.patch.object(sd_lane.sd_lib, "policy_base", return_value=None):
             sd_lane.run_lane(self.repo, self.environ, super().ship, self.gate)
         self.assertEqual(self.gates, [])
         self.assertEqual(self.entries()[1]["speculation"]["status"], "skipped")
@@ -2641,6 +2643,42 @@ class Train(Trees):
         (folder / "config.json").write_text(json.dumps({"config": {"sd": {"lane_train": "0"}}}))
         self.assertEqual(sd_lane.lane_train(self.environ), sd_lane.TRAIN)
 
+
+
+class TrainChecks(unittest.TestCase):
+    """sd:12222 build review: under protection no read names, the train's tip must pass every check, and in a
+    `repo.ci = local` repository that is the `sd/local-gate` status, never GitHub Actions runs it never gets."""
+
+    def test_the_train_checks_its_tip_as_the_repositorys_ci_says(self) -> None:
+        import sd_local_gate
+        import sd_ship_remote
+
+        seen: list[str] = []
+
+        class Api:
+            repository, prefix, ci = "example/repo", "repos/example/repo", "github"
+
+            def gate(self, base: str, tip: str) -> dict[str, Any]:
+                return {"source": sd_ship_remote.CLASSIC_UNSEEN}
+
+            def every_check(self, tip: str) -> None:
+                seen.append(self.ci)
+
+        with tempfile.TemporaryDirectory() as folder:
+            database = pathlib.Path(folder) / "sd.db"
+            from sd_db.database import connect
+
+            connect(database, create=True).close()
+            with (mock.patch.object(sd_lane, "scratch_git", return_value=""),
+                  mock.patch.object(sd_lane, "lane_git", return_value="https://github.com/example/repo.git"),
+                  mock.patch.object(sd_ship_remote, "GitHub", lambda root, slug: Api()),
+                  mock.patch.object(sd_local_gate, "local_gate", return_value={"status": "success"}),
+                  mock.patch.object(sd_lane, "base_moved", return_value=None),
+                  mock.patch.object(sd_lane, "train_pull", return_value=7),
+                  mock.patch.object(sd_lane, "train_message", return_value=None),
+                  mock.patch.object(sd_lane.sd_lib, "repo_ci", lambda connection, root: "local")):
+                outcome = sd_lane.land_train(pathlib.Path(folder), "a" * 40, "main", [1, 2], database=database)
+        self.assertEqual((outcome["status"], seen), ("failed", ["local"]), outcome)
 
 
 class TrainReadBack(unittest.TestCase):
@@ -4898,6 +4936,43 @@ class Publishing(SharedQueue):
                          (sd_lane.DEFAULT_BRANCH, [], before, ["ls-remote"]))
         head = git(self.repo, "rev-parse", "HEAD")
         self.assertEqual(sd_lane.publish_head(self.repo, "", head), sd_lane.DEFAULT_BRANCH)
+
+    def test_a_declared_base_takes_pull_requests_only_and_is_where_the_lane_lands(self) -> None:
+        """sd:12894: `policy.base: nightly` is refused as a publish target, as origin's default is, and
+        `origin_default` answers nightly and its tip, not origin's HEAD."""
+        tree, _ = self.committed("nightly", "unreviewed")
+        git(self.repo, "push", "-q", "origin", "main:refs/heads/nightly")
+        before = self.remote_tip("nightly")
+        with mock.patch.object(sd_lane.sd_lib, "policy_base", return_value="nightly"):
+            self.assertEqual(sd_lane.publish_head(tree, "nightly", git(tree, "rev-parse", "HEAD")),
+                             sd_lane.DEFAULT_BRANCH)
+            self.assertEqual(sd_lane.origin_default(self.repo), ("nightly", before))
+        self.assertEqual((self.remote_tip("nightly"), "push" in self.git_verbs), (before, False))
+
+    def test_the_enqueue_checks_read_the_declared_base_fetched_fresh(self) -> None:
+        """sd:12894: enqueue's checks measure the branch against `policy.base`, not origin's HEAD, and
+        read `origin/<base>` as origin has it now, not a stale local copy."""
+        git(self.repo, "push", "-q", "origin", "main:refs/heads/nightly")
+        other = self.tmp / "other"
+        git(self.tmp, "clone", "-q", str(self.origin), str(other))
+        git(other, "-c", "user.email=t@example.test", "-c", "user.name=t", "commit", "-q", "--allow-empty",
+            "-m", "nightly moved")
+        git(other, "push", "-q", "origin", "HEAD:refs/heads/nightly")
+        tree, [head] = self.committed("topic", "work")
+        seen = []
+        with mock.patch.object(sd_lane.sd_lib, "policy_base", return_value="nightly"):
+            sd_lane.publish_head(tree, "topic", head, check=lambda base: seen.append(
+                (base, git(tree, "rev-parse", f"refs/remotes/origin/{base}"))))
+        self.assertEqual(seen, [("nightly", self.remote_tip("nightly"))])
+
+    def test_an_unread_policy_publishes_nothing(self) -> None:
+        """sd:12894: a policy that does not read leaves the base unknown; the publish refuses, pushes nothing."""
+        tree, _ = self.committed("topic", "work")
+        unread = sd_lane.sd_lib.DatabaseUnreadable("no answer")
+        with mock.patch.object(sd_lane.sd_lib, "policy_base", side_effect=unread), \
+                self.assertRaises(sd_lane.LaneError) as refused:
+            sd_lane.publish_head(tree, "topic", git(tree, "rev-parse", "HEAD"))
+        self.assertEqual((refused.exception.code, self.remote_tip("topic")), (sd_lane.HUB_UNAVAILABLE, None))
 
     def test_with_no_local_origin_head_the_default_branch_is_origins_not_a_guess(self) -> None:
         """Failure table, enqueue: no local `origin/HEAD`, and origin's default is `trunk`, not the local `main`."""
@@ -12325,6 +12400,16 @@ class Bounds(unittest.TestCase):
                 for now in (0.0, 1e9):
                     bound = sd_lane.slot_wait_seconds(now + sign * 2.0 ** exponent, now)
                     self.assertTrue(type(bound) is int and 1 <= bound <= cap, (exponent, sign, now, bound))
+
+    def test_the_speculative_gate_queues_as_speculative(self) -> None:
+        """sd:13046: its slot ticket stands behind the running entry's prepare, which waited out its budget."""
+        import sd_gate_run
+        seen: list[dict[str, Any]] = []
+        with mock.patch.object(sd_gate_run, "check_in_worktree",
+                               lambda *_args, **kwargs: seen.append(kwargs) or {"status": "success"}), \
+                mock.patch.object(sd_lane.sd_lib, "import_sd_db", return_value=argparse.Namespace(module=mock.Mock())):
+            sd_lane.default_gate(pathlib.Path.cwd(), "0" * 40, "1" * 40)
+        self.assertIs(seen[0].get("speculative"), True)
 
     def test_a_gate_child_that_starts_after_the_cancel_is_ended_at_once(self) -> None:
         """sd:3361, the step between the cancel and the gate's `sd-check` start: the late group is ended too."""

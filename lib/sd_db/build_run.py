@@ -78,7 +78,7 @@ from .errors import SchemaTooNew, SdDbError
 from .registry import read as read_registry
 from .ship import this_host
 from .workflow import WorkflowError
-from .writes import add_note, create_item, now, record_cost, record_state
+from .writes import add_note, create_item, now, policy_base, record_cost, record_state
 
 #: A child past this many seconds is ended: TERM to its group, `GRACE_SECONDS`, KILL. The floor; a supervisor
 #: reads the budget its claim fixed (`build.budget_minutes`, sd:9109).
@@ -4087,6 +4087,11 @@ class Supervisor:
         return {name: gate.thread_cap(self.own_env.get(name), cap) for name in (*gate.CPU_VARIABLES, *THREAD_VARIABLES)}
 
     def base(self) -> str:
+        """`origin/<branch>` the build starts from and opens its pull request onto: the row's `policy.base`,
+        else `origin/HEAD` (sd:12894). A hub fault reading the row raises, never a guessed base."""
+        declared = policy_base(repos.declarations(self.db, self.row["repo"]))
+        if declared:
+            return f"origin/{declared}"
         try:
             ref = _read([*self.tools.git, "-C", str(self.repo), "symbolic-ref", "--short", "refs/remotes/origin/HEAD"], env=self.env)
         except Unread:

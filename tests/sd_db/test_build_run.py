@@ -952,6 +952,13 @@ class Supervise(Case):
         with mock.patch.object(build_run.repos, "declarations", side_effect=SdDbError("refused")):
             self.assertIsNone(self.supervisor().runtime_data())
 
+    def test_a_declared_base_is_where_the_build_starts_and_opens_its_pull_request(self):
+        """sd:12894: the row's `policy.base` is the build's base, not `origin/HEAD`; with none, origin/HEAD."""
+        self.press(1)
+        self.assertEqual(self.supervisor().base(), "origin/main")
+        repos.set_declaration(self.db, self.repo, "policy", {"base": "nightly"})
+        self.assertEqual(self.supervisor().base(), "origin/nightly")
+
     def test_a_skipped_member_is_not_delivered(self):
         """Review round 2: only the members a branch commit's `Closes:` trailer cites are enqueued and done; the
         other, skipped with no question, ends and returns to ready, not blocked (sd:8960, sd:11248)."""
