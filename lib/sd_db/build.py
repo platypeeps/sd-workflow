@@ -1745,12 +1745,15 @@ def queue_again(connection, items: list[int], *, who: str, finding: str = "",
                 # parks it or frees it waiting, and its next Build refuses until then (sd:12759).
                 waiter = connection.execute("SELECT * FROM item WHERE id = ?", (item,)).fetchone()
                 if wait := waiting_on(connection, waiter):
-                    # The lead's Build unlocks it through other open items too (`_needed`), and each of those
-                    # between builds before it, named in turn (last review round of build/sd-3300).
+                    # The lead's Build starts what this Retry would build (`built`, the lead with it), so it is
+                    # named whenever the wait reaches one of those through open items (`_needed`), whatever the
+                    # chain: C may wait on a member the Retry builds, not on the lead (lane review of
+                    # build/sd-3300, build.py:1751). Each open item between that waits on those is named in turn.
                     first = ""
-                    if lead_item in (needed := _needed(connection, [item])):
-                        between = ", ".join(f"sd:{other}" for other in sorted(needed - {lead_item})
-                                            if lead_item in _needed(connection, [other]))
+                    starts = {entry["item"] for entry in built} | {lead_item}
+                    if starts & (needed := _needed(connection, [item])):
+                        between = ", ".join(f"sd:{other}" for other in sorted(needed - starts)
+                                            if starts & _needed(connection, [other]))
                         first = (f"Build its lead sd:{lead_item} alone first, then "
                                  + (f"{between} once what it waits on is done, then " if between else ""))
                     raise BuildRefused(f"sd:{item} would stay unbuilt: a Retry of its bundle builds only {names}, "

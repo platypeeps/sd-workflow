@@ -1669,6 +1669,29 @@ class OlderRefusalSteps(Fixture):
                         self.assertEqual(self.cli([item]), [item])
                     self.done(item)
 
+    def test_a_member_that_waits_on_the_middle_member_names_the_leads_build(self):
+        """Lane review of build/sd-3300 (build.py:1751): C waits on B, not on the lead, and a Retry of the
+        bundle queues the lead and B; the refusal rolls both back and named no step that starts B, as the
+        chain to C skips the lead. It names the lead's Build, which queues the lead and B; C then builds."""
+        for route in ("dashboard", "cli"):
+            with self.subTest(route=route):
+                self.settle()
+                lead, ahead, member = items = [self.ready(), self.ready(), self.ready()]
+                self.blocked(items)
+                workflow.edit_item(self.connection, member, {"blocked_by": [ahead]}, who="operator")
+                self.assertEqual(self.refusal([member]),
+                                 f"sd:{member} would stay unbuilt: a Retry of its bundle builds only sd:{lead}, "
+                                 f"sd:{ahead}, and sd:{member} waits on sd:{ahead}; Build its lead sd:{lead} alone "
+                                 f"first, then Build sd:{member} once that is done")
+                self.assertEqual(self.cli([lead]), [lead, ahead])
+                self.done(lead)
+                self.done(ahead)
+                if route == "dashboard":
+                    code, _, body = self.tasks_build([member])
+                    self.assertEqual((code, [row["item"] for row in body.get("queued", [])]), (200, [member]), body)
+                else:
+                    self.assertEqual(self.cli([member]), [member])
+
     def test_a_member_that_waits_outside_its_bundle_names_that_wait(self):
         lead, ahead, member = items = [self.ready(), self.ready(), self.ready()]
         self.blocked(items)
