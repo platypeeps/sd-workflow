@@ -444,7 +444,7 @@ def lead_review(connection: Any, root: pathlib.Path, repository: str, branch: st
         return None, "it blocks, and a ruling answers not every blocker"
     if record.get("status") == "blocking":  # every blocker ruled (sd:11501): its rulings judged that tree alone
         record = {**record, "status": "ruled", "head_only": True}
-    elif held_back({"findings": record.get("held")}):  # sd:12672: `sd-review` keeps a held-back repeat as `held`
+    elif record.get("held") != []:  # sd:12672: `sd-review` keeps each held-back repeat as `held`; none said is unknown
         record = {**record, "head_only": True}
     if binding is None or not sd_lib.same_review_binding(record.get("binding"), binding):
         return None, "the review tools or policy changed since, or do not read"

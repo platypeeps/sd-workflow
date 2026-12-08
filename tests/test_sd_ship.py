@@ -8113,6 +8113,47 @@ roles:
         _git(self.root, "merge", "-q", "--no-ff", "-m", "Merge origin/main\n\nAuthored-with: human", "origin/main")
         self.assert_full_review(calls, f"the pass of {reviewed[:12]} settled on rulings")
 
+    def test_a_repeat_sd_review_itself_holds_back_keeps_the_lead_pass_at_its_head(self):
+        """sd:12672, the whole path with no hand-written record: a reader repeats a rebutted finding,
+        `sd-review` holds it back and records the advisory pass, and lane prepare reads that record."""
+        from sd_db.writes import record_state
+        calls = self.tiered_branch({"src.py": "value = 2\n"})
+        finding = {"path": "src.py", "line": 1, "severity": "high", "family": "correctness",
+                   "instances": ["src.py:1"], "summary": "fixture repeat"}
+        (self.programs / "review-fixture").write_text(
+            "#!/usr/bin/env python3\nimport json, pathlib\n"
+            f"pathlib.Path({str(calls)!r}).open('a').write('call\\n')\n"
+            f"print(json.dumps({{'type':'result','subtype':'success','structured_output':{{'findings':[{finding!r}]}}}}))\n")
+        reviewed = _git(self.root, "rev-parse", "HEAD")
+        raw = {**finding, "disposition": "blocking"}
+        record_state(self.connection, "checkpoint", key="ship-adjudication:fixture", body={
+            "decision": "accepted", "proposal": {"schema_version": 1, "bindings": {
+                "repository": "fixture/repo", "branch": "tiered", "head": reviewed}, "findings": [{
+                    "index": 1, "finding_digest": ship.sd_ship_dispositions.digest(raw), "raw_finding": raw,
+                    "response_disposition": "rebutted", "reason": "a reason", "test": []}]}})
+        report = self.lead_review()
+        self.assertEqual((report["status"], [row["disposition"] for row in report["findings"]]), ("advisory", ["advisory"]))
+        self.assertIn("downgraded: repeats a rebutted finding", report["findings"][0]["summary"])
+        calls.unlink()
+        self.remote.commit_on("main", "caller\n\nAuthored-with: human", files={"far/caller.py": "import src\n"})
+        _git(self.root, "fetch", "-q", "origin")
+        _git(self.root, "merge", "-q", "--no-ff", "-m", "Merge origin/main\n\nAuthored-with: human", "origin/main")
+        self.assert_full_review(calls, f"the pass of {reviewed[:12]} settled on rulings")
+
+    def test_a_lead_record_that_does_not_say_what_it_held_back_is_not_carried_across_a_merge(self):
+        """sd:12672 class pass: a record of an `sd-review` that kept no `held` list cannot say it held
+        nothing back, so it covers its own head alone; one that says `[]` carries as before."""
+        from sd_db.writes import record_state
+        calls = self.lead_reviewed_branch()
+        self.assertEqual(self.lead_record()["held"], [], "sd-review's clean pass says it held nothing back")
+        old = {name: value for name, value in self.lead_record().items() if name != "held"}
+        record_state(self.connection, "checkpoint", key=self.LEAD_KEY, body=old)
+        reviewed = _git(self.root, "rev-parse", "HEAD")
+        self.remote.commit_on("main", "far work\n\nAuthored-with: human", files={"far/data.txt": "far\n"})
+        _git(self.root, "fetch", "-q", "origin")
+        _git(self.root, "merge", "-q", "--no-ff", "-m", "Merge origin/main\n\nAuthored-with: human", "origin/main")
+        self.assert_full_review(calls, f"the pass of {reviewed[:12]} settled on rulings")
+
     def test_a_lead_pass_of_a_later_head_supersedes_the_lane_s_own(self):
         """sd:12629: the lane reviewed H; the lead fixed it, passed H2; the lane's catch-up then verified H..head
         against its old report instead of reusing the lead's newer pass."""
