@@ -146,6 +146,17 @@ class AReadyMerge(Unmanaged):
         for word in ("#7", "rebase", "f" * 40):
             self.assertIn(word, notes[0])
 
+    def test_an_owner_preset_merge_method_is_used_and_not_copied(self) -> None:
+        """sd:12018: the owner preset's merge_method stands for the row's;
+        without it, GitHub's first allowed method, squash, would be declared."""
+        self.declare({"mode": "external"})
+        sd_db.writes.set_setting(self.connection, "policy.owner.example", json.dumps({"merge_method": "rebase"}))
+        self.connection.commit()
+        code, result = self.merge()
+        self.assertEqual(code, 0, result)
+        self.assertEqual([call["body"] for call in self.puts()], [{"sha": self.head, "merge_method": "rebase"}])
+        self.assertEqual(sd_db.repos.declarations(self.connection, self.key), {"policy": {"mode": "external"}})
+
     def test_no_item_merges_and_writes_no_note(self) -> None:
         code, result = self.merge("--no-item")
         self.assertEqual(code, 0, result)
