@@ -375,6 +375,21 @@ R.owe = ELS['owe-list'].html;""", after_post=later)
         self.assertEqual(out["posts"][0][0], f"/api/items/{rep}")
         self.assertNotIn("Weekly check-in", out["R"]["owe"])
 
+    def test_a_snoozed_repeating_followup_leaves_before_the_read_again_answers(self):
+        """sd:12307: between Snooze's write and the queue's next read, the row and its Done stayed on screen, so a
+        second key closed an occurrence the write had just scheduled. It leaves at once, and a read that never
+        answers does not bring it back."""
+        rep = create_item(self.connection, kind="followup", title="Weekly check-in", status="planning",
+                          due="2026-09-06", recurrence="FREQ=WEEKLY", recurrence_lead=0)
+        self.connection.commit()
+        self.doc = tasks_screen.document(self.connection, now=NOW)
+        out = self.run_page(f"""const A = ANSWER;
+ANSWER = (path, body) => path === '/api/tasks' && OUT.posts.length ? new Promise(() => {{}}) : A(path, body);
+shellRun(cmd('followup.snooze'), C.get('followup:{rep}')); await flush(); await flush();
+R.owe = ELS['owe-list'].html;""")
+        self.assertEqual([p[0] for p in out["posts"]], [f"/api/items/{rep}"])
+        self.assertNotIn("Weekly check-in", out["R"]["owe"])
+
     def test_the_idea_card_is_the_selection_only_while_ideas_shows(self):
         """Review of sd:11216 (decide-queue.js:114): Scoring no longer clears every selection on a view change, so
         Ideas releases its own card when another view shows, or p, k and d would act on an idea no one sees."""
