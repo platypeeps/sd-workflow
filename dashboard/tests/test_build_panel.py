@@ -1186,6 +1186,59 @@ class LaneFix(Fixture):
         self.assertNotIn(run["build"], [row["id"] for row in body["queued"]], "a fresh build, not the bundle's")
         self.assertEqual(self.builds_of(rider), 1)
 
+    def test_tasks_keeps_build_off_for_a_split_member_whose_own_work_is_held(self):
+        """Advisory of sd:12374 round 6 (sd:12761): Tasks offered Build for a member a hand split left behind
+        by `split_left` alone, but the press refuses one whose own open pull request holds its work
+        (`_split_holds`). Tasks keeps Build off for it, as the press refuses it."""
+        from sd_dashboard import tasks_screen
+
+        lead, rider, left = items = [self.ready(), self.ready(), self.ready()]
+        self.lane_failed(items, ident=f"e-failed-{lead}")
+        self.hand_entry(f"e-split-{rider}", rider, f"lead/sd-{rider}", "pending")
+        with self.connection:
+            self.connection.execute("UPDATE item SET fields = ? WHERE id = ?", (json.dumps(
+                {"contribution": {"pull_url": "https://github.com/example/repo/pull/9"}}), left))
+        with self.assertRaisesRegex(build.BuildRefused, "open pull request holds its work"):
+            build.queue_again(self.connection, [left], who="operator")
+        rows = {row["id"]: row for row in tasks_screen.document(self.connection, now=NOW)["rows"]}
+        self.assertEqual([rows[item]["split_held"] for item in items], [True, False, False])
+
+    def test_fix_names_the_leads_own_lane_entry_when_it_holds_the_leads_work(self):
+        """Advisory of sd:12374 round 6 (sd:12761): with the lead split by hand onto an entry of its own, Fix
+        said "build it from Tasks", but that Build refuses, since the lead's entry holds its work. Fix names
+        that entry and what it waits on instead."""
+        for split, step in (("failed", "Retry that entry in the lane"),
+                            ("pending", "it lands or fails there")):
+            with self.subTest(split=split):
+                lead, rider, left = items = [self.ready(), self.ready(), self.ready()]
+                run = self.lane_failed(items, ident=f"e-failed-{lead}")
+                self.hand_entry(f"e-split-{lead}", lead, f"lead/sd-{lead}", split, [lead, rider])
+                with self.assertRaises(build.BuildRefused):  # the Build "build it from Tasks" named
+                    build.queue_again(self.connection, [lead], who="operator")
+                fix = builds.lane_fix_state(self.connection, run["branch"])
+                self.assertEqual((fix["allowed"], fix["reason"]), (False, (
+                    f"its lead sd:{lead} moved to lane entry e-split-{lead} on branch lead/sd-{lead}, which is "
+                    f"{split} and holds its work; {step}; Build sd:{left} from Tasks to build them fresh on a new "
+                    "branch")))
+
+    def test_split_checks_read_the_lane_once(self):
+        """Advisory of sd:12374 round 6 (sd:12761): `split_left` read every lane body once per bundle member,
+        and once more for its own item; the Tasks row then read it twice more. One read serves them all."""
+        lead, rider, left = items = [self.ready(), self.ready(), self.ready()]
+        self.lane_failed(items, ident=f"e-failed-{lead}")
+        self.hand_entry(f"e-split-{rider}", rider, f"lead/sd-{rider}", "pending")
+        scans = []
+        whole = build.reads.lane_entries_by_item
+
+        def counted(connection):
+            scans.append(1)
+            return whole(connection)
+
+        with patch.object(build.reads, "lane_entries_by_item", counted):
+            self.assertEqual(build.split_left(self.connection, left), self.connection.execute(
+                "SELECT branch FROM runner_run ORDER BY created_at DESC LIMIT 1").fetchone()[0])
+        self.assertEqual(len(scans), 1)
+
     def test_a_waiting_member_holds_only_itself_once_a_split_left_the_bundle(self):
         """Lead review round 5 of sd:12374, B2: with a member parked by hand, the press re-raised Fix's refusal for
         every member, so the lead a split left could not build. The waiting one holds only itself: the lead builds
@@ -1386,7 +1439,8 @@ class OlderRefusalSteps(Fixture):
                 run = self.lane_failed(items, ident=f"e-failed-{lead}")
                 self.hand_entry(f"e-split-{lead}", lead, f"lead/sd-{lead}", "pending", [lead, rider])
                 self.assertEqual(builds.lane_fix_state(self.connection, run["branch"])["reason"],
-                                 f"its lead sd:{lead} left the bundle for a lane entry of its own; Build "
+                                 f"its lead sd:{lead} moved to lane entry e-split-{lead} on branch lead/sd-{lead}, "
+                                 "which is pending and holds its work; it lands or fails there; Build "
                                  f"sd:{left} from Tasks to build them fresh on a new branch")
                 if route == "dashboard":
                     code, _, body = self.tasks_build([left])
@@ -1453,7 +1507,8 @@ class OlderRefusalSteps(Fixture):
         run = self.lane_failed([lead, design, code], ident=f"e-failed-{lead}")
         self.hand_entry(f"e-split-{lead}", lead, f"lead/sd-{lead}", "pending")
         self.assertEqual(builds.lane_fix_state(self.connection, run["branch"])["reason"],
-                         f"its lead sd:{lead} left the bundle for a lane entry of its own; Build sd:{design}, "
+                         f"its lead sd:{lead} moved to lane entry e-split-{lead} on branch lead/sd-{lead}, which is pending "
+                         f"and holds its work; it lands or fails there; Build sd:{design}, "
                          f"sd:{code} from Tasks to build them fresh on a new branch")
         # The dialog's plan first, as the page asks it: a refusal there hides Build (review round 3).
         status, _, plan = self.request(f"/api/tasks/build/plan?items={design},{code}", headers={"Cookie": self.cookie})

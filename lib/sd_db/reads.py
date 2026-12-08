@@ -2038,7 +2038,8 @@ def review_costs(connection: sqlite3.Connection, items: Iterable[int] | None = N
     Build rounds, per build run of a bundle the item was in: `runner_run.review_round`, the rounds that left
     blockers, less what a loss or usage-limit retry carried over (it resumes the same builder session), plus one
     clean round for a run that got past review to the lane, unless it resumed one that already had. Lane rounds:
-    each pass of the item's ship receipts, those a restart set aside too. Cost: the build runs' `run` and `bound`
+    each pass of the item's ship receipts, those a restart set aside too; `lane_blocking`, those whose report
+    blocked (sd:12832). Cost: the build runs' `run` and `bound`
     cost rows, as `build.run_spent` sums them, and each lane pass's reviewer cost; a bundle's run counts for each of
     its items. The builder's own review records no cost (sd:10400)."""
     from .runner import ALONE
@@ -2058,8 +2059,8 @@ def review_costs(connection: sqlite3.Connection, items: Iterable[int] | None = N
     out: dict[int, dict[str, Any]] = {}
 
     def entry(item: int) -> dict[str, Any]:
-        return out.setdefault(item, {"item": item, "runs": 0, "blocking": 0, "clean": 0, "lane": 0, "rounds": 0,
-                                     "tokens_in": 0, "tokens_out": 0, "usd": 0.0})
+        return out.setdefault(item, {"item": item, "runs": 0, "blocking": 0, "clean": 0, "lane": 0,
+                                     "lane_blocking": 0, "rounds": 0, "tokens_in": 0, "tokens_out": 0, "usd": 0.0})
 
     prev: sqlite3.Row | None = None
     for run in connection.execute(
@@ -2095,6 +2096,8 @@ def review_costs(connection: sqlite3.Connection, items: Iterable[int] | None = N
             if not isinstance(each, dict):
                 continue
             row["lane"] += 1
+            report = each.get("report")
+            row["lane_blocking"] += int(isinstance(report, dict) and report.get("status") == "blocking")
             tokens_in, tokens_out, usd = _pass_cost(each)
             row["tokens_in"] += tokens_in
             row["tokens_out"] += tokens_out

@@ -2298,12 +2298,14 @@ def _ended_after(connection, item: int, at: str) -> bool:
     """Whether work of `item` that holds nothing now ended after `at`, a hand claim's time: one of its lane entries
     took its present status since, or its linked pull request merged or closed since.
 
-    An end is dated by when its state began, not by its newest row: the lane stores a merged entry again when it
-    settles post-merge work, and the observer writes an ended state again on each sync. So a lane entry's end is
-    the oldest of the unbroken run of rows of its present status, and the pull request's the oldest of its
-    unbroken run of ended reads (checkpoints, else PR lane notes); the shadow's `merged_at` or `closed_at`, when
-    it reads, must be after `at` too, as a delayed sync first reads an old end late. A time that does not read is
-    after `at`: the end decides, as it did before the hand-claim hold."""
+    An end is dated by a time stored once, not by its newest row: the lane stores a merged entry again when it
+    settles post-merge work, the observer writes an ended state again on each sync, and retention prunes the
+    older rows, so the oldest row left can read after the claim (sd:12655). A lane entry's end is its stored
+    `finished_at`, which every path that ends an entry writes again. A pull request ended after `at` when an
+    observation in its checkpoints read it open after `at`, by its own `observed_at`, or holds a close event
+    after `at`, or when the shadow's
+    `merged_at` or `closed_at` is after `at`; a PR lane note or a row's time dates neither an open read nor an end. An entry with no `finished_at` is dated by the oldest of the
+    unbroken run of its rows. A time that does not read is after `at`: the end decides, as before the hold."""
     from . import contributions  # noqa: PLC0415 -- it imports this module
 
     def after(stamp) -> bool:
@@ -2321,7 +2323,17 @@ def _ended_after(connection, item: int, at: str) -> bool:
         except (TypeError, ValueError, KeyError, RecursionError):
             return None
 
-    for key, _first, _entry in reads.item_lane_entries(connection, item):
+    def zoned(stamp) -> bool:
+        try:
+            return datetime.fromisoformat(stamp).tzinfo is not None
+        except (TypeError, ValueError):
+            return False
+
+    for key, _first, entry in reads.item_lane_entries(connection, item):
+        if zoned(entry.get("finished_at")):
+            if after(entry["finished_at"]):
+                return True
+            continue
         rows = connection.execute("SELECT timestamp, body FROM state WHERE kind = 'checkpoint' AND key = ? "
                                   "ORDER BY id DESC", (key,)).fetchall()
         began = None
@@ -2337,19 +2349,37 @@ def _ended_after(connection, item: int, at: str) -> bool:
         return False  # not reached: `_pull_waits` holds on a link that does not read
     if url is None:
         return False
-    seen = [(read(row["body"], "observation", "state"), row["timestamp"]) for row in connection.execute(
-        "SELECT timestamp, body FROM state WHERE kind = 'checkpoint' AND key = ? ORDER BY id DESC",
-        ("contribution:" + contributions._key("github:" + url),)).fetchall()]
-    if not seen or seen[0][0] is None:  # unread: the lane notes said it ended, as `_pull_waits` reads them
-        seen = [(note["state"], note["at"]) for note in reversed(contributions.lane_notes(connection, item, url))]
-    ended = None
-    for state, stamp in seen:
-        if state not in ("merged", "closed"):
-            break
-        ended = stamp
+    # The sources are read together, not first hit wins: an old end in one must not hide a later open read in
+    # another (a reopening no note recorded, a shadow not yet synced), or the claim would hold for ever.
+    # An open read is dated by the observation's own `observed_at`, and one that names none is no read: a
+    # notification or an acknowledgement stores the cached observation again, and a lane note of its state, long
+    # after the observer read it, so neither a row's time nor a note's says when the pull request was open.
+    bodies = [row["body"] for row in connection.execute(
+        "SELECT body FROM state WHERE kind = 'checkpoint' AND key = ?",
+        ("contribution:" + contributions._key("github:" + url),))]
+    seen = [(read(body, "observation", "state"), read(body, "observation", "observed_at")) for body in bodies]
+    ended = ("merged", "closed")
+    if any(state is not None and state not in ended and zoned(stamp) and after(stamp) for state, stamp in seen):
+        return True  # seen open after `at`, and ended now (`_pull_waits`): it ended after `at`
+
+    def closes(body) -> list:
+        # GitHub's own close times: a pull request closed after the claim, before any read saw it open.
+        try:
+            events = json.loads(body)["observation"]["events"]
+        except (TypeError, ValueError, KeyError, RecursionError):
+            return []
+        return [event["at"] for event in events if isinstance(event, dict) and event.get("kind") == "closed"
+                and isinstance(event.get("at"), str)] if isinstance(events, list) else []
+    if any(zoned(stamp) and after(stamp) for body in bodies for stamp in closes(body)):
+        return True
+    seen += [(note["state"], None) for note in contributions.lane_notes(connection, item, url)]
     times = contributions._shadow_times(connection, url)
-    closed = times.get("merged_at") or times.get("closed_at")
-    return after(ended) and (not closed or after(closed))
+    closed = next((stamp for stamp in (times.get("merged_at"), times.get("closed_at")) if zoned(stamp)), None)
+    if closed:
+        return after(closed)
+    # A record of the end is when the store first saw it, not when it happened (a pull request linked already
+    # closed, a late sync's first read): it dates nothing. With no record at all, the end decides, as before.
+    return not any(state in ended for state, _stamp in seen)
 
 
 def _pull_url(connection, item: int) -> str | None:
@@ -2819,6 +2849,26 @@ def area_rounds(connection, *, now: datetime | None = None) -> dict[str, float]:
     return {area: blocking.get(area, 0) / items[area] for area in items}
 
 
+#: The `fields.risk` value of an item that adds a new mechanism (a command, flag, config key, state store, gate,
+#: check, file kind or document type): it builds alone and carries a failure table before review round 1
+#: (sd:11508); three such members of shared bundles drew most of their blockers from missing table rows.
+MECHANISM = "mechanism"
+
+
+def _fields(connection, item: int) -> dict:
+    row = connection.execute("SELECT fields FROM item WHERE id = ?", (item,)).fetchone()
+    try:
+        fields = json.loads(row["fields"] or "{}") if row else {}
+    except (TypeError, ValueError, RecursionError):
+        fields = {}
+    return fields if isinstance(fields, dict) else {}
+
+
+def mechanism(connection, item: int) -> bool:
+    """Whether `item` is marked `fields.risk` `mechanism`: it adds a new mechanism (sd:11508)."""
+    return _fields(connection, item).get("risk") == MECHANISM
+
+
 def risk(connection, item: int, history: dict[str, float]) -> tuple[bool, str]:
     """Whether `item` reads low risk for a big bundle, and why (sd:11326), `history` from `area_rounds`.
 
@@ -2832,7 +2882,7 @@ def risk(connection, item: int, history: dict[str, float]) -> tuple[bool, str]:
     except (TypeError, ValueError, RecursionError):
         fields = {}
     marked = fields.get("risk") if isinstance(fields, dict) else None
-    if marked in ("low", "normal"):
+    if marked in ("low", "normal", MECHANISM):
         return marked == "low", f"marked risk={marked}"
     if any(path.startswith("docs/work/") for path in named_files(connection, item)):
         return False, "it names a docs/work design: a change that moves state in steps"
@@ -2872,7 +2922,15 @@ def bundle_plan(connection, items: list[int], riders: Collection[int] = ()) -> l
         if not low and all_low and why:
             capped = f"design ride sd:{ride} reads normal risk, {why}"
         all_low = all_low and low
+    # A mechanism member that leads: nothing joins it (sd:11508). Its own name: `alone` is the state-code reason.
+    mechanism_lead: int | None = None
     for item in items:
+        if plan and (mechanism_lead or mechanism(connection, item)):
+            why = (f"sd:{mechanism_lead} adds a new mechanism, so it builds alone" if mechanism_lead
+                   else "it adds a new mechanism, so it builds alone")
+            plan.append((item, False, why))
+            return plan
+        mechanism_lead = item if mechanism(connection, item) else None
         low, why = risk(connection, item, history) if low_cap > normal else (False, "")
         named = named_files(connection, item)
         shared = _shared(named, files)
@@ -3336,7 +3394,12 @@ def _bundle(connection, rows: list) -> tuple[list, list[tuple[int, bool, str]]]:
         plan = bundle_plan(connection, [row["item"] for row in code],
                            [row["item"] for row in fresh if _rides(connection, row)])
         taken = {row["id"] for row in code[:sum(joined for _, joined, _ in plan)]}
-        return [row for row in fresh if row["id"] in taken or _rides(connection, row)], plan
+        rides = {row["item"] for row in fresh if _rides(connection, row)}
+        if code and mechanism(connection, code[0]["item"]):
+            # A mechanism lead builds alone (sd:11508): only the designs it waits on join it, directly or through
+            # other open items, as every dependency reader follows them (`_needed`): a design of its design too.
+            rides &= _needed(connection, [code[0]["item"]])
+        return [row for row in fresh if row["id"] in taken or row["item"] in rides], plan
     return sorted((row for row in rows if group in (row["id"], row["parent"])),
                   key=lambda row: row["id"] != group), []
 
@@ -4166,8 +4229,9 @@ def _sent_back(connection, read: dict) -> list[dict]:
     A member whose item a newer build owns (`_current`) is that build's: its `in_progress` is not this bundle's,
     so Fix, a conflict rebuild and the Build path's split never move or park it (review of build/sd-1306)."""
     lead = read["build"]
+    lane = reads.lane_entries_by_item(connection)
     members = [member for member in _send_back_candidates(connection, read)
-               if not held_elsewhere(connection, member["item"], read["branch"])]
+               if not held_elsewhere(connection, member["item"], read["branch"], lane)]
     return members if members and members[0]["id"] == lead else []
 
 
@@ -4188,8 +4252,9 @@ def _split_away(connection, read: dict) -> list[dict]:
     """The members of `read`'s bundle a hand split moved to a lane entry of their own (`held_elsewhere`): their
     commits stay on the bundle's branch, so Fix and a conflict rebuild refuse the bundle (lead review round 3 of
     sd:12374)."""
+    lane = reads.lane_entries_by_item(connection)
     return [member for member in _send_back_candidates(connection, read)
-            if held_elsewhere(connection, member["item"], read["branch"])]
+            if held_elsewhere(connection, member["item"], read["branch"], lane)]
 
 
 def left_with_commits(items: list[int], at: str) -> str:
@@ -4200,33 +4265,35 @@ def left_with_commits(items: list[int], at: str) -> str:
             "again to build them fresh on a new branch")
 
 
-def rides_elsewhere(connection, item: int, branch: str | None) -> bool:
+def rides_elsewhere(connection, item: int, branch: str | None, lane: dict | None = None) -> bool:
     """Whether a live lane entry on a branch other than `branch` delivers `item`: a hand split moved it to that
     entry, so a send-back of `branch`'s bundle would build it twice (sd:12374). `branch` None: any live entry."""
+    entries = reads.item_lane_entries(connection, item) if lane is None else lane.get(item, [])
     return any(entry.get("status") in reads.LANE_LIVE and isinstance(entry.get("branch"), str)
-               and entry["branch"] != branch for _key, _first, entry in reads.item_lane_entries(connection, item))
+               and entry["branch"] != branch for _key, _first, entry in entries)
 
 
-def held_elsewhere(connection, item: int, branch: str) -> bool:
+def held_elsewhere(connection, item: int, branch: str, lane: dict | None = None) -> bool:
     """Whether a lane entry on a branch other than `branch` holds `item`'s work (lead review of sd:12374): only the
     item's newest uncancelled entry decides, in the lane's own order (`reads.item_lane_entries`, oldest first by the
     hub's first row). On `branch` itself it is the bundle's, and nothing elsewhere holds: an older entry on another
     branch ended before it. Elsewhere it holds while live, failed or skipped, waiting on its Retry or Fix. An
     entry whose branch does not read counts as elsewhere (fails closed)."""
-    return _newest_elsewhere(connection, item, branch) in LANE_HOLDS
+    return _newest_elsewhere(connection, item, branch, lane).get("status") in LANE_HOLDS
 
 
-def left_bundle(connection, item: int, branch: str) -> bool:
+def left_bundle(connection, item: int, branch: str, lane: dict | None = None) -> bool:
     """Whether `item` left the bundle on `branch` for a lane entry of its own: one that holds its work
     (`held_elsewhere`), or one that merged it (lead review round 4 of sd:12374)."""
-    return _newest_elsewhere(connection, item, branch) in (*LANE_HOLDS, "merged")
+    return _newest_elsewhere(connection, item, branch, lane).get("status") in (*LANE_HOLDS, "merged")
 
 
-def split_left(connection, item: int, selected: Collection[int] = ()) -> str | None:
+def split_left(connection, item: int, selected: Collection[int] = (), lane: dict | None = None) -> str | None:
     """The branch of `item`'s lane-failed bundle when another member left it for a lane entry of its own
     (`left_bundle`) and `item` rides no live entry elsewhere, else None. Fix refuses that bundle
     (`left_with_commits`), and every Build takes `item` fresh on a new branch (`queue_again`, `_item`, the Tasks
-    row): the one rule, so the step Fix names is the one each Build takes (lead review round 5 of sd:12374)."""
+    row): the one rule, so the step Fix names is the one each Build takes (lead review round 5 of sd:12374).
+    `lane`, `reads.lane_entries_by_item` read once by the caller; None reads it here, once for every member."""
     row = _retry_row(connection, item, selected)
     if row is None or (row["parent"] is not None and _alone(connection, row["id"])):
         return None
@@ -4234,29 +4301,32 @@ def split_left(connection, item: int, selected: Collection[int] = ()) -> str | N
     run = queue_state(connection, lead)["run"] or {}
     if run.get("outcome") != "lane_failed" or not isinstance(run.get("branch"), str):
         return None
-    if rides_elsewhere(connection, item, run["branch"]):
+    lane = reads.lane_entries_by_item(connection) if lane is None else lane
+    if rides_elsewhere(connection, item, run["branch"], lane):
         return None
-    left = any(left_bundle(connection, member["item"], run["branch"])
+    left = any(left_bundle(connection, member["item"], run["branch"], lane)
                for member in _members(connection, lead, "done") if member["item"] != item)
     return run["branch"] if left else None
 
 
-def _split_holds(connection, item: int, branch: str) -> bool:
+def _split_holds(connection, item: int, branch: str, lane: dict | None = None) -> bool:
     """Whether a split-left item's own work is held, so no Build takes it fresh: its open pull request, a live lane
     entry on any branch, the old bundle's included (a lane Retry), or its own entry elsewhere that failed and waits
-    on Retry or Fix. The old bundle's failed entry is the split's and holds nothing (lead review of sd:12374)."""
-    return bool(rides_elsewhere(connection, item, None) or held_elsewhere(connection, item, branch)
+    on Retry or Fix. The old bundle's failed entry is the split's and holds nothing (lead review of sd:12374).
+    `lane`, `reads.lane_entries_by_item` read once by the caller, or None to read it here."""
+    lane = reads.lane_entries_by_item(connection) if lane is None else lane
+    return bool(rides_elsewhere(connection, item, None, lane) or held_elsewhere(connection, item, branch, lane)
                 or _pull_waits(connection, item))
 
 
-def _newest_elsewhere(connection, item: int, branch: str) -> object:
-    """The status of `item`'s newest uncancelled lane entry when that entry is on a branch other than `branch`,
-    else None."""
-    standing = [entry for _key, _first, entry in reads.item_lane_entries(connection, item)
-                if entry.get("status") != "cancelled"]
+def _newest_elsewhere(connection, item: int, branch: str, lane: dict | None = None) -> dict:
+    """`item`'s newest uncancelled lane entry when that entry is on a branch other than `branch`, else {}.
+    `lane`, `reads.lane_entries_by_item` read once by the caller; None reads this item's entries."""
+    entries = reads.item_lane_entries(connection, item) if lane is None else lane.get(item, [])
+    standing = [entry for _key, _first, entry in entries if entry.get("status") != "cancelled"]
     if not standing or standing[-1].get("branch") == branch:
-        return None
-    return standing[-1].get("status")
+        return {}
+    return standing[-1]
 
 
 def _send_back(connection, members: list[dict], finding: str, stamp: str, *, who: str, why: str, result: str,
@@ -4437,19 +4507,19 @@ def _tasks_refusals(connection, items: list[int], *, once_ready: bool = False) -
 def _moved_on(connection, read: dict) -> str:
     """Why Fix has no bundle to send back for `read`, its lead item no longer in_progress on its branch, with the step
     that works from its lead's status (sd:12759): Tasks builds only a ready item, so a planning or blocked lead is
-    set ready first; a lead a hand split moved to a lane entry of its own leaves the rest to build fresh
+    set ready first; a lead a hand split moved to a lane entry of its own that holds its work is named with that
+    entry's step, as Tasks' Build refuses it (`_split_holds`, sd:12761), and the rest left to build fresh
     (`split_left`); a done or cancelled lead leaves nothing to send back. Each Tasks step is named only when Tasks'
     own check takes it (`_tasks_refusals`); else that check's refusal is named."""
     lead = connection.execute("SELECT item FROM build WHERE id = ?", (read["build"],)).fetchone()["item"]
     row = connection.execute("SELECT status, fields FROM item WHERE id = ?", (lead,)).fetchone()
     status = writes.status_under_park(row) if row is not None else "gone"
     said = f"its lead sd:{lead} moved on since the lane failed and is {status}"
-    if status in ("ready", "planning", "blocked"):
-        if why := _tasks_refusals(connection, [lead], once_ready=status != "ready").get(lead):
-            return f"{said}; Tasks refuses it: {why}"
-        return f"{said}; {'' if status == 'ready' else 'set it ready, then '}Build it from Tasks"
-    if status == "in_progress" and held_elsewhere(connection, lead, read["branch"]):
-        said = f"its lead sd:{lead} left the bundle for a lane entry of its own"
+    entry = _newest_elsewhere(connection, lead, read["branch"])
+    if entry.get("status") in LANE_HOLDS:
+        step = "it lands or fails there" if entry["status"] in reads.LANE_LIVE else "Retry that entry in the lane"
+        said = (f"its lead sd:{lead} moved to lane entry {entry.get('id')} on branch {entry.get('branch')}, "
+                f"which is {entry['status']} and holds its work; {step}")
         rest = [member["item"] for member in _send_back_candidates(connection, read)
                 if member["item"] != lead and not held_elsewhere(connection, member["item"], read["branch"])]
         refused = _tasks_refusals(connection, rest)
@@ -4457,7 +4527,11 @@ def _moved_on(connection, read: dict) -> str:
         if free := [item for item in rest if item not in refused]:
             names = ", ".join(f"sd:{item}" for item in free)
             steps.insert(0, f"Build {names} from Tasks to build them fresh on a new branch")
-        return f"{said}; " + ("; ".join(steps) or "nothing is left to send back")
+        return "; ".join([said, *steps])
+    if status in ("ready", "planning", "blocked"):
+        if why := _tasks_refusals(connection, [lead], once_ready=status != "ready").get(lead):
+            return f"{said}; Tasks refuses it: {why}"
+        return f"{said}; {'' if status == 'ready' else 'set it ready, then '}Build it from Tasks"
     if status == "in_progress":
         return f"its lead sd:{lead} has a newer build; act on that build"
     return f"{said}; nothing is left to send back"

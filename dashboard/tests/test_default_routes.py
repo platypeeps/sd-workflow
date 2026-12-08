@@ -93,22 +93,21 @@ class TheDefault(BrowserSession):
             self.assertEqual(status, 404, path)
             self.assertNotIn("Location", headers, path)
 
-    def test_only_a_brief_link_opens_the_item_page(self):
-        # sd:11307 ruling: /item/<n> stays the one page that renders a brief's Markdown, so a brief opens there through
-        # shell.briefHref or shell.openBrief; every other item opens on Tasks.
+    def test_a_brief_link_opens_its_items_page(self):
+        # sd:11229 replaced the sd:11307 ruling: a brief opens on its formatted item page, /items/<n>, as every item
+        # does, so no script links the old /item/<n> page; the brief links keep their own names.
         for script in (V2 / "static").glob("*.js"):
-            text = script.read_text(encoding="utf-8")
-            expected = 1 if script.name == "shell.js" else 0
-            self.assertEqual(text.count("/item/"), expected, script.name)
+            self.assertEqual(script.read_text(encoding="utf-8").count("/item/"), 0, script.name)
         shell = (V2 / "static" / "shell.js").read_text(encoding="utf-8")
-        self.assertIn("const briefHref = n => `/item/${encodeURIComponent(n)}`;", shell)
+        self.assertIn("const briefHref = itemHref;", shell)
         for name, needle in (("brief-details.js", "run: o => shell.openBrief(o.item)"),
                              ("commands.js", 'href="${S.briefHref(r.brief_item)}">brief sd:'),
                              ("research.js", 'href="${shell.briefHref(b.item)}">brief sd:')):
             self.assertIn(needle, (V2 / "static" / name).read_text(encoding="utf-8"), name)
         for script in (V2 / "static").glob("*.js"):
-            self.assertIsNone(re.search(r"itemHref\([^)]*brief|openItem\([^)]*\).*brief|brief[^\n]*itemHref",
-                                        script.read_text(encoding="utf-8")), script.name)
+            text = script.read_text(encoding="utf-8").replace("const briefHref = itemHref;", "")
+            self.assertIsNone(re.search(r"itemHref\([^)]*brief|openItem\([^)]*\).*brief|brief[^\n]*itemHref", text),
+                              script.name)
 
     def test_every_rail_target_answers(self):
         for name, href in v2.SECTIONS.items():
