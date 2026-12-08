@@ -2164,6 +2164,48 @@ class TodayIsTheDashboardsToday(unittest.TestCase):
         self.assertIn("--here", refused)
         self.assertIn("not a registered repository", refused)
 
+    def test_today_here_never_folds_an_issue_into_a_row_the_view_cuts(self):
+        """Review of sd:12224: the default view prints five rows a capped section; an issue folded into the sixth
+        showed nowhere. It stays an Issues row unless a printed row names it; `--all` prints the item's row."""
+        root = self._checkout("app")
+        with database(sd_db.default_path(self.home), write=True) as connection:
+            sd_db.repos.add(connection, root, remote="https://github.com/example/app.git", home=self.home)
+            sd_db.writes.upsert_shadow(connection, tracker="github", repo="example/app", number=902,
+                                       url="https://github.com/example/app/issues/902", title="Issue 902",
+                                       kind="issue", state="open", reason="assigned")
+        for number in range(8):  # rows of one rank sort by id, so the mapped item comes ninth, past the cut
+            self.task(f"Other {number}", "--belongs-to", root)
+        mapped = self.task("Fix the crash", "--belongs-to", root, "--ref", "github:example/app#902")
+
+        cut = self.call("today", "--here", cwd=root).stdout.splitlines()
+        printed = [line for line in cut if line.startswith(f"#{mapped} ")]
+        listed = [line for line in cut if line.startswith("#902 ")]
+        self.assertTrue(any("app#902 · Fix the crash" in line for line in printed) or listed, cut)
+        self.assertFalse(printed and listed, cut)
+        whole = self.call("today", "--here", "--all", cwd=root).stdout.splitlines()
+        self.assertTrue(any(line.startswith(f"#{mapped} ") and "app#902 · " in line for line in whole), whole)
+        self.assertFalse(any(line.startswith("#902 ") for line in whole), whole)
+
+    def test_today_here_shows_an_issue_an_item_maps_to_once_as_the_items_row(self):
+        """sd:12224: an open issue an open item is filed under is that item's row, naming the issue; no Issues row."""
+        root = self._checkout("app")
+        with database(sd_db.default_path(self.home), write=True) as connection:
+            sd_db.repos.add(connection, root, remote="https://github.com/example/app.git", home=self.home)
+            for number in (901, 902):
+                sd_db.writes.upsert_shadow(connection, tracker="github", repo="example/app", number=number,
+                                           url=f"https://github.com/example/app/issues/{number}",
+                                           title=f"Issue {number}", kind="issue", state="open", reason="assigned")
+        mapped = self.task("Fix the crash", "--belongs-to", root, "--ref", "github:example/app#902")
+
+        lines = self.call("today", "--here", "--all", cwd=root).stdout.splitlines()
+        rows = [line for line in lines if line.startswith(f"#{mapped} ")]
+        self.assertEqual(len(rows), 1, lines)
+        self.assertIn("app#902 · Fix the crash", rows[0])
+        issues = lines[lines.index("Issues (1)") + 3:]
+        self.assertRegex(issues[0], r"^#901 +app +open +needs you +Issue 901")
+        self.assertFalse(any(line.startswith("#902 ") for line in lines), lines)
+        self.assertIn("1 issues", lines[0])
+
     def test_today_shows_gate_holders_and_an_unknown_gate(self):
         """sd:5098: the holders `sd gate status --json` reads; a failed read is unknown, not an idle gate."""
         import fcntl
