@@ -8000,6 +8000,19 @@ roles:
         _git(self.root, "merge", "-q", "--no-ff", "-m", "Merge origin/main\n\nAuthored-with: human", "origin/main")
         self.assert_full_review(calls, f"the pass of {reviewed[:12]} settled on rulings")
 
+    def test_a_lead_pass_holding_back_a_rebutted_repeat_is_not_carried_across_a_merge(self):
+        """sd:12672, note #114855: an advisory lead pass whose blocker `sd-review` held back as a rebutted
+        repeat rests on that rebuttal, which judged that tree alone, as a ruled pass does."""
+        calls = self.lead_reviewed_branch()
+        held = {"path": "src.py", "line": 1, "severity": "high", "family": "correctness", "disposition": "advisory",
+                "summary": "fixture repeat [downgraded: repeats a rebutted finding, no evidence cited]"}
+        self.rewrite_lead_record(status="advisory", findings=[held])
+        reviewed = _git(self.root, "rev-parse", "HEAD")
+        self.remote.commit_on("main", "caller\n\nAuthored-with: human", files={"far/caller.py": "import src\n"})
+        _git(self.root, "fetch", "-q", "origin")
+        _git(self.root, "merge", "-q", "--no-ff", "-m", "Merge origin/main\n\nAuthored-with: human", "origin/main")
+        self.assert_full_review(calls, f"the pass of {reviewed[:12]} settled on rulings")
+
     def test_a_lead_pass_of_a_later_head_supersedes_the_lane_s_own(self):
         """sd:12629: the lane reviewed H; the lead fixed it, passed H2; the lane's catch-up then verified H..head
         against its old report instead of reusing the lead's newer pass."""

@@ -1423,6 +1423,44 @@ class DispositionTests(unittest.TestCase):
         self.assertIn("findings", caught.exception.details)
         self.assertIsNone(self.operation().state.get("review_carry_forward"))
 
+    def test_a_cleared_rejection_does_not_carry_once_main_adds_a_caller_in_another_directory(self):
+        """sd:12672: the rulings' directory fence stops a caller beside the branch alone; main's caller
+        of the cited file in another directory carried the cleared pass unread. It is read by name."""
+        self.rebutted_and_cleared()
+        self.remote.commit_on("main", "caller\n\nAuthored-with: human", files={"far/caller.py": "import src\n"})
+        with self.assertRaises(ship.Refusal) as caught:
+            self.prepare("--catch-up")
+        self.assertIn("findings", caught.exception.details)
+        self.assertIsNone(self.operation().state.get("review_carry_forward"))
+
+    def test_a_clean_pass_after_a_rebuttal_does_not_carry_past_a_far_caller(self):
+        """sd:12672, note #114855: the rebutted blocker dropped out of the next pass (`carried`), so that
+        pass read clean and carried past main's files by the file-level fence alone. It rests on the
+        rebuttal, so main's caller of the cited file, in another directory, has the head reviewed again."""
+        self.rebutted_and_cleared()
+        (self.root / "notes.txt").write_text("more\n")
+        fixture._git(self.root, "add", "notes.txt")
+        fixture._git(self.root, "commit", "-q", "-m", "notes\n\nAuthored-with: human")
+        self.findings_reviewed()
+        self.assertEqual(self.prepare()["phase"], "ready_to_send")
+        self.assertEqual(self.operation().state["passes"][-1]["report"]["status"], "clean")
+        self.remote.commit_on("main", "caller\n\nAuthored-with: human", files={"far/caller.py": "import src\n"})
+        self.assertEqual(self.prepare("--catch-up")["phase"], "ready_to_send")
+        self.assertEqual(len(self.operation().state["passes"]), 3, "the catch-up head is reviewed again")
+
+    def test_a_clean_pass_after_a_rebuttal_carries_past_a_far_file_that_names_nothing(self):
+        """sd:12672 bound: a far file that names no cited file leaves the rebuttal's ground alone."""
+        self.rebutted_and_cleared()
+        (self.root / "notes.txt").write_text("more\n")
+        fixture._git(self.root, "add", "notes.txt")
+        fixture._git(self.root, "commit", "-q", "-m", "notes\n\nAuthored-with: human")
+        self.findings_reviewed()
+        self.assertEqual(self.prepare()["phase"], "ready_to_send")
+        self.remote.commit_on("main", "far\n\nAuthored-with: human", files={"far/away.txt": "main\n"})
+        with patch.object(ship, "review_process", side_effect=AssertionError("re-reviewed a far merge")):
+            self.assertEqual(self.prepare("--catch-up")["phase"], "ready_to_send")
+        self.assertEqual(len(self.operation().state["passes"]), 2)
+
     def test_a_hot_items_cleared_rejection_carries_across_a_clean_merge_beside_the_branch(self):
         """sd:12869: sd:11216 was hot, and its last pass cleared by a lead ruling. Each lane catch-up
         merge of main was reviewed again, since a ruled pass kept the narrow carry, so the bundle hit
