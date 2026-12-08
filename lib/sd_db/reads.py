@@ -325,6 +325,22 @@ def review_batches(connection: sqlite3.Connection, items: Iterable[int]) -> set[
         f"SELECT item.id FROM item WHERE item.id IN ({','.join('?' * len(ids))}) AND {REVIEW_BATCH}", ids)}
 
 
+def approved_pull_urls(connection: sqlite3.Connection) -> set[str]:
+    """Lowercased URLs of pull requests the shadow sync stored as approved (sd:12237)."""
+    return {str(row[0]).lower() for row in connection.execute(
+        "SELECT url FROM shadow WHERE tracker = 'github' AND kind = 'pull' AND review_decision = 'approved'")}
+
+
+def item_repos_and_moves(connection: sqlite3.Connection, ids: list[int]) -> tuple[list[str], dict[int, Any]]:
+    """For `ids`, the comment bodies that mention a repo, then `{id: repo}`: Suggest's consent read (sd:12212)."""
+    if not ids:
+        return [], {}
+    marks = ", ".join("?" for _ in ids)
+    moves = [str(row[0] or "") for row in connection.execute(
+        f"SELECT body FROM note WHERE item IN ({marks}) AND kind = 'comment' AND body LIKE '%repo%'", ids)]
+    return moves, {row[0]: row[1] for row in connection.execute(f"SELECT id, repo FROM item WHERE id IN ({marks})", ids)}
+
+
 def repo_in(column: str, keep: set[str | None] | None) -> tuple[str, list[Any]]:
     """A SQL condition keeping `keep`'s repositories, None for a NULL `column`, and its parameters."""
     if keep is None:
@@ -1743,6 +1759,19 @@ def lane_delivered(entry: dict) -> list:
     return list(dict.fromkeys([entry.get("item"), *(entry.get("closes") or ())]))
 
 
+def lane_reviewers(entry: dict[str, Any]) -> str | None:
+    """Who a lane entry held for approval waits on (sd:12463): `reviewers @a, @b` from the names `sd-ship` asked,
+    `reviewers: none requested` when it asked none, plain `reviewers` for an entry that kept no list. None for an
+    entry not held for approval (`code` `approval_required`). Queue's row and `sd today` Queues read this."""
+    if entry.get("code") != "approval_required":
+        return None
+    named = entry.get("reviewers")
+    if not isinstance(named, list):
+        return "reviewers"
+    named = [" ".join(name.split()) for name in named if isinstance(name, str) and name.strip()]
+    return f"reviewers {', '.join(named)}" if named else "reviewers: none requested"
+
+
 def stale_lane_ended(entries: list[dict[str, Any]], item: int, order: dict[str, int]) -> list[dict[str, Any]]:
     """`item`'s failed and skipped entries newer than its newest merged or prepared one, newest first (pack sd:5838).
 
@@ -1790,7 +1819,8 @@ def launch_notes(connection: sqlite3.Connection, prefix: str) -> list[sqlite3.Ro
         (len(prefix), prefix)).fetchall()
 
 
-__all__ += ["LANE_LIVE", "build_runs", "item_lane_entries", "lane_delivered", "lane_entries", "launch_notes", "stale_lane_ended"]
+__all__ += ["LANE_LIVE", "build_runs", "item_lane_entries", "lane_delivered", "lane_entries", "lane_reviewers",
+            "launch_notes", "stale_lane_ended"]
 
 
 def ref_items(connection: sqlite3.Connection, prefix: str) -> list[sqlite3.Row]:

@@ -194,7 +194,7 @@ def run(args: argparse.Namespace) -> int:
                     raise ValueError("provider proposal exceeds 64 KiB")
                 proposal = json.loads(source.read_text(encoding="utf-8"))
                 if not isinstance(proposal, dict) or set(proposal) != {"revision", "enabled", "orders"}:
-                    raise ValueError("provider proposal needs revision, enabled flags and both role orders")
+                    raise ValueError("provider proposal needs revision, enabled flags and the role orders")
                 result = provider_controls.configure(connection, enabled=proposal["enabled"], orders=proposal["orders"],
                     expected_revision=proposal["revision"], who=getpass.getuser())
         elif args.control_action == "list":
@@ -445,7 +445,7 @@ def register(groups: Any) -> None:
                 command.add_argument("--open", action="store_true",
                                      help="only open reports, newest 200, as a table unless --json")
             if action == "configure":
-                command.add_argument("--file", required=True, help="JSON containing revision, enabled flags and both role orders")
+                command.add_argument("--file", required=True, help="JSON containing revision, enabled flags and the author and reviewer orders, and the fallback order or none")
             if action == "acknowledge":
                 command.add_argument("item", type=item_id, nargs="?", help=ITEM_HELP)
                 command.add_argument("--if-revision")

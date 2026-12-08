@@ -248,7 +248,7 @@ class TheRowsOverTheFile(unittest.TestCase):
         state = self.explicit_orders()
         after = read_registry(home=self.home, connection=self.connection)
         self.assertEqual(len(after.providers), 6)
-        self.assertEqual(state["orders"], {"author": ["claude", "codex"], "reviewer": ["codex", "claude"]})
+        self.assertEqual(state["orders"], {"author": ["claude", "codex"], "reviewer": ["codex", "claude"], "fallback": []})
         self.assertEqual(after.bills, before.bills)
         self.assertEqual([tuple(row) for row in self.connection.execute("SELECT name, enabled, reason FROM provider ORDER BY name")], raw_before)
         for name, provider in before.providers.items():
