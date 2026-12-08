@@ -48,8 +48,6 @@ TIMEOUT = 120
 ASKING = threading.Lock()
 MAX_ID = 9223372036854775807
 _VARIABLE = re.compile(r"[A-Z_][A-Z0-9_]{0,63}")
-_THINK = re.compile(r"<think>.*?</think>", re.S)
-_OBJECT = re.compile(r"\{.*\}", re.S)
 #: An option given as its number in words of ASCII digits; `str.isdigit` also passes "²", which `int` refuses.
 _NUMBER = re.compile(r"[0-9]{1,6}")
 
@@ -244,6 +242,23 @@ def _environ(names) -> dict:
     return found
 
 
+def _unthought(text: str) -> str:
+    """`text` without its closed `<think>…</think>` blocks, in one pass; an opener with no close stays (lane review:
+    the regex rescanned from every unclosed opener, about 7 s for 20,000 of them)."""
+    kept, at = [], 0
+    while (start := text.find("<think>", at)) >= 0 and (end := text.find("</think>", start + 7)) >= 0:
+        kept.append(text[at:start])
+        at = end + 8
+    kept.append(text[at:])
+    return "".join(kept)
+
+
+def _outer_object(text: str) -> str | None:
+    """From the first `{` to the last `}`, as the greedy match it replaces, without rescanning each `{`."""
+    start, end = text.find("{"), text.rfind("}")
+    return text[start:end + 1] if 0 <= start < end else None
+
+
 def pick(body: str, options: list[str]) -> tuple[int, str] | str:
     """`(position, reason)` from an OpenAI-shaped reply, counting from 1; else why there is none, in words.
 
@@ -255,9 +270,9 @@ def pick(body: str, options: list[str]) -> tuple[int, str] | str:
         return "the reply is not a chat completion"
     if not isinstance(content, str):
         return "the reply has no text"
-    found = _OBJECT.search(_THINK.sub("", content))
+    found = _outer_object(_unthought(content))
     try:
-        answer = json.loads(found[0]) if found else None
+        answer = json.loads(found) if found else None
     except (ValueError, RecursionError):
         answer = None
     if not isinstance(answer, dict):

@@ -1081,6 +1081,36 @@ def reply(content, status=200, down=(), by_host=None, cut=()):
     return transport, sent
 
 
+class TheReplyParse(unittest.TestCase):
+    """Lane review of sd:12222: unclosed `<think>` openers and unmatched braces made the regex scans quadratic, and a
+    20,000-opener reply held the interpreter about 7 s. One linear pass each; the answers stay the same."""
+
+    @staticmethod
+    def body(content):
+        return json.dumps({"choices": [{"message": {"content": content}}]})
+
+    def test_unclosed_think_openers_and_braces_parse_in_linear_time(self):
+        import time
+
+        from sd_dashboard import review_suggest
+
+        for content in ("<think>" * 20000 + '{"option": 1, "reason": "r"}', "{" * 20000, "<think>{" * 20000):
+            began = time.monotonic()
+            review_suggest.pick(self.body(content), ["yes", "no"])
+            self.assertLess(time.monotonic() - began, 0.5, content[:20])
+
+    def test_the_answers_stay_the_same(self):
+        from sd_dashboard import review_suggest
+
+        cases = {'<think>{"option": 1}</think>```json\n{"option": 2, "reason": "x"}\n```': (2, "x"),
+                 'prose {"option": "yes", "reason": "y"} after': (1, "y"),
+                 '<think>a</think><think>b</think>{"option": 2}': (2, ""),
+                 '<think>{"option": 1, "reason": "kept"}': (1, "kept")}
+        for content, want in cases.items():
+            with self.subTest(content=content):
+                self.assertEqual(review_suggest.pick(self.body(content), ["yes", "no"]), want)
+
+
 class TheSuggestion(ScreenCase):
     """sd:12212: Suggest labels asks the fallback provider role about one open row; it never labels."""
 
