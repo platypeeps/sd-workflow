@@ -4,10 +4,11 @@ Slice 3 of `docs/work/2026-12-06-lane-hotfix/design.md`. Run in the item's
 worktree, on its branch. It reads the head once and binds every step to that
 sha, so a branch that moves meanwhile changes nothing it checks or pins:
 
-1. the checkout is the pack this `sd-ship` runs from: only the pack is pinned;
-   the item is open, belongs to that repository, and takes the super mark (`refuse_unmarkable`, a dry run
-   of the real edit), asked here and again just before step 5;
-2. the head changes no `lib/sd_db` `.py` or `.sql` file against origin/main:
+1. the checkout is a worktree of the pack the hub runs (`hub_pack`): the registered repository its origin
+   names, which repo-sync refreshes and reads as a pack; only the pack is pinned. The item is open, belongs
+   to that repository, and takes the super mark (`refuse_unmarkable`, a dry run of the real edit), asked
+   here and again just before step 5;
+2. the head holds the commit that checkout runs, and changes no `lib/sd_db` `.py` or `.sql` file against it:
    a schema move cannot be undone by moving the checkout back, and a hub on
    another sd_db build refuses its satellites (`repo-sync.sh` refuses it too);
 3. a passing `sd-review --scope branch` pass covers the head
@@ -47,9 +48,8 @@ from typing import Any, Mapping
 import sd_gate_run
 import sd_lib
 import sd_ship_review
-from sd_ship_remote import Refusal, slug
+from sd_ship_remote import Refusal
 
-BIN = pathlib.Path(__file__).resolve().parent
 BASE = "main"
 #: What `repo-sync.sh` compares, as its `pin_plan` does: the sd_db build.
 SD_DB_BUILD = (":(glob)lib/sd_db/**/*.py", ":(glob)lib/sd_db/**/*.sql")
@@ -159,8 +159,8 @@ class DryRun(Exception):
     """Ends `refuse_unmarkable`'s transaction, so the edit it tried is rolled back."""
 
 
-def refuse_foreign(connection: Any, item: int, repository: str) -> None:
-    """Refuse unless `item` belongs to `repository`, the pinned checkout's, as `sd-ship` asks of every `--item`
+def refuse_foreign(connection: Any, item: int, pack: pathlib.Path) -> None:
+    """Refuse unless `item` belongs to `pack`, the registered checkout pinned, as `sd-ship` asks of every `--item`
     (`ship.identity`, `foreign_item`): a pin for another repository's item would mark it super while the hub runs
     a branch that does not deliver it, and its lane entry would never return the pin."""
     sd_lib.import_sd_db()
@@ -168,20 +168,16 @@ def refuse_foreign(connection: Any, item: int, repository: str) -> None:
     from sd_db.workflow import WorkflowError  # noqa: PLC0415
 
     try:
-        remote = ship.identity(connection, item)["repo"]["remote"] or ""
+        theirs = ship.identity(connection, item)["repo"]["path"]
     except WorkflowError as error:
         raise refuse(f"sd:{item} cannot be pinned: {error}; nothing moved",
                      "Register the item's repository, or name the pack's item the branch delivers.") from None
-    try:
-        theirs = slug(remote)
-    except Refusal:
-        theirs = remote or "no github.com remote"
-    if theirs != repository:
-        raise refuse(f"item repository does not match this checkout's origin: sd:{item} belongs to {theirs}, "
-                     f"not {repository}; nothing moved", "Name the pack's item the branch delivers.")
+    if not sd_lib.same_repo(theirs, pack):
+        raise refuse(f"item repository does not match the pack the hub runs: sd:{item} belongs to {theirs}, "
+                     f"not {pack}; nothing moved", "Name the pack's item the branch delivers.")
 
 
-def refuse_unmarkable(connection: Any, item: Any, head: str, who: str, repository: str) -> None:
+def refuse_unmarkable(connection: Any, item: Any, head: str, who: str, pack: pathlib.Path) -> None:
     """Refuse unless the super mark would be written on `item` now; nothing is written.
 
     The mark comes after the hub moves, and a pin for an item it refuses would stand until its return, refusing
@@ -197,7 +193,7 @@ def refuse_unmarkable(connection: Any, item: Any, head: str, who: str, repositor
         item) else None
     why = "it names no item" if row is None else "it is done" if row["status"] == "done" else None
     if why is None:
-        refuse_foreign(connection, item, repository)
+        refuse_foreign(connection, item, pack)
         try:
             with transaction(connection):
                 workflow.edit_item(connection, item, {workflow.HOTFIX: "super"}, who=who, pinned=head)
@@ -210,45 +206,64 @@ def refuse_unmarkable(connection: Any, item: Any, head: str, who: str, repositor
                  "Name the open task, followup or work item the branch delivers.")
 
 
-def pin_subject() -> tuple[pathlib.Path, str, str, str]:
-    """The checkout, its `owner/name`, branch and head; refused unless it is this pack, on a branch."""
+def hub_pack(connection: Any, root: pathlib.Path) -> pathlib.Path | None:
+    """The pack checkout the hub runs, which `root` is a worktree of; None when it names none.
+
+    The registry decides, not the origin of the clone `sd-ship` serves from, which may carry the pack's former
+    name: the row is the checkout itself when registered, else the one row its origin names
+    (`repos.registered_for`), and it must read as a pack the way repo-sync's `hub_checkout` reads one. That
+    checkout is the one repo-sync refreshes, so its HEAD is the commit the hub runs."""
+    sd_lib.import_sd_db()
+    from sd_db import paths, repos  # noqa: PLC0415 -- imported by `sd-ship` before this runs
+
+    origin = sd_lib.git_output(["config", "--get", "remote.origin.url"], root)
+    found = repos.registered_for(connection, str(root), origin)
+    if repos.row_for(connection, found) is None:
+        return None
+    pack = paths.expand(found)
+    return pack if (pack / "bin" / "sd_install.py").is_file() else None
+
+
+def pin_subject(connection: Any) -> tuple[pathlib.Path, pathlib.Path, str, str, str]:
+    """The checkout, the hub's pack checkout, the checkout's `owner/name`, branch and head; refused unless it is a
+    worktree of the pack, on a branch."""
     root = sd_lib.repo_root(None)
     found = None if root is None else sd_lib.github_head(root)
     if root is None or found is None:
         raise refuse(f"{pathlib.Path.cwd()} is no checkout of a github.com repository with a commit at HEAD",
                      "Run it with -C the item's worktree.")
     owner, name, head = found
-    pack = sd_lib.github_head(BIN.parent)
-    if pack is None or (pack[0], pack[1]) != (owner, name):
-        raise refuse(f"{owner}/{name} is not the pack this sd-ship runs from; only the pack is pinned",
-                     "Mark the item hot instead.")
+    pack = hub_pack(connection, root)
+    if pack is None:
+        raise refuse(f"{owner}/{name} is not the pack the hub runs (no registered pack checkout has its origin); "
+                     "only the pack is pinned", "Mark the item hot instead.")
     branch = sd_lib.git_output(["symbolic-ref", "--quiet", "--short", "HEAD"], root)
     if not branch:
         raise refuse("HEAD is detached; the review a pin needs is recorded for a branch",
                      "Run it in the item's worktree, on its branch.")
-    return root, f"{owner}/{name}", branch, head
+    return root, pack, f"{owner}/{name}", branch, head
 
 
-def pin_prerequisites(connection: Any, root: pathlib.Path, repository: str, branch: str, head: str,
-                  database: pathlib.Path) -> tuple[str, Any]:
+def pin_prerequisites(connection: Any, root: pathlib.Path, pack: pathlib.Path, repository: str, branch: str,
+                      head: str, database: pathlib.Path) -> tuple[str, Any]:
     """Why the review covers `head`, and the gate's summary; refused at the first that does not hold."""
-    # The commit the hub runs now, read from the checkout this sd-ship runs from, not a cached origin ref that
-    # may be stale: a head without it would roll the hub back past fixes that landed.
-    running = sd_lib.git_output(["rev-parse", "HEAD"], BIN.parent)
-    held = None if running is None else subprocess.run(["git", "merge-base", "--is-ancestor", running, head],
-                                                       cwd=root, capture_output=True, text=True, check=False)
-    if held is None or held.returncode != 0:
+    # The commit the hub runs now, read from the pack checkout repo-sync refreshes, not a cached origin ref or the
+    # clone sd-ship serves from, either of which may lag: a head without it would roll the hub back past fixes.
+    running = sd_lib.git_output(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], pack)
+    if running is None or subprocess.run(["git", "merge-base", "--is-ancestor", running, head], cwd=root,
+                                         capture_output=True, text=True, check=False).returncode != 0:
         raise refuse(f"{head[:12]} does not hold {(running or 'the hub commit')[:12]}, the commit the hub runs: "
                      "pinning it would roll the hub back",
                      f"Merge origin/{BASE} into the branch, review the new head, then pin again.")
-    compared = subprocess.run(["git", "diff", "--quiet", f"refs/remotes/origin/{BASE}", head, "--", *SD_DB_BUILD],
+    # Against what the hub runs, as repo-sync's `pin_plan` compares: what the pin would move.
+    compared = subprocess.run(["git", "diff", "--quiet", running, head, "--", *SD_DB_BUILD],
                               cwd=root, capture_output=True, text=True, check=False)
     if compared.returncode == 1:
-        raise refuse(f"{head[:12]} changes the sd_db build (lib/sd_db .py or .sql) against origin/{BASE}: "
-                     "a schema move cannot be undone by moving the checkout back",
+        raise refuse(f"{head[:12]} changes the sd_db build (lib/sd_db .py or .sql) against {running[:12]}, "
+                     "the commit the hub runs: a schema move cannot be undone by moving the checkout back",
                      "Land the change through the lane as a hot item.")
     if compared.returncode != 0:
-        raise refuse(f"git could not compare lib/sd_db at {head[:12]} with origin/{BASE}: "
+        raise refuse(f"git could not compare lib/sd_db at {head[:12]} with {running[:12]}: "
                      f"{compared.stderr.strip()[-500:]}", "Fetch origin, then pin again.")
     passed, why = head_review(connection, root, repository, branch, head)
     if passed is None:
@@ -303,10 +318,10 @@ def pin(connection: Any, item: Any, database: pathlib.Path, environ: Mapping[str
     except (KeyError, OSError) as error:
         raise refuse(f"the user's name does not read ({error!r}), and the mark's note names it; nothing moved",
                      "Run it as a user the system names.") from None
-    root, repository, branch, head = pin_subject()
-    refuse_unmarkable(connection, item, head, who, repository)
-    why, summary = pin_prerequisites(connection, root, repository, branch, head, database)
-    refuse_unmarkable(connection, item, head, who, repository)  # the gate may have run for long: the item is read again
+    root, pack, repository, branch, head = pin_subject(connection)
+    refuse_unmarkable(connection, item, head, who, pack)
+    why, summary = pin_prerequisites(connection, root, pack, repository, branch, head, database)
+    refuse_unmarkable(connection, item, head, who, pack)  # the gate may have run for long: the item is read again
     pushed, said = push_pin_head(root, branch, head)
     if not pushed:
         raise refuse(f"could not push {head[:12]} to origin/{branch}, which refresh fetches the pin from: {said}",

@@ -38,6 +38,8 @@ class Pin(unittest.TestCase):
         self.tmp = pathlib.Path(scratch.name).resolve()
         self.repo = self.tmp / "pack"
         (self.repo / "lib/sd_db").mkdir(parents=True)
+        (self.repo / "bin").mkdir()
+        (self.repo / "bin/sd_install.py").write_text("# the pack's installer: repo-sync's mark of a pack\n")
         git(self.tmp, "init", "-q", "-b", "main", str(self.repo))
         git(self.repo, "remote", "add", "origin", "https://github.com/example/pack.git")
         (self.repo / "lib/sd_db/schema.py").write_text("SCHEMA_VERSION = 1\n")
@@ -56,9 +58,13 @@ class Pin(unittest.TestCase):
         initialise(self.database)
         self.connection = Patient(connect(self.database))  # as `sd-ship` holds it
         self.addCleanup(self.connection.close)
-        upsert_repo(self.connection, str(self.repo), remote="https://github.com/example/pack.git")
+        # The hub's pack checkout, the one repo-sync refreshes, is the registered row; the item's worktree is a
+        # worktree of it that no row names, as a builder's is, so the origin finds the row (`registered_for`).
+        self.hub = self.tmp / "hub"
+        git(self.repo, "worktree", "add", "-q", "--detach", str(self.hub), "main")
+        upsert_repo(self.connection, str(self.hub), remote="https://github.com/example/pack.git")
         self.item = create_item(self.connection, kind="task", title="Lane fix", status="in_progress",
-                                repo=str(self.repo))
+                                repo=str(self.hub))
         self.environ = {"XDG_STATE_HOME": str(self.tmp / "state"), "HOME": str(self.tmp)}
         self.calls: list[tuple] = []
         self.record_for: tuple[str, int] | None = None  # what the fake refresh writes; None writes nothing
@@ -68,9 +74,13 @@ class Pin(unittest.TestCase):
             patcher = patch.object(sd_ship_hotfix, name, fake)
             patcher.start()
             self.addCleanup(patcher.stop)
-        self.hub = self.tmp / "hub"  # the checkout sd-ship runs from: the commit the hub runs
-        git(self.repo, "worktree", "add", "-q", "--detach", str(self.hub), "main")
-        patcher = patch.object(sd_ship_hotfix, "BIN", self.hub / "bin")
+        # The clone the installed sd-ship serves from: an older commit, its origin the pack's former name, which
+        # GitHub redirects. Neither its origin nor its head says which checkout is the pack or what the hub runs.
+        self.serving = self.tmp / "serving"
+        git(self.tmp, "clone", "-q", str(self.repo), str(self.serving))
+        git(self.serving, "remote", "set-url", "origin", "git@github.com:example/old-pack.git")
+        git(self.serving, "checkout", "-q", "--detach", "origin/main")
+        patcher = patch.object(sd_ship_hotfix, "BIN", self.serving / "bin", create=True)
         patcher.start()
         self.addCleanup(patcher.stop)
         self.reviewed: tuple[dict | None, str] = ({"status": "clean"}, "the clean pass covers it")
@@ -256,7 +266,7 @@ class Pin(unittest.TestCase):
     def test_an_item_the_mark_would_refuse_refuses_before_any_check_or_pin(self):
         """Every row the super mark refuses is refused before the hub moves, so no pin is left locking out the
         intended one: a kind with its own editing workflow, and fields that do not read as an object."""
-        idea = create_item(self.connection, kind="idea", title="Lane idea", status="planning", repo=str(self.repo))
+        idea = create_item(self.connection, kind="idea", title="Lane idea", status="planning", repo=str(self.hub))
         for item, said in ((idea, "idea items use their own editing workflow"),
                            (self.item, "has unreadable fields")):
             if item == self.item:
@@ -275,7 +285,7 @@ class Pin(unittest.TestCase):
         upsert_repo(self.connection, str(other), remote="https://github.com/example/other.git")
         foreign = create_item(self.connection, kind="task", title="Other fix", status="in_progress", repo=str(other))
         loose = create_item(self.connection, kind="task", title="No repo", status="in_progress")
-        for item, said in ((foreign, "belongs to example/other, not example/pack"),
+        for item, said in ((foreign, f"belongs to {other}, not {self.hub}"),
                            (loose, "registered repository")):
             with self.subTest(item=item), self.assertRaises(Refusal) as caught:
                 sd_ship_hotfix.pin(self.connection, item, self.database, self.environ)
@@ -284,9 +294,41 @@ class Pin(unittest.TestCase):
             self.assertIsNone(workflow.item_hotfix(workflow.item_state(self.connection, item)["item"]))
         self.assertEqual(self.calls, [], "no review, gate or refresh ran")
 
+    def test_the_pack_is_the_registered_checkout_not_the_serving_clones_origin(self):
+        """The installed sd-ship serves from a clone whose origin is the pack's former name: the registry, not that
+        origin, names the pack, so the pin of the real pack worktree goes ahead."""
+        self.assertTrue(self.pin()["ok"])
+        self.assertEqual(self.mark(), "super")
+
+    def test_a_registered_repository_that_is_no_pack_refuses(self):
+        """A registered checkout with no `bin/sd_install.py` is no pack to repo-sync (`hub_checkout`)."""
+        git(self.hub, "rm", "-q", "bin/sd_install.py")
+        git(self.hub, "commit", "-q", "-m", "chore: not a pack")
+        git(self.repo, "merge", "-q", "--no-edit", git(self.hub, "rev-parse", "HEAD"))
+        self.refused("is not the pack")
+        self.assertEqual(self.calls, [])
+
+    def test_the_sd_db_build_is_compared_with_the_hub_commit_not_a_stale_origin_ref(self):
+        """The hub already runs schema 2 and the head merged it: against the worktree's stale origin/main the
+        head would seem to move the sd_db build, against the hub commit it moves nothing."""
+        (self.hub / "lib/sd_db/schema.py").write_text("SCHEMA_VERSION = 2\n")
+        git(self.hub, "commit", "-q", "-am", "feat: schema 2, landed")
+        git(self.repo, "merge", "-q", "--no-edit", git(self.hub, "rev-parse", "HEAD"))
+        self.head = git(self.repo, "rev-parse", "HEAD")
+        self.assertTrue(self.pin()["ok"])
+
+    def test_a_head_that_moves_the_sd_db_build_past_the_hub_commit_refuses(self):
+        """origin/main already holds schema 2 (fetched), the hub still runs 1: the pin would move the build."""
+        (self.repo / "lib/sd_db/schema.py").write_text("SCHEMA_VERSION = 2\n")
+        git(self.repo, "commit", "-q", "-am", "feat: schema 2")
+        git(self.repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+        self.refused("changes the sd_db build")
+        self.assertEqual(self.calls, [])
+
     def test_another_repository_a_done_item_and_a_detached_head_refuse(self):
-        with patch.object(sd_ship_hotfix, "BIN", self.tmp / "elsewhere" / "bin"):
-            self.refused("is not the pack")
+        git(self.repo, "remote", "set-url", "origin", "https://github.com/example/unregistered.git")
+        self.refused("is not the pack")
+        git(self.repo, "remote", "set-url", "origin", "https://github.com/example/pack.git")
         git(self.repo, "checkout", "-q", "--detach")
         self.refused("HEAD is detached")
         git(self.repo, "checkout", "-q", "topic")
@@ -294,6 +336,34 @@ class Pin(unittest.TestCase):
         self.connection.commit()
         self.refused("is done")
         self.assertEqual(self.calls, [])
+
+
+class Command(unittest.TestCase):
+    """`sd-ship hotfix pin`'s JSON: a fault of the machine's set-up is a refusal like any other, not a trace."""
+
+    def test_a_config_error_is_reported_as_json(self):
+        import importlib.machinery  # noqa: PLC0415
+        import importlib.util  # noqa: PLC0415
+        import io  # noqa: PLC0415
+        import json  # noqa: PLC0415
+        from contextlib import redirect_stdout  # noqa: PLC0415
+        from types import SimpleNamespace  # noqa: PLC0415
+
+        import sd_lib  # noqa: PLC0415
+
+        loader = importlib.machinery.SourceFileLoader("sd_ship_hotfix_command", str(ROOT / "bin/sd-ship"))
+        ship = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+        loader.exec_module(ship)
+        printed = io.StringIO()
+        with patch.object(sd_ship_hotfix, "pin", side_effect=sd_lib.GitUnavailable("git timed out")), \
+                redirect_stdout(printed):
+            code = ship.hotfix_command(SimpleNamespace(command="hotfix", database=":memory:", item=1),
+                                       lambda connection: connection, lambda path, write: sqlite3.connect(path),
+                                       lambda: ":memory:", ())
+        self.assertEqual(code, 3)
+        result = json.loads(printed.getvalue())
+        self.assertFalse(result["ok"])
+        self.assertIn("git timed out", json.dumps(result))
 
 
 class Sync(unittest.TestCase):

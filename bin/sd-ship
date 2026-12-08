@@ -4939,7 +4939,8 @@ def hotfix_command(args, patient, connect, default_path, faults: tuple) -> int:
             result = sd_ship_hotfix.pin(connection, args.item, database)
         finally:
             connection.close()
-    except (Refusal, *faults, OSError, sqlite3.Error, ValueError, subprocess.SubprocessError) as error:
+    except (Refusal, *faults, sd_lib.ConfigError, OSError, sqlite3.Error, ValueError,
+            subprocess.SubprocessError) as error:
         result = failure(args.command, error)
     print(json.dumps(result, indent=2, sort_keys=True))
     return 0 if result["ok"] else 3
