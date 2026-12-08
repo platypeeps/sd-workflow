@@ -3,7 +3,9 @@ question note: `/api/decisions` reads them and `/api/decisions/answer` records a
 last week's rulings group by session, and `/api/decisions/reverse` reopens the question a ruling answered (pack sd:6015). Scoring (sd:3709,
 the Review page until sd:5781) is the labelling queue: `/api/review` lists the open batches and their open questions; a
 label posts `/api/review/rule` and its undo `/api/review/withdraw`; a batch's labels download from
-`/api/review/<item>/export`. Each is `sd_db.review`, the code `sd-db review` runs (`review_screen`)."""
+`/api/review/<item>/export`. Each is `sd_db.review`, the code `sd-db review` runs (`review_screen`). Suggest labels
+posts `/api/review/suggest` (sd:12212, `review_suggest`): the `fallback` provider role suggests an option for one
+selected question, never a label; the read's `suggest` says which provider a press asks, or why none."""
 
 from __future__ import annotations
 
@@ -43,8 +45,11 @@ def _read(read):
     # The weekly advisory sweep (sd:9505) rides on Scoring's read, not the badge's: only the page reads its log.
     # The server passes no jobs backend; launchd's names the logs folder, as on every sibling page.
     jobs = read.jobs or operations.LaunchdBackend()
+    from ... import review_suggest
+
     return {**review_screen.document(read.connection),
-            "sweeps": review_screen.sweeps(read.connection, getattr(jobs, "cron_root", None))}
+            "sweeps": review_screen.sweeps(read.connection, getattr(jobs, "cron_root", None)),
+            "suggest": review_suggest.available(read.connection)}
 
 
 def _export(read):
@@ -64,6 +69,12 @@ def _rule(payload, principal):
     return review_screen.rule_request(payload)
 
 
+def _suggest(payload, principal):
+    from ... import review_suggest
+
+    return review_suggest.request(payload)
+
+
 def _withdraw(payload, principal):
     from ... import review_screen
 
@@ -78,7 +89,8 @@ PAGE = Page(
     api=(Api("/api/decisions", _decisions), Api("/api/decisions/answer", write=_answer),
          Api("/api/decisions/reverse", write=_reverse),
          Api("/api/review", _read), Api(pattern=EXPORT, example="/api/review/7/export", read=_export),
-         Api("/api/review/rule", write=_rule), Api("/api/review/withdraw", write=_withdraw)),
+         Api("/api/review/rule", write=_rule), Api("/api/review/withdraw", write=_withdraw),
+         Api("/api/review/suggest", write=_suggest)),
     count="/api/decisions",
     live=True,
 )

@@ -37,9 +37,13 @@ from urllib.parse import urlsplit
 REGISTRY_NAME = "providers.yaml"
 REGISTRY_RELATIVE = Path(".local/share/sd") / REGISTRY_NAME
 
-#: The two role lists. A third is added to the file and to this tuple, and to
-#: nothing else.
-ROLES = ("author", "reviewer")
+#: The role lists. A role is added to the file and to this tuple, and to
+#: nothing else here. `fallback` (sd:12212) is the order Scoring's Suggest
+#: labels calls; a file written before it has no list and nobody holds it.
+ROLES = ("author", "reviewer", "fallback")
+
+#: The roles every file lists, and that must not resolve to one provider.
+PAIRED = ("author", "reviewer")
 
 # A provider receives its declared variables and only this execution base.
 # This limits accidental credential inheritance; it is not a filesystem sandbox.
@@ -571,7 +575,7 @@ def parse(text: str, path: Path | str = REGISTRY_NAME) -> Registry:
         )
 
     role_lists: dict[str, list[str]] = {}
-    for role in ROLES:
+    for role in PAIRED:
         if role not in document["roles"]:
             raise RegistryError(
                 f"{path}: the 'roles' section has no {role!r} list. The list "
@@ -974,11 +978,11 @@ def _refuse_author_reviewing(registry: Registry) -> None:
     as long as the one at the top of each is not the same one.
     """
     resolved = {}
-    for role in ROLES:
+    for role in PAIRED:
         order = registry.order(role)
         if order:
             resolved[role] = order[0].name
-    if len(resolved) == len(ROLES) and len(set(resolved.values())) == 1:
+    if len(resolved) == len(PAIRED) and len(set(resolved.values())) == 1:
         name = next(iter(resolved.values()))
         raise RegistryError(
             f"{registry.path}: {name!r} is first in both the 'author' and the "
