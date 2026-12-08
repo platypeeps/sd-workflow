@@ -1083,9 +1083,35 @@ class TaskCLI(unittest.TestCase):
         cleared = json.loads(self.call("task", "edit", item, "--not-urgent", "--json").stdout)
         self.assertIsNone(cleared["item"]["fields"])
 
+    def _registered(self, name):
+        root = self._checkout(name)
+        with database(sd_db.default_path(self.home), write=True) as connection:
+            sd_db.repos.add(connection, root, home=self.home)
+        return root
+
+    def _pack_item(self):
+        """An item filed in a checkout named for the pack: a hotfix mark is for the pack and system only."""
+        pack = self._registered("sd-workflow")
+        return json.loads(self.call("task", "add", "--priority", "1", "Lane fix", "--belongs-to", str(pack),
+                                    "--json").stdout)["item"]["id"]
+
+    def test_edit_hotfix_refuses_outside_the_pack_and_system_and_reads_the_moved_repo(self):
+        """sd:12792: Hot on an item in another repository refuses, writing nothing; in the edit that moves it to
+        the pack it is taken, as the repository the row will hold."""
+        other, pack = self._registered("other"), self._registered("sd-workflow")
+        item = json.loads(self.call("task", "add", "--priority", "1", "Lane fix", "--belongs-to", str(other),
+                                    "--json").stdout)["item"]["id"]
+        before = json.loads(self.call("task", "show", item, "--json").stdout)["revision"]
+        refused = self.call("task", "edit", item, "--hotfix", "hot", code=1).stderr
+        self.assertIn("a hotfix mark is for the pack and system only, not other", refused)
+        self.assertEqual(json.loads(self.call("task", "show", item, "--json").stdout)["revision"], before)
+        moved = json.loads(self.call("task", "edit", item, "--belongs-to", str(pack), "--hotfix", "hot",
+                                     "--json").stdout)
+        self.assertEqual(json.loads(moved["item"]["fields"]), {"hotfix": "hot"})
+
     def test_edit_hotfix_sets_hot_refuses_super_and_off_drops_it(self):
         """`--hotfix hot` sets `fields.hotfix` with a note; `super` is refused until its pin exists; `off` drops it."""
-        item = json.loads(self.call("task", "add", "--priority", "1", "Lane fix", "--json").stdout)["item"]["id"]
+        item = self._pack_item()
         state = json.loads(self.call("task", "edit", item, "--hotfix", "hot", "--json").stdout)
         self.assertEqual(json.loads(state["item"]["fields"]), {"hotfix": "hot"})
         self.assertEqual(state["notes"][-1]["body"], f"Hotfix hot by {getpass.getuser()}")
@@ -1097,7 +1123,7 @@ class TaskCLI(unittest.TestCase):
 
     def test_edit_hotfix_with_a_stale_revision_refuses(self):
         """Failure table, mark set: an edit that raced another edit refuses, and the mark is not written."""
-        item = json.loads(self.call("task", "add", "--priority", "1", "Lane fix", "--json").stdout)["item"]["id"]
+        item = self._pack_item()
         before = json.loads(self.call("task", "show", item, "--json").stdout)
         self.call("task", "edit", item, "--title", "Lane fix, renamed")
         self.call("task", "edit", item, "--hotfix", "hot", "--if-revision", before["revision"], code=1)

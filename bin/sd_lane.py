@@ -256,7 +256,9 @@ before the job's TERM, which would spend a reclaim. A wait that ran out ran
 no gate: `sd-ship` refuses `gate_slot_wait`, and the runner puts the entry
 back, counts `slot_waits` on it, spends no reclaim and no retry, and stops.
 The review that cleared is kept (sd:2721) and serves the next prepare. A
-speculative gate still waiting at the run's deadline is cancelled.
+speculative gate still waiting at the run's deadline is cancelled. A
+speculative gate's slot ticket queues behind every other waiter, so it no
+longer stands ahead of the claimed entry's prepare (sd:13046).
 """
 
 from __future__ import annotations
@@ -846,7 +848,7 @@ def add_entry(queue: Queue, entry: dict[str, Any],
         require_sd_db()
         from sd_db.workflow import place_marked  # noqa: PLC0415
 
-        place_marked(hub["connection"], entries, entry)
+        place_marked(hub["connection"], entries, entry, enqueue_order(hub["connection"], queue.repository))
         return entry
     return update(queue, append_last, read_mark)
 
@@ -3351,6 +3353,20 @@ def coded(answer: dict[str, Any]) -> dict[str, str]:
     return {"code": code} if isinstance(code, str) and code else {}
 
 
+def reviewers_named(answer: dict[str, Any]) -> dict[str, list[str]]:
+    """`{"reviewers": [...]}` when `sd-ship` held a merge for approval: the names it asked, which Queue shows
+    (sd:12463); the text entries only, each cut, at most `REVIEWERS_KEPT`. `{}` for any other answer."""
+    named = answer.get("reviewers")
+    if blocker_code(answer) != "approval_required" or not isinstance(named, list):
+        return {}
+    return {"reviewers": [" ".join(name.split())[:100] for name in named
+                          if isinstance(name, str) and name.strip()][:REVIEWERS_KEPT]}
+
+
+#: The most reviewer names a held merge's entry keeps (`reviewers_named`).
+REVIEWERS_KEPT = 20
+
+
 def delivery_held(answer: dict[str, Any]) -> dict[str, Any]:
     """The fields that keep a merge `sd-ship` answered with its delivery pending from reading complete.
 
@@ -3459,7 +3475,8 @@ def merge_step(entry: dict[str, Any], worktree: pathlib.Path, ship: Ship, head: 
         # The blocker code stays, as `left_stop`'s does: Queue and Metrics read it (pack sd:9303).
         return {**fields, "status": "failed", "step": "merge", "phase": merged.get("phase"),
                 "reason": str(merged.get("error") or merged.get("code") or "merge did not confirm")[:REASON_CHARS],
-                **({"hub_fault": True} if answered_hub_fault(merged) else {}), **coded(merged)}
+                **({"hub_fault": True} if answered_hub_fault(merged) else {}), **coded(merged),
+                **reviewers_named(merged)}
     return {**fields, "status": "merged", "merge_commit": merged.get("merge_commit"), **delivery_held(merged)}
 
 
@@ -3736,13 +3753,15 @@ def gate_run() -> Any:
 
 
 def default_gate(root: pathlib.Path, head: str, base: str) -> dict[str, Any]:
-    """`sd gate check`'s run at `head` against `base`, which leaves the receipt prepare reads."""
+    """`sd gate check`'s run at `head` against `base`, which leaves the receipt prepare reads.
+
+    It waits for its slot behind every other waiter, the claimed entry's prepare among them (sd:13046)."""
     import sd_gate_run  # noqa: PLC0415 -- the gate loads only for a speculation
     library = sd_lib.import_sd_db().module
     if library is None:
         raise LaneError("no sd_db library, so a pass would leave no receipt")
     return sd_gate_run.check_in_worktree(root, head, base=base, database=library.default_path(os.environ.get("HOME")),
-                                         run=gate_run(), slot_timeout=sd_lib.GATE_SLOT_SECONDS)
+                                         run=gate_run(), slot_timeout=sd_lib.GATE_SLOT_SECONDS, speculative=True)
 
 
 def scratch_git(tree: pathlib.Path, *args: str) -> str | None:
