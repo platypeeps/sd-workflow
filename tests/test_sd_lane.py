@@ -557,6 +557,95 @@ class Enqueue(Lane):
         self.mark_hot(items[2], mark="off")
         self.assertEqual(self.pending(), [(items[0], None), (items[1], None), (items[2], None)])
 
+    def requeue_claimed(self, queue: Any, claimed: dict[str, Any], how: str) -> None:
+        """Put the claimed entry back to pending the way `how` names: a put-back (gate-slot timeout), a
+        host handoff's move off, a reclaim of a dead holder, or a hub-stop record."""
+        def change(entries: list[dict[str, Any]]) -> None:
+            row = sd_lane.held(entries, claimed, "mine")
+            if how == "put_back":
+                sd_lane.back_to_pending(row, "h", requeue_reason="gate_slot_timeout")
+            elif how == "handoff":
+                sd_lane.back_to_pending(row, "h", moved_off={"host": "example.test", "at": "2026-12-06T00:00:00Z"})
+            elif how == "reclaim":
+                sd_lane.reclaim(row, released=True)
+            else:
+                sd_lane.resume_stopped(row, {"reason": "hub stopped", "at": "2026-12-06T00:00:00Z",
+                                             "expected_head": "h"})
+        sd_lane.runner_write(queue, change)
+
+    def test_an_entry_set_off_while_running_is_requeued_by_the_current_mark(self) -> None:
+        """sd:12767: Off on a running entry skips it, as the entry is not pending; a requeue then put it back at
+        its promoted slot with its stale mark, so it ran next ahead of the ordinary entry enqueued before it."""
+        for how in ("put_back", "handoff", "reclaim", "hub_stop"):
+            with self.subTest(how=how):
+                items = self.register_items(3)
+                queue = self.store()
+                for number, item in enumerate(items[:2]):
+                    sd_lane.add_entry(queue, {"id": f"{how}{number}", "status": "pending", "item": item,
+                                              "branch": f"b{item}", "expected_head": "h"})
+                self.mark_hot(items[2])
+                sd_lane.add_entry(queue, {"id": f"{how}2", "status": "pending", "item": items[2],
+                                          "branch": f"b{items[2]}", "expected_head": "h"})
+                claimed = sd_lane.claim_entry(queue, "mine")
+                self.assertEqual(claimed["item"], items[2])
+                self.mark_hot(items[2], mark="off")
+                self.requeue_claimed(queue, claimed, how)
+                mine = [(item, mark) for item, mark in self.pending() if item in items]
+                self.assertEqual(mine, [(items[0], None), (items[1], None), (items[2], None)])
+                self.assertNotIn("hotfix_slot", next(row for row in self.entries() if row["item"] == items[2]))
+                self.assertEqual(sd_lane.claim_entry(queue, "next")["item"], items[0])
+                sd_lane.update(queue, lambda entries: [row.update(status="cancelled") for row in entries])
+
+    def test_an_entry_set_off_while_running_keeps_enqueue_order_after_a_cancel(self) -> None:
+        """sd:12767 lane round: enqueue B, A, C; A goes hot and runs; B is cancelled; A is set Off and requeued.
+        A's saved slot (1) no longer names its place once B left, so it went behind C. Every requeue path puts
+        A back by enqueue order among the ordinary entries, ahead of the newer C."""
+        for how in ("put_back", "handoff", "reclaim", "hub_stop"):
+            with self.subTest(how=how):
+                items = self.register_items(3)
+                b, a, c = items
+                queue = self.store()
+                for number, item in enumerate(items):
+                    if item == a:
+                        self.mark_hot(a)
+                    sd_lane.add_entry(queue, {"id": f"c{how}{number}", "status": "pending", "item": item,
+                                              "branch": f"b{item}", "expected_head": "h"})
+                claimed = sd_lane.claim_entry(queue, "mine")
+                self.assertEqual(claimed["item"], a)
+                sd_lane.cancel(self.repo, b, self.environ)
+                self.mark_hot(a, mark="off")
+                self.requeue_claimed(queue, claimed, how)
+                mine = [(item, mark) for item, mark in self.pending() if item in items]
+                self.assertEqual(mine, [(a, None), (c, None)])
+                self.assertEqual(sd_lane.claim_entry(queue, "next")["item"], a)
+                sd_lane.update(queue, lambda entries: [row.update(status="cancelled") for row in entries])
+
+    def test_an_entry_marked_hot_while_running_leads_once_requeued(self) -> None:
+        """sd:12767, the other way: Hot on a running entry is read when a requeue puts it back."""
+        items = self.register_items(3)
+        queue = self.store()
+        for number, item in enumerate(items):
+            sd_lane.add_entry(queue, {"id": f"p{number}", "status": "pending", "item": item,
+                                      "branch": f"b{item}", "expected_head": "h"})
+        claimed = sd_lane.claim_entry(queue, "mine")
+        self.assertEqual(claimed["item"], items[0])
+        self.mark_hot(items[0], items[1])
+        self.assertEqual(self.pending(), [(items[1], "hot"), (items[2], None)])
+        self.requeue_claimed(queue, claimed, "put_back")
+        self.assertEqual(self.pending(), [(items[1], "hot"), (items[0], "hot"), (items[2], None)])
+
+    def test_a_requeued_entry_whose_mark_held_keeps_its_place(self) -> None:
+        """sd:12767: a requeue with no mark change moves nothing, an operator's move included."""
+        items = self.register_items(3)
+        queue = self.store()
+        for number, item in enumerate(items):
+            sd_lane.add_entry(queue, {"id": f"p{number}", "status": "pending", "item": item,
+                                      "branch": f"b{item}", "expected_head": "h"})
+        sd_lane.move(self.repo, items[2], "top", self.environ)
+        claimed = sd_lane.claim_entry(queue, "mine")
+        self.requeue_claimed(queue, claimed, "put_back")
+        self.assertEqual(self.pending(), [(items[2], None), (items[0], None), (items[1], None)])
+
     def test_hot_entries_go_first_behind_a_running_one_in_enqueue_order(self) -> None:
         """Failure table, enqueue to top: two hot entries keep their enqueue order, ahead of the plain pending
         ones and behind the running one, which keeps its claim and position."""
@@ -780,6 +869,67 @@ class RoundCap(Lane):
     def test_three_rounds_retry_as_before(self) -> None:
         self.blocked(3)
         self.assertEqual(sd_lane.retry(self.repo, 7, self.environ)["status"], "pending")
+
+
+class FailureTableAfterBlocking(Lane):
+    """sd:12832. From an item's 2nd blocking review round, build and lane together, enqueue refuses a body with
+    no failure table; a later round that blocks again is the class pass's to answer, with its table."""
+
+    TABLE = ("## Failure table\n\n```\n| step | state moved | failure | recovery | test |\n"
+             "| --- | --- | --- | --- | --- |\n| enqueue | none | refused | add the table | test_x |\n```\n")
+
+    def lane_rounds(self, *statuses: str) -> None:
+        """Item 7's ship receipt with one lane pass per status, each with its report."""
+        import sd_db
+        from sd_db import ship
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            ship.save(connection, "ship:example/pack:feature:7", 0, {
+                "item": 7, "repository": "example/pack", "branch": "feature",
+                "passes": [{"head": "a" * 40, "report": {"status": status}} for status in statuses]})
+        finally:
+            connection.close()
+
+    def test_two_blocking_rounds_refuse_a_body_with_no_table_and_push_nothing(self) -> None:
+        self.lane_rounds("blocking", "blocking")
+        with self.assertRaises(sd_lane.LaneError) as caught:
+            sd_lane.enqueue_entry(self.feature, 7, "fix: Topic", self.body, self.environ, claim="deliver")
+        self.assertEqual(caught.exception.code, sd_lane.UNTABLED)
+        self.assertIn("2 blocking review rounds", str(caught.exception))
+        self.assertEqual(self.entries(), [])
+        self.assertEqual(git(self.repo, "ls-remote", "origin", "feature"), "")
+        self.body.write_text("## Summary\n\nFix.\n\n" + self.TABLE, encoding="utf-8")
+        self.assertEqual(sd_lane.enqueue_entry(self.feature, 7, "fix: Topic", self.body, self.environ,
+                                               claim="deliver")["status"], "pending")
+
+    def test_retry_of_an_entry_past_two_blocking_rounds_refuses_its_table_free_body(self) -> None:
+        """Review of sd:12832: retry republishes the stored body; the second blocking lane round asks for the
+        table there too, and the old entry stays failed."""
+        self.answers[(7, "prepare")] = {"ok": False, "phase": "reviewed", "error": "blocking findings",
+                                        "workflow": {"blocker": {"code": "review_blocking"}}}
+        sd_lane.enqueue_entry(self.feature, 7, "fix: Topic", self.body, self.environ, claim="deliver")
+        sd_lane.run_lane(self.repo, self.environ, self.ship)
+        self.lane_rounds("blocking", "blocking")
+        with self.assertRaises(sd_lane.LaneError) as caught:
+            sd_lane.retry(self.repo, 7, self.environ)
+        self.assertEqual(caught.exception.code, sd_lane.UNTABLED)
+        self.assertEqual([row["status"] for row in self.entries()], ["failed"])
+
+    def test_the_build_reads_the_refusal_code_the_lane_writes(self) -> None:
+        from sd_db import build_run
+        self.assertEqual(build_run.UNTABLED, sd_lane.UNTABLED)
+
+    def test_prose_naming_the_columns_is_no_table(self) -> None:
+        self.lane_rounds("blocking", "blocking")
+        self.body.write_text("Step, state moved, failure, recovery, test: none apply.\n", encoding="utf-8")
+        with self.assertRaises(sd_lane.LaneError) as caught:
+            sd_lane.enqueue_entry(self.feature, 7, "fix: Topic", self.body, self.environ, claim="deliver")
+        self.assertEqual(caught.exception.code, sd_lane.UNTABLED)
+
+    def test_one_blocking_round_and_clean_ones_queue_with_no_table(self) -> None:
+        self.lane_rounds("blocking", "clean", "advisory")
+        self.assertEqual(sd_lane.enqueue_entry(self.feature, 7, "fix: Topic", self.body, self.environ,
+                                               claim="deliver")["status"], "pending")
 
 
 class Runner(Lane):
@@ -2000,7 +2150,9 @@ class Speculation(Trees):
         """sd:5109: an unread gate_reuse row is unknown, so the prediction names no key and gates nothing."""
         self.queue_both()
         unread = sd_lane.sd_lib.DatabaseUnreadable("down")
-        with mock.patch.object(sd_lane.sd_lib, "repo_declaration", side_effect=unread):
+        # The base read (sd:12894) answers, so the gate_reuse read is the one that fails.
+        with mock.patch.object(sd_lane.sd_lib, "repo_declaration", side_effect=unread), \
+                mock.patch.object(sd_lane.sd_lib, "policy_base", return_value=None):
             sd_lane.run_lane(self.repo, self.environ, super().ship, self.gate)
         self.assertEqual(self.gates, [])
         self.assertEqual(self.entries()[1]["speculation"]["status"], "skipped")
@@ -4749,6 +4901,43 @@ class Publishing(SharedQueue):
         head = git(self.repo, "rev-parse", "HEAD")
         self.assertEqual(sd_lane.publish_head(self.repo, "", head), sd_lane.DEFAULT_BRANCH)
 
+    def test_a_declared_base_takes_pull_requests_only_and_is_where_the_lane_lands(self) -> None:
+        """sd:12894: `policy.base: nightly` is refused as a publish target, as origin's default is, and
+        `origin_default` answers nightly and its tip, not origin's HEAD."""
+        tree, _ = self.committed("nightly", "unreviewed")
+        git(self.repo, "push", "-q", "origin", "main:refs/heads/nightly")
+        before = self.remote_tip("nightly")
+        with mock.patch.object(sd_lane.sd_lib, "policy_base", return_value="nightly"):
+            self.assertEqual(sd_lane.publish_head(tree, "nightly", git(tree, "rev-parse", "HEAD")),
+                             sd_lane.DEFAULT_BRANCH)
+            self.assertEqual(sd_lane.origin_default(self.repo), ("nightly", before))
+        self.assertEqual((self.remote_tip("nightly"), "push" in self.git_verbs), (before, False))
+
+    def test_the_enqueue_checks_read_the_declared_base_fetched_fresh(self) -> None:
+        """sd:12894: enqueue's checks measure the branch against `policy.base`, not origin's HEAD, and
+        read `origin/<base>` as origin has it now, not a stale local copy."""
+        git(self.repo, "push", "-q", "origin", "main:refs/heads/nightly")
+        other = self.tmp / "other"
+        git(self.tmp, "clone", "-q", str(self.origin), str(other))
+        git(other, "-c", "user.email=t@example.test", "-c", "user.name=t", "commit", "-q", "--allow-empty",
+            "-m", "nightly moved")
+        git(other, "push", "-q", "origin", "HEAD:refs/heads/nightly")
+        tree, [head] = self.committed("topic", "work")
+        seen = []
+        with mock.patch.object(sd_lane.sd_lib, "policy_base", return_value="nightly"):
+            sd_lane.publish_head(tree, "topic", head, check=lambda base: seen.append(
+                (base, git(tree, "rev-parse", f"refs/remotes/origin/{base}"))))
+        self.assertEqual(seen, [("nightly", self.remote_tip("nightly"))])
+
+    def test_an_unread_policy_publishes_nothing(self) -> None:
+        """sd:12894: a policy that does not read leaves the base unknown; the publish refuses, pushes nothing."""
+        tree, _ = self.committed("topic", "work")
+        unread = sd_lane.sd_lib.DatabaseUnreadable("no answer")
+        with mock.patch.object(sd_lane.sd_lib, "policy_base", side_effect=unread), \
+                self.assertRaises(sd_lane.LaneError) as refused:
+            sd_lane.publish_head(tree, "topic", git(tree, "rev-parse", "HEAD"))
+        self.assertEqual((refused.exception.code, self.remote_tip("topic")), (sd_lane.HUB_UNAVAILABLE, None))
+
     def test_with_no_local_origin_head_the_default_branch_is_origins_not_a_guess(self) -> None:
         """Failure table, enqueue: no local `origin/HEAD`, and origin's default is `trunk`, not the local `main`."""
         git(self.repo, "push", "-q", "origin", "main:refs/heads/trunk")
@@ -6338,6 +6527,25 @@ class CitedCloses(SharedQueue):
             self.enqueue("## Summary\n\nWords.\n", f"fix(lane): the slice\n\nCloses: sd:{a}")
         self.assertEqual(refused.exception.code, "teammate_held")
         self.assertIn(f"sd:{a} is held by teammate run {run['id']}", str(refused.exception))
+        self.assertEqual((len(self.entries()), "push" in self.git_verbs), (before, False))
+
+    def test_a_cited_close_past_two_blocking_rounds_needs_a_failure_table(self) -> None:
+        """Review of sd:12832: a cited close is delivered too, so its blocking rounds ask for the table; the
+        cited set is known only before the push, and nothing is pushed or queued."""
+        import sd_db
+        from sd_db import ship
+        a = self.open[0]
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            ship.save(connection, "ship:example/pack:old:cited", 0, {"item": a, "passes": [
+                {"head": "a" * 40, "report": {"status": "blocking"}}] * 2})
+        finally:
+            connection.close()
+        before = len(self.entries())
+        with self.assertRaises(sd_lane.LaneError) as refused:
+            self.enqueue("## Summary\n\nWords.\n", f"fix(lane): the slice\n\nCloses: sd:{a}")
+        self.assertEqual(refused.exception.code, sd_lane.UNTABLED)
+        self.assertIn(f"sd:{a} has had 2 blocking review rounds", str(refused.exception))
         self.assertEqual((len(self.entries()), "push" in self.git_verbs), (before, False))
 
     def test_a_merge_whose_delivery_is_pending_notes_no_close_by_citation(self) -> None:

@@ -814,6 +814,17 @@ class ReviewCosts(unittest.TestCase):
         self.assertEqual((found[lead_item]["lane"], found[lead_item]["rounds"], found[lead_item]["usd"]), (3, 5, 2.75))
         self.assertEqual((found[member]["lane"], found[member]["rounds"], found[member]["usd"]), (0, 2, 2.0))
 
+    def test_lane_blocking_counts_the_passes_whose_report_blocked(self):
+        """sd:12832: the lane's blocking rounds, which `sd_lane.refuse_untabled` adds to the build's."""
+        item = create_item(self.db, kind="task", title="Laned", repo="/example/repo", status="done")
+        passes = [{"head": "a", "report": {"status": "blocking"}}, {"head": "b", "report": {"status": "clean"}},
+                  {"head": "c", "report": "blocking"}, {"head": "d"}]
+        record_state(self.db, "checkpoint", key="ship:laned", body={
+            "item": item, "passes": passes, "protocol": 1,
+            "superseded_reviews": [{"passes": [{"head": "e", "report": {"status": "blocking"}}]}]})
+        found = reads.review_costs(self.db, [item])[item]
+        self.assertEqual((found["lane"], found["lane_blocking"], found["rounds"]), (5, 2, 5))
+
 
 class TheReviewGeneration(unittest.TestCase):
     """The queue page's review generation lives in `reads`, not `ship`:

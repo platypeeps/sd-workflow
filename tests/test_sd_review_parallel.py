@@ -24,6 +24,7 @@ import unittest
 import urllib.request
 from typing import Any
 
+from tests.clean_env import clean_environment
 from tests.test_sd_review import FakeRunner, ReviewFixture, namespace, sd_review
 
 #: How long a fake reader waits for its partner before it calls the run serial.
@@ -609,3 +610,46 @@ class OneReaderCrashesAtRuntime(ParallelFixture):
         self.assertIsNone(self.recorded_reason(result))
         import sd_ship_history  # noqa: PLC0415 - the lane's own reading of a whole pass
         self.assertTrue(sd_ship_history.completed_depth(result))
+
+
+class AParallelReportIsVerified(ParallelFixture):
+    """sd:12757 (third sd:12530 advisory): the report a parallel pass writes, with a blocker two readers
+    merged into one row or one reader failed beside, is the prior report `--verify-report` reads."""
+
+    BLOCKER = {"path": "src.py", "line": 1, "severity": "high", "instances": ["src.py:1"], "family": "correctness",
+               "summary": "the value is wrong", "evidence": "python3 src.py: Traceback"}
+
+    def branch_report(self, second_answer: sd_review.Completed) -> tuple[pathlib.Path, str, pathlib.Path, str]:
+        root = self.prepare()
+        subprocess.run(["git", "checkout", "-q", "-b", "topic"], cwd=root, check=True, capture_output=True, env=clean_environment())
+        subprocess.run(["git", "add", "-A"], cwd=root, check=True, capture_output=True, env=clean_environment())
+        subprocess.run(["git", "commit", "-q", "-m", "change"], cwd=root, check=True, capture_output=True, env=clean_environment())
+        head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True, env=clean_environment()).strip()
+        blocking = sd_review.Completed(0, json.dumps({"findings": [self.BLOCKER]}), "")
+
+        def codex(argv: Any, env: Any, cwd: Any, timeout: int) -> Any:
+            return blocking if review_session(argv) else sd_review.Completed(0, "[]", "")
+
+        prior = self.review(root, FakeRunner({"codex": codex, "second": lambda *_a, **_k: second_answer}), scope="branch")
+        self.assertEqual(prior["status"], "blocking", prior["outcomes"])
+        report = self.tmp / "prior.json"
+        report.write_text(json.dumps(prior), encoding="utf-8")
+        (root / "src.py").write_text("the_review_subject = 124\n", encoding="utf-8")
+        subprocess.run(["git", "commit", "-q", "-am", "fix"], cwd=root, check=True, capture_output=True, env=clean_environment())
+        return root, head, report, prior["covers_from"]
+
+    def test_a_merged_or_failed_reader_blocker_is_read_by_verify(self) -> None:
+        blocking = sd_review.Completed(0, json.dumps({"findings": [self.BLOCKER]}), "")
+        fixed = sd_review.Completed(0, json.dumps({"findings": [], "verdicts": [
+            {"id": "B1", "verdict": "fixed", "evidence": "python3 src.py: exit 0"}]}), "")
+        for label, second in (("merged", blocking), ("failed reader", FAILED)):
+            for verdict, status in ((CLEAN, "blocking"), (fixed, "clean")):
+                with self.subTest(label, status=status):
+                    self.tmp = self.tmp / f"{label.replace(' ', '-')}-{status}"
+                    self.tmp.mkdir()
+                    root, head, report, chain = self.branch_report(second)
+                    result = self.review(root, FakeRunner({"codex": verdict, "second": verdict}), scope="branch",
+                                         base=head, verify_report=str(report))
+                    self.assertEqual((result["subject"]["base"], result["status"]), (head, status), result["findings"])
+                    self.assertEqual(result["covers_from"], chain, "the verify pass lost its prior's chain")
+                    self.assertEqual(result["reviewed_by"], ["codex", "second"])

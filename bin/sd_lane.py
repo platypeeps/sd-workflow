@@ -9,8 +9,9 @@ database and runs it under one runner lock per repository:
            63 characters or a body or commit line over 72 (sd:5793), a
            title that is not a Conventional Commits header (sd:6059),
            a head the lane would skip as moved, or a docs lint failure
-           (sd:5989), publish the head, then add a worktree, its item, branch and
-           head, a title and the body text to the repository's queue;
+           (sd:5989), or from the item's 2nd blocking review round a
+           body with no failure table (sd:12832), publish the head,
+           then add a worktree, its item, branch and head, a title and the body text to the repository's queue;
            `--build N`, from any folder, reads all of it from build
            build N's record (sd:11250);
   list     print the queue, each body as its size;
@@ -382,6 +383,9 @@ HANDED_BACK = "handed_back"
 #: sd:10287. Past `ROUND_CAP` counted review rounds of an item (`reads.review_costs`: build and lane rounds
 #: together), a re-prepare of the head a lane review blocked waits on the lead's rulings: refused `UNRULED`.
 ROUND_CAP, UNRULED = 3, "unruled_blockers"
+#: sd:12832. From `build_run.TABLE_ROUNDS` blocking review rounds of an item, enqueue and retry refuse a body with
+#: no failure table.
+UNTABLED = "no_failure_table"  # `build_run.UNTABLED` is the same word: a build's enqueue reads it
 #: An entry on a build bundle's branch would deliver a member the operator cancelled on its own (sd:9222).
 MEMBER_LEFT = "member_cancelled_alone"
 #: A `Closes:` trailer cites a blocked item that no `--item` names and no `Refs:` keeps (sd:9918).
@@ -608,14 +612,21 @@ def update(queue: Queue, change: Callable[[list[dict[str, Any]]], Any],
            check: Callable[[Any], None] | None = None) -> Any:
     """One read-modify-write: `change` edits the entries, each entry it changed or added gets a new row.
 
-    `check(connection)` runs first in the same transaction, and refuses by raising.
+    `check(connection)` runs first in the same transaction, and refuses by raising. An entry `change` put back
+    from running to pending is placed by its item's hotfix mark now (`sd_db.workflow.place_requeued`, sd:12767).
     """
     def work(connection: Any) -> Any:
         if check is not None:
             check(connection)
         entries = stored(connection, queue.repository)
         before = {row["id"]: json.dumps(row, sort_keys=True) for row in entries}
+        running = {row["id"] for row in entries if row.get("status") == "running"}
         answer = change(entries)
+        requeued = [row for row in entries if row["id"] in running and row.get("status") == "pending"]
+        if requeued:
+            from sd_db.workflow import place_requeued  # noqa: PLC0415 - `stored` required sd_db
+            for row in requeued:
+                place_requeued(connection, queue.repository, entries, row)
         for row in entries:
             if before.get(row["id"]) != json.dumps(row, sort_keys=True):
                 store(connection, queue.repository, row)
@@ -700,6 +711,32 @@ def publish_git(root: pathlib.Path, *args: str) -> subprocess.CompletedProcess[s
         return None
 
 
+def declared_base(tree: pathlib.Path) -> str | None:
+    """The row's `policy.base` for `tree`, or None when it declares none (sd:12894); an unread row raises."""
+    try:
+        return sd_lib.policy_base(tree)
+    except sd_lib.ConfigError as error:
+        raise LaneError(f"the repository's policy was not read, so its base branch is unknown: {error}; "
+                        "nothing moved", code=HUB_UNAVAILABLE) from None
+
+
+def lane_base(tree: pathlib.Path) -> str:
+    """The branch the lane lands onto: `policy.base`, else `origin/HEAD` as `tree` holds it; "" for neither."""
+    return declared_base(tree) or \
+        (lane_git(tree, "symbolic-ref", "--short", "refs/remotes/origin/HEAD") or "").removeprefix("origin/")
+
+
+def check_target(declared: str | None, default: str, check: Callable[[str], None] | None,
+                 answer: Callable[..., Any]) -> None:
+    """`check` on the branch the entry lands on: `declared`, fetched first so the checks read `origin/<base>`
+    as fresh as the default's advertised tip, else `default` (sd:12894)."""
+    if check is None:
+        return
+    if declared:
+        answer("fetch", "-q", "--no-tags", "origin", f"+refs/heads/{declared}:refs/remotes/origin/{declared}")
+    check(declared or default)
+
+
 def publish_head(root: pathlib.Path, branch: str, head: str,
                  check: Callable[[str], None] | None = None,
                  ahead: Callable[[str], str | None] = lambda tip: None) -> str | None:
@@ -715,8 +752,9 @@ def publish_head(root: pathlib.Path, branch: str, head: str,
     there lands commits no pull request reviewed. The default branch is the
     `HEAD` symref `origin` advertises in the same read as the tip, never a
     local `origin/HEAD` or a guess; no symref is `PUBLISH_UNKNOWN`.
-    `check`, when given, reads that default branch's name before anything
-    is fetched or pushed, and refuses by raising. `ahead(tip)` answers for
+    `check`, when given, reads the branch the entry lands on before
+    anything is pushed, and refuses by raising: the row's `policy.base`,
+    fetched first, else that default branch (sd:12894). `ahead(tip)` answers for
     a tip that holds `head` and more, or refuses by raising; by default it
     is published. Enqueue refuses one that is not prepare's catch-up of
     `head` (`tip_past`, sd:5989).
@@ -744,10 +782,10 @@ def publish_head(root: pathlib.Path, branch: str, head: str,
     if default is None:
         raise LaneError(f"Cannot tell whether {branch} is origin's default branch: origin advertised no HEAD branch. "
                         "Nothing was queued or pushed; retry when origin answers.", code=PUBLISH_UNKNOWN)
-    if branch == default:
+    declared = declared_base(root)
+    if branch in (default, declared):  # the declared base takes pull requests only too (sd:12894)
         return DEFAULT_BRANCH
-    if check is not None:
-        check(default)
+    check_target(declared, default, check, answer)
     tip = next((name for name, *rest in listed if rest == [ref]), None)
     if tip == head:
         return None
@@ -907,6 +945,8 @@ def enqueue_entry(worktree: pathlib.Path, item: int, title: str, body_file: path
             except sd_ship_body.Refusal as refused:  # an open fence or comment would hide the section
                 raise LaneError(str(refused), code=refused.workflow["blocker"]["code"]) from None
         refuse_live(fresh, item, branch, entry["closes"])  # with its cited closes, before the push
+        # Every item the entry delivers, its cited closes too (review of sd:12832); the body as written.
+        on_hub(queue, lambda connection: refuse_untabled(connection, (item, *entry["closes"]), body))
         on_hub(queue, lambda connection: refuse_teammate(connection, entry))  # the whole set
     require_published(worktree, branch, head, f"{head} names no commit in {worktree}", refuse_before_push,
                       lambda tip: tip_past(worktree, branch, tip, head))
@@ -998,8 +1038,7 @@ def from_build(root: pathlib.Path, build_id: int, environ: dict[str, str],
     title = title.strip()
     if not title or "\n" in title:
         raise LaneError(f"the title at {title_file} is empty or more than one line")
-    base = (lane_git(worktree, "symbolic-ref", "--short", "refs/remotes/origin/HEAD") or "origin/main")
-    base = base.removeprefix("origin/")
+    base = lane_base(worktree) or "main"
     import sd_ship_body  # noqa: PLC0415
     commits = unreverted(worktree, head, branch_commits(worktree, base, head,
                                                         imported(worktree, base, head, environ)), base)
@@ -1113,6 +1152,16 @@ def refuse_unruled(connection: Any, repository: str, item: int, last: dict[str, 
         raise LaneError(f"sd:{item} has had {rounds} review rounds, past {ROUND_CAP}, and its lane review blocked "
                         f"at {reviewed}; nothing was queued. Rule each blocker with `sd-ship adjudicate --item "
                         f"{item} --expected-head {reviewed} --json`, or fix it on a new head", code=UNRULED)
+
+
+def refuse_untabled(connection: Any, items: Any, body: str) -> None:
+    """Refuse `UNTABLED` a body with no failure table once any of `items`, every item the entry delivers, has
+    had `build_run.TABLE_ROUNDS` blocking review rounds (`build_run.untabled_rounds`, sd:12832)."""
+    require_sd_db()
+    from sd_db import build_run  # noqa: PLC0415
+    refused = build_run.untabled_rounds(connection, items, body)
+    if refused:
+        raise LaneError(f"{refused}; nothing was queued. Enqueue again with the table", code=UNTABLED)
 
 
 def ruled(connection: Any, repository: str, item: int, branch: str, head: str) -> tuple[str, bool]:
@@ -3072,9 +3121,12 @@ def retry(root: pathlib.Path, item: int, environ: dict[str, str], *, manual: boo
         check_unmerged(root, queue, last)
     else:
         worktree_unmoved(last)
-    on_hub(queue, lambda connection: check_item(connection, root, item, last["body"], last.get("claim"),
-                                                tuple(last.get("closes") or ()), str(last.get("title") or ""),
-                                                last["branch"]))
+    def retried_body(connection: Any) -> None:
+        check_item(connection, root, item, last["body"], last.get("claim"), tuple(last.get("closes") or ()),
+                   str(last.get("title") or ""), last["branch"])
+        # The stored body is republished: from the 2nd blocking round it needs its table (review of sd:12832).
+        refuse_untabled(connection, (item, *(last.get("closes") or ())), last["body"])
+    on_hub(queue, retried_body)
     worktree, head = pathlib.Path(str(last.get("worktree"))), last["expected_head"]
     if last.get("enqueued_on") == this_host() and worktree.is_dir():
         head = caught_up(worktree, head)
@@ -3743,9 +3795,12 @@ def predict(ahead: list[dict[str, Any]], following: dict[str, Any], deadline: fl
     for row, whose in [*((row, f"sd:{row['item']}'s") for row in ahead), (following, "its")]:
         if lane_git(pathlib.Path(row["worktree"]), "rev-parse", "HEAD") != row["expected_head"]:
             return {"skipped": f"{whose} worktree's HEAD moved from the queued head"}
-    remote = lane_git(root, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD") or ""
-    branch = remote.removeprefix("refs/remotes/origin/")
-    if not branch or branch == remote:
+    try:
+        branch = lane_base(root)
+    except LaneError as error:
+        return {"skipped": str(error)}
+    remote = f"refs/remotes/origin/{branch}"
+    if not branch:
         return {"skipped": "origin/HEAD names no base branch"}
     if scratch_git(root, "fetch", "--quiet", "--no-tags", "origin", f"refs/heads/{branch}:{remote}") is None:
         return {"skipped": f"origin/{branch} could not be fetched"}
@@ -3994,9 +4049,12 @@ def train_stack(members: list[dict[str, Any]], deadline: float = math.inf) -> di
         return {"skipped": OUT_OF_BUDGET}
     import sd_gate_receipts  # noqa: PLC0415 -- the declaration reader loads only for a train
     root = pathlib.Path(members[0]["worktree"])
-    remote = lane_git(root, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD") or ""
-    branch = remote.removeprefix("refs/remotes/origin/")
-    if not branch or branch == remote or scratch_git(
+    try:
+        branch = lane_base(root)
+    except LaneError as error:
+        return {"skipped": str(error)}
+    remote = f"refs/remotes/origin/{branch}"
+    if not branch or scratch_git(
             root, "fetch", "--quiet", "--no-tags", "origin", f"refs/heads/{branch}:{remote}") is None:
         return {"skipped": "origin/HEAD could not be fetched"}
     if clock() >= deadline:
@@ -4264,10 +4322,13 @@ def rejoin_stop(joined: list[Joined], ship: Ship, logs: pathlib.Path) -> str | N
 
 
 def train_base(tree: pathlib.Path) -> tuple[str, str] | None:
-    """`(branch, commit)` of `origin/HEAD` fetched now, or None."""
-    remote = lane_git(tree, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD") or ""
-    branch = remote.removeprefix("refs/remotes/origin/")
-    if not branch or branch == remote or scratch_git(
+    """`(branch, commit)` of the lane's base (`lane_base`) fetched now, or None."""
+    try:
+        branch = lane_base(tree)
+    except LaneError:
+        return None
+    remote = f"refs/remotes/origin/{branch}"
+    if not branch or scratch_git(
             tree, "fetch", "--quiet", "--no-tags", "origin", f"refs/heads/{branch}:{remote}") is None:
         return None
     commit = lane_git(tree, "rev-parse", "--verify", "--quiet", remote)
@@ -4805,7 +4866,11 @@ def reap_refusal(queue: Queue, entry: dict[str, Any], tree: pathlib.Path, main: 
     """'' when `reap` may remove the merged `tree`; else why it stays."""
     head = str(entry.get("head") or "")
     default = (lane_git(main, "symbolic-ref", "--short", "refs/remotes/origin/HEAD") or "").removeprefix("origin/")
-    if tree.resolve() == main or not branch or branch in {default, "main", "master"}:
+    try:
+        base = lane_base(main)
+    except LaneError as error:
+        return str(error)
+    if tree.resolve() == main or not branch or branch in {default, base, "main", "master"}:
         return "it is the main checkout or on the default branch"
     # A new task branch started at the merged head shares the tip, not the merge: removal would delete it.
     if branch != (merged := str(entry.get("branch") or "")):
@@ -4898,7 +4963,10 @@ def other_lanes_idle(lanes: pathlib.Path, own: pathlib.Path | None = None) -> It
 def fast_forward(main: pathlib.Path, environ: dict[str, str], own_lock: pathlib.Path) -> str:
     """Bring the main checkout to its merged base, never waiting on another lane."""
     branch = lane_git(main, "branch", "--show-current")
-    default = (lane_git(main, "symbolic-ref", "--short", "refs/remotes/origin/HEAD") or "").removeprefix("origin/")
+    try:
+        default = lane_base(main)
+    except LaneError as error:
+        return f"fast-forward skipped: {error}"
     if not branch or branch != (default or branch) or (not default and branch not in ("main", "master")):
         return f"fast-forward skipped: the main checkout is on {branch or 'a detached HEAD'}, not the default branch"
     # Its `make post-merge` refuses a branch checkout, so moving the code here would leave it on the
@@ -5360,8 +5428,10 @@ def record_post_merge(entries: list[dict[str, Any]], token: str, ran: str | None
 
 def origin_tip(tree: pathlib.Path) -> str | None:
     """The commit of origin's default branch as `tree` last fetched it: origin/HEAD, main or master; None if none."""
-    names = [(lane_git(tree, "symbolic-ref", "--short", "refs/remotes/origin/HEAD") or "").removeprefix("origin/"),
-             "main", "master"]
+    try:
+        names = [lane_base(tree), "main", "master"]
+    except LaneError:
+        return None
     return next((ref for ref in (lane_git(tree, "rev-parse", "--verify", "-q", f"refs/remotes/origin/{name}")
                                  for name in names if name) if ref), None)
 
@@ -6007,12 +6077,29 @@ def landed(tree: pathlib.Path, commit: str, default: list[str]) -> bool:
     return read_git(tree, "merge-base", "--is-ancestor", commit, default[0], ok=(0, 1)).returncode == 0
 
 
-def origin_default(tree: pathlib.Path) -> tuple[str, str]:
-    """The default branch `origin` advertises and its tip, fetched when missing here; no answer raises `PUBLISH_UNKNOWN`."""
+def advertised_default(tree: pathlib.Path) -> tuple[str | None, str | None]:
+    """The default branch `origin` advertises and its tip, either None when it names none."""
     listed = [line.split("\t") for line in read_git(tree, "ls-remote", "--symref", "origin", "HEAD").stdout.splitlines()]
     name = next((ref.removeprefix("ref: refs/heads/") for ref, *rest in listed
                  if rest == ["HEAD"] and ref.startswith("ref: refs/heads/")), None)
-    tip = next((ref for ref, *rest in listed if rest == ["HEAD"] and not ref.startswith("ref: ")), None)
+    return name, next((ref for ref, *rest in listed if rest == ["HEAD"] and not ref.startswith("ref: ")), None)
+
+
+def origin_default(tree: pathlib.Path) -> tuple[str, str]:
+    """The default branch `origin` advertises and its tip, fetched when missing here; no answer raises `PUBLISH_UNKNOWN`.
+
+    A row's `policy.base` stands in for the advertised default: the lane lands there (sd:12894).
+    """
+    declared = declared_base(tree)
+    name: str | None
+    tip: str | None
+    if declared:
+        listed = [line.split("\t") for line in
+                  read_git(tree, "ls-remote", "origin", f"refs/heads/{declared}").stdout.splitlines()]
+        name = declared
+        tip = next((ref for ref, *rest in listed if rest == [f"refs/heads/{declared}"]), None)
+    else:
+        name, tip = advertised_default(tree)
     if not name or not tip:
         raise LaneError(f"origin advertised no default branch to {tree}; the entry is not skipped.",
                         code=PUBLISH_UNKNOWN)
@@ -6249,6 +6336,12 @@ def prune_landed(main: pathlib.Path, heads: list[str], *, dry_run: bool = False)
     """
     default, base = origin_default(main)
     branches, held = local_branches(main, default), held_branches(main)
+    # GitHub's own default stays when `policy.base` names another; one origin names no longer keeps both
+    # usual names (sd:12894).
+    if declared_base(main):
+        advertised = advertised_default(main)[0]
+        for spared in ([advertised] if advertised else ["main", "master"]):
+            branches.pop(spared, None)
     known = known_heads(main, heads) if merges_from_a_base(main, base) else None
     reasons = {branch: why_kept(main, branch, tip, (default, base), known, held) for branch, tip in sorted(branches.items())}
     landed_now = [{"branch": branch, "tip": branches[branch]} for branch, why in reasons.items() if why is None]
