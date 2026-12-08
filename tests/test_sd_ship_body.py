@@ -1243,6 +1243,35 @@ class AttributionTests(unittest.TestCase):
         self.assertIsNone(sd_ship_body.refuse_attribution(body, [("b" * 40, body)]))
 
 
+class RecoveryCommandTests(unittest.TestCase):
+    def test_the_issue_first_recovery_command_runs_and_clears_the_refusal(self) -> None:
+        """sd:12016 review: the issue-first refusal names an `sd` command that runs as written, on a
+        scratch store, and files an item the same check then passes. Parsing alone is no proof: the
+        verb refuses after its parse, as `sd task add` does without a priority."""
+        import shlex
+
+        from sd_ship_remote import Refusal
+
+        from tests.test_sd_work import TaskCLI
+
+        class Case(TaskCLI):
+            def runTest(self) -> None:  # pragma: no cover - fixture host only
+                pass
+
+        case = Case()
+        case.setUp()
+        self.addCleanup(case.doCleanups)
+        policy = {"issue_first": True}
+        with self.assertRaises(Refusal) as caught:
+            sd_ship_body.refuse_contribution(policy, "owner/example", "", None, {})
+        commands = re.findall(r"`(sd [^`]*)`", caught.exception.workflow["next_action"])
+        self.assertEqual(len(commands), 1, commands)
+        argv = shlex.split(commands[0].replace("<number>", "7").replace("<title>", "A title"))[1:]
+        item = json.loads(case.call(*argv, "--json").stdout)["item"]["id"]
+        ref = json.loads(case.call("task", "show", item, "--json").stdout)["item"]["external_id"]
+        sd_ship_body.refuse_contribution(policy, "owner/example", ref, None, {})
+
+
 class TemplateTests(unittest.TestCase):
     def test_the_template_writes_no_owned_trailer_outside_a_comment(self) -> None:
         text = re.sub(r"<!--.*?-->", "", TEMPLATE.read_text(encoding="utf-8"), flags=re.DOTALL)
@@ -1417,6 +1446,71 @@ class BodyVerbTests(unittest.TestCase):
         code, result = self.run_verb("--pr", "99")
         self.assertEqual(3, code)
         self.assertFalse(result["ok"])
+
+
+class TemplateHeadingTests(unittest.TestCase):
+    """sd:12016 review: a body keeps each heading of the policy's PR template that a reader sees.
+
+    A heading in a fence, an HTML comment or an indented code block is hidden, in the body
+    and in the template alike; a setext heading is its ATX twin."""
+
+    TEMPLATE = "## Summary\n\nWhat.\n\nTest plan\n---------\n\n<!-- ## Notes -->\n"
+
+    def test_a_visible_heading_of_either_style_meets_the_template(self) -> None:
+        for body in ("## Summary\nx\n\n## Test plan\ny", "Summary\n-------\nx\n\n## Test  plan ##\ny",
+                     "  ## Summary\n\n## Test plan\n"):
+            with self.subTest(body=body):
+                self.assertEqual(sd_ship_body.missing_headings(self.TEMPLATE, body), [])
+
+    def test_a_hidden_heading_does_not(self) -> None:
+        for body in ("## Summary\n```\n## Test plan\n```", "## Summary\n~~~\n## Test plan\n~~~",
+                     "## Summary\n<!--\n## Test plan\n-->", "## Summary\n\n    ## Test plan\n",
+                     "## Summary\n\nTest plan\n"):
+            with self.subTest(body=body):
+                self.assertEqual(sd_ship_body.missing_headings(self.TEMPLATE, body), ["## Test plan"])
+
+    def test_a_template_heading_in_a_comment_is_not_asked(self) -> None:
+        self.assertNotIn("## Notes", sd_ship_body.headings(self.TEMPLATE))
+        self.assertEqual(sd_ship_body.headings("# A\nB\n===\n\n---\n"), ["# A", "# B"])
+
+    def test_an_html_block_a_quote_or_a_list_item_hides_a_heading(self) -> None:
+        """Review round 3: Markdown shows an HTML block's lines raw, so a `## x` inside
+        `<div>` or after a lone tag is no heading; nor is one a quote or list item holds."""
+        for body in ("## Summary\n\n<div hidden>\n## Test plan\n</div>\n", "## Summary\n\n<b>\n## Test plan\n",
+                     "## Summary\n\n<script>\n\n## Test plan\n\n</script>\n", "## Summary\n\n<!-- x --> ## Test plan\n",
+                     "## Summary\n\n<details>\nTest plan\n---------\n</details>\n", "## Summary\n\n> ## Test plan\n",
+                     "## Summary\n\n- ## Test plan\n", "## Summary\n\n> quote\nTest plan\n---\n",
+                     "## Summary\n\n<?php\n## Test plan\n?>\n", "## Summary\n\ntext `code\n## Test plan` more\n"):
+            with self.subTest(body=body):
+                self.assertEqual(sd_ship_body.missing_headings(self.TEMPLATE, body), ["## Test plan"])
+
+    def test_headings_read_as_markdown_renders_them(self) -> None:
+        for text, found in (("<div>\n\n## Shown\n\n</div>\n", ["## Shown"]), ("Two\nlines\n===\n", ["# Two lines"]),
+                            ("\\## Not\n---\n", ["## ## Not"]), ("text\n## Cuts in\n", ["## Cuts in"]),
+                            ("## Open <!-- x\n", ["## Open <!-- x"]), ("## A <!-- note --> b\n", ["## A b"]),
+                            ("text\n<b>\n## Shown\n", ["## Shown"]), ("<!-- a -->\n    ## Code\n---\n", []),
+                            ("<!-- a -->\n===\nShown\n---\n", ["## === Shown"]),
+                            ("text `code\n` more\nShown\n---\n", ["## text `code ` more Shown"]),
+                            ("> quote\n===\nlazy\n---\n", []), ("text `code\n<div>\n` x\n## Raw\n", []),
+                            ("####### seven\n#none\n", [])):
+            with self.subTest(text=text):
+                self.assertEqual(sd_ship_body.headings(text), found)
+
+    def test_only_spaces_and_tabs_are_markdown_blank(self) -> None:
+        """Lead ruling on the round-4 blocker: a line of U+00A0 read as blank, so it ended an HTML
+        block and the heading after it, still inside the block, counted. Markdown's blank line
+        and its spacing are spaces and tabs; other Unicode space is text."""
+        for space in (" ", " ", "　", "\x0b", "\x0c", "  \t"):
+            for body in (f"## Summary\n\n<div>\n{space}\n## Test plan\n</div>\n",
+                         f"## Summary\n\n<b>\n{space}\n## Test plan\n",
+                         f"## Summary\n\n> quote\n{space}\nTest plan\n---\n",
+                         f"## Summary\n\njunk\n{space}\nTest plan\n---\n",
+                         f"## Summary\n\n##{space}Test plan\n", f"## Summary\n\n## Test{space}plan\n"):
+                with self.subTest(body=body):
+                    self.assertEqual(sd_ship_body.missing_headings(self.TEMPLATE, body), ["## Test plan"])
+        self.assertEqual(sd_ship_body.headings("<div x>\n## Shown\n"), ["## Shown"])
+        self.assertEqual(sd_ship_body.headings("<div>\r\r## Shown\r"), ["## Shown"])
+        self.assertEqual(sd_ship_body.headings("<div>\r \t\r## Shown\r"), ["## Shown"])
 
 
 if __name__ == "__main__":

@@ -18,7 +18,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from typing import Any
+from typing import Any, TypeGuard
 
 MODES = ("managed", "org", "external")
 ACTS = ("commit", "push", "pr")
@@ -30,7 +30,7 @@ MERGE_METHODS = ("rebase", "squash", "merge")
 ISSUES = ("off", "read", "ask")
 #: `issues_scope`: which intake issues the repository lists (pack sd:7672); `all` when absent. It governs no write.
 ISSUES_SCOPES = ("all", "mine")
-REVIEW_FIELDS = {"human": None, "reviewers": None, "request_when": ("after-green", "on-open"),
+REVIEW_FIELDS = {"human": None, "reviewers": None, "bot_order": None, "request_when": ("after-green", "on-open"),
                  "bots": ("ignore", "triage", "blocking-only"), "copilot": ("never", "on-request"),
                  "after_approval": ("add-commits-only", "rebase-ok")}
 CONVENTION_FIELDS = ("types", "aliases", "body", "footer", "title_max", "line_max", "release_types", "trailers",
@@ -56,6 +56,14 @@ ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\Z")
 #: `runtime_data`: globs of the files code reads as data, by no name, whatever their kind (sd:10906): a build's
 #: ruling round that changes one applies no reject or file ruling (`build_run.unwalked`).
 RUNTIME_DATA = "runtime_data"
+#: `contribution` (sd:12016): `issue_first` refuses prepare until the item cites a GitHub issue of the repository;
+#: `cla` holds the merge until a CLA check passed on the head; `pr_template` names the template whose headings
+#: the pull-request body keeps. `via: fork` is declared but not yet acted on: prepare refuses it.
+CONTRIBUTION_FIELDS = ("via", "issue_first", "cla", "pr_template")
+CONTRIBUTION_VIA = ("branch", "fork")
+#: The exact check and status names of the common CLA bots, case-folded (sd:12016): no substring match.
+#: A DCO check is no CLA: it certifies each commit's origin, not a signed agreement (sd:12016 review).
+CLA_CHECKS = ("license/cla", "cla/google", "easycla", "cla-assistant", "cla")
 #: `base`: the branch the lane opens and merges pull requests against, when not GitHub's default (sd:12894).
 BASE = "base"
 #: Slice 2's keys (design § Slices): accepted as objects now, so a preset written for both slices declares once.
@@ -76,7 +84,7 @@ def _choice(value: dict, key: str, choices: tuple, where: str) -> list[str]:
     return []
 
 
-def _words(value: Any) -> bool:
+def _words(value: Any) -> TypeGuard[list[str]]:
     return isinstance(value, list) and all(isinstance(word, str) and word.strip() for word in value)
 
 
@@ -93,6 +101,9 @@ def _review_problems(review: Any, where: str) -> list[str]:
         problems.append(f"{where}: human is the number of approvals required, 0 to 10")
     if "reviewers" in review and not _words(review["reviewers"]):
         problems.append(f"{where}: reviewers is a list of names")
+    order = review.get("bot_order")
+    if "bot_order" in review and not (_words(order) and len({bot.lower() for bot in order}) == len(order)):
+        problems.append(f"{where}: bot_order is a list of distinct bot logins, in the order they review")
     for key, choices in REVIEW_FIELDS.items():
         if choices:
             problems += _choice(review, key, choices, where)
@@ -190,6 +201,22 @@ def _shape_problems(convention: dict, where: str) -> list[str]:
     return problems
 
 
+def _contribution_problems(value: Any, where: str) -> list[str]:
+    if not isinstance(value, dict):
+        return [f"{where} is a JSON object"]
+    extra = sorted(set(value) - set(CONTRIBUTION_FIELDS))
+    found = [f"{where}: unknown key(s) {', '.join(extra)}"] if extra else []
+    found += _choice(value, "via", CONTRIBUTION_VIA, where)
+    found += [f"{where}: {key} is true or false" for key in ("issue_first", "cla")
+              if key in value and type(value[key]) is not bool]
+    template = value.get("pr_template")
+    if "pr_template" in value and not (
+            isinstance(template, str) and re.fullmatch(r"[^\x00-\x1f]+", template) and not template.startswith("/")
+            and ".." not in template.split("/")):
+        found.append(f"{where}: pr_template is a path inside the checkout, such as .github/pull_request_template.md")
+    return found
+
+
 def _ci_problems(ci: Any, where: str) -> list[str]:
     if not isinstance(ci, dict):
         return [f"{where} is a JSON object"]
@@ -262,7 +289,7 @@ def problems(value: Any) -> list[str]:
     if not isinstance(value, dict):
         return [f"{where} is a JSON object, not {type(value).__name__}"]
     known = {"mode", *ACTS, MERGE, "merge_method", "issues", "issues_scope", "review", "commit_convention",
-             RUNTIME_DATA, BASE, *LATER}
+             RUNTIME_DATA, "contribution", BASE, *LATER}
     extra = sorted(set(value) - known)
     found = [f"{where}: unknown key(s) {', '.join(extra)}"] if extra else []
     found += _choice(value, "mode", MODES, where)
@@ -277,16 +304,11 @@ def problems(value: Any) -> list[str]:
     mode = value.get("mode", "managed")
     found += [f"{where}: {act} is ask in a {mode} repository; auto is for managed ones only (note #34749)"
               for act in (*ACTS, MERGE) if mode != "managed" and value.get(act) == "auto"]
-    if "review" in value:
-        found += _review_problems(value["review"], f"{where}: review")
-    if "commit_convention" in value:
-        found += _convention_problems(value["commit_convention"], f"{where}: commit_convention")
-    if "ci" in value:
-        found += _ci_problems(value["ci"], f"{where}: ci")
-    if "test" in value:
-        found += _test_problems(value["test"], f"{where}: test")
-    if "release" in value:
-        found += _release_problems(value["release"], f"{where}: release")
+    for name, check in (("review", _review_problems), ("commit_convention", _convention_problems),
+                        ("contribution", _contribution_problems), ("ci", _ci_problems),
+                        ("test", _test_problems), ("release", _release_problems)):
+        if name in value:
+            found += check(value[name], f"{where}: {name}")
     if BASE in value:
         import sd_lib  # noqa: PLC0415 -- as in git_trailers; the readers' own check (sd:12894)
         try:
@@ -311,10 +333,11 @@ def owner_key(owner: str) -> str | None:
     return key if re.fullmatch(r"policy\.owner\.[a-z][a-z0-9_]*", key) else None
 
 
-#: What an owner preset may hold (sd:11308 review): only keys every reader takes through `sd_lib.repo_declaration`.
-#: `ci`, `merge`, `mode`, `issues`, `review` and the rest are read from the row by the library's own readers
-#: (`repos.repo_ci`, `policy_merge`, `issues_policy`, ...); a preset of them would split enqueue from the gate.
-PRESET_KEYS = ("commit_convention",)
+#: What an owner preset may hold (sd:11308 review, sd:12018): only keys every reader takes through
+#: `sd_lib.repo_declaration` or the library's `repos.policy`. `ci`, `merge`, `mode` and `review` stay out: the
+#: row's own text gives `repo.ci`, `runner_merge` (`policy_merge`) and the baseline's `policy_human`, and merge
+#: permission is one setting per repository; a preset of them would split enqueue from the gate.
+PRESET_KEYS = ("commit_convention", "issues", "issues_scope", "merge_method", "runtime_data", "test")
 
 
 def preset_problems(key: str, preset: Any) -> list[str]:
@@ -405,6 +428,32 @@ def approvals(reviews: list, head: str) -> list[str]:
 
 class ConventionRefused(ValueError):
     """A commit message the repository's convention refuses; nothing was committed."""
+
+
+def pending_bot(order: list[str], reviews: list, head: str) -> str | None:
+    """The first bot of `order` with no submitted review of `head`, any state; None once each has one (sd:12016).
+
+    Logins compare case-folded and whole: GitHub logins are case-insensitive. A PENDING review is an
+    unsubmitted draft, so it is no review (sd:12016 review).
+    """
+    seen = {str(review["user"]["login"]).lower() for review in reviews
+            if isinstance(review, dict) and isinstance(review.get("user"), dict)
+            and isinstance(review["user"].get("login"), str) and review.get("commit_id") == head
+            and review.get("state") != "PENDING"}
+    return next((bot for bot in order if bot.lower() not in seen), None)
+
+
+def cla_passed(runs: list, statuses: list, head: str) -> bool:
+    """Whether a CLA check (`CLA_CHECKS`, by exact name) passed on `head` (sd:12016): a completed successful
+    check run, or a context whose newest status is `success`. No record is not a pass."""
+    if any(isinstance(run, dict) and str(run.get("name", "")).lower() in CLA_CHECKS and run.get("head_sha") == head
+           and run.get("status") == "completed" and run.get("conclusion") == "success" for run in runs):
+        return True
+    newest: dict[str, dict] = {}
+    for entry in statuses:  # newest first, as GitHub lists them
+        if isinstance(entry, dict) and str(entry.get("context", "")).lower() in CLA_CHECKS:
+            newest.setdefault(str(entry["context"]).lower(), entry)
+    return any(entry.get("state") == "success" and entry.get("sha", head) == head for entry in newest.values())
 
 
 def _body_problems(lines: list[str], convention: dict, values: dict | None = None) -> list[str]:

@@ -725,6 +725,19 @@ class ReviewRoundFixes(unittest.TestCase):
         self.assertIn("Every planning item a build can finish unattended, suggested or not", decide)
         self.assertIn("so step 3 builds it", decide)
 
+    def test_triage_reads_the_whole_conversation_since_a_nudge(self):
+        """sd:12012: a top-level DM reply to a nudge sat unread 14 days; the
+        triage read only the nudge's thread. Parked rows must not be cut."""
+        triage = reference("sd-next", "triage.md")
+        collect = triage.split("\n1. Collect\n", 1)[1].split("\n2. Decide", 1)[0]
+        decide = triage.split("\n2. Decide", 1)[1].split("\n3. Build\n", 1)[0]
+        park = triage.split("\n## Park review\n", 1)[1]
+        for part in (decide, park):
+            self.assertIn("every message since the nudge, top-level and in threads", part)
+        self.assertIn("`oldest`", decide)
+        for part in (collect, park):
+            self.assertIn("every row, never cut by `head`", part)
+
     def test_triage_collects_and_reports_filed_advisory_items(self):
         """sd:11413: two triages skipped every filed advisory item; ten sat planning."""
         triage = reference("sd-next", "triage.md")

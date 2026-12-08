@@ -925,6 +925,7 @@ def enqueue_entry(worktree: pathlib.Path, item: int, title: str, body_file: path
         skip = imported(worktree, base, head, queue.environ)
         check_lines(worktree, title, body, base, head, skip)
         check_convention(worktree, title, base, head, queue.environ, skip, queue=queue, items=(item, *closes))
+        check_contribution(worktree, queue, item, body, head)
         check_docs(worktree, body, base)
         if claim == "deliver":  # an associate-only claim closes nothing (sd:3365)
             commits = unreverted(worktree, head, branch_commits(worktree, base, head, skip), base)
@@ -1401,6 +1402,36 @@ def check_lines(worktree: pathlib.Path, title: str, body: str, base: str, head: 
         sd_ship_body.refuse_attribution(body, commits)
     except Refusal as error:
         raise LaneError(f"{error}; nothing was queued", code=error.workflow["blocker"]["code"]) from None
+
+
+def check_contribution(tree: pathlib.Path, queue: Queue, item: int, body: str, head: str) -> None:
+    """Refuse, before the lane pushes, what the policy's `contribution` refuses at prepare (sd:12016 review).
+
+    `sd_ship_body.refuse_contribution` decides, as `sd-ship prepare` does: the lane's push came first, so
+    a fork-only, issue-first or template policy was met only after origin held the branch. The template is
+    read at `head` in `tree`; a head `tree` lacks is already on origin, as only such a one publishes, so
+    the template waits for prepare. A policy or item that does not read refuses: its rules are unknown.
+    """
+    try:
+        declared = sd_lib.repo_declaration(tree, "policy", queue.environ)
+    except (sd_lib.DatabaseUnreadable, sd_lib.ConfigError) as error:
+        raise LaneError(f"the repository's policy was not read, so its contribution rules are unknown: {error}; "
+                        "nothing was queued or pushed", code=HUB_UNAVAILABLE) from None
+    held = (declared or {}).get("contribution") or {}
+    if not isinstance(held, dict) or not held:
+        return
+    ref = on_hub(queue, lambda connection: (connection.execute(
+        "SELECT external_id FROM item WHERE id = ?", (item,)).fetchone() or [None])[0], write=False)
+    import sd_ship_body  # noqa: PLC0415
+    from sd_ship_remote import Refusal  # noqa: PLC0415
+    present = lane_git(tree, "cat-file", "-e", f"{head}^{{commit}}") is not None
+    try:
+        sd_ship_body.refuse_contribution(
+            held, queue.repository, str(ref or ""),
+            (lambda path: sd_lib.git_show(tree, f"{head}:{path}")) if present else None,
+            {"the pull-request body": body})
+    except Refusal as refused:
+        raise LaneError(f"{refused}; nothing was queued", code=refused.workflow["blocker"]["code"]) from None
 
 
 def check_convention(worktree: pathlib.Path, title: str, base: str, head: str, environ: dict[str, str],
@@ -3136,6 +3167,9 @@ def retry(root: pathlib.Path, item: int, environ: dict[str, str], *, manual: boo
         head = caught_up(worktree, head)
     # A live entry on the branch or of a close refuses before the push, not at the append (sd:11087).
     refuse_live(read_queue(queue), item, last["branch"], last.get("closes"))
+    holder = worktree if worktree.is_dir() and lane_git(worktree, "cat-file", "-e", f"{head}^{{commit}}") is not None \
+        else root
+    check_contribution(holder, queue, item, last["body"], head)  # a policy declared since the entry (sd:12016)
     require_published(root, last["branch"], head,
               f"sd:{item}'s head {head} is not on `origin` or in this checkout; run the retry on "
               f"{last.get('enqueued_on')}, or enqueue again from a worktree that has it",
