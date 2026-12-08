@@ -11484,6 +11484,23 @@ class DeclaredGapCase(unittest.TestCase):
         self.assertEqual(result["protection"]["source"], "classic-unseen")
         self.assertIs(result["protection"]["push_only"], True)
 
+    def test_the_base_advancing_before_the_put_refuses_under_unseen_classic_protection(self):
+        """sd:12222 class pass: classic protection a push-only token cannot read may not be strict, so the
+        freshness read runs again before the PUT, as under a declared gap."""
+        self.push_only(rules=False, classic=self.CLASSIC)
+        seen = {"count": 0}
+        saved = self.double._route
+
+        def route(method, path, body):
+            if method == "GET" and "/compare/" in path:
+                seen["count"] += 1
+                if seen["count"] >= 2:
+                    return 200, {"behind_by": 3, "ahead_by": 1, "status": "diverged"}
+            return saved(method, path, body)
+        self.double._route = route
+        self.refuse("default branch advanced after the readiness check", "base_moved")
+        self.assertEqual(self.puts(), 0)
+
     def test_under_unseen_classic_protection_every_check_must_pass(self):
         self.push_only(rules=False, classic=self.CLASSIC)
         pull = next(iter(self.remote.pull_requests.values()))
