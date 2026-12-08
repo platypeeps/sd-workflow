@@ -1527,8 +1527,8 @@ def projection(connection, *, repo=None) -> list[dict]:
         raise WorkflowError("repo filter must be an identity or list of identities")
     filters = None if repo is None else {repo} if isinstance(repo, str) else set(_strings(list(repo), "repo filters"))
     if filters is not None:
-        # A local path filter matches its `~/` key and its legacy absolute
-        # form alike; an `owner/repo` identity probes as itself (sd:1439).
+        # A local path filter matches its stored key; an `owner/repo`
+        # identity probes as itself (sd:1439).
         filters = {form for value in filters for form in paths.keys(value)}
     connection.execute("SAVEPOINT contribution_projection")
     try:

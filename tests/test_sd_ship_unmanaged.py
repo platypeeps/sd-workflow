@@ -13,11 +13,14 @@ from a JSON file and logs each call, so a test can say what was never sent.
 from __future__ import annotations
 
 import json
+import os
 import pathlib
+import shlex
 import subprocess  # nosec B404 - fixed argv
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 import sd_db
 from sd_db.repos import set_declaration
@@ -70,6 +73,11 @@ class Unmanaged(unittest.TestCase):
             subprocess.run([*git, *step], check=True, env=clean_environment(**self.extra))  # nosec B603 B607
         self.head = subprocess.run([*git, "rev-parse", "HEAD"], check=True, capture_output=True,  # nosec B603 B607
                                    text=True, env=clean_environment(**self.extra)).stdout.strip()
+        # Rows are written under the HOME the child reads them with, so they hold its `~/` keys: no
+        # reader takes the absolute form under the home (sd:12178).
+        patcher = mock.patch.dict(os.environ, {"HOME": str(self.home)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
         sd_db.initialise(home=self.home)
         self.connection = sd_db.connect(home=self.home)
         self.addCleanup(self.connection.close)
@@ -171,7 +179,7 @@ class ARefusedMerge(Unmanaged):
         self.github(routes={f"GET repos/{SLUG}": {"json": {"full_name": SLUG}}})
         exit_code, result = self.merge()
         self.assert_refused("merge_method_undeclared", result, exit_code)
-        self.assertIn(f"sd-db repo declare {self.key} policy", result["error"])
+        self.assertIn(f"sd-db repo declare {shlex.quote(self.key)} policy", result["error"])
         self.assertIn('"merge_method": "squash"', result["error"])
 
     def test_each_unready_answer_refuses_with_its_own_code(self) -> None:
