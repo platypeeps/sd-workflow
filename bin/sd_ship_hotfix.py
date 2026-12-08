@@ -104,6 +104,7 @@ def sync(head: str, item: int, environ: Mapping[str, str]) -> tuple[int | None, 
     """`repo-sync.sh refresh --to head --item N`: its exit code (None past `SYNC_SECONDS`) and its output's tail.
 
     The script leads its own process group, so a timeout or an interrupt stops its children too."""
+    sd_lib.import_sd_db()
     import sd_db.config  # noqa: PLC0415 -- imported by `sd-ship` before this runs
 
     script = sd_db.config.system_checkout(dict(environ)) / "local-repo-sync" / "repo-sync.sh"
@@ -132,11 +133,13 @@ def stop(child: subprocess.Popen) -> str:
             os.killpg(child.pid, sent)
         except ProcessLookupError:
             pass
+        except PermissionError:  # macOS answers EPERM for an exiting group (sd:7900): signal the run itself
+            child.send_signal(sent)
         try:
             return child.communicate(timeout=STOP_SECONDS)[0] or ""
         except subprocess.TimeoutExpired:
             continue
-    return child.communicate()[0] or ""
+    return ""  # a grandchild still holds the pipe past SIGKILL: no read without a bound (sd:7910)
 
 
 class DryRun(Exception):
@@ -147,6 +150,7 @@ def refuse_foreign(connection: Any, item: int, repository: str) -> None:
     """Refuse unless `item` belongs to `repository`, the pinned checkout's, as `sd-ship` asks of every `--item`
     (`ship.identity`, `foreign_item`): a pin for another repository's item would mark it super while the hub runs
     a branch that does not deliver it, and its lane entry would never return the pin."""
+    sd_lib.import_sd_db()
     from sd_db import ship  # noqa: PLC0415 -- imported by `sd-ship` before this runs
     from sd_db.workflow import WorkflowError  # noqa: PLC0415
 
@@ -172,6 +176,7 @@ def refuse_unmarkable(connection: Any, item: Any, head: str, who: str, repositor
     it refuses is refused here, with no copy of its rules to fall behind them. A done item is refused too: the pin
     returns when its lane entry lands. `pin` asks first, and again once the gate passed, just before the refresh.
     """
+    sd_lib.import_sd_db()
     import sd_db.workflow as workflow  # noqa: PLC0415 -- imported by `sd-ship` before this runs
     from sd_db.database import transaction  # noqa: PLC0415
 
@@ -266,6 +271,7 @@ def refused_pin(head: str, item: int, code: int | None, output: str, record: dic
 
 def pin(connection: Any, item: Any, database: pathlib.Path, environ: Mapping[str, str] | None = None) -> dict:
     """Check the prerequisites at the head, pin the hub to it, then mark the item `super`; the result object."""
+    sd_lib.import_sd_db()
     import sd_db.workflow as workflow  # noqa: PLC0415 -- imported by `sd-ship` before this runs
     from sd_db.errors import SdDbError  # noqa: PLC0415
 
