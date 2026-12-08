@@ -239,8 +239,8 @@ In a shared repository:
 - No merge without `runner_merge: auto` on the row or an operator request for that merge;
   see [Standing authorization](#standing-authorization). No permission covers a merge that skips
   the review lane. Ownership and protection gates still decide whether `sd-ship` can execute it;
-  a refusal is a stop. Push permission on a non-fork stands in for admin at merge time
-  (sd:12222): GitHub allows that merge, subject to branch protection. Such a token cannot read
+  a refusal is a stop. Push permission on a non-fork stands in for admin at merge time:
+  GitHub allows that merge, subject to branch protection. Such a token cannot read
   classic protection or a ruleset's bypass list, so the gate reads what it can: each gating
   ruleset must say this token can never bypass it. Classic protection alone counts only when the
   branch read names a required check it enforces; then every check at the head must pass on a
