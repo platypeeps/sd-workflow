@@ -94,6 +94,11 @@ def lane_catch_up(root: pathlib.Path, current: str, head: str, base: str | None)
     is in the base, so it adds only main's own commits; a row's test still
     runs at the exact head (`reproduces`).
     """
+    if not base:
+        try:
+            base = sd_lib.policy_base(root)
+        except sd_lib.ConfigError:  # an unread base proves no catch-up (sd:12894)
+            return False
     ref = f"refs/remotes/origin/{base}" if base else "refs/remotes/origin/HEAD"
     for _ in range(CATCH_UP_MERGES):
         parents = git(root, "rev-list", "--parents", "-n", "1", current).split()[1:]

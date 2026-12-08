@@ -366,17 +366,12 @@ class Subject(NamedTuple):
 
 
 def _default_base(root: pathlib.Path) -> str:
-    """The ref a branch is measured against."""
+    """The ref a branch is measured against (`sd_lib.branch_base`): the row's `policy.base` first (sd:12894)."""
 
-    remote = sd_lib.git_output(["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"], root)
-    if remote and remote.strip().startswith("refs/remotes/"):
-        return remote.strip()[len("refs/remotes/") :]
-    for candidate in ("main", "master"):
-        if sd_lib.git_output(["rev-parse", "--verify", "--quiet", candidate], root) is not None:
-            return candidate
-    raise UsageError(
-        "cannot resolve a base branch: no origin/HEAD, and neither main nor master exists"
-    )
+    try:
+        return sd_lib.branch_base(root)
+    except sd_lib.ConfigError as error:
+        raise UsageError(str(error)) from None
 
 
 def _main_base(root: pathlib.Path) -> str:
