@@ -2682,8 +2682,8 @@ class Ship(SharedReview):
         Push in place of admin is the second override (sd:12222): GitHub lets
         a user with push merge, subject to branch protection, so an answered
         `admin` no from a non-fork the token may push to clears when the row
-        says `auto` or the operator passed `--manual` for this merge. GitHub's
-        own refusal stays a stop. Merging a fork's pull request still refuses:
+        says `auto`, and only then: a `--manual` merge still needs admin.
+        GitHub's own refusal stays a stop. Merging a fork's pull request still refuses:
         it is a different act with a different blast radius. So does an answer that was never given: `answered=False`
         is not a permission, which is why `sd_lib.coownership_only` is a
         positive test on the named question rather than a reading of the
@@ -2713,13 +2713,11 @@ class Ship(SharedReview):
             if sd_lib.coownership_only(answer) and self.api.metadata is not None and self.row_merges():
                 self.row_authority = self.row_authority_record(answer)
                 return self.api.metadata
-            # sd:12222: push without admin merges where GitHub allows it, when
-            # the row says `auto` or the operator asked for this merge.
-            if sd_lib.push_only(answer) and self.api.metadata is not None:
-                granted = "auto" if self.row_merges() else "manual, --manual" if self.args.manual else None
-                if granted:
-                    self.row_authority = {**self.row_authority_record(answer), "runner_merge": granted}
-                    return self.api.metadata
+            # sd:12222: push without admin merges where GitHub allows it, only
+            # when the row says `auto`; a `--manual` merge still needs admin.
+            if sd_lib.push_only(answer) and self.api.metadata is not None and self.row_merges():
+                self.row_authority = self.row_authority_record(answer)
+                return self.api.metadata
             if answer is not None and not answer.full and sd_lib.remote_can_lower(sd_lib.written_mode(self.root)):
                 self.note_demotion(answer, at_push=False)
             raise

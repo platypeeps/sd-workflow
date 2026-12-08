@@ -3745,18 +3745,17 @@ roles:
         self.assertEqual(authority["runner_merge"], "auto")
         self.assertIn("administer", authority["remote_said"])
 
-    def test_push_without_admin_and_a_manual_row_needs_manual(self):
-        """sd:12222: a manual row with no --manual refuses on ownership; --manual merges."""
+    def test_push_without_admin_and_a_manual_row_refuses_even_with_manual(self):
+        """sd:12222: push-only is for a row of `auto`; a --manual merge needs admin."""
         self.prepare()
         self.double.admin = False
         set_runner_merge(self.connection, str(self.operator), "manual")
         head = _git(self.root, "rev-parse", "HEAD")
         with self.assertRaises(ship.Refusal):
             self.operation("merge", "--expected-head", head).merge()
+        with self.assertRaisesRegex(ship.Refusal, "administer"):
+            self.merge()
         self.assertFalse(any(call.method == "PUT" for call in self.remote.calls))
-        result = self.merge()
-        self.assertEqual(result["phase"], "merged")
-        self.assertEqual(result["row_authorized_merge"]["runner_merge"], "manual, --manual")
 
     def test_push_without_admin_still_refuses_a_fork_or_no_answer(self):
         """sd:12222: the fork refusal and the answered=False refusal stand under a row of auto."""
