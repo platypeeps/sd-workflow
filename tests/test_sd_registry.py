@@ -228,6 +228,36 @@ class AddingAProviderIsAnEntry(unittest.TestCase):
         self.assertEqual(registry.providers["exo"].model, "pinned-3b")
 
 
+class TheFallbackRole(unittest.TestCase):
+    """sd:12212: a third role, `fallback`, that Scoring's Suggest labels calls; codex stays the reviewer."""
+
+    #: `MINIMAL` with a bill on each entry, as the library reader requires.
+    BILLED = MINIMAL.replace("vendor: alpha,", "vendor: alpha, bill: free,").replace("vendor: beta,", "vendor: beta, bill: free,")
+
+    def test_the_shipped_file_seeds_minimax_as_the_fallback_order(self) -> None:
+        for prefer in (False, True):
+            with self.subTest(library=prefer):
+                found = sd_registry.read(SHIPPED, prefer_library=prefer)
+                self.assertEqual([p.name for p in found.order("fallback")], ["minimax"])
+                self.assertEqual(found.resolve("reviewer").name, "codex")
+
+    def test_a_file_written_before_the_role_still_reads_with_no_fallback(self) -> None:
+        for prefer in (False, True):
+            with self.subTest(library=prefer), tempfile.TemporaryDirectory() as home:
+                path = pathlib.Path(home) / "providers.yaml"
+                path.write_text(self.BILLED)
+                self.assertEqual(sd_registry.read(path, prefer_library=prefer).order("fallback"), [])
+
+    def test_one_provider_may_be_reviewer_and_fallback_first(self) -> None:
+        text = self.BILLED.replace("roles: [reviewer]", "roles: [reviewer, fallback]") + "  fallback: [two]\n"
+        with tempfile.TemporaryDirectory() as home:
+            path = pathlib.Path(home) / "providers.yaml"
+            path.write_text(text)
+            for prefer in (False, True):
+                with self.subTest(library=prefer):
+                    self.assertEqual(sd_registry.read(path, prefer_library=prefer).resolve("fallback").name, "two")
+
+
 class TheTwoReadersAgree(unittest.TestCase):
     """Criterion 32, and the only reason a second reader is allowed here."""
 
