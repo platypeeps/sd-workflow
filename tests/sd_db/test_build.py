@@ -3564,6 +3564,35 @@ class Park(Case):
                 self.assertEqual((self.statuses(self.items), self.parked()),
                                  (["ready", "ready"], [False, not answered]))
 
+    def test_build_of_a_moved_member_still_waits_on_its_question(self):
+        """Ruling round of build/sd-3336 (sd:13070): a pressed moved member left its bundle `ready`, so the fresh
+        Build read no blocked item and skipped its builder's unanswered question. The press refuses, as before."""
+        build.end(self.db, self.bundle["id"], "blocked", "a permission denial")
+        build.reap(self.db, probe=Probe(alive=False, group=False), kill=Kill(self.db))
+        add_note(self.db, self.items[1], "question", "Which?\nOption: A (Recommended)\nOption: B")
+        self.db.execute("UPDATE item SET repo = ? WHERE id = ?", (B, self.items[1]))
+        for selected in ([self.items[1]], self.items):
+            with self.subTest(selected=selected):
+                with self.assertRaisesRegex(build.BuildRefused, "waits on question note"):
+                    build.queue_again(self.db, selected, who="operator")
+                self.assertEqual(self.statuses(self.items), ["blocked", "blocked"])
+
+    def test_build_of_a_moved_member_keeps_a_block_by_hand(self):
+        """Ruling round of build/sd-3336: the same leave lifted a block the operator wrote after the run, which a
+        Build never lifts (`_build_blocked`). The item stays blocked and the press queues no build of it."""
+        build.end(self.db, self.bundle["id"], "blocked", "a permission denial")
+        build.reap(self.db, probe=Probe(alive=False, group=False), kill=Kill(self.db))
+        transition(self.db, self.items[1], "ready", who="operator")
+        transition(self.db, self.items[1], "blocked", who="operator", reason="held by hand")
+        self.db.execute("UPDATE item SET repo = ? WHERE id = ?", (B, self.items[1]))
+        try:
+            build.queue_again(self.db, [self.items[1]], who="operator")
+        except build.BuildRefused:
+            pass
+        self.assertEqual(self.statuses(self.items)[1], "blocked")
+        self.assertEqual(self.count("SELECT COUNT(*) FROM build WHERE item = ? AND status = 'queued'",
+                                    self.items[1]), 0)
+
     def backdate(self, note):
         """Move question `note` to before the run's claim: asked before the build, still unanswered."""
         self.db.execute("UPDATE note SET timestamp = '2026-01-01T00:00:00+00:00' WHERE id = ?", (note,))

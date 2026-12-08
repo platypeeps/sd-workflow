@@ -1918,7 +1918,7 @@ def _reads(connection, member: dict) -> bool:
 
 def _leave_moved(connection, item: int, *, who: str) -> None:
     """A pressed bundle member whose item moved to another repository, its lead still where the bundle's work is,
-    leaves that bundle (`_leave`, as the claim drops one, `ALONE` with `LEFT_OUT`): its Build is fresh where it
+    leaves that bundle (as the claim drops one, `ALONE` with `LEFT_OUT`): its Build is fresh where it
     reads now, and a Retry of the rest in the same press no longer takes it, which queued it twice and refused the
     press (class pass, review of build/sd-3336). The row is the one Build reads (`_reads`). Not a bundle that
     never ran, one in the lane or one whose lane entry failed (Fix's), nor a member Retry frees itself (`_inside`,
@@ -1937,10 +1937,19 @@ def _leave_moved(connection, item: int, *, who: str) -> None:
     lead = row["parent"]
     if (_in_work_repo(connection, lead, state["status"], retry=state["item"], named=True)
             and not _in_work_repo(connection, lead, state["status"], retry=item, named=True)):
-        member = {"id": row["id"], "item": item}
-        _refuse_in_lane(connection, lead, [member])
-        _leave(connection, [member], who=who, run=last["id"], parked=False,
-               note=f"left its bundle: its item moved to {repo}, away from its bundle's work; it builds fresh there")
+        _refuse_in_lane(connection, lead, [{"id": row["id"], "item": item}])
+        # The item keeps the status its fresh Build reads, and that Build's own checks: `_leave` set it ready,
+        # past its builder's unanswered question, a block by hand and held in_progress work (ruling round of
+        # build/sd-3336). Only its run's block lifts here, once answered, as the fresh Build lifts one: the row
+        # `_build_blocked` reads it from ends below.
+        status = connection.execute("SELECT status FROM item WHERE id = ?", (item,)).fetchone()["status"]
+        if status == "blocked" and (since := _build_blocked(connection, item)) is not None:
+            _answered(connection, item, since)
+            transition(connection, item, "ready", who=who, reason="Build after its bundle ended")
+        connection.execute("UPDATE build SET status = 'cancelled', ended = ?, result = ? WHERE id = ?",
+                           (clock(), f"{ALONE}{who}: {LEFT_OUT}{last['id']}", row["id"]))
+        add_note(connection, item, "comment", f"Build {row['id']} left its bundle: its item moved to {repo}, away "
+                                              "from its bundle's work; it builds fresh there")
 
 
 def _retry_row(connection, item: int, selected: Collection[int] = ()):
