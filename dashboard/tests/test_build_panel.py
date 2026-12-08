@@ -1448,6 +1448,36 @@ class OlderRefusalSteps(Fixture):
                 else:
                     self.assertEqual(self.cli([left]), [left])
 
+    def test_fixs_refusal_for_a_lead_whose_split_entry_merged_names_the_rest(self):
+        """Lane review at 7b646926 (build.py:4540): a lead split off with a rider, whose entry then merged,
+        is done, and Fix said nothing is left; the member left behind still builds. Fix names it, and the
+        CLI and Tasks build it fresh."""
+        for route in ("dashboard", "cli"):
+            with self.subTest(route=route):
+                self.settle()
+                lead, rider, left = items = [self.ready(), self.ready(), self.ready()]
+                run = self.lane_failed(items, ident=f"e-failed-{lead}")
+                self.hand_entry(f"e-split-{lead}", lead, f"lead/sd-{lead}", "merged", [lead, rider])
+                for item in (lead, rider):
+                    transition(self.connection, item, "done", who="operator", reason="merged")
+                self.assertEqual(builds.lane_fix_state(self.connection, run["branch"])["reason"],
+                                 f"its lead sd:{lead} moved to lane entry e-split-{lead} on branch lead/sd-{lead}, "
+                                 f"which merged it; Build sd:{left} from Tasks to build them fresh on a new "
+                                 "branch")
+                if route == "dashboard":
+                    code, _, body = self.tasks_build([left])
+                    self.assertEqual((code, [row["item"] for row in body.get("queued", [])]), (200, [left]), body)
+                else:
+                    self.assertEqual(self.cli([left]), [left])
+        self.settle()
+        lead, rider = items = [self.ready(), self.ready()]
+        run = self.lane_failed(items, ident=f"e-failed-{lead}")
+        self.hand_entry(f"e-split-{lead}", lead, f"lead/sd-{lead}", "merged", items)
+        for item in items:
+            transition(self.connection, item, "done", who="operator", reason="merged")
+        self.assertTrue(builds.lane_fix_state(self.connection, run["branch"])["reason"].endswith(
+            "which merged it; nothing is left to send back"))
+
     def test_fixs_moved_on_lead_names_tasks_refusal_when_tasks_would_refuse_it(self):
         """Review of build/sd-3300, class: a refusal named a Tasks step without asking Tasks' own check (`_item`).
         A lead that waits on an open item is refused by Tasks, ready or set ready; Fix names that refusal, and

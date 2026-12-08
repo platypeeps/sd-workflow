@@ -4511,18 +4511,22 @@ def _moved_on(connection, read: dict) -> str:
     """Why Fix has no bundle to send back for `read`, its lead item no longer in_progress on its branch, with the step
     that works from its lead's status (sd:12759): Tasks builds only a ready item, so a planning or blocked lead is
     set ready first; a lead a hand split moved to a lane entry of its own that holds its work is named with that
-    entry's step, as Tasks' Build refuses it (`_split_holds`, sd:12761), and the rest left to build fresh
-    (`split_left`); a done or cancelled lead leaves nothing to send back. Each Tasks step is named only when Tasks'
-    own check takes it (`_tasks_refusals`); else that check's refusal is named."""
+    entry's step, as Tasks' Build refuses it (`_split_holds`, sd:12761), or one that merged it (`left_bundle`,
+    lane review at 7b646926), and the rest left to build fresh (`split_left`); a done or cancelled lead leaves
+    nothing to send back. Each Tasks step is named only when Tasks' own check takes it (`_tasks_refusals`); else
+    that check's refusal is named."""
     lead = connection.execute("SELECT item FROM build WHERE id = ?", (read["build"],)).fetchone()["item"]
     row = connection.execute("SELECT status, fields FROM item WHERE id = ?", (lead,)).fetchone()
     status = writes.status_under_park(row) if row is not None else "gone"
     said = f"its lead sd:{lead} moved on since the lane failed and is {status}"
     entry = _newest_elsewhere(connection, lead, read["branch"])
-    if entry.get("status") in LANE_HOLDS:
-        step = "it lands or fails there" if entry["status"] in reads.LANE_LIVE else "Retry that entry in the lane"
-        said = (f"its lead sd:{lead} moved to lane entry {entry.get('id')} on branch {entry.get('branch')}, "
-                f"which is {entry['status']} and holds its work; {step}")
+    if entry.get("status") in (*LANE_HOLDS, "merged"):  # as `left_bundle` reads a split
+        moved = f"its lead sd:{lead} moved to lane entry {entry.get('id')} on branch {entry.get('branch')}, which"
+        if entry["status"] == "merged":
+            said = f"{moved} merged it"
+        else:
+            step = "it lands or fails there" if entry["status"] in reads.LANE_LIVE else "Retry that entry in the lane"
+            said = f"{moved} is {entry['status']} and holds its work; {step}"
         rest = [member["item"] for member in _send_back_candidates(connection, read)
                 if member["item"] != lead and not held_elsewhere(connection, member["item"], read["branch"])]
         refused = _tasks_refusals(connection, rest)
@@ -4530,7 +4534,7 @@ def _moved_on(connection, read: dict) -> str:
         if free := [item for item in rest if item not in refused]:
             names = ", ".join(f"sd:{item}" for item in free)
             steps.insert(0, f"Build {names} from Tasks to build them fresh on a new branch")
-        return "; ".join([said, *steps])
+        return "; ".join([said, *(steps or ["nothing is left to send back"] if entry["status"] == "merged" else steps)])
     if status in ("ready", "planning", "blocked"):
         if why := _tasks_refusals(connection, [lead], once_ready=status != "ready").get(lead):
             return f"{said}; Tasks refuses it: {why}"
