@@ -394,8 +394,16 @@ class TheArchiveIsAScopeBoundary(unittest.TestCase):
         """The fixture's own HOME, so no reader picks up the operator's."""
         home = self.tmp / "home"
         home.mkdir(exist_ok=True)
+        # sd:12842: `sd-status` asks `gh auth status`; a signed-out stub
+        # answers it first on PATH, so no call reaches the machine's `gh`.
+        stubs = self.tmp / "bin"
+        stubs.mkdir(exist_ok=True)
+        gh = stubs / "gh"
+        gh.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+        gh.chmod(0o755)
         return {
-            "PATH": os.environ.get("PATH", ""),
+            "PATH": f"{stubs}{os.pathsep}{os.environ.get('PATH', '')}",
+            "SD_TEST_ID": os.environ.get("SD_TEST_ID", ""),
             "HOME": str(home),
             "XDG_STATE_HOME": str(self.tmp / "state"),
             "PWD": str(self.repo),

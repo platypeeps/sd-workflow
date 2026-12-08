@@ -153,6 +153,22 @@ export JEV_METER=0
 export JEV_CORPUS=0
 export JEV_TRACES_URL=0
 
+# sd:12842: no test reaches the real `gh`. A test that drives `gh` puts its
+# own stub first on PATH; this guard sits behind every such stub and in front
+# of the machine's `gh`, so a call that missed its stub fails and is recorded
+# with the test that made it (`SD_TEST_ID`, set by the shard main below),
+# instead of reaching GitHub with the operator's token (sd:12634). The
+# record's path is written into the guard, so a test that rebuilt its
+# environment still records. By `printf`, not `cat`, which a test fakes.
+mkdir -p "$work_dir/guard" || exit 1
+gh_calls="$work_dir/gh-calls"
+printf '%s\n' '#!/bin/sh' \
+  "calls=$(printf '%q' "$gh_calls")" \
+  'printf "%s\n" "gh $* (from ${SD_TEST_ID:-a test this run cannot name})" >> "$calls"' \
+  'echo "run-tests: a test called the real gh: gh $*" >&2' 'exit 1' > "$work_dir/guard/gh" || exit 1
+chmod +x "$work_dir/guard/gh" || exit 1
+export PATH="$work_dir/guard:$PATH"
+
 # Git 2.54 can detach automatic maintenance after commits and pushes. The test
 # suite creates and removes many short-lived repositories, so a detached repack
 # can race either TemporaryDirectory cleanup or a cached fixture copy. Disable
@@ -662,6 +678,9 @@ watchdog() {
 printf '%s\n' 'import faulthandler' 'import os' 'import signal' 'import sys' 'import unittest' \
   'sys.path[0] = os.getcwd()' 'faulthandler.register(signal.SIGUSR1, all_threads=True)' \
   'with open(os.environ.pop("SD_SHARD_PID_FILE"), "w") as pid: print(os.getpid(), file=pid)' \
+  '_start = unittest.TestResult.startTest' \
+  'def _named(result, test): os.environ["SD_TEST_ID"] = test.id(); return _start(result, test)' \
+  'unittest.TestResult.startTest = _named' \
   'sys.argv[0] = "python -m unittest"' 'unittest.main(module=None)' > "$work_dir/shard_main.py" || exit 1
 printf 'test runner: workers=%s shards=%s\n' "$TEST_WORKERS" "${#shards[@]}" >> "$run_log" || exit 1
 run_status=0
@@ -733,6 +752,13 @@ done
 # dominate. Indented, so a `^shard` parse never reads one as a shard's end line.
 slowest="$(grep '^shard .*: [0-9]*s exit=' "$run_log" | sort -t ' ' -k 3,3rn | head -n 10 | sed 's/^/  /')"
 printf '\nslowest shards:\n%s\n' "$slowest" >> "$run_log" || assembly_status=1
+
+# sd:12842: a call the gh guard recorded fails the run, naming each test.
+if [ -s "$gh_calls" ]; then
+  { printf '\n%s\n' "real gh calls: each test below must put its own gh stub first on PATH"
+    sed 's/^/  /' "$gh_calls"; } >> "$run_log" || assembly_status=1
+  run_status=1
+fi
 
 if [ "$assembly_status" -ne 0 ]; then
   printf '%s\n' \

@@ -389,8 +389,8 @@ def _main_base(root: pathlib.Path) -> str:
 
 def _judged(subject: Subject) -> bool:
     """Whether the reader's diff starts at the main merge base: a fix pass's `--base` or the worktree's HEAD
-    shows another diff, so a `has` there was judged on it, not on main (sd:10892 round 4)."""
-    return bool(subject.main_base) and subject.base == subject.main_base
+    shows another diff, so a `has` there was judged on it, not on main (sd:10892 round 4); a catch-up delta from main's fork reads main's edits too (sd:12714)."""
+    return bool(subject.main_base) and subject.main_base in (subject.base, (subject.delta or {}).get("fork"))
 
 
 def base_ask(subject: Subject) -> str:
@@ -1126,7 +1126,7 @@ def build_prompt(subject: Subject, challenge: bool, conventions: str) -> str:
     else:
         target = (
             f"the committed change `git diff {subject.delta['tree'] + ' ' if subject.delta else subject.base + '..'}{subject.head}"
-            f"{' -- ' + ' '.join(subject.paths) if subject.delta else ''}`; do not "
+            f"{' -- ' + ' '.join(shlex.quote(':(literal)' + path) for path in subject.paths) if subject.delta else ''}`; do not "
             "review the working tree beyond those two refs"
         )
     if challenge:
