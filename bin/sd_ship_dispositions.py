@@ -545,35 +545,30 @@ def record_accepted(operation: Any, proposal: dict, proposal_digest: str) -> int
 COMMIT_ID = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 
 
-#: The fields of a finding no reader writes (sd:12739): the merge of readers names them in `backend` and
-#: `backends` (sd_lib.distinct_findings), the ship history marks each prior row with `prior_review`, and
-#: sd-review marks a repeat with `prior_blocker` and `deleted_since_review`. A repeat always differs in
-#: them, so a match that compared them never held. Every other field, known here or not, is the reader's.
-PIPELINE_FIELDS = ("backend", "backends", "prior_blocker", "prior_review", "deleted_since_review")
-
-
-def reader_content(finding: dict) -> str:
-    """What a reader wrote of a finding, types kept: 1 is not True, a list is not its text. Evidence loses
-    only the whitespace at its two ends, which sd-review strips from a repeat's; inside, it is exact."""
-    kept = {name: value for name, value in finding.items() if name not in PIPELINE_FIELDS}
-    if isinstance(kept.get("evidence"), str):
-        kept["evidence"] = kept["evidence"].strip()
-    return json.dumps(kept, sort_keys=True, default=repr)
+def folded_summary(summary: Any) -> str:
+    """A summary with case, runs of whitespace and one final period folded; "" for none."""
+    if not isinstance(summary, str):
+        return ""
+    text = " ".join(summary.split()).casefold()
+    return text[:-1].rstrip() if text.endswith(".") and not text.endswith("..") else text
 
 
 def same_finding(old: Any, new: Any) -> bool:
-    """sd:11974, sd:12739. One finding twice: every field a reader wrote equal, exactly (`reader_content`).
+    """sd:12836. One finding twice: the same `path` and `line`, exactly, types kept, and the same summary
+    (`folded_summary`).
 
-    A rebuttal answers the finding it was shown. A list of fields to compare left the others free to
-    differ, folding whitespace made `f(' ')` equal `f('')`, and matching evidence by its lines let a
-    reordered, cut or recombined input through; each let a rebuttal clear a blocker with another failing
-    input or place (sd:11974 rounds 4 and 5, sd:12739 rounds 1 to 3). A finding with no path or no
+    sd:11974 and sd:12739 matched every field a reader wrote, but a reader rewords its evidence and
+    changes its severity, family or instances each pass, so a rejection never stuck (sd:12012 and
+    sd:11216 were each ruled 15 times, each at one line). Another line of an unchanged file is another
+    place. The rebuttal's ground is guarded where it is carried: the file holds the same blob at both
+    heads and nothing either finding cites moved (`carried_rows`). A finding with no path or no
     summary is none.
     """
+    line = (type(new.get("line")).__name__, new.get("line")) if isinstance(new, dict) else None
     return (isinstance(old, dict) and isinstance(new, dict)
-            and isinstance(new.get("path"), str) and bool(new["path"])
-            and isinstance(new.get("summary"), str) and bool(new["summary"].strip())
-            and reader_content(old) == reader_content(new))
+            and isinstance(new.get("path"), str) and bool(new["path"]) and old.get("path") == new["path"]
+            and (type(old.get("line")).__name__, old.get("line")) == line
+            and bool(key := folded_summary(new.get("summary"))) and folded_summary(old.get("summary")) == key)
 
 
 def same_blob(root: pathlib.Path, old: str, new: str, path: str) -> bool:
@@ -604,7 +599,7 @@ def last_rebuttals(operation: Any) -> tuple[str, list[dict]] | None:
                  and isinstance(row.get("reason"), str)]
 
 
-def context_unchanged(operation: Any, old: str, head: str) -> bool:
+def context_unchanged(operation: Any, old: str, head: str, rebutted: list[dict]) -> bool:
     """Whether nothing a rebuttal of `old` rests on moved by `head`, as far as git can show (sd:11974 review).
 
     The cited file alone is not enough: a caller of it can change while it stays the same. So the
@@ -612,7 +607,8 @@ def context_unchanged(operation: Any, old: str, head: str) -> bool:
     stay out of the branch's files and directories (`base_near_branch` with `directories`, the sd:1485
     ruling: sd:12629's file-level rule is for a pass with no ruling); nothing between the heads touches
     a directory holding a file the blockers cite, by `path` or `instances`; and no changed file names
-    one (`names_any`).
+    one (`names_any`). The ruled findings in `rebutted` cite too: a fresh finding matches one whatever
+    its `instances`, so a file only the ruled one cited is still the rebuttal's ground (sd:12836).
     An unread base, diff or citation is a change.
     """
     import sd_ship_review  # noqa: PLC0415 -- it imports this module
@@ -625,10 +621,14 @@ def context_unchanged(operation: Any, old: str, head: str) -> bool:
     if before is None or before != sd_ship_review.own_patch_id(root, head, ref) \
             or sd_ship_review.base_near_branch(root, old, head, ref, directories=True):
         return False
+    ruled = sd_ship_review.cited_files({"findings": [
+        dict(row["raw_finding"], disposition="blocking") if isinstance(row.get("raw_finding"), dict) else {}
+        for row in rebutted]})
     cited = sd_ship_review.cited_files(operation.review_inputs(head))
     changed = sd_ship_review.paths_between(root, old, head)
-    if not cited or changed is None:
+    if not cited or ruled is None or changed is None:
         return False
+    cited = sorted({*cited, *ruled})
     beside = {posixpath.dirname(path) for path in cited}
     if any(posixpath.dirname(path) in beside for path in changed):
         return False
@@ -686,7 +686,7 @@ def carried_rows(operation: Any, head: str, bindings: dict, rows: list[dict]) ->
     if last is None or last[0] == bindings.get("head") or bindings.get("source") == sd_lib.LEAD_REVIEW_SOURCE:
         return {}
     old, rebutted = last
-    if not context_unchanged(operation, old, head):
+    if not context_unchanged(operation, old, head, rebutted):
         return {}
     found = ((row, carried_row(operation.root, old, bindings["head"], row, rebutted)) for row in rows)
     return {row["index"]: carried for row, carried in found if carried is not None}
