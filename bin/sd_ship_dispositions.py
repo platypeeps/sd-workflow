@@ -553,35 +553,26 @@ def record_accepted(operation: Any, proposal: dict, proposal_digest: str) -> int
 COMMIT_ID = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 
 
-#: The fields of a finding no reader writes (sd:12739): the merge of readers names them in `backend` and
-#: `backends` (sd_lib.distinct_findings), the ship history marks each prior row with `prior_review`, and
-#: sd-review marks a repeat with `prior_blocker` and `deleted_since_review`. A repeat always differs in
-#: them, so a match that compared them never held. Every other field, known here or not, is the reader's.
-PIPELINE_FIELDS = ("backend", "backends", "prior_blocker", "prior_review", "deleted_since_review")
-
-
-def reader_content(finding: dict) -> str:
-    """What a reader wrote of a finding, types kept: 1 is not True, a list is not its text. Evidence loses
-    only the whitespace at its two ends, which sd-review strips from a repeat's; inside, it is exact."""
-    kept = {name: value for name, value in finding.items() if name not in PIPELINE_FIELDS}
-    if isinstance(kept.get("evidence"), str):
-        kept["evidence"] = kept["evidence"].strip()
-    return json.dumps(kept, sort_keys=True, default=repr)
+def folded_summary(summary: Any) -> str:
+    """A summary with case, runs of whitespace and one final period folded; "" for none."""
+    if not isinstance(summary, str):
+        return ""
+    text = " ".join(summary.split()).casefold()
+    return text[:-1].rstrip() if text.endswith(".") and not text.endswith("..") else text
 
 
 def same_finding(old: Any, new: Any) -> bool:
-    """sd:11974, sd:12739. One finding twice: every field a reader wrote equal, exactly (`reader_content`).
+    """sd:12836. One finding twice: the same `path`, exactly, and the same summary (`folded_summary`).
 
-    A rebuttal answers the finding it was shown. A list of fields to compare left the others free to
-    differ, folding whitespace made `f(' ')` equal `f('')`, and matching evidence by its lines let a
-    reordered, cut or recombined input through; each let a rebuttal clear a blocker with another failing
-    input or place (sd:11974 rounds 4 and 5, sd:12739 rounds 1 to 3). A finding with no path or no
-    summary is none.
+    sd:11974 and sd:12739 matched every field a reader wrote, but a reader rewords its evidence and
+    moves its line, severity or family each pass, so a rejection never stuck (sd:12012 and sd:11216
+    were each ruled 15 times). The rebuttal's ground is guarded where it is carried instead: the file
+    holds the same blob at both heads and the branch's context is unchanged (`carried_rows`). A
+    finding with no path or no summary is none.
     """
     return (isinstance(old, dict) and isinstance(new, dict)
-            and isinstance(new.get("path"), str) and bool(new["path"])
-            and isinstance(new.get("summary"), str) and bool(new["summary"].strip())
-            and reader_content(old) == reader_content(new))
+            and isinstance(new.get("path"), str) and bool(new["path"]) and old.get("path") == new["path"]
+            and bool(key := folded_summary(new.get("summary"))) and folded_summary(old.get("summary")) == key)
 
 
 def same_blob(root: pathlib.Path, old: str, new: str, path: str) -> bool:
