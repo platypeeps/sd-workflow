@@ -9,10 +9,10 @@
 ## Pages
 
 - [Today](/today): what is going on, then what needs you.
-- [Decide](/decide): the questions and rulings that wait on you, and Scoring.
-- [Briefs](/briefs): the routine briefs, to read and mark read.
+- [Decide](/decide): the questions and rulings that wait on you, Scoring, and the Ideas and Followups queues.
+- [Briefs](/briefs): the routine briefs, new first; Mark read, or Mark all read; Home and HOA show the same read state. Today lists the new ones of the day in one line; the rail counts the new ones. Read opens a brief on its item page.
 - [Messages](/messages): Slack messages the watchers flagged, to read and mark read.
-- [Tasks](/tasks): every item, with its notes, status and controls.
+- [Tasks](/tasks): every item but ideas and followups, with its notes, status and controls.
 - [GitHub](/github): your pull requests, open and recently merged.
 - [Issues](/issues): your GitHub issues and the issue intake.
 - [Writing](/writing): each writing piece and its stage; a gate row's refresh runs research, fact-check or the review.
@@ -30,7 +30,7 @@
 - [Activity](/activity): merges, runner work and jobs of the last 24 hours.
 - [Reports](/reports): the job reports and alerts.
 - [Designs](/designs): the design pages the dashboard serves.
-- [Settings](/settings): the `sd.*` keys, each plugin's declared keys under Plugins, and the sweeps.
+- [Settings](/settings): the `sd.*` keys, each plugin's declared keys under Plugins, the sweeps, and each GitHub owner's policy preset.
 - Plugin pages: a plugin whose manifest names `dashboard.pages` adds its pages under `/<prefix>`. Health lists one it skipped, with why.
 - [Help](/help): this page.
 
@@ -38,8 +38,8 @@
 
 - `task`: a scoped piece of work in a repository. Open now: {count:task}.
 - `work`: a change planned under `docs/work/`, with one `design.md`. Open now: {count:work}.
-- `idea`: an idea with an area (`sd task add --kind idea --area work`), or a writing piece. Open now: {count:idea}.
-- `followup`: something to come back to, filed as its own item. Open now: {count:followup}.
+- `idea`: an idea with an area (`sd task add --kind idea --area work`), or a writing piece. Decide's Ideas shows one at a time: p promotes, k parks, d declines, s skips to the next. Open now: {count:idea}.
+- `followup`: something to come back to, filed as its own item. Decide's Followups splits I owe from Others owe me; Done on a repeating one asks first and opens the next occurrence; Today counts the overdue ones you owe. Open now: {count:followup}.
   A step only the operator can do (a login, a password, a TTY) is a followup: no build takes one,
   and the Ready queue leaves it out (`sd task edit N --kind followup`).
 - `report`: a run report a scheduled job wrote. Open now: {count:report}.
@@ -59,6 +59,7 @@ Resolve the one that holds it on the Reports page; `--resolve-actions` closes ev
 ## The lane and gates
 
 - A builder works in its own worktree and reports its commits.
+- An item marked `risk=mechanism` adds a new mechanism: it builds alone, and its build reaches no review until it carries a failure table.
 - The lead reviews the branch with `sd-review`. The builder fixes each blocker, test first.
 - On a clean pass the lead enqueues the item. The lane merges main, runs the local gate (`sd/local-gate`), then pushes and merges.
 - The lane lands one item at a time per repository. Watch it on [Today](/today) and [Activity](/activity).
@@ -113,6 +114,7 @@ Resolve the one that holds it on the Reports page; `--resolve-actions` closes ev
 
 - This repository's threat model, read now from CLAUDE.local.md: {live:threat_model}
 - Data loss or a leaked secret always blocks.
+- From an item's 2nd blocking round, `lane enqueue` refuses `no_failure_table` for a body with no failure table.
 - Past round 3 the lead rules each blocker FIX, REJECT or FILE, with a decision note.
 - An advisory gets a one-line note, a filed item (`--ref advisory:<date>:<slug>`), or the Sunday advisory sweep. The Queue on [Today](/today) has a Show advisories toggle.
 

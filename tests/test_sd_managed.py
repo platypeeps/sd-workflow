@@ -16,6 +16,7 @@ import io
 import json
 import os
 import pathlib
+import shutil
 import subprocess  # nosec B404 - fixed argv, running git
 import sys
 import tempfile
@@ -39,9 +40,19 @@ class Fixture(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.home = pathlib.Path(tmp.name).resolve()
-        patched = mock.patch.dict(os.environ, {"HOME": str(self.home)})
+        # sd:12842: the commands under test ask gh for auth; a stub that knows no login answers, never the real gh.
+        stubs = self.home / "stub-bin"
+        stubs.mkdir()
+        (stubs / "gh").write_text("#!/bin/sh\necho 'gh stub: not logged in' >&2\nexit 1\n")
+        (stubs / "gh").chmod(0o755)
+        patched = mock.patch.dict(os.environ, {"HOME": str(self.home),
+                                               "PATH": f"{stubs}{os.pathsep}{os.environ.get('PATH', '')}"})
         patched.start()
         self.addCleanup(patched.stop)
+
+    def test_gh_is_the_stub(self) -> None:
+        """sd:12842: the gate fails a test that reaches the real gh."""
+        self.assertEqual(shutil.which("gh"), str(self.home / "stub-bin" / "gh"))
 
     def checkout(self, name: str, origin: str | None = None) -> pathlib.Path:
         root = self.home / name
