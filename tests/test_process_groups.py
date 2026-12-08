@@ -8,6 +8,10 @@ The fallback kills the run's own process only, so a grandchild can live on
 and hold its pipes: the read that follows a killpg needs a bound (sd:7910).
 """
 
+# This module reads the whole tree in under 5 s, so no changed-files fast
+# path may narrow it away (sd:12838).
+# select-tests: always-run
+
 from __future__ import annotations
 
 import ast
