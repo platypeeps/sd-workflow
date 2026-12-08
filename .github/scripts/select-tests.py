@@ -27,8 +27,10 @@ Every doubt resolves to running more, never less:
   to "I changed nothing I can name".
 * The always-run set runs on every fast path. It is the cheap whole-tree
   greps, each a second or two: line caps, shell placement, retired names,
-  verbs, workflow policy, the governed pathspec, and the form every call to
-  git's index lister declares. The slow whole-tree modules (code health,
+  verbs, workflow policy, the governed pathspec, the form every call to
+  git's index lister declares, the `sd_db` import gateway, citation-free
+  live docs and the guarded `killpg` (sd:12838): a whole-tree module under
+  5 s belongs here, since the lane gate meets it anyway. The slow whole-tree modules (code health,
   suite shape, the root walk) left it when the lane gate took this path
   (sd:11313): a narrowed gate skips them, and the nightly full run is what
   answers for them. A `.md` path selects the citation sweep. The set is not

@@ -211,6 +211,66 @@ class KissAudit(unittest.TestCase):
                         self.assertRegex(answer.stdout, rf"(?<![\w-]){re.escape(flag)}(?![\w-])")
 
 
+
+class KissAuditFriction(unittest.TestCase):
+    """sd:12856: the weekly audit reads the window's review friction, read-only, hub only."""
+
+    READS = ("sd store items ", "sd note list ", "sd task show ", "sd builds list ", "sd today",
+             "sd-ship -C <checkout> lane list")
+
+    def section(self) -> str:
+        text = reference("sd-next", "kiss-audit.md")
+        self.assertIn("## 3a. Review friction", text)
+        return text.split("## 3a. Review friction", 1)[1].split("\n## ", 1)[0]
+
+    def test_the_section_probes_reviews_builds_and_decisions(self):
+        section = self.section()
+        for probe in ("Repeats", "Late gate failures", "Reviewer precision", "Round spend", "Lane waste",
+                      "Lane time", "Prechecks", "Builds", "Decisions"):
+            with self.subTest(probe=probe):
+                self.assertRegex(section, rf"\n\d\. {probe}: ")
+        for read in ("'Review round blockers:'", "'Lane failed in prepare at'", "sd builds list --json"):
+            self.assertIn(read, section)
+        # Lead review of sd:12856: parked items hold the pass-capped builds, and every enqueue
+        # writes a lane entry, a build's or a hand one.
+        self.assertIn("Run every store items read in this step again with `--parked`", section)
+        self.assertIn("`enqueued_at` in `sd-ship -C <checkout> lane list --json`", section)
+
+    def test_every_store_read_also_runs_with_parked(self):
+        """Review of sd:12856: probe 4's pass-cap read ran without `--parked`, so it missed the parked
+        builds it counts. The parked rule names every probe that runs an `sd store items` read."""
+        section = self.section()
+        probes = re.findall(r"^(\d)\. [^\n]*`sd store items [^\n]*$", section, re.M)
+        self.assertEqual(probes, ["4", "5", "7"])
+        rule = re.search(r"^Run every store items read in this step again with `--parked`[^\n]*$",
+                         section, re.M)
+        self.assertIsNotNone(rule, "no parked rule covers the probes' reads")
+        named = re.search(r"probes ([\d, and]+) name", rule.group(0))
+        self.assertIsNotNone(named, rule.group(0))
+        self.assertEqual(re.findall(r"\d", named.group(1)), probes)
+        self.assertLess(section.index(rule.group(0)), section.index("Probe, one finding per pattern"))
+
+    def test_its_commands_only_read(self):
+        commands = prescribed_commands(self.section())
+        self.assertGreater(len(commands), 5)
+        for command in commands:
+            with self.subTest(command=command):
+                self.assertTrue(command.startswith(self.READS), command)
+        self.assertIn("Read only", self.section())
+
+    def test_it_runs_on_the_hub_and_reads_the_audits_window(self):
+        section = self.section()
+        self.assertIn("where `sd-db fence` exits 0", section)
+        self.assertEqual([c for c in prescribed_commands(section) if "--since" in c], [])
+        self.assertIn("Keep only the notes dated inside the window", section)
+        self.assertIn("skip steps 1, 3, 3a and 4", reference("sd-next", "kiss-audit.md"))
+
+    def test_its_questions_count_toward_the_ten(self):
+        section = self.section()
+        self.assertIn("at most 5 lines from probes 1 to 7 and at most 3 each from probes 8 and 9", section)
+        self.assertIn("count toward the 10 question notes step 5 stops at", section)
+        self.assertIn("the drift, the review friction,", reference("sd-next", "kiss-audit.md"))
+
 class KissAuditRuns(unittest.TestCase):
     """Review of sd:11440, two class passes over every command kiss-audit.md prescribes.
 
@@ -265,6 +325,109 @@ class KissAuditRuns(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn("[1] " + question, [n["body"] for n in json.loads(done.stdout)["notes"]])
         self.assertEqual(sorted(p.name for p in self.home.iterdir() if p.name.startswith("pwned")), [])
+
+    def test_the_friction_reads_find_a_note_written_in_the_window_on_an_older_item(self):
+        """Review of sd:12856: `--since` filters items by their own created and updated
+        stamps, and a note does not move `updated_at`, so a blocker note written this
+        week on an item last touched before it was left out of the weekly read."""
+        section = reference("sd-next", "kiss-audit.md").split("## 3a. Review friction", 1)[1].split("\n## ", 1)[0]
+        reads = [c for c in prescribed_commands(section) if c.startswith("sd store items --grep")]
+        self.assertGreaterEqual(len(reads), 5, reads)
+        added = self.shell("sd task add 'an older item' --priority 3 --no-repo --json")
+        self.assertEqual(added.returncode, 0, added.stderr)
+        item = json.loads(added.stdout)["item"]["id"]
+        with sqlite3.connect(self.home / ".local/share/sd/sd.db") as store:
+            store.execute("UPDATE item SET created_at = '2026-01-05T00:00:00+00:00', "
+                          "updated_at = '2026-01-05T00:00:00+00:00' WHERE id = ?", (item,))
+        body = ("Review round blockers: a finding rejected\nLane failed in prepare at abc: "
+                "SchemaTooNew, then a merge conflict\nreview prechecks\nOption: keep (Recommended)\n"
+                "all 15 automatic code review passes are spent")
+        noted = self.shell(f"sd task note {item} --body='{body}'")
+        self.assertEqual(noted.returncode, 0, noted.stderr)
+        for command in reads:
+            with self.subTest(command=command):
+                done = self.shell(command.replace("<from>", "2026-11-30"))
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertIn(item, [row["id"] for row in json.loads(done.stdout)])
+
+    # Class pass, round 3 (sd:12856): step 3a named a read, then relied on a field that read does not
+    # print. Instances, read from the section: a note's time and offset (`sd note list` prints a date),
+    # a note's kind, the `reviews:` rounds (it counts no passes), the spent-pass refusal, `matches`,
+    # a done item's `status_since`, a build's `status`, `started` and `ended`, the recommended option.
+
+    def friction(self) -> str:
+        return reference("sd-next", "kiss-audit.md").split("## 3a. Review friction", 1)[1].split("\n## ", 1)[0]
+
+    def test_each_friction_read_prints_the_field_the_step_relies_on(self):
+        section = self.friction()
+        added = self.shell("sd task add 'a reviewed item' --priority 3 --no-repo --json")
+        self.assertEqual(added.returncode, 0, added.stderr)
+        item = json.loads(added.stdout)["item"]["id"]
+        self.assertEqual(self.shell(f"sd task note {item} --kind decision --body='Review round blockers: x'").returncode, 0)
+        # The window filter turns a note's time from UTC to local: the read must print time and offset.
+        notes = next(c for c in prescribed_commands(section) if c.startswith(("sd note list", "sd task show")))
+        self.assertIn("`timestamp`", section)
+        shown = self.shell(notes.replace("<id>", str(item)))
+        self.assertEqual(shown.returncode, 0, shown.stderr)
+        stamps = [note["timestamp"] for note in json.loads(shown.stdout)["notes"]]
+        self.assertRegex(stamps[-1], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d\d:\d\d$")
+        self.assertIn("decision", [note["kind"] for note in json.loads(shown.stdout)["notes"]])
+        self.assertEqual([c for c in prescribed_commands(section) if c.startswith("sd note list")], [])
+        # The plain form's `reviews:` line counts rounds, and no passes.
+        # An item with no review yet prints none, so the line is read from the function that writes it.
+        plain = next(c for c in prescribed_commands(section) if c.startswith("sd task show") and "--json" not in c)
+        self.assertEqual(self.shell(plain.replace("<id>", str(item))).returncode, 0)
+        line = (ROOT / "bin/sd_work.py").read_text().split("def _reviews_line", 1)[1].split("\n\n\n", 1)[0]
+        self.assertIn("reviews: {row['rounds']} rounds", line)
+        self.assertNotIn("pass", line)
+        self.assertNotRegex(section, r"rounds and passes|15-pass cap")
+        # The pass cap is read from the lane's own refusal text.
+        self.assertIn("--grep 'automatic code review passes are spent'", section)
+        self.assertIn("automatic code review passes are spent", (ROOT / "bin/sd_ship_review.py").read_text())
+        # A grep row names its notes and, for a done item, when it closed.
+        row = json.loads(self.shell("sd store items --grep 'Review round blockers:' --json").stdout)[0]
+        for field in ("matches", "status", "status_since"):
+            self.assertIn(field, row)
+            self.assertIn(f"`{field}`", section)
+        # A build row's fields, from the library that prints them.
+        builds = self.shell("sd builds list --json")
+        self.assertEqual((builds.returncode, json.loads(builds.stdout)), (0, []), builds.stderr)
+        for field in ("status", "started", "ended"):
+            self.assertIn(f"`{field}`", section.split("8. Builds:", 1)[1].split("\n", 1)[0])
+        # Probe 9 reads the questions its decisions answer.
+        self.assertIn("--grep '(Recommended)'", section)
+
+    def test_the_decision_probe_pairs_an_answer_with_its_own_question(self):
+        """Ruling on sd:12856: the probe paired a question with "the decision note that follows it".
+        Answered out of order, the second question's answer was credited to the first, and a declined
+        recommendation could seed a standing-rule question. The ruling's body names its question's id."""
+        added = self.shell("sd task add 'two questions' --priority 3 --no-repo --json")
+        self.assertEqual(added.returncode, 0, added.stderr)
+        item = json.loads(added.stdout)["item"]["id"]
+        for number in (1, 2):
+            asked = self.shell(f"sd task note {item} --kind question "
+                               f"--body='[{number}] Keep it?\nOption: keep (Recommended)\nOption: drop'")
+            self.assertEqual(asked.returncode, 0, asked.stderr)
+
+        def notes() -> list[dict]:
+            return json.loads(self.shell(f"sd task show {item} --json").stdout)["notes"]
+
+        first, second = (note["id"] for note in notes() if note["kind"] == "question")
+        # The second is answered first, with the recommended option; the first is declined after it.
+        for question, answer in ((second, "keep"), (first, "drop")):
+            ruled = self.shell(f"sd task note {item} --kind decision --answers {question} --body='{answer}'")
+            self.assertEqual(ruled.returncode, 0, ruled.stderr)
+        decisions = [note["body"] for note in notes() if note["kind"] == "decision"]
+        self.assertEqual(decisions, [f"Ruling on note #{second}: keep", f"Ruling on note #{first}: drop"])
+        # By order, the first question would read as answered `keep`; by its id, it reads `drop`.
+        self.assertTrue(decisions[0].endswith("keep"))
+        by_id = {int(body.split("#", 1)[1].split(":", 1)[0]): body.rsplit(": ", 1)[1] for body in decisions}
+        self.assertEqual(by_id, {first: "drop", second: "keep"})
+        probe = self.friction().split("9. Decisions:", 1)[1].split("\n", 1)[0]
+        self.assertIn("starts `Ruling on note #<id>:` with that question's `id`", probe)
+        self.assertIn("never by order", probe)
+        self.assertNotIn("the decision note that follows it", probe)
+        self.assertIn("A question no such decision names counts as not taken", probe)
 
     def test_each_path_is_quoted(self):
         text = reference("sd-next", "kiss-audit.md")
@@ -387,7 +550,8 @@ class KissAuditRuns(unittest.TestCase):
         found = [row for row in json.loads(self.shell(look).stdout) if str(row["ref"]).startswith("grill:")]
         self.assertEqual([row["id"] for row in found], [item])
         notes = self.shell(next(c for c in self.commands("sd note list")).replace("<id>", str(item))).stdout
-        shown = self.shell(next(c for c in self.commands("sd task show")).replace("<id>", str(item))).stdout
+        shown = self.shell(next(c for c in self.commands("sd task show") if "--json" in c)
+                           .replace("<id>", str(item))).stdout
         self.assertIn("[1] Keep --x?", notes)
         self.assertNotIn("grill seeded", notes)
         self.assertEqual(json.loads(json.loads(shown)["item"]["body"])["text"], body)
