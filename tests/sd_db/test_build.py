@@ -22,6 +22,7 @@ from sd_db import build, draft, operations, recovery, remote, runner, today, wor
 from sd_db.database import connect
 from sd_db.errors import BackupError, SdDbError
 from sd_db.migrate import initialise
+from sd_db.repos import set_declaration
 from sd_db.workflow import WorkflowError, item_state
 from sd_db.writes import (
     SettingStale,
@@ -1886,7 +1887,7 @@ class Writes(Case):
         other = create_item(self.db, kind="task", title="Fix bin/sd_lane.py", repo=A, status="ready")
         build.queue(self.db, [other], who="operator")
         changed = {lane_branch: {"dashboard/sd_dashboard/health_screen.py"}}
-        with mock.patch.object(build, "changed_paths", side_effect=lambda repo, branch: changed.get(branch)):
+        with mock.patch.object(build, "changed_paths", side_effect=lambda repo, branch, base: changed.get(branch)):
             claimed = self.claim()
             self.assertEqual([member["item"] for member in claimed["members"]], [other])
             self.assertEqual(item_state(self.db, touching)["item"]["status"], "ready")
@@ -1901,6 +1902,19 @@ class Writes(Case):
                                  "dashboard/sd_dashboard/health_screen.py, which that branch changes; it joins "
                                  "the next bundle after that merges (sd:11408)"], "one note, not one a tick")
 
+    def test_a_lane_hold_reads_the_bundle_against_the_declared_base(self):
+        """sd:12894: a bundle's changed paths are measured from `origin/<policy.base>`; from main, a nightly
+        bundle would list every path nightly has changed and hold unrelated builds."""
+        build.write(self.db, self.bundle["id"], step="enqueuing")
+        build.enqueued(self.db, self.bundle["id"])
+        set_declaration(self.db, A, "policy", {"base": "nightly"})
+        build.queue(self.db, [create_item(self.db, kind="task", title="Fix it", repo=A, status="ready")],
+                    who="operator")
+        bases = []
+        with mock.patch.object(build, "changed_paths", side_effect=lambda repo, branch, base: bases.append(base)):
+            self.claim()
+        self.assertEqual(bases, ["nightly"])
+
     def test_a_lane_held_item_does_not_stop_pickup_in_another_repository(self):
         """Review of the sd:11408 split: pickup returned early on any queued row with room, held or not, so
         an item waiting on a lane bundle in A stopped auto-pickup for B every tick the hold lasted."""
@@ -1913,7 +1927,7 @@ class Writes(Case):
         other = self.item(repo=B)
         build.set_pickup(self.db, True)
         changed = {lane_branch: {"dashboard/sd_dashboard/health_screen.py"}}
-        with mock.patch.object(build, "changed_paths", side_effect=lambda repo, branch: changed.get(branch)):
+        with mock.patch.object(build, "changed_paths", side_effect=lambda repo, branch, base: changed.get(branch)):
             self.assertEqual(build.pickup(self.db, build.room(self.db, **IDLE)), [other])
 
     def test_pickup_queues_no_item_the_lane_bundle_would_hold(self):
@@ -1926,7 +1940,7 @@ class Writes(Case):
                                 body={"text": "Edit dashboard/sd_dashboard/health_screen.py:40."}) for n in (1, 2)]
         build.set_pickup(self.db, True)
         changed = {lane_branch: {"dashboard/sd_dashboard/health_screen.py"}}
-        with mock.patch.object(build, "changed_paths", side_effect=lambda repo, branch: changed.get(branch)):
+        with mock.patch.object(build, "changed_paths", side_effect=lambda repo, branch, base: changed.get(branch)):
             picked = build.pickup(self.db, build.room(self.db, **IDLE))
         self.assertFalse(set(picked) & set(touching), "a held item stays ready, unqueued")
 

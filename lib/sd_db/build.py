@@ -3312,13 +3312,13 @@ def claim(connection, *, owner: str, load: float | None, load_cap: float | None,
         return run(connection, ident)
 
 
-def changed_paths(repo: str, branch: str) -> set[str] | None:
-    """The paths `branch` changes against origin/main in `repo`, a stored key such as `~/repos/x`, or None
+def changed_paths(repo: str, branch: str, base: str = "main") -> set[str] | None:
+    """The paths `branch` changes against `origin/<base>` in `repo`, a stored key such as `~/repos/x`, or None
     when git cannot say. It runs inside the claim's write transaction, so its timeout is short."""
     try:
         # --no-renames: a rename lists its old path too, which an item may still name (review of sd:11408).
         done = subprocess.run(["git", "-C", str(paths.expand(repo)), "diff", "--name-only", "--no-renames", "-z",
-                               f"origin/main...{branch}", "--"], env=paths.git_env(),
+                               f"origin/{base}...{branch}", "--"], env=paths.git_env(),
                               capture_output=True, timeout=10, check=False, stdin=subprocess.DEVNULL)
     except (OSError, subprocess.SubprocessError, paths.PathRefused):
         return None
@@ -3338,7 +3338,8 @@ def lane_holds(connection, rows: list) -> dict[int, str]:
 
     A bundle in the lane frees the repository's slot (sd:8277), so the next bundle branches from a main
     without it and conflicts at prepare when both touch one file. A row waits when its item's title or body
-    names a path that bundle's branch changes (`git diff --name-only origin/main...<branch>`), or its area
+    names a path that bundle's branch changes (`git diff --name-only origin/<base>...<branch>`, the row's
+    `policy.base` or main, sd:12894), or its area
     is a member's. A branch git cannot read holds nothing: a merged and deleted branch reads so too, and a
     wrong hold stalls the repository, where a missed one costs one conflict rebuild.
 
@@ -3354,6 +3355,8 @@ def lane_holds(connection, rows: list) -> dict[int, str]:
         repo = row["repo"]
         if repo not in lanes:
             lanes[repo] = []
+            from .repos import declarations  # noqa: PLC0415 -- lazy, as `item_text` above
+            base = writes.policy_base(declarations(connection, repo)) or "main"
             for run_row in connection.execute(
                     "SELECT runner_run.build, runner_run.branch FROM runner_run JOIN build "
                     "ON build.id = runner_run.build WHERE runner_run.released_at IS NULL "
@@ -3365,7 +3368,7 @@ def lane_holds(connection, rows: list) -> dict[int, str]:
                     "SELECT item.id, item.fields FROM build JOIN item ON item.id = build.item "
                     "WHERE (build.id = ? OR build.parent = ?) AND build.status != 'cancelled'",
                     (run_row["build"], run_row["build"])) if (area := item_area(member))}
-                lanes[repo].append((run_row["branch"], changed_paths(repo, run_row["branch"]) or set(), areas))
+                lanes[repo].append((run_row["branch"], changed_paths(repo, run_row["branch"], base) or set(), areas))
         if not lanes[repo]:
             continue
         title, body = item_text(connection, row["item"])

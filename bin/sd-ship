@@ -2353,15 +2353,20 @@ class Ship(SharedReview):
         self.refuse_unruled_lead(head)  # before a catch-up moves the head it blocked (sd:12331)
         self.additional_request(head, list(self.state.get("passes") or []))
         metadata = self.api.api(self.api.prefix)
-        base = metadata.get("default_branch")
-        if not base or self.branch == base:
-            raise Refusal("prepare requires a feature branch distinct from the remote default")
+        base = self.base_branch(metadata)
+        if not base or self.branch in (base, metadata.get("default_branch")):
+            raise Refusal("prepare requires a feature branch distinct from the remote default and the base")
         if self.merges_here():  # before review, not at merge, and before a catch-up commits (sd:12251)
             method_disabled(metadata, self.merge_method())
         # A fetch updates only this clone's remote refs; never merge or rebase
         # an operator's checkout implicitly to make a check pass.
         git(self.root, "fetch", "--no-tags", "origin", f"refs/heads/{base}:refs/remotes/origin/{base}")
-        git(self.root, "symbolic-ref", "refs/remotes/origin/HEAD", f"refs/remotes/origin/{base}")
+        # `origin/HEAD` names GitHub's default, never a declared base: readers that want the base read
+        # the policy, and a base cleared later leaves no stale symref behind (sd:12894).
+        default = metadata.get("default_branch")
+        if default and default != base:
+            git(self.root, "fetch", "--no-tags", "origin", f"refs/heads/{default}:refs/remotes/origin/{default}")
+        git(self.root, "symbolic-ref", "refs/remotes/origin/HEAD", f"refs/remotes/origin/{default or base}")
         # Under rebase each commit lands as it is: `rebase_branch` below
         # catches up by rebasing, never by a merge commit (sd:6790).
         rebase = self.merge_method() == "rebase"
@@ -2654,6 +2659,11 @@ class Ship(SharedReview):
         later in the same prepare."""
         mode, lowered = sd_lib.mode_answer(self.root, ask=lambda endpoint, root: self._mode_ask(endpoint))
         return mode != "guest" or (sd_lib.coownership_only(lowered) and self.row_merges())
+
+    def base_branch(self, metadata: dict) -> str | None:
+        """The branch pull requests here target: the row's `policy.base`, else GitHub's default (sd:12894)."""
+        # `declared_policy` refuses an unread row as a retryable `policy_unread`: unread is not "none declared".
+        return sd_lib.base_of(self.declared_policy()) or metadata.get("default_branch")
 
     def merge_ownership(self) -> dict:
         """`GitHub.owned`, overridden by the repository row, with the demotion noted.
@@ -3151,7 +3161,7 @@ class Ship(SharedReview):
                 refusal.workflow = error.workflow
                 raise refusal from None
             again = None
-        if self.merge_ownership().get("default_branch") != base or again != protection:
+        if self.base_branch(self.merge_ownership()) != base or again != protection:
             raise Refusal("ownership or branch protection changed before merge")
         # Under a protection object, `strict` kept the branch up to date and
         # GitHub refused a stale merge server-side. The declared gap has no
@@ -3278,9 +3288,9 @@ class Ship(SharedReview):
             run(self.root, ["gh", "pr", "checks", str(observed["number"]), "--repo", self.repository,
                             "--watch", "--fail-fast"], timeout=self.args.wait_seconds)
         metadata = self.merge_ownership()
-        base = metadata.get("default_branch")
+        base = self.base_branch(metadata)
         method = self.merge_method()
-        if base != self.state["base"] or metadata.get(ALLOW_FIELD[method]) is not True:
+        if not base or base != self.state["base"] or metadata.get(ALLOW_FIELD[method]) is not True:
             raise Refusal(f"default branch changed or {method} merging is disabled")
         protection = self.api.gate(base, head)  # the object, or the declared gap at this head (sd:1110)
         self.merge_rules(base, observed["number"], head, protection)
@@ -3834,9 +3844,8 @@ class Ship(SharedReview):
 
     def reconcile(self) -> dict:
         reference, pull, commit = self.merged_pull()
-        metadata = self.api.api(self.api.prefix)
-        if metadata.get("default_branch") != reference["base"]:
-            raise Refusal("the current default branch differs from the prepared base")
+        # The merged pull request's own base decides (`merged_pull` checked it is the prepared one): a policy
+        # changed since the merge must not strand its delivery (sd:12894).
         git(self.root, "fetch", "--no-tags", "origin", f"refs/heads/{reference['base']}")
         tip = git(self.root, "rev-parse", "FETCH_HEAD")
         require_merge_on_base(self.root, commit, tip, reference["base"])
