@@ -64,6 +64,8 @@ CONTRIBUTION_VIA = ("branch", "fork")
 #: The exact check and status names of the common CLA bots, case-folded (sd:12016): no substring match.
 #: A DCO check is no CLA: it certifies each commit's origin, not a signed agreement (sd:12016 review).
 CLA_CHECKS = ("license/cla", "cla/google", "easycla", "cla-assistant", "cla")
+#: `base`: the branch the lane opens and merges pull requests against, when not GitHub's default (sd:12894).
+BASE = "base"
 #: Slice 2's keys (design § Slices): accepted as objects now, so a preset written for both slices declares once.
 LATER = ("ci", "release", "test", "links")
 
@@ -287,7 +289,7 @@ def problems(value: Any) -> list[str]:
     if not isinstance(value, dict):
         return [f"{where} is a JSON object, not {type(value).__name__}"]
     known = {"mode", *ACTS, MERGE, "merge_method", "issues", "issues_scope", "review", "commit_convention",
-             RUNTIME_DATA, "contribution", *LATER}
+             RUNTIME_DATA, "contribution", BASE, *LATER}
     extra = sorted(set(value) - known)
     found = [f"{where}: unknown key(s) {', '.join(extra)}"] if extra else []
     found += _choice(value, "mode", MODES, where)
@@ -302,18 +304,18 @@ def problems(value: Any) -> list[str]:
     mode = value.get("mode", "managed")
     found += [f"{where}: {act} is ask in a {mode} repository; auto is for managed ones only (note #34749)"
               for act in (*ACTS, MERGE) if mode != "managed" and value.get(act) == "auto"]
-    if "review" in value:
-        found += _review_problems(value["review"], f"{where}: review")
-    if "commit_convention" in value:
-        found += _convention_problems(value["commit_convention"], f"{where}: commit_convention")
-    if "contribution" in value:
-        found += _contribution_problems(value["contribution"], f"{where}: contribution")
-    if "ci" in value:
-        found += _ci_problems(value["ci"], f"{where}: ci")
-    if "test" in value:
-        found += _test_problems(value["test"], f"{where}: test")
-    if "release" in value:
-        found += _release_problems(value["release"], f"{where}: release")
+    for name, check in (("review", _review_problems), ("commit_convention", _convention_problems),
+                        ("contribution", _contribution_problems), ("ci", _ci_problems),
+                        ("test", _test_problems), ("release", _release_problems)):
+        if name in value:
+            found += check(value[name], f"{where}: {name}")
+    if BASE in value:
+        import sd_lib  # noqa: PLC0415 -- as in git_trailers; the readers' own check (sd:12894)
+        try:
+            if sd_lib.base_of({BASE: value[BASE]}) is None:
+                found.append(f"{where}: {BASE} is a branch name such as nightly, not {value[BASE]!r}")
+        except sd_lib.ConfigError as error:
+            found.append(f"{where}: {error}")
     if RUNTIME_DATA in value and not _words(value[RUNTIME_DATA]):
         found.append(f"{where}: {RUNTIME_DATA} is a list of path globs")
     if "links" in value and not _words(value["links"]):
