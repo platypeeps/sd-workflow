@@ -628,10 +628,44 @@ class LoadRule(unittest.TestCase):
         prepare = self.queue.enter("prepare", "/", wall=self.wall, lane=True)
         taken, reason = self.admit(spec, rule)
         self.assertIsNone(taken)
-        self.assertIn("place 2 of 3", reason)
+        self.assertIn("place 3 of 3", reason, "it moved behind the prepare")
+        self.assertIsNone(self.admit(later, rule)[0])
         self.assertEqual(self.admit(prepare, rule)[0], 0)
         self.release()
-        self.assertIsNone(self.admit(later, rule)[0], "speculative gates keep their own order")
+        self.assertIsNone(self.admit(later, rule)[0], "speculative gates keep the order they moved back in")
+        self.assertEqual(self.admit(spec, rule)[0], 0)
+        self.release()
+        self.assertEqual(self.admit(later, rule)[0], 0)
+
+    def test_an_older_waiter_and_a_speculative_one_agree_on_the_head(self):
+        """Review of sd:13046: an older code orders by seq alone; two orders left a free slot to nobody."""
+        rule = sd_gate_slots.LoadRule(limit=0.0, settle=0.0, source="test")
+        spec = self.queue.enter("speculative", "/", wall=self.wall, speculative=True)
+        older = self.queue.enter("older code", "/", wall=self.wall, lane=True)
+        self.assertIsNone(self.admit(spec, rule)[0], "it yields to the waiter behind it")
+        def by_seq(entries):  # an older code's order: by ticket alone
+            return sorted((e for e in entries if not e.get("unprobed")), key=lambda e: e["seq"])
+        with mock.patch.object(sd_gate_slots, "admission_order", by_seq):
+            self.assertEqual(self.admit(older, rule)[0], 0, "the older code reads itself as the head")
+        self.release()
+        self.assertEqual(self.admit(spec, rule)[0], 0)
+
+    def test_two_speculative_gates_that_move_back_keep_distinct_live_tickets(self):
+        """Review of sd:13046: the admit's state write rolled `next` back, and a second move took the first's name."""
+        rule = sd_gate_slots.LoadRule(limit=0.0, settle=0.0, source="test")
+        first = self.queue.enter("speculative", "/", wall=self.wall, speculative=True)
+        second = self.queue.enter("speculative two", "/", wall=self.wall, speculative=True)
+        self.queue.enter("prepare", "/", wall=self.wall)
+        self.admit(first, rule)
+        self.admit(second, rule)
+        self.assertNotEqual(first.seq, second.seq)
+        self.assertTrue(first.path.exists() and second.path.exists())
+        with self.queue.admission_lock():
+            self.assertEqual(len(self.queue.waiters(prune=False)), 3)
+
+    def test_a_speculative_gate_alone_takes_a_free_slot_at_once(self):
+        rule = sd_gate_slots.LoadRule(limit=0.0, settle=0.0, source="test")
+        spec = self.queue.enter("speculative", "/", wall=self.wall, speculative=True)
         self.assertEqual(self.admit(spec, rule)[0], 0)
 
     def test_acquire_queues_as_speculative_only_when_the_variable_says_so(self):

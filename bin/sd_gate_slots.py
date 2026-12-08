@@ -73,8 +73,10 @@ A speculative gate waits behind every other waiter (sd:13046). The lane
 gates the next entries early, beside the claimed entry's prepare; their
 tickets came first, so prepare's own gate queued behind them and its slot
 wait ran out. A waiter whose environment sets `SD_GATE_SPECULATIVE=1`
-writes `speculative: true` on its ticket, and the order puts such tickets
-last, first in, first out among them. A gate already holding a slot keeps it.
+writes `speculative: true` on its ticket, and while a waiter without it
+stands behind, it takes a fresh ticket behind that one (`yield_place`). The
+order itself stays by ticket alone, so a waiter on older code, which never
+reads the mark, agrees on the head. A gate already holding a slot keeps it.
 
 Stdlib only: the harness runs this file from a bare fixture copy.
 """
@@ -472,19 +474,51 @@ class Queue:
         """Take the next place in the queue, held by this process until `leave` or death."""
         self.tickets.mkdir(parents=True, exist_ok=True)
         with self.admission_lock():
-            state = self.state()
-            stored = state.get("next")
-            seq = stored if isinstance(stored, int) and stored > 0 else 1 + max(
-                (int(path.stem) for path in self.tickets.glob("*.ticket") if path.stem.isdigit()), default=0)
-            state["next"] = seq + 1
-            self.write_state(state)
-            path = self.tickets / f"{seq:012d}.ticket"
-            fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_TRUNC, 0o644)
+            seq, path, fd = self.new_ticket(label, cwd, wall(), lane, speculative, os.O_TRUNC)
+        return Ticket(seq, path, fd, label=label, cwd=cwd, lane=lane, speculative=speculative)
+
+    def new_ticket(self, label: str, cwd: str, since: float, lane: bool, speculative: bool,
+             mode: int) -> tuple[int, pathlib.Path, int]:
+        """The next ticket's seq, path and locked descriptor; `mode` is `O_TRUNC` or `O_EXCL`. Call under `admission_lock`.
+
+        A file this call did not make is never removed: under `O_EXCL` a taken name raises first."""
+        state = self.state()
+        stored = state.get("next")
+        seq = stored if isinstance(stored, int) and stored > 0 else 1 + max(
+            (int(path.stem) for path in self.tickets.glob("*.ticket") if path.stem.isdigit()), default=0)
+        state["next"] = seq + 1
+        self.write_state(state)
+        path = self.tickets / f"{seq:012d}.ticket"
+        fd = os.open(path, os.O_RDWR | os.O_CREAT | mode, 0o644)
+        try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             os.write(fd, json.dumps({"seq": seq, "pid": os.getpid(), "label": label, "cwd": cwd,
-                                     "since": wall(), **({"role": "lane"} if lane else {}),
+                                     "since": since, **({"role": "lane"} if lane else {}),
                                      **({"speculative": True} if speculative else {})}).encode())
-        return Ticket(seq, path, fd, label=label, cwd=cwd, lane=lane, speculative=speculative)
+        except BaseException:
+            os.close(fd)
+            if mode == os.O_EXCL:  # made here; an O_TRUNC name may be a live waiter's, as before
+                path.unlink(missing_ok=True)
+            raise
+        return seq, path, fd
+
+    def yield_place(self, ticket: Ticket, waiting: list[dict], now: float) -> list[dict]:
+        """`waiting` once a speculative `ticket` moved behind every waiter without the mark (sd:13046).
+
+        It takes a fresh ticket, then drops the old one, both under `admission_lock`, so the
+        move is one step to every reader. A fresh ticket that cannot be made keeps the old place.
+        """
+        if not ticket.speculative or ticket.fd is None or not any(
+                entry["seq"] > ticket.seq and entry.get("speculative") is not True for entry in waiting):
+            return waiting
+        try:
+            seq, path, fd = self.new_ticket(ticket.label, ticket.cwd, now, ticket.lane, True, os.O_EXCL)
+        except OSError:
+            return waiting
+        ticket.path.unlink(missing_ok=True)
+        ticket.drop()
+        ticket.seq, ticket.path, ticket.fd = seq, path, fd
+        return self.waiters(prune=False)
 
     def leave(self, ticket: Ticket) -> None:
         if ticket.fd is None:
@@ -543,12 +577,13 @@ class Queue:
         # Read before the lock: status and the lane read the rows under their own lock, never this one.
         share = steady_busy(self.where, wall()) if rule.limit > 0 else None
         with self.admission_lock():
-            state = self.state()
             now = wall()
+            waiting = self.yield_place(ticket, self.waiters(prune=True), now)
+            state = self.state()  # after the move, which advanced `next`: the write below keeps it
             try:
-                ordered = admission_order(self.waiters(prune=True))
+                ordered = admission_order(waiting)
                 listed = any(entry["seq"] == ticket.seq for entry in ordered)
-                mine = [] if listed else [{"seq": ticket.seq, **({"speculative": True} if ticket.speculative else {})}]
+                mine = [] if listed else [{"seq": ticket.seq}]
                 order = [entry["seq"] for entry in admission_order([*ordered, *mine])]
                 ticket.place = (order.index(ticket.seq) + 1, len(order))
                 if order[0] != ticket.seq:
@@ -580,12 +615,11 @@ class Queue:
 
 
 def admission_order(entries: list[dict]) -> list[dict]:
-    """First in, first out, lane gate or not (sd:5409); a speculative gate behind every other (sd:13046).
+    """First in, first out, lane gate or not (sd:5409); a speculative gate moves itself back (`yield_place`).
 
     A ticket that could not be opened is left out: nobody can say whether its waiter lives.
     """
-    return sorted((entry for entry in entries if not entry.get("unprobed")),
-                  key=lambda entry: (entry.get("speculative") is True, entry["seq"]))
+    return sorted((entry for entry in entries if not entry.get("unprobed")), key=lambda entry: entry["seq"])
 
 
 def is_lane(entry: dict) -> bool:
