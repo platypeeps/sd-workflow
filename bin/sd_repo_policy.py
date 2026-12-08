@@ -317,6 +317,15 @@ def owner_key(owner: str) -> str | None:
 PRESET_KEYS = ("commit_convention",)
 
 
+def preset_problems(key: str, preset: Any) -> list[str]:
+    """What an owner preset row refuses on its own (sd:11412): an object of `PRESET_KEYS` that `problems` accepts."""
+    if not isinstance(preset, dict) or not preset:
+        return [f"{key} is a JSON object with at least one key"]
+    found = [f"{key} holds {name}; a preset holds only {', '.join(PRESET_KEYS)} (sd:11412)"
+             for name in sorted(set(preset) - set(PRESET_KEYS))]
+    return found or problems(preset)
+
+
 def with_preset(preset: dict | None, value: dict | None) -> dict | None:
     """`value` over its owner's `preset`, key by key; an object merges one level, so a row's
     `commit_convention.types` keeps the preset's `body`. None when neither holds a key."""

@@ -347,10 +347,10 @@ class AClearedReviewOutlivesItsGate(unittest.TestCase):
         self.assertIn("the item is no longer a hotfix", said.getvalue())
         self.assertNotIn("review_carry_forward", {k: v for k, v in again.state.items() if v})
 
-    def test_a_cleared_blocking_pass_never_saves_a_hotfix_carry(self):
-        """Review of sd:12719 round 2, save path `carried_clearance`: a blocking pass cleared by rulings carries by
-        the narrow rule alone, `carry_forward` asked with `hot` False though the item is hot, so that path saves
-        no hotfix carry that an Off could leave behind."""
+    def test_a_cleared_blocking_pass_of_a_hot_item_asks_for_the_hotfix_carry(self):
+        """sd:12869, replacing round 2 of sd:12719: a blocking pass cleared by rulings asked `carry_forward` with
+        `hot` False, so a hot item's ruled pass was reviewed again at every clean merge of main. It now asks
+        with `hot`; Off lapses such a carry as any other (`drop_lapsed_hotfix_carry`)."""
         head = "d" * 40
         state = copy.deepcopy({**self.kept(), "base": "main", "reviewed_head": HEAD,
                                "review_clearance": {"kind": "adjudicated"}})
@@ -360,7 +360,7 @@ class AClearedReviewOutlivesItsGate(unittest.TestCase):
                 unittest.mock.patch.object(type(review), "hot", return_value=True), \
                 unittest.mock.patch.object(type(review), "carriable", return_value=True):
             self.assertFalse(review.carried_review(head))
-        self.assertEqual(carry.call_args.kwargs, {"hot": False})
+        self.assertEqual(carry.call_args.kwargs, {"hot": True})
 
     def test_a_hotfix_mark_that_does_not_read_is_no_mark(self):
         """A failed or empty read of the item, or no item, is no hotfix: the narrow carry or a full review runs."""
@@ -429,7 +429,7 @@ class ABlockingReviewRunsNoGate(unittest.TestCase):
         review, _process = self.context(report_changes=self.blocked())
         review.args.item = 42
         # The fake store reads nothing; no rebuttal carries here (sd:11974 adds the carry).
-        with unittest.mock.patch("sd_ship_dispositions.carry_rejections", return_value=False), \
+        with unittest.mock.patch("sd_ship_dispositions.carry_rejections", return_value=(False, frozenset())), \
                 self.assertRaises(ship.Refusal) as caught:
             review.review(HEAD)
         self.assertEqual(caught.exception.workflow["blocker"]["code"], "review_blocking")

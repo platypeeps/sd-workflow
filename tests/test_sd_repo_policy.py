@@ -158,6 +158,26 @@ class Policy(unittest.TestCase):
         self.assertEqual(sd_repo_policy.with_preset(preset, None), preset)
         self.assertEqual([sd_repo_policy.owner_key(o) for o in ("Example-Org", "example", "1password", "")],
                          ["policy.owner.example_org", "policy.owner.example", None, None])
+        # sd:11412: the writer, `sd-db repo declare owner:LOGIN`, names the row this reader reads.
+        from sd_db.jobs.cli import owner_setting
+
+        self.assertEqual([owner_setting(o) for o in ("Example-Org", "example")],
+                         ["policy.owner.example_org", "policy.owner.example"])
+        # Last class pass: the writer's key rule is a copy of the reader's, so every login takes the same answer
+        # from both, a refusal where the reader has no row.
+        from sd_db.errors import SdDbError
+
+        for login in ("", "1password", "Example-Org", "a_b", "a.b", "ex ample", "\u00c9cole", "a" * 40, "-x", "x-", "X",
+                      "x\n", "x/y", "owner:x", "9", "_x"):
+            with self.subTest(login=login):
+                read = sd_repo_policy.owner_key(login)
+                try:
+                    written = owner_setting(login)
+                except SdDbError:
+                    written = None
+                self.assertEqual(written, read)
+        self.assertEqual(sd_repo_policy.preset_problems("policy.owner.example", {"merge": "auto"}),
+                         ["policy.owner.example holds merge; a preset holds only commit_convention (sd:11412)"])
 
     def test_the_issues_scope_key_takes_all_or_mine(self):
         """pack sd:7672: `issues_scope` sits beside `issues` and governs what intake lists."""

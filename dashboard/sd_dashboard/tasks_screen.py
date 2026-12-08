@@ -121,13 +121,61 @@ def _document(connection, *, now: str) -> dict:
     out = _rows(connection, rows, found, now=now)
     # The histogram's buckets with nothing counted: their keys and the labels Operations draws on its bars.
     ages = [{"key": bucket.key, "label": bucket.label} for bucket in reads.age_histogram([], now=now)]
-    return {"read": now, "statuses": list(STATUSES), "ages": ages, "rows": out, "attention": _attention(out, now=now),
+    # sd:11216: open ideas and followups have their Decide tabs; Tasks lists neither, so its badge counts neither.
+    listed = [row for row in out if on_decide(row) is None]
+    return {"read": now, "statuses": list(STATUSES), "ages": ages, "rows": out, "attention": _attention(listed, now=now),
+            "decide": _decide_counts(out),
             "lead": _has_lead(connection),
             # pack sd:6743: the idea kinds, off every row and count until Kind picks one (the Vault view).
             "ideas": list(reads.IDEA_KINDS),
             "realms": {key: found[key] for key in ("state", "source", "problems")},
             # The Personal and Work views' Run sweep (sd:5096, sd:5097): each realm's last run, and whether one runs now.
             "sweeps": {realm: sweep.status(None, realm) for realm in sweep.REALMS[1:]}}
+
+
+#: The followup `fields.owed_by` value of a followup someone else owes the operator (sd:11216); any other is the
+#: operator's own: Decide's Followups splits "I owe" from "Others owe me" on it.
+OWED_BY_OTHERS = "others"
+
+
+def decide_queue(row: dict) -> str | None:
+    """The Decide tab that lists a Tasks row, `ideas` or `followups`, or None for a row Tasks keeps (sd:11216).
+
+    Every idea kind (`reads.IDEA_KINDS`, a vault plugin row is one with its `base`) is an idea; a `followup` is a
+    followup."""
+    if row["kind"] in reads.IDEA_KINDS:
+        return "ideas"
+    return "followups" if row["kind"] == "followup" else None
+
+
+def on_decide(row: dict) -> str | None:
+    """The Decide tab that lists `row` now, or None for a row Tasks lists: an idea or followup leaves its tab once
+    done, parked or scheduled, and Tasks takes it back, where Parked and Unpark, Done and Scheduled only reach it
+    (class pass of sd:11216: a parked idea was on no page)."""
+    if row["status"] == "done" or row["parked"] or row.get("scheduled"):
+        return None
+    return decide_queue(row)
+
+
+def _decide_counts(rows: list[dict]) -> dict:
+    """What waits on each Decide tab (sd:11216): the rows `on_decide` gives each, as each tab lists them."""
+    counts = {"ideas": 0, "followups": 0}
+    for row in rows:
+        queue = on_decide(row)
+        if queue:
+            counts[queue] += 1
+    return counts
+
+
+def _owed_by(item) -> str | None:
+    """A followup's `fields.owed_by`, `others` or None (the operator's own); None for any other kind (sd:11216)."""
+    if item["kind"] != "followup":
+        return None
+    try:
+        fields = json.loads(item["fields"] or "{}")
+    except (TypeError, ValueError, RecursionError):
+        return None
+    return OWED_BY_OTHERS if isinstance(fields, dict) and fields.get("owed_by") == OWED_BY_OTHERS else None
 
 
 def _rows(connection, rows, found, *, now: str) -> list[dict]:
@@ -151,8 +199,11 @@ def _rows(connection, rows, found, *, now: str) -> list[dict]:
     out = []
     filing = {}
     sources = None
+    lane = None  # `reads.lane_entries_by_item`, read once for the page's split rows (sd:12761)
     for row in rows:
         state = workflow.item_state(connection, row["id"])
+        if row["status"] == "in_progress" and lane is None:
+            lane = reads.lane_entries_by_item(connection)
         if row["kind"] == "report" and sources is None:
             sources = _report_sources(connection)
         if row["repo"] not in filing:
@@ -161,7 +212,7 @@ def _rows(connection, rows, found, *, now: str) -> list[dict]:
             "id": row["id"], "title": row["title"], "kind": row["kind"], "status": row["status"],
             "priority": row["priority"], "due": row["due"],
             "repo": label(row["repo"]) if row["repo"] else None, "repo_path": row["repo"],
-            "recurrence": row["recurrence"], "recurrence_anchor": state["item"]["recurrence_anchor"],
+            "recurrence": row["recurrence"], "piece": row["piece"], "recurrence_anchor": state["item"]["recurrence_anchor"],
             # pack sd:5648: the lead in days (None is 0), and the day a scheduled occurrence opens. A store before 041 or
             # a pack before sd:5648 has neither: None and 0, and `_document`'s `lead` turns the Lead field off.
             "recurrence_lead": state["item"].get("recurrence_lead"),
@@ -182,10 +233,13 @@ def _rows(connection, rows, found, *, now: str) -> list[dict]:
             # its own build blocked whose bundle Retry no longer takes (pack sd:10294): `build._item`'s two
             # blocked cases, so the row's Build is on exactly where the press takes the item.
             # And an in_progress member a hand split left behind (`build.split_left`, lead review round 5 of
-            # sd:12374): the Build Fix's refusal names takes it fresh, so Tasks offers it.
+            # sd:12374): the Build Fix's refusal names takes it fresh, so Tasks offers it, unless its own work
+            # is held (`build._split_holds`), which the press refuses (sd:12761).
             "split_held": (row["status"] == "blocked" and (
                 build.split_held(connection, row["id"]) or build._rebuild_since(connection, row["id"]) is not None))
-                or (row["status"] == "in_progress" and build.split_left(connection, row["id"]) is not None),
+                or (row["status"] == "in_progress"
+                    and (away := build.split_left(connection, row["id"], lane=lane)) is not None
+                    and not build._split_holds(connection, row["id"], away, lane)),
             # A park a build or prune set lifts at the press to the status it left (`build._item(lift=True)`), so
             # Build is on where that status takes one; a park by hand holds (lead review of build/sd-3003).
             "park_builds": _park_builds(connection, row),
@@ -205,6 +259,8 @@ def _rows(connection, rows, found, *, now: str) -> list[dict]:
             "issue_targets": filing[row["repo"]], "issue_link": issue_filing.link_of(state["item"]),
             # sd:10915: an advisory item, so a refresh hides one filed after /api/now's `advisories.ids` read.
             "advisory": row["source"] == "task-ref" and str(row["external_id"] or "").startswith(ADVISORY_REFS),
+            # sd:11216: Decide's Ideas shows the oldest first and each card's age; Followups splits on who owes it.
+            "created": state["item"]["created_at"], "owed_by": _owed_by(state["item"]),
             **_base_fields(state["item"]),
         })
     return out
@@ -431,6 +487,30 @@ def details(connection, item: int, *, now: str) -> dict:
         return _details(connection, item, now=now)
 
 
+BRIEF_SOURCE = re.compile(r"^source:\s*[\"']?(https://[^\s\"']+)[\"']?\s*$", re.M)
+
+
+def _brief(item) -> dict | None:
+    """A routine brief's read state and the https source its frontmatter names, for its item page (sd:11229); None
+    for any other item."""
+    if item["source"] != "brief":
+        return None
+    from sd_db import routine_briefs
+
+    try:
+        fields, body = json.loads(item["fields"] or "{}"), json.loads(item["body"] or "{}")
+    except ValueError:
+        fields, body = {}, {}
+    text = body.get("text") if isinstance(body, dict) else None
+    head = re.match(r"\A---\r?\n(.*?)\r?\n---", text, re.S) if isinstance(text, str) else None
+    found = BRIEF_SOURCE.search(head[1]) if head else None
+    brief = fields.get("brief") if isinstance(fields, dict) else None
+    sha = brief.get("sha256") if isinstance(brief, dict) else None
+    # The text this read shows: the page's Mark read sends it back, so a brief that grew since stays new.
+    return {"new": routine_briefs.is_new(fields if isinstance(fields, dict) else {}), "source": found[1] if found else None,
+            "sha256": sha if isinstance(sha, str) else None}
+
+
 def _details(connection, item: int, *, now: str) -> dict:
     from sd_db import build, operations, progress
 
@@ -474,6 +554,7 @@ def _details(connection, item: int, *, now: str) -> dict:
         # (`progress.work_controls`), for a work item; None for any other kind (sd:2200).
         "work": progress.work_controls(connection, item) if state["item"]["kind"] == "work" else None,
         "base": _base(state),
+        "brief": _brief(state["item"]),
         "experiment": _experiment(connection, state),
         "row": _rows(connection, [_scheduled(connection, row, now=now)], realms(connection), now=now)[0],
         "left_out": _left_out(row, now=now),

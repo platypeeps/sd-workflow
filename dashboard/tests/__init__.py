@@ -8,7 +8,8 @@ Git reads no global or system config here (sd:6386), as under `GIT_ISOLATION` in
 are written out, not imported: `dashboard.sh test` loads this package as `tests`, where that module does not exist.
 
 `HOME` and the XDG roots point into a temp folder (sd:6403): the database and `hub.json` resolve under `$HOME`, and
-a test that opened the default database read the live one, on a satellite the hub's over the tailnet.
+a test that opened the default database read the live one, on a satellite the hub's over the tailnet. `TMPDIR` is
+that folder (sd:12842), so `HOME` sits inside the run's own temp folder.
 """
 
 import atexit
@@ -22,6 +23,10 @@ os.environ.update({"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"})
 
 _home = tempfile.mkdtemp(prefix=f"sd-dashboard-tests-{os.getpid()}-")
 atexit.register(shutil.rmtree, _home, ignore_errors=True)
+# `TMPDIR` is that folder too (sd:12842): a test's temp files and its children's stay inside the run's own folder,
+# never the machine's `/var/folders` (sd:12012).
+os.environ["TMPDIR"] = _home
+tempfile.tempdir = None
 for _name, _relative in (("HOME", "home"), ("XDG_CONFIG_HOME", "home/.config"),
                          ("XDG_DATA_HOME", "home/.local/share"), ("XDG_STATE_HOME", "home/.local/state")):
     os.environ[_name] = os.path.join(_home, _relative)

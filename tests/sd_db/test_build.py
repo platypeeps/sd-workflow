@@ -656,6 +656,23 @@ class Claim(Case):
         self.assertEqual(len(ran["members"]), 3)
         self.assertIn("area risky averaged 2.00 blocking rounds", self.notes(risky[3])[0])
 
+    def test_a_member_that_adds_a_new_mechanism_builds_alone(self):
+        """sd:11508: an item marked risk=mechanism takes a bundle of its own: it joins only as the first item,
+        and once it leads nothing else joins; it reads normal risk, so no big low bundle forms round it."""
+        mechanism = self.item(priority=2, fields={"risk": "mechanism"})
+        others = [self.item(priority=2, fields={"risk": "low"}) for _ in range(3)]
+        plan = build.bundle_plan(self.db, [others[0], mechanism, others[1]])
+        self.assertEqual([joined for _, joined, _ in plan], [True, False])
+        self.assertIn("adds a new mechanism, so it builds alone", plan[1][2])
+        plan = build.bundle_plan(self.db, [mechanism, *others])
+        self.assertEqual([joined for _, joined, _ in plan], [True, False])
+        self.assertIn(f"sd:{mechanism} adds a new mechanism, so it builds alone", plan[1][2])
+        self.assertEqual(build.risk(self.db, mechanism, {}), (False, "marked risk=mechanism"))
+        self.assertTrue(build.mechanism(self.db, mechanism))
+        self.assertFalse(build.mechanism(self.db, others[0]))
+        build.queue(self.db, [mechanism, *others], who="operator")
+        self.assertEqual([m["item"] for m in self.claim()["members"]], [mechanism])
+
     def low(self, text, **fields):
         return create_item(self.db, kind="task", title="Build me", repo=A, status="ready", priority=2,
                            fields={"risk": "low", **fields}, body={"Summary": text})
@@ -780,6 +797,32 @@ class Claim(Case):
         build.queue(self.db, code, who="operator")
         members = [member["item"] for member in build.run(self.db, self.claim()["id"])["members"]]
         self.assertEqual(sorted(members), sorted([*code, ride]))
+
+    def test_a_mechanism_lead_takes_no_ride_but_the_design_it_waits_on(self):
+        """Class pass on sd:11508: a member marked risk=mechanism builds alone, and a queued design ride joined its
+        bundle anyway. A ride the lead waits on (its blocked_by) is its own design and still rides; any other waits."""
+        other = self.designed_ride("low")
+        own = self.designed_ride("low")
+        lead = self.item(priority=2, fields={"risk": "mechanism", "blocked_by": [own]})
+        build.queue(self.db, [lead], who="operator")
+        members = [member["item"] for member in build.run(self.db, self.claim()["id"])["members"]]
+        self.assertEqual(sorted(members), sorted([lead, own]))
+        self.assertEqual(self.count("SELECT COUNT(*) FROM build WHERE status = 'queued' AND item = ?", other), 1,
+                         "the other ride waits for the next bundle")
+
+    def test_a_mechanism_lead_takes_the_designs_its_design_waits_on(self):
+        """Last class pass on sd:11508: the claim kept only the rides the lead names itself, a one-level copy of the
+        dependency rule, so a design its own design waits on stayed queued and the lead built without it. The claim
+        asks `_needed`, which follows waits through open items; a ride nothing in that chain names still waits."""
+        other, deep, deeper, own = (self.designed_ride("low") for _ in range(4))
+        for item, waits in ((own, [deep]), (deep, [deeper]), (deeper, [own])):  # a cycle ends, too
+            self.db.execute("UPDATE item SET fields = json_set(fields, '$.blocked_by', json(?)) WHERE id = ?",
+                            (json.dumps(waits), item))
+        lead = self.item(priority=2, fields={"risk": "mechanism", "blocked_by": [own]})
+        build.queue(self.db, [lead], who="operator")
+        members = [member["item"] for member in build.run(self.db, self.claim()["id"])["members"]]
+        self.assertEqual(sorted(members), sorted([lead, own, deep, deeper]))
+        self.assertEqual(self.count("SELECT COUNT(*) FROM build WHERE status = 'queued' AND item = ?", other), 1)
 
     def test_pickup_sizes_a_bundle_with_the_rides_the_claim_adds(self):
         """Lane review of sd:11326: pickup sized the bundle without the queued design ride the claim adds to it.

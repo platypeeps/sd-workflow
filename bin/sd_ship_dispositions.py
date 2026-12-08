@@ -268,17 +268,26 @@ def blocking_findings(report: dict) -> list[dict]:
     return rows
 
 
-def blocking_refusal(operation: Any, head: str, report: dict, lead: str) -> Refusal:
+def blocking_refusal(operation: Any, head: str, report: dict, lead: str,
+                     carried: frozenset[str] = frozenset()) -> Refusal:
     """sd:2102. A blocking review refuses naming its findings and the command that prints them.
 
     The refusal used to say only `see item ship receipt`, and nothing in the
     CLI printed that receipt: the operator read the findings out of the
     `state` table by hand. The adjudication template lists each blocking
-    finding whole, so `next_action` names it rather than a new reader.
+    finding whole, so `next_action` names it rather than a new reader. The
+    message names a finding in `carried` only by count, as `adjudicate`
+    fills in its carried rebuttal (sd:12740); `details` keeps every
+    blocking finding, as the template does, since the dashboard binds
+    Reject and enqueue to the template's rows (review of sd:12740).
     """
     findings = blocking_findings(report)
-    named = "; ".join(f"{row['severity']} {place(row)} {row['summary']}" for row in findings[:NAMED_FINDINGS])
-    more = f"; and {len(findings) - NAMED_FINDINGS} more" if len(findings) > NAMED_FINDINGS else ""
+    blocking = [row for row in report.get("findings") or [] if isinstance(row, dict) and row.get("disposition") == "blocking"]
+    new = blocking_findings({"findings": [row for row in blocking if digest(row) not in carried]})
+    named = "; ".join(f"{row['severity']} {place(row)} {row['summary']}" for row in new[:NAMED_FINDINGS])
+    more = f"; and {len(new) - NAMED_FINDINGS} more" if len(new) > NAMED_FINDINGS else ""
+    kept = len(findings) - len(new)
+    more += f"; {kept} carried their earlier rebuttal" if kept else ""
     args = operation.args
     selector = f"--no-item --review-id {args.review_id}" if getattr(args, "no_item", False) else f"--item {args.item}"
     command = f"sd-ship adjudicate {selector} --expected-head {head} --json"
@@ -289,8 +298,7 @@ def blocking_refusal(operation: Any, head: str, report: dict, lead: str) -> Refu
                    # The head the review saw, which a catch-up may have moved past the queued one, and the digest
                    # `context` binds of each blocking finding: Reject rebuts only the review a page showed (sd:9966).
                    details={"findings": findings, "check": report.get("check"), "reviewed_head": head,
-                            "finding_digests": [digest(row) for row in report.get("findings") or []
-                                                if isinstance(row, dict) and row.get("disposition") == "blocking"]})
+                            "finding_digests": [digest(row) for row in blocking]})
 
 
 def place(row: dict) -> str:
@@ -463,13 +471,15 @@ def records(args: Any) -> bool:
 FINDING_ID = re.compile(r"[0-9a-f]{12,64}")
 
 
-def one_line(bindings: dict, rows: list[dict], args: Any) -> dict:
+def one_line(bindings: dict, rows: list[dict], args: Any, carried: dict[int, dict] | None = None) -> dict:
     """sd:11281. The proposal `--reject DIGEST REASON` and `--park DIGEST REASON` give: the template, filled.
 
     A flag names its finding by `finding_digest`, never by index: a newer review at the same head can put
     another finding at an index, and would take a rebuttal meant for the one the caller saw. Identical
-    findings share a digest, so one flag answers each of them alike.
+    findings share a digest, so one flag answers each of them alike. A row no flag names takes its
+    carried rebuttal from `carried`, by index (sd:12740).
     """
+    carried = carried or {}
     valid = ", ".join(f"{row['finding_digest'][:12]} (finding {row['index']})" for row in rows)
     given: dict[str, tuple[str, str]] = {}
     for disposition, pairs in flagged(args).items():
@@ -483,12 +493,13 @@ def one_line(bindings: dict, rows: list[dict], args: Any) -> dict:
             if whole in given:
                 raise Refusal(f"finding {whole[:12]} is given more than once; give each blocking finding one disposition")
             given[whole] = (disposition, reason)
-    missing = [f"{row['finding_digest'][:12]} (finding {row['index']})" for row in rows if row["finding_digest"] not in given]
+    missing = [f"{row['finding_digest'][:12]} (finding {row['index']})" for row in rows
+               if row["finding_digest"] not in given and row["index"] not in carried]
     if missing:
         raise Refusal(f"every blocking finding needs one disposition: missing {', '.join(missing)}")
     return {"schema_version": 1, "bindings": bindings, "findings": [
         dict(row, response_disposition=given[row["finding_digest"]][0], reason=given[row["finding_digest"]][1], test=[])
-        for row in rows]}
+        if row["finding_digest"] in given else carried[row["index"]] for row in rows]}
 
 
 def adjudicate(operation: Any) -> dict:
@@ -499,17 +510,20 @@ def adjudicate(operation: Any) -> dict:
     # sd:11281. Adjudication requires the checkout at the reviewed head, so HEAD is the default.
     head = args.expected_head or git(operation.root, "rev-parse", "HEAD")
     bindings, rows = context(operation, head)
+    # sd:12740: a rebuttal a repeat carries is filled in, not asked again; a file states every row itself.
+    carried = carried_rows(operation, head, bindings, rows) if args.dispositions_file is None else {}
     proposal: Any  # a file's proposal is unchecked JSON until `validate` reads it
     if not records(args):
-        proposal = {"schema_version": 1, "bindings": bindings,
-                    "findings": [dict(row, response_disposition="|".join(choices(bindings)), reason="", test=[]) for row in rows]}
+        proposal = {"schema_version": 1, "bindings": bindings, "findings": [
+            carried.get(row["index"]) or dict(row, response_disposition="|".join(choices(bindings)), reason="", test=[])
+            for row in rows]}
         # sd:9966: the dispositions this review already holds, which a filled template replaces whole.
         revision, value = operation.store.read(operation.connection, recorded_key(operation, bindings))
         held = (revision and value.get("decision") == "accepted"
                 and same_bindings((value.get("proposal") or {}).get("bindings"), bindings))
         return operation.result("disposition_template", proposal=proposal, recorded_revision=revision if held else None)
     if args.dispositions_file is None:
-        proposal = one_line(bindings, rows, args)
+        proposal = one_line(bindings, rows, args, carried)
     else:
         try:
             proposal = json.loads(read_file(args.dispositions_file, MAX_PROPOSAL_BYTES), object_pairs_hook=unique_object)
@@ -577,17 +591,18 @@ def same_blob(root: pathlib.Path, old: str, new: str, path: str) -> bool:
 
 
 def last_rebuttals(operation: Any) -> tuple[str, list[dict]] | None:
-    """The head the last accepted proposal bound, and its rebutted rows, when it answered the pass just
-    before this review's: its `passes_digest` is the history less the newest pass. A restart sets the
-    passes it answered aside, and an older proposal answered an older pass; neither carries (sd:11974)."""
+    """The head the last accepted proposal bound, and its rebutted rows, when it answered an earlier pass
+    of this history: its `passes_digest` is the history up to that pass. The store keeps the newest
+    accepted proposal alone, so a pass after it was fixed, not ruled, and its rulings still stand
+    (sd:12741). A restart sets the passes it answered aside, so none carries (sd:11974)."""
     revision, value = operation.store.read(operation.connection, key(operation))
     proposal = value.get("proposal") if revision and isinstance(value, dict) and value.get("decision") == "accepted" else None
     if not isinstance(proposal, dict) or not isinstance(proposal.get("bindings"), dict) \
             or not isinstance(proposal.get("findings"), list):
         return None
     passes = operation.state.get("passes")
-    if not isinstance(passes, list) or len(passes) < 2 \
-            or proposal["bindings"].get("passes_digest") != digest(passes[:-1]):
+    if not isinstance(passes, list) or proposal["bindings"].get("passes_digest") not in {
+            digest(passes[:end]) for end in range(1, len(passes))}:
         return None
     old = proposal["bindings"].get("head")
     if not isinstance(old, str) or not COMMIT_ID.fullmatch(old):
@@ -657,44 +672,59 @@ def carried_row(root: pathlib.Path, old: str, new: str, row: dict, rebutted: lis
     match = next((one for one in rebutted if same_finding(one.get("raw_finding"), row["raw_finding"])), None)
     if match is None or not same_blob(root, old, new, row["raw_finding"]["path"]):
         return None
-    reason = match["reason"]
-    if not reason.startswith("Carried from the review of "):
-        reason = f"Carried from the review of {old[:12]}, same finding, file unchanged: {reason}"
-    return dict(row, response_disposition="rebutted", reason=reason, test=match.get("test") or [])
+    return dict(row, response_disposition="rebutted", reason=carried_reason(old, match["reason"]),
+                test=match.get("test") or [])
 
 
-def carry_rejections(operation: Any, head: str) -> bool:
-    """sd:11974. Record the last accepted rebuttals again for a new blocking review of `head`; True when recorded.
+def carried_reason(old: str, reason: str) -> str:
+    """The carried rebuttal's reason, marked as carried. A reason the mark would push past `text`'s
+    4,096-byte bound keeps its own text, so the carried row still validates (lane review of sd:12740)."""
+    if reason.startswith("Carried from the review of "):
+        return reason
+    marked = f"Carried from the review of {old[:12]}, same finding, file unchanged: {reason}"
+    return marked if len(marked.encode()) <= 4096 else reason
 
-    A catch-up merge of main, or a fix in another file, moves the head; the
-    fresh review then blocks on the finding the lead already rebutted, with a
-    new digest, and each repeat cost a lane round. Every blocking finding
-    must be one a rebutted row of the last accepted proposal answered
-    (`same_finding`) on a file that holds the same blob at both heads, that
-    proposal must answer the pass before this one (`last_rebuttals`), and the
-    branch's diff and what main brought must leave the rebuttal's ground
-    alone (`context_unchanged`); otherwise
-    nothing carries, and the review blocks as before. Each row keeps its reason,
-    marked as carried, and its test, which the clearance runs at `head`.
-    """
+
+def carried_rows(operation: Any, head: str, bindings: dict, rows: list[dict]) -> dict[int, dict]:
+    """sd:12740. Each blocking row a rebutted row of the last accepted proposal answers (`same_finding`)
+    on a file that holds the same blob at both heads, rebutted again, by `index`. That proposal
+    must answer an earlier pass of this history (`last_rebuttals`), and the branch's diff and what main
+    brought must leave the rebuttal's ground alone (`context_unchanged`); otherwise none carries."""
     last = last_rebuttals(operation)
+    if last is None or last[0] == bindings.get("head") or bindings.get("source") == sd_lib.LEAD_REVIEW_SOURCE:
+        return {}
+    old, rebutted = last
+    if not context_unchanged(operation, old, head):
+        return {}
+    found = ((row, carried_row(operation.root, old, bindings["head"], row, rebutted)) for row in rows)
+    return {row["index"]: carried for row, carried in found if carried is not None}
+
+
+def carry_rejections(operation: Any, head: str) -> tuple[bool, frozenset[str]]:
+    """sd:11974. Record the last accepted rebuttals again for a new blocking review of `head`.
+
+    A catch-up merge of main moves the head; the fresh review then blocks on
+    the finding the lead already rebutted, with a new digest, and each repeat
+    cost a lane round. When every blocking finding carries (`carried_rows`),
+    the proposal is recorded at once: (True, its digests). Otherwise nothing
+    is recorded and the review blocks on the rest alone (sd:12740): (False,
+    the digests that carry), which the refusal leaves out and `adjudicate`
+    fills in. Each row keeps its reason, marked as carried, and its test,
+    which the clearance runs at `head`.
+    """
     try:
         bindings, rows = context(operation, head)
     except Refusal:
-        return False
-    if last is None or last[0] == bindings.get("head") or bindings.get("source") == sd_lib.LEAD_REVIEW_SOURCE:
-        return False
-    old, rebutted = last
-    if not context_unchanged(operation, old, head):
-        return False
-    findings = [carried_row(operation.root, old, bindings["head"], row, rebutted) for row in rows]
-    if None in findings:
-        return False
-    carried = {"schema_version": 1, "bindings": bindings, "findings": findings}
+        return False, frozenset()
+    carried = carried_rows(operation, head, bindings, rows)
+    digests = frozenset(row["finding_digest"] for row in carried.values())
+    if len(carried) != len(rows):
+        return False, digests
+    proposal = {"schema_version": 1, "bindings": bindings, "findings": [carried[row["index"]] for row in rows]}
     try:
-        record_accepted(operation, carried, validate(operation, head, carried))
+        record_accepted(operation, proposal, validate(operation, head, proposal))
     except Refusal:
-        return False
-    print(f"sd-ship: each blocking finding at {head[:12]} is one rebutted at {old[:12]} on an unchanged file; "
+        return False, frozenset()
+    print(f"sd-ship: each blocking finding at {head[:12]} is one rebutted earlier on an unchanged file; "
           "the rebuttals carry forward", file=sys.stderr)
-    return True
+    return True, digests

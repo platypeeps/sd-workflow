@@ -263,6 +263,49 @@ class TheReads(Briefs):
             show(self.db, "2026-01-01 - Nothing")
 
 
+class TheReadMark(Briefs):
+    """sd:11229: opening a brief marks it read on its own row; a brief its routine extends reads new again."""
+
+    def test_a_brief_is_new_until_marked_read_and_new_again_once_extended(self):
+        item = self.add()["item"]
+        self.assertTrue(rows(self.db)[0]["new"])
+        self.assertEqual(routine_briefs.mark_read(self.db, [item], who="operator"), {"marked": [item], "already": [], "changed": []})
+        self.assertFalse(rows(self.db)[0]["new"])
+        self.assertEqual(self.row()["fields"]["read"]["sha256"], sha(TEXT))
+        # A replay writes nothing more.
+        self.assertEqual(routine_briefs.mark_read(self.db, [item], who="operator"), {"marked": [], "already": [item], "changed": []})
+        self.add(TEXT + FINDINGS, mode="extend")
+        self.assertTrue(rows(self.db)[0]["new"], "an extended brief has text the operator has not read")
+
+    def test_a_mark_at_text_the_reader_did_not_see_writes_nothing(self):
+        """Review of sd:11229: the mark took the brief's sha256 at write time, so a brief its routine extended after
+        the page read it was marked read at text the operator never saw. A mark names the sha256 it was read at."""
+        item = self.add()["item"]
+        self.add(TEXT + FINDINGS, mode="extend")
+        self.assertEqual(routine_briefs.mark_read(self.db, [item], who="operator", seen={item: sha(TEXT)}),
+                         {"marked": [], "already": [], "changed": [item]})
+        self.assertTrue(rows(self.db)[0]["new"], "the findings the reader did not see keep it new")
+        self.assertNotIn("read", self.row()["fields"])
+        self.assertEqual(routine_briefs.mark_read(self.db, [item], who="operator", seen={item: sha(TEXT + FINDINGS)}),
+                         {"marked": [item], "already": [], "changed": []})
+        self.assertFalse(rows(self.db)[0]["new"])
+        for bad in ({}, {item: ""}, {item: 7}, {item: sha(TEXT), item + 1: sha(TEXT)}):
+            with self.subTest(bad=bad), self.assertRaises(routine_briefs.BriefRefused):
+                routine_briefs.mark_read(self.db, [item], who="operator", seen=bad)  # type: ignore[arg-type]
+
+    def test_a_mark_that_names_a_row_not_a_brief_writes_nothing(self):
+        item = self.add()["item"]
+        task = workflow.create_item(self.db, kind="task", title="A task", status="planning")
+        for bad in ([item, task], [], [item, "1"], [item, True], "7"):
+            with self.subTest(bad=bad), self.assertRaises(routine_briefs.BriefRefused):
+                routine_briefs.mark_read(self.db, bad, who="operator")  # type: ignore[arg-type]
+        self.assertTrue(rows(self.db)[0]["new"], "a refused mark leaves every brief new")
+
+    def test_a_slack_digest_is_its_own_series(self):
+        self.add(stem="2026-10-13 - Slack Digest")
+        self.assertEqual(rows(self.db)[0]["brief"]["series"], "Slack Digest")
+
+
 class TheImport(Briefs):
     def test_it_files_every_brief_once_with_its_note_time_and_verifies(self):
         self.note(mtime=1760000000)
