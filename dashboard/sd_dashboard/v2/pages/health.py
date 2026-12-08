@@ -13,6 +13,7 @@ calendar jobs Management > Schedules listed until sd:11304, or the reason they w
 from __future__ import annotations
 
 import re
+import sqlite3
 
 from . import Api, Page
 
@@ -69,12 +70,84 @@ def schedules(connection, backend, now: str) -> dict:
     except management_screen.FAILURES as failure:
         return {"jobs": None, "error": str(failure) or "the jobs could not be read", "days": [], "cadence": None,
                 "cadence_error": "the jobs were not read"}
+    dirs = getattr(backend, "jobs_dirs", None)
+    if dirs is not None:
+        for job in jobs:
+            job["routine"] = routine_of(connection, dirs, job.get("name") or "")
     days, root = reports_screen.local_days(now), getattr(backend, "cron_root", None)
     try:
         cadence, why = reports_screen.cadence(jobs, None if root is None else Path(root) / "logs", days), ""
     except reports_screen.FAILURES as failure:
         cadence, why = None, str(failure) or "the job logs could not be read"
     return {"jobs": jobs, "error": "", "days": days, "cadence": cadence, "cadence_error": why}
+
+
+#: How a job's prompt names its routine (sd:11887): "a scheduled run of the '<name>' routine", the line every
+#: routine job's JOB_PROMPT carries. The name is a store title, as `sd store get sys.routine <name>` reads it.
+ROUTINE_NAMED = re.compile(r"the '([a-z0-9][a-z0-9_-]{0,99})' routine")
+#: How a job's command reads its routine, which wins over the intro: "sd store get sys.routine <name>". The name is the
+#: whole shell word, any store title; the row lookup refuses a name it does not hold (lead review round 4).
+ROUTINE_READ = re.compile(r"sd store get sys\.routine ([^\s'\"`;|&<>()\\]+)")
+#: The prefix `records.edit_row` gives the note that keeps a replaced body (sd:11253).
+OLD_BODY = re.compile(r"Old body, before the edit by (.+?):\n\n", re.DOTALL)
+#: A job file is a few lines; a larger one is read this far.
+JOB_FILE_BYTES = 64 * 1024
+
+
+def routine_of(connection, dirs, name: str) -> dict | None:
+    """The sys.routine row a job's prompt names, for Health > Jobs' routine panel (sd:11887), or None for a job whose
+    prompt names no routine.
+
+    The job file is the one `cron-jobs.sh` runs: the first of `dirs` that holds `<name>.job`. Its JOB_PROMPT line names
+    the routine. A file not found or not read, or a named routine with no row, is `error` with the reason, never None:
+    a failed read is no answer. The row carries its body as stored, its stage and revision, and `history`, each body
+    an edit replaced (records.edit_row's Old body notes), newest first.
+    """
+    from pathlib import Path
+
+    from sd_db import records
+    from sd_db.reads import item_notes
+    from sd_db.workflow import MissingItem, WorkflowError
+
+    path = next((Path(folder) / f"{name}.job" for folder in dirs if (Path(folder) / f"{name}.job").is_file()), None)
+    if path is None:
+        return {"name": "", "error": f"no job file {name}.job in {', '.join(str(folder) for folder in dirs)}"}
+    try:
+        with path.open("rb") as handle:
+            text = handle.read(JOB_FILE_BYTES).decode("utf-8", "replace")
+    except OSError as failure:
+        return {"name": "", "error": f"the job file {path} could not be read: {failure.strerror or failure}"}
+    prompt = next((line for line in text.splitlines() if line.startswith("JOB_PROMPT=")), "")
+    found, reads = ROUTINE_NAMED.search(prompt), sorted(set(ROUTINE_READ.findall("\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#")))))
+    # Only a command that reads the store runs a routine row; an intro alone may front a job that reads a file.
+    if not reads:
+        return None
+    # The job runs the routine its command reads; the intro sentence only names it. Two names that disagree are no
+    # answer: Edit would write a routine the job may not run (lead review round 3).
+    named = sorted(set(reads) | ({found[1]} if found else set()))
+    if len(named) > 1:
+        return {"name": reads[0] if len(reads) == 1 else "",
+                "error": f"the job names {', '.join(repr(name) for name in named)}: its prompt's intro and the routine its "
+                         f"command reads must agree before Edit routine writes one"}
+    routine = named[0]
+    try:
+        row = records.get_row(connection, kind="routine", title=routine)
+        # Newest first; the library reads them (criterion 12: no SQL in the dashboard).
+        notes = sorted((note for note in item_notes(connection, row["id"]) if note["kind"] == "comment"),
+                       key=lambda note: note["id"], reverse=True)
+    except MissingItem as failure:
+        return {"name": routine, "error": f"{failure}: the job reads no row; add it with `sd store import sys.routine "
+                                          f"<folder>` or `sd store add sys.routine {routine} --body-file <file>`"}
+    except (WorkflowError, sqlite3.Error) as failure:
+        # A read that failed says so: the row may well be there (lead review of sd:11887).
+        return {"name": routine, "error": f"the routine could not be read: {failure}"}
+    history = []
+    for note in notes:
+        head = OLD_BODY.match(note["body"])
+        if head:
+            history.append({"at": note["timestamp"], "who": head[1], "body": note["body"][head.end():]})
+    return {"name": routine, "item": row["id"], "stage": row["stage"], "revision": row["revision"], "body": row["body"],
+            "history": history, "error": ""}
 
 
 def _toolbox(read):
