@@ -5635,6 +5635,20 @@ class Supervise(Case):
         self.assertRegex(prompt, r"Ruling on note #\d+: No \(question: Keep the pin check\?\)")
         self.assertNotIn("An alien question", prompt)
 
+    def test_a_first_run_briefs_a_ruling_without_earlier_commits_and_with_the_whole_question(self):
+        """Lane review of sd:12643 at e69a9c8a: a first run with a standing ruling was told the worktree held
+        an earlier run's commits, and a question's second line, which names what it asks, was dropped."""
+        item = create_item(self.db, kind="task", title="Build me", repo=str(self.repo), status="ready")
+        build.queue(self.db, [item], who="operator")
+        asked = add_note(self.db, item, "question", "Keep the pin check?\nIt guards a.py:2\nOption: Yes (Recommended)\nOption: No")
+        add_note(self.db, item, "decision", f"Ruling on note #{asked}: No")
+        run = build.claim(self.db, owner="fixture", load=1.0, load_cap=40.0, interactive=[], root=self.root / "worktrees")
+        assert run is not None
+        prompt = build_run.BRIEF.format(**self.supervisor(run["id"]).brief())
+        self.assertIn("Ruling on note #", prompt)
+        self.assertNotIn("already holds the commits of an earlier run", prompt)
+        self.assertIn("It guards a.py:2", prompt)
+
     def test_free_prose_that_names_a_ruling_drops_nothing(self):
         """Review of sd:12644, last round: free prose was matched for `reverses ... ruling #N`, so `not
         reversing ruling #N, it stands` dropped both N and itself. Prose is not parsed: only the structured

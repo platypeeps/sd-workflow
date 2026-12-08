@@ -3903,8 +3903,10 @@ class Supervisor:
                 return ""
             question = self.db.execute("SELECT body FROM note WHERE id = ? AND item = ? AND kind = 'question'",
                                        (int(answer[1]), note["item"])).fetchone()
-            line = (question["body"] or "").strip().partition("\n")[0].strip() if question else ""
-            return f" (question: {line})" if line else ""
+            # The whole question but its Option lines: a second line can name what it asks (lane review).
+            text = " ".join(line.strip() for line in (question["body"] or "").strip().splitlines()
+                            if line.strip() and not line.startswith("Option:")) if question else ""
+            return f" (question: {text})" if text else ""
 
         ruled = "\n".join(f"- sd:{note['item']}, ruling #{note['id']}: " + note["body"].strip().replace("\n", "\n  ") + asked(note)
                           for note in standing_rulings(self.db.execute(
@@ -3913,7 +3915,12 @@ class Supervisor:
                               items).fetchall()) if inside(note))
         if not sent and not reviewed and not ruled:
             return ""
-        out = f"\nThe worktree already holds the commits of an earlier run on {self.row['branch']}: build on them.\n"
+        # Only an earlier run of this branch left commits; a first run with a standing ruling has none (lane
+        # review of sd:12643).
+        earlier = self.db.execute("SELECT 1 FROM runner_run WHERE repo = ? AND branch = ? AND created_at < ? LIMIT 1",
+                                  (self.row["repo"], self.row["branch"], self.row["created_at"])).fetchone()
+        out = (f"\nThe worktree already holds the commits of an earlier run on {self.row['branch']}: build on them.\n"
+               if sent or reviewed or earlier else "\n")
         if sent:
             out += (f"The operator sent these findings to the branch, oldest first. Fix each one the branch does not\n"
                     f"fix yet, fail-first, as a new commit:\n{sent}\n"
