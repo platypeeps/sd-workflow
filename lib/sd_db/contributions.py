@@ -1527,8 +1527,8 @@ def projection(connection, *, repo=None) -> list[dict]:
         raise WorkflowError("repo filter must be an identity or list of identities")
     filters = None if repo is None else {repo} if isinstance(repo, str) else set(_strings(list(repo), "repo filters"))
     if filters is not None:
-        # A local path filter matches its stored key; an `owner/repo`
-        # identity probes as itself (sd:1439).
+        # A local path filter matches its key, and each stored value is
+        # keyed below; an `owner/repo` identity matches itself (sd:1439).
         filters = {form for value in filters for form in paths.keys(value)}
     connection.execute("SAVEPOINT contribution_projection")
     try:
@@ -1539,7 +1539,8 @@ def projection(connection, *, repo=None) -> list[dict]:
         for row, metadata in _registered(connection):
             registered_urls.update(metadata[name] for name in OBSERVED.values() if metadata.get(name))
             value = _projection_row(heartbeats, row, metadata, _sources(connection, row["id"], metadata, checkpoints))
-            if filters is None or filters.intersection({value["repo"], row.get("repo"), metadata.get("local_clone")}):
+            if filters is None or filters.intersection(
+                    _keyed((value["repo"], row.get("repo"), metadata.get("local_clone")))):
                 result.append(value)
         keys = connection.execute("SELECT DISTINCT key FROM state WHERE kind='checkpoint' AND ("
                                   + " OR ".join("key LIKE ?" for _ in OBSERVED) + ")",
@@ -1556,7 +1557,7 @@ def projection(connection, *, repo=None) -> list[dict]:
                     and "mentioned" not in (observation.get("why") or []):
                 continue  # sd:8377: no item, authorship, review, named request or mention leaves no context
             value = _projection_row(heartbeats, {}, {}, [source])
-            if filters is None or value["repo"] in filters:
+            if filters is None or filters.intersection(_keyed((value["repo"],))):
                 result.append(value)
         _with_shadow(result, connection)
         # A pull on an `automation/` head branch with no item is a job's: the job that opened it merges it, so no
@@ -1566,6 +1567,12 @@ def projection(connection, *, repo=None) -> list[dict]:
         return sorted(result, key=lambda value: (LANES[value["lane"]], value["key"]))
     finally:
         connection.execute("RELEASE contribution_projection")
+
+
+def _keyed(values) -> set:
+    """Each stored value and its key: `local_clone` is JSON stored absolute, which no column rewrite
+    reaches, and `paths.keys` probes a path under the home as its `~/` key alone (sd:12178)."""
+    return {form for value in values if isinstance(value, str) and value for form in (value, paths.key(value))}
 
 
 def claim_notification(connection, key, event_id, *, owner) -> dict | None:
