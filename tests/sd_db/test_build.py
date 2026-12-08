@@ -3318,6 +3318,49 @@ class ReapThree(Case):
         build.reap(self.db, now=later(row["created_at"], build.STALE_SECONDS + 1))
         return row
 
+    def _old(self, row):
+        return {one["item"]: one["id"] for one in build.run(self.db, row["id"])["members"]}
+
+    def test_build_of_the_lead_and_a_moved_member_retries_one_and_builds_the_other_fresh(self):
+        """Class pass, review of build/sd-3336 (sd:13070): the press sent the moved member fresh, and the
+        bundle's Retry still took it as a member, so it queued twice and the whole press refused. The moved
+        member leaves its bundle first: the lead's Retry resumes the rest, and it builds fresh where it reads."""
+        row = self._ended()
+        lead, member, moved = self.items
+        old = self._old(row)
+        self.db.execute("UPDATE item SET repo = ? WHERE id = ?", (B, moved))
+        queued = {entry["item"]: entry["id"] for entry in build.queue_again(self.db, [lead, moved], who="operator")}
+        self.assertEqual((queued[lead], queued[member]), (old[lead], old[member]), "Retry of the rest")
+        self.assertGreater(queued[moved], max(old.values()), "a fresh press where it reads now")
+        self.assertEqual(self.count("SELECT COUNT(*) FROM build WHERE item = ? AND status = 'queued'", moved), 1)
+
+    def test_build_of_a_member_and_a_moved_member_retries_one_and_builds_the_other_fresh(self):
+        """Class pass, review of build/sd-3336: an unmoved member selected with a moved one. The unmoved one's
+        Retry is its whole bundle's, less the moved member, which builds fresh once, not twice."""
+        row = self._ended()
+        lead, member, moved = self.items
+        old = self._old(row)
+        self.db.execute("UPDATE item SET repo = ? WHERE id = ?", (B, moved))
+        queued = {entry["item"]: entry["id"] for entry in build.queue_again(self.db, [member, moved], who="operator")}
+        self.assertEqual((queued[lead], queued[member]), (old[lead], old[member]), "Retry of the rest")
+        self.assertGreater(queued[moved], max(old.values()), "a fresh press where it reads now")
+        self.assertEqual(self.count("SELECT COUNT(*) FROM build WHERE item = ? AND status = 'queued'", moved), 1)
+        self.assertEqual(self.claim()["build"], self.bundle["build"], "the claim resumes the bundle's branch")
+
+    def test_build_past_a_cancelled_press_retries_its_bundle_when_another_member_moved(self):
+        """Class pass, review of build/sd-3336: `_retry_row` read every member's repository, so a member with a
+        press cancelled before it ran, beside an unselected moved member, read that cancelled press and built
+        fresh. It reads the lead and the pressed item, as the press's Retry does."""
+        row = self._ended()
+        lead, member, moved = self.items
+        old = self._old(row)
+        transition(self.db, member, "ready", who="operator")
+        newer = build.queue(self.db, [member], who="operator")[0]["id"]
+        self.db.execute("UPDATE build SET status = 'cancelled' WHERE id = ?", (newer,))  # before its claim
+        self.db.execute("UPDATE item SET repo = ? WHERE id = ?", (B, moved))
+        queued = {entry["item"]: entry["id"] for entry in build.queue_again(self.db, [member], who="operator")}
+        self.assertEqual((queued.get(lead), queued.get(member)), (old[lead], old[member]), "Retry of its bundle")
+
     def test_build_of_a_member_the_retry_skips_builds_what_the_lead_waits_on(self):
         """Lane review of build/sd-1654 (build.py:1327): the lead waits on one member, and Build presses another
         that did not move. The press refused, though Retry building what the lead waits on is the only step

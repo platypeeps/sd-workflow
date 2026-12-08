@@ -1600,6 +1600,10 @@ def queue_again(connection, items: list[int], *, who: str, finding: str = "",
         # sees the status its run left (sd:11275); a park by hand stays, and the Build's check refuses it.
         for item in items:
             unpark(connection, item)
+        # A pressed member moved to another repository leaves its bundle before any read below, so each of them
+        # (`_retry_row`, `_part`, `retry`) reads one bundle, not the press's and the Retry's (review of build/sd-3336).
+        for item in items:
+            _leave_moved(connection, item, who=who)
         leads, fixes, fresh = [], [], []
         held: set[int] = set()
         # Left behind by a hand split of a lane-failed bundle, each with that bundle's branch (sd:12374).
@@ -1912,6 +1916,33 @@ def _reads(connection, member: dict) -> bool:
     return member["id"] in (rows[0]["id"], (_past_cancel(rows) or rows[0])["id"])
 
 
+def _leave_moved(connection, item: int, *, who: str) -> None:
+    """A pressed bundle member whose item moved to another repository, its lead still where the bundle's work is,
+    leaves that bundle (`_leave`, as the claim drops one, `ALONE` with `LEFT_OUT`): its Build is fresh where it
+    reads now, and a Retry of the rest in the same press no longer takes it, which queued it twice and refused the
+    press (class pass, review of build/sd-3336). The row is the one Build reads (`_reads`). Not a bundle that
+    never ran, one in the lane or one whose lane entry failed (Fix's), nor a member Retry frees itself (`_inside`,
+    which `_in_work_repo` reads). A refusal later in the press rolls it back."""
+    rows = connection.execute("SELECT id, item, parent, status, run_count FROM build WHERE item = ? AND scope = ? "
+                              "ORDER BY id DESC", (item, SCOPE)).fetchall()
+    row = (_past_cancel(rows) or rows[0]) if rows else None
+    if row is None or row["parent"] is None or row["status"] not in AGAIN or _alone(connection, row["id"]):
+        return
+    state = queue_state(connection, row["parent"])
+    last = state["run"]
+    repo = connection.execute("SELECT repo FROM item WHERE id = ?", (item,)).fetchone()["repo"]
+    if (state["status"] != row["status"] or last is None or last["outcome"] in (None, "lane_failed")
+            or _detached(last) or repo is None):
+        return
+    lead = row["parent"]
+    if (_in_work_repo(connection, lead, state["status"], retry=state["item"], named=True)
+            and not _in_work_repo(connection, lead, state["status"], retry=item, named=True)):
+        member = {"id": row["id"], "item": item}
+        _refuse_in_lane(connection, lead, [member])
+        _leave(connection, [member], who=who, run=last["id"], parked=False,
+               note=f"left its bundle: its item moved to {repo}, away from its bundle's work; it builds fresh there")
+
+
 def _retry_row(connection, item: int, selected: Collection[int] = ()):
     """The build `sd builds build` reads for `item`: its newest that ran, past newer ones that
     never ran (cancelled or blocked before a claim), when the newest was cancelled before it ran: the bundle that
@@ -1925,6 +1956,7 @@ def _retry_row(connection, item: int, selected: Collection[int] = ()):
     # Only a bundle Retry can take: every member it would queue owns its item (`_current`), or Retry refuses the
     # whole Build and Build reads a fresh one instead (class pass, review round 7); and every member in the
     # work's repository (`_in_work_repo`), or the claim refuses it and every later press reads it again (round 14).
+    # Of those, the lead and the pressed item, as the press's Retry reads it (`named`, review of build/sd-3336).
     if ran is not None and ran["status"] in AGAIN and not _alone(connection, ran["id"]):
         lead: int = ran["parent"] or ran["id"]
         # Its claim routes where its last run ran, which holds its worktree: not a bundle a satellite ran whose
@@ -1932,7 +1964,7 @@ def _retry_row(connection, item: int, selected: Collection[int] = ()):
         # beat recovery (pack sd:9964).
         host = connection.execute(_REPO, (ran["item"],)).fetchone()["lane_host"]
         if (queue_state(connection, lead)["status"] == ran["status"]
-                and _in_work_repo(connection, lead, ran["status"], retry=item)
+                and _in_work_repo(connection, lead, ran["status"], retry=item, named=True)
                 and _resumes(connection, host, lead)
                 and _retry_takes(connection, lead, ran["status"], selected)):
             return ran
