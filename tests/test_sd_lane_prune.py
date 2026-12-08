@@ -79,6 +79,17 @@ class Prune(lane_suite.Lane):
         self.assertEqual([row["branch"] for row in result["deleted"]], ["b1", "bundle"])
         self.assertEqual(self.branches(), ["feature", "main"])
 
+    def test_a_declared_base_never_prunes_githubs_own_default_branch(self) -> None:
+        """sd:12894: under `policy.base: nightly` the lane lands on nightly; GitHub's default, here `trunk`,
+        is landed in it by content but is no lane branch, so it stays."""
+        git(self.repo, "branch", "trunk", "main")
+        git(self.repo, "push", "-q", "origin", "trunk", "main:refs/heads/nightly")
+        git(self.origin, "symbolic-ref", "HEAD", "refs/heads/trunk")
+        with mock.patch.object(sd_lane.sd_lib, "policy_base", return_value="nightly"):
+            result = sd_lane.prune_landed(self.repo, [])
+        self.assertNotIn("trunk", [row["branch"] for row in result["deleted"]])
+        self.assertIn("trunk", self.branches())
+
     def test_without_the_merged_head_the_builder_branch_is_not_proven(self) -> None:
         made, _ = self.landed_bundle()
         result = sd_lane.prune_landed(self.repo, [])
