@@ -1745,11 +1745,14 @@ def queue_again(connection, items: list[int], *, who: str, finding: str = "",
                 # parks it or frees it waiting, and its next Build refuses until then (sd:12759).
                 waiter = connection.execute("SELECT * FROM item WHERE id = ?", (item,)).fetchone()
                 if wait := waiting_on(connection, waiter):
-                    try:
+                    # The lead's Build unlocks it through other open items too (`_needed`), and each of those
+                    # between builds before it, named in turn (last review round of build/sd-3300).
+                    first = ""
+                    if lead_item in (needed := _needed(connection, [item])):
+                        between = ", ".join(f"sd:{other}" for other in sorted(needed - {lead_item})
+                                            if lead_item in _needed(connection, [other]))
                         first = (f"Build its lead sd:{lead_item} alone first, then "
-                                 if lead_item in item_blocked_by(waiter) else "")
-                    except ValueError:
-                        first = ""
+                                 + (f"{between} once what it waits on is done, then " if between else ""))
                     raise BuildRefused(f"sd:{item} would stay unbuilt: a Retry of its bundle builds only {names}, "
                                        f"and sd:{item} {wait}; {first}Build sd:{item} once that is done")
                 raise BuildRefused(f"sd:{item} would stay unbuilt: a Retry of its bundle builds only {names}; "

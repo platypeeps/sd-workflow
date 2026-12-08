@@ -1617,6 +1617,34 @@ class OlderRefusalSteps(Fixture):
         code, _, body = self.tasks_build([member])
         self.assertEqual((code, [row["item"] for row in body.get("queued", [])]), (200, [member]), body)
 
+    def test_a_member_that_waits_on_its_lead_through_another_names_each_build_that_unlocks_it(self):
+        """Last review round of build/sd-3300 (build.py:1750), class: a refusal read a wait one level deep. C
+        waits on B, which waits on the lead: the text named no Build of the lead, since C's own `blocked_by`
+        does not name it, so "once that is done" never came. It names the lead's Build and B's, in the order
+        they free; each then builds, by the CLI and by Tasks."""
+        for route in ("dashboard", "cli"):
+            with self.subTest(route=route):
+                self.settle()
+                lead, between, member = items = [self.ready(), self.ready(), self.ready()]
+                self.blocked(items)
+                workflow.edit_item(self.connection, between, {"blocked_by": [lead]}, who="operator")
+                workflow.edit_item(self.connection, member, {"blocked_by": [between]}, who="operator")
+                self.assertEqual(self.refusal([member]),
+                                 f"sd:{member} would stay unbuilt: a Retry of its bundle builds only sd:{lead}, and "
+                                 f"sd:{member} waits on sd:{between}; Build its lead sd:{lead} alone first, then "
+                                 f"sd:{between} once what it waits on is done, then Build sd:{member} once that "
+                                 "is done")
+                self.assertEqual(self.cli([lead]), [lead])
+                self.done(lead)
+                for item in (between, member):
+                    if route == "dashboard":
+                        code, _, body = self.tasks_build([item])
+                        self.assertEqual((code, [row["item"] for row in body.get("queued", [])]), (200, [item]),
+                                         body)
+                    else:
+                        self.assertEqual(self.cli([item]), [item])
+                    self.done(item)
+
     def test_a_member_that_waits_outside_its_bundle_names_that_wait(self):
         lead, ahead, member = items = [self.ready(), self.ready(), self.ready()]
         self.blocked(items)
