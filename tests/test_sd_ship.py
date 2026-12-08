@@ -111,6 +111,17 @@ class ShipDouble(GitHubDouble):
         # this module's wall clock (sd:1605). Same server, shorter poll.
         self._thread = threading.Thread(target=self._server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
         self.admin = True
+        #: sd:12222: the token's push right, the repository's fork flag, and a
+        #: repository read that carries no permissions at all.
+        self.push = True
+        self.fork = False
+        self.no_permissions = False
+        #: What GitHub answers a token that does not administer the repository for classic protection: 404, or
+        #: 403 (sd:12222). `branch_refusal` is the branch read failing; it otherwise says `protection.enabled`.
+        self.classic_status = 404
+        self.branch_refusal = None
+        #: The branch read as GitHub documents it: `protection` without `enabled` (sd:12222 review).
+        self.branch_documented = False
         self.moved = False
         self.lose_merge = False
         #: Raised by the merge `PUT` before it merges anything: a GitHub fault, not a lost answer (sd:12215).
@@ -176,6 +187,10 @@ class ShipDouble(GitHubDouble):
             code, value = super()._route(method, path, body)
             value.update(allow_squash_merge=True, allow_rebase_merge=True, allow_merge_commit=True)
             value["permissions"]["admin"] = self.admin
+            value["permissions"]["push"] = self.push
+            value["fork"] = self.fork
+            if self.no_permissions:
+                del value["permissions"]
             return code, value
         if method == "GET" and path == f"{prefix}/collaborators":
             page = int(query.get("page", [1])[0])
@@ -214,6 +229,22 @@ class ShipDouble(GitHubDouble):
             return 200, self.statuses
         if method == "GET" and path.endswith("/protection") and isinstance(self.remote.protection, RemoteRefusal):
             raise self.remote.protection  # a 403 or 5xx, which is not "absent" (sd:1110)
+        if method == "GET" and path.endswith("/protection") and not self.admin:
+            # GitHub shows classic protection to an administrator alone, whether or not there is any (sd:12222).
+            raise RemoteRefusal(self.classic_status, "Not Found" if self.classic_status == 404
+                                else "Must have admin rights to Repository.")
+        if method == "GET" and re.fullmatch(re.escape(prefix) + r"/branches/[^/]+", path):
+            if self.branch_refusal is not None:
+                raise self.branch_refusal
+            classic = isinstance(self.remote.protection, dict)
+            checks = (self.remote.protection or {}).get("required_status_checks") or {} if classic else {}
+            summary = {"required_status_checks": {
+                "enforcement_level": "non_admins" if classic else "off",
+                "contexts": checks.get("contexts", []), "checks": checks.get("checks", [])}}
+            if not self.branch_documented:
+                summary["enabled"] = classic
+            return 200, {"name": path.rsplit("/", 1)[1], "protected": classic or bool(self.rules),
+                         "protection": summary}
         if method == "GET" and "/rules/branches/" in path:
             # Paged as the endpoint pages: thirty a page unless asked otherwise.
             size, page = int(query.get("per_page", [30])[0]), int(query.get("page", [1])[0])
@@ -2262,9 +2293,27 @@ roles:
         with self.disabling(allow_squash_merge=False, allow_merge_commit=False):
             self.assertEqual(self.prepare()["phase"], "ready_to_send")
 
-    def test_a_prepare_on_a_repository_not_administered_skips_the_merge_method(self):
-        """The other side of that rule: where this account is no admin, its maintainer merges."""
+    def test_a_push_only_prepare_under_an_auto_row_checks_the_merge_method(self):
+        """Review of sd:12222: a push user under an `auto` row merges (`merge_ownership`), so prepare
+        must refuse a method GitHub disables there too; it skipped the check and refused only at merge."""
         self.double.admin = False
+        with self.disabling(allow_squash_merge=False, allow_merge_commit=False):
+            with self.assertRaisesRegex(ship.Refusal, "allows only rebase") as caught:
+                self.prepare()
+        self.assertEqual(caught.exception.workflow["blocker"]["code"], "merge_method_not_allowed")
+        self.assertEqual(self.remote.pull_requests, {})
+
+    def test_a_prepare_on_a_repository_not_administered_skips_the_merge_method(self):
+        """The other side of that rule: with no admin and no push, or push under a `manual` row, the
+        maintainer merges (a `--manual` merge meets merge's own method check)."""
+        self.double.admin = False
+        self.double.push = False
+        with self.disabling(allow_squash_merge=False, allow_merge_commit=False):
+            self.assertEqual(self.prepare()["phase"], "ready_to_send")
+
+    def test_a_push_only_prepare_under_a_manual_row_skips_the_merge_method(self):
+        self.double.admin = False
+        set_runner_merge(self.connection, str(self.operator), "manual")
         with self.disabling(allow_squash_merge=False, allow_merge_commit=False):
             self.assertEqual(self.prepare()["phase"], "ready_to_send")
 
@@ -3694,6 +3743,45 @@ roles:
         # And the same sentence when a separate process reconciles the receipt.
         self.assertEqual(self.operation("reconcile").reconcile()["row_authorized_merge"], authority)
 
+    def test_push_without_admin_merges_when_the_row_says_auto(self):
+        """sd:12222: GitHub lets a push user merge; a row of `auto` accepts it."""
+        self.prepare()
+        self.double.admin = False
+        result = self.merge()
+        self.assertEqual(result["phase"], "merged")
+        authority = result["row_authorized_merge"]
+        self.assertEqual(authority["runner_merge"], "auto")
+        self.assertIn("administer", authority["remote_said"])
+
+    def test_push_without_admin_and_a_manual_row_refuses_even_with_manual(self):
+        """sd:12222: push-only is for a row of `auto`; a --manual merge needs admin."""
+        self.prepare()
+        self.double.admin = False
+        set_runner_merge(self.connection, str(self.operator), "manual")
+        head = _git(self.root, "rev-parse", "HEAD")
+        with self.assertRaises(ship.Refusal):
+            self.operation("merge", "--expected-head", head).merge()
+        with self.assertRaisesRegex(ship.Refusal, "administer"):
+            self.merge()
+        self.assertFalse(any(call.method == "PUT" for call in self.remote.calls))
+
+    def test_push_without_admin_still_refuses_a_fork_or_no_answer(self):
+        """sd:12222: the fork refusal and the answered=False refusal stand under a row of auto."""
+        self.prepare()
+        self.double.admin = False
+        self.double.fork = True
+        with self.assertRaisesRegex(ship.Refusal, "administer"):
+            self.merge()
+        self.double.fork = False
+        self.double.no_permissions = True
+        with self.assertRaisesRegex(ship.Refusal, "did not say what you may do"):
+            self.merge()
+        self.double.no_permissions = False
+        self.double.push = False
+        with self.assertRaisesRegex(ship.Refusal, "administer"):
+            self.merge()
+        self.assertFalse(any(call.method == "PUT" for call in self.remote.calls))
+
     def test_a_merge_this_account_owns_outright_claims_no_row_authority(self):
         """The regression guard: three yeses consult no row and claim none."""
 
@@ -3783,10 +3871,10 @@ roles:
 
     def test_remote_ownership_protection_and_rules_are_fresh(self):
         self.prepare()
-        self.double.admin = False
+        self.double.admin = self.double.push = False
         with self.assertRaisesRegex(ship.Refusal, "administer"):
             self.merge()
-        self.double.admin = True
+        self.double.admin = self.double.push = True
         # sd:1347 -- co-ownership is the one answer the repository row may
         # override, and this fixture's row says `auto`. `manual` is what makes
         # it a refusal again; the override's own case is
@@ -11363,6 +11451,169 @@ class DeclaredGapCase(unittest.TestCase):
         self.green()
         self.refuse("did not show its bypass actors", "prerequisite_failed")
         self.assertEqual(self.puts(), 0)
+
+    CLASSIC = {"enforce_admins": {"enabled": True}, "required_pull_request_reviews": {"required_approving_review_count": 1},
+               "required_status_checks": {"strict": True, "contexts": ["route"], "checks": [{"context": "route", "app_id": 7}]}}
+
+    def push_only(self, can_bypass=None, *, rules=True, classic=None) -> None:
+        """sd:12222 review: the token may push, not administer. GitHub then answers 404 (or 403) for classic
+        protection, there or not, and withholds `bypass_actors`; it still says whether this caller can bypass a
+        ruleset, and the branch read says whether classic protection is on."""
+        self.commit({".github/workflows/tests.yml": self.TESTS, ".github/workflows/sd-review-route.yml": self.ROUTE})
+        self.double.admin = False
+        self.double.rules = self.gating_rules() if rules else []
+        self.double.rulesets = {42: {"id": 42, "name": "main", "enforcement": "active",
+                                     **({"current_user_can_bypass": can_bypass} if can_bypass else {})}}
+        self.remote.protection = classic
+        self.green()
+
+    def test_a_push_only_token_merges_under_a_ruleset_it_cannot_bypass(self):
+        self.push_only("never")
+        result = self.merge()
+        self.assertEqual(self.puts(), 1)
+        self.assertEqual(result["protection"]["source"], "ruleset")
+        self.assertIs(result["protection"]["push_only"], True)
+
+    def test_a_push_only_token_reads_a_classic_403_as_unseen(self):
+        for rules, classic in ((True, None), (False, self.CLASSIC)):
+            with self.subTest(rules=rules):
+                self.push_only("never", rules=rules, classic=classic)
+                self.double.classic_status = 403
+                self.merge()
+                self.assertEqual(self.puts(), 1)
+            self.restart()
+
+    def test_a_push_only_token_merges_under_classic_protection_it_cannot_read(self):
+        """Round 3: classic protection alone. The branch read says it is on; GitHub enforces what it hides, and
+        every check at the head must pass, as under a declared gap. The receipt says the object was not seen."""
+        self.push_only(rules=False, classic=self.CLASSIC)
+        result = self.merge()
+        self.assertEqual(self.puts(), 1)
+        self.assertEqual(result["protection"]["source"], "classic-unseen")
+        self.assertIs(result["protection"]["push_only"], True)
+
+    def test_the_base_advancing_before_the_put_refuses_under_unseen_classic_protection(self):
+        """sd:12222 class pass: classic protection a push-only token cannot read may not be strict, so the
+        freshness read runs again before the PUT, as under a declared gap."""
+        self.push_only(rules=False, classic=self.CLASSIC)
+        seen = {"count": 0}
+        saved = self.double._route
+
+        def route(method, path, body):
+            if method == "GET" and "/compare/" in path:
+                seen["count"] += 1
+                if seen["count"] >= 2:
+                    return 200, {"behind_by": 3, "ahead_by": 1, "status": "diverged"}
+            return saved(method, path, body)
+        self.double._route = route
+        self.refuse("default branch advanced after the readiness check", "base_moved")
+        self.assertEqual(self.puts(), 0)
+
+    def test_under_unseen_classic_protection_every_check_must_pass(self):
+        self.push_only(rules=False, classic=self.CLASSIC)
+        pull = next(iter(self.remote.pull_requests.values()))
+        pull.checks.append(self.check("lint", conclusion="failure"))
+        self.refuse("lint")
+
+    def test_a_push_only_token_on_an_unprotected_branch_refuses(self):
+        self.push_only(rules=False)
+        self.refuse("not protected", "protection_required")
+
+    def test_a_push_only_branch_read_with_no_merge_gate_in_sight_refuses(self):
+        """sd:12222 review at b4f320c67: `protected` (or `protection.enabled`) is no merge gate. A ruleset of
+        `deletion` and `non_fast_forward` alone sets it, and classic protection that names no required check
+        shows none this token can see; each read as classic-unseen and merged."""
+        deletion = [{"type": "deletion", "ruleset_id": 42}, {"type": "non_fast_forward", "ruleset_id": 42}]
+        no_checks = {key: value for key, value in self.CLASSIC.items() if key != "required_status_checks"}
+        for case in ("ruleset protected", "ruleset enabled", "classic without checks"):
+            with self.subTest(case=case):
+                self.push_only("never", rules=False, classic=no_checks if case.startswith("classic") else None)
+                if case.startswith("ruleset"):
+                    self.double.rules = deletion
+                self.double.branch_documented = case != "ruleset enabled"
+                route = self.double._route
+                def enabled(method, path, body, route=route, case=case):
+                    code, value = route(method, path, body)
+                    if case == "ruleset enabled" and method == "GET" and re.fullmatch(
+                            re.escape(f"/repos/{self.remote.slug}") + r"/branches/[^/]+", path):
+                        value["protection"]["enabled"] = True
+                    return code, value
+                with patch.object(self.double, "_route", enabled):
+                    self.refuse("nothing this token can see gates a merge", "protection_required")
+            self.restart()
+
+    def test_a_push_only_token_that_cannot_read_the_branch_refuses(self):
+        self.push_only(rules=False, classic=self.CLASSIC)
+        self.double.branch_refusal = RemoteRefusal(502, "bad gateway")
+        self.refuse("could not be observed")
+
+    def test_a_push_only_read_github_failed_is_retryable(self):
+        """sd:12222 review: `push_gate` refused a 5xx on its ruleset or branch read as a policy block, so
+        the lane did not retry GitHub's fault in place as it does under `gate` (sd:12215). A 4xx stays a
+        block."""
+        import sd_ship_workflow
+        for read, status, transient in (("rules", 502, True), ("rules", 404, False),
+                                         ("branch", 502, True), ("branch", 403, False)):
+            with self.subTest(read=read, status=status):
+                self.push_only(rules=False, classic=self.CLASSIC)
+                route = self.double._route
+                def failing(method, path, body, route=route, read=read, status=status):
+                    if read == "rules" and method == "GET" and "/rules/branches/" in path:
+                        raise RemoteRefusal(status, "Bad Gateway" if status >= 500 else "Not Found")
+                    return route(method, path, body)
+                if read == "branch":
+                    self.double.branch_refusal = RemoteRefusal(status, "Forbidden" if status < 500 else "Bad Gateway")
+                with patch.object(self.double, "_route", failing):
+                    refusal = self.refuse(f"HTTP {status}")
+                self.assertEqual(sd_ship_workflow.transient_github(
+                    {"ok": False, "error": str(refusal), "workflow": refusal.workflow}), transient)
+            self.restart()
+
+    def test_a_push_only_token_reads_the_documented_branch_response(self):
+        """sd:12222 review at 661c06aaa: GitHub's documented Get-a-branch body has `protected` and a
+        `protection` object with no `enabled`; it is an answer, not a failed read."""
+        self.push_only(rules=False, classic=self.CLASSIC)
+        self.double.branch_documented = True
+        self.assertEqual(self.merge()["protection"]["source"], "classic-unseen")
+        self.assertEqual(self.puts(), 1)
+        self.restart()
+        self.push_only(rules=False)
+        self.double.branch_documented = True
+        self.refuse("not protected", "protection_required")
+
+    def test_a_ruleset_gates_a_push_only_merge_whatever_the_branch_read_says(self):
+        """sd:12222 review at 661c06aaa: a valid ruleset was blocked by the branch read before it."""
+        for refusal in (None, RemoteRefusal(502, "bad gateway")):
+            with self.subTest(refusal=refusal):
+                self.push_only("never")
+                self.double.branch_documented = True
+                self.double.branch_refusal = refusal
+                self.assertEqual(self.merge()["protection"]["source"], "ruleset")
+                self.assertEqual(self.puts(), 1)
+            self.restart()
+
+    def test_a_declaration_beside_unseen_classic_protection_is_a_contradiction(self):
+        self.declare()
+        self.double.admin = False
+        self.remote.protection = self.CLASSIC
+        self.green()
+        self.refuse("declares main unprotected, but")
+
+    def test_the_gate_reads_as_the_token_sees_with_no_ownership_read_before_it(self):
+        """The lane's train lands through `GitHub.gate` on an adapter `owned()` never ran on."""
+        self.push_only(rules=False, classic=self.CLASSIC)
+        self.assertEqual(self.adapter().gate("main", self.head())["source"], "classic-unseen")
+        self.double.rules = self.gating_rules()
+        self.double.rulesets[42]["current_user_can_bypass"] = "never"
+        self.assertEqual(self.adapter().gate("main", self.head())["source"], "ruleset")
+
+    def test_a_push_only_token_that_can_bypass_the_ruleset_or_is_not_told_refuses(self):
+        for index, can_bypass in enumerate(("always", "pull_requests_only", "exempt", None)):
+            if index:
+                self.restart()
+            with self.subTest(can_bypass=can_bypass):
+                self.push_only(can_bypass)
+                self.refuse("this token can bypass" if can_bypass else "did not say whether this token")
 
     def test_a_ruleset_that_only_forbids_deletion_is_not_protection(self):
         """example-org/simulator's ruleset 21772988: `deletion` and
