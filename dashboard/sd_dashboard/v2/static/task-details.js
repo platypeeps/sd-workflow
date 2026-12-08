@@ -755,6 +755,9 @@
         return false; }
       // The hotfix mark (`fields.hotfix`): Off or Hot; Super is set by `sd-ship hotfix pin`.
       if (id === 'det-hotfix') { if (v === t.hotfix || !window.commands.HOTFIX_SET.includes(v)) return false;
+        // Leaving Super has no Undo: only `sd-ship hotfix pin` sets it, so the edit would refuse the way back.
+        if (t.hotfix === 'super') { editRun(t, { hotfix: v }, () => `${label(t)} hotfix → ${v} · no Undo: sd-ship hotfix pin sets Super`,
+          { check: r => r.hotfix !== v || `its hotfix mark is already ${v}` }).then(r => toast(r.text), err => failed(label(t), err)); return true; }
         commitEdit(t, { hotfix: v }, `hotfix → ${v}`, { check: r => r.hotfix !== v || `its hotfix mark is already ${v}` }); return true; }
       if (id === 'det-q') return v !== quadOf(t) && toQuad(t.key, v);
       if (id === 'det-p') { const n = v ? +v : null; if (n === t.p) return false;

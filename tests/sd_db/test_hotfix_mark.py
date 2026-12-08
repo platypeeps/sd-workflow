@@ -60,6 +60,14 @@ class TheSuperMark(Case):
         self.assertEqual(json.loads(state["item"]["fields"]), {"area": "home", "hotfix": "super"})
         self.assertEqual(state["notes"][-1]["body"], f"Hotfix super by operator: the hub is pinned at {self.PIN}")
         again = edit_item(self.db, item, {"hotfix": "super"}, who="operator", pinned=self.PIN)
-        self.assertEqual(again["revision"], state["revision"], "a second pin of a super item writes nothing")
+        self.assertEqual(again["revision"], state["revision"], "a second pin at the same commit writes nothing")
+        moved = edit_item(self.db, item, {"hotfix": "super"}, who="operator", pinned="b" * 40)
+        self.assertEqual(moved["notes"][-1]["body"], f"Hotfix super by operator: the hub is pinned at {'b' * 40}",
+                         "a pin of a super item at another commit names that commit")
+        self.assertEqual(item_hotfix(moved["item"]), "super")
+        back = edit_item(self.db, item, {"hotfix": "super"}, who="operator", pinned=self.PIN)
+        self.assertEqual(back["notes"][-1]["body"], f"Hotfix super by operator: the hub is pinned at {self.PIN}",
+                         "the newest note names the commit the hub is at")
+        self.assertEqual(len(back["notes"]), len(moved["notes"]) + 1)
         cleared = edit_item(self.db, item, {"hotfix": "off"}, who="operator")
         self.assertIsNone(item_hotfix(cleared["item"]))

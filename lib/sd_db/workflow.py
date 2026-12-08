@@ -89,6 +89,8 @@ HOTFIX_MARKS = ("hot", "super")
 HOTFIX_VALUES = (*HOTFIX_MARKS, "off")
 SUPER_BY_PIN = ("super-hotfix is set by `sd-ship hotfix pin --item N`, which checks the head's review and gate, "
                 "then pins the hub to it; mark the item hot here")
+#: How a super mark's note ends, before the commit `sd-ship hotfix pin` moved the hub to.
+PINNED_AT = ": the hub is pinned at "
 #: A full commit sha, as `sd-ship hotfix pin` names the commit it pinned.
 PIN_SHA = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 #: `blocked_by`, the items an item waits on (pack sd:9570), kept as
@@ -864,7 +866,7 @@ def edit_item(
             if fields:
                 lines.append(f"Updated {', '.join(fields)} by {who}")
             if hotfix_line is not None:
-                lines.append(hotfix_line + (f": the hub is pinned at {pinned}" if pinned else ""))
+                lines.append(hotfix_line + (f"{PINNED_AT}{pinned}" if pinned else ""))
                 _replace_lane_entries(connection, item)
             if waits is not None:
                 lines.append(waits)
@@ -873,6 +875,9 @@ def edit_item(
                 if contradiction := queue_contradiction(connection):
                     raise WorkflowError(f"item {item} cannot wait on that: {contradiction}")
             add_note(connection, item, "comment", "\n".join(lines), session=who)
+        elif pinned and hotfix_line is None and _last_pin(state["notes"]) != pinned:
+            # A super item pinned again, at another commit or after its pin returned: the note names this commit.
+            add_note(connection, item, "comment", f"Hotfix super by {who}{PINNED_AT}{pinned}", session=who)
         return item_state(connection, item)
 
 
@@ -983,6 +988,15 @@ def _urgent(item: int, row: Any, values: dict) -> tuple[dict, bool]:
         del fields[URGENT]
     values["fields"] = json.dumps(fields, sort_keys=True) if fields else None
     return values, True
+
+
+def _last_pin(notes: list) -> str | None:
+    """The commit the newest pin note names (`PINNED_AT`), or None when no note names one."""
+    for note in reversed(notes):
+        for line in reversed(str(note["body"] or "").splitlines()):
+            if PINNED_AT in line:
+                return line.rpartition(PINNED_AT)[2]
+    return None
 
 
 def _hotfix(item: int, row: Any, values: dict, *, who: str,
