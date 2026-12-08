@@ -3353,6 +3353,20 @@ def coded(answer: dict[str, Any]) -> dict[str, str]:
     return {"code": code} if isinstance(code, str) and code else {}
 
 
+def reviewers_named(answer: dict[str, Any]) -> dict[str, list[str]]:
+    """`{"reviewers": [...]}` when `sd-ship` held a merge for approval: the names it asked, which Queue shows
+    (sd:12463); the text entries only, each cut, at most `REVIEWERS_KEPT`. `{}` for any other answer."""
+    named = answer.get("reviewers")
+    if blocker_code(answer) != "approval_required" or not isinstance(named, list):
+        return {}
+    return {"reviewers": [" ".join(name.split())[:100] for name in named
+                          if isinstance(name, str) and name.strip()][:REVIEWERS_KEPT]}
+
+
+#: The most reviewer names a held merge's entry keeps (`reviewers_named`).
+REVIEWERS_KEPT = 20
+
+
 def delivery_held(answer: dict[str, Any]) -> dict[str, Any]:
     """The fields that keep a merge `sd-ship` answered with its delivery pending from reading complete.
 
@@ -3461,7 +3475,8 @@ def merge_step(entry: dict[str, Any], worktree: pathlib.Path, ship: Ship, head: 
         # The blocker code stays, as `left_stop`'s does: Queue and Metrics read it (pack sd:9303).
         return {**fields, "status": "failed", "step": "merge", "phase": merged.get("phase"),
                 "reason": str(merged.get("error") or merged.get("code") or "merge did not confirm")[:REASON_CHARS],
-                **({"hub_fault": True} if answered_hub_fault(merged) else {}), **coded(merged)}
+                **({"hub_fault": True} if answered_hub_fault(merged) else {}), **coded(merged),
+                **reviewers_named(merged)}
     return {**fields, "status": "merged", "merge_commit": merged.get("merge_commit"), **delivery_held(merged)}
 
 

@@ -12907,6 +12907,17 @@ class FailureNotes(SharedQueue):
         self.assertEqual(self.lane_notes(), [(1, "Lane failed in merge at head-1: the merge was refused; "
                                                  f"full text: {entry['merge_log']}")])
 
+    def test_a_merge_held_for_approval_keeps_the_reviewers_it_names(self) -> None:
+        """sd:12463: Queue names the reviewers a held merge waits on; the entry keeps `sd-ship`'s list, its text
+        entries only, and none for any other refusal."""
+        sd_lane.enqueue_entry(self.feature, 1, "fix: one", self.body, self.environ, manual=True, claim="deliver")
+        self.answers[(1, "merge")] = {"ok": False, "phase": "merging", "error": "waits on review: 0 approve it",
+                                      "reviewers": ["@reviewer-a", "team core", 7],
+                                      "workflow": {"blocker": {"code": "approval_required"}}}
+        sd_lane.run_lane(self.repo, self.environ, self.ship)
+        [entry] = self.entries()
+        self.assertEqual((entry["code"], entry["reviewers"]), ("approval_required", ["@reviewer-a", "team core"]))
+
     def merge_answers(self, *answers: dict) -> list[float]:
         """`sd-ship merge` answers `answers` in turn, then merges; the pauses the lane took between them."""
         queued, pauses = list(answers), []

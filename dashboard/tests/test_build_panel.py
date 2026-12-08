@@ -1138,6 +1138,22 @@ class LaneFix(Fixture):
                     build.lane_fix(self.connection, run["id"], "fix the lane's blocker", who="operator")
                 self.split_stays(run, rider, f"e-failed-{lead}")
 
+    def test_fix_refuses_a_bundle_whose_split_member_already_merged(self):
+        """Lane review at d19efe89 (sd:12472): a member split by hand whose own entry merged, its item done, left
+        the bundle as surely as one whose entry is live, and the bundle's branch still holds its commits. Fix and a
+        conflict rebuild skipped it, so they resent the lead on that branch while `split_left` built it fresh."""
+        lead, rider, left = items = [self.ready(), self.ready(), self.ready()]
+        run = self.lane_failed(items, ident=f"e-failed-{lead}")
+        self.hand_entry(f"e-split-{rider}", rider, f"lead/sd-{rider}", "merged")
+        transition(self.connection, rider, "done", who="operator", reason=f"merged on lead/sd-{rider}")
+        self.assertEqual(build.split_left(self.connection, left), run["branch"])
+        state = builds.lane_fix_state(self.connection, run["branch"])
+        self.assertEqual((state["allowed"], state["reason"]), (False, self.split_refusal(rider, run)))
+        with self.assertRaisesRegex(build.BuildRefused, re.escape(self.split_refusal(rider, run))):
+            build.lane_fix(self.connection, run["id"], "fix the lane's blocker", who="operator")
+        self.assertEqual(self.queued(), 0)
+        self.assertEqual(self.lane_entry(f"e-failed-{lead}")["status"], "failed")
+
     def test_a_press_of_a_member_whose_lead_split_entry_failed_builds_it_alone(self):
         """Lead review of sd:12374, class pass: the split read its lead's live entry only. Once the lead's own
         entry failed, waiting on its Retry, the member left behind was no longer split off: without a finding the
