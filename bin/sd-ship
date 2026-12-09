@@ -875,7 +875,7 @@ class Ship(SharedReview):
         """
         if self.branch == self.checkout_branch:
             return current_head(self.root)
-        git(self.root, "fetch", "--no-tags", self.head_repo()[0], f"refs/heads/{self.branch}")
+        git(self.root, "fetch", "--no-tags", self.head_target(), f"refs/heads/{self.branch}")
         return git(self.root, "rev-parse", "FETCH_HEAD")
 
     def acceptance(self) -> dict | None:
@@ -1382,6 +1382,39 @@ class Ship(SharedReview):
             self._head_repo = self.fork_remote() if via == "fork" else ("origin", self.repository)
         return self._head_repo
 
+    def head_target(self) -> str:
+        """What git is given to push, lease and fetch the branch: `origin`, or the fork's checked URL.
+
+        The URL is checked against git's rewrite rules now, at each use: a rule added since discovery,
+        minutes of review ago, would send it elsewhere (sd:12074 review).
+        """
+        target = self.head_repo()[0]
+        if target != "origin":
+            self.refuse_rewritten(target)
+        return target
+
+    def refuse_rewritten(self, url: str) -> None:
+        """Refuse `url` when a `url.<base>.insteadOf` or `pushInsteadOf` rule would send it elsewhere.
+
+        Git applies both to a URL it is handed, by prefix, and `pushInsteadOf` even where the remote's
+        explicit push URL was exempt: the repository reached would not be the one GitHub answered for.
+        A rules read that fails refuses too: unread rules are not no rules.
+        """
+        read = subprocess.run(["git", "config", "-z", "--get-regexp", r"^url\..*\.(insteadof|pushinsteadof)$"],
+                              cwd=self.root, capture_output=True, text=True, check=False)
+        if read.returncode not in (0, 1):  # 1: no such rule
+            raise Refusal(f"git's URL rewrite rules were not read ({read.stderr.strip()[-200:]}), so where a push "
+                          "to the fork goes is unknown; nothing was pushed", code="fork_remote", boundary="runtime",
+                          state="retryable_failure", next_action="Check `git config --list`, then prepare again.")
+        rules = [entry.partition("\n") for entry in read.stdout.split("\0") if entry]
+        hit = [key for key, _, prefix in rules if prefix and url.startswith(prefix)]
+        if hit:
+            raise Refusal(f"git would rewrite the fork's URL {url} ({', '.join(hit)}), so the push would not reach "
+                          "the repository GitHub answered for; nothing was pushed", code="fork_remote",
+                          boundary="policy", state="operator_decision",
+                          next_action="Remove the rule, or give the fork's remote one push URL no rule rewrites, "
+                                      "then prepare again.")
+
     def fork_remote(self) -> tuple[str, str]:
         """The push URL and repository of the one remote that is a fork of this one the token may push to.
 
@@ -1417,6 +1450,7 @@ class Ship(SharedReview):
                           "nothing was pushed", code="fork_remote", boundary="policy", state="operator_decision",
                           next_action=f"Fork {self.repository} on GitHub, keep one git remote for it, "
                                       "with one push URL (git remote add fork <url>), then prepare again.")
+        self.refuse_rewritten(found[0][1])  # before the review; `head_target` reads the rules again at each use
         return found[0][1], found[0][2]
 
     def open_pull_number(self) -> int | None:
@@ -2542,8 +2576,8 @@ class Ship(SharedReview):
             raise Refusal("HEAD moved before push")
         lease = self.lease(head, pushed_from) if rebase else []
         self.save(phase="push_dispatch", head=head, **self.opened_at(head))
-        remote, fork = self.head_repo()
-        git(self.root, "push", *lease, remote, f"{head}:refs/heads/{self.branch}")
+        fork = self.head_repo()[1]
+        git(self.root, "push", *lease, self.head_target(), f"{head}:refs/heads/{self.branch}")
         if current_head(self.root) != head:
             raise Refusal("HEAD moved during push; remote still contains only the reviewed commit")
         # Only an open pull request binds. A merged or closed one that once
@@ -3703,7 +3737,7 @@ class Ship(SharedReview):
         A rebase rewrites the pushed branch, so the push replaces it; the lease refuses anything pushed
         between this read and the push, and a remote head this checkout never held refuses here.
         """
-        name = self.head_repo()[0]
+        name = self.head_target()
         listed = git(self.root, "ls-remote", name, f"refs/heads/{self.branch}").split()
         remote = listed[0] if listed else ""
         # Each reviewed head was this checkout's, a review `--restart-review` set aside too.

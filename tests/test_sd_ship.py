@@ -2569,6 +2569,30 @@ roles:
         self.assertEqual(self.remote.rev_parse("topic"), before)
         self.assertEqual(self.remote.pull_requests, {})
         _git(self.root, "config", "--unset-all", "remote.fork.pushurl")
+        # A rewrite rule sends the checked URL elsewhere when git uses it (sd:12074 review round 2).
+        mirror = self.directory / "mirror/repo.git"
+        _git(self.directory, "clone", "-q", "--bare", str(self.remote.path), str(mirror))
+        _git(self.root, "config", "remote.fork.pushurl", fork_url)
+        for rule in ("pushInsteadOf", "insteadOf"):
+            with self.subTest(rule=rule):
+                key = f"url.{mirror.parent}/.{rule}"
+                _git(self.root, "config", key, "https://github.com/operator/")
+                with self.assertRaises(ship.Refusal) as caught:
+                    self.prepare()
+                _git(self.root, "config", "--unset-all", key)
+                self.assertEqual(caught.exception.workflow["blocker"]["code"], "fork_remote")
+                self.assertEqual(_git(mirror, "rev-parse", "topic"), before)
+                self.assertEqual(self.remote.pull_requests, {})
+        # A rule written after discovery, while the review runs, is read again at the push.
+        key = f"url.{mirror.parent}/.pushInsteadOf"
+        with patch.object(ship.Ship, "check_review", side_effect=lambda _head: _git(
+                self.root, "config", key, "https://github.com/operator/")), \
+                self.assertRaises(ship.Refusal) as caught:
+            self.prepare()
+        _git(self.root, "config", "--unset-all", key)
+        self.assertEqual(caught.exception.workflow["blocker"]["code"], "fork_remote")
+        self.assertEqual(_git(mirror, "rev-parse", "topic"), before)
+        _git(self.root, "config", "--unset-all", "remote.fork.pushurl")
         self.assertEqual(self.prepare()["phase"], "ready_to_send")
         self.assertEqual(_git(fork, "rev-parse", "topic"), head)
         self.assertEqual(self.remote.rev_parse("topic"), before)
