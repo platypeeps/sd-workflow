@@ -1569,6 +1569,49 @@ class SharedReview:
             self.restart_review(head)
         # A resumed review is on the hub now; what follows treats it as any recorded pass (sd:3340).
         self.resume_held(head)
+        undo = self.lead_history_restored()
+        try:
+            self.review_stored_history(head)
+        finally:
+            undo()
+
+    def lead_history_restored(self) -> Callable[[], None]:
+        """sd:12722. Put the passes a lead pass set aside back, in memory, for a post-cap `--additional-review-for`.
+
+        The request aggregates the active history, and a lead pass reused at
+        the cap left none. Only the last set-aside, only a lead's (a restart's
+        heads may be unreachable), and only while no pass is active. Nothing
+        is saved here: the reservation of the requested pass is the one write
+        that moves the history, so a request refused before it leaves the
+        head's `review_skipped` clearance as it was. The returned undo puts
+        the stored shape back unless that reservation was saved, and saves it
+        again when a write in between (a preflight diagnostic) stored the
+        restored one.
+        """
+        superseded = list(self.state.get("superseded_reviews") or [])
+        passes = superseded[-1].get("passes") if superseded and isinstance(superseded[-1], dict) else None
+        if (getattr(self.args, "additional_review_for", None) is None or self.history.native(self.state)
+                or not isinstance(passes, list) or not passes or "lead_review_head" not in superseded[-1]
+                or self.history.spent(self.state) < AUTOMATIC_CODE_REVIEW_PASSES):
+            return lambda: None
+        keys = ("passes", "superseded_reviews", "review_skipped", "reviewed_head")
+        before, revision = {key: self.state.get(key, ABSENT) for key in keys}, self.revision
+        self.state.update(passes=list(passes), superseded_reviews=superseded[:-1], review_skipped=None,
+                          reviewed_head=None)
+
+        def undo() -> None:
+            if len(self.history.native(self.state)) > len(passes):
+                return  # the requested pass is reserved: the restored history is now the stored one
+            for key, value in before.items():
+                if value is ABSENT:
+                    self.state.pop(key, None)
+                else:
+                    self.state[key] = value
+            if self.revision != revision:
+                self.save()
+        return undo
+
+    def review_stored_history(self, head: str) -> None:
         passes = self.history.native(self.state)
         if not passes and (base := empty_branch_base(self.root, head)):
             print(f"sd-ship: {head[:12]} changes no file against {base[:12]}; local review skipped, no provider called",

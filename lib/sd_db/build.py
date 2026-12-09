@@ -1285,21 +1285,50 @@ def drop_plan(connection, item: int) -> dict:
     current = queue_state(connection, lead)
     last = current["run"]
     state = retry_state(connection, last, held=True) if last else {"allowed": False, "reason": "it never ran"}
-    if not state["allowed"]:
+    # A bundle whose lane entry failed ends `done` with its run `lane_failed`: it drops too, once that entry ended
+    # failed or skipped, and the writes hand it back as Fix does, so a lane Retry cannot merge the old branch
+    # (sd:12294). Read by key alone: the entry's body moves when the writes hand it back.
+    entry = None
+    if last and last["outcome"] == "lane_failed" and current["status"] == "done" and last["released_at"]:
+        try:
+            entry = _failed_entry(connection, last)[0]
+        except BuildRefused as refused:
+            raise BuildRefused(f"Drop refused: {refused}") from None
+    elif not state["allowed"]:
         raise BuildRefused(f"Drop refused: {state['reason']}")
+    # A lane entry on another branch holds the item's work (`held_elsewhere`, a hand split's own entry): that
+    # entry ships it, so a build of it alone would ship it twice (lead review of build/sd-3059).
+    if held_elsewhere(connection, item, last["branch"]):
+        raise BuildRefused(f"Drop refused: a lane entry on another branch holds sd:{item}'s work; let it end first")
     members = _members(connection, lead, current["status"])
+    # A lane-failed bundle's rows all stay `done`, whatever its items did since: a member taken to planning and
+    # back kept its row and replayed its old commits. Its members are the ones Fix sends back, in_progress and no
+    # newer build's (`_send_back_candidates`), the lead too, none a hand split moved to an entry of its own; and
+    # its lead when done, the way out of a bundle whose lead landed by hand (class pass of pack sd:12143). The lead
+    # takes the members' test: kept whatever it did since, it replayed its commits (lead review of build/sd-3059).
+    if entry is not None:
+        done_lead = _done(_under_parks(connection, reads.items_by_ids(connection, [current["item"]])),
+                          current["item"])
+        members = [member for member in members if done_lead and member["id"] == lead] + [
+            member for member in _send_back_candidates(connection, dict(last))
+            if not held_elsewhere(connection, member["item"], last["branch"])]
     # A done lead's own transition cancels its blocked row (`cancel_unwanted_blocked`) and leaves its members
     # blocked: the bundle ended blocked, so its members are the lead and the blocked rows. A cancelled member row
     # is not one: its item went to planning (and maybe back) after the run (lead review).
-    if current["status"] == "cancelled" and _done(reads.items_by_ids(connection, [current["item"]]), current["item"]):
+    if current["status"] == "cancelled" and _done(_under_parks(connection, reads.items_by_ids(
+            connection, [current["item"]])), current["item"]):
         # With no blocked row left, a cancelled member cannot say which way it went, so none is kept: the drop
         # refuses below and writes nothing.
         members = [member for member in members if member["id"] == lead] + _members(connection, lead, "blocked")
     if row["id"] not in {member["id"] for member in members}:
         raise BuildRefused(f"Drop refused: sd:{item} is not a {current['status']} member of build {lead}")
-    items = reads.items_by_ids(connection, [member["item"] for member in members])
+    # Each status under its park (sd:11275): a member parked from planning read `parked`, was kept, and the
+    # queue refused the drop on its park (class pass of pack sd:12143).
+    items = _under_parks(connection, reads.items_by_ids(connection, [member["item"] for member in members]))
+    # Nor is one a lane entry elsewhere holds kept, in any bundle: its commits ship with that entry.
     kept = [member for member in members if member["id"] != row["id"]
-            and (member["item"] not in items or items[member["item"]]["status"] not in UNBUILT)]
+            and (member["item"] not in items or items[member["item"]]["status"] not in UNBUILT)
+            and not held_elsewhere(connection, member["item"], last["branch"])]
     # As Retry: a done lead kept as the parent would not lead the claim, which would start a member's own branch
     # and skip the cherry-picked one (round 2). Dropping the lead itself is the way out.
     if row["id"] != lead and _done(items, current["item"]):
@@ -1354,14 +1383,24 @@ def drop_plan(connection, item: int) -> dict:
         "SELECT item FROM build WHERE (id = ? OR parent = ?) AND scope = ?", (lead, lead, SCOPE))]
     # The stored repo is a key (`~/...`); git needs the disk path, as `Supervisor` expands it (round 3).
     repo, work = paths.expand(last["repo"]), Path(last["work_path"])
-    states = reads.items_by_ids(connection, built)
+    states = _under_parks(connection, reads.items_by_ids(connection, built))
     return {"item": item, "build": row["id"], "lead": lead, "kept": kept, "run": last["id"],
             "aside": sorted(set(built) - {member["item"] for member in kept} | {item}), "built": sorted(set(built)),
             # A done member's commits stay aside only once the base delivers it (`sd_bundle_drop`, sd:10021);
             # so do a dropped done item's: a kept commit may need them (review of sd:10096).
             "done": sorted(one for one in set(built) - {member["item"] for member in kept}
                            if one in states and states[one]["status"] == "done"),
-            "revision": current["revision"], "repo": str(repo), "work": str(work), "branch": last["branch"]}
+            "revision": current["revision"], "repo": str(repo), "work": str(work), "branch": last["branch"],
+            "lane_entry": entry}
+
+
+def _failed_entry(connection, last: dict) -> tuple[str, dict]:
+    """The lane entry a `lane_failed` run's detail names, and its key, as Fix reads it: failed or skipped, or
+    cancelled, as closing a done lead cancels its entry (`writes.cancel_done_lane`), which a lane Retry may still
+    take at its head; one handed back already refuses (class pass of pack sd:12143)."""
+    named = LANE_ENTRY.match(last["detail"] or "")
+    return _lane_entry(connection, last["branch"], named.group(1) if named else None, actor="Drop",
+                       takes=("failed", "skipped", "cancelled"))
 
 
 def drop_reserve(connection, plan: dict) -> dict:
@@ -1395,6 +1434,9 @@ def drop_writes(connection, plan: dict, *, who: str, note: str, left: str) -> li
         if drop_plan(connection, plan["item"]) != {key: plan[key] for key in plan if key not in RESERVED_KEYS}:
             raise BuildRefused(f"Drop refused: build {plan['lead']} changed since the drop read it; drop again")
         stamp, lead, gone = clock(), plan["new_lead"], plan["build"]
+        if plan["lane_entry"]:
+            _hand_back(connection, *_failed_entry(connection, run(connection, plan["run"])), plan["run"], who=who,
+                       by="Drop", stamp=stamp)
         connection.execute("UPDATE build SET status = 'cancelled', ended = ?, result = ? WHERE id = ?",
                            (stamp, f"{ALONE}{who}: {DROPPED}{plan['run']}", gone))
         # The old rows stay in the ended run's bundle, cancelled out of it (`ALONE`) at the count of its last run,
@@ -1419,6 +1461,15 @@ def drop_writes(connection, plan: dict, *, who: str, note: str, left: str) -> li
             members.append({"id": int(cursor.lastrowid), "item": member["item"]})
         items = reads.items_by_ids(connection, [plan["item"], *(member["item"] for member in members)])
         how = DROP_HOW.format(item=plan["item"]) + plan["run"]
+        # A lane-failed bundle's items wait in_progress for Fix, where a blocked bundle's wait blocked (sd:12294).
+        # A run's park is lifted first, as `_queue_members` lifts it, so the status read is the one it left: read
+        # raw, a parked member stayed in_progress and the queue refused the drop (class pass of pack sd:12143).
+        for member in members if plan["lane_entry"] else ():
+            unpark(connection, member["item"])
+            if member["item"] in items and connection.execute(
+                    "SELECT status FROM item WHERE id = ?", (member["item"],)).fetchone()[0] == "in_progress":
+                transition(connection, member["item"], "ready", who=who, reason=how)
+        items = reads.items_by_ids(connection, list(items))
         queued = _queue_members(connection, members, items, lead=lead, who=who, finding=note, parked="",
                                 how=how, verb="Drop")
         # Each item the drop leaves off the kept branch ends ready, its old branch cleared, so the next build takes
@@ -1426,9 +1477,17 @@ def drop_writes(connection, plan: dict, *, who: str, note: str, left: str) -> li
         # branch names another build is that build's; a done one keeps its record. So is one a newer build or a
         # live teammate owns (`_ours`), whatever its branch field says (review of build/sd-1654).
         marks = ", ".join("?" for _ in plan["aside"])
+        # A member set aside whose question since the run's claim still waits on the operator parks, as Retry
+        # parks one (`_asked`, sd:10819): set ready and unparked, auto-pickup built it before the answer, as the
+        # enqueue had blocked it for that question (class pass of pack sd:12143).
+        questions = _asked(connection, [{"item": one} for one in plan["aside"] if one != plan["item"]],
+                       run(connection, plan["run"])["asked_since"])
         for row in connection.execute(f"SELECT id, status FROM item WHERE id IN ({marks}) "
                                       "AND branch = ? AND status != 'done'", (*plan["aside"], plan["branch"])).fetchall():
-            if row["id"] != plan["item"] and not _ours(connection, row["id"], plan["lead"]):
+            # One a lane entry on another branch holds is that entry's: left as it is (lead review of
+            # build/sd-3059), as one a newer build or a live teammate owns.
+            if row["id"] != plan["item"] and (not _ours(connection, row["id"], plan["lead"])
+                                              or held_elsewhere(connection, row["id"], plan["branch"])):
                 continue
             # A run's park is lifted to read the status it left, and set again from ready (sd:11275).
             lifted = unpark(connection, row["id"])
@@ -1437,7 +1496,11 @@ def drop_writes(connection, plan: dict, *, who: str, note: str, left: str) -> li
                 "SELECT status, fields FROM item WHERE id = ?", (row["id"],)).fetchone())
             if status in ("in_progress", "blocked"):
                 transition(connection, row["id"], "ready", who=who, reason=how)
-            if lifted and row["id"] != plan["item"]:
+            if row["id"] in questions:
+                park(connection, row["id"], ("ready",), stamp,
+                     f"Left its bundle in a {how}: its question note #{questions[row['id']]} waits on the operator; "
+                     "item parked; Unpark it, then Build it")
+            elif lifted and row["id"] != plan["item"]:
                 park(connection, row["id"], ("ready",), stamp)
             set_item_fields(connection, row["id"], branch=None)
         # A done lead leaves its bundle and nothing more: there is nothing left to build (pack sd:9863).
@@ -1600,6 +1663,10 @@ def queue_again(connection, items: list[int], *, who: str, finding: str = "",
         # sees the status its run left (sd:11275); a park by hand stays, and the Build's check refuses it.
         for item in items:
             unpark(connection, item)
+        # A pressed member moved to another repository leaves its bundle before any read below, so each of them
+        # (`_retry_row`, `_part`, `retry`) reads one bundle, not the press's and the Retry's (review of build/sd-3336).
+        for item in items:
+            _leave_moved(connection, item, who=who)
         leads, fixes, fresh = [], [], []
         held: set[int] = set()
         # Left behind by a hand split of a lane-failed bundle, each with that bundle's branch (sd:12374).
@@ -1676,11 +1743,18 @@ def queue_again(connection, items: list[int], *, who: str, finding: str = "",
                     # A removed repository's run (sd:2581) has no old work to resume: Retry refuses it, so a fresh
                     # Build (lane review of sd:12519).
                     and not _detached(state["run"])
+                    # The pressed item or the lead moved to another repository since: the claim refuses the old
+                    # work, so a fresh Build where it reads now (sd:13070). A moved member the press does not name
+                    # leaves the bundle at the claim, so Retry stands (review of build/sd-3336).
+                    and _in_work_repo(connection, lead, state["status"], retry=item, named=True)
                     and not _undesigned(connection, item)
                     # A lead with a newer build (its design run queued its code row) owns the lead; Retry
                     # refuses, so the member builds fresh (lead review of build/sd-2933).
                     and _current(connection, {"id": lead, "item": state["item"]})
-                    and not (_unbuilt(lead_items := reads.items_by_ids(connection, [state["item"]]), state["item"])
+                    # Under its park (sd:11275), as Retry reads it: a lead parked from planning routed the
+                    # member into a Retry that refused it (class pass of pack sd:12143).
+                    and not (_unbuilt(lead_items := _under_parks(connection, reads.items_by_ids(
+                                 connection, [state["item"]])), state["item"])
                              and not (state["item"] in items and lead_items[state["item"]]["status"] == "planning"))):
                 leads += [] if lead in leads else [lead]
             else:
@@ -1908,6 +1982,42 @@ def _reads(connection, member: dict) -> bool:
     return member["id"] in (rows[0]["id"], (_past_cancel(rows) or rows[0])["id"])
 
 
+def _leave_moved(connection, item: int, *, who: str) -> None:
+    """A pressed bundle member whose item moved to another repository, its lead still where the bundle's work is,
+    leaves that bundle (as the claim drops one, `ALONE` with `LEFT_OUT`): its Build is fresh where it
+    reads now, and a Retry of the rest in the same press no longer takes it, which queued it twice and refused the
+    press (class pass, review of build/sd-3336). The row is the one Build reads (`_reads`). Not a bundle that
+    never ran, one in the lane or one whose lane entry failed (Fix's), nor a member Retry frees itself (`_inside`,
+    which `_in_work_repo` reads). A refusal later in the press rolls it back."""
+    rows = connection.execute("SELECT id, item, parent, status, run_count FROM build WHERE item = ? AND scope = ? "
+                              "ORDER BY id DESC", (item, SCOPE)).fetchall()
+    row = (_past_cancel(rows) or rows[0]) if rows else None
+    if row is None or row["parent"] is None or row["status"] not in AGAIN or _alone(connection, row["id"]):
+        return
+    state = queue_state(connection, row["parent"])
+    last = state["run"]
+    repo = connection.execute("SELECT repo FROM item WHERE id = ?", (item,)).fetchone()["repo"]
+    if (state["status"] != row["status"] or last is None or last["outcome"] in (None, "lane_failed")
+            or _detached(last) or repo is None):
+        return
+    lead = row["parent"]
+    if (_in_work_repo(connection, lead, state["status"], retry=state["item"], named=True)
+            and not _in_work_repo(connection, lead, state["status"], retry=item, named=True)):
+        _refuse_in_lane(connection, lead, [{"id": row["id"], "item": item}])
+        # The item keeps the status its fresh Build reads, and that Build's own checks: `_leave` set it ready,
+        # past its builder's unanswered question, a block by hand and held in_progress work (ruling round of
+        # build/sd-3336). Only its run's block lifts here, once answered, as the fresh Build lifts one: the row
+        # `_build_blocked` reads it from ends below.
+        status = connection.execute("SELECT status FROM item WHERE id = ?", (item,)).fetchone()["status"]
+        if status == "blocked" and (since := _build_blocked(connection, item)) is not None:
+            _answered(connection, item, since)
+            transition(connection, item, "ready", who=who, reason="Build after its bundle ended")
+        connection.execute("UPDATE build SET status = 'cancelled', ended = ?, result = ? WHERE id = ?",
+                           (clock(), f"{ALONE}{who}: {LEFT_OUT}{last['id']}", row["id"]))
+        add_note(connection, item, "comment", f"Build {row['id']} left its bundle: its item moved to {repo}, away "
+                                              "from its bundle's work; it builds fresh there")
+
+
 def _retry_row(connection, item: int, selected: Collection[int] = ()):
     """The build `sd builds build` reads for `item`: its newest that ran, past newer ones that
     never ran (cancelled or blocked before a claim), when the newest was cancelled before it ran: the bundle that
@@ -1921,6 +2031,7 @@ def _retry_row(connection, item: int, selected: Collection[int] = ()):
     # Only a bundle Retry can take: every member it would queue owns its item (`_current`), or Retry refuses the
     # whole Build and Build reads a fresh one instead (class pass, review round 7); and every member in the
     # work's repository (`_in_work_repo`), or the claim refuses it and every later press reads it again (round 14).
+    # Of those, the lead and the pressed item, as the press's Retry reads it (`named`, review of build/sd-3336).
     if ran is not None and ran["status"] in AGAIN and not _alone(connection, ran["id"]):
         lead: int = ran["parent"] or ran["id"]
         # Its claim routes where its last run ran, which holds its worktree: not a bundle a satellite ran whose
@@ -1928,7 +2039,7 @@ def _retry_row(connection, item: int, selected: Collection[int] = ()):
         # beat recovery (pack sd:9964).
         host = connection.execute(_REPO, (ran["item"],)).fetchone()["lane_host"]
         if (queue_state(connection, lead)["status"] == ran["status"]
-                and _in_work_repo(connection, lead, ran["status"], retry=item)
+                and _in_work_repo(connection, lead, ran["status"], retry=item, named=True)
                 and _resumes(connection, host, lead)
                 and _retry_takes(connection, lead, ran["status"], selected)):
             return ran
@@ -3612,14 +3723,16 @@ def _stranded(connection, row) -> bool:
             and not _home(connection, lane_of(connection, row["lane_host"]), lead))
 
 
-def _in_work_repo(connection, lead: int, status: str, *, retry: int | None = None) -> bool:
+def _in_work_repo(connection, lead: int, status: str, *, retry: int | None = None, named: bool = False) -> bool:
     """Whether the claim resumes build `lead`'s bundle in `status` where its work is: every member's item reads the
     repository of that work (`_work_repo`), as the claim checks, which refuses the lead or drops the member
     otherwise. The rule each resume selector shares, Build by item's and recovery's (class pass, review round 15).
     With `retry`, only the members Retry keeps (`_inside`): one that waits on a bundle item leaves parked, and
     with a member the lead waits on, those leave to build fresh and none resumes (sd:10086). `retry` is the item
     Builds, checked too when Retry would park it: that Retry queues the lead and leaves the selected item
-    unbuilt (review of sd:10086). The check reads what Retry resumes on the branch, nothing else (class pass)."""
+    unbuilt (review of sd:10086). The check reads what Retry resumes on the branch, nothing else (class pass).
+    `named`, a press's Retry, reads of those only the lead and `retry`, the two the claim refuses when moved: any
+    other moved member leaves the bundle at the claim (review of build/sd-3336)."""
     row = connection.execute("SELECT id, item, parent FROM build WHERE id = ?", (lead,)).fetchone()
     home = _work_repo(connection, row)
     if home is None:
@@ -3634,6 +3747,8 @@ def _in_work_repo(connection, lead: int, status: str, *, retry: int | None = Non
         members = [member for member in members if member["item"] == retry and member["id"] != lead
                    and member not in ahead] if ahead else [
                        member for member in members if member["item"] == retry or member not in behind]
+        if named:
+            members = [member for member in members if member["item"] == retry or member["id"] == lead]
     repos = [connection.execute("SELECT repo FROM item WHERE id = ?", (member["item"],)).fetchone()["repo"]
              for member in members]
     return all(repo is not None and paths.same(home, repo) for repo in repos)
@@ -4587,14 +4702,17 @@ def _lane_holds(connection, branch: str | None) -> str | None:
     return None
 
 
-def _lane_entry(connection, branch: str, ident: str | None = None, *, actor: str = "Fix") -> tuple[str, dict]:
+def _lane_entry(connection, branch: str, ident: str | None = None, *, actor: str = "Fix",
+                takes: tuple[str, ...] = ("failed", "skipped")) -> tuple[str, dict]:
     """The newest lane entry on `branch`, by the order the hub took them (`sd_lane.enqueue_order`), and its key, when
     it ended `failed` or `skipped`. Any other end is `BuildRefused`: pending or running is the lane's again (a Retry),
     and none read or one unreadable is unknown, never a failure to hand back (round 1 of pack sd:8584).
 
     With `ident`, the entry the watch read, only its repository's lane is read: its key names that repository, and an
     unreadable row in another repository's lane is not this branch's (pack sd:8615). Fix passes the one its run's
-    detail names (pack sd:8636). Each refusal names `actor`, the step that reads it: Fix, or the rebuild."""
+    detail names (pack sd:8636). Each refusal names `actor`, the step that reads it: Fix, or the rebuild.
+    `takes` names the ends it takes; Drop adds `cancelled`, which a lane Retry may still take, but never one
+    handed back already (class pass of pack sd:12143)."""
     ranges = [reads.LANE_KEYS]
     if ident is not None:
         suffix = f":{ident}"
@@ -4623,8 +4741,11 @@ def _lane_entry(connection, branch: str, ident: str | None = None, *, actor: str
     _, key, entry = max(found, key=lambda each: each[0])
     if entry.get("status") in ("pending", "running"):
         raise BuildRefused(f"the lane holds branch {branch} again ({entry['status']}); {actor} waits until it ends")
-    if entry.get("status") not in ("failed", "skipped"):
+    if entry.get("status") not in takes:
         raise BuildRefused(f"branch {branch}'s newest lane entry is {entry.get('status')}; {actor} takes a failed one")
+    if entry.get("handed_back"):
+        raise BuildRefused(f"branch {branch}'s newest lane entry was handed back to its builder already; {actor} "
+                           "writes nothing")
     return key, entry
 
 
