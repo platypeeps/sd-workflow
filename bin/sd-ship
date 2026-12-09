@@ -34,6 +34,7 @@ import sd_local_gate
 import sd_ship_body
 import sd_ship_dispositions as sd_ship_dispositions
 import sd_ship_hold
+import sd_ship_hotfix
 import sd_ship_jenkins
 import sd_ship_squash
 from sd_ship_bindings import binding_manifest, review_binding
@@ -1457,7 +1458,7 @@ class Ship(SharedReview):
     def open_pull_number(self) -> int | None:
         """The one open pull request from this branch of the head repository, or None."""
         fork = self.head_repo()[1]
-        pulls = self.api.pages(f"{self.api.prefix}/pulls?state=open&head={quote_branch(fork, self.branch)}")
+        pulls = self.api.pages(f"{self.api.prefix}/pulls?state=all&head={quote_branch(fork, self.branch)}")
         numbers = [pull.get("number") for pull in pulls
                    if pull.get("state") == "open" and pull.get("head", {}).get("ref") == self.branch
                    and str(pull.get("head", {}).get("repo", {}).get("full_name", "")).lower() == fork]
@@ -3987,6 +3988,54 @@ class Ship(SharedReview):
         return self.result("ready_to_send", merged=False, observed_only=True, verified=False,
                            remote_state=pull.get("state"), receipt=self.receipt_view())
 
+    def drop_closed(self) -> bool:
+        """Drop an idle old-shape item receipt once every pull request from its branch is closed for good (sd:12323).
+
+        Clean break 2 deletes the readers such a receipt needs. Reconcile
+        runs this under the ship lock on its writer; observe stays read-only
+        (triage 2026-12-07). It acts on this call's own GitHub reads, never a
+        stored one: a reading kept for the nightly prune let a reopened pull
+        request lose its receipt. The receipt sat `STALE_KEY_AGE`, and every
+        pull request from the branch, the receipt's own and any replacement
+        that would bind it at its next prepare (`matching("open")`), reads
+        closed, unmerged, by a `closed_at` older than that: any one open,
+        merged, closed since or of no readable time keeps it, as one may
+        still reopen. A merged one is reconcile's to record, and a no-item
+        record is not a receipt.
+        """
+        sd_lib.import_sd_db()  # main() resolved it already; this keeps the gateway's order visible here
+        from sd_db import retention
+
+        # Only the `reconcile` verb drops: prepare and merge call `reconcile()` to record a merge, and a
+        # merge dispatched or a train joined is in flight (review of build/sd-3206, bin/sd-ship:3876).
+        if (self.args.command != "reconcile" or self.state.get("phase") in ("merged", "merge_dispatch")
+                or self.state.get("train_commit")):
+            return False
+        reference = self.state.get("pull_request") or self.state.get("opened_pull_request")
+        if not reference or not self.key.startswith("ship:") or not self.store.old_shape(self.state):
+            return False
+        cutoff = datetime.now(timezone.utc) - retention.STALE_KEY_AGE
+
+        def gone(pull: object) -> bool:
+            if not isinstance(pull, dict) or pull.get("state") != "closed" or pull.get("merged") \
+                    or pull.get("merged_at") is not None:
+                return False
+            closed_at = pull.get("closed_at")
+            try:
+                closed = datetime.fromisoformat(closed_at.replace("Z", "+00:00")) if isinstance(closed_at, str) else None
+            except ValueError:
+                return False
+            return closed is not None and closed.tzinfo is not None and closed < cutoff
+
+        pull = self.api.pull(reference["number"])
+        if str(pull.get("html_url", "")).lower() != reference["url"] or not gone(pull):
+            return False
+        # Every state, not only open: a replacement closed this month can still reopen (triage 2026-12-07).
+        pulls = self.api.pages(f"{self.api.prefix}/pulls?state=all&head={quote_branch(self.repository, self.branch)}")
+        if not all(gone(other) for other in pulls):
+            return False
+        return self.store.drop_idle(self.connection, self.key, self.revision, before=cutoff.isoformat(timespec="seconds"))
+
     def observe_command(self) -> str:
         """The command that prints this identity's ship receipt."""
         selector = f"--no-item --review-id {self.args.review_id}" if self.args.no_item else f"--item {self.args.item}"
@@ -4031,6 +4080,8 @@ class Ship(SharedReview):
         return reference, pull, commit
 
     def reconcile(self) -> dict:
+        if self.drop_closed():
+            return self.result("dropped", merged=False, receipt=self.receipt_view())
         reference, pull, commit = self.merged_pull()
         # The merged pull request's own base decides (`merged_pull` checked it is the prepared one): a policy
         # changed since the merge must not strand its delivery (sd:12894).
@@ -4558,6 +4609,13 @@ def parser():
     body.add_argument("--pr", type=int, metavar="N",
                       help="lint pull request N: without --body-file its live body is read")
     body.add_argument("--json", action="store_true")
+    hotfix = commands.add_parser("hotfix", help="the super-hotfix's hub pin (sd:12912)")
+    pinning = hotfix.add_subparsers(dest="verb", required=True).add_parser(
+        "pin", help="in the item's worktree: check the head's branch review and gate, pin the hub's pack to the "
+                    "head through repo-sync.sh refresh --to, then mark the item super")
+    pinning.add_argument("--item", type=int, required=True, help="the open item the branch delivers")
+    pinning.add_argument("--database", type=pathlib.Path, help="the workflow database (default: this machine's)")
+    pinning.set_defaults(json=True)  # it answers in JSON alone
     for name in ("prepare", "merge", "reconcile", "observe"):
         action = commands.add_parser(name)
         identity_flags(action, closes=name == "prepare")
@@ -5081,6 +5139,8 @@ def main(argv=None) -> int:
         print(json.dumps(failure(args.command, Refusal(f"install matching sd_db: {error}", code="library_incompatible",
                          boundary="runtime", state="operator_decision", next_action="Install the matching sd_db library, then retry."))))
         return 3
+    if args.command == "hotfix":
+        return hotfix_command(args, Patient, connect, default_path, (WorkflowError, SdDbError))
     try:
         root = sd_lib.repo_root(None)
         unmanaged = github_only(root, args)
@@ -5099,6 +5159,22 @@ def main(argv=None) -> int:
         if is_hub_fault(error, BUILD_FAULTS):
             hand_over_gate()
     print(json.dumps(result, indent=2, sort_keys=True) if args.json else result)
+    return 0 if result["ok"] else 3
+
+
+def hotfix_command(args, patient, connect, default_path, faults: tuple) -> int:
+    """`sd-ship hotfix pin` (sd:12912): the prerequisites, the hub pin and the super mark, as JSON."""
+    try:
+        database = args.database or default_path()
+        connection = patient(connect(database, write=True))
+        try:
+            result = sd_ship_hotfix.pin(connection, args.item, database)
+        finally:
+            connection.close()
+    except (Refusal, *faults, sd_lib.ConfigError, OSError, sqlite3.Error, ValueError,
+            subprocess.SubprocessError) as error:
+        result = failure(args.command, error)
+    print(json.dumps(result, indent=2, sort_keys=True))
     return 0 if result["ok"] else 3
 
 
