@@ -31,6 +31,7 @@ import sd_gate_receipts
 import sd_lane
 import sd_lib
 import sd_local_gate
+import sd_protection
 import sd_ship_body
 import sd_ship_dispositions as sd_ship_dispositions
 import sd_ship_hold
@@ -2373,7 +2374,8 @@ class Ship(SharedReview):
         base = self.base_branch(metadata)
         if not base or self.branch in (base, metadata.get("default_branch")):
             raise Refusal("prepare requires a feature branch distinct from the remote default and the base")
-        if self.merges_here():  # before review, not at merge, and before a catch-up commits (sd:12251)
+        merges_here = self.merges_here()
+        if merges_here:  # before review, not at merge, and before a catch-up commits (sd:12251)
             method_disabled(metadata, self.merge_method())
         # A fetch updates only this clone's remote refs; never merge or rebase
         # an operator's checkout implicitly to make a check pass.
@@ -2384,6 +2386,8 @@ class Ship(SharedReview):
         if default and default != base:
             git(self.root, "fetch", "--no-tags", "origin", f"refs/heads/{default}:refs/remotes/origin/{default}")
         git(self.root, "symbolic-ref", "refs/remotes/origin/HEAD", f"refs/remotes/origin/{default or base}")
+        if merges_here:
+            self.refuse_unlandable(base, head)
         # Under rebase each commit lands as it is: `rebase_branch` below
         # catches up by rebasing, never by a merge commit (sd:6790).
         rebase = self.merge_method() == "rebase"
@@ -3659,6 +3663,36 @@ class Ship(SharedReview):
                           state="operator_decision",
                           next_action=f"Fetch origin/{self.branch}, bring its commits in, then run prepare again.")
         return [f"--force-with-lease=refs/heads/{self.branch}:{remote}"]
+
+    def refuse_unlandable(self, base: str, head: str) -> None:
+        """Refuse before review or push when the base's rulesets cannot land this policy's method (sd:12997).
+
+        Merge reads the same rules again (`merge_rules`); this is the early answer. A rules read that
+        fails is named on stderr and leaves the answer to merge, whose gate refuses an unread one.
+        """
+        read = self.api.rulesets_observed(base)
+        if read["error"]:
+            print(f"sd-ship: {base}'s rulesets were not read before the push: {read['error']}; "
+                  "merge reads them again", file=sys.stderr)
+            return
+        methods, linear = sd_protection.landing_rules(read["rules"], read["rulesets"])
+        method = self.merge_method()
+        if linear and method == "merge" and methods is None:
+            methods = ["rebase", "squash"]  # linear history refuses a merge commit on the base
+        if methods is None or method in methods:
+            return
+        merges = git(self.root, "rev-list", "--merges", f"refs/remotes/origin/{base}..{head}").split()
+        held = (f"; {self.branch} holds {len(merges)} merge commit{'s' if len(merges) != 1 else ''}, "
+                f"which a rebase merge cannot land" if merges and "rebase" in methods else "")
+        recipe = (f", or make the branch one commit: git reset --keep $(git commit-tree HEAD^{{tree}} "
+                  f"-p origin/{base} -m '<title>')" if held else "")
+        raise Refusal(f"the {base} ruleset allows only {', '.join(methods) or 'no'} merge methods"
+                      f"{' and requires linear history' if linear else ''}, and this repository's policy merges "
+                      f"by {method}{held}; nothing was pushed",
+                      code="policy_merge_method", boundary="policy", state="operator_decision",
+                      next_action=f"Declare a merge_method the ruleset allows with `sd-db repo declare <path> policy`"
+                                  f"{recipe}, then prepare again.",
+                      details={"method": method, "allowed": methods, "linear": linear, "merge_commits": merges})
 
     def merge_rules(self, base: str, number: int, head: str, protection: dict) -> None:
         """The base ruleset's merge methods, the repository's policy (sd:6715), then its Jenkins job (sd:6880)."""

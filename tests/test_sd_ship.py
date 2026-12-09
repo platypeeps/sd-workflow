@@ -11767,9 +11767,9 @@ class DeclaredGapCase(unittest.TestCase):
         self.commit({".github/workflows/tests.yml": self.TESTS, ".github/workflows/sd-review-route.yml": self.ROUTE})
         rules = self.gating_rules()
         rules[1]["parameters"]["allowed_merge_methods"] = ["merge", "rebase"]
+        self.green()  # prepared before the ruleset changed: prepare refuses it itself (sd:12997)
         self.double.rules = rules
         self.double.rulesets = {42: {"id": 42, "name": "main", "enforcement": "active", "bypass_actors": []}}
-        self.green()
         with self.assertRaisesRegex(ship.Refusal, r"allows only merge, rebase .*squash"):
             self.merge()
         self.assertEqual(self.puts(), 0)
@@ -11777,6 +11777,24 @@ class DeclaredGapCase(unittest.TestCase):
         result = self.merge()
         self.assertEqual(self.puts(), 1)
         self.assertEqual(result["protection"]["allowed_merge_methods"], ["rebase", "squash"])
+
+    def test_prepare_refuses_a_rebase_only_base_before_it_pushes(self):
+        """sd:12997. The base's ruleset allows only rebase and requires linear history; the policy squashes
+        and the branch holds a merge commit. Prepare refuses before its review or push, names the allowed
+        methods and the merge commit, and gives the one-commit recipe."""
+        rules = self.gating_rules() + [{"type": "required_linear_history", "ruleset_id": 42}]
+        rules[1]["parameters"]["allowed_merge_methods"] = ["rebase"]
+        self.double.rules = rules
+        self.double.rulesets = {42: {"id": 42, "name": "main", "enforcement": "active", "bypass_actors": []}}
+        merge = _git(self.root, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-p", "origin/main", "-m", "Merge main")
+        _git(self.root, "reset", "-q", "--hard", merge)
+        with self.assertRaises(ship.Refusal) as refused:
+            self.prepare()
+        self.assertEqual(refused.exception.workflow["blocker"]["code"], "policy_merge_method")
+        self.assertIn("allows only rebase", str(refused.exception))
+        self.assertIn("1 merge commit", str(refused.exception))
+        self.assertIn("commit-tree", refused.exception.workflow["next_action"])
+        self.assertEqual(self.remote.pull_requests, {})
 
     @staticmethod
     def gating_rules() -> list:
