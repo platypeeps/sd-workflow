@@ -597,6 +597,36 @@ class ReviewRoundFixes(unittest.TestCase):
         self.assertIn("Cancel only a build whose run has ended or lost its beat", triage)
         self.assertIn("A member of a live bundle waits for its run to end", triage)
 
+    def test_triage_closes_a_left_out_item_as_fixed_only_once_main_has_the_fix(self):
+        """sd:12143: a triage closed a left-out bundle member as fixed while the fix sat on a pending bundle
+        branch; that bundle may still fail or drop it, so the item waits on its lane entry instead."""
+        triage = reference("sd-next", "triage.md")
+        decide = triage.split("\n2. Decide", 1)[1].split("\n3. Build\n", 1)[0]
+        self.assertIn("only once the fix is on the default branch", decide)
+        self.assertIn("A fix still on a bundle branch, in the lane or building, is not landed", decide)
+        # Review of build/sd-3059: the lead done is a proxy; the bundle may have dropped or never held the fix.
+        self.assertNotIn("close the item once that lead is done", decide)
+        # Round 2: the lane squashes, so no branch sha reaches the default branch; a sha check read a landed
+        # fix as dropped and built the item again. The evidence is the change itself, read on the default branch.
+        self.assertNotIn("holds the fix's commit", decide)
+        self.assertNotIn("citing the commit (", decide)
+        self.assertIn("The lane squashes, so a branch commit's sha never reaches the default branch", decide)
+        self.assertIn("close the item only once the default branch holds the fix itself", decide)
+        self.assertIn("citing the squash commit there", decide)
+        # Lane review of build/sd-3059: a satellite lane may merge the fix, so a stale origin/main reads it
+        # absent; and a wait on the lead clears when it is done, so auto-pickup rebuilt the item before triage
+        # read the fix. Fetch first, and hold the item planning: auto-pickup takes ready items only.
+        self.assertIn("fetch the default branch first (`git fetch origin`)", decide)
+        self.assertIn("set the item planning (`sd task status N planning`)", decide)
+        self.assertNotIn("so add a wait on the bundle's lead", decide)
+        # Lead review round 2: a bundle cancelled out of the lane never finishes its lead, so the held item
+        # waited forever; and a failed fetch read stale main, so the item is decided on the next run instead.
+        # Round 3, class pass: the hold ends when the bundle ends in any state, not on its lead (a merge may
+        # omit the lead; a cancel never finishes it), and a failed fetch holds the item, as Build presses ready.
+        self.assertIn("Once that bundle has left the lane and stopped building, merged, failed or cancelled", decide)
+        self.assertIn("if the fetch fails, set the item planning as below and decide it on the next run", decide)
+        self.assertNotIn("Once that lead is done", decide)
+
     def test_triage_presses_each_ready_item_alone(self):
         """sd:12053: one press for several items refuses them all when one waits."""
         triage = reference("sd-next", "triage.md")
