@@ -1952,5 +1952,94 @@ class TheMergeAndCiPolicy(RepoCase):
                 self.assertEqual(tuple(sql), (merge, "local" if ci == "local" else "github"))
 
 
+class TheOwnerPreset(RepoCase):
+    """sd:12018: the library's own policy readers take the owner preset
+    (`policy.owner.<owner>`, sd:11308) under the row's policy, so a preset
+    of issues, issues_scope, merge_method or runtime_data reads the same
+    in the library as through `sd_lib.repo_declaration`."""
+
+    def setUp(self):
+        super().setUp()
+        from sd_db.writes import set_setting
+
+        self.set_setting = set_setting
+        self.path = str(self.checkouts / "one")
+        upsert_repo(self.connection, self.path, remote="git@github.com:Example-Org/one.git")
+
+    def preset(self, owner: str, value: Any) -> None:
+        self.set_setting(self.connection, f"policy.owner.{owner}",
+                         value if isinstance(value, str) else json.dumps(value))
+
+    def test_the_readers_take_the_preset_and_the_row_wins_key_by_key(self):
+        from sd_db import repos
+
+        self.preset("example_org", {"issues": "read", "issues_scope": "mine",
+                                    "merge_method": "rebase", "runtime_data": ["data/*"]})
+        self.assertEqual((repos.issues_policy(self.connection, self.path),
+                          repos.issues_scope(self.connection, self.path)), ("read", "mine"))
+        self.assertEqual(repos.policy(self.connection, self.path)["runtime_data"], ["data/*"])
+        set_github_issues(self.connection, self.path, "ask")
+        self.assertEqual(repos.issues_policy(self.connection, self.path), "ask")
+        self.assertEqual(declarations(self.connection, self.path), {"policy": {"issues": "ask"}})
+
+    def test_intake_takes_a_repository_whose_preset_reads_its_issues(self):
+        """sd:12018 review: intake read `policy.issues` from the row's JSON, so a preset of
+        `issues: read` left the repository out of issue sync and intake."""
+        from sd_db import repos
+
+        self.assertEqual(repos.intake_repos(self.connection), {})
+        self.preset("example_org", {"issues": "read"})
+        self.assertEqual(repos.intake_repos(self.connection), {self.path: "Example-Org/one"})
+
+    def test_the_default_word_turns_a_repository_off_under_a_preset(self):
+        """sd:12018 review round 3: `github-issues off` removed the row's key, so the preset's
+        `read` stayed in force. The default is written as a key under a preset that says
+        otherwise, and `before` is the word in force."""
+        from sd_db import repos
+
+        self.preset("example_org", {"issues": "read", "issues_scope": "mine"})
+        self.assertEqual(set_github_issues(self.connection, self.path, "off"), (self.path, "read"))
+        self.assertEqual((repos.issues_policy(self.connection, self.path), repos.intake_repos(self.connection)),
+                         ("off", {}))
+        self.assertEqual(repos.set_issues_scope(self.connection, self.path, "all"), (self.path, "mine"))
+        self.assertEqual(repos.issues_scope(self.connection, self.path), "all")
+        self.assertEqual(declarations(self.connection, self.path),
+                         {"policy": {"issues": "off", "issues_scope": "all"}})
+        self.assertEqual(set_github_issues(self.connection, self.path, "read"), (self.path, "off"))
+        self.assertEqual(repos.issues_policy(self.connection, self.path), "read")
+        self.set_setting(self.connection, "policy.owner.example_org", None)
+        self.assertEqual(set_github_issues(self.connection, self.path, "off"), (self.path, "read"))
+        self.assertEqual(declarations(self.connection, self.path), {"policy": {"issues_scope": "all"}})
+
+    def test_another_owner_no_remote_and_an_unreadable_preset(self):
+        from sd_db import repos
+
+        self.preset("other_org", {"issues": "read"})
+        self.assertEqual(repos.issues_policy(self.connection, self.path), "off")
+        bare = str(self.checkouts / "two")
+        upsert_repo(self.connection, bare)
+        self.assertEqual(repos.policy(self.connection, bare), {})
+        self.assertEqual(repos.policy(self.connection, str(self.checkouts / "none")), {})
+        for text in ("{not json", "[1]"):
+            with self.subTest(text=text):
+                self.preset("example_org", text)
+                with self.assertRaises(SdDbError) as refused:
+                    repos.issues_policy(self.connection, self.path)
+                self.assertIn("policy.owner.example_org", str(refused.exception))
+                # sd:12018 review: `repo declare` writes a row's declaration, never this setting row,
+                # so the refusal names no command that cannot mend the preset.
+                self.assertNotIn("repo declare", str(refused.exception))
+
+    def test_the_key_is_spelled_as_the_policy_module_spells_it(self):
+        from sd_db import repos
+
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "bin"))
+        import sd_repo_policy  # type: ignore[import-not-found]  # bin/ is not a package
+
+        for owner in ("Example-Org", "example", "1password", "", "a_b", "Ex.ample"):
+            with self.subTest(owner=owner):
+                self.assertEqual(repos.owner_key(owner), sd_repo_policy.owner_key(owner))
+
+
 if __name__ == "__main__":
     unittest.main()

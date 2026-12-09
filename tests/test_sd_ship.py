@@ -2432,6 +2432,181 @@ roles:
         with patch.object(ship.time, "sleep"):
             self.assertEqual(self.merge()["phase"], "merged")
 
+    def test_bot_order_waits_in_order(self):
+        """sd:12016, design § Failure table. review.bot_order holds the merge on the first bot with no
+        review of the head, by name; a review of an older commit does not count."""
+        set_declaration(self.connection, str(self.operator), "policy",
+                        {"review": {"bot_order": ["linter[bot]", "scanner[bot]"]}})
+        self.prepare()
+        head = _git(self.root, "rev-parse", "HEAD")
+        review = {"state": "COMMENTED", "submitted_at": "2026-09-19T20:00:00Z", "body": ""}
+        self.double.review_payload["reviews"] = [
+            {**review, "user": {"login": "scanner[bot]", "type": "Bot"}, "commit_id": head},
+            {**review, "user": {"login": "linter[bot]", "type": "Bot"}, "commit_id": "0" * 40}]
+        with patch.object(ship.time, "sleep"), self.assertRaisesRegex(ship.Refusal, r"linter\[bot\]") as caught:
+            self.merge()
+        self.assertEqual(caught.exception.workflow["blocker"]["code"], "bot_review_pending")
+        self.assertNotEqual(self.remote.pull(1).state, "MERGED")
+        self.double.review_payload["reviews"].append(
+            {**review, "user": {"login": "linter[bot]", "type": "Bot"}, "commit_id": head})
+        with patch.object(ship.time, "sleep"):
+            self.assertEqual(self.merge()["phase"], "merged")
+
+    def test_cla_absent_is_not_green(self):
+        """sd:12016, design § Failure table. contribution.cla holds the merge until a CLA check
+        passed on the head: no CLA record holds it, never reads green."""
+        set_declaration(self.connection, str(self.operator), "policy", {"contribution": {"cla": True}})
+        self.prepare()
+        head = _git(self.root, "rev-parse", "HEAD")
+        with patch.object(ship.time, "sleep"), self.assertRaises(ship.Refusal) as caught:
+            self.merge()
+        self.assertEqual(caught.exception.workflow["blocker"]["code"], "cla_pending")
+        self.assertNotEqual(self.remote.pull(1).state, "MERGED")
+        self.double.statuses.append({"context": "license/cla", "state": "success", "sha": head,
+                                     "creator": {"login": "cla-assistant[bot]"}})
+        with patch.object(ship.time, "sleep"):
+            self.assertEqual(self.merge()["phase"], "merged")
+
+    def test_issue_first_needs_ref(self):
+        """sd:12016, design § Failure table. contribution.issue_first refuses prepare before any push
+        until the item cites a GitHub issue of this repository."""
+        set_declaration(self.connection, str(self.operator), "policy", {"contribution": {"issue_first": True}})
+        for ref in (None, "github:other/repo#3", "github:fixture/repo#0", "jira:LOG-1"):
+            with self.subTest(ref=ref):
+                self.connection.execute("UPDATE item SET external_id = ? WHERE id = ?", (ref, self.item))
+                self.connection.commit()
+                with self.assertRaises(ship.Refusal) as caught:
+                    self.prepare()
+                self.assertEqual(caught.exception.workflow["blocker"]["code"], "issue_first")
+                self.assertEqual(self.remote.pull_requests, {})
+        self.connection.execute("UPDATE item SET external_id = 'github:Fixture/repo#3' WHERE id = ?", (self.item,))
+        self.connection.commit()
+        self.assertEqual(self.prepare()["phase"], "ready_to_send")
+
+    def test_pr_template_headings_are_kept_and_fork_is_refused(self):
+        """sd:12016. contribution.pr_template refuses a body without one of the committed template's
+        headings, before any push; via: fork refuses, as it is not yet acted on."""
+        set_declaration(self.connection, str(self.operator), "policy",
+                        {"contribution": {"pr_template": ".github/pull_request_template.md"}})
+        template = self.root / ".github/pull_request_template.md"
+        template.parent.mkdir(exist_ok=True)
+        template.write_text("## Summary\n\n## Test plan\n", encoding="utf-8")
+        body = self.directory / "body.md"
+        body.write_text("## Summary\n\nConcrete change.\n", encoding="utf-8")
+        _git(self.root, "add", ".github/pull_request_template.md")
+        _git(self.root, "commit", "-qm", "chore: template")
+        set_declaration(self.connection, str(self.operator), "policy",
+                        {"contribution": {"pr_template": ".github/absent.md"}})
+        with self.assertRaises(ship.Refusal) as caught:
+            self.prepare("--body-file", str(body), "--title", "chore: template")
+        self.assertIn("is not committed", str(caught.exception))
+        self.assertEqual(self.remote.pull_requests, {})
+        for policy, code in (({"pr_template": ".github/pull_request_template.md"}, "pr_template"),
+                             ({"via": "fork"}, "fork_unsupported")):
+            with self.subTest(code=code):
+                set_declaration(self.connection, str(self.operator), "policy", {"contribution": policy})
+                with self.assertRaises(ship.Refusal) as caught:
+                    self.prepare("--body-file", str(body), "--title", "chore: template")
+                self.assertEqual(caught.exception.workflow["blocker"]["code"], code)
+                self.assertEqual(self.remote.pull_requests, {})
+                if code == "pr_template":
+                    self.assertIn("## Test plan", str(caught.exception))
+        set_declaration(self.connection, str(self.operator), "policy",
+                        {"contribution": {"pr_template": ".github/pull_request_template.md"}})
+        body.write_text("## Summary\n\nConcrete change.\n\n## Test plan\n\nRan it.\n", encoding="utf-8")
+        self.assertEqual(self.prepare("--body-file", str(body), "--title", "chore: template")["phase"],
+                         "ready_to_send")
+
+    def test_pr_template_is_checked_again_at_a_rebased_head_before_the_push(self):
+        """sd:12012 lane review: a catch-up rebase can bring in a template with a new heading; the
+        check read the head before the rebase, so prepare pushed a head whose template the body fails."""
+        self.rebase_branch()
+        template = self.root / ".github/pull_request_template.md"
+        template.parent.mkdir(exist_ok=True)
+        template.write_text("## Summary\n", encoding="utf-8")
+        _git(self.root, "add", ".github/pull_request_template.md")
+        _git(self.root, "commit", "-qm", f"chore: template\n\nRefs: sd:{self.item}\nAuthored-with: human")
+        set_declaration(self.connection, str(self.operator), "policy",
+                        {"merge_method": "rebase", "contribution": {"pr_template": ".github/pull_request_template.md"}})
+        body = self.directory / "body.md"
+        body.write_text("## Summary\n\nConcrete change.\n", encoding="utf-8")
+        pushed = _git(self.remote.path, "rev-parse", "refs/heads/topic")
+        rebased = ship.Ship.rebase_branch
+
+        def upstream_template(operation, base, head):
+            head = rebased(operation, base, head)
+            template.write_text("## Summary\n\n## Testing\n", encoding="utf-8")
+            _git(self.root, "commit", "-qam", f"chore: new template\n\nRefs: sd:{self.item}\nAuthored-with: human")
+            return _git(self.root, "rev-parse", "HEAD")
+        with patch.object(ship.Ship, "rebase_branch", upstream_template), self.assertRaises(ship.Refusal) as caught:
+            self.prepare("--body-file", str(body), "--title", "chore: template")
+        self.assertEqual(caught.exception.workflow["blocker"]["code"], "pr_template")
+        self.assertEqual(_git(self.remote.path, "rev-parse", "refs/heads/topic"), pushed, "nothing pushed")
+
+    def test_pr_template_reads_the_body_github_shows_on_an_open_pull_request(self):
+        """sd:12016 review: prepare checked only the new draft, and never rewrites an open pull
+        request's body, so a published body without a template heading passed."""
+        body = self.directory / "body.md"
+        body.write_text("## Summary\n\nConcrete change.\n", encoding="utf-8")
+        self.prepare("--body-file", str(body))
+        template = self.root / ".github/pull_request_template.md"
+        template.parent.mkdir(exist_ok=True)
+        template.write_text("## Summary\n\n## Test plan\n", encoding="utf-8")
+        _git(self.root, "add", ".github/pull_request_template.md")
+        _git(self.root, "commit", "-qm", "chore: template")
+        set_declaration(self.connection, str(self.operator), "policy",
+                        {"contribution": {"pr_template": ".github/pull_request_template.md"}})
+        body.write_text("## Summary\n\nConcrete change.\n\n## Test plan\n\nRan it.\n", encoding="utf-8")
+        head = _git(self.remote.path, "rev-parse", "refs/heads/topic")
+        with self.assertRaises(ship.Refusal) as caught:
+            self.prepare("--body-file", str(body), "--title", "chore: template")
+        self.assertEqual(caught.exception.workflow["blocker"]["code"], "pr_template")
+        self.assertIn("pull request #1's body on GitHub lacks the heading(s)", str(caught.exception))
+        self.assertEqual(_git(self.remote.path, "rev-parse", "refs/heads/topic"), head, "nothing pushed")
+
+    def test_pr_template_holds_a_body_edited_on_github_after_the_check(self):
+        """sd:12016 review round 3: the pre-push check read GitHub's body minutes before the
+        publication, and merge never read it. An edit in between, or after prepare, that drops a
+        template heading refuses: prepare records nothing ready, and merge holds."""
+        template = self.root / ".github/pull_request_template.md"
+        template.parent.mkdir(exist_ok=True)
+        template.write_text("## Summary\n\nTest plan\n---------\n", encoding="utf-8")
+        _git(self.root, "add", ".github/pull_request_template.md")
+        _git(self.root, "commit", "-qm", "chore: template")
+        set_declaration(self.connection, str(self.operator), "policy",
+                        {"contribution": {"pr_template": ".github/pull_request_template.md"}})
+        body = self.directory / "body.md"
+        good = "## Summary\n\nConcrete change.\n\n## Test plan\n\nRan it.\n"
+        body.write_text(good, encoding="utf-8")
+        self.assertEqual(self.prepare("--body-file", str(body), "--title", "chore: template")["phase"],
+                         "ready_to_send")
+        published = self.remote.pull(1).body
+        hidden = published.replace("## Test plan", "<div>\n## Test plan\n</div>")
+        self.assertNotEqual(hidden, published)
+        self.remote.pull(1).body = hidden
+        with patch.object(ship.time, "sleep"), self.assertRaises(ship.Refusal) as caught:
+            self.merge()
+        self.assertEqual(caught.exception.workflow["blocker"]["code"], "pr_template")
+        self.assertNotEqual(self.remote.pull(1).state, "MERGED")
+        self.remote.pull(1).body = published
+        _git(self.root, "commit", "-q", "--allow-empty", "-m", "fix: more")
+        checked = ship.Ship.check_review
+
+        def edited_meanwhile(operation, head):
+            self.remote.pull(1).body = hidden
+            return checked(operation, head)
+        with patch.object(ship.Ship, "check_review", edited_meanwhile), self.assertRaises(ship.Refusal) as caught:
+            self.prepare("--body-file", str(body), "--title", "chore: template")
+        self.assertEqual(caught.exception.workflow["blocker"]["code"], "pr_template")
+        self.assertIn("is not ready", str(caught.exception))
+        self.remote.pull(1).body = published
+        self.assertEqual(self.prepare("--body-file", str(body), "--title", "chore: template")["phase"],
+                         "ready_to_send")
+        self.remote.pull(1).checks = [{"name": "check", "status": "completed", "conclusion": "success",
+                                       "head_sha": _git(self.root, "rev-parse", "HEAD"), "app": {"id": 7}}]
+        with patch.object(ship.time, "sleep"):
+            self.assertEqual(self.merge()["phase"], "merged")
+
     def test_github_required_approvals_hold_the_merge_as_waiting_on_review(self):
         """sd:12011: a base whose protection requires an approving review, under no policy declaration, sent
         the merge and GitHub refused it 405. The merge now holds as `approval_required`, waiting on review, and
@@ -2447,6 +2622,14 @@ roles:
                 self.merge()
         self.assertEqual(caught.exception.workflow["blocker"]["code"], "approval_required")
         self.assertIn("CODEOWNERS", caught.exception.workflow["next_action"])
+        # sd:12463: the answer names the requested reviewers, or none, for the lane entry and Queue.
+        self.assertEqual(caught.exception.details["reviewers"], [])
+        self.double.copilot_pending.add(1)
+        with patch.object(ship.time, "sleep"):
+            with self.assertRaises(ship.Refusal) as caught:
+                self.merge()
+        self.assertEqual(caught.exception.details["reviewers"], [f"@{self.double.copilot_requested_login}"])
+        self.double.copilot_pending.discard(1)
         self.assertNotEqual(self.remote.pull(1).state, "MERGED")
         self.double.review_payload["reviews"] = [
             {"state": "APPROVED", "submitted_at": "2026-09-19T20:00:00Z", "body": "",
@@ -2487,8 +2670,8 @@ roles:
 
     def test_requested_reviewers_names_people_and_teams(self):
         self.assertEqual(ship.requested_reviewers({"requested_reviewers": [{"login": "owner-a"}, "junk"],
-                                                   "requested_teams": [{"slug": "core"}]}), "@owner-a, team core")
-        self.assertEqual(ship.requested_reviewers({}), "")
+                                                   "requested_teams": [{"slug": "core"}]}), ["@owner-a", "team core"])
+        self.assertEqual(ship.requested_reviewers({}), [])
         self.assertEqual([ship.required_approvals(value) for value in (
             None, {}, {"required_pull_request_reviews": None},
             {"required_pull_request_reviews": {"required_approving_review_count": True}},

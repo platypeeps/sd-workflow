@@ -1400,6 +1400,27 @@ class DispositionTests(unittest.TestCase):
         self.assertIn("findings", caught.exception.details)
         self.assertEqual(self.carried_proposal()["bindings"]["head"], self.head, "nothing new is recorded")
 
+    def test_a_carried_rejection_keeps_the_file_only_the_ruled_finding_cited(self):
+        """sd:13044: a carry recorded the fresh finding alone, so the next carry lost a file only the
+        ruled finding cited. After one carry, main changing that file carries nothing."""
+        self.findings_reviewed("fixture repeat one", instances=("src.py:1", "far/away.txt:1"))
+        with self.assertRaises(ship.Refusal):
+            self.prepare()
+        self.head = fixture._git(self.root, "rev-parse", "HEAD")
+        self.proposal_file = self.directory / "dispositions.json"
+        self.accepted()
+        self.findings_reviewed("fixture repeat one", verdicts=[
+            {"id": "B1", "verdict": "fixed", "evidence": "far/away.txt:1 is no part of it"}])
+        self.remote.commit_on("main", "other\n\nAuthored-with: human", files={"other/one.txt": "main\n"})
+        self.assertEqual(self.prepare("--catch-up")["phase"], "ready_to_send")
+        carried = self.carried_proposal()["bindings"]["head"]
+        self.assertNotEqual(carried, self.head, "the first merge carries")
+        self.remote.commit_on("main", "far\n\nAuthored-with: human", files={"far/away.txt": "main\n"})
+        with self.assertRaises(ship.Refusal) as caught:
+            self.prepare("--catch-up")
+        self.assertIn("findings", caught.exception.details)
+        self.assertEqual(self.carried_proposal()["bindings"]["head"], carried, "nothing new is recorded")
+
     def test_a_rejection_does_not_carry_to_a_finding_with_another_summary(self):
         """sd:11974 kept by sd:12739: another summary at the same place is another finding."""
         self.repeat_after_a_far_merge(("fixture disputed finding", "fixture other finding"))
@@ -1571,6 +1592,15 @@ class DispositionTests(unittest.TestCase):
             self.prepare("--restart-review", "the head was reworded")
         self.assertIn("findings", caught.exception.details)
         self.assertEqual(self.carried_proposal()["bindings"]["head"], self.head, "nothing new is recorded")
+
+    def test_a_kept_citation_of_the_wrong_shape_matches_no_file(self):
+        """sd:13044: a stored `cited` that is not a list of plain relative paths fails closed."""
+        ruled = sd_ship_review.sd_ship_dispositions.ruled_files
+        found = {"path": "a.py", "line": 3, "summary": "x", "instances": ["b.py:1"]}
+        self.assertEqual(ruled([{"raw_finding": found, "cited": ["c/d.py"]}]), ["a.py", "b.py", "c/d.py"])
+        for cited in ("c/d.py", [None], ["/abs.py"], ["../up.py"], [""]):
+            with self.subTest(cited=cited):
+                self.assertIsNone(ruled([{"raw_finding": found, "cited": cited}]))
 
     def test_a_finding_matches_on_its_exact_path_and_normalized_summary(self):
         """sd:12836: path and line exact, summary with case, runs of spaces and a final period folded."""

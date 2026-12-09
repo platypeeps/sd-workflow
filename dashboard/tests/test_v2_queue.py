@@ -390,6 +390,9 @@ class TheRows(Lane, ScreenCase):
         from sd_db import workflow
         while (self.connection.execute("SELECT max(id) FROM item").fetchone()[0] or 0) < 12:
             create_item(self.connection, kind="task", title="Filler", status="planning", priority=3)
+        # A mark is for the pack and system only (sd:12792).
+        upsert_repo(self.connection, "~/repos/example/sd-workflow", managed=1)
+        self.connection.execute("UPDATE item SET repo = '~/repos/example/sd-workflow'")
         workflow.edit_item(self.connection, 12, {"hotfix": "hot"}, who="test")
         self.list([{**e, "closes": [9, "x"]} if e["item"] == 12 else e for e in self.entries()])
         rows = {(row.get("item"), row["state"]): row for row in self.doc()["lanes"][0]["rows"]}
@@ -573,6 +576,15 @@ class TheRows(Lane, ScreenCase):
         [held] = [row for row in self.doc()["lanes"][0]["rows"] if row.get("item") == 5]
         self.assertEqual((held["state"], held["who"]), ("blocked", "reviewers"))
         self.assertTrue(held["reason"].startswith("waits on review:"), held["reason"])
+
+    def test_a_merge_held_for_approval_names_its_requested_reviewers(self):
+        # sd:12463: the row names the reviewers the pull request requested, or that it requested none.
+        held = {"status": "failed", "step": "merge", "code": "approval_required", "expected_head": "f" * 40,
+                "reason": "waits on review: 0 approve it", "finished_at": "2026-09-06T11:00:00Z"}
+        self.list(self.entries() + [{**held, "item": 5, "title": "Two", "reviewers": ["@reviewer-a", "@reviewer-b"]},
+                                    {**held, "item": 6, "title": "None", "reviewers": []}])
+        who = {row["item"]: row["who"] for row in self.doc()["lanes"][0]["rows"] if row.get("item") in (5, 6)}
+        self.assertEqual(who, {5: "reviewers @reviewer-a, @reviewer-b", 6: "reviewers: none requested"})
 
     def test_a_new_blocked_head_changes_the_revision(self):
         # sd:3012 review: a later run that ends blocked at another head leaves the pending order alone, so the

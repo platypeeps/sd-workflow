@@ -824,8 +824,12 @@ class SharedReview:
         Off lapses the carry (`drop_lapsed_hotfix_carry`)."""
         hot = self.hot()
         carried = carry_forward(self.root, reviewed, head, f"refs/remotes/origin/{self.state['base']}", hot=hot)
-        ruled = report if blocked else {"findings": self.ruled_rows(report)} if carried else {}
-        if carried is None or not ruled.get("findings"):
+        if carried is None:
+            return None, []
+        # sd:13044: a carried row keeps the files the finding first ruled cited, which this report may drop.
+        ruled = {**report, "findings": [*(report.get("findings") or []), *sd_ship_dispositions.kept_citations(self)]} \
+            if blocked else {"findings": self.ruled_rows(report)}
+        if not ruled.get("findings"):
             return carried, []
         # sd:12672: the directory fence stops a caller beside the branch alone; one elsewhere is read by name.
         cited = untouched_citations(self.root, ruled, carried["from"], head)
