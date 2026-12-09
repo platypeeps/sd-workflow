@@ -188,7 +188,7 @@ def refuse_foreign(connection: Any, item: int, pack: pathlib.Path) -> None:
                      f"not {pack}; nothing moved", "Name the pack's item the branch delivers.")
 
 
-def refuse_lane(connection: Any, item: int, repository: str) -> None:
+def refuse_lane(connection: Any, item: int, repository: str, branch: str) -> None:
     """Refuse unless the item's newest lane entry leaves a pin standing and leading the queue.
 
     The newest entry is read as repo-sync's `lane_state` reads it: the item's own or a bundle's whose `closes`
@@ -212,10 +212,13 @@ def refuse_lane(connection: Any, item: int, repository: str) -> None:
     if (lead := newest.get("item")) != item:
         raise refuse(f"sd:{item} rides in bundle lead sd:{lead}'s lane entry, which the lane orders by the lead's "
                      f"mark; nothing moved", f"Pin the bundle: sd-ship hotfix pin --item {lead}.")
+    if (theirs := newest.get("branch")) and theirs != branch:
+        raise refuse(f"sd:{item}'s lane entry rides {theirs}, not {branch}: that entry returns the pin, and it "
+                     "does not deliver this code; nothing moved", "Name the item this branch delivers.")
 
 
 def refuse_unmarkable(connection: Any, item: Any, head: str, who: str, pack: pathlib.Path,
-                      repository: str) -> None:
+                      repository: str, branch: str) -> None:
     """Refuse unless the super mark would be written on `item` now; nothing is written.
 
     The mark comes after the hub moves, and a pin for an item it refuses would stand until its return, refusing
@@ -232,7 +235,7 @@ def refuse_unmarkable(connection: Any, item: Any, head: str, who: str, pack: pat
     why = "it names no item" if row is None else "it is done" if row["status"] == "done" else None
     if why is None:
         refuse_foreign(connection, item, pack)
-        refuse_lane(connection, item, repository)
+        refuse_lane(connection, item, repository, branch)
         try:
             with transaction(connection):
                 workflow.edit_item(connection, item, {workflow.HOTFIX: "super"}, who=who, pinned=head)
@@ -356,9 +359,9 @@ def pin(connection: Any, item: Any, database: pathlib.Path, environ: Mapping[str
         raise refuse(f"the user's name does not read ({error!r}), and the mark's note names it; nothing moved",
                      "Run it as a user the system names.") from None
     root, pack, repository, branch, head = pin_subject(connection)
-    refuse_unmarkable(connection, item, head, who, pack, repository)
+    refuse_unmarkable(connection, item, head, who, pack, repository, branch)
     why, summary = pin_prerequisites(connection, root, pack, repository, branch, head, database)
-    refuse_unmarkable(connection, item, head, who, pack, repository)  # the gate may have run for long: the item is read again
+    refuse_unmarkable(connection, item, head, who, pack, repository, branch)  # the gate may have run for long: the item is read again
     pushed, said = push_pin_head(root, branch, head)
     if not pushed:
         raise refuse(f"could not push {head[:12]} to origin/{branch}, which refresh fetches the pin from: {said}",

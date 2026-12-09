@@ -249,12 +249,12 @@ class Pin(unittest.TestCase):
                 self.assertIn("nothing moved", str(self.refused(said)))
                 self.assertEqual([call[0] for call in self.calls], ["review", "gate"], "no refresh ran")
 
-    def enqueue(self, item: int, status: str, seq: int, closes: tuple[int, ...] = ()) -> None:
+    def enqueue(self, item: int, status: str, seq: int, closes: tuple[int, ...] = (), branch: str = "topic") -> None:
         """A row of lane entry `e<seq>` of the pack's queue, with the keys `sd_lane.enqueue_entry` stores: no
         `enqueue_seq`, which `lane list` adds from the order of each entry's first row. Call in enqueue order."""
         workflow.lane_store(self.connection, "example/pack",
                             {"id": f"e{seq}", "repository": "example/pack", "item": item, "closes": list(closes),
-                             "status": status, "position": seq, "branch": "topic"})
+                             "status": status, "position": seq, "branch": branch})
         self.connection.commit()
 
     def test_an_item_whose_newest_lane_entry_ended_refuses_before_any_check_or_pin(self):
@@ -276,6 +276,12 @@ class Pin(unittest.TestCase):
                            repo=str(self.hub))
         self.enqueue(lead, "pending", 1, closes=(self.item,))
         self.assertIn(f"--item {lead}", self.refused(f"bundle lead sd:{lead}").workflow["next_action"])
+        self.assertEqual(self.calls, [])
+
+    def test_an_item_queued_on_another_branch_refuses_before_any_check_or_pin(self):
+        """Its lane entry returns the pin, so a pin of this branch under it runs code that entry never delivers."""
+        self.enqueue(self.item, "pending", 1, branch="build/sd-other")
+        self.assertIn("nothing moved", str(self.refused("rides build/sd-other, not topic")))
         self.assertEqual(self.calls, [])
 
     def test_a_lane_entry_that_ended_during_the_gate_refuses_before_the_pin(self):
