@@ -794,7 +794,7 @@ class TheFallbackRank(SchemaCase):
         self.assertEqual(dict(schema_module.migrations())[self.VERSION].name, "058_provider_fallback_rank.sql")
         self._at_fifty_seven()
         self.assertEqual(self.migrate_through(self.VERSION).applied, [self.VERSION])
-        connection = sqlite3.connect(self.path)  # 58: `connect` wants the latest
+        connection = sqlite3.connect(self.path)  # raw: the library refuses a store below its newest version
         self.addCleanup(connection.close)
         self.assertEqual([tuple(row) for row in connection.execute(
             "SELECT name, enabled, reason, author_rank, reviewer_rank, fallback_rank FROM provider")],

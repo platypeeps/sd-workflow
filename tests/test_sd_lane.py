@@ -156,12 +156,14 @@ class Lane(unittest.TestCase):
     lints_docs = False
     #: `sd_lane.TRAIN` for the suite: most suites test the lane one entry at a time.
     train = 1
+    #: The checkout's folder name, its repository's short name: a hotfix mark needs the pack's (sd:12792).
+    repo_name = "pack"
 
     def setUp(self) -> None:
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.tmp = pathlib.Path(tmp.name).resolve()
-        self.repo = self.tmp / "pack"
+        self.repo = self.tmp / self.repo_name
         self.repo.mkdir()
         git(self.repo, "init", "-q", "-b", "main")
         git(self.repo, "config", "user.email", "t@example.test")
@@ -368,13 +370,15 @@ class QueueOutlivesTheProcess(Lane):
 
 
 class Enqueue(Lane):
+    repo_name = "sd-workflow"
+
     def test_the_lane_root_comes_from_the_setting_when_no_variable_names_it(self) -> None:
         config = self.tmp / "config"
         (config / "sd-ai-command-pack").mkdir(parents=True)
         (config / "sd-ai-command-pack/config.json").write_text(
             json.dumps({"config": {"sd": {"lane_root": str(self.tmp / "storage")}}}), encoding="utf-8")
         environ = {"XDG_CONFIG_HOME": str(config), "HOME": str(self.tmp)}
-        self.assertEqual(sd_lane.queue_path(self.repo, environ), self.tmp / "storage/pack/lane/queue/queue.json")
+        self.assertEqual(sd_lane.queue_path(self.repo, environ), self.tmp / "storage" / self.repo_name / "lane/queue/queue.json")
 
     def test_an_item_already_queued_is_refused(self) -> None:
         sd_lane.enqueue_entry(self.feature, 3, "fix: t", self.body, self.environ, claim="deliver")
@@ -453,6 +457,26 @@ class Enqueue(Lane):
                 self.assertRaisesRegex(sd_lane.LaneError, "feature is already live"):
             sd_lane.retry(self.repo, 3, self.environ)
         self.assertEqual([row["status"] for row in self.entries()], ["failed", "pending"])
+
+    def test_a_retry_checks_a_contribution_policy_before_the_push(self) -> None:
+        """sd:12016 review: retry pushes the entry's head again; a fork-only policy declared since
+        refuses before `require_published`, as enqueue does."""
+        self.answers[(3, "prepare")] = {"ok": False, "phase": "reviewed", "error": "red"}
+        sd_lane.enqueue_entry(self.feature, 3, "fix: t", self.body, self.environ, claim="deliver")
+        sd_lane.run_lane(self.repo, self.environ, self.ship)
+        import sd_db
+        from sd_db.repos import set_declaration
+        self.register_items(0)
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            set_declaration(connection, str(self.repo), "policy", {"contribution": {"via": "fork"}})
+        finally:
+            connection.close()
+        with mock.patch.object(sd_lane, "require_published", side_effect=AssertionError("pushed")), \
+                self.assertRaises(sd_lane.LaneError) as refused:
+            sd_lane.retry(self.repo, 3, self.environ)
+        self.assertEqual(refused.exception.code, "fork_unsupported")
+        self.assertEqual([row["status"] for row in self.entries()], ["failed"])
 
     def test_the_live_check_reads_stored_closes_of_any_shape(self) -> None:
         """sd:11087 gate: a stored entry's `closes` is JSON of any shape. One that is no list names no
@@ -543,6 +567,178 @@ class Enqueue(Lane):
         self.mark_hot(items[1], mark="off")
         self.assertEqual(self.pending(), [(items[2], None), (items[0], None), (items[1], None)])
         self.assertNotIn("hotfix_slot", next(row for row in self.entries() if row["item"] == items[1]))
+
+    def test_clearing_two_overlapping_marks_in_reverse_order_restores_the_queue(self) -> None:
+        """sd:12771: A, B, C and D wait; D is marked Hot, then C; D is cleared, then C. The slot was an index, so
+        C went back to a stale one: [A, B, D, C]. Each mark keeps the ordinary entries ahead of it instead."""
+        items = self.register_items(4)
+        queue = self.store()
+        for number, item in enumerate(items):
+            sd_lane.add_entry(queue, {"id": f"p{number}", "status": "pending", "item": item, "branch": f"b{item}"})
+        self.mark_hot(items[3])
+        self.mark_hot(items[2])
+        self.assertEqual(self.pending(), [(items[3], "hot"), (items[2], "hot"), (items[0], None), (items[1], None)])
+        self.mark_hot(items[3], mark="off")
+        self.mark_hot(items[2], mark="off")
+        self.assertEqual(self.pending(), [(item, None) for item in items])
+
+    def test_clearing_a_leading_mark_then_the_one_behind_it_restores_the_queue(self) -> None:
+        """Review of sd:12771: A, B and C wait; A is marked Hot, then B; A is cleared, then B. B's anchor left out
+        A, which was hot, so B went back to the top: [B, A, C]. The anchor counts a hot entry at its own anchor."""
+        items = self.register_items(3)
+        queue = self.store()
+        for number, item in enumerate(items):
+            sd_lane.add_entry(queue, {"id": f"p{number}", "status": "pending", "item": item, "branch": f"b{item}"})
+        self.mark_hot(items[0])
+        self.mark_hot(items[1])
+        self.mark_hot(items[0], mark="off")
+        self.assertEqual(self.pending(), [(items[1], "hot"), (items[0], None), (items[2], None)])
+        self.mark_hot(items[1], mark="off")
+        self.assertEqual(self.pending(), [(item, None) for item in items])
+
+    def test_off_with_a_slot_saved_as_an_index_keeps_a_manual_move(self) -> None:
+        """Review of sd:12771: a mark saved before the anchor kept its index; Off read it as no anchor and placed
+        the entry by enqueue order, undoing the operator's move: [B, C, A]. The index still holds: [C, A, B]."""
+        items = self.register_items(3)
+        queue = self.store()
+        for number, item in enumerate(items):
+            sd_lane.add_entry(queue, {"id": f"p{number}", "status": "pending", "item": item, "branch": f"b{item}"})
+        sd_lane.move(self.repo, items[2], "top", self.environ)
+        self.mark_hot(items[1])
+        self.index_slot(queue, items[1], 2)
+        self.mark_hot(items[1], mark="off")
+        self.assertEqual(self.pending(), [(items[2], None), (items[0], None), (items[1], None)])
+
+    def test_off_with_an_index_slot_keeps_the_operators_move_of_the_entry_itself(self) -> None:
+        """Round 6 of sd:12771's review: C was moved to the top, then marked Hot before the anchor, so its slot is
+        the index 0. Off read the enqueue order and put C behind A and B, undoing the operator's priority:
+        [A, B, C]. The index is read once, while it still counts the queue, into an anchor: [C, A, B]."""
+        items = self.register_items(3)
+        queue = self.store()
+        for number, item in enumerate(items):
+            sd_lane.add_entry(queue, {"id": f"p{number}", "status": "pending", "item": item, "branch": f"b{item}"})
+        sd_lane.move(self.repo, items[2], "top", self.environ)
+        self.mark_hot(items[2])
+        self.index_slot(queue, items[2], 0)
+        self.mark_hot(items[2], mark="off")
+        self.assertEqual(self.pending(), [(items[2], None), (items[0], None), (items[1], None)])
+
+    def test_an_index_slot_becomes_an_anchor_at_the_next_placement(self) -> None:
+        """Round 6: a slot saved as an index is read once, against the queue it counted, and saved as an anchor,
+        so a later mark that changes the hot lead cannot make it stale: C at index 0 after a move names none."""
+        items = self.register_items(3)
+        queue = self.store()
+        for number, item in enumerate(items):
+            sd_lane.add_entry(queue, {"id": f"p{number}", "status": "pending", "item": item, "branch": f"b{item}"})
+        sd_lane.move(self.repo, items[2], "top", self.environ)
+        self.mark_hot(items[2])
+        self.index_slot(queue, items[2], 0)
+        self.mark_hot(items[0])
+        slot = next(row for row in self.entries() if row["item"] == items[2])["hotfix_slot"]
+        self.assertEqual(slot, [])
+        self.mark_hot(items[2], mark="off")
+        self.mark_hot(items[0], mark="off")
+        self.assertEqual(self.pending(), [(items[2], None), (items[0], None), (items[1], None)])
+
+    def test_two_index_slots_are_read_together_in_the_order_their_marks_were_saved(self) -> None:
+        """Round 7 of sd:12771's review: before the anchor, B was marked Hot, then A; both saved the index 1 and
+        the queue stood [B, A, C]. The conversion read B's index against the ordinary rows only, and A, hot since,
+        was not one: B's anchor named C, and A then B cleared gave [A, C, B]. The marks are undone newest first."""
+        self.assertEqual(self.mixed_marks(3, "+1 +0 1=1 0=1 -0 -1"), [(number, None) for number in range(3)])
+        self.setUp()
+        self.assertEqual(self.mixed_marks(4, "+3 +1 +2 3=3 1=2 2=3 -1 -3 -2"), [(number, None) for number in range(4)])
+
+    def test_an_index_slot_never_names_the_entry_being_added(self) -> None:
+        """Round 7, the same class: B holds the index 1; A, ahead of it then, left the queue. The conversion ran
+        with the entry being added, C, already in the list and named it in B's anchor: Off gave [C, B]."""
+        items = self.register_items(3)
+        queue = self.store()
+        for number, item in enumerate(items[:2]):
+            sd_lane.add_entry(queue, {"id": f"p{number}", "status": "pending", "item": item, "branch": f"b{item}"})
+        self.mark_hot(items[1])
+        self.index_slot(queue, items[1], 1)
+        sd_lane.update(queue, lambda entries: [row.update(status="cancelled") for row in entries
+                                               if row["item"] == items[0]])
+        sd_lane.add_entry(queue, {"id": "p2", "status": "pending", "item": items[2], "branch": f"b{items[2]}"})
+        self.mark_hot(items[1], mark="off")
+        self.assertEqual(self.pending(), [(items[1], None), (items[2], None)])
+
+    def index_slot(self, queue: Any, item: int, slot: int) -> None:
+        """Give `item`'s entry the slot a mark saved before the anchor: its index among the pending entries."""
+        sd_lane.update(queue, lambda entries: [row.update(hotfix_slot=slot) for row in entries
+                                               if row["item"] == item])
+
+    def test_off_with_an_index_slot_stays_behind_ordinary_work_when_a_later_hot_entry_leads(self) -> None:
+        """Round 3 of sd:12771's review: A, B and C wait; B is marked Hot with an index slot (1); hot D is
+        enqueued: [B, D, A, C]. Off on B read the index against the queue with D leading: [D, B, A, C], B ahead
+        of A. The index counts ordinary entries ahead once the hot entries then leading are taken off."""
+        items = self.register_items(4)
+        queue = self.store()
+        for number, item in enumerate(items[:3]):
+            sd_lane.add_entry(queue, {"id": f"p{number}", "status": "pending", "item": item, "branch": f"b{item}"})
+        self.mark_hot(items[1])
+        self.index_slot(queue, items[1], 1)
+        self.mark_hot(items[3])
+        sd_lane.add_entry(queue, {"id": "p3", "status": "pending", "item": items[3], "branch": f"b{items[3]}"})
+        self.assertEqual([item for item, _ in self.pending()], [items[1], items[3], items[0], items[2]])
+        self.mark_hot(items[1], mark="off")
+        self.assertEqual(self.pending(), [(items[3], "hot"), (items[0], None), (items[1], None), (items[2], None)])
+
+    def test_an_anchor_counts_a_leading_hot_entry_that_holds_an_index_slot(self) -> None:
+        """Round 3, the same class: A leads hot with an index slot (0); B is marked Hot, then A is cleared, then
+        B. B's anchor left A out, as it holds no anchor of its own: [B, A, C]. A stands at its index."""
+        items = self.register_items(3)
+        queue = self.store()
+        for number, item in enumerate(items):
+            sd_lane.add_entry(queue, {"id": f"p{number}", "status": "pending", "item": item, "branch": f"b{item}"})
+        self.mark_hot(items[0])
+        self.index_slot(queue, items[0], 0)
+        self.mark_hot(items[1])
+        self.mark_hot(items[0], mark="off")
+        self.mark_hot(items[1], mark="off")
+        self.assertEqual(self.pending(), [(item, None) for item in items])
+
+    def mixed_marks(self, count: int, steps: str) -> list[tuple[int, str | None]]:
+        """`count` entries wait, then `steps` run: `+2` marks the third Hot, `-2` clears it, `2=1` gives it the
+        index slot 1 a mark saved before the anchor. The pending rows after the last step."""
+        items = self.register_items(count)
+        queue = self.store()
+        for number, item in enumerate(items):
+            sd_lane.add_entry(queue, {"id": f"p{number}", "status": "pending", "item": item, "branch": f"b{item}"})
+        for step in steps.split():
+            if "=" in step:
+                self.index_slot(queue, items[int(step[0])], int(step[2:]))
+            else:
+                self.mark_hot(items[int(step[1:])], mark="hot" if step[0] == "+" else "off")
+        self.assertEqual(sorted(item for item, _ in self.pending()), items)
+        return [(items.index(item), mark) for item, mark in self.pending()]
+
+    def test_an_index_slot_does_not_count_an_entry_marked_hot_since(self) -> None:
+        """Round 4 of sd:12771's review: B holds an index slot; A, ahead of it, is marked Hot after; B is cleared,
+        then A. The index still counted A, which leads now, as ordinary: [A, C, B, D]."""
+        self.assertEqual(self.mixed_marks(4, "+1 1=1 +0 -1 -0"), [(number, None) for number in range(4)])
+
+    def test_an_anchor_counts_only_ordinary_entries_ahead_of_an_index_slot(self) -> None:
+        """Round 4: A and D hold index slots; C, between them, is marked Hot after. The unmarked order counted A,
+        put back ahead, as one of D's ordinary entries, so C's anchor named D, which followed it: [A, B, D, C]."""
+        self.assertEqual(self.mixed_marks(4, "+0 +3 0=0 3=3 +2 -0 -3 -2"), [(number, None) for number in range(4)])
+
+    def test_an_anchor_places_an_index_slot_behind_a_later_anchor_ahead_of_it(self) -> None:
+        """Round 4: B holds an index slot, A an anchor saved after; C is marked last. C's anchor read B ahead of
+        A; cleared in the order B, A, C the queue is the one before the marks."""
+        self.assertEqual(self.mixed_marks(3, "+1 1=1 +0 +2 -1 -0 -2"), [(number, None) for number in range(3)])
+
+    def test_marks_saved_as_an_index_or_an_anchor_clear_back_to_the_queue(self) -> None:
+        """Round 5 of sd:12771's review: an index slot read as a position misplaced an entry whenever another mark
+        changed the hot lead since it was saved; mixed with a new mark, cleared in reverse order: [A, B, D, C].
+        An index is not read now; the entry comes back behind the entries the hub took before it."""
+        for steps in ("+3 3=3 +2 2=3 -3 -2", "+3 +2 2=3 -3 -2", "+3 +1 1=2 -3 -1", "+3 3=3 +1 +2 2=3 -3 -2 -1",
+                      "+3 3=3 +2 -3 -2", "+2 2=2 +3 -2 -3", "+1 1=1 +3 -1 -3", "+3 3=3 +1 -3 -1", "+1 1=1 +2 -1 -2",
+                      "+2 +1 1=2 -2 -1", "+3 3=3 +0 -3 -0", "+2 2=2 +0 -2 -0", "+0 +2 2=2 -0 -2",
+                      "+3 +2 2=3 -2 -3", "+2 2=2 +3 -3 -2", "+1 1=1 +3 3=3 +2 -3 -1 -2"):
+            with self.subTest(steps):
+                self.setUp()
+                self.assertEqual(self.mixed_marks(4, steps), [(number, None) for number in range(4)])
 
     def test_off_with_no_recorded_slot_places_the_entry_by_enqueue_order(self) -> None:
         """Round 5 of sd:12719: an entry marked before slots were recorded has none; Off keeps the earlier rule,
@@ -8758,18 +8954,63 @@ class CommitConvention(SharedQueue):
     def test_a_preset_holds_only_keys_every_reader_takes_from_it(self) -> None:
         """sd:11308 review: prepare and merge read ci, merge and the other
         policy keys from the row, not the preset, so a preset `ci: local`
-        changed enqueue's view and not the gate's. A preset holds only
-        commit_convention until those readers take it (sd:11412)."""
+        changed enqueue's view and not the gate's. sd:12018 routes the
+        library's readers of issues, issues_scope, merge_method and
+        runtime_data through the preset; ci, merge, mode and review stay
+        row settings their raw readers take from the row alone."""
         self.register_items(0)
-        for key, value in (("ci", {"provider": "local"}), ("merge", "ask"), ("mode", "org"), ("issues", "read"),
-                           ("review", {"human": 1}), ("merge_method", "squash"), ("runtime_data", ["x/*"])):
+        for number, (key, value) in enumerate((("issues", "read"), ("issues_scope", "mine"),
+                                               ("merge_method", "rebase"), ("runtime_data", ["x/*"]),
+                                               ("test", {"setup": "make db"})), start=1):
+            with self.subTest(key=key):
+                self.preset("example", {key: value})
+                tree, _ = self.committed(f"taken-{key}", "chore: no body")
+                self.assertEqual(self.enqueue(tree, "chore: the slice", number)["status"], "pending")
+        for key, value in (("ci", {"provider": "local"}), ("merge", "ask"), ("mode", "org"),
+                           ("review", {"human": 1})):
             with self.subTest(key=key):
                 self.preset("example", {key: value})
                 tree, _ = self.committed(f"topic-{key}", "chore: no body")
+                queued = self.rows()
                 with self.assertRaises(sd_lane.LaneError) as refused:
-                    self.enqueue(tree, "chore: the slice")
-                self.assertEqual((refused.exception.code, self.rows()), (sd_lane.HUB_UNAVAILABLE, []))
+                    self.enqueue(tree, "chore: the slice", 9)
+                self.assertEqual((refused.exception.code, self.rows()), (sd_lane.HUB_UNAVAILABLE, queued))
                 self.assertIn(f"policy.owner.example holds {key}", str(refused.exception))
+
+    def contribute(self, contribution: dict) -> None:
+        import sd_db
+        from sd_db.repos import set_declaration
+        self.register_items(0)
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            set_declaration(connection, str(self.repo), "policy", {"contribution": contribution})
+        finally:
+            connection.close()
+
+    def test_a_contribution_policy_refuses_before_the_lane_pushes(self) -> None:
+        """sd:12016 review: enqueue pushed the branch to origin, and only prepare read the
+        contribution policy, so a fork-only, issue-first or template rule was met after the push."""
+        template = "## Summary\n\n## Test plan\n"
+        cases = (({"via": "fork"}, "fork_unsupported"), ({"issue_first": True}, "issue_first"),
+                 ({"pr_template": ".github/pull_request_template.md"}, "pr_template"),
+                 ({"pr_template": ".github/absent.md"}, "pr_template"))
+        for number, (contribution, code) in enumerate(cases):
+            with self.subTest(contribution=contribution):
+                self.contribute(contribution)
+                tree, _ = self.committed(f"topic-{number}", "fix: x")
+                (tree / ".github").mkdir(exist_ok=True)
+                (tree / ".github/pull_request_template.md").write_text(template, encoding="utf-8")
+                git(tree, "add", ".github")
+                git(tree, "commit", "-q", "-m", "chore: template")
+                self.body.write_text("## Summary\n\nWords.\n", encoding="utf-8")
+                self.git_verbs.clear()
+                with self.assertRaises(sd_lane.LaneError) as refused:
+                    self.enqueue(tree, "fix: the slice")
+                self.assertEqual((refused.exception.code, self.rows(), "push" in self.git_verbs),
+                                 (code, [], False))
+        self.contribute({"pr_template": ".github/pull_request_template.md"})
+        self.body.write_text("## Summary\n\nWords.\n\n## Test plan\n\nRan.\n", encoding="utf-8")
+        self.assertEqual(self.enqueue(tree, "fix: the slice")["status"], "pending")
 
     def test_another_owners_preset_and_an_unreadable_one(self) -> None:
         self.register_items(0)
@@ -12401,6 +12642,16 @@ class Bounds(unittest.TestCase):
                     bound = sd_lane.slot_wait_seconds(now + sign * 2.0 ** exponent, now)
                     self.assertTrue(type(bound) is int and 1 <= bound <= cap, (exponent, sign, now, bound))
 
+    def test_the_speculative_gate_queues_as_speculative(self) -> None:
+        """sd:13046: its slot ticket stands behind the running entry's prepare, which waited out its budget."""
+        import sd_gate_run
+        seen: list[dict[str, Any]] = []
+        with mock.patch.object(sd_gate_run, "check_in_worktree",
+                               lambda *_args, **kwargs: seen.append(kwargs) or {"status": "success"}), \
+                mock.patch.object(sd_lane.sd_lib, "import_sd_db", return_value=argparse.Namespace(module=mock.Mock())):
+            sd_lane.default_gate(pathlib.Path.cwd(), "0" * 40, "1" * 40)
+        self.assertIs(seen[0].get("speculative"), True)
+
     def test_a_gate_child_that_starts_after_the_cancel_is_ended_at_once(self) -> None:
         """sd:3361, the step between the cancel and the gate's `sd-check` start: the late group is ended too."""
         go, answers = threading.Event(), []
@@ -12720,6 +12971,17 @@ class FailureNotes(SharedQueue):
         [entry] = self.entries()
         self.assertEqual(self.lane_notes(), [(1, "Lane failed in merge at head-1: the merge was refused; "
                                                  f"full text: {entry['merge_log']}")])
+
+    def test_a_merge_held_for_approval_keeps_the_reviewers_it_names(self) -> None:
+        """sd:12463: Queue names the reviewers a held merge waits on; the entry keeps `sd-ship`'s list, its text
+        entries only, and none for any other refusal."""
+        sd_lane.enqueue_entry(self.feature, 1, "fix: one", self.body, self.environ, manual=True, claim="deliver")
+        self.answers[(1, "merge")] = {"ok": False, "phase": "merging", "error": "waits on review: 0 approve it",
+                                      "reviewers": ["@reviewer-a", "team core", 7],
+                                      "workflow": {"blocker": {"code": "approval_required"}}}
+        sd_lane.run_lane(self.repo, self.environ, self.ship)
+        [entry] = self.entries()
+        self.assertEqual((entry["code"], entry["reviewers"]), ("approval_required", ["@reviewer-a", "team core"]))
 
     def merge_answers(self, *answers: dict) -> list[float]:
         """`sd-ship merge` answers `answers` in turn, then merges; the pauses the lane took between them."""
@@ -13530,3 +13792,4 @@ class EnqueueFromBuild(SharedQueue):
 
 if __name__ == "__main__":
     unittest.main()
+

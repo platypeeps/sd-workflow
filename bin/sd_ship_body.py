@@ -33,6 +33,7 @@ import pathlib
 import re
 import sys
 import tempfile
+from typing import Callable
 
 import sd_lib
 from sd_ship_remote import Refusal, completed_process
@@ -1260,3 +1261,176 @@ def lint_against_base(root: pathlib.Path, argv: list[str], base: str) -> list[st
                       next_action="Fix the failures this branch introduces, commit, then prepare again.")
     return [f"sd-docs-lint: {len(known)} failure(s) already on origin/{base}, not introduced by this branch, "
             "do not block it: " + "; ".join(known)] if known else []
+
+
+#: An ATX heading's line, its `#`s and its text: `_ATX` with the parts a heading check compares.
+_ATX_TEXT = re.compile(r" {0,3}(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*")
+
+
+#: CommonMark's HTML blocks, which hold their lines as raw HTML: a `## x` inside one is no heading.
+#: Kinds 1 to 5 end on the line that holds their closer; 6 and 7 end at a blank line.
+_HTML_CLOSED = ((re.compile(r"<(?:script|pre|style|textarea)(?:\s|>|$)", re.I | re.A),
+                 re.compile(r"</(?:script|pre|style|textarea)>", re.I)),
+                (re.compile(r"<!--"), re.compile(r"-->")), (re.compile(r"<\?"), re.compile(r"\?>")),
+                (re.compile(r"<!\[CDATA\["), re.compile(r"\]\]>")), (re.compile(r"<![A-Za-z]"), re.compile(r">")))
+_HTML_BLOCK_TAG = re.compile(
+    r"</?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|"
+    r"div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|"
+    r"link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|"
+    r"th|thead|title|tr|track|ul)(?:\s|/?>|$)", re.I | re.A)
+_HTML_ANY_TAG = re.compile(
+    r"(?:<[A-Za-z][A-Za-z0-9-]*(?:\s+[A-Za-z_:][A-Za-z0-9_.:-]*(?:\s*=\s*(?:[^\s\"'=<>`]+|'[^']*'|\"[^\"]*\"))?)*"
+    r"\s*/?>|</[A-Za-z][A-Za-z0-9-]*\s*>)[ \t]*", re.A)
+
+
+def _blank(line: str) -> bool:
+    """Whether `line` is a Markdown blank line: spaces and tabs alone. Other Unicode space, such as
+    U+00A0, is text, so `str.strip()` would end a block or a paragraph Markdown keeps open."""
+    return not line.strip(" \t")
+
+
+def _html_block(line: str, paragraph: bool) -> re.Pattern | None | bool:
+    """How the HTML block `line` opens ends: its closer's pattern, True for a blank line, None for no block.
+    A lone tag of no block name (kind 7) cannot interrupt a `paragraph`."""
+    stripped = line.lstrip(" ")
+    if len(line) - len(stripped) > 3 or not stripped.startswith("<"):
+        return None
+    for opener, closer in _HTML_CLOSED:
+        if opener.match(stripped):
+            return closer
+    if _HTML_BLOCK_TAG.match(stripped) or (not paragraph and _HTML_ANY_TAG.fullmatch(stripped)):
+        return True
+    return None
+
+
+def _html_ends(closer: re.Pattern | bool, line: str) -> bool:
+    """Whether `line` is the last of an open HTML block: a blank line, or the one that holds its closer."""
+    return bool(closer.search(line)) if isinstance(closer, re.Pattern) else _blank(line)
+
+
+def _html_opens(line: str, interrupts: bool) -> tuple[bool, re.Pattern | bool | None]:
+    """Whether `line` opens an HTML block, and its end when later lines belong to it too."""
+    start = _html_block(line, interrupts)
+    if start is None:
+        return False, None
+    if isinstance(start, re.Pattern) and start.search(line.lstrip(" "), 2):
+        return True, None
+    return True, start
+
+
+def _quote_runs(line: str, quoted: bool) -> bool:
+    """Whether `line` is a block quote's: its marker, or text that continues its paragraph, lazily."""
+    if _blank(line):
+        return False
+    return bool(_QUOTE.match(line)) or (quoted and not _ATX.match(line) and not _BREAK.match(line))
+
+
+def _top_kind(kind: str, spanned: bool, paragraph: bool) -> str:
+    """A top-level row's kind as a heading read takes it: a row in a code span is paragraph text, and
+    an underline under no paragraph of ours is text, or a break."""
+    if spanned:
+        return "wrapped"
+    return "text" if kind == "setext" and not paragraph else kind
+
+
+def _is_paragraph(kind: str, shown: str, line: str) -> bool:
+    """Whether a top-level row is paragraph text: not blank, a break or an ATX heading."""
+    return (kind in ("text", "wrapped") and not _blank(shown) and not _BREAK.match(shown)
+            and not (kind == "text" and bool(_ATX.match(line))))
+
+
+def _top_rows(text: str):
+    """`_blocks`' top-level rows that Markdown still reads as Markdown: `(kind, shown, line, paragraph)`,
+    `paragraph` saying a top-level paragraph is open above the row. A row in a code span is `wrapped`:
+    paragraph text and no heading. Left out: a row a list item, a fence or indented code holds, each
+    line of an HTML block (`_html_block`), which is raw whatever `_blocks` read it as, and a block
+    quote with the text lines that continue it. A row left out ends the paragraph: `("", "", "", False)`."""
+    closer: re.Pattern | None | bool = None  # the open HTML block's end
+    paragraph = quoted = False
+    lines = text.replace("\r\n", "\n").replace("\r", "\n")  # each of Markdown's three line endings
+    for _, kind, opened, depth, shown, line, spanned, _ in _blocks(lines):
+        top = not (depth or opened) and kind in ("text", "wrapped", "setext", "comment")
+        kind = _top_kind(kind, spanned and top, paragraph)
+        if closer is not None:
+            closer, top = (None if _html_ends(closer, line) else closer), False
+        elif top and kind != "setext":
+            html, closer = _html_opens(line, paragraph or quoted)
+            top = not html
+        quoted = top and _quote_runs(line, quoted)
+        if not top or quoted or (not paragraph and line.startswith("    ")):
+            paragraph = False  # the last: indented code after an HTML block, which `_blocks` read as text
+            yield "", "", "", False
+            continue
+        yield kind, shown, line, paragraph
+        paragraph = _is_paragraph(kind, shown, line)
+
+
+def headings(text: str) -> list[str]:
+    """The top-level Markdown headings of `text` a reader sees, each as `#`s, a space and its text (sd:12016).
+
+    Read by `_blocks`, the one Markdown reader here: a line a fence, an HTML comment, an indented code
+    block, a code span, a list item or a block quote holds is no heading; nor is one an HTML block
+    holds (`_top_rows`). A setext heading is its ATX twin, over its whole paragraph. A backslash escape reads as the
+    character it escapes. An ATX heading is one line: its whole comments are cut, one it leaves open is text.
+    """
+    def said(parts: list[str]) -> str:
+        words = " ".join(part for part in re.split(r"[ \t]+", " ".join(parts).replace(_SEAM, "")) if part)
+        return re.sub(r"\\([!-/:-@\[-`{-~])", r"\1", words)
+
+    found: list[str] = []
+    above: list[str] = []  # the open top-level paragraph's lines
+    for kind, shown, line, paragraph in _top_rows(text):
+        if not paragraph:
+            above = []
+        if kind == "setext" and above:
+            found.append(f"{'#' if shown.strip()[0] == '=' else '##'} {said(above)}")
+        atx = _ATX_TEXT.fullmatch(re.sub(r"<!--.*?-->", " ", line)) if kind == "text" and _ATX.match(line) else None
+        if atx:
+            found.append(f"{atx[1]} {said([atx[2] or ''])}".rstrip())
+        above = [*above, shown] if kind in ("text", "wrapped") else []
+    return found
+
+
+def missing_headings(template: str, body: str) -> list[str]:
+    """The template's visible headings the body does not show, in template order (sd:12016)."""
+    held = set(headings(body))
+    return [heading for heading in dict.fromkeys(headings(template)) if heading not in held]
+
+
+def refuse_contribution(contribution: dict, repository: str, ref: str | None,
+                        read_template: Callable[[str], str | None] | None, bodies: dict[str, str]) -> None:
+    """Refuse, before any push, what the policy's `contribution` does not allow (sd:12016).
+
+    `via: fork` refuses: nothing pushes to a fork yet (sd:12074). `issue_first` needs `ref`, the item's,
+    to be a GitHub issue of `repository`. `pr_template` needs each visible heading of the template
+    `read_template` returns, None for one not committed, in every body of `bodies`, by what each is;
+    `read_template` None checks no template, for a head already published.
+    """
+    if contribution.get("via") == "fork":
+        raise Refusal("this repository's policy says to contribute from a fork, which sd-ship does not do yet; "
+                      "nothing was pushed", code="fork_unsupported", boundary="policy", state="operator_decision",
+                      next_action="Push to the fork and open the pull request by hand, or declare via: branch.")
+    if contribution.get("issue_first"):
+        found = re.fullmatch(r"github:([^/\s]+/[^#\s]+)#([1-9][0-9]*)", ref or "")
+        if found is None or found[1].lower() != repository.lower():
+            raise Refusal(f"this repository's policy asks for an issue first, and the item cites no GitHub issue "
+                          f"of {repository}; nothing was pushed", code="issue_first", boundary="policy",
+                          state="operator_decision",
+                          next_action=f"File or find the issue, file this work under it with "
+                                      f"`sd task add \"<title>\" --priority 3 --ref github:{repository}#<number>`, "
+                                      "and ship that item: an item's reference is set when it is filed.")
+    template = contribution.get("pr_template")
+    if not template or read_template is None:
+        return
+    text = read_template(template)
+    if text is None:
+        raise Refusal(f"the policy's pr_template {template} is not committed at the head, so its headings are "
+                      "unknown; nothing was pushed", code="pr_template", boundary="policy",
+                      state="operator_decision",
+                      next_action="Commit the template or correct pr_template, then try again.")
+    for where, body in bodies.items():
+        missing = missing_headings(text, body)
+        if missing:
+            raise Refusal(f"{where} lacks the heading(s) of {template}: {', '.join(missing)}; nothing was pushed",
+                          code="pr_template", boundary="policy", state="operator_decision",
+                          next_action=f"Add each heading to {where}, then try again.")

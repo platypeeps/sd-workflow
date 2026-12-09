@@ -1946,6 +1946,18 @@ class Supervise(Case):
         self.assertEqual(self.rebuttals(), [])
         self.assertIn("not applied: the round changed apart.py (declared runtime data)", self.decisions()[1])
 
+    def test_an_owner_preset_declares_runtime_data(self):
+        """sd:12018: the owner preset's `runtime_data` lapses a ruling as the row's own does."""
+        from sd_db.writes import set_setting
+
+        self.db.execute("UPDATE repo SET remote = 'git@github.com:example/one.git' WHERE path = ?", (str(self.repo),))
+        set_setting(self.db, "policy.owner.example", '{"runtime_data": ["apart.py"]}')
+        ended = self.ruling_round([{"blocker": 1, "ruling": "fix", "reason": "a failing input"},
+                                   {"blocker": 2, "ruling": "reject", "reason": "no failing input"}],
+                                  after=("repeat2",))
+        self.assertEqual(ended.get("outcome"), "blocked", ended)
+        self.assertIn("not applied: the round changed apart.py (declared runtime data)", self.decisions()[1])
+
     def test_a_lapsed_file_ruling_still_files_its_follow_up(self):
         """sd:10914 review: a FILE ruling the round's runtime-data change lapsed filed no item, and a review
         that omitted the blocker enqueued the build: the follow-up was lost. A lapse skips the clearing and

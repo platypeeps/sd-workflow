@@ -44,14 +44,14 @@ from sd_dashboard import (
     v2,
 )
 from sd_dashboard.v2.pages import health as health_page
-from sd_db import credentials, upsert_repo, writes
+from sd_db import create_item, credentials, records, upsert_repo, writes
 from sd_db.writes import record_state, snooze
 from support import NOW, ScreenCase
 from test_now_screen import JobsBackend
 from test_v2_read import READ_SHELL
 from test_v2_registry import Registers
 from test_v2_shell_shared import cell_grammar
-from test_v2_tasks import SHELL, STAND_IN
+from test_v2_tasks import SHELL, STAND_IN, parsed_text, textarea_value
 from test_v2_today import OSASCRIPT, Refused
 from test_workflow_actions import BrowserSession
 
@@ -1858,7 +1858,7 @@ class TheScript(Collectors, ScreenCase):
         return out
 
     #: The viewer's localStorage, which the stand-in page lacks: the Machine chooser keeps its pick there (sd:9757).
-    STORE = "var STORE = {}; var localStorage = { getItem: k => k in STORE ? STORE[k] : null, setItem: (k, v) => { STORE[k] = String(v); } };\n"
+    STORE = "var STORE = {}; var localStorage = { getItem: k => k in STORE ? STORE[k] : null, setItem: (k, v) => { STORE[k] = String(v); }, removeItem: k => { delete STORE[k]; } };\n"
 
     def machine_docs(self):
         """The hub's document with its chooser, and sat-a's stored reading as `/api/health/machine?host=sat-a` answers it."""
@@ -1994,6 +1994,7 @@ R.start = off('service.start', 'sat-a:svc:com.example.beta');""", doc, view="mac
             ["jobs.cancel", "job", "confirm", "x", None, False],
             ["jobs.log", "job", "safe", "l", False, False],
             ["jobs.print", "job", "safe", "p", True, False],
+            ["routine.edit", "job", "confirm", "e", True, False],
             ["port.inspect", "port", "safe", "i", True, False],
             ["credential.probe", "credential", "safe", "r", True, False],
             ["credential.signin", "credential", "safe", "i", True, False],
@@ -2956,6 +2957,489 @@ R.words = [[{ Day: 15, Hour: 3, Minute: 0 }], [{ Month: 1, Day: 1, Hour: 0, Minu
         self.assertEqual(out["R"]["words"], ["day 15 03:00", "Jan 1 00:05", "day 1 *:30", "daily 03:00", "hourly at :30", "Mon 09:00",
                                              "every 30 min", "hourly at :05, :30", "hourly at :00, :15, :45", "every 20 min",
                                              "hourly at :10", "manual"])
+
+
+#: The sys.routine kind's rules (system sd:11477) as `records.rules_for` reads them from the plugin list.
+ROUTINE_RULES = records.Rules(kind="routine", prefix="sys", driver="db", stages={"active": "done", "paused": "done"},
+                              fields=("status", "description", "model", "notes"), initial="active",
+                              transitions={"active": ["paused"], "paused": ["active"]}, human_only={}, protected=(),
+                              unique=(), floor={})
+
+
+class TheRoutinePanel(Collectors, ScreenCase):
+    """sd:11887: a job whose prompt names a routine (`the '<name>' routine`) carries that sys.routine row on Health >
+    Jobs; its Details show the body as stored, its row and stage, and each Old body note an edit left, newest first.
+    Edit routine writes the body through the item route at the row's revision (records.edit_row)."""
+
+    run_doc, run_page = TheScript.run_doc, TheScript.run_page
+
+    PROMPT = ("JOB_SCHEDULE=\"0 7 * * *\"\nJOB_PROMPT=\"You are an unattended scheduled run of the 'daily-digest' routine. "
+              "Run \\`sd store get sys.routine daily-digest --field body\\` and carry it out.\"\n")
+
+    def backend(self, files):
+        jobs = JobsBackend(self.tmp.name, jobs=[(name, "idle", 0, None) for name in files])
+        folder = Path(self.tmp.name) / "jobs"
+        folder.mkdir(exist_ok=True)
+        for name, text in files.items():
+            if text is not None:
+                (folder / f"{name}.job").write_text(text)
+        jobs.jobs_dirs = [Path(self.tmp.name) / "host-jobs", folder]
+        return jobs
+
+    def routine(self, title="daily-digest", body="# Digest\n\nRead the inbox.\n"):
+        return create_item(self.connection, kind="idea", title=title, status="done", source="vault",
+                           external_id=f"routine:routine/{title}.md", path=f"routine/{title}.md", stage="active",
+                           fields={"kind": "routine"}, body={"markdown": body})
+
+    def edited(self, item):
+        revision = records.get_row(self.connection, item)["revision"]
+        records.edit_row(self.connection, item, ROUTINE_RULES, revision=revision, who="dashboard", body="# Digest v2\n")
+        return records.get_row(self.connection, item)
+
+    def jobs(self, files):
+        return {job["name"]: job for job in health_page.schedules(self.connection, self.backend(files), NOW)["jobs"]}
+
+    def test_a_routine_job_carries_its_row_its_body_and_the_bodies_edits_replaced(self):
+        item = self.routine()
+        row = self.edited(item)
+        jobs = self.jobs({"digest": self.PROMPT, "plain": 'JOB_COMMAND="echo hi"\n'})
+        routine = jobs["digest"]["routine"]
+        self.assertEqual({key: routine[key] for key in ("name", "item", "stage", "revision", "body", "error")},
+                         {"name": "daily-digest", "item": item, "stage": "active", "revision": row["revision"],
+                          "body": "# Digest v2\n", "error": ""})
+        self.assertEqual([(h["who"], h["body"]) for h in routine["history"]], [("dashboard", "# Digest\n\nRead the inbox.\n")])
+        self.assertTrue(routine["history"][0]["at"])
+        # A prompt that names no routine is no routine job.
+        self.assertIsNone(jobs["plain"]["routine"])
+
+    def test_a_job_that_names_a_routine_but_reads_a_file_is_no_routine_job(self):
+        """Lane review: intel-brief's intro names its routine, but its command reads a vault SKILL.md, not the store."""
+        self.routine()
+        vault = ("JOB_PROMPT=\"You are an unattended scheduled run of the 'daily-digest' routine. "
+                 "Read ~/vault/skills/daily-digest/SKILL.md and carry it out.\"\n")
+        jobs = self.jobs({"vault": vault, "gone": vault})
+        self.assertIsNone(jobs["vault"]["routine"])
+        # A comment is no read: only the lines the runner runs count (lane review).
+        commented = "# read with `sd store get sys.routine daily-digest --field body`\n" + vault
+        self.assertIsNone(self.jobs({"commented": commented})["commented"]["routine"])
+        self.assertEqual(self.jobs({"both": "# sd store get sys.routine other\n" + self.PROMPT})["both"]["routine"]["name"],
+                         "daily-digest")
+
+    def test_a_named_routine_with_no_row_or_an_unread_job_file_says_why(self):
+        jobs = self.jobs({"digest": self.PROMPT, "gone": None})
+        self.assertEqual(jobs["digest"]["routine"]["name"], "daily-digest")
+        self.assertIn("no routine row has the title 'daily-digest'", jobs["digest"]["routine"]["error"])
+        self.assertIn("sd store import sys.routine", jobs["digest"]["routine"]["error"])
+        # A job file not found is no answer: unknown with the reason, never "no routine".
+        self.assertIn("no job file", jobs["gone"]["routine"]["error"])
+
+    def doc(self):
+        item = self.routine()
+        self.edited(item)
+        jobs = self.backend({"digest": self.PROMPT, "plain": 'JOB_COMMAND="echo hi"\n'})
+        return item, {**self.run_doc(), "schedules": health_page.schedules(self.connection, jobs, NOW)}
+
+    PICK = ("const pick = id => PANEL().listeners.click[0]({ target: { closest: s => s === 'tbody tr[data-id]' ? { dataset: { id } } : null } });\n")
+
+    def test_the_details_show_the_routine_body_its_row_and_its_history(self):
+        item, doc = self.doc()
+        out = self.run_page(self.PICK + "pick('cron:digest'); await flush(); R.digest = ELS.details.html; pick('cron:plain'); await flush();"
+                            " R.plain = ELS.details.html;", doc, view="jobs")
+        digest = out["R"]["digest"]
+        self.assertIn("<h3>Routine</h3>", digest)
+        self.assertIn(f'href="/items/{item}">sd:{item}</a>', digest)
+        self.assertIn('<pre class="code prompt" tabindex="0" aria-label="daily-digest routine">\n# Digest v2\n</pre>', digest)
+        self.assertIn("<h3>Routine history</h3>", digest)
+        self.assertIn("<pre class=\"code prompt\">\n# Digest\n\nRead the inbox.\n</pre>", digest)
+        self.assertIn("replaced by dashboard", digest)
+        self.assertNotIn("<h3>Routine</h3>", out["R"]["plain"])
+
+    def test_edit_routine_posts_the_typed_body_at_the_rows_revision_and_reads_health_again(self):
+        item, doc = self.doc()
+        revision = next(j for j in doc["schedules"]["jobs"] if j["name"] == "digest")["routine"]["revision"]
+        answer = ("ANSWER = (path, body) => HEALTH_READ(path) ? HEALTH(path) : path === '/api/items/" + str(item)
+                  + "' ? [200, { item: {}, revision: 'r2' }] : [404, { error: 'no answer' }];\n")
+        out = self.run_page(answer + """const c = cmd('routine.edit'), o = C.get('cron:digest');
+R.field = c.fields(o)[0]; R.cli = c.cli(o); R.off = c.when(C.get('cron:plain'));
+FIELD_VALUES = { body: '# Digest v3' }; OUT.gets = []; shellRun(c, o); await flush();""", doc, view="jobs")
+        self.assertEqual((out["R"]["field"]["name"], out["R"]["field"]["value"], out["R"]["field"]["multiline"]),
+                         ("body", "# Digest v2\n", True))
+        self.assertTrue(out["R"]["cli"].startswith("no sd verb:"), out["R"]["cli"])
+        self.assertEqual(out["R"]["off"], "this job's prompt names no routine")
+        self.assertEqual(out["confirms"], ["routine.edit"])
+        # The field is verbatim: the body posted is what was typed (lead review of dac344067).
+        self.assertEqual([post[:2] for post in out["posts"]], [[f"/api/items/{item}", {"revision": revision, "body": "# Digest v3"}]])
+        self.assertEqual([t[0] for t in out["toasts"]], ["Routine saved · daily-digest"])
+        self.assertIn("/api/health/jobs", out["gets"])
+
+    def test_edit_routine_with_the_body_unchanged_writes_nothing_and_a_refusal_says_not_changed(self):
+        item, doc = self.doc()
+        refused = ("ANSWER = (path, body) => HEALTH_READ(path) ? HEALTH(path) : [409, { error: 'state changed; refresh before trying again' }];\n")
+        out = self.run_page(refused + self.REOPEN + """const c = cmd('routine.edit'), o = C.get('cron:digest');
+shellRun(c, o); await flush(); FIELD_VALUES = { body: 'other' }; shellRun(c, o); await flush();""", doc, view="jobs")
+        self.assertEqual([post[0] for post in out["posts"]], [f"/api/items/{item}"])
+        self.assertEqual(out["toasts"][0][0], "digest not changed: the body is the same")
+        self.assertTrue(out["toasts"][1][0].startswith("digest not changed: state changed"), out["toasts"])
+
+    def test_edit_routine_keeps_an_indented_body_as_typed(self):
+        """Lead review of dac344067: the dialog trimmed the prompt, so confirming an unchanged body that opens with a
+        Markdown code block posted it without its indent. The field is verbatim: unchanged posts nothing, an edit keeps it."""
+        item = self.routine(body="    Print this example.\n")
+        revision = records.get_row(self.connection, item)["revision"]
+        jobs = self.backend({"digest": self.PROMPT})
+        doc = {**self.run_doc(), "schedules": health_page.schedules(self.connection, jobs, NOW)}
+        answer = ("ANSWER = (path, body) => HEALTH_READ(path) ? HEALTH(path) : path === '/api/items/" + str(item)
+                  + "' ? [200, { item: {}, revision: 'r2' }] : [404, { error: 'no answer' }];\n")
+        out = self.run_page(answer + """const c = cmd('routine.edit'), o = C.get('cron:digest'); R.verbatim = c.fields(o)[0].verbatim;
+shellRun(c, o); await flush(); FIELD_VALUES = { body: '    Print this example twice.\\n' }; shellRun(c, o); await flush();""",
+                            doc, view="jobs")
+        self.assertIs(out["R"]["verbatim"], True)
+        self.assertEqual(out["toasts"][0][0], "digest not changed: the body is the same")
+        self.assertEqual([post[:2] for post in out["posts"]],
+                         [[f"/api/items/{item}", {"revision": revision, "body": "    Print this example twice.\n"}]])
+
+    def test_a_routine_whose_history_is_not_read_says_the_read_failed(self):
+        """Lead review of dac344067: a failed history read said to add the routine, which exists."""
+        self.routine()
+
+        class Failing:
+            def __init__(self, inner):
+                self.inner = inner
+
+            def execute(self, sql, *args):
+                if "FROM note" in sql:
+                    raise sqlite3.OperationalError("database is locked")
+                return self.inner.execute(sql, *args)
+
+            def __getattr__(self, name):
+                return getattr(self.inner, name)
+
+        routine = health_page.routine_of(Failing(self.connection), self.backend({"digest": self.PROMPT}).jobs_dirs, "digest")
+        assert routine is not None
+        self.assertEqual(routine["name"], "daily-digest")
+        self.assertIn("the routine could not be read: database is locked", routine["error"])
+        self.assertNotIn("sd store add", routine["error"])
+
+    def test_an_untouched_confirm_posts_nothing_whatever_the_stored_body_holds(self):
+        """Lead review of 6915f1ce7, the class pass: the dialog must hand back the stored body unchanged. Each body goes
+        through the drawn textarea, parsed as a browser parses it, and is confirmed as it comes back."""
+        for body in ("\n# Digest\n", "    Print this example.\n", "a & b <c> &amp; </textarea>\n", "# Digest\r\nRead.\r\n"):
+            with self.subTest(body=body):
+                self.connection.execute("DELETE FROM item")
+                item = self.routine(body=body)
+                jobs = self.backend({"digest": self.PROMPT})
+                doc = {**self.run_doc(), "schedules": health_page.schedules(self.connection, jobs, NOW)}
+                field = self.run_page("R.field = cmd('routine.edit').fields(C.get('cron:digest'))[0];", doc, view="jobs")["R"]["field"]
+                typed = textarea_value(field)
+                answer = ("ANSWER = (path, body) => HEALTH_READ(path) ? HEALTH(path) : path === '/api/items/" + str(item)
+                          + "' ? [200, { item: {}, revision: 'r2' }] : [404, { error: 'no answer' }];\n")
+                out = self.run_page(answer + "FIELD_VALUES = { body: " + json.dumps(typed) + " };"
+                                    " shellRun(cmd('routine.edit'), C.get('cron:digest')); await flush();", doc, view="jobs")
+                self.assertEqual(out["posts"], [])
+                self.assertEqual(out["toasts"][0][0], "digest not changed: the body is the same")
+
+    def test_the_details_draw_the_prompt_and_its_history_as_stored(self):
+        """The parser eats a LF right after <pre> too: a prompt that opens with a blank line showed without it."""
+        item = self.routine(body="\n# Digest\n")
+        revision = records.get_row(self.connection, item)["revision"]
+        records.edit_row(self.connection, item, ROUTINE_RULES, revision=revision, who="dashboard", body="\n\n# Digest v2 & <b>\n")
+        jobs = self.backend({"digest": self.PROMPT})
+        doc = {**self.run_doc(), "schedules": health_page.schedules(self.connection, jobs, NOW)}
+        out = self.run_page(self.PICK + "pick('cron:digest'); await flush(); R.d = ELS.details.html;", doc, view="jobs")
+        self.assertEqual(parsed_text(out["R"]["d"], "pre")[-2:], ["\n\n# Digest v2 & <b>\n", "\n# Digest\n"])
+
+    def test_a_prompt_holding_a_nul_is_not_edited_here(self):
+        """A textarea turns U+0000 into U+FFFD, so an untouched confirm would post a changed body: Edit routine is off."""
+        self.routine(body="a\u0000b\n")
+        jobs = self.backend({"digest": self.PROMPT})
+        doc = {**self.run_doc(), "schedules": health_page.schedules(self.connection, jobs, NOW)}
+        out = self.run_page("R.off = cmd('routine.edit').when(C.get('cron:digest'));", doc, view="jobs")
+        self.assertIn("NUL", out["R"]["off"])
+
+    def test_the_routine_a_command_reads_wins_over_the_intro_and_a_mismatch_turns_edit_off(self):
+        """Lead review round 3: the job runs the routine its command reads. An intro that names another one must never
+        make Edit write that other routine."""
+        self.routine()
+        self.routine(title="weekly-digest", body="# Weekly\n")
+        weekly = ("JOB_PROMPT=\"You are an unattended scheduled run of the 'daily-digest' routine. "
+                  "Run \\`sd store get sys.routine weekly-digest --field body\\` and carry it out.\"\n")
+        bare = "JOB_PROMPT=\"Run \\`sd store get sys.routine weekly-digest --field body\\` and carry it out.\"\n"
+        jobs = self.jobs({"digest": weekly, "bare": bare})
+        self.assertEqual(jobs["digest"]["routine"]["name"], "weekly-digest")
+        self.assertIn("'daily-digest'", jobs["digest"]["routine"]["error"])
+        self.assertIn("'weekly-digest'", jobs["digest"]["routine"]["error"])
+        self.assertEqual((jobs["bare"]["routine"]["name"], jobs["bare"]["routine"]["error"]), ("weekly-digest", ""))
+
+    #: A page that reopens a command's dialog calls C.run; this records what that dialog would show instead of running it.
+    REOPEN = ("var REOPENED = []; C.run = (c, o) => { REOPENED.push({ cmd: c.id, obj: o.id, fields: c.fields(o).map(f => ({ name: f.name, value: f.value })),"
+              " said: c.consequence(o, {}) }); };\n")
+
+    def test_the_routine_a_command_reads_is_its_whole_shell_word(self):
+        """Lead review round 4: a title is any store title; the read stopped at the first character outside [a-z0-9_-]."""
+        for title in ("daily.digest", "daily-digest-"):
+            with self.subTest(title=title):
+                self.connection.execute("DELETE FROM item")
+                self.routine(title=title, body="# Odd title\n")
+                job = "JOB_PROMPT=\"Run \\`sd store get sys.routine " + title + " --field body\\` and carry it out.\"\n"
+                routine = self.jobs({"digest": job})["digest"]["routine"]
+                self.assertEqual((routine["name"], routine["error"], routine["body"]), (title, "", "# Odd title\n"))
+        job = "JOB_PROMPT=\"Run \\`sd store get sys.routine no.such-routine\\` and carry it out.\"\n"
+        routine = self.jobs({"digest": job})["digest"]["routine"]
+        self.assertEqual(routine["name"], "no.such-routine")
+        self.assertIn("the job reads no row", routine["error"])
+
+    def save_refused(self, status, error):
+        item, doc = self.doc()
+        answer = ("ANSWER = (path, body) => HEALTH_READ(path) ? HEALTH(path) : [" + str(status) + ", { error: "
+                  + json.dumps(error) + " }];\n")
+        return item, self.run_page(answer + self.REOPEN + """const c = cmd('routine.edit'), o = C.get('cron:digest');
+FIELD_VALUES = { body: '# My draft\\n' }; shellRun(c, o); await flush(); R.reopened = REOPENED;
+const n = C.get('cron:digest'); R.kept = c.fields(n)[0].value; R.said = c.consequence(n, {});""", doc, view="jobs")
+
+    def test_a_save_the_server_refuses_keeps_the_draft_and_why_for_the_next_edit(self):
+        """Lead review round 3: a refused save lost the operator's text. A 409 also says the stored prompt changed.
+        Lane review: an automatic reopen could replace another open editor, so the next Edit routine opens on the draft."""
+        item, out = self.save_refused(409, "state changed; refresh before trying again")
+        self.assertEqual([post[0] for post in out["posts"]], [f"/api/items/{item}"])
+        self.assertTrue(out["toasts"][0][0].startswith("digest not changed: state changed"), out["toasts"])
+        self.assertEqual(out["R"]["reopened"], [])
+        self.assertEqual(out["R"]["kept"], "# My draft\n")
+        self.assertIn("The stored prompt changed since you opened it", out["R"]["said"])
+        self.connection.execute("DELETE FROM item")
+        _, out = self.save_refused(413, "the request body is too large")
+        self.assertEqual(out["R"]["reopened"], [])
+        self.assertEqual(out["R"]["kept"], "# My draft\n")
+        self.assertIn("the request body is too large", out["R"]["said"])
+
+    def test_a_refused_draft_survives_a_page_reload(self):
+        """Lane and lead review of sd:11887: an expired session refuses the save and the Health read, so the operator
+        reloads; the draft lives in localStorage, so the reloaded page's Edit routine opens on it."""
+        item, doc = self.doc()
+        answer = "ANSWER = (path, body) => HEALTH_READ(path) ? HEALTH(path) : [403, { error: 'session expired' }];\n"
+        out = self.run_page("""const c = cmd('routine.edit'), o = C.get('cron:digest');
+FIELD_VALUES = { body: '# My draft\\n' }; shellRun(c, o); await flush(); R.saved = JSON.stringify(STORE);""",
+                            doc, view="jobs", pre=TheScript.STORE + answer)
+        kept = json.loads(out["R"]["saved"])
+        out = self.run_page("""const c = cmd('routine.edit'), o = C.get('cron:digest'); R.kept = c.fields(o)[0].value;""",
+                            doc, view="jobs", pre=TheScript.STORE + f"Object.assign(STORE, {json.dumps(kept)});\n")
+        self.assertEqual(out["R"]["kept"], "# My draft\n")
+        out = self.run_page("""const c = cmd('routine.edit'), o = C.get('cron:digest');
+await c.run(o, { body: '# Landed\\n' }); R.left = JSON.stringify(STORE);""",
+                            doc, view="jobs", pre=TheScript.STORE + f"Object.assign(STORE, {json.dumps(kept)});\n"
+                            + "ANSWER = (path, body) => HEALTH_READ(path) ? HEALTH(path) : [200, {}];\n")
+        self.assertNotIn("My draft", out["R"]["left"])
+
+    def test_a_late_refusal_never_reopens_over_another_open_dialog(self):
+        """Lane review: a delayed refusal reopened Edit over another open editor and discarded its unsaved text."""
+        item, doc = self.doc()
+        answer = ("ANSWER = (path, body) => HEALTH_READ(path) ? HEALTH(path) : [409, { error: 'state changed' }];\n"
+                  "document.querySelectorAll = sel => sel === 'dialog[open]' ? [{ open: true }] : [];\n")
+        out = self.run_page(answer + self.REOPEN + """const c = cmd('routine.edit'), o = C.get('cron:digest');
+FIELD_VALUES = { body: '# My draft\\n' }; shellRun(c, o); await flush(); R.reopened = REOPENED.length;
+R.kept = c.fields(o)[0].value;""", doc, view="jobs")
+        self.assertEqual(out["R"]["reopened"], 0)
+        self.assertEqual(out["R"]["kept"], "# My draft\n")
+
+    def test_a_second_save_waits_until_the_first_answers(self):
+        """Lane review: two saves in flight answered out of order, and the older answer erased or overwrote the newer
+        draft. Edit routine is off while a save of that routine is pending."""
+        item, doc = self.doc()
+        out = self.run_page("""const c = cmd('routine.edit'), o = C.get('cron:digest'); let answer;
+window.shell.post = () => new Promise(res => { answer = res; });
+c.run(o, { body: '# First\\n' }); R.during = c.when(C.get('cron:digest'));
+answer({}); await flush(); R.after = c.when(C.get('cron:digest'));""", doc, view="jobs")
+        self.assertIn("a save of this routine is still pending", out["R"]["during"])
+        self.assertIs(out["R"]["after"], True)
+
+    def test_a_direct_second_run_while_a_save_is_pending_posts_nothing_and_keeps_its_text(self):
+        """Lane review: a still-rendered button and the palette call run() without `when`, so the save itself refuses
+        while one of that routine is in flight; the editor has closed, so the refused text stays as the draft, and the
+        first save's success does not drop it."""
+        item, doc = self.doc()
+        out = self.run_page("""const c = cmd('routine.edit'), o = C.get('cron:digest'); let answer; const posts = [];
+window.shell.post = (p, b) => { posts.push(p); return new Promise(res => { answer = res; }); };
+c.run(o, { body: '# First\\n' }); let second = null;
+Promise.resolve().then(() => c.run(o, { body: '# Second\\n' })).catch(e => { second = e.message; }); await flush();
+R.posts = posts.length; R.second = second; answer({}); await flush(); R.kept = c.fields(o)[0].value;""", doc,
+                            view="jobs", pre=TheScript.STORE)
+        self.assertEqual(out["R"]["posts"], 1)
+        self.assertIn("still pending", out["R"]["second"])
+        self.assertEqual(out["R"]["kept"], "# Second\n")
+
+    def test_a_refused_older_save_leaves_the_newer_draft(self):
+        """Lead review of sd:11887: a second run while the first save was pending kept its text, then the first save's
+        refusal wrote its own older body over it."""
+        item, doc = self.doc()
+        out = self.run_page("""const c = cmd('routine.edit'), o = C.get('cron:digest'); let fail;
+window.shell.post = () => new Promise((res, rej) => { fail = rej; });
+c.run(o, { body: '# First\\n' }).catch(() => {});
+Promise.resolve().then(() => c.run(o, { body: '# Second\\n' })).catch(() => {}); await flush();
+fail(Object.assign(new Error('changed'), { status: 409 })); await flush(); R.kept = c.fields(o)[0].value;""", doc,
+                            view="jobs", pre=TheScript.STORE)
+        self.assertEqual(out["R"]["kept"], "# Second\n")
+
+    #: A localStorage that refuses writes once FULL is set, as a browser over its quota throws QuotaExceededError.
+    FULL = ("var FULL = false; var STORE = {}; var localStorage = { getItem: k => k in STORE ? STORE[k] : null,"
+            " setItem: (k, v) => { if (FULL) throw new Error('QuotaExceededError'); STORE[k] = String(v); },"
+            " removeItem: k => { delete STORE[k]; } };\n")
+
+    def test_a_newer_draft_the_storage_refused_outlasts_the_older_saves_answer(self):
+        """Lane review at 67168ac22 (sd:11887 class pass): the draft was read from storage before this page's memory.
+        Storage that refused the newer text left the older one there, so the editor opened on the older text, and the
+        older save's success erased the newer draft and its failure wrote the older one over it."""
+        item, doc = self.doc()
+        for ends in ("answer({})", "fail(Object.assign(new Error('changed'), { status: 409 }))"):
+            with self.subTest(ends=ends):
+                out = self.run_page("""const c = cmd('routine.edit'), o = C.get('cron:digest'); let answer, fail;
+window.shell.post = () => new Promise((res, rej) => { answer = res; fail = rej; });
+c.run(o, { body: '# First\\n' }).catch(() => {}); FULL = true;
+Promise.resolve().then(() => c.run(o, { body: '# Second\\n' })).catch(() => {}); await flush();
+R.during = c.fields(o)[0].value; ENDS; await flush(); R.after = c.fields(o)[0].value;""".replace("ENDS", ends),
+                                    doc, view="jobs", pre=self.FULL)
+                self.assertEqual((out["R"]["during"], out["R"]["after"]), ("# Second\n", "# Second\n"))
+
+    def test_a_draft_only_this_page_holds_asks_before_the_page_unloads(self):
+        """Lane review at 67168ac22 (sd:11887 class pass): a draft the storage refused lives in this page alone, and the
+        reload after five minutes hidden discarded it. The page asks before it unloads while one is held; a stored
+        draft, or none, lets it go."""
+        item, doc = self.doc()
+        unload = ("const leave = () => { const e = { prevented: false, preventDefault() { e.prevented = true; } };"
+                  " (WIN_LISTENERS.beforeunload || []).forEach(f => f(e)); return e.prevented; };\n")
+        refused = "ANSWER = (path, body) => HEALTH_READ(path) ? HEALTH(path) : [409, { error: 'state changed' }];\n"
+        out = self.run_page(unload + """const c = cmd('routine.edit'), o = C.get('cron:digest');
+R.none = leave(); await c.run(o, { body: '# Stored\\n' }).catch(() => {}); R.stored = leave();
+FULL = true; await c.run(o, { body: '# Only here\\n' }).catch(() => {}); R.held = leave();""",
+                            doc, view="jobs", pre=self.FULL + refused)
+        self.assertEqual((out["R"]["none"], out["R"]["stored"], out["R"]["held"]), (False, False, True))
+        landed = "ANSWER = (path, body) => HEALTH_READ(path) ? HEALTH(path) : [200, {}];\n"
+        out = self.run_page(unload + """const c = cmd('routine.edit'), o = C.get('cron:digest'); FULL = true;
+window.shell.post = () => Promise.reject(Object.assign(new Error('changed'), { status: 409 }));
+await c.run(o, { body: '# Only here\\n' }).catch(() => {}); R.held = leave();
+window.shell.post = () => Promise.resolve({}); await c.run(o, { body: '# Landed\\n' }); R.landed = leave();""",
+                            doc, view="jobs", pre=self.FULL + landed)
+        self.assertEqual((out["R"]["held"], out["R"]["landed"]), (True, False))
+
+    def test_returning_to_a_hidden_tab_keeps_a_draft_only_this_page_holds(self):
+        """Lane review at 5ee3f7d0 (sd:11887): with no dialog open, the reload after five minutes hidden still ran
+        while a draft the storage refused lived in this page alone, and discarded it; it now waits, and reloads once
+        the draft is stored."""
+        item, doc = self.doc()
+        shell_js = (Path(__file__).resolve().parents[1] / "sd_dashboard" / "v2" / "static" / "shell.js").read_text(encoding="utf-8")
+        block = re.search(r"  let hiddenAt = 0;\n  document\.addEventListener\('visibilitychange'.*?\n  \}\);\n", shell_js, re.S)
+        assert block is not None, "the shell's hidden-tab reload moved"
+        refused = "ANSWER = (path, body) => HEALTH_READ(path) ? HEALTH(path) : [409, { error: 'state changed' }];\n"
+        out = self.run_page(block.group(0) + """let reloads = 0; location.reload = () => { reloads += 1; };
+const realNow = Date.now; let now = realNow(); Date.now = () => now;
+const flip = hidden => { document.hidden = hidden; (DOC_LISTENERS.visibilitychange || []).forEach(f => f()); };
+const c = cmd('routine.edit'), o = C.get('cron:digest');
+FULL = true; await c.run(o, { body: '# Only here\\n' }).catch(() => {});
+flip(true); now += 6 * 60 * 1000; flip(false); R.held = reloads;
+FULL = false; await c.run(o, { body: '# Stored\\n' }).catch(() => {});
+flip(true); now += 6 * 60 * 1000; flip(false); R.stored = reloads;""", doc, view="jobs", pre=self.FULL + refused)
+        self.assertEqual((out["R"]["held"], out["R"]["stored"]), (0, 1))
+
+    def test_an_open_editor_asks_before_the_page_unloads(self):
+        """Lead review at ef51c561 (sd:11887): Cmd-R with Edit routine open discarded the typed prompt; the text is in
+        the dialog until it closes, so the page asks while a dialog is open, and lets go once none is."""
+        item, doc = self.doc()
+        out = self.run_page("""const leave = () => { const e = { prevented: false, preventDefault() { e.prevented = true; } };
+ (WIN_LISTENERS.beforeunload || []).forEach(f => f(e)); return e.prevented; };
+const realQuery = document.querySelector; let open = true;
+document.querySelector = sel => sel === 'dialog[open]' ? (open ? { open: true } : null) : realQuery.call(document, sel);
+R.open = leave(); open = false; R.closed = leave();""", doc, view="jobs")
+        self.assertEqual((out["R"]["open"], out["R"]["closed"]), (True, False))
+
+    def test_a_confirmed_body_equal_to_the_stored_one_drops_the_kept_draft(self):
+        """Lead review at f0459c63 (sd:11887): the operator confirmed the stored body over a kept draft; nothing posts,
+        but the draft stayed, outlived reloads and later showed over a newer stored body. A confirm drops it."""
+        item, doc = self.doc()
+        refused = "ANSWER = (path, body) => HEALTH_READ(path) ? HEALTH(path) : [409, { error: 'state changed' }];\n"
+        out = self.run_page("""const c = cmd('routine.edit'), o = C.get('cron:digest');
+await c.run(o, { body: '# My draft\\n' }).catch(() => {}); R.kept = c.fields(o)[0].value;
+await c.run(o, { body: '# Digest v2\\n' }).catch(e => { R.refused = e.message; });
+R.after = c.fields(o)[0].value; R.said = c.consequence(o, {}); R.stored = JSON.stringify(STORE);""",
+                            doc, view="jobs", pre=TheScript.STORE + refused)
+        self.assertEqual(out["R"]["kept"], "# My draft\n")
+        self.assertEqual(out["R"]["refused"], "the body is the same")
+        self.assertEqual(out["R"]["after"], "# Digest v2\n")
+        self.assertNotIn("changed since you opened it", out["R"]["said"])
+        self.assertNotIn("My draft", out["R"]["stored"])
+        # Only the refused save posted; the confirm of the stored body posts nothing.
+        self.assertEqual([post[0] for post in out["posts"]], [f"/api/items/{item}"])
+
+    def test_a_save_still_pending_is_already_kept_for_a_reload(self):
+        """Lead review of sd:11887: a reload before a refused save answered lost the text, as the draft was kept only in
+        the refusal handler."""
+        item, doc = self.doc()
+        out = self.run_page("""const c = cmd('routine.edit'), o = C.get('cron:digest');
+window.shell.post = () => new Promise(() => {});
+c.run(o, { body: '# Pending\\n' }); await flush(); R.stored = JSON.stringify(STORE);""", doc, view="jobs",
+                            pre=TheScript.STORE)
+        self.assertIn("# Pending", out["R"]["stored"])
+
+    def test_returning_to_a_hidden_tab_keeps_an_open_dialog(self):
+        """Lead review of sd:11887: the reload after five minutes hidden ran with Edit routine open and discarded the
+        typed prompt; with a dialog open it waits, and with none it still reloads."""
+        item, doc = self.doc()
+        shell_js = (Path(__file__).resolve().parents[1] / "sd_dashboard" / "v2" / "static" / "shell.js").read_text(encoding="utf-8")
+        block = re.search(r"  let hiddenAt = 0;\n  document\.addEventListener\('visibilitychange'.*?\n  \}\);\n", shell_js, re.S)
+        assert block is not None, "the shell's hidden-tab reload moved"
+        out = self.run_page(block.group(0) + """let reloads = 0; location.reload = () => { reloads += 1; };
+const realNow = Date.now; let now = realNow(); Date.now = () => now;
+const realQuery = document.querySelector; let open = true;
+document.querySelector = sel => sel === 'dialog[open]' ? (open ? { open: true } : null) : realQuery.call(document, sel);
+const flip = hidden => { document.hidden = hidden; (DOC_LISTENERS.visibilitychange || []).forEach(f => f()); };
+flip(true); now += 6 * 60 * 1000; flip(false); R.withDialog = reloads;
+open = false; flip(true); now += 6 * 60 * 1000; flip(false); R.without = reloads;""", doc, view="jobs")
+        self.assertEqual(out["R"]["withDialog"], 0)
+        self.assertEqual(out["R"]["without"], 1)
+
+    def test_a_save_in_one_tab_leaves_another_tabs_draft(self):
+        """Lane review: one stored map per page let a tab that read it earlier write over a draft another tab kept."""
+        item, doc = self.doc()
+        out = self.run_page("""const c = cmd('routine.edit'), o = C.get('cron:digest');
+STORE['health.routine-draft.999999'] = JSON.stringify({ body: '# Other tab\\n', why: 'refused' });
+STORE['health.routine-drafts'] = JSON.stringify({ '999999': { body: '# Other tab\\n', why: 'refused' } });
+const others = () => JSON.stringify(Object.keys(STORE).filter(k => !k.endsWith('-draft.' + o.routine.item)).sort().map(k => [k, STORE[k]]));
+const before = others(); await c.run(o, { body: '# Landed\\n' }); R.other = others() === before;""",
+                            doc, view="jobs", pre=TheScript.STORE
+                            + "ANSWER = (path, body) => HEALTH_READ(path) ? HEALTH(path) : [200, {}];\n")
+        self.assertTrue(out["R"]["other"])
+
+    def test_a_draft_stays_with_its_routine_when_the_job_names_another(self):
+        """Lane review: a failed save's draft, keyed by job, overwrote the prompt of the routine the job named next."""
+        item, doc = self.doc()
+        answer = "ANSWER = (path, body) => HEALTH_READ(path) ? HEALTH(path) : [409, { error: 'state changed' }];\n"
+        out = self.run_page(answer + self.REOPEN + """const c = cmd('routine.edit'), o = C.get('cron:digest');
+FIELD_VALUES = { body: '# My draft\\n' }; shellRun(c, o); await flush();
+const n = C.get('cron:digest'), other = { ...n, routine: { ...n.routine, item: n.routine.item + 1000, body: '# Other\\n' } };
+R.other = c.fields(other)[0].value; R.said = c.consequence(other, {}); R.same = c.fields(n)[0].value;""", doc, view="jobs")
+        self.assertEqual(out["R"]["other"], "# Other\n")
+        self.assertNotIn("changed since you opened it", out["R"]["said"])
+        self.assertEqual(out["R"]["same"], "# My draft\n")
+
+    def test_a_prompt_past_the_servers_limit_never_posts_and_keeps_the_draft(self):
+        """Lead review round 3: the server refuses a request past MAX_BODY, so the dialog refuses it first."""
+        item, doc = self.doc()
+        big = "é" * (server.MAX_BODY // 2)
+        out = self.run_page(self.REOPEN + """const c = cmd('routine.edit'), o = C.get('cron:digest');
+R.ok = c.fields(o)[0].check('# fits\\n'); R.why = c.fields(o)[0].check(BIG);
+FIELD_VALUES = { body: BIG }; shellRun(c, o); await flush();
+c.run(o, { body: BIG }).then(() => { R.ran = true; }, e => { R.refused = e.message; }); await flush(); R.reopened = REOPENED.length;
+R.kept = c.fields(C.get('cron:digest'))[0].value === BIG;""".replace("BIG", json.dumps(big)), doc, view="jobs")
+        self.assertEqual(out["posts"], [])
+        self.assertEqual(out["R"]["ok"], "")
+        self.assertIn(f"the limit is {server.MAX_BODY}", out["R"]["why"])
+        self.assertTrue(out["toasts"][0][0].startswith("not run: "), out["toasts"])
+        self.assertIn(f"the limit is {server.MAX_BODY}", out["R"]["refused"])
+        self.assertEqual((out["R"]["reopened"], out["R"]["kept"]), (0, True))
+
+    def test_a_routine_not_read_says_why_in_details(self):
+        doc = {**self.run_doc(), "schedules": health_page.schedules(self.connection, self.backend({"digest": self.PROMPT}), NOW)}
+        out = self.run_page(self.PICK + "pick('cron:digest'); await flush(); R.d = ELS.details.html;"
+                            " R.off = cmd('routine.edit').when(C.get('cron:digest'));", doc, view="jobs")
+        self.assertIn("<b>Routine not read:</b> no routine row has the title", out["R"]["d"])
+        self.assertIn("no routine row has the title", out["R"]["off"])
 
 
 class TheRegistration(Registers, unittest.TestCase):

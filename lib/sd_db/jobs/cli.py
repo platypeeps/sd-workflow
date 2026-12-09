@@ -103,9 +103,13 @@ def command_migrate(_argv: list[str]) -> int:
     return 0
 
 
-def command_status(_argv: list[str]) -> int:
+def command_status(argv: list[str]) -> int:
+    """`status [PATH]`: the store at PATH, a copy say, or this home's (pack sd:12175)."""
+    if len(argv) > 1 or (argv and argv[0].startswith("-")):
+        print("usage: sd-db status [PATH]", file=sys.stderr)
+        return 1
     home = _home()
-    path = default_path(home)
+    path = Path(argv[0]) if argv else default_path(home)
     if not path.exists():
         print(f"sd-db: no database at {path}; run `bin/sd-db init`")
         return 1
@@ -145,6 +149,10 @@ def command_status(_argv: list[str]) -> int:
         for name, count in counts.items():
             if count:
                 print(f"sd-db:   {name}: {count}")
+        # Clean break (sd:11238): each old shape's rows left; migration 056 rewrites the first three.
+        from ..old_shapes import counts as old_counts
+        for name, action, count in old_counts(connection, path if argv else None):
+            print(f"sd-db: old shape, {action}: {count} {name}")
     finally:
         connection.close()
     return 0

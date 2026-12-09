@@ -256,7 +256,9 @@ before the job's TERM, which would spend a reclaim. A wait that ran out ran
 no gate: `sd-ship` refuses `gate_slot_wait`, and the runner puts the entry
 back, counts `slot_waits` on it, spends no reclaim and no retry, and stops.
 The review that cleared is kept (sd:2721) and serves the next prepare. A
-speculative gate still waiting at the run's deadline is cancelled.
+speculative gate still waiting at the run's deadline is cancelled. A
+speculative gate's slot ticket queues behind every other waiter, so it no
+longer stands ahead of the claimed entry's prepare (sd:13046).
 """
 
 from __future__ import annotations
@@ -846,7 +848,7 @@ def add_entry(queue: Queue, entry: dict[str, Any],
         require_sd_db()
         from sd_db.workflow import place_marked  # noqa: PLC0415
 
-        place_marked(hub["connection"], entries, entry)
+        place_marked(hub["connection"], entries, entry, enqueue_order(hub["connection"], queue.repository))
         return entry
     return update(queue, append_last, read_mark)
 
@@ -923,6 +925,7 @@ def enqueue_entry(worktree: pathlib.Path, item: int, title: str, body_file: path
         skip = imported(worktree, base, head, queue.environ)
         check_lines(worktree, title, body, base, head, skip)
         check_convention(worktree, title, base, head, queue.environ, skip, queue=queue, items=(item, *closes))
+        check_contribution(worktree, queue, item, body, head)
         check_docs(worktree, body, base)
         if claim == "deliver":  # an associate-only claim closes nothing (sd:3365)
             commits = unreverted(worktree, head, branch_commits(worktree, base, head, skip), base)
@@ -1397,6 +1400,36 @@ def check_lines(worktree: pathlib.Path, title: str, body: str, base: str, head: 
         sd_ship_body.refuse_attribution(body, commits)
     except Refusal as error:
         raise LaneError(f"{error}; nothing was queued", code=error.workflow["blocker"]["code"]) from None
+
+
+def check_contribution(tree: pathlib.Path, queue: Queue, item: int, body: str, head: str) -> None:
+    """Refuse, before the lane pushes, what the policy's `contribution` refuses at prepare (sd:12016 review).
+
+    `sd_ship_body.refuse_contribution` decides, as `sd-ship prepare` does: the lane's push came first, so
+    a fork-only, issue-first or template policy was met only after origin held the branch. The template is
+    read at `head` in `tree`; a head `tree` lacks is already on origin, as only such a one publishes, so
+    the template waits for prepare. A policy or item that does not read refuses: its rules are unknown.
+    """
+    try:
+        declared = sd_lib.repo_declaration(tree, "policy", queue.environ)
+    except (sd_lib.DatabaseUnreadable, sd_lib.ConfigError) as error:
+        raise LaneError(f"the repository's policy was not read, so its contribution rules are unknown: {error}; "
+                        "nothing was queued or pushed", code=HUB_UNAVAILABLE) from None
+    held = (declared or {}).get("contribution") or {}
+    if not isinstance(held, dict) or not held:
+        return
+    ref = on_hub(queue, lambda connection: (connection.execute(
+        "SELECT external_id FROM item WHERE id = ?", (item,)).fetchone() or [None])[0], write=False)
+    import sd_ship_body  # noqa: PLC0415
+    from sd_ship_remote import Refusal  # noqa: PLC0415
+    present = lane_git(tree, "cat-file", "-e", f"{head}^{{commit}}") is not None
+    try:
+        sd_ship_body.refuse_contribution(
+            held, queue.repository, str(ref or ""),
+            (lambda path: sd_lib.git_show(tree, f"{head}:{path}")) if present else None,
+            {"the pull-request body": body})
+    except Refusal as refused:
+        raise LaneError(f"{refused}; nothing was queued", code=refused.workflow["blocker"]["code"]) from None
 
 
 def check_convention(worktree: pathlib.Path, title: str, base: str, head: str, environ: dict[str, str],
@@ -3132,6 +3165,9 @@ def retry(root: pathlib.Path, item: int, environ: dict[str, str], *, manual: boo
         head = caught_up(worktree, head)
     # A live entry on the branch or of a close refuses before the push, not at the append (sd:11087).
     refuse_live(read_queue(queue), item, last["branch"], last.get("closes"))
+    holder = worktree if worktree.is_dir() and lane_git(worktree, "cat-file", "-e", f"{head}^{{commit}}") is not None \
+        else root
+    check_contribution(holder, queue, item, last["body"], head)  # a policy declared since the entry (sd:12016)
     require_published(root, last["branch"], head,
               f"sd:{item}'s head {head} is not on `origin` or in this checkout; run the retry on "
               f"{last.get('enqueued_on')}, or enqueue again from a worktree that has it",
@@ -3351,6 +3387,20 @@ def coded(answer: dict[str, Any]) -> dict[str, str]:
     return {"code": code} if isinstance(code, str) and code else {}
 
 
+def reviewers_named(answer: dict[str, Any]) -> dict[str, list[str]]:
+    """`{"reviewers": [...]}` when `sd-ship` held a merge for approval: the names it asked, which Queue shows
+    (sd:12463); the text entries only, each cut, at most `REVIEWERS_KEPT`. `{}` for any other answer."""
+    named = answer.get("reviewers")
+    if blocker_code(answer) != "approval_required" or not isinstance(named, list):
+        return {}
+    return {"reviewers": [" ".join(name.split())[:100] for name in named
+                          if isinstance(name, str) and name.strip()][:REVIEWERS_KEPT]}
+
+
+#: The most reviewer names a held merge's entry keeps (`reviewers_named`).
+REVIEWERS_KEPT = 20
+
+
 def delivery_held(answer: dict[str, Any]) -> dict[str, Any]:
     """The fields that keep a merge `sd-ship` answered with its delivery pending from reading complete.
 
@@ -3459,7 +3509,8 @@ def merge_step(entry: dict[str, Any], worktree: pathlib.Path, ship: Ship, head: 
         # The blocker code stays, as `left_stop`'s does: Queue and Metrics read it (pack sd:9303).
         return {**fields, "status": "failed", "step": "merge", "phase": merged.get("phase"),
                 "reason": str(merged.get("error") or merged.get("code") or "merge did not confirm")[:REASON_CHARS],
-                **({"hub_fault": True} if answered_hub_fault(merged) else {}), **coded(merged)}
+                **({"hub_fault": True} if answered_hub_fault(merged) else {}), **coded(merged),
+                **reviewers_named(merged)}
     return {**fields, "status": "merged", "merge_commit": merged.get("merge_commit"), **delivery_held(merged)}
 
 
@@ -3736,13 +3787,15 @@ def gate_run() -> Any:
 
 
 def default_gate(root: pathlib.Path, head: str, base: str) -> dict[str, Any]:
-    """`sd gate check`'s run at `head` against `base`, which leaves the receipt prepare reads."""
+    """`sd gate check`'s run at `head` against `base`, which leaves the receipt prepare reads.
+
+    It waits for its slot behind every other waiter, the claimed entry's prepare among them (sd:13046)."""
     import sd_gate_run  # noqa: PLC0415 -- the gate loads only for a speculation
     library = sd_lib.import_sd_db().module
     if library is None:
         raise LaneError("no sd_db library, so a pass would leave no receipt")
     return sd_gate_run.check_in_worktree(root, head, base=base, database=library.default_path(os.environ.get("HOME")),
-                                         run=gate_run(), slot_timeout=sd_lib.GATE_SLOT_SECONDS)
+                                         run=gate_run(), slot_timeout=sd_lib.GATE_SLOT_SECONDS, speculative=True)
 
 
 def scratch_git(tree: pathlib.Path, *args: str) -> str | None:
