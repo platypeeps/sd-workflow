@@ -3522,21 +3522,36 @@ def lane_holds(connection, rows: list) -> dict[int, str]:
 def open_pulls(connection, repo: str, lanes: dict) -> list[tuple[int, str]]:
     """Each open item of `repo` whose linked pull request is not merged or closed (`_pull_waits`, unread counts
     as open), with its url, oldest item first; an item whose newest standing lane entry is pending or running is
-    moving through the lane and left out (sd:12895). `lanes`, `reads.lane_entries_by_item` read once."""
+    moving through the lane and left out (sd:12895). `lanes`, `reads.lane_entries_by_item` read once.
+
+    Only a pull request proved this repository's counts (review of build/sd-3388): the repository is managed
+    (an unmanaged one's builds end in drafts its owners merge, pack sd:7868), the item's repository is matched
+    by `paths.keys`, and the pull request is on the repository's own GitHub remote; a link that does not read
+    names no repository, so it holds nothing here (`_pull_waits` still holds its own item's claim)."""
+    from .contributions import PULL  # noqa: PLC0415 -- contributions imports this module
+    probe = paths.keys(repo)
+    marks = paths.placeholders(probe)
+    home = connection.execute(f"SELECT managed, remote FROM repo WHERE path IN ({marks})", probe).fetchone()
+    name = github_repository(home["remote"]).lower() if home is not None and home["managed"] else ""
+    if not name:
+        return []
     found = []
     for row in connection.execute(
-            "SELECT id FROM item WHERE repo = ? AND status NOT IN ('done', 'cancelled') AND json_extract("
+            f"SELECT id FROM item WHERE repo IN ({marks}) AND status NOT IN ('done', 'cancelled') AND json_extract("
             "CASE WHEN json_valid(fields) THEN fields END, '$.contribution.pull_url') IS NOT NULL ORDER BY id",
-            (repo,)).fetchall():
+            probe).fetchall():
         item = row["id"]
         standing = [entry for _key, _first, entry in lanes.get(item, []) if entry.get("status") != "cancelled"]
         if standing and standing[-1].get("status") in ("pending", "running"):
             continue
+        try:
+            url = _pull_url(connection, item)
+        except SdDbError:
+            continue
+        match = PULL.fullmatch(url) if url else None
+        if url is None or match is None or f"{match[1]}/{match[2]}" != name:
+            continue
         if _pull_waits(connection, item):
-            try:
-                url = _pull_url(connection, item) or "?"
-            except SdDbError:
-                url = "(link unreadable)"
             found.append((item, url))
     return found
 

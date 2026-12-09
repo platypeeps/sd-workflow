@@ -5043,13 +5043,14 @@ class OpenPullBundle(Case):
 
     def setUp(self):
         super().setUp()
+        upsert_repo(self.db, A, remote="git@github.com:Example/Repo.git", managed=1)
         self.pulled = self.item(status="in_progress", fields={"contribution": {"pull_url": self.PULL}})
         self.observed("open")
 
-    def observed(self, state):
+    def observed(self, state, url=None):
         with self.db:
             self.db.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
-                            (f"contribution:github:{self.PULL}", build.clock(),
+                            (f"contribution:github:{url or self.PULL}", build.clock(),
                              json.dumps({"observation": {"state": state, "observed_at": build.clock()}})))
 
     def lane(self, status):
@@ -5089,6 +5090,23 @@ class OpenPullBundle(Case):
             with self.subTest(status=status):
                 self.lane(status)
                 self.assertEqual(bool(build.lane_holds(self.db, self.rows(fresh))), held)
+
+    def test_only_this_repositorys_pull_request_in_a_managed_repository_holds(self):
+        """Review of build/sd-3388, class "a pull request counted as a repository's bundle without proving it
+        is that repository's": another GitHub repository's pull request, an unmanaged repository's draft (its
+        owners merge it, pack sd:7868) and a link that does not read each hold nothing."""
+        fresh = self.item()
+        self.observed("closed")
+        other = "https://github.com/example/upstream/pull/3"
+        self.item(status="in_progress", fields={"contribution": {"pull_url": other}})
+        self.observed("open", other)
+        self.assertEqual(build.lane_holds(self.db, self.rows(fresh)), {}, "another repository's pull request")
+        self.item(status="in_progress", fields={"contribution": {"pull_url": "not a pull request"}})
+        self.assertEqual(build.lane_holds(self.db, self.rows(fresh)), {}, "a link that does not read")
+        self.observed("open")
+        self.assertEqual(list(build.lane_holds(self.db, self.rows(fresh))), [900], "the control")
+        upsert_repo(self.db, A, remote="git@github.com:Example/Repo.git", managed=0)
+        self.assertEqual(build.lane_holds(self.db, self.rows(fresh)), {}, "an unmanaged repository's draft")
 
     def test_its_own_item_and_an_urgent_one_are_not_held(self):
         urgent = self.item(fields={"urgent": True}, priority=1)
