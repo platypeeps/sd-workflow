@@ -10,7 +10,8 @@ Budget: about 45 minutes. Follow `references/decide-ask-record.md` to decide, as
 1. Collect
    - every planning, ready or blocked item, each with its open question notes;
    - every suggested item, the dashboard Queue's Suggested rows: in `sd today --here --all`, the `Queues` rows whose Queue is `ready`, the items due today or before, `Planned` and `Unscheduled`;
-   - every parked item, with its open question notes: `sd store items --parked --belongs-to <repo>` for each repo, plus blocked items whose reason says Parked;
+   - every parked item, with its open question notes: `sd store items --parked --belongs-to <repo>` for each repo, plus blocked items whose reason says Parked.
+     Read every row, never cut by `head`: one cut list hid parked items from a triage;
    - every build in `sd builds list` for these repos that is blocked, cancelled, or running with no recent beat;
      a build whose reason says `enqueued no commit with a` or `no commit carries` the item's `Closes: sd:N` trailer means the item left its bundle; a blocked one may ride an uncited commit, so rule it once that lane entry lands, and a cancelled one sets the item ready again: read its builder's report note and its last decision note, which often say it is already fixed, waits on another item, or holds an operator ruling;
    - every failed lane entry: in `sd today --here --all`, each `Queues` row with Queue `lane` and State `failed` or `skipped`, with its reason, code and step from `sd-ship -C <checkout> lane list` in that repo's checkout.
@@ -80,6 +81,9 @@ Budget: about 45 minutes. Follow `references/decide-ask-record.md` to decide, as
      naming every item `sd task show N` lists under `waits on:` plus M, as `--blocked-by` replaces the set.
      One that waits on nothing is decided as a planning item above: set ready and built in step 3, or left planning with a note naming what it lacks.
    - An advisory finding no item holds yet: file it as an item for the repo's next PR, with that file's filing command and `--ref advisory:<date>:<slug>`, or close it with a reason a reader can check. Never treat one as a blocker.
+   - It waits on a reply to a nudge (a Slack DM or channel, a mail thread): read every message since the nudge, top-level and in threads, before you call it unanswered.
+     In Slack, read the conversation with `slack_read_channel`, `oldest` set to the nudge's timestamp, then each thread it shows: a top-level DM reply sat unread 14 days while two triages read only the nudge's thread.
+     A reply found: note it on the item with its link, then decide the item again.
    - It waits on the operator: add it to the questions for step 4.
      A step only the operator can do (an interactive login, a password, a TTY, credentials only they hold) is no build:
      make it a followup (`sd task edit N --kind followup`), which neither a press nor auto-pickup builds.
@@ -110,7 +114,7 @@ Budget: about 45 minutes. Follow `references/decide-ask-record.md` to decide, as
 ## Park review
 
 "park review" runs only the parked part of the triage above, for this repo and its companion repos, with the same tag, budget and shared file.
-List them with `sd store items --parked --belongs-to <repo>` for each repo, plus blocked items whose reason says Parked.
+List them with `sd store items --parked --belongs-to <repo>` for each repo, plus blocked items whose reason says Parked; read every row, never cut by `head`.
 Before any press, read the open question notes of every planning, ready, blocked or parked item of each repository, as step 1 does: step 0's hold needs them, parked or not.
 For each, read why it was parked and what it waits on.
 
@@ -119,6 +123,7 @@ For each, read why it was parked and what it waits on.
 - If it was parked by a failed review or build: fix or split it, then retry its build with `sd builds build N`, the dashboard's Retry.
   Parked by the round cap: record each build or review blocker and name the blockers' class as step 2 says, then retry it so its builder runs that class pass.
   A lane blocker among them: never file it or retry the build for it. Reject it with `sd-ship adjudicate`, then `sd-ship lane retry N`; or fix it on a new head, then queue it again with `sd-ship lane enqueue --build <build>`, or the long form for a hand branch, one `--item` per member the lane still delivers, as step 2 says.
+- If it waits on a reply to a nudge: read every message since the nudge, top-level and in threads, as step 2 says, before you call it unanswered.
 - If it waits on the operator: ask, as that file says, and build it only after the answer, decided again as in step 2.
 - A repository that step 0 holds is asked first in every case, then built in. Before that, read its open question notes again: the read before the asking is older than the answers, and only a question whose answer is recorded, as that file says, stops holding.
 - Otherwise: leave it parked, with a note naming what it still waits on.
