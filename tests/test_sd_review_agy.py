@@ -79,7 +79,7 @@ class TheReaderIsRunnable(unittest.TestCase):
         with tempfile.TemporaryDirectory() as raw:
             workdir = pathlib.Path(raw)
             argv = sd_review.provider_argv(provider(), REPO_ROOT, workdir)
-            self.assertEqual(argv, sd_review.agy_argv(workdir, "agy", "gemini-3.1-pro-high"))
+            self.assertEqual(argv, sd_review.agy_argv(workdir, "agy", "gemini-3.1-pro-high", REPO_ROOT))
             self.assertEqual(argv[0], "agy")
 
 
@@ -90,7 +90,7 @@ class TheArgvIsConfined(unittest.TestCase):
         self.dir = tempfile.TemporaryDirectory()
         self.addCleanup(self.dir.cleanup)
         self.workdir = pathlib.Path(self.dir.name)
-        self.argv = sd_review.agy_argv(self.workdir, "agy", "gemini-3.1-pro-high")
+        self.argv = sd_review.agy_argv(self.workdir, "agy", "gemini-3.1-pro-high", REPO_ROOT)
 
     def test_it_sandboxes_and_refuses_slash_expansion(self) -> None:
         for flag in ("--sandbox", "--disable-slash-commands"):
@@ -115,9 +115,19 @@ class TheArgvIsConfined(unittest.TestCase):
         self.assertEqual(len(prompts), 1, self.argv)
         self.assertIn(str(self.workdir / "review-subject.md"), prompts[0])
 
+    def test_reads_of_the_checkout_git_metadata_are_granted(self) -> None:
+        """sd:13038: headless `agy` auto-denies `read_file` on `.git`.
+
+        One denied read ended the run with no answer, so every lane review
+        lost its agy reader. The grant is session-only and read-only.
+        """
+        settings = json.loads(self.argv[self.argv.index("--settings") + 1])
+        self.assertEqual(settings, {"permissions": {"allow": [
+            f"read_file({REPO_ROOT / '.git'})", f"read_file({REPO_ROOT / '.git'}/**)"]}})
+
     def test_the_model_comes_from_the_entry(self) -> None:
         self.assertEqual(self.argv[self.argv.index("--model") + 1], "gemini-3.1-pro-high")
-        self.assertNotIn("--model", sd_review.agy_argv(self.workdir, "agy", None))
+        self.assertNotIn("--model", sd_review.agy_argv(self.workdir, "agy", None, REPO_ROOT))
 
 
 def stream(result: dict[str, object], model: str | None = "gemini-3.1-pro-high") -> str:

@@ -1547,13 +1547,26 @@ change('det-hotfix', 'hot'); await flush(); R.set = ELS.details.html;
 change('det-hotfix', 'off'); await flush();""", self.HOT_ECHO)
         [select] = re.findall(r'<select id="det-hotfix"[^>]*>.*?</select>', out["R"]["html"], re.S)
         self.assertIn('<option value="off" selected>Off</option><option value="hot">Hot</option>', select)
-        self.assertRegex(select, r'<option value="super" disabled title="not available yet[^"]*">Super \(not available yet\)</option>')
+        self.assertRegex(select, r'<option value="super" disabled title="set by sd-ship hotfix pin --item N[^"]*">Super \(sd-ship hotfix pin\)</option>')
         self.assertEqual(out["R"]["superPosts"], 0, "Super wrote nothing")
         self.assertIn('<option value="hot" selected>Hot</option>', out["R"]["set"])
         bodies = [(p[0], {k: v for k, v in p[1].items() if k != "revision"}) for p in out["posts"]]
         self.assertEqual(bodies, [(f"/api/items/{plan}", {"hotfix": "hot"}), (f"/api/items/{plan}", {"hotfix": "off"})])
         msgs = [t[0] for t in out["toasts"]]
         self.assertIn(f"#{plan} hotfix → hot · sd task edit {plan} --hotfix hot", msgs)
+
+    def test_leaving_super_offers_no_undo_since_only_the_pin_sets_it(self):
+        """sd:12912. Off (or Hot) on a Super item writes the mark and its toast says there is no Undo: the edit
+        refuses `hotfix: super` without a pin, so an Undo could only fail."""
+        plan = self.ids["plan"]
+        self.row("plan")["hotfix"] = "super"
+        out = self.run_page(self.CHANGE + f"""open({plan}); await flush(); R.html = ELS.details.html;
+change('det-hotfix', 'off'); await flush(); R.undo = !!lastUndo(); R.said = lastToast().msg;""", self.HOT_ECHO)
+        self.assertIn('<option value="super" selected>', out["R"]["html"])
+        bodies = [(p[0], {k: v for k, v in p[1].items() if k != "revision"}) for p in out["posts"]]
+        self.assertEqual(bodies, [(f"/api/items/{plan}", {"hotfix": "off"})])
+        self.assertFalse(out["R"]["undo"], "no Undo that would post hotfix: super")
+        self.assertIn("no Undo: sd-ship hotfix pin sets Super", out["R"]["said"])
 
     FIELDS_ECHO = """(path, body) => { const row = DOC.rows.find(r => path.startsWith('/api/items/' + r.id)); window.WROTE = (window.WROTE || 0) + 1;
   const fields = body.hotfix && body.hotfix !== 'off' ? JSON.stringify({ hotfix: body.hotfix }) : null;
