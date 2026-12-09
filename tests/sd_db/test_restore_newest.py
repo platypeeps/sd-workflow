@@ -506,12 +506,16 @@ class MovedCopies(Case):
         self.assertEqual(prune_older(self.local, 7, now=NOW), [])
         self.assertTrue(listed.exists())
 
-    def test_a_pre_json_copy_past_the_window_is_pruned(self):
-        # sd:4694: a bare-timestamp checkpoint was unreadable, so these copies never aged out.
+    def test_a_pre_json_copy_past_the_window_is_kept_and_named(self):
+        # Clean break 3 (sd:12177): a bare-timestamp checkpoint no longer reads, so nothing dates
+        # the copy; an undatable copy is kept, never deleted.
         old = self.pre_json(self.mirror(self.snapshot(datetime(2026, 10, 1, 9, 0, tzinfo=UTC))))
+        lines: list[str] = []
 
-        self.assertEqual(prune_older(self.nas, 7, now=NOW, moved=True), [old])
-        self.assertFalse(old.exists())
+        self.assertEqual(prune_older(self.nas, 7, now=NOW, moved=True, report=lines.append), [])
+        self.assertTrue(old.exists())
+        self.assertEqual(len(lines), 1)
+        self.assertIn(f"kept {old}: its checkpoint time could not be read", lines[0])
 
     def test_a_stopped_run_past_the_window_is_kept_and_listed(self):
         # A run that stopped before its manifest proves nothing about what is in the folder.
@@ -570,16 +574,8 @@ class MovedCopies(Case):
             f"kept 1 backup under {self.nas}, named {read_only.name}: "
             "it was taken read-only before `migrate`, so no checkpoint row dates it"])
 
-    def test_a_pre_json_copy_inside_the_window_stays(self):
-        young = self.pre_json(self.mirror(self.snapshot(datetime(2026, 10, 10, 9, 0, tzinfo=UTC))))
-        lines: list[str] = []
-
-        self.assertEqual(prune_older(self.nas, 7, now=NOW, moved=True, report=lines.append), [])
-        self.assertTrue(young.exists())
-        self.assertEqual(lines, [])
-
     def test_the_dry_run_lists_what_would_go_and_deletes_nothing(self):
-        pre = self.pre_json(self.mirror(self.snapshot(datetime(2026, 10, 1, 9, 0, tzinfo=UTC))))
+        pre = self.mirror(self.snapshot(datetime(2026, 10, 1, 9, 0, tzinfo=UTC)))
         halted = self.stopped(self.mirror(self.snapshot(datetime(2026, 10, 2, 9, 0, tzinfo=UTC))))
 
         completed = self.job("--prune-only", "--dry-run", "--destination", str(self.nas), "--keep-days", "7")
@@ -799,14 +795,17 @@ class TheNewest(Case):
                                    "named 2026-10-10 to 2026-10-11")
         self.assertIn(f"refused {bad}: ", lines[1])
 
-    def test_a_pre_json_snapshot_restores(self):
-        old = self.pre_json(self.mirror(self.snapshot(datetime(2026, 10, 1, 9, 0, tzinfo=UTC), title="first")))
+    def test_a_pre_json_snapshot_is_refused_by_name_and_the_next_restores(self):
+        # Clean break 3 (sd:12177): migration 059 rewrote the live store; an old copy's bare body does not read.
+        good = self.mirror(self.snapshot(datetime(2026, 10, 1, 9, 0, tzinfo=UTC), title="first"))
+        old = self.pre_json(self.mirror(self.snapshot(datetime(2026, 10, 2, 9, 0, tzinfo=UTC), title="second")))
         home = self.fresh_home()
 
         result = backup.restore_newest([self.nas], home=home)
 
-        self.assertEqual((result.snapshot, result.refused), (old, []))
-        self.assertEqual(result.taken_at, datetime(2026, 10, 1, 9, 0, tzinfo=UTC))
+        self.assertEqual(result.snapshot, good)
+        self.assertEqual([path for path, _ in result.refused], [old])
+        self.assertIn("checkpoint time could not be read", result.refused[0][1])
         self.assertEqual(self.items(home), ["first"])
 
     def test_a_copy_taken_before_migrate_is_refused_by_name_and_the_next_restores(self):
@@ -820,18 +819,16 @@ class TheNewest(Case):
         self.assertEqual(result.refused, [
             (read_only, "it was taken read-only before `migrate`, so no checkpoint row dates it")])
 
-    def test_a_tie_goes_to_the_new_format_snapshot(self):
+    def test_a_tie_goes_to_the_later_name(self):
         when = datetime(2026, 10, 12, 9, 0, tzinfo=UTC)
-        new = self.mirror(self.snapshot(when, title="first"))
-        # Same checkpoint time, a later name, the old body: the name must not win the tie.
-        old = self.pre_json(self.mirror(self.snapshot(when, title="second")))
-        self.assertGreater(old.name, new.name)
+        first = self.mirror(self.snapshot(when, title="first"))
+        later = self.mirror(self.snapshot(when, title="second"))
+        self.assertGreater(later.name, first.name)
         home = self.fresh_home()
 
         result = backup.restore_newest([self.nas], home=home)
 
-        self.assertEqual(result.snapshot, new)
-        self.assertEqual(self.items(home), ["first"])
+        self.assertEqual(result.snapshot, later)
 
     def test_a_newest_snapshot_restore_would_refuse_is_skipped(self):
         # `run` keeps a snapshot of a source with broken references as a forensic copy.
