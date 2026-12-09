@@ -8316,6 +8316,23 @@ roles:
         self.assertEqual(result["review_skipped"], "lead-review", said.getvalue())
         self.assertFalse(calls.exists(), "a reader reviewed a head the lead's pass covers")
         head = _git(self.root, "rev-parse", "HEAD")
+        cleared = self.operation().state
+        # Review of sd:12722, round 2: a refused request moved the history and revoked the head's clearance.
+        for flags in (("--request-reason", " "), ("--request-reason", "asks", "--review-history-digest", "0" * 64)):
+            with self.assertRaises(ship.Refusal), contextlib.redirect_stderr(io.StringIO()):
+                self.prepare("--additional-review-for", head, *flags)
+            self.assertEqual(self.operation().state, cleared, f"a request refused on {flags} moved the receipt")
+        self.assertIsNone(self.operation().check_review(head))
+        self.assertFalse(calls.exists())
+        # A write between the restore and a refusal stores the restored shape; the undo stores the old one again.
+        operation = self.operation("prepare", "--additional-review-for", head, "--request-reason", "asks")
+        undo = operation.lead_history_restored()
+        operation.save(review_preflight_error="a diagnostic")
+        self.assertEqual(len(self.operation().state["passes"]), len(lane))
+        undo()
+        undo()  # twice changes nothing more
+        self.assertEqual(self.operation().state, {**cleared, "review_preflight_error": "a diagnostic"})
+        self.operation().save(review_preflight_error=None)
         with contextlib.suppress(ship.Refusal), contextlib.redirect_stderr(io.StringIO()):
             self.prepare("--additional-review-for", head, "--request-reason", "operator asks")
         state = self.operation().state
