@@ -416,7 +416,9 @@ class TheViews(unittest.TestCase):
             for el in held:
                 with self.subTest(view=view, el=el):
                     self.assertIn(f'id="{el}"', block)
-        self.assertLess(page.index('data-place-view="overview"'), page.index('id="state"'))
+        # Review of sd:11624: /api/hoa supplies Overview's, Tasks' and Alarms' rows, so its read state sits outside every
+        # view, before the first; inside Overview, Tasks and Alarms hid the error of the read that drew them.
+        self.assertLess(page.index('id="state"'), page.index('data-place-view="overview"'))
 
 
 class ThePage(BrowserSession):
@@ -1207,14 +1209,20 @@ press('all'); R.all = ELS['al-body'].html;""", self.acked_doc())
         self.assertEqual(views, ["overview", "tasks", "briefs", "reports", "alarms", "votes", "phone"])
         self.assertRegex(page, r'<table class="ledger" id="al-table" aria-labelledby="al-h" data-toolbar="al-toolbar">')
 
-    def test_an_alarm_selected_from_another_view_shows_alarms(self):
-        """sd:11195 kept: an alarm selected from another view showed no row; it shows the Alarms view (sd:11624)."""
-        out = self.run_page("""const views = []; window.shell.view.current = () => 'briefs'; window.shell.view.show = v => { views.push(v); return true; };
+    def test_an_alarm_opened_from_another_view_shows_alarms_and_a_read_after_moves_no_view(self):
+        """sd:11195 kept: an alarm opened from another view showed no row; it shows the Alarms view (sd:11624). Review of
+        sd:11624: every select of an alarm showed Alarms, so Read HOA again on Overview, which selects the kept alarm again,
+        sent the operator back to Alarms. Only an open (a lamp, a link, ?row=, a click) moves the view."""
+        out = self.run_page("""const views = []; let cur = 'briefs'; window.shell.view.current = () => cur; window.shell.view.show = v => { views.push(v); cur = v; return true; };
 const alarms = { dataset: { placeView: 'alarms' } };
 Object.assign(document.getElementById('view-alarms'), { closest: s => s === '[data-place-view]' ? alarms : null });
+document.dispatchEvent(new CustomEvent('shell:open', { detail: 'alarm:2026-09-05 06:00:00 Tank Low Alarm' })); await flush();
+R.opened = views.slice(); cur = 'overview';
 window.PAGE_LIST.select('alarm:2026-09-05 06:00:00 Tank Low Alarm'); await flush();
-R.views = views;""", self.acked_doc())
-        self.assertEqual(out["R"]["views"], ["alarms"])
+await window.PAGE_COMMANDS.find(p => p.label === 'Read HOA again').run(); await flush();
+R.views = views; R.cur = cur;""", self.acked_doc())
+        self.assertEqual(out["R"]["opened"], ["alarms"])
+        self.assertEqual((out["R"]["views"], out["R"]["cur"]), (["alarms"], "overview"))
 
     def test_every_event_acknowledged_says_so_instead_of_an_empty_table(self):
         doc = self.doc()

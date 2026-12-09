@@ -344,9 +344,9 @@ let polling = 0;
       <h3 class="label">pump-daily.csv</h3>${p ? dl([['A2 runtime', `${p.a2_runtime_hours} h`], ['Starts', p.a2_starts], ['Gallons', gal(p.a2_gallons)], ['Metered', gal(p.a2_gallons_metered)]]) : html`<p class="note">No pump row for this day yet; the export lags one day.</p>`}`, selected, open);
   }
   // The block each kind of row sits in (sd:11195, views again since sd:11624). An opened row shows its view, so a lamp,
-  // a link or ?row= never selects a row out of sight; an alarm does so on any select.
+  // a link or ?row= never selects a row out of sight. A select a read makes again moves no view (sd:11624 review).
   const PANEL_OF = [['asset:', 'map-panel'], ['lot:', 'map-panel'], ['tract:', 'map-panel'], ['day:', 'trends'],
-    ['source:', 'sources'], ['sweep', 'sources'], ['phone:', 'view-phone']];
+    ['source:', 'sources'], ['sweep', 'sources'], ['phone:', 'view-phone'], ['alarm:', 'view-alarms']];
   function reveal(panel) {
     const g = $(panel)?.closest?.('[data-place-view]'), V = window.shell.view;
     if (g && V?.current?.() !== g.dataset.placeView) V?.show?.(g.dataset.placeView);
@@ -357,7 +357,7 @@ let polling = 0;
     if (id.startsWith('asset:')) selectAsset(id, open);
     else if (TASKS().some(o => o.key === id)) selectTask(id, open);
     else if (id.startsWith('lot:')) selectLot(id.slice(4), open);
-    else if (id.startsWith('alarm:')) { reveal('view-alarms'); selectAlarm(id, open); }
+    else if (id.startsWith('alarm:')) selectAlarm(id, open);
     else if (id.startsWith('day:')) selectDay(id.slice(4), open);
     else if (id === 'source:mission') selectSource(open);
     else if (id.startsWith('source:')) selectSourceRow(id, open);

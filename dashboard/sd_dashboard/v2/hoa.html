@@ -44,8 +44,9 @@
   <div class="toolbar" id="toolbar" data-shift>
     <div class="place-switch" id="viewswitch" data-label="HOA views"></div>
   </div>
-  <div id="view-overview" data-place-view="overview" data-label="Overview">
+  <!-- /api/hoa draws Overview, Tasks and Alarms, so its read state sits outside every view (sd:11624 review). -->
   <div id="state" hidden></div>
+  <div id="view-overview" data-place-view="overview" data-label="Overview">
   <h2 class="sr">Readings</h2>
   <annunciator-strip><ul class="annunciator" id="annunciator" aria-label="Water annunciator"></ul></annunciator-strip>
 
