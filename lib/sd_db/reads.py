@@ -2068,10 +2068,10 @@ def review_costs(connection: sqlite3.Connection, items: Iterable[int] | None = N
     Build rounds, per build run of a bundle the item was in: `runner_run.review_round`, the rounds that left
     blockers, less what a loss or usage-limit retry carried over (it resumes the same builder session), plus one
     clean round for a run that got past review to the lane, unless it resumed one that already had. Lane rounds:
-    each pass of the item's ship receipts, those a restart set aside too; `lane_blocking`, those whose report
-    blocked (sd:12832). Cost: the build runs' `run` and `bound`
-    cost rows, as `build.run_spent` sums them, and each lane pass's reviewer cost; a bundle's run counts for each of
-    its items. The builder's own review records no cost (sd:10400)."""
+    each pass of the item's ship receipts, those a restart set aside too, and of each receipt whose closing set
+    names it beside its first item (sd:12987); `lane_blocking`, those whose report blocked (sd:12832). Cost: the
+    build runs' `run` and `bound` cost rows, as `build.run_spent` sums them, and each lane pass's reviewer cost,
+    on the receipt's first item alone; a bundle's run counts for each of its items. The builder's own review records no cost (sd:10400)."""
     from .runner import ALONE
 
     wanted = None if items is None else set(items)
@@ -2118,20 +2118,31 @@ def review_costs(connection: sqlite3.Connection, items: Iterable[int] | None = N
         except (TypeError, ValueError, RecursionError):
             continue
         owner = receipt.get("item") if isinstance(receipt, dict) else None
-        if type(owner) is not int or (wanted is not None and owner not in wanted):
+        if type(owner) is not int:
             continue
-        passes = _receipt_passes(receipt)
-        row = entry(owner)
+        # Each item the merge closes beside its first had the same passes (sd:12987); their cost stays on the
+        # first.
+        closing = receipt.get("closing")
+        beside = closing.get("items") if isinstance(closing, dict) else None
+        owners = [owner, *(number for number in (beside if isinstance(beside, list) else ())
+                          if type(number) is int)]
+        owners = [number for number in dict.fromkeys(owners) if wanted is None or number in wanted]
+        passes = [each for each in _receipt_passes(receipt) if isinstance(each, dict)]
         for each in passes:
-            if not isinstance(each, dict):
-                continue
-            row["lane"] += 1
             report = each.get("report")
-            row["lane_blocking"] += int(isinstance(report, dict) and report.get("status") == "blocking")
+            blocking = int(isinstance(report, dict) and report.get("status") == "blocking")
             tokens_in, tokens_out, usd = _pass_cost(each)
-            row["tokens_in"] += tokens_in
-            row["tokens_out"] += tokens_out
-            row["usd"] += usd
+            for number in owners:
+                row = entry(number)
+                row["lane"] += 1
+                row["lane_blocking"] += blocking
+            if owner in owners:  # the cost once, on its first item: Metrics sums it over items
+                row = entry(owner)
+                row["tokens_in"] += tokens_in
+                row["tokens_out"] += tokens_out
+                row["usd"] += usd
+        for number in owners:
+            entry(number)
     for row in out.values():
         row["rounds"] = row["blocking"] + row["clean"] + row["lane"]
         row["usd"] = round(row["usd"], 2)

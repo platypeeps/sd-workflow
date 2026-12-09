@@ -825,6 +825,19 @@ class ReviewCosts(unittest.TestCase):
         found = reads.review_costs(self.db, [item])[item]
         self.assertEqual((found["lane"], found["lane_blocking"], found["rounds"]), (5, 2, 5))
 
+    def test_lane_rounds_count_for_each_item_the_receipt_closes(self):
+        """sd:12987: a bundle's receipt names its lead; the items it closes beside it (`closing.items`) had
+        the same lane rounds, so the table rule reads them for each."""
+        lead, other = (create_item(self.db, kind="task", title=title, repo="/example/repo", status="done")
+                       for title in ("Lead", "Beside"))
+        record_state(self.db, "checkpoint", key="ship:bundle", body={
+            "item": lead, "passes": [{"head": "a", "report": {"status": "blocking"}}] * 2, "protocol": 1,
+            "closing": {"head": "a", "items": [other, lead, "bad", True]}})
+        found = reads.review_costs(self.db, [other])
+        self.assertEqual((found[other]["lane"], found[other]["lane_blocking"]), (2, 2))
+        self.assertNotIn(lead, found)
+        self.assertEqual(reads.review_costs(self.db, [lead])[lead]["lane_blocking"], 2, "counted once")
+
 
 class TheReviewGeneration(unittest.TestCase):
     """The queue page's review generation lives in `reads`, not `ship`:

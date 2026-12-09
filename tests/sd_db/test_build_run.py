@@ -2677,6 +2677,57 @@ class Supervise(Case):
         _, ended = self.cited_outside("done")
         self.assertEqual(ended.get("step"), "enqueued", ended)
 
+    def test_a_cited_item_the_body_keeps_open_asks_for_no_table(self):
+        """sd:12987: a `Refs:` line keeps a cited item open, so the lane's table rule never reads it
+        (`sd_ship_body.open_cited`); nor does the precheck."""
+        self.press()
+        other = create_item(self.db, kind="task", title="Cited", repo=str(self.repo), status="in_progress")
+        self.write_pr(body=f"## Summary\n\nx\n\n## Test plan\n\ny\n\nRefs: sd:{other}\n")
+        self.lane_blocked_twice(other)
+        self.plan(claude=["pass", "fix"], sd_review=["clean"])
+        with mock.patch.object(build_run, "TABLE_ROUNDS", 2):
+            ended = self.supervisor(cited=lambda *a, **k: ADAPTER.cited(*a, **k) | {other}).run()
+        self.assertEqual(ended.get("step"), "enqueued", ended)
+        self.assertEqual(len(self.calls("sd-review")), 1)
+
+    def test_a_cited_item_of_another_repository_asks_for_no_table(self):
+        """sd:12987: the lane closes only its own repository's items, so another's rounds refuse nothing."""
+        self.press()
+        self.write_pr()
+        upsert_repo(self.db, str(self.root / "elsewhere"), managed=1)
+        other = create_item(self.db, kind="task", title="Cited", repo=str(self.root / "elsewhere"),
+                            status="in_progress")
+        self.lane_blocked_twice(other)
+        self.plan(claude=["pass", "fix"], sd_review=["clean"])
+        with mock.patch.object(build_run, "TABLE_ROUNDS", 2):
+            ended = self.supervisor(cited=lambda *a, **k: ADAPTER.cited(*a, **k) | {other}).run()
+        self.assertEqual(ended.get("step"), "enqueued", ended)
+
+    def test_precheck_fix_rounds_ask_for_no_table(self):
+        """sd:12987: an enqueue check that sends the head back runs no review, so it is no blocking review
+        round: two of them leave the table rule unmet, and the head is reviewed and enqueued."""
+        self.press()
+        self.write_pr()
+        refusals = [["the title is long"], ["the title is long"]]
+        self.plan(claude=["pass", "fix", "fix", "fix"], sd_review=["clean"])
+        with mock.patch.object(build_run, "TABLE_ROUNDS", 2):
+            ended = self.supervisor(checked=lambda *a: refusals.pop(0) if refusals else []).run()
+        self.assertEqual(ended.get("step"), "enqueued", ended)
+        self.assertEqual(len(self.calls("sd-review")), 1)
+        self.assertEqual(self.latest()["review_round"] or 0, 0)
+
+    def test_precheck_fix_rounds_are_bounded(self):
+        """sd:12987: a precheck that refuses every head still ends the run, as review rounds did."""
+        self.press()
+        self.write_pr()
+        self.plan(claude=["pass", "fix"], sd_review=["clean"])
+        with mock.patch.object(build_run, "REVIEW_ROUNDS", 1):
+            ended = self.supervisor(checked=lambda *a: ["the title is long"]).run()
+        self.assertEqual(ended.get("outcome"), "blocked", ended)
+        self.assertIn("the title is long", self.latest()["detail"])
+        self.assertEqual(self.calls("sd-review"), [])
+        self.assertEqual(len(self.calls("claude")), 3, "the build, then REVIEW_ROUNDS + 1 fixes")
+
     def test_an_enqueue_that_refuses_for_the_table_goes_back_to_the_builder(self):
         """Class pass of sd:12832: the lane reads citations the precheck cannot (a review-fix line), so its
         `no_failure_table` is a fix round for the builder, not a build blocked after a clean review."""
@@ -10481,6 +10532,10 @@ class HubFaults(Case):
         fix = self.calls("claude")[1]["argv"]
         self.assertIn("a blocker", fix[fix.index("-p") + 1])
 
+    def precheck_fixes(self):
+        return self.db.execute("SELECT COUNT(*) FROM note WHERE body LIKE ?",
+                               (build_run.PRECHECK_FIX + "%",)).fetchone()[0]
+
     def test_a_fix_whose_start_faulted_is_not_answered_by_the_builder(self):
         """The prechecked path: a fault on the fix's group write left the builder as `last`, and it stood in."""
         self.plan(claude=["pass", "pass"], sd_review=["clean"])
@@ -10489,7 +10544,8 @@ class HubFaults(Case):
             ended = self.supervisor(checked=lambda *_: [] if len(self.calls("claude")) >= 2 else ["not ready"]).run()
         self.assertEqual((fired, ended.get("step")), (["write"], "enqueued"), ended)
         self.assertEqual(len(self.calls("claude")), 2, "the fix ran")
-        self.assertEqual(self.row()["review_round"], 1, "the builder did not answer for the fix")
+        # sd:12987: an enqueue check's fix counts no review round; its notes count it.
+        self.assertEqual((self.row()["review_round"] or 0, self.precheck_fixes()), (0, 1), "the builder did not answer for the fix")
 
     def test_a_second_fix_whose_start_faulted_is_not_answered_by_the_first(self):
         """Two fixes in a row at the same step: the first must not stand in for the second."""
@@ -10499,7 +10555,8 @@ class HubFaults(Case):
             ended = self.supervisor(checked=lambda *_: [] if len(self.calls("claude")) >= 3 else ["not ready"]).run()
         self.assertEqual((fired, ended.get("step")), (["write"], "enqueued"), ended)
         self.assertEqual(len(self.calls("claude")), 3, "both fixes ran")
-        self.assertEqual(self.row()["review_round"], 2, "the first fix did not answer for the second")
+        # sd:12987: an enqueue check's fix counts no review round; its notes count it.
+        self.assertEqual((self.row()["review_round"] or 0, self.precheck_fixes()), (0, 2), "the first fix did not answer for the second")
 
     def test_a_replay_skips_earlier_children_and_runs_the_next(self):
         """A held second check: the first is not run again, the second answers from its record, then a child runs."""
