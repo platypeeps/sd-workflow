@@ -3461,14 +3461,32 @@ def lane_holds(connection, rows: list) -> dict[int, str]:
 
     Only a lane entry at `enqueued` holds: an unmanaged repository's draft pull request sits there too
     (`DRAFT_PULL` in `detail`) but never lands in our main, and a run at `checking` or `cleaning` has merged.
+
+    Another item's open pull request that is not moving through the lane holds every row of its repository
+    (`open_pulls`, sd:12895): it is the repository's open bundle though no run is live, as a hand merge waits.
     """
     from .draft import item_text  # noqa: PLC0415 -- draft imports this module
     held: dict[int, str] = {}
     lanes: dict[str, list] = {}
+    pulls: dict[str, list[tuple[int, str]]] = {}
+    entries = None
     for row in rows:
         if "lead_fields" in row.keys() and _leads_beside(row):
             continue  # an urgent item never waits, the machine cap aside (sd:9700)
         repo = row["repo"]
+        if repo not in pulls:
+            entries = reads.lane_entries_by_item(connection) if entries is None else entries
+            pulls[repo] = open_pulls(connection, repo, entries)
+        try:
+            own = _pull_url(connection, row["item"])
+        except SdDbError:
+            own = None
+        # The row's own pull request, linked on it or on another item, is its branch, not another bundle.
+        pull = next(((item, url) for item, url in pulls[repo] if item != row["item"] and url != own), None)
+        if pull is not None:
+            held[row["id"]] = (f"Build waits on open pull request {pull[1]} of sd:{pull[0]}: one open bundle "
+                               f"branch per repository; it builds after that one merges or closes (sd:12895)")
+            continue
         if repo not in lanes:
             lanes[repo] = []
             from .repos import declarations  # noqa: PLC0415 -- lazy, as `item_text` above
@@ -3499,6 +3517,28 @@ def lane_holds(connection, rows: list) -> dict[int, str]:
                                    f"bundle after that merges (sd:11408)")
                 break
     return held
+
+
+def open_pulls(connection, repo: str, lanes: dict) -> list[tuple[int, str]]:
+    """Each open item of `repo` whose linked pull request is not merged or closed (`_pull_waits`, unread counts
+    as open), with its url, oldest item first; an item whose newest standing lane entry is pending or running is
+    moving through the lane and left out (sd:12895). `lanes`, `reads.lane_entries_by_item` read once."""
+    found = []
+    for row in connection.execute(
+            "SELECT id FROM item WHERE repo = ? AND status NOT IN ('done', 'cancelled') AND json_extract("
+            "CASE WHEN json_valid(fields) THEN fields END, '$.contribution.pull_url') IS NOT NULL ORDER BY id",
+            (repo,)).fetchall():
+        item = row["id"]
+        standing = [entry for _key, _first, entry in lanes.get(item, []) if entry.get("status") != "cancelled"]
+        if standing and standing[-1].get("status") in ("pending", "running"):
+            continue
+        if _pull_waits(connection, item):
+            try:
+                url = _pull_url(connection, item) or "?"
+            except SdDbError:
+                url = "(link unreadable)"
+            found.append((item, url))
+    return found
 
 
 def note_once(connection, item: int, body: str) -> None:

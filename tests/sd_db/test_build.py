@@ -5035,6 +5035,68 @@ class StaleClaims(Case):
         self.assertEqual(self.statuses([loose, idea]), ["in_progress", "in_progress"])
 
 
+class OpenPullBundle(Case):
+    """sd:12895: a repository held two open pull requests, yet two builds each opened a new branch and pull
+    request: the one-bundle check saw live runs only, and the earlier bundles' runs had ended."""
+
+    PULL = "https://github.com/example/repo/pull/7"
+
+    def setUp(self):
+        super().setUp()
+        self.pulled = self.item(status="in_progress", fields={"contribution": {"pull_url": self.PULL}})
+        self.observed("open")
+
+    def observed(self, state):
+        with self.db:
+            self.db.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
+                            (f"contribution:github:{self.PULL}", build.clock(),
+                             json.dumps({"observation": {"state": state, "observed_at": build.clock()}})))
+
+    def lane(self, status):
+        body = {"id": status, "item": self.pulled, "closes": [self.pulled], "status": status,
+                "branch": "build/sd-1"}
+        with self.db:
+            self.db.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
+                            (f"lane:v1:example/repo:{status}", build.clock(), json.dumps(body)))
+
+    def rows(self, *items):
+        return [{"id": 900 + n, "item": item, "repo": A, "fields": None} for n, item in enumerate(items)]
+
+    def test_an_open_pull_request_holds_its_repository_with_no_live_run(self):
+        waiting, other = self.item(), self.item(repo=B)
+        build.queue(self.db, [waiting], who="operator")
+        build.queue(self.db, [other], who="operator")
+        self.assertEqual(self.claim()["repo"], B, "B has no open pull request")
+        self.assertIsNone(self.claim(), "A's open pull request is its open bundle")
+        waits = [row["body"] for row in self.db.execute(
+            "SELECT body FROM note WHERE item = ? AND body LIKE 'Build waits on open%'", (waiting,))]
+        self.assertEqual(waits, [f"Build waits on open pull request {self.PULL} of sd:{self.pulled}: one open "
+                                 "bundle branch per repository; it builds after that one merges or closes "
+                                 "(sd:12895)"])
+        self.observed("merged")
+        self.assertEqual(self.claim()["repo"], A, "a merged pull request holds nothing")
+
+    def test_pickup_queues_nothing_beside_an_open_pull_request(self):
+        ready = self.item()
+        build.set_pickup(self.db, True)
+        self.assertEqual(build.pickup(self.db, build.room(self.db, **IDLE)), [])
+        self.observed("closed")
+        self.assertEqual(build.pickup(self.db, build.room(self.db, **IDLE)), [ready])
+
+    def test_only_a_pull_request_moving_through_the_lane_frees_the_repository(self):
+        fresh = self.item()
+        for status, held in (("pending", False), ("running", False), ("prepared", True), ("failed", True)):
+            with self.subTest(status=status):
+                self.lane(status)
+                self.assertEqual(bool(build.lane_holds(self.db, self.rows(fresh))), held)
+
+    def test_its_own_item_and_an_urgent_one_are_not_held(self):
+        urgent = self.item(fields={"urgent": True}, priority=1)
+        row = {**self.rows(urgent)[0], "lead_fields": json.dumps({"urgent": True})}
+        same = self.item(fields={"contribution": {"pull_url": self.PULL}})
+        self.assertEqual(build.lane_holds(self.db, [*self.rows(self.pulled, same), row]), {})
+
+
 class Pickup(Case):
     """pack sd:6097, design "Auto-pickup": pickup of ready items while on, and the rules that turn it off."""
 
