@@ -1401,13 +1401,14 @@ class Ship(SharedReview):
         explicit push URL was exempt: the repository reached would not be the one GitHub answered for.
         A rules read that fails refuses too: unread rules are not no rules.
         """
-        read = subprocess.run(["git", "config", "-z", "--get-regexp", r"^url\..*\.(insteadof|pushinsteadof)$"],
-                              cwd=self.root, capture_output=True, text=True, check=False)
-        if read.returncode not in (0, 1):  # 1: no such rule
-            raise Refusal(f"git's URL rewrite rules were not read ({read.stderr.strip()[-200:]}), so where a push "
-                          "to the fork goes is unknown; nothing was pushed", code="fork_remote", boundary="runtime",
+        # Every setting, filtered here: `--list` exits 0 with no rule, where `--get-regexp` exits 1 as a failure does.
+        read = sd_lib.git_output(["config", "-z", "--list"], self.root)
+        if read is None:
+            raise Refusal("git's URL rewrite rules were not read, so where a push to the fork goes is unknown; "
+                          "nothing was pushed", code="fork_remote", boundary="runtime",
                           state="retryable_failure", next_action="Check `git config --list`, then prepare again.")
-        rules = [entry.partition("\n") for entry in read.stdout.split("\0") if entry]
+        rules = [rule for rule in (entry.partition("\n") for entry in read.split("\0") if entry)
+                 if re.fullmatch(r"url\..*\.(insteadof|pushinsteadof)", rule[0], re.DOTALL)]
         # An empty prefix counts: git matches it against every URL (sd:12074 review round 3).
         hit = [key for key, _, prefix in rules if url.startswith(prefix)]
         if hit:

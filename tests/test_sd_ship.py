@@ -2604,6 +2604,17 @@ roles:
         self.assertEqual(self.prepare()["phase"], "ready_to_send")  # a rerun finds it, opens no second one
         self.assertEqual(len(self.remote.pull_requests), 1)
 
+    def test_unread_rewrite_rules_refuse_and_no_rule_passes(self):
+        """sd:12074. The rules read goes through `sd_lib.git_output`, with its timeout: no answer refuses
+        as retryable, and a repository with no rewrite rule passes."""
+        url = "https://github.com/operator/repo.git"
+        this = SimpleNamespace(root=self.root)
+        self.assertIsNone(ship.Ship.refuse_rewritten(this, url))
+        with patch.object(ship.sd_lib, "git_output", return_value=None), self.assertRaises(ship.Refusal) as caught:
+            ship.Ship.refuse_rewritten(this, url)
+        self.assertEqual(caught.exception.workflow["blocker"]["code"], "fork_remote")
+        self.assertEqual(caught.exception.workflow["state"], "retryable_failure")
+
     def test_pr_template_is_checked_again_at_a_rebased_head_before_the_push(self):
         """sd:12012 lane review: a catch-up rebase can bring in a template with a new heading; the
         check read the head before the rebase, so prepare pushed a head whose template the body fails."""
