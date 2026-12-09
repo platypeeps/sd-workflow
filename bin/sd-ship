@@ -34,6 +34,7 @@ import sd_local_gate
 import sd_ship_body
 import sd_ship_dispositions as sd_ship_dispositions
 import sd_ship_hold
+import sd_ship_hotfix
 import sd_ship_jenkins
 import sd_ship_squash
 from sd_ship_bindings import binding_manifest, review_binding
@@ -4483,6 +4484,13 @@ def parser():
     body.add_argument("--pr", type=int, metavar="N",
                       help="lint pull request N: without --body-file its live body is read")
     body.add_argument("--json", action="store_true")
+    hotfix = commands.add_parser("hotfix", help="the super-hotfix's hub pin (sd:12912)")
+    pinning = hotfix.add_subparsers(dest="verb", required=True).add_parser(
+        "pin", help="in the item's worktree: check the head's branch review and gate, pin the hub's pack to the "
+                    "head through repo-sync.sh refresh --to, then mark the item super")
+    pinning.add_argument("--item", type=int, required=True, help="the open item the branch delivers")
+    pinning.add_argument("--database", type=pathlib.Path, help="the workflow database (default: this machine's)")
+    pinning.set_defaults(json=True)  # it answers in JSON alone
     for name in ("prepare", "merge", "reconcile", "observe"):
         action = commands.add_parser(name)
         identity_flags(action, closes=name == "prepare")
@@ -5006,6 +5014,8 @@ def main(argv=None) -> int:
         print(json.dumps(failure(args.command, Refusal(f"install matching sd_db: {error}", code="library_incompatible",
                          boundary="runtime", state="operator_decision", next_action="Install the matching sd_db library, then retry."))))
         return 3
+    if args.command == "hotfix":
+        return hotfix_command(args, Patient, connect, default_path, (WorkflowError, SdDbError))
     try:
         root = sd_lib.repo_root(None)
         unmanaged = github_only(root, args)
@@ -5024,6 +5034,22 @@ def main(argv=None) -> int:
         if is_hub_fault(error, BUILD_FAULTS):
             hand_over_gate()
     print(json.dumps(result, indent=2, sort_keys=True) if args.json else result)
+    return 0 if result["ok"] else 3
+
+
+def hotfix_command(args, patient, connect, default_path, faults: tuple) -> int:
+    """`sd-ship hotfix pin` (sd:12912): the prerequisites, the hub pin and the super mark, as JSON."""
+    try:
+        database = args.database or default_path()
+        connection = patient(connect(database, write=True))
+        try:
+            result = sd_ship_hotfix.pin(connection, args.item, database)
+        finally:
+            connection.close()
+    except (Refusal, *faults, sd_lib.ConfigError, OSError, sqlite3.Error, ValueError,
+            subprocess.SubprocessError) as error:
+        result = failure(args.command, error)
+    print(json.dumps(result, indent=2, sort_keys=True))
     return 0 if result["ok"] else 3
 
 
