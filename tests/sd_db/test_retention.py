@@ -829,16 +829,20 @@ class TheCheckpointRows(PruneCase):
         pending = self.receipt("ship:pending", days=60, **merged, item=open_, deliver=True, branch="b-pending")
         closes = self.receipt("ship:closes", days=60, **merged, item=done, deliver=True,
                               closing={"items": [done, open_]})
-        legacy = self.receipt("ship:legacy", days=60, **merged, item=done, deliver=True,
+        self.receipt("ship:legacy", days=60, **merged, item=done, deliver=True,
                               title=f"fix: two (sd:{done}, sd:{open_})")
         gone = self.receipt("ship:gone", days=60, **merged, item=done + 1000, deliver=True)
         self.receipt("ship:settled", days=60, **merged, item=done, deliver=True, closing={"items": [done]},
                      title=f"fix: one (sd:{done})")
         self.receipt("ship:undelivered", days=60, **merged, item=open_, deliver=False)
-        self.assertEqual(self.compact(), 2)
-        self.assertEqual([self.ids(key) for key in ("ship:pending", "ship:closes", "ship:legacy", "ship:gone")],
-                         [[pending], [closes], [legacy], [gone]])
-        self.assertEqual(self.ids("ship:settled") + self.ids("ship:undelivered"), [])
+        mid_publish = self.receipt("ship:mid", days=60, **merged, item=done, deliver=True,
+                                   pending={"closing": {"items": [open_]}})
+        # Clean break 2 (sd:12176): a title names no close, so a receipt with no closing set (migration 059
+        # gave each stored one an empty set) waits on its delivered item alone; a pending set still counts.
+        self.assertEqual(self.compact(), 3)
+        self.assertEqual([self.ids(key) for key in ("ship:pending", "ship:closes", "ship:gone", "ship:mid")],
+                         [[pending], [closes], [gone], [mid_publish]])
+        self.assertEqual(self.ids("ship:settled") + self.ids("ship:undelivered") + self.ids("ship:legacy"), [])
         self.assertEqual(ship.for_item(self.db, "example/repo", open_, "b-pending")[1], pending)
 
     def test_a_kept_key_and_a_lookalike_keep_every_row(self):
@@ -890,16 +894,17 @@ class TheCheckpointRows(PruneCase):
 @hub_only
 class TheRunnerJournal(PruneCase):
     def test_the_prune_rewrites_an_old_released_journal_and_counts_it(self):
-        """sd:12283: a released run's journal written before 042 takes today's shape; the next backup passes."""
+        """sd:12283: a released run's journal written before a column rename (051's `assignment`) takes
+        today's shape; the next backup passes."""
         ident, _ = self.kept_worktree()
         path = runner_journal.directory(self.state / "sd.db") / f"{ident}.json"
-        record = {name: value for name, value in json.loads(path.read_text())["record"].items()
-                  if name not in runner_journal.LATER_COLUMNS}
+        current = json.loads(path.read_text())["record"]
+        record = {("assignment" if name == "build" else name): value for name, value in current.items()}
         body = json.dumps(record, sort_keys=True, separators=(",", ":")).encode()
         path.write_text(json.dumps({"record": record, "sha256": hashlib.sha256(body).hexdigest()}) + "\n")
         pruned = prune(self.db, self.backup(), now=NOW)
         self.assertEqual(pruned.counts["journals"], 1)
-        self.assertTrue(set(runner_journal.LATER_COLUMNS) <= set(json.loads(path.read_text())["record"]))
+        self.assertEqual(json.loads(path.read_text())["record"], current)
         self.assertTrue(passed(self.db, run(home=self.home, when=NOW + timedelta(hours=1))))
 
 

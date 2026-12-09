@@ -575,9 +575,8 @@ def title_ids(title: str) -> tuple[int, ...]:
 def items_closed(named, item: int, deliver: bool) -> tuple[int, ...]:
     """The items a merge closes beside `item`: each of `named`, in order, without repeats.
 
-    `named` is each item prepare's later `--item` names (sd:3704); a receipt
-    prepared before that passes its title's ids, the rule it was sent under
-    (sd:3014). An associate-only claim closes nothing (sd:3365).
+    `named` is each item prepare's later `--item` names (sd:3704). An
+    associate-only claim closes nothing (sd:3365).
     """
     if not deliver:
         return ()

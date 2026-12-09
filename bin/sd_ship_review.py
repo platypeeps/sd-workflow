@@ -31,7 +31,6 @@ from sd_ship_history import (
     AUTOMATIC_CODE_REVIEW_PASSES,
     completed_depth,
     digest,
-    legacy,
     reservation,
     verified_index,
 )
@@ -1255,7 +1254,7 @@ class SharedReview:
                 candidates = [self.history.prior(earlier)]
                 try:
                     aggregate = self.history.aggregate(earlier)
-                    candidates += [aggregate, legacy(aggregate)]  # a request stored before sd:10008 binds the old shape
+                    candidates.append(aggregate)
                 except Refusal:
                     pass
                 prior = next((row for row in candidates if digest(row) == wanted), None)

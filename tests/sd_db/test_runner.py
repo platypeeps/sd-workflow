@@ -227,15 +227,19 @@ class Queue(unittest.TestCase):
         self.assertIsNone(recovered['delivery_proof'])
         self.assertIsNone(recovered['released_at'])
 
-    def test_a_journal_written_before_migration_018_still_recovers(self):
-        """sd:2581: 018 added `detached_from`; a journal written before it has no such field."""
+    def test_a_journal_written_before_migration_018_refuses_recovery(self):
+        """Clean break 2 (sd:12176): a journal without `detached_from` (018, sd:2581) is no longer read
+        as NULL there; recovery refuses it and changes nothing."""
         build = runner.enqueue(self.db, self.items[:1], who="operator")[0]
         current = self.claim(build['id'])['run']
         record = {name: value for name, value in current.items() if name != 'detached_from'}
         record['journal_version'] = current['journal_version'] + 2
         snapshot = runner.revision(runner.recovery_snapshot(self.db, current['id']))
-        recovered = runner.recover_from_journal(self.db, record, expected_snapshot=snapshot)
-        self.assertIsNone(recovered['detached_from'])
+        before = tuple(self.db.iterdump())
+        with self.assertRaisesRegex(runner.RunnerRefused, 'journal fields differ'):
+            runner.recover_from_journal(self.db, record, expected_snapshot=snapshot)
+        self.assertEqual(tuple(self.db.iterdump()), before)
+        recovered = runner.recover_from_journal(self.db, {**record, 'detached_from': None}, expected_snapshot=snapshot)
         self.assertEqual(recovered['outcome'], 'blocked')
 
     def test_recovery_refuses_competing_exclusive_lease_atomically(self):
