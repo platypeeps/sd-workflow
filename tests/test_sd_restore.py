@@ -227,6 +227,22 @@ class AgainstADatabase(unittest.TestCase):
         self.assertEqual(self.sd_db.unresolved_state(self.connection, "restore"), [])
         del row
 
+    def test_resume_names_a_register_command_that_parses_for_each_piece(self) -> None:
+        """The remedy is a command the operator can run as printed: `--piece`, and
+        `--path` for a parked piece, whose default path would be content/."""
+        repo = self.home / "writing"
+        for tree, slug in (("content", "a-piece"), ("content-parked", "b-piece")):
+            index = repo / f"{tree}/2026/{slug}/index.md"
+            index.parent.mkdir(parents=True)
+            index.write_text("---\ntitle: A piece\n---\nText.\n", encoding="utf-8")
+        self.sd_db.upsert_repo(self.connection, self.sd_db.paths.key(str(repo)))
+        self.open_restore()
+        with self.assertRaises(sd_restore.RestoreRefusal) as raised:
+            sd_restore.resume(argparse.Namespace())
+        said = str(raised.exception)
+        self.assertIn("sd writing register --piece 2026/a-piece`", said)
+        self.assertIn("sd writing register --piece 2026/b-piece --path content-parked/2026/b-piece/index.md`", said)
+
     def test_resume_refuses_while_a_piece_file_has_no_row(self) -> None:
         """sd:11977: a snapshot from before a piece's row (before the
         cutover, or before a promote) holds no row for a file the checkout

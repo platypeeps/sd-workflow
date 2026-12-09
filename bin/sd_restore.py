@@ -116,11 +116,17 @@ def resume(args: argparse.Namespace) -> int:
         if unrowed:
             # sd:11977: the snapshot predates these pieces' rows; resolving
             # would leave each file outside every writing list.
+            commands = []
+            for entry in unrowed:
+                repo, _, piece = entry.partition(": ")
+                parked = f"content-parked/{piece}/index.md"
+                where = f" --path {parked}" if (sd_db.paths.expand(repo) / parked).is_file() else ""
+                commands.append(f"in {repo}: `sd writing register --piece {piece}{where}`")
             raise RestoreRefusal(
                 f"{len(unrowed)} piece file(s) have no row in the restored "
-                "store: " + ", ".join(unrowed) + ". Register each with `sd "
-                "writing register <piece>` from its checkout (a file with no "
-                "`status:` line needs one first), or restore a newer snapshot, "
+                "store: " + ", ".join(unrowed) + ". Register each from its "
+                "checkout (a file with no `status:` line needs one first): "
+                + "; ".join(commands) + ". Or restore a newer snapshot, "
                 "then run this again."
             )
         blocked = blocked_builds(connection)
