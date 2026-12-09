@@ -9148,7 +9148,7 @@ class LineLimits(SharedQueue):
         self.assertIn(f"commit {own[:12]} line 3 is 80 characters", refused)
         self.assertIn(f"commit {merge[:12]} line 1 is 90 characters", refused)
         self.assertNotIn(tip[:12], refused)
-        self.assertNotIn("415", refused)
+        self.assertNotIn("is 415 characters", refused)
 
     def test_the_branchs_own_attribution_line_around_an_import_is_still_refused(self) -> None:
         """pack sd:11941 lead ruling: only the imported commits skip the attribution check;
