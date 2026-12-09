@@ -362,8 +362,10 @@ def pin(connection: Any, item: Any, database: pathlib.Path, environ: Mapping[str
     """Check the prerequisites at the head, pin the hub to it, then mark the item `super`; the result object."""
     sd_lib.import_sd_db()
     import sd_db.workflow as workflow  # noqa: PLC0415 -- imported by `sd-ship` before this runs
+    from sd_db.database import refuse_hub_only  # noqa: PLC0415
     from sd_db.errors import SdDbError  # noqa: PLC0415
 
+    refuse_hub_only(database, "sd-ship hotfix pin")  # the pin moves this machine's pack checkout: the hub's alone
     environ = os.environ if environ is None else environ
     try:
         who = getpass.getuser()  # read before anything moves: the mark names who set it

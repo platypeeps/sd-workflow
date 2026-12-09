@@ -290,6 +290,15 @@ class Pin(unittest.TestCase):
         self.assertIn("nothing moved", str(self.refused(f"names sd:{other}")))
         self.assertEqual(self.calls, [])
 
+    def test_a_satellite_refuses_before_anything_runs(self):
+        """The pin moves the hub's own checkout: a machine a hub serves moves nothing."""
+        from sd_db.remote import HubOnly
+        with patch("sd_db.database.served_by", return_value="hub.example.test"):
+            with self.assertRaises(HubOnly):
+                self.pin()
+        self.assertEqual(self.calls, [])
+        self.assertIsNone(self.mark())
+
     def test_a_hub_already_pinned_at_the_head_needs_no_trailer_range(self):
         """A retry after a failed mark: the hub runs the head, the range is empty, and the pin record rules."""
         git(self.hub, "checkout", "-q", "--detach", self.head)
