@@ -7,6 +7,7 @@ head they answer; they do not establish whether a rebuttal is substantively true
 from __future__ import annotations
 
 import ast
+import collections
 import hashlib
 import json
 import os
@@ -323,7 +324,7 @@ def validate(operation: Any, head: str, proposal: Any, *, run_tests: bool = Fals
                           f"{' or '.join(map(repr, DISPOSITIONS))}, not {row['response_disposition']!r}")
         text(row["reason"], "reason")
         if "cited" in row and ruled_files([row]) is None:
-            raise Refusal("disposition cited is a list of plain relative paths")
+            raise Refusal("disposition cited is a list of plain relative paths, each alone or as path:line")
     tests = [test_argv(row.get("test")) for row in rows]
     if run_tests:
         run_row_tests(operation, head, tests)
@@ -574,6 +575,10 @@ def same_finding(old: Any, new: Any) -> bool:
             and bool(key := folded_summary(new.get("summary"))) and folded_summary(old.get("summary")) == key)
 
 
+#: The `:line` that ends a `path:line` citation.
+LINE_SUFFIX = re.compile(r":[0-9]+$")
+
+
 def same_blob(root: pathlib.Path, old: str, new: str, path: str) -> bool:
     """Whether `path` holds the same blob at both commits; a path either lacks, or a read that fails, is changed."""
     before = sd_lib.git_output(["rev-parse", "--verify", "--quiet", f"{old}:{path}"], root)
@@ -638,16 +643,16 @@ def context_unchanged(operation: Any, old: str, head: str, rebutted: list[dict])
 def cited_code_unchanged(root: pathlib.Path, heads: tuple[str, str], changed: set[str], cited: list[str],
                          fresh: list[dict], rebutted: list[dict]) -> bool:
     """Whether `old..head` (`heads`) leaves each cited function alone and brings no caller of the cited
-    code (sd:13159). A fresh finding's lines read at `head`, a ruled one's at `old`; a kept `cited`
-    file has no line, so it must not change at all, unless a cited line already covers it: a carried
-    row keeps its own file there too, and every second carry read it as a whole-file citation."""
+    code (sd:13159). A fresh finding's lines read at `head`, a ruled one's at `old`, and so does each
+    `path:line` a carried row keeps in `cited` (`carried_row` moved it to `old`). Each place is judged
+    on its own: one citation of a file never stands in for another. A kept file with no line must not
+    change at all."""
     old, head = heads
     moved = changed & set(cited)
     places = [(head, old, place) for place in cited_places(fresh)] + [
         (old, head, place) for place in cited_places([row["raw_finding"] for row in rebutted
                                                       if isinstance(row.get("raw_finding"), dict)])]
-    lined = {place[0] for _, _, place in places if place[1] is not None}
-    places += [(old, head, (path, None)) for row in rebutted for path in row.get("cited", []) if path not in lined]
+    places += [(old, head, place) for row in rebutted for place in cited_places([{"instances": row.get("cited", [])}])]
     names = [unchanged_function(root, at, other, *place) for at, other, place in places if place[0] in moved]
     if not all(names):
         return False
@@ -693,22 +698,67 @@ def python_units(text: str) -> list[tuple[str, int, int, str]]:
     return units
 
 
-def python_ground(text: str, line: int | None = None, name: str | None = None) -> tuple[str, str, list[str]] | None:
-    """The cited ground of Python `text`: the top-level def or class holding `line` (or named `name`), its
-    source and every module-level line, other top-level units left out; with the top unit's name and
-    the names to watch, each part of the innermost unit's dotted name (`C` and `__init__`: `C()` calls
-    it). None when no single top-level unit holds it."""
-    units = python_units(text)
-    top = [unit for unit in units if "." not in unit[0]]
-    held = [unit for unit in top if (unit[0] == name if line is None else unit[1] <= line <= unit[2])]
-    if len(held) != 1 or [unit[0] for unit in top].count(held[0][0]) != 1:
+def module_spans(text: str) -> list[tuple[ast.stmt, int, int, bool]] | None:
+    """Each statement of Python `text`'s own body: node, first line (decorators too), last line, and
+    whether it is a def or class. None for text that does not parse."""
+    try:
+        body = ast.parse(text).body
+    except (SyntaxError, ValueError):
         return None
-    unit = held[0]
-    drop = {index for other in top if other is not unit for index in range(other[1] - 1, other[2])}
-    ground = "".join(one for index, one in enumerate(text.splitlines(keepends=True)) if index not in drop)
-    inner = max((one for one in units if one[0].split(".")[0] == unit[0] and one[1] <= line <= one[2]),
-                key=lambda one: one[1]) if line is not None else unit
-    return unit[0], ground, inner[0].split(".")
+    return [(node, min([node.lineno, *(one.lineno for one in getattr(node, "decorator_list", []))]),
+             node.end_lineno or node.lineno, isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)))
+            for node in body]
+
+
+def python_ground(text: str, line: int | None = None, name: str | None = None) -> tuple[str, str, list[str], int] | None:
+    """The cited ground of Python `text`: the def or class in the module's own body that holds `line` (or
+    is named `name`), its source, and the source of every module statement that is no such unit; blank
+    lines and comments between statements are no part of it, so a function added beside it moves
+    nothing. With the unit's name, the names to watch, each part of the innermost unit's dotted name
+    (`C` and `__init__`: `C()` calls it), and the unit's first line. None when no single such unit holds it."""
+    spans = module_spans(text) or []
+    tops = [span for span in spans if span[3]]
+    held = [span for span in tops if (span[0].name == name if line is None else span[1] <= line <= span[2])]
+    if len(held) != 1 or [span[0].name for span in tops].count(held[0][0].name) != 1:
+        return None
+    lines = text.splitlines(keepends=True)
+    node, first, last, _ = held[0]
+    module = "".join("".join(lines[start - 1:end]) + "\0" for _, start, end, top in spans if not top)
+    inside = [unit for unit in python_units(text) if line is not None and unit[0].split(".")[0] == node.name
+              and first <= unit[1] and unit[1] <= line <= unit[2]]
+    watch = max(inside, key=lambda unit: unit[1])[0].split(".") if inside else [node.name]
+    return node.name, "".join(lines[first - 1:last]) + "\0" + module, watch, first
+
+
+def anchored_line(old: str, new: str, line: int) -> int | None:
+    """Where `line` of Python text `old` sits in `new`: the same offset in the top-level unit holding it,
+    when `new` holds the same ground (`python_ground`); None when it moved or names no such unit. A kept
+    citation is read at a later head, so its line follows its function."""
+    here = python_ground(old, line)
+    there = python_ground(new, name=here[0]) if here else None
+    if not here or not there or there[1] != here[1]:
+        return None
+    return there[3] + line - here[3]
+
+
+def kept_place(root: pathlib.Path, old: str, new: str, path: str, line: int | None) -> str | None:
+    """The `cited` entry that keeps `path:line` of commit `old` for a reader at `new` (sd:13159): the line
+    moved with its function (`anchored_line`), or the bare path, which must not change at all. None
+    when the line cannot be placed at `new`. A file neither head holds keeps its line: once a head
+    brings it, it is a changed cited file, and that carry reads it (`cited_code_unchanged`)."""
+    if line is None:
+        return path
+    blobs = {sd_lib.git_output(["rev-parse", "--verify", "--quiet", f"{commit}:{path}"], root) for commit in (old, new)}
+    if len(blobs) == 1:  # the same blob, or a file neither head holds: the line reads as it did
+        return f"{path}:{line}"
+    if not path.endswith(".py"):
+        return None
+    try:
+        texts = [sd_lib.git_show(root, f"{commit}:{path}") for commit in (old, new)]
+    except UnicodeDecodeError:
+        return None
+    moved = anchored_line(texts[0], texts[1], line) if texts[0] is not None and texts[1] is not None else None
+    return None if moved is None else f"{path}:{moved}"
 
 
 def unchanged_function(root: pathlib.Path, at: str, other: str, path: str, line: int | None) -> list[str] | None:
@@ -750,9 +800,10 @@ def wrapper_moved(root: pathlib.Path, heads: tuple[str, str], paths: set[str], w
             return True
         if texts[0] is None or texts[1] is None:
             return True
-        old, new = ({unit[0]: unit[3] for unit in python_units(text) if "." not in unit[0]} for text in texts)
-        moved = [source for name in {*old, *new} if old.get(name) != new.get(name)
-                 for source in (old.get(name), new.get(name)) if source is not None]
+        # Counted, not keyed by name: of two definitions of one name the last would stand in for both.
+        old, new = (collections.Counter((unit[0], unit[3]) for unit in python_units(text) if "." not in unit[0])
+                    for text in texts)
+        moved = [source for _, source in ((old - new) + (new - old))]
         if pattern is not None and any(pattern.search(source) for source in moved):
             return True
     return False
@@ -760,7 +811,9 @@ def wrapper_moved(root: pathlib.Path, heads: tuple[str, str], paths: set[str], w
 
 def ruled_files(rows: list[dict]) -> list[str] | None:
     """Every file the ruled rows cite: each `raw_finding`'s `path` and `instances`, and the `cited` list
-    a carried row keeps of the finding first ruled (sd:13044). None for a citation not plainly relative."""
+    a carried row keeps of the finding first ruled (sd:13044), each entry a path or `path:line`
+    (sd:13159; the entry as written counts too, for a file whose name ends that way). None for a
+    citation not plainly relative."""
     import sd_ship_review  # noqa: PLC0415 -- it imports this module
 
     kept = [row.get("cited", []) for row in rows]
@@ -769,7 +822,12 @@ def ruled_files(rows: list[dict]) -> list[str] | None:
     return sd_ship_review.cited_files({"findings": [
         *(dict(row["raw_finding"], disposition="blocking") if isinstance(row.get("raw_finding"), dict) else {}
           for row in rows),
-        *({"path": path, "disposition": "blocking"} for paths in kept for path in paths)]})
+        *({"path": name, "disposition": "blocking"} for paths in kept for path in paths for name in kept_files(path))]})
+
+
+def kept_files(entry: Any) -> list[str]:
+    """The file names one `cited` entry may mean: itself and, for `path:line`, the path; "" for no string."""
+    return sorted({entry, LINE_SUFFIX.sub("", entry)}) if isinstance(entry, str) else [""]
 
 
 def kept_citations(operation: Any) -> list[dict]:
@@ -779,8 +837,8 @@ def kept_citations(operation: Any) -> list[dict]:
     proposal = value.get("proposal") if revision and isinstance(value, dict) else None
     rows = proposal.get("findings") if isinstance(proposal, dict) else None
     kept = [row.get("cited", []) for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
-    return [{"path": path if isinstance(path, str) else "", "disposition": "blocking"}
-            for paths in kept for path in (paths if isinstance(paths, list) else [""])]
+    return [{"path": name, "disposition": "blocking"}
+            for paths in kept for path in (paths if isinstance(paths, list) else [""]) for name in kept_files(path)]
 
 
 def names_any(root: pathlib.Path, commits: tuple[str, ...], paths: set[str], cited: list[str]) -> bool:
@@ -809,17 +867,20 @@ def names_any(root: pathlib.Path, commits: tuple[str, ...], paths: set[str], cit
 
 def carried_row(root: pathlib.Path, old: str, new: str, row: dict, rebutted: list[dict]) -> dict | None:
     """`row` rebutted again with the reason and test of its match in `rebutted`, or None for no match.
-    It keeps every file the match cited in `cited`: the fresh finding may drop one the rebuttal
-    rests on, and the next carry reads only what this row records (sd:13044)."""
+    It keeps every place the match cited in `cited`, each `path:line` moved to `new` (`kept_place`):
+    the fresh finding may drop one the rebuttal rests on, and the next carry reads only what this row
+    records (sd:13044). A place that cannot be read at `new` carries nothing."""
     match = next((one for one in rebutted if same_finding(one.get("raw_finding"), row["raw_finding"])), None)
-    cited = ruled_files([match]) if match is not None else None
+    if match is None or ruled_files([match]) is None:
+        return None
     path, line = row["raw_finding"]["path"], row["raw_finding"].get("line")
     line = line if type(line) is int and line > 0 else None
-    if match is None or cited is None or not (
-            same_blob(root, old, new, path) or unchanged_function(root, new, old, path, line)):
+    cited = [kept_place(root, old, new, *place)
+             for place in cited_places([match["raw_finding"], {"instances": match.get("cited", [])}])]
+    if None in cited or not (same_blob(root, old, new, path) or unchanged_function(root, new, old, path, line)):
         return None
     return dict(row, response_disposition="rebutted", reason=carried_reason(old, match["reason"]),
-                test=match.get("test") or [], cited=cited)
+                test=match.get("test") or [], cited=sorted(set(cited)))
 
 
 def carried_reason(old: str, reason: str) -> str:
