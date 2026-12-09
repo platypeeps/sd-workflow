@@ -22,6 +22,7 @@ import tempfile
 import threading
 import time
 import unittest
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -55,6 +56,16 @@ loader.exec_module(ship)
 #: The *Development / Code, before merge* cap. Read from the module that
 #: owns it, so these fixtures follow the row instead of restating it.
 CAP = importlib.import_module("sd_ship_history").AUTOMATIC_CODE_REVIEW_PASSES
+
+
+def sd_review_module():
+    """`bin/sd-review` as a module, for its record writer (`_blockers`); it has no `.py` suffix."""
+    review_loader = importlib.machinery.SourceFileLoader("sd_review_for_ship", str(ROOT / "bin/sd-review"))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(review_loader.name, review_loader))
+    review_loader.exec_module(module)
+    return module
+
+
 #: A clean answer clears each prior blocker by id (sd:10087); an id no blocker has is ignored.
 FIXED_VERDICTS = [{"id": f"B{n}", "verdict": "fixed", "evidence": "src.py:1 fixed"} for n in range(1, 61)]
 FIXED_SCRIPT = "[{'id': 'B%d' % n, 'verdict': 'fixed', 'evidence': 'src.py:1 fixed'} for n in range(1, 61)]"
@@ -168,7 +179,7 @@ class ShipDouble(GitHubDouble):
         head = getattr(pull, "merged_head", None) or pull.head_sha(self.remote)
         return {"number": pull.number, "title": pull.title, "body": pull.body, "user": {"login": pull.author},
                 "state": "closed" if pull.state == "MERGED" else pull.state.lower(),
-                "merged": pull.state == "MERGED", "draft": pull.draft,
+                "merged": pull.state == "MERGED", "draft": pull.draft, "closed_at": getattr(pull, "closed_at", None),
                 "html_url": f"https://github.com/{self.remote.slug}/pull/{pull.number}",
                 "head": {"ref": pull.head, "sha": head, "repo": {"full_name": self.remote.slug}},
                 "base": {"ref": pull.base},
@@ -5525,6 +5536,133 @@ roles:
         self.assertEqual(_git(self.operator, "status", "--porcelain"), before_status)
         self.assertEqual(self.connection.execute("SELECT COUNT(*) FROM state").fetchone()[0], before_rows)
 
+    def test_observe_never_drops_a_receipt(self):
+        """Triage 2026-12-07 (sd:12323): observe is read-only, so an idle old-shape receipt whose pull
+        request GitHub closed long ago stays; `sd-ship reconcile` drops it."""
+        self.prepare()
+        key = self.operation("observe").key
+        revision, state = receipts.read(self.connection, key)
+        old = receipts.save(self.connection, key, revision, {**state, "binding_manifest": {"schema": 1}})
+        self.connection.execute("UPDATE state SET timestamp = '2026-01-01T00:00:00+00:00' WHERE key = ?", (key,))
+        self.connection.commit()
+        self.remote.pull(1).state, self.remote.pull(1).closed_at = "CLOSED", "2026-01-01T00:00:00Z"
+        before = list(self.connection.iterdump())
+        result = self.cli("observe")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(json.loads(result.stdout)["phase"], "ready_to_send")
+        self.assertEqual(receipts.read(self.connection, key)[0], old)
+        self.assertEqual(list(self.connection.iterdump()), before, "observe writes nothing")
+
+    def test_reconcile_drops_an_idle_old_shape_receipt_whose_branch_pull_requests_all_closed(self):
+        """sd:12323: reconcile, a writing verb under the ship lock, drops an old-shape item receipt in one
+        transaction once every pull request from its branch reads closed, unmerged, by GitHub's `closed_at`
+        more than `STALE_KEY_AGE` ago, and the receipt sat that long. A current receipt, one written this
+        month, a pull request open, merged or closed recently or at an unreadable time, a replacement from
+        the branch open, merged or closed recently, a no-item record and a receipt saved since the read
+        all stay (triage 2026-12-07: keep it while a replacement can reopen)."""
+        self.prepare()
+        key = self.operation("reconcile").key
+        branch = self.operation("reconcile").branch
+        revision, state = receipts.read(self.connection, key)
+        rows = lambda: self.connection.execute("SELECT COUNT(*) FROM state").fetchone()[0]  # noqa: E731
+        long_ago = "2026-01-01T00:00:00Z"
+        today = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+        def age():
+            self.connection.execute("UPDATE state SET timestamp = '2026-01-01T00:00:00+00:00' WHERE key = ?", (key,))
+            self.connection.commit()
+
+        def close(pull, shown="CLOSED", closed_at=long_ago):
+            pull.state = shown
+            pull.closed_at = closed_at if shown == "CLOSED" else None
+
+        def reconciled(shown, closed_at=long_ago):
+            close(self.remote.pull(1), shown, closed_at)
+            result = self.cli("reconcile")
+            return result.returncode, json.loads(result.stdout)
+
+        def kept(why, shown="CLOSED", closed_at=long_ago):
+            code, answer = reconciled(shown, closed_at)
+            self.assertEqual(code, 3, answer)
+            self.assertNotEqual(answer.get("phase"), "dropped", why)
+            self.assertEqual(receipts.read(self.connection, key)[0], current, why)
+
+        age()
+        current, before = revision, rows()
+        kept("a current receipt stays")
+        self.assertEqual(rows(), before)
+        current = receipts.save(self.connection, key, revision, {**state, "binding_manifest": {"schema": 1}})
+        kept("a receipt written this month stays")
+        age()
+        kept("an open pull request keeps it", "OPEN")
+        for recent in (today, None, "soon", "2026-01-01T00:00:00", 20260101):
+            kept(f"closed_at {recent!r} keeps it", closed_at=recent)
+        operation = self.operation("reconcile")
+        operation.key = "ship-review-no-item:example"
+        self.assertFalse(operation.drop_closed(), "a no-item record stays")
+        close(self.remote.pull(1))
+        stale = self.operation("reconcile")
+        current = receipts.save(self.connection, key, current, {**state, "binding_manifest": {"schema": 1}, "n": 1})
+        age()
+        with self.assertRaisesRegex(receipts.WorkflowError, "changed concurrently"):
+            stale.drop_closed()
+        self.assertEqual(receipts.read(self.connection, key)[0], current, "a receipt saved since the read stays")
+        replacement = self.remote.open_pull_request(branch, title="replacement")
+        kept("an open replacement keeps it")
+        close(replacement, closed_at=today)
+        kept("a replacement closed this month can reopen, so it keeps it")
+        close(replacement, "MERGED")
+        kept("a merged replacement keeps it")
+        close(replacement)
+        code, dropped = reconciled("CLOSED")
+        self.assertEqual((code, dropped["phase"]), (0, "dropped"), dropped)
+        self.assertIn("sd-ship prepare", dropped["workflow"]["next_action"], "a drop names the way back")
+        self.assertEqual(self.connection.execute("SELECT COUNT(*) FROM state WHERE key = ?", (key,)).fetchone()[0], 0)
+        self.assertEqual(self.cli("reconcile").returncode, 3, "a second reconcile finds no receipt")
+
+    def test_only_the_reconcile_verb_drops_a_receipt_with_no_merge_in_flight(self):
+        """Review of build/sd-3206 (bin/sd-ship:3876): prepare and merge call `reconcile()` to record a merge,
+        and a merge dispatched or a train joined is in flight, so none of them drops a receipt: only the
+        `reconcile` verb does, on a receipt with neither. Each case is otherwise droppable."""
+        self.prepare()
+        key = self.operation("reconcile").key
+        revision, state = receipts.read(self.connection, key)
+        old = {**state, "binding_manifest": {"schema": 1}}
+        self.remote.pull(1).state, self.remote.pull(1).closed_at = "CLOSED", "2026-01-01T00:00:00Z"
+
+        def aged(**fields):
+            current = receipts.read(self.connection, key)[0]
+            receipts.save(self.connection, key, current, {**old, **fields})
+            self.connection.execute("UPDATE state SET timestamp = '2026-01-01T00:00:00+00:00' WHERE key = ?", (key,))
+            self.connection.commit()
+
+        for command in (("prepare",), ("merge", "--expected-head", state["reviewed_head"]), ("observe",)):
+            aged()
+            self.assertFalse(self.operation(*command).drop_closed(), f"{command[0]} never drops")
+        for fields in ({"phase": "merge_dispatch"}, {"phase": "merged"}, {"train_commit": "a" * 40}):
+            aged(**fields)
+            self.assertFalse(self.operation("reconcile").drop_closed(), f"{fields} is a merge in flight")
+        aged(phase="merge_dispatch")
+        with self.assertRaises(ship.Refusal):
+            self.operation("prepare").prepare()
+        self.assertNotEqual(receipts.read(self.connection, key), (0, {}), "a retried prepare keeps the receipt")
+        aged()
+        self.assertTrue(self.operation("reconcile").drop_closed(), "the reconcile verb drops it")
+
+    def test_old_shape_reads_a_missing_manifest_as_old_only_after_a_review_dispatch(self):
+        """Review of build/sd-3206, round 5: only a review dispatch stores `binding_manifest`, so a current
+        receipt that skipped review (`review_skipped`, `empty_diff`) has none and is not old-shape."""
+        current = {"binding_manifest": {"schema": receipts.BINDING_SCHEMA}}
+        self.assertFalse(receipts.old_shape({"review_skipped": {"head": "a"}}), "review skipped")
+        self.assertFalse(receipts.old_shape({"empty_diff": {"head": "a", "base": "b"}}), "empty diff")
+        self.assertFalse(receipts.old_shape({**current, "passes": [{"head": "a"}], "binding": "x"}))
+        self.assertTrue(receipts.old_shape({"passes": [{"head": "a"}]}), "a pass with no manifest")
+        self.assertTrue(receipts.old_shape({"binding": "x"}), "a dispatch binding with no manifest")
+        self.assertTrue(receipts.old_shape({"binding_manifest": {"schema": 1}}), "an old manifest")
+        self.assertTrue(receipts.old_shape({"binding_manifest": {"schema": True}}), "a bool is no schema")
+        copilot = {"report": {"remote_reviews": {"copilot": {"login": "bot"}}}}
+        self.assertTrue(receipts.old_shape({**current, "passes": [copilot]}), "copilot without repository")
+
     def test_observe_without_receipt_returns_cli_refusal_without_writes(self):
         before = list(self.connection.iterdump())
         refs = _git(self.root, "show-ref")
@@ -8271,6 +8409,62 @@ roles:
         _git(self.root, "merge", "-q", "--no-ff", "-m", "Merge origin/main\n\nAuthored-with: human", "origin/main")
         self.assert_full_review(calls, f"the pass of {reviewed[:12]} settled on rulings")
 
+    def test_a_lead_pass_holding_back_a_rebutted_repeat_is_not_carried_across_a_merge(self):
+        """sd:12672, note #114855: an advisory lead pass whose blocker `sd-review` held back as a rebutted
+        repeat rests on that rebuttal, which judged that tree alone, as a ruled pass does."""
+        calls = self.lead_reviewed_branch()
+        held = {"path": "src.py", "line": 1, "severity": "high", "family": "correctness", "disposition": "advisory",
+                "summary": "fixture repeat [downgraded: repeats a rebutted finding, no evidence cited]"}
+        # The record's shape comes from sd-review's own writer: a hand-written one hid that it kept no held row.
+        written = sd_review_module()._blockers({"status": "advisory", "findings": [held]})
+        self.rewrite_lead_record(status="advisory", **written)
+        reviewed = _git(self.root, "rev-parse", "HEAD")
+        self.remote.commit_on("main", "caller\n\nAuthored-with: human", files={"far/caller.py": "import src\n"})
+        _git(self.root, "fetch", "-q", "origin")
+        _git(self.root, "merge", "-q", "--no-ff", "-m", "Merge origin/main\n\nAuthored-with: human", "origin/main")
+        self.assert_full_review(calls, f"the pass of {reviewed[:12]} settled on rulings")
+
+    def test_a_repeat_sd_review_itself_holds_back_keeps_the_lead_pass_at_its_head(self):
+        """sd:12672, the whole path with no hand-written record: a reader repeats a rebutted finding,
+        `sd-review` holds it back and records the advisory pass, and lane prepare reads that record."""
+        from sd_db.writes import record_state
+        calls = self.tiered_branch({"src.py": "value = 2\n"})
+        finding = {"path": "src.py", "line": 1, "severity": "high", "family": "correctness",
+                   "instances": ["src.py:1"], "summary": "fixture repeat"}
+        (self.programs / "review-fixture").write_text(
+            "#!/usr/bin/env python3\nimport json, pathlib\n"
+            f"pathlib.Path({str(calls)!r}).open('a').write('call\\n')\n"
+            f"print(json.dumps({{'type':'result','subtype':'success','structured_output':{{'findings':[{finding!r}]}}}}))\n")
+        reviewed = _git(self.root, "rev-parse", "HEAD")
+        raw = {**finding, "disposition": "blocking"}
+        record_state(self.connection, "checkpoint", key="ship-adjudication:fixture", body={
+            "decision": "accepted", "proposal": {"schema_version": 1, "bindings": {
+                "repository": "fixture/repo", "branch": "tiered", "head": reviewed}, "findings": [{
+                    "index": 1, "finding_digest": ship.sd_ship_dispositions.digest(raw), "raw_finding": raw,
+                    "response_disposition": "rebutted", "reason": "a reason", "test": []}]}})
+        report = self.lead_review()
+        self.assertEqual((report["status"], [row["disposition"] for row in report["findings"]]), ("advisory", ["advisory"]))
+        self.assertIn("downgraded: repeats a rebutted finding", report["findings"][0]["summary"])
+        calls.unlink()
+        self.remote.commit_on("main", "caller\n\nAuthored-with: human", files={"far/caller.py": "import src\n"})
+        _git(self.root, "fetch", "-q", "origin")
+        _git(self.root, "merge", "-q", "--no-ff", "-m", "Merge origin/main\n\nAuthored-with: human", "origin/main")
+        self.assert_full_review(calls, f"the pass of {reviewed[:12]} settled on rulings")
+
+    def test_a_lead_record_that_does_not_say_what_it_held_back_is_not_carried_across_a_merge(self):
+        """sd:12672 class pass: a record of an `sd-review` that kept no `held` list cannot say it held
+        nothing back, so it covers its own head alone; one that says `[]` carries as before."""
+        from sd_db.writes import record_state
+        calls = self.lead_reviewed_branch()
+        self.assertEqual(self.lead_record()["held"], [], "sd-review's clean pass says it held nothing back")
+        old = {name: value for name, value in self.lead_record().items() if name != "held"}
+        record_state(self.connection, "checkpoint", key=self.LEAD_KEY, body=old)
+        reviewed = _git(self.root, "rev-parse", "HEAD")
+        self.remote.commit_on("main", "far work\n\nAuthored-with: human", files={"far/data.txt": "far\n"})
+        _git(self.root, "fetch", "-q", "origin")
+        _git(self.root, "merge", "-q", "--no-ff", "-m", "Merge origin/main\n\nAuthored-with: human", "origin/main")
+        self.assert_full_review(calls, f"the pass of {reviewed[:12]} settled on rulings")
+
     def test_a_lead_pass_of_a_later_head_supersedes_the_lane_s_own(self):
         """sd:12629: the lane reviewed H; the lead fixed it, passed H2; the lane's catch-up then verified H..head
         against its old report instead of reusing the lead's newer pass."""
@@ -8294,6 +8488,51 @@ roles:
         self.assertEqual(([entry["head"] for entry in superseded["passes"]], superseded["lead_review_head"]),
                          ([lane], lead))
         self.assertIsNone(self.operation().check_review(_git(self.root, "rev-parse", "HEAD")))
+
+    def test_at_the_cap_a_lead_pass_is_reused_and_an_additional_request_still_reads_the_history(self):
+        """sd:12722: at the cap, setting the lane's passes aside for the lead's
+        left --additional-review-for no history to aggregate; review of
+        sd:12722: keeping them active instead refused the lead pass's reuse."""
+        calls = self.tiered_branch({"src.py": "value = 2\n"})
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(self.prepare()["phase"], "ready_to_send")
+        operation = self.operation()
+        lane = operation.state["passes"]
+        earlier = {"reason": "earlier", "passes": [{"head": "d" * 40}] * (CAP - 1)}
+        operation.save(superseded_reviews=[earlier])
+        (self.root / "src.py").write_text("value = 3\n")
+        _git(self.root, "commit", "-qam", "lead fix\n\nAuthored-with: human")
+        self.assertEqual(self.lead_review()["status"], "clean")
+        calls.unlink()
+        self.remote.commit_on("main", "far work\n\nAuthored-with: human", files={"far/data.txt": "far\n"})
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            result = self.prepare("--catch-up")
+        self.assertEqual(result["review_skipped"], "lead-review", said.getvalue())
+        self.assertFalse(calls.exists(), "a reader reviewed a head the lead's pass covers")
+        head = _git(self.root, "rev-parse", "HEAD")
+        cleared = self.operation().state
+        # Review of sd:12722, round 2: a refused request moved the history and revoked the head's clearance.
+        for flags in (("--request-reason", " "), ("--request-reason", "asks", "--review-history-digest", "0" * 64)):
+            with self.assertRaises(ship.Refusal), contextlib.redirect_stderr(io.StringIO()):
+                self.prepare("--additional-review-for", head, *flags)
+            self.assertEqual(self.operation().state, cleared, f"a request refused on {flags} moved the receipt")
+        self.assertIsNone(self.operation().check_review(head))
+        self.assertFalse(calls.exists())
+        # A write between the restore and a refusal stores the restored shape; the undo stores the old one again.
+        operation = self.operation("prepare", "--additional-review-for", head, "--request-reason", "asks")
+        undo = operation.lead_history_restored()
+        operation.save(review_preflight_error="a diagnostic")
+        self.assertEqual(len(self.operation().state["passes"]), len(lane))
+        undo()
+        undo()  # twice changes nothing more
+        self.assertEqual(self.operation().state, {**cleared, "review_preflight_error": "a diagnostic"})
+        self.operation().save(review_preflight_error=None)
+        with contextlib.suppress(ship.Refusal), contextlib.redirect_stderr(io.StringIO()):
+            self.prepare("--additional-review-for", head, "--request-reason", "operator asks")
+        state = self.operation().state
+        self.assertEqual(state["passes"][:len(lane)], lane, "the set-aside history was not restored")
+        self.assertEqual(state["superseded_reviews"], [earlier])
+        self.assertTrue(calls.exists(), "the additional review was not dispatched")
 
     def lane_blocker_then_lead_pass(self, ruled: bool) -> pathlib.Path:
         """sd:12629 review: the lane's pass blocks on src.py, ruled or not; the lead then fixes and passes."""
