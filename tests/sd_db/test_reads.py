@@ -825,45 +825,19 @@ class ReviewCosts(unittest.TestCase):
         found = reads.review_costs(self.db, [item])[item]
         self.assertEqual((found["lane"], found["lane_blocking"], found["rounds"]), (5, 2, 5))
 
-    def test_lane_rounds_count_for_each_item_the_receipt_closes(self):
-        """sd:12987: a bundle's receipt names its lead; the items it closes beside it (`closing.items`) had
-        the same lane rounds, so the table rule reads them for each."""
+    def test_lane_rounds_count_for_the_receipts_own_item_alone(self):
+        """Review of sd:12987: a receipt keeps its newest closing sets and a pass records none, so no set says
+        which passes an item beside the first received. A member a later prepare added is charged nothing for
+        the blocking passes before it joined, whichever set names it."""
         lead, other = (create_item(self.db, kind="task", title=title, repo="/example/repo", status="done")
-                       for title in ("Lead", "Beside"))
+                       for title in ("Lead", "Joined later"))
         record_state(self.db, "checkpoint", key="ship:bundle", body={
-            "item": lead, "passes": [{"head": "a", "report": {"status": "blocking"}}] * 2, "protocol": 1,
-            "closing": {"head": "a", "items": [other, lead, "bad", True]}})
-        found = reads.review_costs(self.db, [other])
-        self.assertEqual((found[other]["lane"], found[other]["lane_blocking"]), (2, 2))
-        self.assertNotIn(lead, found)
-        self.assertEqual(reads.review_costs(self.db, [lead])[lead]["lane_blocking"], 2, "counted once")
-
-    def test_a_pending_closing_set_that_drops_an_item_charges_it_nothing(self):
-        """Review of sd:12987: a prepare that drops an item and then fails leaves its set `pending`, beside the
-        published one that still names it; the newest set decides."""
-        lead, other = (create_item(self.db, kind="task", title=title, repo="/example/repo", status="done")
-                       for title in ("Lead", "Dropped"))
-        record_state(self.db, "checkpoint", key="ship:bundle", body={
-            "item": lead, "passes": [{"head": "b", "report": {"status": "blocking"}}] * 2, "protocol": 1,
-            "closing": {"head": "a", "items": [other]}, "pending": {"closing": {"head": "b", "items": []}}})
-        self.assertNotIn(other, reads.review_costs(self.db, [other]))
-
-    def test_a_member_cancelled_out_of_the_bundle_is_charged_no_lane_round(self):
-        """Review of sd:12987: a member cancelled on its own out of the bundle (`build.left`) is not delivered by
-        the branch's receipt, whatever its closing set still names."""
-        from sd_db.runner import ALONE
-        lead_item, other = (create_item(self.db, kind="task", title=title, repo="/example/repo", status="done")
-                            for title in ("Lead", "Left"))
-        lead = self.build(lead_item)
-        gone = self.build(other, parent=lead)
-        self.db.execute("UPDATE build SET status = 'cancelled', result = ? WHERE id = ?",
-                        (f"{ALONE}operator: left out", gone))
-        self.build_run(lead, step="enqueued")
-        record_state(self.db, "checkpoint", key="ship:bundle", body={
-            "item": lead_item, "branch": "build/sd-1", "protocol": 1,
-            "passes": [{"head": "a", "report": {"status": "blocking"}}] * 2,
-            "closing": {"head": "a", "items": [other]}})
-        self.assertNotIn(other, reads.review_costs(self.db, [other]))
+            "item": lead, "branch": "build/sd-1", "protocol": 1,
+            "passes": [{"head": "a", "report": {"status": "blocking"}}] * 2 + [{"head": "b"}],
+            "closing": {"head": "b", "items": [other]}, "pending": {"closing": {"head": "b", "items": [other]}}})
+        found = reads.review_costs(self.db, [lead, other])
+        self.assertNotIn(other, found)
+        self.assertEqual((found[lead]["lane"], found[lead]["lane_blocking"]), (3, 2))
 
 
 class TheReviewGeneration(unittest.TestCase):

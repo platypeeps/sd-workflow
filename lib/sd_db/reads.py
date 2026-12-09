@@ -2068,10 +2068,10 @@ def review_costs(connection: sqlite3.Connection, items: Iterable[int] | None = N
     Build rounds, per build run of a bundle the item was in: `runner_run.review_round`, the rounds that left
     blockers, less what a loss or usage-limit retry carried over (it resumes the same builder session), plus one
     clean round for a run that got past review to the lane, unless it resumed one that already had. Lane rounds:
-    each pass of the item's ship receipts, those a restart set aside too, and of each receipt whose closing set
-    names it beside its first item (sd:12987); `lane_blocking`, those whose report blocked (sd:12832). Cost: the
-    build runs' `run` and `bound` cost rows, as `build.run_spent` sums them, and each lane pass's reviewer cost,
-    on the receipt's first item alone; a bundle's run counts for each of its items. The builder's own review records no cost (sd:10400)."""
+    each pass of the item's ship receipts, those a restart set aside too; `lane_blocking`, those whose report
+    blocked (sd:12832). Cost: the build runs' `run` and `bound`
+    cost rows, as `build.run_spent` sums them, and each lane pass's reviewer cost; a bundle's run counts for each of
+    its items. The builder's own review records no cost (sd:10400)."""
     from .runner import ALONE
 
     wanted = None if items is None else set(items)
@@ -2117,40 +2117,23 @@ def review_costs(connection: sqlite3.Connection, items: Iterable[int] | None = N
             receipt = json.loads(body)
         except (TypeError, ValueError, RecursionError):
             continue
+        # The receipt's own item alone: it keeps its newest closing sets and a pass records none, so no set
+        # says which passes an item beside the first received (review of sd:12987). sd:13131 records one per pass.
         owner = receipt.get("item") if isinstance(receipt, dict) else None
-        if type(owner) is not int:
+        if type(owner) is not int or (wanted is not None and owner not in wanted):
             continue
-        # Each item the merge closes beside its first had the same passes (sd:12987); their cost stays on the
-        # first. The newest set decides: a prepare that failed keeps its own `pending` (review of sd:12987),
-        # and a member cancelled out of the bundle is no longer delivered (`build.left`, as the lane reads it).
-        pending = receipt.get("pending")
-        closing = pending["closing"] if isinstance(pending, dict) and isinstance(pending.get("closing"), dict) \
-            else receipt.get("closing")
-        beside = closing.get("items") if isinstance(closing, dict) else None
-        beside = [number for number in (beside if isinstance(beside, list) else ()) if type(number) is int]
-        if beside:
-            from .build import left  # noqa: PLC0415 - `build` imports this module
-            branch = receipt.get("branch")
-            gone = left(connection, branch, beside) if isinstance(branch, str) else set()
-            beside = [number for number in beside if number not in gone]
-        owners = [owner, *beside]
-        owners = [number for number in dict.fromkeys(owners) if wanted is None or number in wanted]
-        passes = [each for each in _receipt_passes(receipt) if isinstance(each, dict)]
+        passes = _receipt_passes(receipt)
+        row = entry(owner)
         for each in passes:
+            if not isinstance(each, dict):
+                continue
+            row["lane"] += 1
             report = each.get("report")
-            blocking = int(isinstance(report, dict) and report.get("status") == "blocking")
+            row["lane_blocking"] += int(isinstance(report, dict) and report.get("status") == "blocking")
             tokens_in, tokens_out, usd = _pass_cost(each)
-            for number in owners:
-                row = entry(number)
-                row["lane"] += 1
-                row["lane_blocking"] += blocking
-            if owner in owners:  # the cost once, on its first item: Metrics sums it over items
-                row = entry(owner)
-                row["tokens_in"] += tokens_in
-                row["tokens_out"] += tokens_out
-                row["usd"] += usd
-        for number in owners:
-            entry(number)
+            row["tokens_in"] += tokens_in
+            row["tokens_out"] += tokens_out
+            row["usd"] += usd
     for row in out.values():
         row["rounds"] = row["blocking"] + row["clean"] + row["lane"]
         row["usd"] = round(row["usd"], 2)
