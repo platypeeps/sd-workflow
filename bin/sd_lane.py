@@ -1420,6 +1420,10 @@ def check_contribution(tree: pathlib.Path, queue: Queue, item: int, body: str, h
     held = (declared or {}).get("contribution") or {}
     if not isinstance(held, dict) or not held:
         return
+    if held.get("via") == "fork":  # the lane pushes to origin; `sd-ship prepare` pushes to the fork (sd:12074)
+        raise LaneError("this repository's policy says to contribute from a fork, and the lane pushes to origin; "
+                        "nothing was queued or pushed: ship it with sd-ship prepare, which pushes to the fork",
+                        code="fork_unsupported")
     ref = on_hub(queue, lambda connection: (connection.execute(
         "SELECT external_id FROM item WHERE id = ?", (item,)).fetchone() or [None])[0], write=False)
     import sd_ship_body  # noqa: PLC0415
