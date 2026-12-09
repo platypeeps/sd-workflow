@@ -1866,6 +1866,17 @@ roles:
         with patch.object(ship.time, "sleep"):
             self.assertEqual(self.merge()["phase"], "merged")
 
+    def test_merge_with_two_items_reads_the_receipt_prepare_wrote(self):
+        """sd:12893. Prepare keys its receipt by the first --item; merge with the same two flags reads it."""
+        other = create_item(self.connection, kind="work", title="other", status="in_progress",
+                            repo=str(self.operator), branch="topic")
+        acceptance = self.directory / "acceptance.json"
+        acceptance.write_text(json.dumps({"item": self.item, "complete": True, "criteria": [
+            {"criterion": "actual scope", "passed": True, "evidence": "fixture-check-pass"}]}))
+        self.prepare("--deliver", "--acceptance-file", str(acceptance), "--item", str(other))
+        with patch.object(ship.time, "sleep"):
+            self.assertEqual(self.merge("--item", str(other))["phase"], "merged")
+
     def delivering(self):
         """`prepare --deliver` with the acceptance file a delivery needs."""
         acceptance = self.directory / "acceptance.json"

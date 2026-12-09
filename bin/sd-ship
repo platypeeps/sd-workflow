@@ -3820,7 +3820,7 @@ class Ship(SharedReview):
         prepare's later `--item`s or the closing set it stored: the set lane enqueue reads (sd:11436 review)."""
         if self.args.no_item or not self.args.item:
             items: tuple[int, ...] = ()
-        elif hasattr(self.args, "closes"):  # prepare: its later `--item`s, as the lane passes the entry's closes
+        elif self.args.command == "prepare":  # its later `--item`s, as the lane passes the entry's closes
             items = (self.args.item, *self.args.closes)
         else:  # merge: the closing set prepare stored
             items = (self.args.item, *((self.state.get("closing") or {}).get("items") or []))
@@ -4407,7 +4407,9 @@ def squash_title(pull: dict, prepared: str) -> str:
 
 
 class ItemList(argparse.Action):
-    """`prepare --item`: the first claims the item; each later one is an item the merge closes (sd:3704)."""
+    """`prepare --item`: the first claims the item; each later one is an item the merge closes (sd:3704).
+
+    `merge` takes the same list, so its receipt key is the first item's, as prepare wrote it (sd:12893)."""
 
     def __call__(self, parser, namespace, value, option_string=None):
         if namespace.item is None:
@@ -4515,7 +4517,7 @@ def parser():
     body.add_argument("--json", action="store_true")
     for name in ("prepare", "merge", "reconcile", "observe"):
         action = commands.add_parser(name)
-        identity_flags(action, closes=name == "prepare")
+        identity_flags(action, closes=name in ("prepare", "merge"))
         if name in ("prepare", "merge"):
             lock_wait_flag(action)
         if name == "prepare":
