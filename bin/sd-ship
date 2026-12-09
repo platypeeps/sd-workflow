@@ -2095,12 +2095,11 @@ class Ship(SharedReview):
         blocker open (`lane_blockers_ruled`). The passes go under `superseded_reviews` and
         still count against the cap, as a restart's do. The same head, or a
         lead pass the lane's history already passed, leaves the history alone.
-        At the cap the history stays too: `--additional-review-for` aggregates
-        it, and a set-aside history left it nothing to read (sd:12722).
+        At the cap, `restore_lead_superseded` puts them back for an explicit
+        `--additional-review-for` (sd:12722).
         """
         passes = self.history.native(self.state)
-        if not passes or self.history.requires_continuation(self.state) \
-                or self.history.spent(self.state) >= AUTOMATIC_CODE_REVIEW_PASSES:
+        if not passes or self.history.requires_continuation(self.state):
             return False
         # The item's hotfix mark, read now, decides the carry, as the lead-review tier reads it (sd:12719).
         record, _why = lead_review(self.connection, self.root, self.repository, self.branch, head,
@@ -2117,6 +2116,26 @@ class Ship(SharedReview):
                   superseded_reviews=[*(self.state.get("superseded_reviews") or []), superseded])
         print(f"sd-ship: {superseded['reason']}; {len(passes)} lane pass(es) set aside", file=sys.stderr)
         return True
+
+    def restore_lead_superseded(self) -> None:
+        """sd:12722. Put the passes a lead pass set aside back before a post-cap `--additional-review-for`.
+
+        The request aggregates the active history, and a lead pass reused at
+        the cap left none. Only the last set-aside, only when it was a lead's
+        (a restart's heads may be unreachable), and only while no pass is
+        active, so a second prepare finds nothing to restore.
+        """
+        superseded = list(self.state.get("superseded_reviews") or [])
+        if (self.args.additional_review_for is None or self.history.native(self.state) or not superseded
+                or "lead_review_head" not in superseded[-1]
+                or self.history.spent(self.state) < AUTOMATIC_CODE_REVIEW_PASSES):
+            return
+        passes = superseded[-1].get("passes")
+        if not isinstance(passes, list) or not passes:
+            return
+        self.save(passes=passes, superseded_reviews=superseded[:-1], review_skipped=None, reviewed_head=None)
+        print(f"sd-ship: restored {len(passes)} pass(es) a lead review set aside, for the additional review",
+              file=sys.stderr)
 
     def lane_blockers_ruled(self, last: dict) -> bool:
         """sd:12629. Whether the lane's last pass left no blocker open: clean or advisory, or every blocking
@@ -2365,6 +2384,7 @@ class Ship(SharedReview):
         commit_paths(self.root, self.args)
         head = current_head(self.root)
         self.refuse_unruled_lead(head)  # before a catch-up moves the head it blocked (sd:12331)
+        self.restore_lead_superseded()
         self.additional_request(head, list(self.state.get("passes") or []))
         metadata = self.api.api(self.api.prefix)
         base = self.base_branch(metadata)

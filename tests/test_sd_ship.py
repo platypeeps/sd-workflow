@@ -8295,13 +8295,15 @@ roles:
                          ([lane], lead))
         self.assertIsNone(self.operation().check_review(_git(self.root, "rev-parse", "HEAD")))
 
-    def test_at_the_cap_a_lead_pass_keeps_the_history_an_additional_request_reads(self):
-        """sd:12722: at the cap, setting the lane's passes aside for the lead's left
-        --additional-review-for no history to aggregate."""
+    def test_at_the_cap_a_lead_pass_is_reused_and_an_additional_request_still_reads_the_history(self):
+        """sd:12722: at the cap, setting the lane's passes aside for the lead's
+        left --additional-review-for no history to aggregate; review of
+        sd:12722: keeping them active instead refused the lead pass's reuse."""
         calls = self.tiered_branch({"src.py": "value = 2\n"})
         with contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(self.prepare()["phase"], "ready_to_send")
         operation = self.operation()
+        lane = operation.state["passes"]
         earlier = {"reason": "earlier", "passes": [{"head": "d" * 40}] * (CAP - 1)}
         operation.save(superseded_reviews=[earlier])
         (self.root / "src.py").write_text("value = 3\n")
@@ -8309,12 +8311,17 @@ roles:
         self.assertEqual(self.lead_review()["status"], "clean")
         calls.unlink()
         self.remote.commit_on("main", "far work\n\nAuthored-with: human", files={"far/data.txt": "far\n"})
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            result = self.prepare("--catch-up")
+        self.assertEqual(result["review_skipped"], "lead-review", said.getvalue())
+        self.assertFalse(calls.exists(), "a reader reviewed a head the lead's pass covers")
+        head = _git(self.root, "rev-parse", "HEAD")
         with contextlib.suppress(ship.Refusal), contextlib.redirect_stderr(io.StringIO()):
-            self.prepare("--catch-up")
-        operation = self.operation()
-        self.assertEqual(operation.state["superseded_reviews"], [earlier], "a capped history was set aside")
-        self.assertEqual(len(operation.state["passes"]), 1)
-        operation.request_history(None)  # what --additional-review-for runs: it must find a history
+            self.prepare("--additional-review-for", head, "--request-reason", "operator asks")
+        state = self.operation().state
+        self.assertEqual(state["passes"][:len(lane)], lane, "the set-aside history was not restored")
+        self.assertEqual(state["superseded_reviews"], [earlier])
+        self.assertTrue(calls.exists(), "the additional review was not dispatched")
 
     def lane_blocker_then_lead_pass(self, ruled: bool) -> pathlib.Path:
         """sd:12629 review: the lane's pass blocks on src.py, ruled or not; the lead then fixes and passes."""
