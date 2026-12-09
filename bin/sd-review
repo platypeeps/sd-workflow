@@ -3446,9 +3446,7 @@ def record_lead_review(root: pathlib.Path, args: argparse.Namespace, result: dic
             library.record_state(connection, "checkpoint", key=sd_lib.lead_review_key(f"{owner}/{name}", branch), body={
                 "repository": f"{owner}/{name}", "branch": branch, "head": head, "base": base,
                 "status": status, "binding": result["binding"], "reviewed_by": result.get("reviewed_by", []),
-                "challenge": bool(args.challenge), "copilot_automatic": copilot.get("automatic"),
-                # sd:13110: the rebuttals the prompt held, which a clean pass rests on unrepeated; none said is unknown
-                "rebuttals": result.get("rebuttals"), **_blockers(result)})
+                "challenge": bool(args.challenge), "copilot_automatic": copilot.get("automatic"), "rebuttals": result.get("rebuttals"), **_blockers(result)})  # sd:13110
     except Exception as error:  # any failure: the review stands, and the lane reviews in full
         print(f"sd-review: the {status} pass was not recorded for lane prepare: {type(error).__name__}: {error}",
               file=sys.stderr)
