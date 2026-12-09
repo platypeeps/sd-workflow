@@ -5738,8 +5738,48 @@ roles:
             stray.state, stray.closed_at = shown, closed_at
             self.assertFalse(self.operation("reconcile").drop_closed(), f"a {shown} pull request keeps it")
         stray.state, stray.closed_at = "CLOSED", "2026-01-01T00:00:00Z"
+        self.assertFalse(self.class_kept(key), "every keep case holds")
         self.assertTrue(self.operation("reconcile").drop_closed(), "a pass with no pull request goes")
         self.assertEqual(self.connection.execute("SELECT COUNT(*) FROM state WHERE key = ?", (key,)).fetchone()[0], 0)
+
+    def class_kept(self, key):
+        """Review of build/sd-3369: each case where `drop_closed` must keep an otherwise droppable receipt.
+        Under `contribution.via: fork` the branch's pull requests live under the fork owner (`head_repo`),
+        and an unreadable fork remote keeps it; an explicit Copilot choice (`DIRECTION_KEYS`), which the
+        nightly prune keeps, keeps it too. Returns the cases that dropped; each restores the receipt."""
+        revision, state = receipts.read(self.connection, key)
+        dropped = []
+        fork_open = {"state": "open", "merged": False, "merged_at": None, "closed_at": None}
+
+        def keep(why, fields=None, **patches):
+            operation = self.operation("reconcile")
+            current = receipts.read(self.connection, key)[0]
+            if fields:
+                receipts.save(self.connection, key, current, {**state, **fields})
+                self.connection.execute("UPDATE state SET timestamp = '2026-01-01T00:00:00+00:00' WHERE key = ?",
+                                        (key,))
+                self.connection.commit()
+                operation = self.operation("reconcile")
+            with contextlib.ExitStack() as stack:
+                for name, value in patches.items():
+                    stack.enter_context(patch.object(operation, name, **value))
+                with patch.object(operation.api, "pages", side_effect=lambda path, *a, **k: (
+                        [fork_open] if "operator%3A" in path else [])):
+                    if operation.drop_closed():
+                        dropped.append(why)
+                        receipts.save(self.connection, key, 0, state)
+            current = receipts.read(self.connection, key)[0]
+            receipts.save(self.connection, key, current, state)
+            self.connection.execute("UPDATE state SET timestamp = '2026-01-01T00:00:00+00:00' WHERE key = ?", (key,))
+            self.connection.commit()
+
+        keep("an open fork pull request", head_repo={"return_value": ("fork", "operator/repo")})
+        keep("an unreadable fork remote", head_repo={"side_effect": ship.Refusal("no fork remote")})
+        for flag in ("copilot_review_owed", "copilot_review_suppressed"):
+            keep(f"{flag} true", {flag: True})
+        self.assertEqual(dropped, [], "each case keeps the receipt")
+        self.assertEqual(receipts.read(self.connection, key)[1], state)
+        return dropped
 
     def test_only_the_reconcile_verb_drops_a_receipt_with_no_merge_in_flight(self):
         """Review of build/sd-3206 (bin/sd-ship:3876): prepare and merge call `reconcile()` to record a merge,
