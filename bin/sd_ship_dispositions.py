@@ -609,9 +609,9 @@ def context_unchanged(operation: Any, old: str, head: str, rebutted: list[dict])
     operator reversing sd:1485's directory fence for a ruling, which lost every rejection in a repository
     whose code sits in one directory). So the branch's own change, fork..head against origin/<base>,
     keeps one patch-id; the base's new commits stay out of the branch's files (`base_near_branch`); a
-    cited file between the heads may change only outside each cited function, and its changed lines
-    name no cited function or file (`moved_names`); and no other changed file names a cited file
-    (`names_any`). The ruled findings in `rebutted` cite too: a fresh finding matches one whatever its
+    cited file between the heads may change only in other top-level units, its module lines kept
+    (`unchanged_function`), and no unit it changes names a cited unit or file (`wrapper_moved`); and
+    no other changed file names a cited file (`names_any`). The ruled findings in `rebutted` cite too: a fresh finding matches one whatever its
     `instances`, so a file only the ruled one cited is still the rebuttal's ground (sd:12836).
     An unread base, diff or citation is a change.
     """
@@ -639,18 +639,20 @@ def cited_code_unchanged(root: pathlib.Path, heads: tuple[str, str], changed: se
                          fresh: list[dict], rebutted: list[dict]) -> bool:
     """Whether `old..head` (`heads`) leaves each cited function alone and brings no caller of the cited
     code (sd:13159). A fresh finding's lines read at `head`, a ruled one's at `old`; a kept `cited`
-    file has no line, so it must not change at all."""
+    file has no line, so it must not change at all, unless a cited line already covers it: a carried
+    row keeps its own file there too, and every second carry read it as a whole-file citation."""
     old, head = heads
     moved = changed & set(cited)
     places = [(head, old, place) for place in cited_places(fresh)] + [
         (old, head, place) for place in cited_places([row["raw_finding"] for row in rebutted
                                                       if isinstance(row.get("raw_finding"), dict)])]
-    places += [(old, head, (path, None)) for row in rebutted for path in row.get("cited", [])]
+    lined = {place[0] for _, _, place in places if place[1] is not None}
+    places += [(old, head, (path, None)) for row in rebutted for path in row.get("cited", []) if path not in lined]
     names = [unchanged_function(root, at, other, *place) for at, other, place in places if place[0] in moved]
     if not all(names):
         return False
     return not names_any(root, heads, changed - moved, cited) \
-        and not moved_names(root, old, head, moved, [*(name for name in names if name), *cited])
+        and not wrapper_moved(root, heads, moved, [*(word for found in names if found for word in found), *cited])
 
 
 def cited_places(rows: list[dict]) -> list[tuple[str, int | None]]:
@@ -691,10 +693,30 @@ def python_units(text: str) -> list[tuple[str, int, int, str]]:
     return units
 
 
-def unchanged_function(root: pathlib.Path, at: str, other: str, path: str, line: int | None) -> str | None:
-    """The name of the function or class holding `line` of Python `path` at commit `at`, when `other`
-    holds one unit of that name with the same source (sd:13159); None when it moved or cannot be read.
-    A line outside every def, a file that is not Python, or a name defined twice is None.
+def python_ground(text: str, line: int | None = None, name: str | None = None) -> tuple[str, str, list[str]] | None:
+    """The cited ground of Python `text`: the top-level def or class holding `line` (or named `name`), its
+    source and every module-level line, other top-level units left out; with the top unit's name and
+    the names to watch, each part of the innermost unit's dotted name (`C` and `__init__`: `C()` calls
+    it). None when no single top-level unit holds it."""
+    units = python_units(text)
+    top = [unit for unit in units if "." not in unit[0]]
+    held = [unit for unit in top if (unit[0] == name if line is None else unit[1] <= line <= unit[2])]
+    if len(held) != 1 or [unit[0] for unit in top].count(held[0][0]) != 1:
+        return None
+    unit = held[0]
+    drop = {index for other in top if other is not unit for index in range(other[1] - 1, other[2])}
+    ground = "".join(one for index, one in enumerate(text.splitlines(keepends=True)) if index not in drop)
+    inner = max((one for one in units if one[0].split(".")[0] == unit[0] and one[1] <= line <= one[2]),
+                key=lambda one: one[1]) if line is not None else unit
+    return unit[0], ground, inner[0].split(".")
+
+
+def unchanged_function(root: pathlib.Path, at: str, other: str, path: str, line: int | None) -> list[str] | None:
+    """The names to watch for the code holding `line` of Python `path` at commit `at`, when `other` holds
+    the same ground (`python_ground`): the top-level function or class holding it and the module's own
+    lines alike (sd:13159; a module constant the function reads is part of what the rebuttal judged).
+    None when it moved or cannot be read: a line outside every top-level def or class, a file that is not
+    Python, or a name defined twice.
 
     ponytail: Python only; another language's cited file must not change at all.
     """
@@ -704,35 +726,36 @@ def unchanged_function(root: pathlib.Path, at: str, other: str, path: str, line:
         texts = [sd_lib.git_show(root, f"{commit}:{path}") for commit in (at, other)]
     except UnicodeDecodeError:
         return None
-    if None in texts:
+    if texts[0] is None or texts[1] is None:
         return None
-    here, there = (python_units(text) for text in texts)
-    holding = [unit for unit in here if unit[1] <= line <= unit[2]]
-    if not holding:
-        return None
-    name, _, _, source = max(holding, key=lambda unit: unit[1])
-    same = [unit for unit in there if unit[0] == name]
-    if [unit[0] for unit in here].count(name) != 1 or len(same) != 1 or same[0][3] != source:
-        return None
-    return name.rpartition(".")[2]
+    here = python_ground(texts[0], line)
+    there = python_ground(texts[1], name=here[0]) if here else None
+    return here[2] if here and there and there[1] == here[1] else None
 
 
-def moved_names(root: pathlib.Path, old: str, new: str, paths: set[str], words: list[str]) -> bool:
-    """Whether a line `old..new` adds or drops in `paths` holds any of `words`, a cited function's name or
-    a cited file's stem (sd:13159): an edit beside the cited function can call it. Unanswerable is True.
+def wrapper_moved(root: pathlib.Path, heads: tuple[str, str], paths: set[str], words: list[str]) -> bool:
+    """Whether a top-level def or class that `heads` adds, drops or edits in the cited files `paths` names
+    any of `words`, a cited unit's name or a cited file's stem, at either head (sd:13159): a new caller,
+    or a wrapper that held the cited function and now calls it. Unanswerable is True.
 
-    ponytail: a text match, so a short name matches more than its callers; that costs a review only.
+    ponytail: a whole-word text match, so a common name matches more than its callers; that costs a
+    review only. A wrapper in another file is read by `names_any` on the cited file's name alone.
     """
-    if not paths:
-        return False
     stems = {posixpath.splitext(posixpath.basename(word))[0] for word in words} - {""}
-    diff = sd_lib.git_output(["diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames",
-                              old, new, "--", *sorted(paths)], root)
-    if diff is None:
-        return True
-    edits = [line[1:] for line in diff.splitlines()
-             if line[:1] in "+-" and not line.startswith(("+++ ", "--- "))]
-    return any(stem in line for line in edits for stem in stems)
+    pattern = re.compile("|".join(rf"(?<!\w){re.escape(stem)}(?!\w)" for stem in sorted(stems))) if stems else None
+    for path in sorted(paths):
+        try:
+            texts = [sd_lib.git_show(root, f"{commit}:{path}") for commit in heads]
+        except UnicodeDecodeError:
+            return True
+        if texts[0] is None or texts[1] is None:
+            return True
+        old, new = ({unit[0]: unit[3] for unit in python_units(text) if "." not in unit[0]} for text in texts)
+        moved = [source for name in {*old, *new} if old.get(name) != new.get(name)
+                 for source in (old.get(name), new.get(name)) if source is not None]
+        if pattern is not None and any(pattern.search(source) for source in moved):
+            return True
+    return False
 
 
 def ruled_files(rows: list[dict]) -> list[str] | None:
