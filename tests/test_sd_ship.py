@@ -11793,7 +11793,41 @@ class DeclaredGapCase(unittest.TestCase):
         self.assertEqual(refused.exception.workflow["blocker"]["code"], "policy_merge_method")
         self.assertIn("allows only rebase", str(refused.exception))
         self.assertIn("1 merge commit", str(refused.exception))
-        self.assertIn("commit-tree", refused.exception.workflow["next_action"])
+        self.assertIn("git merge-base HEAD origin/main", refused.exception.workflow["next_action"])
+        self.assertEqual(self.remote.pull_requests, {})
+
+    def rebase_only(self, methods, linear=True) -> None:
+        rules = self.gating_rules() + ([{"type": "required_linear_history", "ruleset_id": 42}] if linear else [])
+        rules[1]["parameters"]["allowed_merge_methods"] = methods
+        self.double.rules = rules
+        self.double.rulesets = {42: {"id": 42, "name": "main", "enforcement": "active", "bypass_actors": []}}
+
+    def test_the_one_commit_recipe_keeps_base_work_a_branch_behind_lacks(self):
+        """sd:12997 review. The branch merged main once, then main moved on: the recipe must make one
+        commit of the branch's own change, and never revert the base's newer work when it lands."""
+        self.rebase_only(["rebase"])
+        merge = _git(self.root, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-p", "origin/main", "-m", "Merge main")
+        _git(self.root, "reset", "-q", "--hard", merge)
+        self.remote.commit_on("main", "main work\n\nAuthored-with: human", files={"other.txt": "main\n"})
+        _git(self.root, "fetch", "-q", "origin", "main:refs/remotes/origin/main")
+        with self.assertRaises(ship.Refusal) as refused:
+            self.prepare()
+        recipe = re.search(r"one commit: (.*?), then", refused.exception.workflow["next_action"])[1]
+        subprocess.run(["sh", "-c", recipe.replace("<title>", "fix: one")], cwd=self.root, check=True,
+                       capture_output=True)
+        self.assertEqual(_git(self.root, "rev-list", "--count", "--merges", "origin/main..HEAD"), "0")
+        self.assertEqual(_git(self.root, "rev-list", "--count", "origin/main..HEAD"), "1")
+        changed = _git(self.root, "diff", "--name-only", "HEAD^", "HEAD").split()
+        self.assertNotIn("other.txt", changed)  # the base's newer file is no change of the branch's
+
+    def test_linear_history_refuses_a_merge_policy_whatever_the_methods_allow(self):
+        """sd:12997 review. A list naming merge does not lift required linear history."""
+        set_declaration(self.connection, str(self.operator), "policy", {"merge_method": "merge"})
+        self.rebase_only(["merge", "squash"])
+        with self.assertRaises(ship.Refusal) as refused:
+            self.prepare()
+        self.assertEqual(refused.exception.workflow["blocker"]["code"], "policy_merge_method")
+        self.assertIn("requires linear history", str(refused.exception))
         self.assertEqual(self.remote.pull_requests, {})
 
     @staticmethod

@@ -3677,15 +3677,16 @@ class Ship(SharedReview):
             return
         methods, linear = sd_protection.landing_rules(read["rules"], read["rulesets"])
         method = self.merge_method()
-        if linear and method == "merge" and methods is None:
-            methods = ["rebase", "squash"]  # linear history refuses a merge commit on the base
+        if linear:  # linear history refuses a merge commit on the base, whatever the methods list names
+            methods = [name for name in (methods or ["merge", "rebase", "squash"]) if name != "merge"]
         if methods is None or method in methods:
             return
         merges = git(self.root, "rev-list", "--merges", f"refs/remotes/origin/{base}..{head}").split()
         held = (f"; {self.branch} holds {len(merges)} merge commit{'s' if len(merges) != 1 else ''}, "
                 f"which a rebase merge cannot land" if merges and "rebase" in methods else "")
-        recipe = (f", or make the branch one commit: git reset --keep $(git commit-tree HEAD^{{tree}} "
-                  f"-p origin/{base} -m '<title>')" if held else "")
+        # On the merge base, never on origin/<base>: a branch behind would revert the base's newer work.
+        recipe = (f", or make the branch one commit: git reset --soft $(git merge-base HEAD origin/{base}) "
+                  f"&& git commit -m '<title>'" if held else "")
         raise Refusal(f"the {base} ruleset allows only {', '.join(methods) or 'no'} merge methods"
                       f"{' and requires linear history' if linear else ''}, and this repository's policy merges "
                       f"by {method}{held}; nothing was pushed",
