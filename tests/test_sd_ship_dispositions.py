@@ -1070,13 +1070,15 @@ class DispositionTests(unittest.TestCase):
         self.assertEqual(self.merge()["phase"], "merged")
 
 
-    def rebutted_outside_the_branch(self, test=None):
-        """A blocker citing `lib/cited.txt`, a file main brought, rebutted and cleared at its head."""
-        self.remote.commit_on("main", "cited\n\nAuthored-with: human", files={"lib/cited.txt": "a\nb\n"})
+    def rebutted_outside_the_branch(self, test=None, cited=None):
+        """A blocker citing `cited`'s file, `lib/cited.txt` by default, a file main brought, rebutted and
+        cleared at its head."""
+        cited = cited or {"lib/cited.txt": "a\nb\n"}
+        self.remote.commit_on("main", "cited\n\nAuthored-with: human", files=cited)
         fixture._git(self.root, "fetch", "-q", "origin", "main:refs/remotes/origin/main")
         fixture._git(self.root, "merge", "-q", "--no-ff", "-m", "Merge origin/main into topic\n\nAuthored-with: human",
                      "origin/main")
-        self.blocked("lib/cited.txt")
+        self.blocked(next(iter(cited)))
         self.accepted(self.with_test(test) if test else None)
         self.assertEqual(self.prepare()["phase"], "ready_to_send")
 
@@ -1470,15 +1472,14 @@ class DispositionTests(unittest.TestCase):
         self.assertIn("findings", caught.exception.details)
         self.assertIsNone(self.operation().state.get("review_carry_forward"))
 
-    def test_a_cleared_rejection_does_not_carry_past_a_file_main_adds_beside_the_branch(self):
-        """Review of sd:12629, round 3: beside.py names nothing, yet it may be the caller the ruling said was
-        missing; a ruling keeps sd:1485's directory fence, which only a pass with no ruling lost."""
+    def test_a_cleared_rejection_carries_past_a_file_main_adds_beside_the_branch(self):
+        """sd:13159: the operator reversed sd:1485's directory fence for a ruling. beside.py names no cited
+        file, so the cleared pass carries across the merge; a caller is still read by name."""
         self.rebutted_and_cleared()
         self.remote.commit_on("main", "beside\n\nAuthored-with: human", files={"beside.py": "value = 1\n"})
-        with self.assertRaises(ship.Refusal) as caught:
-            self.prepare("--catch-up")
-        self.assertIn("findings", caught.exception.details)
-        self.assertIsNone(self.operation().state.get("review_carry_forward"))
+        with patch.object(ship, "review_process", side_effect=AssertionError("re-reviewed a merge beside")):
+            self.assertEqual(self.prepare("--catch-up")["phase"], "ready_to_send")
+        self.assertEqual(len(self.operation().state["passes"]), 1, "the catch-up head is not reviewed again")
 
     def test_a_cleared_rejection_does_not_carry_once_main_adds_a_caller_in_another_directory(self):
         """sd:12672: the rulings' directory fence stops a caller beside the branch alone; main's caller
@@ -1522,7 +1523,8 @@ class DispositionTests(unittest.TestCase):
         """sd:12869: sd:11216 was hot, and its last pass cleared by a lead ruling. Each lane catch-up
         merge of main was reviewed again, since a ruled pass kept the narrow carry, so the bundle hit
         the 15-pass cap twice. A hot item's ruled pass carries across a clean merge as a clean pass
-        does; its rebuttal tests still run at the new head."""
+        does; its rebuttal tests still run at the new head. Since sd:13159 lifted the rulings' directory
+        fence, the plain carry covers this merge; the hotfix widening is not needed for it."""
         self.rebutted_and_cleared()
         self.remote.commit_on("main", "beside\n\nAuthored-with: human", files={"beside.py": "value = 1\n"})
         with patch.object(sd_ship_review.SharedReview, "hot", return_value=True), \
@@ -1530,7 +1532,6 @@ class DispositionTests(unittest.TestCase):
             self.assertEqual(self.prepare("--catch-up")["phase"], "ready_to_send")
         state = self.operation().state
         self.assertEqual(len(state["passes"]), 1, "the catch-up head is not reviewed again")
-        self.assertTrue(state["review_carry_forward"]["hotfix"])
         self.assertEqual(state["review_clearance"]["kind"], "adjudicated")
 
     def hot_catch_up_reviews_again(self):
@@ -1557,9 +1558,45 @@ class DispositionTests(unittest.TestCase):
         self.remote.commit_on("main", "edit cited\n\nAuthored-with: human", files={"lib/cited.txt": "A\nb\n"})
         self.hot_catch_up_reviews_again()
 
-    def test_a_rejection_does_not_carry_past_a_file_main_adds_beside_the_branch(self):
-        """The same fence for `carry_rejections`: a fresh review's repeat is judged, not cleared by the old rebuttal."""
-        self.main_brings_after_a_rebuttal({"beside.py": "value = 1\n"})
+    def test_a_rejection_carries_past_a_file_main_adds_beside_the_branch(self):
+        """sd:13159: `carry_rejections` lost every rejection to sd:1485's directory fence, since a repository
+        whose code sits in one directory has each merge of main beside the cited file. A file that names
+        no cited file leaves the rebuttal's ground alone: the repeat carries."""
+        self.blocked()
+        self.accepted()
+        self.remote.commit_on("main", "beside\n\nAuthored-with: human", files={"beside.py": "value = 1\n"})
+        self.assertEqual(self.prepare("--catch-up")["phase"], "ready_to_send")
+        [row] = self.carried_proposal()["findings"]
+        self.assertTrue(row["reason"].startswith(f"Carried from the review of {self.head[:12]}"), row["reason"])
+
+    def cited_function_moved(self, text):
+        """A blocker on `f` in lib/cited.py, a file main brought, rebutted and cleared; then main writes
+        `text` to that file and the lane's prepare catches up."""
+        cited = "def f():\n    return 1\n\n\ndef g():\n    return 2\n"
+        self.rebutted_outside_the_branch(cited={"lib/cited.py": cited})
+        self.remote.commit_on("main", "edit cited\n\nAuthored-with: human", files={"lib/cited.py": text})
+
+    def test_a_rejection_carries_once_main_edits_another_function_of_the_cited_file(self):
+        """sd:13159: the rebuttal answers the cited function, not the whole file. Main's edit of `g` leaves
+        `f` at lib/cited.py:1 as it was, so the repeat carries."""
+        self.cited_function_moved("def f():\n    return 1\n\n\ndef g():\n    return 3\n")
+        self.assertEqual(self.prepare("--catch-up")["phase"], "ready_to_send")
+        [row] = self.carried_proposal()["findings"]
+        self.assertTrue(row["reason"].startswith("Carried from the review of "), row["reason"])
+
+    def test_a_rejection_does_not_carry_once_main_edits_the_cited_function(self):
+        """sd:13159: an edit inside `f` moves what the rebuttal answered; the repeat is judged again."""
+        self.cited_function_moved("def f():\n    return 0\n\n\ndef g():\n    return 2\n")
+        with self.assertRaises(ship.Refusal) as caught:
+            self.prepare("--catch-up")
+        self.assertIn("findings", caught.exception.details)
+
+    def test_a_rejection_does_not_carry_once_main_calls_the_cited_function_in_its_file(self):
+        """sd:13159: `f` stays, but main's edit of the same file adds a caller of it: judged again."""
+        self.cited_function_moved("def f():\n    return 1\n\n\ndef g():\n    return f()\n")
+        with self.assertRaises(ship.Refusal) as caught:
+            self.prepare("--catch-up")
+        self.assertIn("findings", caught.exception.details)
 
     def main_brings_after_a_rebuttal(self, files):
         """A rebutted blocker on src.py, then main commits `files` and the lane's prepare catches up."""
@@ -1802,8 +1839,28 @@ class CarriedReasonBound(unittest.TestCase):
 
     def test_a_short_reason_is_marked_carried(self) -> None:
         carried = sd_ship_dispositions.carried_reason("a" * 40, "no data lost")
-        self.assertEqual(carried, "Carried from the review of aaaaaaaaaaaa, same finding, file unchanged: no data lost")
+        self.assertEqual(carried, "Carried from the review of aaaaaaaaaaaa, same finding, code unchanged: no data lost")
 
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CitedFunctionTests(unittest.TestCase):
+    """sd:13159: the units a rejection rests on, read from odd citations and odd source."""
+
+    def test_cited_places_reads_odd_lines_as_no_line(self) -> None:
+        rows = [{"path": "a.py", "line": True, "instances": ["b.py:0", "c.py:", "d:e.py:7", "é.py:2", "x\ny.py:3", 5]},
+                {"path": "", "line": 3}, {"path": None}, {"path": "f.py", "line": 10 ** 30}]
+        self.assertEqual(sd_ship_dispositions.cited_places(rows), [
+            ("a.py", None), ("b.py:0", None), ("c.py:", None), ("d:e.py", 7), ("é.py", 2), ("x\ny.py", 3),
+            ("f.py", 10 ** 30)])
+
+    def test_python_units_name_nested_and_decorated_code(self) -> None:
+        text = "import x\n\n@dec\nclass C:\n    def m(self):\n        return 'é'\n\nasync def f():\n    pass\n"
+        units = sd_ship_dispositions.python_units(text)
+        self.assertEqual([unit[:3] for unit in units], [("C", 3, 6), ("C.m", 5, 6), ("f", 8, 9)])
+        self.assertTrue(units[0][3].startswith("@dec\n"))
+        for broken in ("def (:\n", "", "\x00"):
+            with self.subTest(broken=broken):
+                self.assertEqual(sd_ship_dispositions.python_units(broken), [])

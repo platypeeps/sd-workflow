@@ -6,6 +6,7 @@ head they answer; they do not establish whether a rebuttal is substantively true
 """
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
 import os
@@ -562,8 +563,8 @@ def same_finding(old: Any, new: Any) -> bool:
     sd:11974 and sd:12739 matched every field a reader wrote, but a reader rewords its evidence and
     changes its severity, family or instances each pass, so a rejection never stuck (sd:12012 and
     sd:11216 were each ruled 15 times, each at one line). Another line of an unchanged file is another
-    place. The rebuttal's ground is guarded where it is carried: the file holds the same blob at both
-    heads and nothing either finding cites moved (`carried_rows`). A finding with no path or no
+    place. The rebuttal's ground is guarded where it is carried: the cited function holds the same
+    source at both heads and nothing either finding cites moved (`carried_rows`). A finding with no path or no
     summary is none.
     """
     line = (type(new.get("line")).__name__, new.get("line")) if isinstance(new, dict) else None
@@ -604,13 +605,14 @@ def last_rebuttals(operation: Any) -> tuple[str, list[dict]] | None:
 def context_unchanged(operation: Any, old: str, head: str, rebutted: list[dict]) -> bool:
     """Whether nothing a rebuttal of `old` rests on moved by `head`, as far as git can show (sd:11974 review).
 
-    The cited file alone is not enough: a caller of it can change while it stays the same. So the
-    branch's own change, fork..head against origin/<base>, keeps one patch-id; the base's new commits
-    stay out of the branch's files and directories (`base_near_branch` with `directories`, the sd:1485
-    ruling: sd:12629's file-level rule is for a pass with no ruling); nothing between the heads touches
-    a directory holding a file the blockers cite, by `path` or `instances`; and no changed file names
-    one (`names_any`). The ruled findings in `rebutted` cite too: a fresh finding matches one whatever
-    its `instances`, so a file only the ruled one cited is still the rebuttal's ground (sd:12836).
+    The rebuttal rests on the cited code: the function or class holding each cited line (sd:13159, the
+    operator reversing sd:1485's directory fence for a ruling, which lost every rejection in a repository
+    whose code sits in one directory). So the branch's own change, fork..head against origin/<base>,
+    keeps one patch-id; the base's new commits stay out of the branch's files (`base_near_branch`); a
+    cited file between the heads may change only outside each cited function, and its changed lines
+    name no cited function or file (`moved_names`); and no other changed file names a cited file
+    (`names_any`). The ruled findings in `rebutted` cite too: a fresh finding matches one whatever its
+    `instances`, so a file only the ruled one cited is still the rebuttal's ground (sd:12836).
     An unread base, diff or citation is a change.
     """
     import sd_ship_review  # noqa: PLC0415 -- it imports this module
@@ -621,18 +623,116 @@ def context_unchanged(operation: Any, old: str, head: str, rebutted: list[dict])
     ref = f"refs/remotes/origin/{base}"
     before = sd_ship_review.own_patch_id(root, old, ref)
     if before is None or before != sd_ship_review.own_patch_id(root, head, ref) \
-            or sd_ship_review.base_near_branch(root, old, head, ref, directories=True):
+            or sd_ship_review.base_near_branch(root, old, head, ref):
         return False
+    fresh = [row for row in operation.review_inputs(head).get("findings") or []
+             if isinstance(row, dict) and row.get("disposition") == "blocking"]
     ruled = ruled_files(rebutted)
-    cited = sd_ship_review.cited_files(operation.review_inputs(head))
+    cited = sd_ship_review.cited_files({"findings": fresh})
     changed = sd_ship_review.paths_between(root, old, head)
     if not cited or ruled is None or changed is None:
         return False
-    cited = sorted({*cited, *ruled})
-    beside = {posixpath.dirname(path) for path in cited}
-    if any(posixpath.dirname(path) in beside for path in changed):
+    return cited_code_unchanged(root, (old, head), changed, sorted({*cited, *ruled}), fresh, rebutted)
+
+
+def cited_code_unchanged(root: pathlib.Path, heads: tuple[str, str], changed: set[str], cited: list[str],
+                         fresh: list[dict], rebutted: list[dict]) -> bool:
+    """Whether `old..head` (`heads`) leaves each cited function alone and brings no caller of the cited
+    code (sd:13159). A fresh finding's lines read at `head`, a ruled one's at `old`; a kept `cited`
+    file has no line, so it must not change at all."""
+    old, head = heads
+    moved = changed & set(cited)
+    places = [(head, old, place) for place in cited_places(fresh)] + [
+        (old, head, place) for place in cited_places([row["raw_finding"] for row in rebutted
+                                                      if isinstance(row.get("raw_finding"), dict)])]
+    places += [(old, head, (path, None)) for row in rebutted for path in row.get("cited", [])]
+    names = [unchanged_function(root, at, other, *place) for at, other, place in places if place[0] in moved]
+    if not all(names):
         return False
-    return not names_any(root, (old, head), changed, cited)
+    return not names_any(root, heads, changed - moved, cited) \
+        and not moved_names(root, old, head, moved, [*(name for name in names if name), *cited])
+
+
+def cited_places(rows: list[dict]) -> list[tuple[str, int | None]]:
+    """Each `(path, line)` the rows cite: `path` and `line`, and each `path:line` of `instances`; a
+    line that is not a positive int is None. Paths are checked where they are read (`cited_files`)."""
+    places: list[tuple[str, int | None]] = []
+    for row in rows:
+        line = row.get("line")
+        places.append((row.get("path"), line if type(line) is int and line > 0 else None))
+        for entry in row.get("instances") if isinstance(row.get("instances"), list) else []:
+            if isinstance(entry, str) and entry.strip():
+                path, _, number = entry.strip().rpartition(":")
+                places.append((path, int(number)) if path and number.isdigit() and int(number) > 0
+                              else (entry.strip(), None))
+    return [(path, line) for path, line in places if isinstance(path, str) and path]
+
+
+def python_units(text: str) -> list[tuple[str, int, int, str]]:
+    """Each def and class of Python `text`: dotted name, first line (decorators too), last line and its source.
+    Text that does not parse holds none."""
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError):
+        return []
+    lines, units = text.splitlines(keepends=True), []
+
+    def visit(node: ast.AST, prefix: str) -> None:
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                name = f"{prefix}{child.name}"
+                first = min([child.lineno, *(one.lineno for one in child.decorator_list)])
+                last = child.end_lineno or child.lineno
+                units.append((name, first, last, "".join(lines[first - 1:last])))
+                visit(child, f"{name}.")
+            else:
+                visit(child, prefix)
+    visit(tree, "")
+    return units
+
+
+def unchanged_function(root: pathlib.Path, at: str, other: str, path: str, line: int | None) -> str | None:
+    """The name of the function or class holding `line` of Python `path` at commit `at`, when `other`
+    holds one unit of that name with the same source (sd:13159); None when it moved or cannot be read.
+    A line outside every def, a file that is not Python, or a name defined twice is None.
+
+    ponytail: Python only; another language's cited file must not change at all.
+    """
+    if line is None or not path.endswith(".py"):
+        return None
+    try:
+        texts = [sd_lib.git_show(root, f"{commit}:{path}") for commit in (at, other)]
+    except UnicodeDecodeError:
+        return None
+    if None in texts:
+        return None
+    here, there = (python_units(text) for text in texts)
+    holding = [unit for unit in here if unit[1] <= line <= unit[2]]
+    if not holding:
+        return None
+    name, _, _, source = max(holding, key=lambda unit: unit[1])
+    same = [unit for unit in there if unit[0] == name]
+    if [unit[0] for unit in here].count(name) != 1 or len(same) != 1 or same[0][3] != source:
+        return None
+    return name.rpartition(".")[2]
+
+
+def moved_names(root: pathlib.Path, old: str, new: str, paths: set[str], words: list[str]) -> bool:
+    """Whether a line `old..new` adds or drops in `paths` holds any of `words`, a cited function's name or
+    a cited file's stem (sd:13159): an edit beside the cited function can call it. Unanswerable is True.
+
+    ponytail: a text match, so a short name matches more than its callers; that costs a review only.
+    """
+    if not paths:
+        return False
+    stems = {posixpath.splitext(posixpath.basename(word))[0] for word in words} - {""}
+    diff = sd_lib.git_output(["diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames",
+                              old, new, "--", *sorted(paths)], root)
+    if diff is None:
+        return True
+    edits = [line[1:] for line in diff.splitlines()
+             if line[:1] in "+-" and not line.startswith(("+++ ", "--- "))]
+    return any(stem in line for line in edits for stem in stems)
 
 
 def ruled_files(rows: list[dict]) -> list[str] | None:
@@ -690,7 +790,10 @@ def carried_row(root: pathlib.Path, old: str, new: str, row: dict, rebutted: lis
     rests on, and the next carry reads only what this row records (sd:13044)."""
     match = next((one for one in rebutted if same_finding(one.get("raw_finding"), row["raw_finding"])), None)
     cited = ruled_files([match]) if match is not None else None
-    if match is None or cited is None or not same_blob(root, old, new, row["raw_finding"]["path"]):
+    path, line = row["raw_finding"]["path"], row["raw_finding"].get("line")
+    line = line if type(line) is int and line > 0 else None
+    if match is None or cited is None or not (
+            same_blob(root, old, new, path) or unchanged_function(root, new, old, path, line)):
         return None
     return dict(row, response_disposition="rebutted", reason=carried_reason(old, match["reason"]),
                 test=match.get("test") or [], cited=cited)
@@ -701,13 +804,13 @@ def carried_reason(old: str, reason: str) -> str:
     4,096-byte bound keeps its own text, so the carried row still validates (lane review of sd:12740)."""
     if reason.startswith("Carried from the review of "):
         return reason
-    marked = f"Carried from the review of {old[:12]}, same finding, file unchanged: {reason}"
+    marked = f"Carried from the review of {old[:12]}, same finding, code unchanged: {reason}"
     return marked if len(marked.encode()) <= 4096 else reason
 
 
 def carried_rows(operation: Any, head: str, bindings: dict, rows: list[dict]) -> dict[int, dict]:
     """sd:12740. Each blocking row a rebutted row of the last accepted proposal answers (`same_finding`)
-    on a file that holds the same blob at both heads, rebutted again, by `index`. That proposal
+    whose cited function holds the same source at both heads, rebutted again, by `index`. That proposal
     must answer an earlier pass of this history (`last_rebuttals`), and the branch's diff and what main
     brought must leave the rebuttal's ground alone (`context_unchanged`); otherwise none carries."""
     last = last_rebuttals(operation)
