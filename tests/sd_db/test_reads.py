@@ -838,6 +838,33 @@ class ReviewCosts(unittest.TestCase):
         self.assertNotIn(lead, found)
         self.assertEqual(reads.review_costs(self.db, [lead])[lead]["lane_blocking"], 2, "counted once")
 
+    def test_a_pending_closing_set_that_drops_an_item_charges_it_nothing(self):
+        """Review of sd:12987: a prepare that drops an item and then fails leaves its set `pending`, beside the
+        published one that still names it; the newest set decides."""
+        lead, other = (create_item(self.db, kind="task", title=title, repo="/example/repo", status="done")
+                       for title in ("Lead", "Dropped"))
+        record_state(self.db, "checkpoint", key="ship:bundle", body={
+            "item": lead, "passes": [{"head": "b", "report": {"status": "blocking"}}] * 2, "protocol": 1,
+            "closing": {"head": "a", "items": [other]}, "pending": {"closing": {"head": "b", "items": []}}})
+        self.assertNotIn(other, reads.review_costs(self.db, [other]))
+
+    def test_a_member_cancelled_out_of_the_bundle_is_charged_no_lane_round(self):
+        """Review of sd:12987: a member cancelled on its own out of the bundle (`build.left`) is not delivered by
+        the branch's receipt, whatever its closing set still names."""
+        from sd_db.runner import ALONE
+        lead_item, other = (create_item(self.db, kind="task", title=title, repo="/example/repo", status="done")
+                            for title in ("Lead", "Left"))
+        lead = self.build(lead_item)
+        gone = self.build(other, parent=lead)
+        self.db.execute("UPDATE build SET status = 'cancelled', result = ? WHERE id = ?",
+                        (f"{ALONE}operator: left out", gone))
+        self.build_run(lead, step="enqueued")
+        record_state(self.db, "checkpoint", key="ship:bundle", body={
+            "item": lead_item, "branch": "build/sd-1", "protocol": 1,
+            "passes": [{"head": "a", "report": {"status": "blocking"}}] * 2,
+            "closing": {"head": "a", "items": [other]}})
+        self.assertNotIn(other, reads.review_costs(self.db, [other]))
+
 
 class TheReviewGeneration(unittest.TestCase):
     """The queue page's review generation lives in `reads`, not `ship`:

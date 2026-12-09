@@ -10519,6 +10519,26 @@ class HubFaults(Case):
                                (self.items[0],)).fetchone()[0]
         self.assertEqual(said, 1)
 
+    def test_a_lost_answer_on_the_last_precheck_fix_note_still_runs_that_fix(self):
+        """Review of sd:12987: the note of the last allowed enqueue-check fix committed, its answer lost; the
+        replay counts that note, and must not read it as a fix already spent and end the run."""
+        real, faults = add_note, list[str]()
+
+        def note(connection, item, kind, body, *args, **kwargs):
+            real(connection, item, kind, body, *args, **kwargs)
+            if body.startswith(build_run.PRECHECK_FIX) and " 2 of 2 " in body and not faults:
+                faults.append(body)
+                raise remote.UnknownOutcome("r" * 26, "lost")
+
+        self.plan(claude=["pass", "fix", "fix"], sd_review=["clean"])
+        supervisor = self.supervisor(checked=lambda *a: [] if len(self.calls("claude")) >= 3
+                                     else ["the title is long"])
+        supervisor.db.outcome = mock.Mock(return_value="recorded")
+        with mock.patch.object(build_run, "add_note", note), mock.patch.object(build_run, "REVIEW_ROUNDS", 1):
+            ended = supervisor.run()
+        self.assertEqual((len(faults), ended.get("step")), (1, "enqueued"), ended)
+        self.assertEqual(self.precheck_fixes(), 2)
+
     def test_a_replayed_review_counts_one_round_and_keeps_its_blockers(self):
         """A fault after the round's write re-walked the held review: one review counted as two."""
         self.plan(claude=["pass", "pass"], sd_review=["blocking", "clean"])

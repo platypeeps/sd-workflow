@@ -2121,11 +2121,19 @@ def review_costs(connection: sqlite3.Connection, items: Iterable[int] | None = N
         if type(owner) is not int:
             continue
         # Each item the merge closes beside its first had the same passes (sd:12987); their cost stays on the
-        # first.
-        closing = receipt.get("closing")
+        # first. The newest set decides: a prepare that failed keeps its own `pending` (review of sd:12987),
+        # and a member cancelled out of the bundle is no longer delivered (`build.left`, as the lane reads it).
+        pending = receipt.get("pending")
+        closing = pending["closing"] if isinstance(pending, dict) and isinstance(pending.get("closing"), dict) \
+            else receipt.get("closing")
         beside = closing.get("items") if isinstance(closing, dict) else None
-        owners = [owner, *(number for number in (beside if isinstance(beside, list) else ())
-                          if type(number) is int)]
+        beside = [number for number in (beside if isinstance(beside, list) else ()) if type(number) is int]
+        if beside:
+            from .build import left  # noqa: PLC0415 - `build` imports this module
+            branch = receipt.get("branch")
+            gone = left(connection, branch, beside) if isinstance(branch, str) else set()
+            beside = [number for number in beside if number not in gone]
+        owners = [owner, *beside]
         owners = [number for number in dict.fromkeys(owners) if wanted is None or number in wanted]
         passes = [each for each in _receipt_passes(receipt) if isinstance(each, dict)]
         for each in passes:

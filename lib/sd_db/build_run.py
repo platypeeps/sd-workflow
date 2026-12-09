@@ -3329,9 +3329,11 @@ class Supervisor:
         done = self.precheck_fixes()
         bound = REVIEW_ROUNDS + 1
         reason = "; ".join(refused)
-        # Marked by the builder child whose head was refused: a replay of this check holds the same child.
+        # Marked by the builder child whose head was refused: a replay of this check holds the same child. A
+        # note whose answer was lost (`unknown`) passed the bound before it was sent, and the count may hold it
+        # now: `once` asks the hub about it, the bound does not count it against its own fix (review of sd:12987).
         mark = f"precheck:{(self.last or {}).get('pid')}"
-        if mark not in self.marks and done >= bound:
+        if mark not in self.marks and mark not in self.unknown and done >= bound:
             return self.finish("blocked", f"the enqueue checks still refused after {done} fix rounds: {reason}")
         self.once(mark, lambda: add_note(self.db, self.lead, "comment",
                                          f"{prefix}{min(done + 1, bound)} of {bound} at {head[:12]}: "
