@@ -1418,6 +1418,10 @@ class Ship(SharedReview):
                           next_action="Remove the rule, or give the fork's remote one push URL no rule rewrites, "
                                       "then prepare again.")
 
+    def push_urls(self, name: str) -> list[str]:
+        """Every push URL of the remote `name`, as git pushes to each."""
+        return git(self.root, "remote", "get-url", "--push", "--all", name).split()
+
     def fork_remote(self) -> tuple[str, str]:
         """The push URL and repository of the one remote that is a fork of this one the token may push to.
 
@@ -1425,7 +1429,7 @@ class Ship(SharedReview):
         """
         found, unread = [], []
         for name in git(self.root, "remote").split():
-            urls = git(self.root, "remote", "get-url", "--push", "--all", name).split()
+            urls = self.push_urls(name)
             try:
                 named = slug(urls[0]) if len(urls) == 1 else ""
             except Refusal:  # not a github.com repository
@@ -4061,7 +4065,7 @@ class Ship(SharedReview):
         except Refusal:
             return None
         for name in git(self.root, "remote").split():
-            for url in git(self.root, "remote", "get-url", "--push", "--all", name).split():
+            for url in self.push_urls(name):
                 try:
                     heads.add(slug(url))
                 except Refusal:  # not a github.com repository
