@@ -5751,7 +5751,7 @@ roles:
         dropped = []
         fork_open = {"state": "open", "merged": False, "merged_at": None, "closed_at": None}
 
-        def keep(why, fields=None, **patches):
+        def keep(why, fields=None, owner="operator", **patches):
             operation = self.operation("reconcile")
             current = receipts.read(self.connection, key)[0]
             if fields:
@@ -5764,7 +5764,7 @@ roles:
                 for name, value in patches.items():
                     stack.enter_context(patch.object(operation, name, **value))
                 with patch.object(operation.api, "pages", side_effect=lambda path, *a, **k: (
-                        [fork_open] if "operator%3A" in path else [])):
+                        [fork_open] if f"{owner}%3A" in path else [])):
                     if operation.drop_closed():
                         dropped.append(why)
                         receipts.save(self.connection, key, 0, state)
@@ -5775,6 +5775,14 @@ roles:
 
         keep("an open fork pull request", head_repo={"return_value": ("fork", "operator/repo")})
         keep("an unreadable fork remote", head_repo={"side_effect": ship.Refusal("no fork remote")})
+        # The policy read today is not the one in force when the branch's pull requests opened (review
+        # round 2): after a switch to fork an open one under the base owner keeps it, and after a switch
+        # away from fork one under a remaining fork remote's owner does.
+        keep("an open base pull request after a switch to fork", owner="fixture",
+             head_repo={"return_value": ("fork", "operator/repo")})
+        _git(self.root, "remote", "add", "fork", "https://github.com/operator/repo.git")
+        keep("an open fork pull request after a switch from fork")
+        _git(self.root, "remote", "remove", "fork")
         for flag in ("copilot_review_owed", "copilot_review_suppressed"):
             keep(f"{flag} true", {flag: True})
         self.assertEqual(dropped, [], "each case keeps the receipt")

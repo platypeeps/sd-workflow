@@ -4039,16 +4039,34 @@ class Ship(SharedReview):
             if str(pull.get("html_url", "")).lower() != reference["url"] or not gone(pull):
                 return False
         # Every state, not only open: a replacement closed this month can still reopen (triage 2026-12-07).
-        # Under `contribution.via: fork` the branch's pull requests open from the fork's owner; an
-        # unreadable fork remote reads none, so it keeps the receipt (review of build/sd-3369).
-        try:
-            head = self.head_repo()[1]
-        except Refusal:
+        owners = self.head_owners()
+        if owners is None:
             return False
-        pulls = self.api.pages(f"{self.api.prefix}/pulls?state=all&head={quote_branch(head, self.branch)}")
+        pulls = [pull for owner in owners for pull in self.api.pages(
+            f"{self.api.prefix}/pulls?state=all&head={quote_branch(owner, self.branch)}")]
         if not all(gone(other) for other in pulls):
             return False
         return self.store.drop_idle(self.connection, self.key, self.revision, before=cutoff.isoformat(timespec="seconds"))
+
+    def head_owners(self) -> list[str] | None:
+        """Every owner the branch's pull requests may have opened from, or None when the policy's fork cannot
+        be read (review of build/sd-3369, rounds 1 and 2).
+
+        They open from this repository's owner, or under `contribution.via: fork` from the fork's. The
+        policy read now is not the one in force when they opened, so every candidate is named: this
+        repository's, the policy's fork and each GitHub remote's.
+        """
+        try:
+            heads = {self.repository, self.head_repo()[1]}
+        except Refusal:
+            return None
+        for name in git(self.root, "remote").split():
+            for url in git(self.root, "remote", "get-url", "--push", "--all", name).split():
+                try:
+                    heads.add(slug(url))
+                except Refusal:  # not a github.com repository
+                    continue
+        return sorted({head.split("/")[0] for head in heads if head})
 
     def observe_command(self) -> str:
         """The command that prints this identity's ship receipt."""
