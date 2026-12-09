@@ -794,6 +794,9 @@ class Ship(SharedReview):
     #: `branch` except for a merge that ships the item's receipt branch from
     #: another checkout (sd:2037).
     checkout_branch: str | None = None
+    #: `head_repo`'s answer, read once a run. A class default, as the no-item path
+    #: returns from `__init__` before any instance field is set (sd:12074 review).
+    _head_repo: tuple[str, str] | None = None
 
     def __init__(self, root: pathlib.Path, connection, database: pathlib.Path, args):
         from sd_db import ship
@@ -816,7 +819,6 @@ class Ship(SharedReview):
             # An explicit answer, told apart from no answer by `None` (sd:1928).
             args.deliver = False
         self.repository = slug(git(root, "config", "--get", "remote.origin.url"))
-        self._head_repo: tuple[str, str] | None = None
         info = ship.identity(connection, args.item)
         self.item, self.repo = info["item"], info["repo"]
         if slug(self.repo["remote"] or "") != self.repository:
