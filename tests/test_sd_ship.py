@@ -4030,6 +4030,7 @@ roles:
         """sd:12222: GitHub lets a push user merge; a row of `auto` accepts it."""
         self.prepare()
         self.double.admin = False
+        self.double.review_decision = None  # no review rule: GitHub answers null (sd:12751 reads REVIEW_REQUIRED)
         result = self.merge()
         self.assertEqual(result["phase"], "merged")
         authority = result["row_authorized_merge"]
