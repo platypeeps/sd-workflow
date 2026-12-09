@@ -8295,6 +8295,27 @@ roles:
                          ([lane], lead))
         self.assertIsNone(self.operation().check_review(_git(self.root, "rev-parse", "HEAD")))
 
+    def test_at_the_cap_a_lead_pass_keeps_the_history_an_additional_request_reads(self):
+        """sd:12722: at the cap, setting the lane's passes aside for the lead's left
+        --additional-review-for no history to aggregate."""
+        calls = self.tiered_branch({"src.py": "value = 2\n"})
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(self.prepare()["phase"], "ready_to_send")
+        operation = self.operation()
+        earlier = {"reason": "earlier", "passes": [{"head": "d" * 40}] * (CAP - 1)}
+        operation.save(superseded_reviews=[earlier])
+        (self.root / "src.py").write_text("value = 3\n")
+        _git(self.root, "commit", "-qam", "lead fix\n\nAuthored-with: human")
+        self.assertEqual(self.lead_review()["status"], "clean")
+        calls.unlink()
+        self.remote.commit_on("main", "far work\n\nAuthored-with: human", files={"far/data.txt": "far\n"})
+        with contextlib.suppress(ship.Refusal), contextlib.redirect_stderr(io.StringIO()):
+            self.prepare("--catch-up")
+        operation = self.operation()
+        self.assertEqual(operation.state["superseded_reviews"], [earlier], "a capped history was set aside")
+        self.assertEqual(len(operation.state["passes"]), 1)
+        operation.request_history(None)  # what --additional-review-for runs: it must find a history
+
     def lane_blocker_then_lead_pass(self, ruled: bool) -> pathlib.Path:
         """sd:12629 review: the lane's pass blocks on src.py, ruled or not; the lead then fixes and passes."""
         calls = self.tiered_branch({"src.py": "value = 2\n"})

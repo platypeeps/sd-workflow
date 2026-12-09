@@ -37,7 +37,7 @@ import sd_ship_hold
 import sd_ship_jenkins
 import sd_ship_squash
 from sd_ship_bindings import binding_manifest, review_binding
-from sd_ship_history import ItemHistory, digest
+from sd_ship_history import AUTOMATIC_CODE_REVIEW_PASSES, ItemHistory, digest
 from sd_ship_history import completed_depth as completed_depth
 from sd_ship_history import review_history as review_history
 from sd_ship_history import timeout_evidence as timeout_evidence
@@ -2095,9 +2095,12 @@ class Ship(SharedReview):
         blocker open (`lane_blockers_ruled`). The passes go under `superseded_reviews` and
         still count against the cap, as a restart's do. The same head, or a
         lead pass the lane's history already passed, leaves the history alone.
+        At the cap the history stays too: `--additional-review-for` aggregates
+        it, and a set-aside history left it nothing to read (sd:12722).
         """
         passes = self.history.native(self.state)
-        if not passes or self.history.requires_continuation(self.state):
+        if not passes or self.history.requires_continuation(self.state) \
+                or self.history.spent(self.state) >= AUTOMATIC_CODE_REVIEW_PASSES:
             return False
         # The item's hotfix mark, read now, decides the carry, as the lead-review tier reads it (sd:12719).
         record, _why = lead_review(self.connection, self.root, self.repository, self.branch, head,
