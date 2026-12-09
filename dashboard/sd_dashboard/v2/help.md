@@ -23,7 +23,7 @@
 - [Notes](/notes): the last seven days, with merges, items and the daily note.
 - [Watches](/watches): the company and product watches.
 - [Studio](/studio): the creative projects and their files.
-- [Home](/home) and [HOA](/hoa): the house tiles, and the HOA assets and items.
+- [Home](/home) and [HOA](/hoa): the house tiles, and the HOA assets and items. HOA's rail entry lists its views: Overview (readings, sources, map, trends), Tasks, Briefs, Reports, Alarms, Votes and Phone line.
 - [Skills](/skills): the skills the command pack ships.
 - [Metrics](/metrics): four groups under the readings: Spend, Delivery flow, Review quality, and Cost and attention; each shows up to three headline lines, its tables closed under them.
 - [Management](/management): the repository table and each repository's settings.
