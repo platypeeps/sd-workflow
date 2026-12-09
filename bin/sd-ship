@@ -44,6 +44,7 @@ from sd_ship_history import timeout_evidence as timeout_evidence
 from sd_ship_history import validate_additional_requests as validate_additional_requests
 from sd_ship_item import ItemIdentity
 from sd_ship_remote import (
+    COPILOT_LOGINS,
     COPILOT_REQUEST_REFUSED,
     GitHub,
     Refusal,
@@ -743,13 +744,23 @@ def settled_followups(connection: sqlite3.Connection, item: int) -> set[int]:
 
 
 def bot_order_hold(policy, order: list, reviews: list, head: str) -> None:
-    """Refuse while a bot in the policy's order has not reviewed `head`: each reviews before any human counts."""
+    """Refuse while a bot in the policy's order has not reviewed `head` in its turn: each reviews before any
+    human counts. A bot that reviewed only before the bot it follows needs a new review a retry never asks
+    for, so that hold is the operator's and names the re-request (sd:12420 review)."""
     waiting = policy.pending_bot(order, reviews, head)
-    if waiting:
-        raise Refusal(f"this repository's policy waits on {waiting} to review {head[:12]} after the bot "
-                      f"before it, in the order {', '.join(order)}", code="bot_review_pending", boundary="ci",
-                      state="retryable_failure",
-                      next_action=f"Wait for {waiting} to review this head, then retry merge.")
+    if not waiting:
+        return
+    if policy.reviewed_out_of_turn(waiting, reviews, head):
+        before = order[order.index(waiting) - 1]
+        how = " (sd-ship prepare --copilot-review request)" if waiting.lower() in COPILOT_LOGINS else ""
+        raise Refusal(f"this repository's policy needs {waiting} to review {head[:12]} after {before}; "
+                      f"{waiting} reviewed it before {before}, in the order {', '.join(order)}",
+                      code="bot_review_out_of_turn", boundary="ci", state="operator_decision",
+                      next_action=f"Re-request {waiting}'s review of this head{how}, then retry merge.")
+    raise Refusal(f"this repository's policy waits on {waiting} to review {head[:12]} after the bot "
+                  f"before it, in the order {', '.join(order)}", code="bot_review_pending", boundary="ci",
+                  state="retryable_failure",
+                  next_action=f"Wait for {waiting} to review this head, then retry merge.")
 
 
 class Ship(SharedReview):
@@ -1826,7 +1837,7 @@ class Ship(SharedReview):
         if existing is None:
             self.require_copilot_capacity(pull_entries)
         reviews = self.api.pages(f"{self.api.prefix}/pulls/{number}/reviews")
-        status = self.api.copilot_review_status(pull, reviews, head)
+        status = self.copilot_turn_status(pull, reviews, head)
         if existing is not None:
             result = self.reconcile_copilot_request(
                 entries, pull_entries, existing, number, head, selection, status)
@@ -1844,6 +1855,18 @@ class Ship(SharedReview):
             self.clear_copilot_suppression()
             return result
         return self.dispatch_copilot_request(entries, number, head, selection, automatic)
+
+    def copilot_turn_status(self, pull: dict, reviews: list, head: str) -> str:
+        """`copilot_review_status`, save that a Copilot review of `head` given before the bot it follows in
+        the policy's `review.bot_order` is no turn: the merge waits on a new one, so it reads `absent` and an
+        explicit prepare asks again (sd:12420 review)."""
+        status = self.api.copilot_review_status(pull, reviews, head)
+        if status != "completed":
+            return status
+        policy = sd_lib.sibling("sd_repo_policy", "sd_repo_policy.py")
+        order = policy.effective(self.declared_policy())["review"].get("bot_order") or []
+        waiting = policy.pending_bot(order, reviews, head)
+        return "absent" if waiting and waiting.lower() in COPILOT_LOGINS else status
 
     def owed_copilot_request(self, entries: list[dict], number: int, head: str, selection: str,
                              automatic: bool) -> dict | None:

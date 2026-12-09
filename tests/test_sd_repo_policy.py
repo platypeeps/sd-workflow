@@ -445,6 +445,24 @@ class Policy(unittest.TestCase):
                 self.assertEqual(sd_repo_policy.pending_bot(["linter[bot]"], [bot("linter[bot]", when)], head),
                                  "linter[bot]")
 
+    def test_an_out_of_turn_review_is_told_from_no_review(self):
+        """sd:12420 review: a bot that reviewed the head before the bot it follows waits on a new review a
+        retry never asks for, so the caller must tell it from one that has not reviewed at all."""
+        head, order = "a" * 40, ["linter[bot]", "scanner[bot]"]
+
+        def bot(login, when, commit=head, state="COMMENTED"):
+            return {"user": {"login": login}, "state": state, "commit_id": commit, "submitted_at": when}
+
+        early = bot("Scanner[bot]", "2026-09-19T19:00:00Z")
+        linter = bot("linter[bot]", "2026-09-19T20:00:00Z")
+        self.assertEqual(sd_repo_policy.pending_bot(order, [early, linter], head), "scanner[bot]")
+        self.assertTrue(sd_repo_policy.reviewed_out_of_turn("scanner[bot]", [early, linter], head))
+        for reviews in ([linter], [linter, bot("scanner[bot]", "2026-09-19T19:00:00Z", "b" * 40)],
+                        [linter, bot("scanner[bot]", "2026-09-19T19:00:00Z", state="PENDING")],
+                        [linter, bot("scanner[bot]", None)], [linter, None, "junk"]):
+            with self.subTest(reviews=reviews):
+                self.assertFalse(sd_repo_policy.reviewed_out_of_turn("scanner[bot]", reviews, head))
+
     def test_a_human_approval_counts_only_after_the_last_bot(self):
         """sd:12420: under review.bot_order a human approval counts only when submitted after the last bot's
         turn; one given before, or while a bot waits, does not."""

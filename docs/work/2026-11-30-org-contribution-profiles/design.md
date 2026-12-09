@@ -113,6 +113,8 @@ behaviour silently).
 | Enqueue check: attribution | none before push | Co-Authored-By under none | refused, names the line | test_attribution_none_refuses_a_co_author_or_generated_line |
 | Merge: bot order | none | a bot never reviews the head | holds, names the bot | test_bot_order_waits_in_order |
 | Merge: bot turn (sd:12420) | none | a bot reviews before the one it follows | holds, names it | test_bot_order_waits_in_order |
+| Merge: out-of-turn bot (sd:12420) | none | a retry never asks for the new review | operator hold names the re-request | test_bot_order_waits_in_order |
+| Prepare: out-of-turn Copilot (sd:12420) | Copilot receipt | its review counted as done | reads absent; explicit prepare asks again | test_an_out_of_turn_copilot_review_is_requested_again |
 | Merge: human after bots (sd:12420) | none | approval before the last bot | not counted; holds | test_a_human_approval_before_the_last_bot_holds_the_merge |
 | Prepare: fork | none until sd:12074 | via: fork | refused before push | test_pr_template_headings_are_kept_and_fork_is_refused |
 | Prepare: issue_first | none | no github ref on item | refused before push | test_issue_first_needs_ref |

@@ -2451,13 +2451,43 @@ roles:
         self.double.review_payload["reviews"].append(
             {**review, "user": {"login": "linter[bot]", "type": "Bot"}, "commit_id": head,
              "submitted_at": "2026-09-19T20:01:00Z"})
-        # sd:12420: scanner reviewed before linter, out of turn, so the merge waits on scanner again.
-        with patch.object(ship.time, "sleep"), self.assertRaisesRegex(ship.Refusal, r"scanner\[bot\]"):
+        # sd:12420: scanner reviewed before linter, out of turn, so the merge waits on scanner again. A retry
+        # alone never asks for that review, so the hold is the operator's, and names the re-request.
+        with patch.object(ship.time, "sleep"), self.assertRaisesRegex(
+                ship.Refusal, r"scanner\[bot\] reviewed .* before linter\[bot\]") as caught:
             self.merge()
+        workflow = caught.exception.workflow
+        self.assertEqual((workflow["blocker"]["code"], workflow["state"]), ("bot_review_out_of_turn", "operator_decision"))
+        self.assertIn("Re-request scanner[bot]", caught.exception.workflow["next_action"])
         self.assertNotEqual(self.remote.pull(1).state, "MERGED")
         self.double.review_payload["reviews"].append(
             {**review, "user": {"login": "scanner[bot]", "type": "Bot"}, "commit_id": head,
              "submitted_at": "2026-09-19T20:02:00Z"})
+        with patch.object(ship.time, "sleep"):
+            self.assertEqual(self.merge()["phase"], "merged")
+
+    def test_an_out_of_turn_copilot_review_is_requested_again(self):
+        """sd:12420 review. With Copilot in review.bot_order, a Copilot review of the head given before the
+        bot it follows is no turn: an explicit prepare asks Copilot again, once, instead of recording it as
+        done; once Copilot reviews in turn, a prepare asks nothing more."""
+        copilot = "copilot-pull-request-reviewer[bot]"
+        set_declaration(self.connection, str(self.operator), "policy",
+                        {"review": {"bot_order": ["linter[bot]", copilot]}})
+        self.prepare("--copilot-review", "request")
+        self.assertEqual(len(self.double.copilot_requests), 1)
+        head = _git(self.root, "rev-parse", "HEAD")
+        review = {"state": "COMMENTED", "body": "", "commit_id": head}
+        self.double.review_payload["reviews"] = [
+            {**review, "user": {"login": copilot, "type": "Bot"}, "submitted_at": "2026-09-19T19:00:00Z"},
+            {**review, "user": {"login": "linter[bot]", "type": "Bot"}, "submitted_at": "2026-09-19T20:00:00Z"}]
+        again = self.prepare("--copilot-review", "request")
+        self.assertEqual(again["copilot_review"]["decision"], "recovered")
+        self.assertEqual(len(self.double.copilot_requests), 2)
+        self.double.review_payload["reviews"].append(
+            {**review, "user": {"login": copilot, "type": "Bot"}, "submitted_at": "2026-09-19T21:00:00Z"})
+        self.assertEqual(self.prepare("--copilot-review", "request")["copilot_review"]["decision"],
+                         "already_recorded")
+        self.assertEqual(len(self.double.copilot_requests), 2)
         with patch.object(ship.time, "sleep"):
             self.assertEqual(self.merge()["phase"], "merged")
 

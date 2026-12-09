@@ -456,16 +456,26 @@ def _bot_turns(order: list[str], reviews: list, head: str) -> tuple[str | None, 
     """
     last = None
     for bot in order:
-        turns = [turn for index, review in enumerate(reviews)
-                 if isinstance(review, dict) and isinstance(review.get("user"), dict)
-                 and isinstance(review["user"].get("login"), str)
-                 and review["user"]["login"].lower() == bot.lower() and review.get("commit_id") == head
-                 and review.get("state") != "PENDING" and (turn := _turn(review, index)) is not None
-                 and (last is None or turn > last)]
+        turns = [turn for turn in _bot_reviews(bot, reviews, head) if last is None or turn > last]
         if not turns:
             return bot, last
         last = min(turns)
     return None, last
+
+
+def _bot_reviews(bot: str, reviews: list, head: str) -> list[tuple]:
+    """The turns of `bot`'s submitted, timed reviews of `head`, whole login case-folded."""
+    return [turn for index, review in enumerate(reviews)
+            if isinstance(review, dict) and isinstance(review.get("user"), dict)
+            and isinstance(review["user"].get("login"), str)
+            and review["user"]["login"].lower() == bot.lower() and review.get("commit_id") == head
+            and review.get("state") != "PENDING" and (turn := _turn(review, index)) is not None]
+
+
+def reviewed_out_of_turn(bot: str, reviews: list, head: str) -> bool:
+    """Whether `bot`, which `pending_bot` names, did review `head`, only before the bot it follows (sd:12420
+    review): its turn needs a new review, which a retry alone never asks for."""
+    return bool(_bot_reviews(bot, reviews, head))
 
 
 def pending_bot(order: list[str], reviews: list, head: str) -> str | None:
