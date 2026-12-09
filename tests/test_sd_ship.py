@@ -2480,9 +2480,26 @@ roles:
         self.double.review_payload["reviews"] = [
             {**review, "user": {"login": copilot, "type": "Bot"}, "submitted_at": "2026-09-19T19:00:00Z"},
             {**review, "user": {"login": "linter[bot]", "type": "Bot"}, "submitted_at": "2026-09-19T20:00:00Z"}]
+        self.double.copilot_pending.clear()  # GitHub drops the request once Copilot reviewed
         again = self.prepare("--copilot-review", "request")
         self.assertEqual(again["copilot_review"]["decision"], "recovered")
         self.assertEqual(len(self.double.copilot_requests), 2)
+        # The replacement is requested and not yet given: a retried prepare, under either login GitHub may
+        # name Copilot by, buys no third review, and the merge waits, retryable, instead of asking the
+        # operator to request once more.
+        for login in (copilot, "Copilot"):
+            with self.subTest(login=login):
+                self.double.copilot_requested_login = login
+                retried = self.prepare("--copilot-review", "request")
+                self.assertEqual(retried["copilot_review"]["decision"], "already_recorded")
+                self.assertEqual(retried["copilot_review"]["status"], "pending")
+                self.assertEqual(len(self.double.copilot_requests), 2)
+                with patch.object(ship.time, "sleep"), self.assertRaises(ship.Refusal) as caught:
+                    self.merge()
+                workflow = caught.exception.workflow
+                self.assertEqual((workflow["blocker"]["code"], workflow["state"]),
+                                 ("bot_review_pending", "retryable_failure"))
+        self.double.copilot_pending.clear()
         self.double.review_payload["reviews"].append(
             {**review, "user": {"login": copilot, "type": "Bot"}, "submitted_at": "2026-09-19T21:00:00Z"})
         self.assertEqual(self.prepare("--copilot-review", "request")["copilot_review"]["decision"],
@@ -2490,6 +2507,24 @@ roles:
         self.assertEqual(len(self.double.copilot_requests), 2)
         with patch.object(ship.time, "sleep"):
             self.assertEqual(self.merge()["phase"], "merged")
+
+    def test_an_out_of_turn_bot_with_a_review_requested_waits(self):
+        """sd:12420 review. A bot that reviewed out of turn and is a requested reviewer of the pull has its
+        replacement asked for: the hold waits, retryable. One GitHub names no request for, or a pull of an
+        odd shape, stays the operator's re-request; a login matches whole and case-folded."""
+        policy = ship.sd_lib.sibling("sd_repo_policy", "sd_repo_policy.py")
+        head, order = "a" * 40, ["linter[bot]", "scanner[bot]"]
+        reviews = [{"user": {"login": login}, "state": "COMMENTED", "commit_id": head, "submitted_at": when}
+                   for login, when in (("scanner[bot]", "2026-09-19T19:00:00Z"),
+                                       ("linter[bot]", "2026-09-19T20:00:00Z"))]
+        for pull, code in (({"requested_reviewers": [{"login": "Scanner[bot]"}]}, "bot_review_pending"),
+                           ({"requested_reviewers": [None, "junk", {"login": 7}, {"login": "scanner"}]},
+                            "bot_review_out_of_turn"),
+                           ({"requested_reviewers": "scanner[bot]"}, "bot_review_out_of_turn"),
+                           ({}, "bot_review_out_of_turn")):
+            with self.subTest(pull=pull), self.assertRaises(ship.Refusal) as caught:
+                ship.bot_order_hold(policy, order, reviews, head, lambda pull=pull: pull)
+            self.assertEqual(caught.exception.workflow["blocker"]["code"], code)
 
     def test_a_human_approval_before_the_last_bot_holds_the_merge(self):
         """sd:12420. Under review.bot_order, review.human counts only approvals submitted after the last

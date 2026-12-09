@@ -25,6 +25,7 @@ import tempfile
 import threading
 import time
 import unicodedata
+from collections.abc import Callable
 from datetime import datetime, timezone
 
 import sd_gate_receipts
@@ -743,14 +744,24 @@ def settled_followups(connection: sqlite3.Connection, item: int) -> set[int]:
         if sd_lane.lane_note(row[1], row[2])}
 
 
-def bot_order_hold(policy, order: list, reviews: list, head: str) -> None:
+def review_requested(pull: object, bot: str) -> bool:
+    """Whether `pull` names `bot` a requested reviewer, its login whole and case-folded; Copilot under any of
+    the logins GitHub names it by."""
+    asked = pull.get("requested_reviewers") if isinstance(pull, dict) else None
+    logins = {person["login"].lower() for person in asked if isinstance(person, dict)
+              and isinstance(person.get("login"), str)} if isinstance(asked, list) else set()
+    return bot.lower() in logins or (bot.lower() in COPILOT_LOGINS and bool(logins & COPILOT_LOGINS))
+
+
+def bot_order_hold(policy, order: list, reviews: list, head: str, pull: Callable[[], object]) -> None:
     """Refuse while a bot in the policy's order has not reviewed `head` in its turn: each reviews before any
     human counts. A bot that reviewed only before the bot it follows needs a new review a retry never asks
-    for, so that hold is the operator's and names the re-request (sd:12420 review)."""
+    for, so that hold is the operator's and names the re-request (sd:12420 review); once the pull, read by
+    `pull` only then, names the bot a requested reviewer, the new review is asked for and the hold waits."""
     waiting = policy.pending_bot(order, reviews, head)
     if not waiting:
         return
-    if policy.reviewed_out_of_turn(waiting, reviews, head):
+    if policy.reviewed_out_of_turn(waiting, reviews, head) and not review_requested(pull(), waiting):
         before = order[order.index(waiting) - 1]
         how = " (sd-ship prepare --copilot-review request)" if waiting.lower() in COPILOT_LOGINS else ""
         raise Refusal(f"this repository's policy needs {waiting} to review {head[:12]} after {before}; "
@@ -1859,14 +1870,17 @@ class Ship(SharedReview):
     def copilot_turn_status(self, pull: dict, reviews: list, head: str) -> str:
         """`copilot_review_status`, save that a Copilot review of `head` given before the bot it follows in
         the policy's `review.bot_order` is no turn: the merge waits on a new one, so it reads `absent` and an
-        explicit prepare asks again (sd:12420 review)."""
+        explicit prepare asks again, or `pending` while GitHub holds that request (sd:12420 review)."""
         status = self.api.copilot_review_status(pull, reviews, head)
         if status != "completed":
             return status
         policy = sd_lib.sibling("sd_repo_policy", "sd_repo_policy.py")
         order = policy.effective(self.declared_policy())["review"].get("bot_order") or []
         waiting = policy.pending_bot(order, reviews, head)
-        return "absent" if waiting and waiting.lower() in COPILOT_LOGINS else status
+        if not waiting or waiting.lower() not in COPILOT_LOGINS:
+            return status
+        # A replacement GitHub still holds the request for is asked, not owed: a retry buys no other.
+        return "pending" if self.api.copilot_requested(pull) else "absent"
 
     def owed_copilot_request(self, entries: list[dict], number: int, head: str, selection: str,
                              automatic: bool) -> dict | None:
@@ -3747,7 +3761,7 @@ class Ship(SharedReview):
         if not (declared or required or order):
             return
         reviews = self.api.pages(f"{self.api.prefix}/pulls/{number}/reviews")
-        bot_order_hold(policy, order, reviews, head)
+        bot_order_hold(policy, order, reviews, head, lambda: self.api.pull(number))
         if not (declared or required):
             return
         approved = policy.approvals(reviews, head, order)
