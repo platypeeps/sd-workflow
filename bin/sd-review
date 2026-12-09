@@ -3128,7 +3128,7 @@ def finish_review(result: dict[str, Any], outcomes: Sequence[Outcome], reviewed:
         status = next((state for state in (RATE_LIMITED, REFUSED) if state in failed), UNAVAILABLE)
     else:
         status = "advisory" if disposed else "clean" if reviewed else "skipped"
-    result.update(outcomes=[outcome.outcome_report() for outcome in outcomes], findings=disposed,
+    result.update(outcomes=[outcome.outcome_report() for outcome in outcomes], findings=disposed, rebuttals=len(rebutted),
                   completed_reviews=len(reviewed), reviewed_by=reviewed, remaining=remaining, status=status,
                   covers_from=None if incomplete or result.get("review_shortfall") else result.get("covers_from"))  # a short pass seeds no chain (sd:9769)
     return result
@@ -3446,7 +3446,9 @@ def record_lead_review(root: pathlib.Path, args: argparse.Namespace, result: dic
             library.record_state(connection, "checkpoint", key=sd_lib.lead_review_key(f"{owner}/{name}", branch), body={
                 "repository": f"{owner}/{name}", "branch": branch, "head": head, "base": base,
                 "status": status, "binding": result["binding"], "reviewed_by": result.get("reviewed_by", []),
-                "challenge": bool(args.challenge), "copilot_automatic": copilot.get("automatic"), **_blockers(result)})
+                "challenge": bool(args.challenge), "copilot_automatic": copilot.get("automatic"),
+                # sd:13110: the rebuttals the prompt held, which a clean pass rests on unrepeated; none said is unknown
+                "rebuttals": result.get("rebuttals"), **_blockers(result)})
     except Exception as error:  # any failure: the review stands, and the lane reviews in full
         print(f"sd-review: the {status} pass was not recorded for lane prepare: {type(error).__name__}: {error}",
               file=sys.stderr)
