@@ -1260,11 +1260,14 @@ def _forensic(directory: Path) -> bool:
 
 
 def _taken_at(directory: Path) -> datetime:
-    return _checkpoint(directory)
+    return _checkpoint(directory)[0]
 
 
-def _checkpoint(directory: Path) -> datetime:
+def _checkpoint(directory: Path) -> tuple[datetime, bool]:
     """When the backup in `directory` was taken: its checkpoint row's time, read from its own database.
+
+    The flag is True for the current `{"at": ...}` body, False for the bare
+    timestamp of a build before sd:3578, so a tie can prefer the current one.
 
     The name is not the time: a copy can be renamed, and a day's names restart
     on a hub with an empty root. `run` writes the row before the snapshot, so
@@ -1287,19 +1290,25 @@ def _checkpoint(directory: Path) -> datetime:
             if value.get("checkpoint") is False:
                 raise Retained("it was taken read-only before `migrate`, so no checkpoint row dates it")
             raise BackupError("its database holds no checkpoint row for its run")
-        taken = _checkpoint_time(row[0])
+        taken, current = _checkpoint_time(row[0])
     except BackupError:
         raise
     except (OSError, ValueError, TypeError, KeyError, sqlite3.Error) as error:
         raise BackupError(f"its checkpoint time could not be read: {error}") from None
     if taken.tzinfo is None:
         raise BackupError("its checkpoint time names no zone")
-    return taken
+    return taken, current
 
 
-def _checkpoint_time(body: str) -> datetime:
-    """A backup run's checkpoint body, `{"at": ...}`; migration 059 rewrote the older bare timestamp."""
-    return datetime.fromisoformat(json.loads(body)["at"])
+def _checkpoint_time(body: str) -> tuple[datetime, bool]:
+    """A backup run's checkpoint body: `{"at": ...}` (True), or the bare timestamp a build before sd:3578 wrote.
+
+    Migration 059 rewrites the live store only; a snapshot file on disk keeps its body until prune
+    ages it out, so this reader stays while one may exist (sd:12177 review)."""
+    try:
+        return datetime.fromisoformat(json.loads(body)["at"]), True
+    except json.JSONDecodeError:
+        return datetime.fromisoformat(body), False
 
 
 def prune_older(root: Path, days: int, *, now: datetime, moved: bool = False, dry_run: bool = False,
@@ -2173,8 +2182,9 @@ def _walk_newest(roots: Sequence[Path | str], *, report=None,
             if path.is_symlink() or not DATED_NAME.fullmatch(path.name):
                 continue
             try:
-                # On a tie the later name goes first (sd:4694).
-                candidates.append((_checkpoint(path), _directory_order(path), path))
+                # On a tie the current body goes first, then the later name (sd:4694).
+                taken_at, current = _checkpoint(path)
+                candidates.append((taken_at, current, _directory_order(path), path))
             except BackupError as error:
                 if (path / BACKUP_MANIFEST).exists() or (path / BACKUP_MANIFEST).is_symlink():
                     refuse(path, str(error))
@@ -2185,7 +2195,7 @@ def _walk_newest(roots: Sequence[Path | str], *, report=None,
             names = sorted((path.name for path in stopped), key=lambda name: _directory_order(Path(name)))
             report(f"refused {len(stopped)} snapshot(s) under {root} with no manifest (stopped runs?), "
                    f"named {names[0]} to {names[-1]}")
-    for taken_at, _, path in sorted(candidates, reverse=True):
+    for taken_at, _, _, path in sorted(candidates, reverse=True):
         with tempfile.TemporaryDirectory(prefix="sd-newest-") as stage:
             local = Path(stage) / path.name
             try:

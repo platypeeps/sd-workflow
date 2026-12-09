@@ -100,7 +100,7 @@ class OldShapes(unittest.TestCase):
         self.addCleanup(raw.close)
         body = dict(raw.execute("SELECT key, body FROM state WHERE kind = 'checkpoint' AND key IN (?, 'odd-key')",
                                 (RUN,)).fetchall())
-        self.assertEqual(_checkpoint_time(body[RUN]), datetime.fromisoformat(BARE))
+        self.assertEqual(_checkpoint_time(body[RUN]), (datetime.fromisoformat(BARE), True))
         self.assertEqual(json.loads(body["odd-key"]), "not json")
         old = [json.loads(text) for (text,) in raw.execute(
             "SELECT body FROM state WHERE key = 'ship:old' ORDER BY id")]

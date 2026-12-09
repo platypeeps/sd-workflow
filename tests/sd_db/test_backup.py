@@ -114,12 +114,6 @@ class TheSnapshot(BackupCase):
         self.assertEqual(json.loads(body), {"at": when.isoformat()})
         self.assertTrue(passed(connection, snapshot))
 
-    def test_a_bare_timestamp_checkpoint_body_does_not_read(self):
-        """Clean break 3 (sd:12177): migration 059 rewrote the pre-sd:3578 bare body; no reader is left."""
-        from sd_db.backup import _checkpoint_time
-        with self.assertRaises(ValueError):
-            _checkpoint_time("2026-09-06T03:00:00+00:00")
-
     def test_two_runs_in_a_day_do_not_overwrite_each_other(self):
         when = datetime(2026, 9, 6, tzinfo=UTC)
         first = run(home=self.home, when=when)
