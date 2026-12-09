@@ -795,6 +795,9 @@ class Ship(SharedReview):
     #: `branch` except for a merge that ships the item's receipt branch from
     #: another checkout (sd:2037).
     checkout_branch: str | None = None
+    #: `head_repo`'s answer, read once a run. A class default, as the no-item path
+    #: returns from `__init__` before any instance field is set (sd:12074 review).
+    _head_repo: tuple[str, str] | None = None
 
     def __init__(self, root: pathlib.Path, connection, database: pathlib.Path, args):
         from sd_db import ship
@@ -873,7 +876,7 @@ class Ship(SharedReview):
         """
         if self.branch == self.checkout_branch:
             return current_head(self.root)
-        git(self.root, "fetch", "--no-tags", "origin", f"refs/heads/{self.branch}")
+        git(self.root, "fetch", "--no-tags", self.head_target(), f"refs/heads/{self.branch}")
         return git(self.root, "rev-parse", "FETCH_HEAD")
 
     def acceptance(self) -> dict | None:
@@ -1367,12 +1370,99 @@ class Ship(SharedReview):
             return self.state["body"], "state"
         return default, "default"
 
+    def head_repo(self) -> tuple[str, str]:
+        """Where the branch is pushed, leased and fetched, and the GitHub repository that is (sd:12074).
+
+        `origin` and this repository, or under the policy's `contribution.via: fork` the validated push URL
+        of the one other remote that names a fork of this repository the token may push to: the URL, not
+        the remote's name, as a name reaches every push URL and a fetch URL nobody checked. The pull
+        request still opens here, from `owner:branch`.
+        """
+        if self._head_repo is None:
+            via = ((self.declared_policy() or {}).get("contribution") or {}).get("via")
+            self._head_repo = self.fork_remote() if via == "fork" else ("origin", self.repository)
+        return self._head_repo
+
+    def head_target(self) -> str:
+        """What git is given to push, lease and fetch the branch: `origin`, or the fork's checked URL.
+
+        The URL is checked against git's rewrite rules now, at each use: a rule added since discovery,
+        minutes of review ago, would send it elsewhere (sd:12074 review).
+        """
+        target = self.head_repo()[0]
+        if target != "origin":
+            self.refuse_rewritten(target)
+        return target
+
+    def refuse_rewritten(self, url: str) -> None:
+        """Refuse `url` when a `url.<base>.insteadOf` or `pushInsteadOf` rule would send it elsewhere.
+
+        Git applies both to a URL it is handed, by prefix, and `pushInsteadOf` even where the remote's
+        explicit push URL was exempt: the repository reached would not be the one GitHub answered for.
+        A rules read that fails refuses too: unread rules are not no rules.
+        """
+        # Every setting, filtered here: `--list` exits 0 with no rule, where `--get-regexp` exits 1 as a failure does.
+        read = sd_lib.git_output(["config", "-z", "--list"], self.root)
+        if read is None:
+            raise Refusal("git's URL rewrite rules were not read, so where a push to the fork goes is unknown; "
+                          "nothing was pushed", code="fork_remote", boundary="runtime",
+                          state="retryable_failure", next_action="Check `git config --list`, then prepare again.")
+        rules = [rule for rule in (entry.partition("\n") for entry in read.split("\0") if entry)
+                 if re.fullmatch(r"url\..*\.(insteadof|pushinsteadof)", rule[0], re.DOTALL)]
+        # An empty prefix counts: git matches it against every URL (sd:12074 review round 3).
+        hit = [key for key, _, prefix in rules if url.startswith(prefix)]
+        if hit:
+            raise Refusal(f"git would rewrite the fork's URL {url} ({', '.join(hit)}), so the push would not reach "
+                          "the repository GitHub answered for; nothing was pushed", code="fork_remote",
+                          boundary="policy", state="operator_decision",
+                          next_action="Remove the rule, or give the fork's remote one push URL no rule rewrites, "
+                                      "then prepare again.")
+
+    def fork_remote(self) -> tuple[str, str]:
+        """The push URL and repository of the one remote that is a fork of this one the token may push to.
+
+        A remote with more than one push URL is none: git pushes to each, and only one was checked.
+        """
+        found, unread = [], []
+        for name in git(self.root, "remote").split():
+            urls = git(self.root, "remote", "get-url", "--push", "--all", name).split()
+            try:
+                named = slug(urls[0]) if len(urls) == 1 else ""
+            except Refusal:  # not a github.com repository
+                continue
+            if not named:
+                continue
+            if name == "origin" or named == self.repository:
+                continue
+            try:
+                answer = self.api.api(f"repos/{named}")
+            except Refusal:
+                unread.append(name)
+                continue
+            answer = answer if isinstance(answer, dict) else {}
+            parent, rights = answer.get("parent"), answer.get("permissions")
+            if answer.get("fork") is True and isinstance(parent, dict) and isinstance(rights, dict) \
+                    and str(parent.get("full_name") or "").lower() == self.repository and rights.get("push") is True:
+                found.append((name, urls[0], named))
+        if len(found) != 1:
+            why = (f"{len(found)} remotes name a fork of {self.repository} you may push to: "
+                   f"{', '.join(name for name, _, _ in found)}" if found
+                   else f"no git remote names a fork of {self.repository} you may push to")
+            raise Refusal(f"this repository's policy says to contribute from a fork, and {why}"
+                          f"{'; GitHub did not answer for ' + ', '.join(unread) if unread else ''}; "
+                          "nothing was pushed", code="fork_remote", boundary="policy", state="operator_decision",
+                          next_action=f"Fork {self.repository} on GitHub, keep one git remote for it, "
+                                      "with one push URL (git remote add fork <url>), then prepare again.")
+        self.refuse_rewritten(found[0][1])  # before the review; `head_target` reads the rules again at each use
+        return found[0][1], found[0][2]
+
     def open_pull_number(self) -> int | None:
-        """The one open pull request from this branch of this repository, or None."""
-        pulls = self.api.pages(f"{self.api.prefix}/pulls?state=all&head={quote_branch(self.repository, self.branch)}")
+        """The one open pull request from this branch of the head repository, or None."""
+        fork = self.head_repo()[1]
+        pulls = self.api.pages(f"{self.api.prefix}/pulls?state=all&head={quote_branch(fork, self.branch)}")
         numbers = [pull.get("number") for pull in pulls
                    if pull.get("state") == "open" and pull.get("head", {}).get("ref") == self.branch
-                   and str(pull.get("head", {}).get("repo", {}).get("full_name", "")).lower() == self.repository]
+                   and str(pull.get("head", {}).get("repo", {}).get("full_name", "")).lower() == fork]
         return numbers[0] if len(numbers) == 1 and type(numbers[0]) is int else None
 
     def publication_claim(self) -> tuple[str, bool, dict | None, bool]:
@@ -2489,7 +2579,8 @@ class Ship(SharedReview):
             raise Refusal("HEAD moved before push")
         lease = self.lease(head, pushed_from) if rebase else []
         self.save(phase="push_dispatch", head=head, **self.opened_at(head))
-        git(self.root, "push", *lease, "origin", f"{head}:refs/heads/{self.branch}")
+        fork = self.head_repo()[1]
+        git(self.root, "push", *lease, self.head_target(), f"{head}:refs/heads/{self.branch}")
         if current_head(self.root) != head:
             raise Refusal("HEAD moved during push; remote still contains only the reviewed commit")
         # Only an open pull request binds. A merged or closed one that once
@@ -2497,9 +2588,9 @@ class Ship(SharedReview):
         # every later push as a changed head (sd:2656).
         def matching(state: str) -> list[dict]:
             pulls = self.api.pages(f"{self.api.prefix}/pulls?state={state}"
-                                   f"&head={quote_branch(self.repository, self.branch)}&base={base}")
+                                   f"&head={quote_branch(fork, self.branch)}&base={base}")
             return [pull for pull in pulls if pull.get("head", {}).get("ref") == self.branch
-                    and str(pull.get("head", {}).get("repo", {}).get("full_name", "")).lower() == self.repository
+                    and str(pull.get("head", {}).get("repo", {}).get("full_name", "")).lower() == fork
                     and pull.get("base", {}).get("ref") == base]
 
         candidates = matching("open")
@@ -2517,7 +2608,9 @@ class Ship(SharedReview):
             self.save(create_dispatched=True, phase="create_dispatch")
             try:
                 pull = self.api.api(f"{self.api.prefix}/pulls", method="POST",
-                                    body={"title": title, "body": body, "head": self.branch, "base": base,
+                                    body={"title": title, "body": body, "base": base,
+                                          "head": self.branch if fork == self.repository
+                                          else f"{fork.split('/')[0]}:{self.branch}",
                                           "draft": False})
             except Refusal:
                 # A refused retry (422) or a lost answer: the one GitHub holds, if any.
@@ -3647,7 +3740,8 @@ class Ship(SharedReview):
         A rebase rewrites the pushed branch, so the push replaces it; the lease refuses anything pushed
         between this read and the push, and a remote head this checkout never held refuses here.
         """
-        listed = git(self.root, "ls-remote", "origin", f"refs/heads/{self.branch}").split()
+        name = self.head_target()
+        listed = git(self.root, "ls-remote", name, f"refs/heads/{self.branch}").split()
         remote = listed[0] if listed else ""
         # Each reviewed head was this checkout's, a review `--restart-review` set aside too.
         reviews = [self.state] + list(self.state.get("superseded_reviews") or [])
@@ -3655,10 +3749,11 @@ class Ship(SharedReview):
             str(entry.get("head")) for review in reviews for entry in review.get("passes") or []}
         # A commit this clone lacks is someone else's push, never an ancestor.
         if remote and remote not in known and not sd_ship_squash.reaches(self.root, remote, before):
-            raise Refusal(f"origin/{self.branch} is at {remote[:12]}, which this checkout never held; "
+            where = f"{'origin' if name == 'origin' else self.head_repo()[1]}/{self.branch}"
+            raise Refusal(f"{where} is at {remote[:12]}, which this checkout never held; "
                           "a rebase push would drop it", code="head_moved", boundary="input",
                           state="operator_decision",
-                          next_action=f"Fetch origin/{self.branch}, bring its commits in, then run prepare again.")
+                          next_action=f"Fetch {where}, bring its commits in, then run prepare again.")
         return [f"--force-with-lease=refs/heads/{self.branch}:{remote}"]
 
     def merge_rules(self, base: str, number: int, head: str, protection: dict) -> None:
@@ -3766,6 +3861,7 @@ class Ship(SharedReview):
         held = (self.declared_policy() or {}).get("contribution") or {}
         if not held:
             return
+        self.head_repo()  # a fork policy with no fork to push to refuses here, before the review (sd:12074)
         row = None if self.args.no_item else self.connection.execute(
             "SELECT external_id FROM item WHERE id = ?", (self.args.item,)).fetchone()
         bodies = {"the pull-request body": body}
