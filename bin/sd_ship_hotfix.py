@@ -192,6 +192,8 @@ def refuse_undelivered(root: pathlib.Path, pack: pathlib.Path, head: str, item: 
     """Refuse unless a commit the pin adds to the hub names the item in a `Closes:` or `Refs:` trailer: the item's
     lane entry returns the pin, so an item the branch does not deliver (a mistyped id) would keep it forever."""
     running = sd_lib.git_output(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], pack)
+    if running == head:  # a retry after a failed mark: the hub runs the pin, whose record names its item
+        return
     said = None if running is None else sd_lib.git_output(["log", "--format=%B", f"{running}..{head}"], root)
     if said is None or not re.search(rf"^(?:Closes|Refs):.*\bsd:{item}\b", said, re.M):
         raise refuse(f"no commit of {head[:12]} past the hub's commit names sd:{item} in a Closes: or Refs: trailer; "

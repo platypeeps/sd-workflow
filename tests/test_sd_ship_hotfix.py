@@ -290,6 +290,11 @@ class Pin(unittest.TestCase):
         self.assertIn("nothing moved", str(self.refused(f"names sd:{other}")))
         self.assertEqual(self.calls, [])
 
+    def test_a_hub_already_pinned_at_the_head_needs_no_trailer_range(self):
+        """A retry after a failed mark: the hub runs the head, the range is empty, and the pin record rules."""
+        git(self.hub, "checkout", "-q", "--detach", self.head)
+        sd_ship_hotfix.refuse_undelivered(self.repo, self.hub, self.head, 999999)
+
     def test_an_item_queued_on_another_branch_refuses_before_any_check_or_pin(self):
         """Its lane entry returns the pin, so a pin of this branch under it runs code that entry never delivers."""
         self.enqueue(self.item, "pending", 1, branch="build/sd-other")
