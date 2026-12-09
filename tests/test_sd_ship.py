@@ -2560,6 +2560,15 @@ roles:
         self.double.repositories["operator/repo"] = {
             "full_name": "operator/repo", "fork": True, "parent": {"full_name": "fixture/repo"},
             "permissions": {"push": True}}
+        # Git pushes to every push URL, so a second one, here origin's, is not the fork (sd:12074 review).
+        _git(self.root, "config", "remote.fork.pushurl", fork_url)
+        _git(self.root, "config", "--add", "remote.fork.pushurl", self.remote_url)
+        with self.assertRaises(ship.Refusal) as caught:
+            self.prepare()
+        self.assertEqual(caught.exception.workflow["blocker"]["code"], "fork_remote")
+        self.assertEqual(self.remote.rev_parse("topic"), before)
+        self.assertEqual(self.remote.pull_requests, {})
+        _git(self.root, "config", "--unset-all", "remote.fork.pushurl")
         self.assertEqual(self.prepare()["phase"], "ready_to_send")
         self.assertEqual(_git(fork, "rev-parse", "topic"), head)
         self.assertEqual(self.remote.rev_parse("topic"), before)

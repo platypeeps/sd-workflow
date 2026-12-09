@@ -1370,10 +1370,12 @@ class Ship(SharedReview):
         return default, "default"
 
     def head_repo(self) -> tuple[str, str]:
-        """The git remote the branch is pushed to and the GitHub repository it names (sd:12074).
+        """Where the branch is pushed, leased and fetched, and the GitHub repository that is (sd:12074).
 
-        Origin's, or under the policy's `contribution.via: fork` the one other remote that names a fork of
-        this repository the token may push to; the pull request still opens here, from `owner:branch`.
+        `origin` and this repository, or under the policy's `contribution.via: fork` the validated push URL
+        of the one other remote that names a fork of this repository the token may push to: the URL, not
+        the remote's name, as a name reaches every push URL and a fetch URL nobody checked. The pull
+        request still opens here, from `owner:branch`.
         """
         if self._head_repo is None:
             via = ((self.declared_policy() or {}).get("contribution") or {}).get("via")
@@ -1381,12 +1383,18 @@ class Ship(SharedReview):
         return self._head_repo
 
     def fork_remote(self) -> tuple[str, str]:
-        """The one remote whose GitHub repository is a fork of this one the token may push to, refused unless one."""
+        """The push URL and repository of the one remote that is a fork of this one the token may push to.
+
+        A remote with more than one push URL is none: git pushes to each, and only one was checked.
+        """
         found, unread = [], []
         for name in git(self.root, "remote").split():
+            urls = git(self.root, "remote", "get-url", "--push", "--all", name).split()
             try:
-                named = slug(git(self.root, "remote", "get-url", "--push", name))
+                named = slug(urls[0]) if len(urls) == 1 else ""
             except Refusal:  # not a github.com repository
+                continue
+            if not named:
                 continue
             if name == "origin" or named == self.repository:
                 continue
@@ -1399,17 +1407,17 @@ class Ship(SharedReview):
             parent, rights = answer.get("parent"), answer.get("permissions")
             if answer.get("fork") is True and isinstance(parent, dict) and isinstance(rights, dict) \
                     and str(parent.get("full_name") or "").lower() == self.repository and rights.get("push") is True:
-                found.append((name, named))
+                found.append((name, urls[0], named))
         if len(found) != 1:
             why = (f"{len(found)} remotes name a fork of {self.repository} you may push to: "
-                   f"{', '.join(name for name, _ in found)}" if found
+                   f"{', '.join(name for name, _, _ in found)}" if found
                    else f"no git remote names a fork of {self.repository} you may push to")
             raise Refusal(f"this repository's policy says to contribute from a fork, and {why}"
                           f"{'; GitHub did not answer for ' + ', '.join(unread) if unread else ''}; "
                           "nothing was pushed", code="fork_remote", boundary="policy", state="operator_decision",
-                          next_action=f"Fork {self.repository} on GitHub, keep one git remote for it "
-                                      "(git remote add fork <url>), then prepare again.")
-        return found[0]
+                          next_action=f"Fork {self.repository} on GitHub, keep one git remote for it, "
+                                      "with one push URL (git remote add fork <url>), then prepare again.")
+        return found[0][1], found[0][2]
 
     def open_pull_number(self) -> int | None:
         """The one open pull request from this branch of the head repository, or None."""
@@ -3704,10 +3712,11 @@ class Ship(SharedReview):
             str(entry.get("head")) for review in reviews for entry in review.get("passes") or []}
         # A commit this clone lacks is someone else's push, never an ancestor.
         if remote and remote not in known and not sd_ship_squash.reaches(self.root, remote, before):
-            raise Refusal(f"{name}/{self.branch} is at {remote[:12]}, which this checkout never held; "
+            where = f"{'origin' if name == 'origin' else self.head_repo()[1]}/{self.branch}"
+            raise Refusal(f"{where} is at {remote[:12]}, which this checkout never held; "
                           "a rebase push would drop it", code="head_moved", boundary="input",
                           state="operator_decision",
-                          next_action=f"Fetch {name}/{self.branch}, bring its commits in, then run prepare again.")
+                          next_action=f"Fetch {where}, bring its commits in, then run prepare again.")
         return [f"--force-with-lease=refs/heads/{self.branch}:{remote}"]
 
     def merge_rules(self, base: str, number: int, head: str, protection: dict) -> None:
