@@ -113,6 +113,17 @@ def push_pin_head(root: pathlib.Path, branch: str, head: str) -> tuple[bool, str
     return done.returncode == 0, (done.stderr or done.stdout).strip()[-500:]
 
 
+def git_exit(args: list[str], root: pathlib.Path) -> tuple[int, str]:
+    """`git <args>`'s exit code and stderr, bounded: exit 1 is an answer here (not an ancestor, differs), which
+    `sd_lib.git_output` folds into a failure; a git that does not answer in time reads as -1."""
+    try:
+        done = subprocess.run(["git", *args], cwd=root, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                              timeout=sd_lib.GIT_TIMEOUT_SECONDS, check=False)
+    except (OSError, subprocess.SubprocessError, ValueError) as error:
+        return -1, str(error)
+    return done.returncode, done.stderr.strip()
+
+
 def sync(head: str, item: int, environ: Mapping[str, str]) -> tuple[int | None, str]:
     """`repo-sync.sh refresh --to head --item N`: its exit code (None past `SYNC_SECONDS`) and its output's tail.
 
@@ -278,21 +289,19 @@ def pin_prerequisites(connection: Any, root: pathlib.Path, pack: pathlib.Path, r
     # The commit the hub runs now, read from the pack checkout repo-sync refreshes, not a cached origin ref or the
     # clone sd-ship serves from, either of which may lag: a head without it would roll the hub back past fixes.
     running = sd_lib.git_output(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], pack)
-    if running is None or subprocess.run(["git", "merge-base", "--is-ancestor", running, head], cwd=root,
-                                         capture_output=True, text=True, check=False).returncode != 0:
+    if running is None or git_exit(["merge-base", "--is-ancestor", running, head], root)[0] != 0:
         raise refuse(f"{head[:12]} does not hold {(running or 'the hub commit')[:12]}, the commit the hub runs: "
                      "pinning it would roll the hub back",
                      f"Merge origin/{BASE} into the branch, review the new head, then pin again.")
     # Against what the hub runs, as repo-sync's `pin_plan` compares: what the pin would move.
-    compared = subprocess.run(["git", "diff", "--quiet", running, head, "--", *SD_DB_BUILD],
-                              cwd=root, capture_output=True, text=True, check=False)
-    if compared.returncode == 1:
+    code, stderr = git_exit(["diff", "--quiet", running, head, "--", *SD_DB_BUILD], root)
+    if code == 1:
         raise refuse(f"{head[:12]} changes the sd_db build (lib/sd_db .py or .sql) against {running[:12]}, "
                      "the commit the hub runs: a schema move cannot be undone by moving the checkout back",
                      "Land the change through the lane as a hot item.")
-    if compared.returncode != 0:
+    if code != 0:
         raise refuse(f"git could not compare lib/sd_db at {head[:12]} with {running[:12]}: "
-                     f"{compared.stderr.strip()[-500:]}", "Fetch origin, then pin again.")
+                     f"{stderr[-500:]}", "Fetch origin, then pin again.")
     passed, why = head_review(connection, root, repository, branch, head)
     if passed is None:
         raise refuse(f"no passing branch review covers {head[:12]}: {why}",
