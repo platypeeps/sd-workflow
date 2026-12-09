@@ -933,10 +933,12 @@ class SharedReview:
         requested = getattr(self.args, "provider", None)
         return requested is None or report.get("reviewed_by") == [requested]
 
-    def check_review(self, head: str, *, refresh_adjudication: bool = False, run_gate: bool = False) -> dict | None:
+    def check_review(self, head: str, *, refresh_adjudication: bool = False, run_gate: bool = False,
+                     run_tests: bool | None = None) -> dict | None:
+        """`run_tests` defaults to `run_gate`: a read runs no test (sd:10893); False for tests just run."""
         report = self.review_inputs(head)
         if report["status"] == "blocking":
-            clearance = sd_ship_dispositions.accepted(self, head, run_tests=run_gate)  # a read runs no test (sd:10893)
+            clearance = sd_ship_dispositions.accepted(self, head, run_tests=run_gate if run_tests is None else run_tests)
             if (report.get("check") or {}).get("status") == GATE_NOT_RUN:
                 self.adjudicated_gate(head, run=run_gate)
             if not refresh_adjudication and self.state.get("review_clearance") != clearance:
@@ -1951,7 +1953,9 @@ class SharedReview:
             recorded, carried = sd_ship_dispositions.carry_rejections(self, head)
             if not recorded:
                 raise sd_ship_dispositions.blocking_refusal(self, head, report, message, carried)
-            self.blocking_reuse(head, head)  # sd:11974: the clearance a later prepare would reach
+            # sd:11974: the clearance a later prepare would reach; the carry ran its tests (sd:12738)
+            self.save(reviewed_head=head, review_clearance=self.check_review(
+                head, refresh_adjudication=True, run_gate=True, run_tests=False))
         self.check_review(head)
         if self.runtime.current_head(self.root) != head:
             raise Refusal("HEAD or checkout changed during local checks and review")
