@@ -65,6 +65,9 @@ class Pin(unittest.TestCase):
         upsert_repo(self.connection, str(self.hub), remote="https://github.com/example/pack.git")
         self.item = create_item(self.connection, kind="task", title="Lane fix", status="in_progress",
                                 repo=str(self.hub))
+        # The branch delivers the item, as a builder's commit does: its trailer names it.
+        git(self.repo, "commit", "-q", "--amend", "-m", f"fix: the lane\n\nCloses: sd:{self.item}")
+        self.head = git(self.repo, "rev-parse", "HEAD")
         self.environ = {"XDG_STATE_HOME": str(self.tmp / "state"), "HOME": str(self.tmp)}
         self.calls: list[tuple] = []
         self.record_for: tuple[str, int] | None = None  # what the fake refresh writes; None writes nothing
@@ -276,6 +279,15 @@ class Pin(unittest.TestCase):
                            repo=str(self.hub))
         self.enqueue(lead, "pending", 1, closes=(self.item,))
         self.assertIn(f"--item {lead}", self.refused(f"bundle lead sd:{lead}").workflow["next_action"])
+        self.assertEqual(self.calls, [])
+
+    def test_an_item_the_branch_does_not_name_refuses_before_any_check_or_pin(self):
+        """A mistyped item with no lane entry: no commit of the branch names it, so its pin would never return."""
+        other = create_item(self.connection, kind="task", title="Unrelated", status="in_progress",
+                            repo=str(self.hub))
+        self.connection.commit()
+        self.item = other
+        self.assertIn("nothing moved", str(self.refused(f"names sd:{other}")))
         self.assertEqual(self.calls, [])
 
     def test_an_item_queued_on_another_branch_refuses_before_any_check_or_pin(self):

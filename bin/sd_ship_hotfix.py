@@ -188,6 +188,16 @@ def refuse_foreign(connection: Any, item: int, pack: pathlib.Path) -> None:
                      f"not {pack}; nothing moved", "Name the pack's item the branch delivers.")
 
 
+def refuse_undelivered(root: pathlib.Path, pack: pathlib.Path, head: str, item: Any) -> None:
+    """Refuse unless a commit the pin adds to the hub names the item in a `Closes:` or `Refs:` trailer: the item's
+    lane entry returns the pin, so an item the branch does not deliver (a mistyped id) would keep it forever."""
+    running = sd_lib.git_output(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], pack)
+    said = None if running is None else sd_lib.git_output(["log", "--format=%B", f"{running}..{head}"], root)
+    if said is None or not re.search(rf"^(?:Closes|Refs):.*\bsd:{item}\b", said, re.M):
+        raise refuse(f"no commit of {head[:12]} past the hub's commit names sd:{item} in a Closes: or Refs: trailer; "
+                     "nothing moved", "Name the item the branch's commits close.")
+
+
 def refuse_lane(connection: Any, item: int, repository: str, branch: str) -> None:
     """Refuse unless the item's newest lane entry leaves a pin standing and leading the queue.
 
@@ -360,6 +370,7 @@ def pin(connection: Any, item: Any, database: pathlib.Path, environ: Mapping[str
                      "Run it as a user the system names.") from None
     root, pack, repository, branch, head = pin_subject(connection)
     refuse_unmarkable(connection, item, head, who, pack, repository, branch)
+    refuse_undelivered(root, pack, head, item)
     why, summary = pin_prerequisites(connection, root, pack, repository, branch, head, database)
     refuse_unmarkable(connection, item, head, who, pack, repository, branch)  # the gate may have run for long: the item is read again
     pushed, said = push_pin_head(root, branch, head)
