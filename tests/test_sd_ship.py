@@ -2573,10 +2573,12 @@ roles:
         mirror = self.directory / "mirror/repo.git"
         _git(self.directory, "clone", "-q", "--bare", str(self.remote.path), str(mirror))
         _git(self.root, "config", "remote.fork.pushurl", fork_url)
-        for rule in ("pushInsteadOf", "insteadOf"):
-            with self.subTest(rule=rule):
+        # An empty prefix matches every URL, as git reads it (sd:12074 review round 3).
+        for rule, prefix in (("pushInsteadOf", "https://github.com/operator/"),
+                             ("insteadOf", "https://github.com/operator/"), ("pushInsteadOf", "")):
+            with self.subTest(rule=rule, prefix=prefix):
                 key = f"url.{mirror.parent}/.{rule}"
-                _git(self.root, "config", key, "https://github.com/operator/")
+                _git(self.root, "config", key, prefix)
                 with self.assertRaises(ship.Refusal) as caught:
                     self.prepare()
                 _git(self.root, "config", "--unset-all", key)

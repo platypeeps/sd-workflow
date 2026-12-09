@@ -1407,7 +1407,8 @@ class Ship(SharedReview):
                           "to the fork goes is unknown; nothing was pushed", code="fork_remote", boundary="runtime",
                           state="retryable_failure", next_action="Check `git config --list`, then prepare again.")
         rules = [entry.partition("\n") for entry in read.stdout.split("\0") if entry]
-        hit = [key for key, _, prefix in rules if prefix and url.startswith(prefix)]
+        # An empty prefix counts: git matches it against every URL (sd:12074 review round 3).
+        hit = [key for key, _, prefix in rules if url.startswith(prefix)]
         if hit:
             raise Refusal(f"git would rewrite the fork's URL {url} ({', '.join(hit)}), so the push would not reach "
                           "the repository GitHub answered for; nothing was pushed", code="fork_remote",
