@@ -15,6 +15,7 @@ The `review` declaration stays the `sd-review` routing; `policy.review` is peopl
 
 from __future__ import annotations
 
+import datetime
 import hashlib
 import json
 import re
@@ -407,40 +408,70 @@ def summary(value: dict | None) -> str:
 DECISIVE = ("APPROVED", "CHANGES_REQUESTED", "DISMISSED")
 
 
-def approvals(reviews: list, head: str) -> list[str]:
+def approvals(reviews: list, head: str, bot_order: list[str] | None = None) -> list[str]:
     """The human logins whose latest decisive review approves `head`, sorted (design § Risks).
 
     An approval binds to the commit it was given on (`commit_id`), so a push past it, or a dismissal, no longer
-    counts. A bot is not a human reviewer. `reviews` is GitHub's list, oldest first.
+    counts. A bot is not a human reviewer. `reviews` is GitHub's list, oldest first. Under a `bot_order`, an
+    approval counts only when submitted after the last bot's turn, and none counts while a bot waits (sd:12420).
     """
-    latest: dict[str, dict] = {}
-    for review in reviews:
+    waiting, last = _bot_turns(bot_order or [], reviews, head)
+    if waiting:
+        return []
+    latest: dict[str, tuple[dict, int]] = {}
+    for index, review in enumerate(reviews):
         user = review.get("user") if isinstance(review, dict) else None
         if not isinstance(user, dict):
             continue
         login = user.get("login")
         if (isinstance(login, str) and login and user.get("type") != "Bot" and not login.endswith("[bot]")
                 and review.get("state") in DECISIVE):
-            latest[login] = review
-    return sorted(login for login, review in latest.items()
-                  if review["state"] == "APPROVED" and review.get("commit_id") == head)
+            latest[login] = (review, index)
+    return sorted(login for login, (review, index) in latest.items()
+                  if review["state"] == "APPROVED" and review.get("commit_id") == head
+                  and (last is None or ((turn := _turn(review, index)) is not None and turn > last)))
 
 
 class ConventionRefused(ValueError):
     """A commit message the repository's convention refuses; nothing was committed."""
 
 
-def pending_bot(order: list[str], reviews: list, head: str) -> str | None:
-    """The first bot of `order` with no submitted review of `head`, any state; None once each has one (sd:12016).
+def _turn(review: dict, index: int) -> tuple[datetime.datetime, int] | None:
+    """When GitHub stamped `review` submitted, as an aware instant, with its list position to break a tie of the
+    same second; None when it carries no such time, so it takes no turn (sd:12420)."""
+    stamp = review.get("submitted_at")
+    try:
+        when = datetime.datetime.fromisoformat(stamp) if isinstance(stamp, str) and stamp == stamp.strip() else None
+    except ValueError:
+        return None
+    return (when, index) if when is not None and when.tzinfo is not None else None
 
-    Logins compare case-folded and whole: GitHub logins are case-insensitive. A PENDING review is an
-    unsubmitted draft, so it is no review (sd:12016 review).
+
+def _bot_turns(order: list[str], reviews: list, head: str) -> tuple[str | None, tuple | None]:
+    """The first bot of `order` that has not reviewed `head` in its turn, and the last bot's turn (sd:12420).
+
+    A bot's turn is its earliest submitted review of `head` after the turn of the bot before it, so each
+    reviews after the one it follows. Logins compare case-folded and whole: GitHub logins are case-insensitive.
+    A PENDING review is an unsubmitted draft, so it is no review (sd:12016 review).
     """
-    seen = {str(review["user"]["login"]).lower() for review in reviews
-            if isinstance(review, dict) and isinstance(review.get("user"), dict)
-            and isinstance(review["user"].get("login"), str) and review.get("commit_id") == head
-            and review.get("state") != "PENDING"}
-    return next((bot for bot in order if bot.lower() not in seen), None)
+    last = None
+    for bot in order:
+        turns = [turn for index, review in enumerate(reviews)
+                 if isinstance(review, dict) and isinstance(review.get("user"), dict)
+                 and isinstance(review["user"].get("login"), str)
+                 and review["user"]["login"].lower() == bot.lower() and review.get("commit_id") == head
+                 and review.get("state") != "PENDING" and (turn := _turn(review, index)) is not None
+                 and (last is None or turn > last)]
+        if not turns:
+            return bot, last
+        last = min(turns)
+    return None, last
+
+
+def pending_bot(order: list[str], reviews: list, head: str) -> str | None:
+    """The first bot of `order` with no submitted review of `head` in its turn, after the bot before it; None
+    once each has one (sd:12016, sd:12420)."""
+    return _bot_turns(order, reviews, head)[0]
 
 
 def cla_passed(runs: list, statuses: list, head: str) -> bool:

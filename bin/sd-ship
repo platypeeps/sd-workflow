@@ -746,8 +746,8 @@ def bot_order_hold(policy, order: list, reviews: list, head: str) -> None:
     """Refuse while a bot in the policy's order has not reviewed `head`: each reviews before any human counts."""
     waiting = policy.pending_bot(order, reviews, head)
     if waiting:
-        raise Refusal(f"this repository's policy waits on {waiting} to review {head[:12]}, in the order "
-                      f"{', '.join(order)}", code="bot_review_pending", boundary="ci",
+        raise Refusal(f"this repository's policy waits on {waiting} to review {head[:12]} after the bot "
+                      f"before it, in the order {', '.join(order)}", code="bot_review_pending", boundary="ci",
                       state="retryable_failure",
                       next_action=f"Wait for {waiting} to review this head, then retry merge.")
 
@@ -3727,10 +3727,11 @@ class Ship(SharedReview):
         bot_order_hold(policy, order, reviews, head)
         if not (declared or required):
             return
-        approved = policy.approvals(reviews, head)
+        approved = policy.approvals(reviews, head, order)
         decided = ""
         if declared > len(approved):
             rule, need = "this repository's policy", declared
+            decided = "".join(f" after {bot}" for bot in order[-1:])  # count only after the last bot (sd:12420)
             named = [str(name) for name in held["review"].get("reviewers") or []]
         else:
             if not required:
@@ -3749,8 +3750,8 @@ class Ship(SharedReview):
         who = ", ".join(named) or \
             "a reviewer on the pull request (GitHub requested none: CODEOWNERS names no owner of this change)"
         raise Refusal(f"waits on review: {rule} requires {need} human approval{'s' if need > 1 else ''} of "
-                      f"{head[:12]}; {len(approved)} approve it{': ' + ', '.join(approved) if approved else ''}"
-                      f"{decided}",
+                      f"{head[:12]}; {len(approved)} approve it{decided}"
+                      f"{': ' + ', '.join(approved) if approved else ''}",
                       code="approval_required", state="operator_decision", details={"reviewers": named},
                       next_action=f"Ask {who} to approve the pull request at this head, then retry merge.")
 

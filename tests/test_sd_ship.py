@@ -2449,7 +2449,37 @@ roles:
         self.assertEqual(caught.exception.workflow["blocker"]["code"], "bot_review_pending")
         self.assertNotEqual(self.remote.pull(1).state, "MERGED")
         self.double.review_payload["reviews"].append(
-            {**review, "user": {"login": "linter[bot]", "type": "Bot"}, "commit_id": head})
+            {**review, "user": {"login": "linter[bot]", "type": "Bot"}, "commit_id": head,
+             "submitted_at": "2026-09-19T20:01:00Z"})
+        # sd:12420: scanner reviewed before linter, out of turn, so the merge waits on scanner again.
+        with patch.object(ship.time, "sleep"), self.assertRaisesRegex(ship.Refusal, r"scanner\[bot\]"):
+            self.merge()
+        self.assertNotEqual(self.remote.pull(1).state, "MERGED")
+        self.double.review_payload["reviews"].append(
+            {**review, "user": {"login": "scanner[bot]", "type": "Bot"}, "commit_id": head,
+             "submitted_at": "2026-09-19T20:02:00Z"})
+        with patch.object(ship.time, "sleep"):
+            self.assertEqual(self.merge()["phase"], "merged")
+
+    def test_a_human_approval_before_the_last_bot_holds_the_merge(self):
+        """sd:12420. Under review.bot_order, review.human counts only approvals submitted after the last
+        bot's review of the head: one given before the bots reviewed holds the merge."""
+        set_declaration(self.connection, str(self.operator), "policy",
+                        {"review": {"bot_order": ["linter[bot]"], "human": 1}})
+        self.prepare()
+        head = _git(self.root, "rev-parse", "HEAD")
+        review = {"state": "APPROVED", "body": "", "commit_id": head}
+        self.double.review_payload["reviews"] = [
+            {**review, "user": {"login": "reviewer-a", "type": "User"}, "submitted_at": "2026-09-19T19:00:00Z"},
+            {**review, "state": "COMMENTED", "user": {"login": "linter[bot]", "type": "Bot"},
+             "submitted_at": "2026-09-19T20:00:00Z"}]
+        with patch.object(ship.time, "sleep"), self.assertRaisesRegex(
+                ship.Refusal, r"0 approve it after linter\[bot\]") as caught:
+            self.merge()
+        self.assertEqual(caught.exception.workflow["blocker"]["code"], "approval_required")
+        self.assertNotEqual(self.remote.pull(1).state, "MERGED")
+        self.double.review_payload["reviews"].append(
+            {**review, "user": {"login": "reviewer-a", "type": "User"}, "submitted_at": "2026-09-19T20:05:00Z"})
         with patch.object(ship.time, "sleep"):
             self.assertEqual(self.merge()["phase"], "merged")
 
