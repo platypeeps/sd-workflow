@@ -31,6 +31,14 @@ def restore_pending(database: Path) -> bool:
     return (database.parent / "runner-restore-intent.json").exists()
 
 
+#: The columns migrations added to `runner_run` after its journal format,
+#: which a record written before each lacks and reads as NULL: 018's
+#: `detached_from` (sd:2581) and 042's build columns (pack sd:6093). A runner
+#: run never writes the build columns, so its row holds NULL in each too.
+LATER_COLUMNS = ("detached_from", "step", "heartbeat_at", "model", "session_id",
+                 "log_path", "builder_pgid", "builder_start", "review_round", "final", "doubts")
+
+
 def canonical(record: dict) -> dict:
     """The record with `repo` in the form migration 014 gives the row (sd:1447).
 
@@ -45,6 +53,10 @@ def canonical(record: dict) -> dict:
     compared without `$HOME`, is kept as it is.
     """
     record = current(record)
+    missing = [name for name in LATER_COLUMNS if name not in record]
+    if missing:
+        # Written before the migration that added the column: 018 or 042.
+        record = {**record, **dict.fromkeys(missing)}
     repo = record.get("repo")
     try:
         keyed = paths.home_relative(repo) if isinstance(repo, str) else repo
@@ -306,7 +318,8 @@ def refresh_released(database: Path) -> int:
     """Rewrite each released run's journal file still in an old shape as `canonical` reads it; how many it wrote
     (sd:12283, ruling on sd:12175).
 
-    A file from before migration 014 (an absolute repository path) or a rename keeps that shape for ever: no runner writes a released run again. Every reader already compares
+    A file from before migration 014, 018 or 042 (an absolute repository path, a missing later column) or a
+    rename keeps that shape for ever: no runner writes a released run again. Every reader already compares
     `canonical`, so the rewrite changes no answer and leaves no reader for the old shape. An open run's file
     waits for its runner's next `persist`; one that does not read, or a restore under way, is left as it is.
 

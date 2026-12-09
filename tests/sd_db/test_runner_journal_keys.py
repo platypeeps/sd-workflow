@@ -17,7 +17,7 @@ import uuid
 from pathlib import Path
 from unittest import mock
 
-from sd_db import old_shapes, runner_journal
+from sd_db import runner_journal
 from sd_db.database import connect
 from sd_db.errors import BackupError
 from sd_db.migrate import initialise
@@ -40,7 +40,7 @@ def write_raw(database: Path, record: dict) -> Path:
 
 
 #: The columns a record written after migration 042 carries beyond its first shape, each NULL.
-LATER = dict.fromkeys(old_shapes.LATER_COLUMNS)
+LATER = dict.fromkeys(runner_journal.LATER_COLUMNS)
 
 
 class Canonical(unittest.TestCase):
@@ -70,12 +70,17 @@ class Canonical(unittest.TestCase):
         with mock.patch.dict(os.environ, {"HOME": ""}):
             self.assertIs(runner_journal.canonical(record), record)
 
-    def test_a_record_written_before_migration_018_or_042_is_read_as_written(self):
-        """Clean break 2 (sd:12176): no reader fills the columns 018 and 042 added; the nightly prune
-        rewrote each released file (sd:12283), so a record that lacks one differs from its row."""
-        for record in ({"id": "a", "repo": "~/repos/x"}, {"id": "a", "repo": "~/repos/x", "detached_from": None}):
-            with self.subTest(record=record):
-                self.assertEqual(runner_journal.canonical(record), record)
+    def test_a_record_written_before_migration_018_reads_detached_from_as_null(self):
+        """sd:2581: 018 added the column, so every older journal lacks the field and still matches its row."""
+        record = {"id": "a", "repo": "~/repos/x"}
+        self.assertEqual(runner_journal.canonical(record), {**record, **LATER})
+        self.assertNotIn("detached_from", record, "the argument is not changed")
+
+    def test_a_record_written_before_migration_042_reads_the_build_columns_as_null(self):
+        """pack sd:6093: 042 added the build columns, and a runner run holds NULL in each; its journal still matches."""
+        record = {"id": "a", "repo": "~/repos/x", "detached_from": None}
+        self.assertEqual(runner_journal.canonical(record), {**record, **LATER})
+        self.assertNotIn("step", record, "the argument is not changed")
 
 
 class BackupCheck(unittest.TestCase):
@@ -147,19 +152,42 @@ class BackupCheck(unittest.TestCase):
                 with self.assertRaisesRegex(BackupError, "differs from the backup journal"):
                     backup._check_runner_records(self.db, self.database.parent)
 
-    def test_a_journal_written_before_018_or_042_no_longer_matches_its_row(self):
-        """Clean break 2 (sd:12176): a record without the columns 018 or 042 added is not read as NULL in
-        each; the nightly check and a restore name it, and a person reconciles it."""
+    def test_a_restore_reads_a_pre_018_saved_journal_as_the_live_one_at_its_version(self):
+        """sd:2581: 018 added `detached_from`; a live rewrite at the same version carries it, the backup's copy does not."""
         def envelope(record: dict) -> bytes:
             body = json.dumps(record, sort_keys=True, separators=(",", ":")).encode()
             return json.dumps({"record": record, "sha256": hashlib.sha256(body).hexdigest()}).encode()
         old = {name: value for name, value in self.row.items() if name != "detached_from"}
         name = f"{self.ident}.json"
+        backup._compatible_runner_records({name: envelope(old)}, {name: envelope(self.row)})
         with self.assertRaisesRegex(BackupError, "conflicts with live evidence"):
-            backup._compatible_runner_records({name: envelope(old)}, {name: envelope(self.row)})
-        write_raw(self.database, {name: value for name, value in self.row.items() if name != "step"})
+            backup._compatible_runner_records({name: envelope({**old, "detail": "other"})}, {name: envelope(self.row)})
+
+    def test_a_journal_written_before_042_still_matches_its_row(self):
+        """pack sd:6093: 042 added the build columns, NULL on a runner run; the nightly check still passes."""
+        old = {name: value for name, value in self.row.items() if name not in runner_journal.LATER_COLUMNS[1:]}
+        write_raw(self.database, old)
+        backup._check_runner_records(self.db, self.database.parent)
         with self.assertRaisesRegex(BackupError, "differs from the backup journal"):
+            write_raw(self.database, {**old, "detail": "other"})
             backup._check_runner_records(self.db, self.database.parent)
+
+    def test_a_retained_backup_restores_after_the_prune_rewrote_the_live_journal(self):
+        """Lane review of build/sd-3366: a backup taken before the nightly prune holds a journal from
+        before 018 or 042; the prune rewrote the live file in today's shape at the same version. The
+        restore, its check and a recovery still read the saved copy, so the 018/042 fill stays until
+        no retained backup holds such a file (sd:12177)."""
+        def envelope(record: dict) -> bytes:
+            body = json.dumps(record, sort_keys=True, separators=(",", ":")).encode()
+            return json.dumps({"record": record, "sha256": hashlib.sha256(body).hexdigest()}).encode()
+        name = f"{self.ident}.json"
+        for missing in ("detached_from", "step"):
+            with self.subTest(missing=missing):
+                old = {key: value for key, value in self.row.items() if key != missing}
+                backup._compatible_runner_records({name: envelope(old)}, {name: envelope(self.row)})
+                write_raw(self.database, old)
+                backup._check_runner_records(self.db, self.database.parent)
+                self.assertEqual(runner_journal.canonical(old), self.row)
 
     def test_the_prune_rewrites_a_released_runs_old_journal_in_todays_shape(self):
         """sd:12283 (ruling on sd:12175): a file from before 014, 018 or 042 is rewritten as the reader
@@ -167,8 +195,8 @@ class BackupCheck(unittest.TestCase):
         passes. An open run's file waits for its runner's own write; a second pass writes nothing."""
         self.db.execute("UPDATE runner_run SET released_at=? WHERE id=?", (STAMP, self.ident))
         row = dict(self.db.execute("SELECT * FROM runner_run WHERE id=?", (self.ident,)).fetchone())
-        old = {**row, "repo": str(self.home / "repos" / "x")}
-        path = write_raw(self.database, old)
+        old = {name: value for name, value in row.items() if name not in runner_journal.LATER_COLUMNS}
+        path = write_raw(self.database, {**old, "repo": str(self.home / "repos" / "x")})
         open_ = {**old, "id": uuid.uuid4().hex, "released_at": None}
         kept = write_raw(self.database, open_).read_bytes()
         self.assertEqual(runner_journal.refresh_released(self.database), 1)
@@ -186,7 +214,8 @@ class BackupCheck(unittest.TestCase):
         check validates, and the next refresh finishes the rewrite."""
         self.db.execute("UPDATE runner_run SET released_at=? WHERE id=?", (STAMP, self.ident))
         row = dict(self.db.execute("SELECT * FROM runner_run WHERE id=?", (self.ident,)).fetchone())
-        path = write_raw(self.database, {**row, "repo": str(self.home / "repos" / "x")})
+        old = {name: value for name, value in row.items() if name not in runner_journal.LATER_COLUMNS}
+        path = write_raw(self.database, old)
         before = path.read_bytes()
         with mock.patch.object(runner_journal.os, "replace", side_effect=KeyboardInterrupt):
             with self.assertRaises(KeyboardInterrupt):

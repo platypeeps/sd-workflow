@@ -205,7 +205,7 @@ class Counts(unittest.TestCase):
     def test_journal_records_count_a_file_before_018_or_014_and_one_that_does_not_read(self):
         journal = self.path.parent / "runner-journal"
         journal.mkdir()
-        from sd_db.old_shapes import LATER_COLUMNS
+        from sd_db.runner_journal import LATER_COLUMNS
         current = dict.fromkeys(LATER_COLUMNS)
         (journal / ("a" * 32 + ".json")).write_text(json.dumps({"record": {**current, "repo": "~/r"}}))
         (journal / ("b" * 32 + ".json")).write_text(json.dumps({"record": {"repo": "~/r"}}))

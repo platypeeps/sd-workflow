@@ -22,11 +22,6 @@ _NEWEST_RECEIPT = (
     "AND json_valid(receipt.body) AND receipt.id = (SELECT MAX(newest.id) FROM state AS newest "
     "WHERE newest.kind = 'checkpoint' AND newest.key = receipt.key)")
 
-#: The columns migrations added to `runner_run` after its journal format: 018's `detached_from`
-#: (sd:2581) and 042's build columns (pack sd:6093). No reader fills them since sd:12176.
-LATER_COLUMNS = ("detached_from", "step", "heartbeat_at", "model", "session_id",
-                 "log_path", "builder_pgid", "builder_start", "review_round", "final", "doubts")
-
 #: When sd:10008 landed (#1978): a review request stored before it binds the old aggregate shape.
 SD_10008_LANDED = "2026-11-23T15:42:05+00:00"
 
@@ -88,7 +83,7 @@ def journal_records(database: Path) -> int:
     or names its repository by an absolute path under this home (pre-014). A file that does
     not read counts too: no reader can say it is current."""
     from . import paths
-    from .runner_journal import directory
+    from .runner_journal import LATER_COLUMNS, directory
 
     root = directory(Path(database))
     if not root.is_dir():

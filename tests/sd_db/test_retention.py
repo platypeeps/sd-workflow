@@ -894,17 +894,16 @@ class TheCheckpointRows(PruneCase):
 @hub_only
 class TheRunnerJournal(PruneCase):
     def test_the_prune_rewrites_an_old_released_journal_and_counts_it(self):
-        """sd:12283: a released run's journal written before a column rename (051's `assignment`) takes
-        today's shape; the next backup passes."""
+        """sd:12283: a released run's journal written before 042 takes today's shape; the next backup passes."""
         ident, _ = self.kept_worktree()
         path = runner_journal.directory(self.state / "sd.db") / f"{ident}.json"
-        current = json.loads(path.read_text())["record"]
-        record = {("assignment" if name == "build" else name): value for name, value in current.items()}
+        record = {name: value for name, value in json.loads(path.read_text())["record"].items()
+                  if name not in runner_journal.LATER_COLUMNS}
         body = json.dumps(record, sort_keys=True, separators=(",", ":")).encode()
         path.write_text(json.dumps({"record": record, "sha256": hashlib.sha256(body).hexdigest()}) + "\n")
         pruned = prune(self.db, self.backup(), now=NOW)
         self.assertEqual(pruned.counts["journals"], 1)
-        self.assertEqual(json.loads(path.read_text())["record"], current)
+        self.assertTrue(set(runner_journal.LATER_COLUMNS) <= set(json.loads(path.read_text())["record"]))
         self.assertTrue(passed(self.db, run(home=self.home, when=NOW + timedelta(hours=1))))
 
 
