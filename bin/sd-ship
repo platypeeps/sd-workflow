@@ -2095,6 +2095,8 @@ class Ship(SharedReview):
         blocker open (`lane_blockers_ruled`). The passes go under `superseded_reviews` and
         still count against the cap, as a restart's do. The same head, or a
         lead pass the lane's history already passed, leaves the history alone.
+        At the cap, `lead_history_restored` puts them back for an explicit
+        `--additional-review-for` (sd:12722).
         """
         passes = self.history.native(self.state)
         if not passes or self.history.requires_continuation(self.state):
@@ -2362,7 +2364,11 @@ class Ship(SharedReview):
         commit_paths(self.root, self.args)
         head = current_head(self.root)
         self.refuse_unruled_lead(head)  # before a catch-up moves the head it blocked (sd:12331)
-        self.additional_request(head, list(self.state.get("passes") or []))
+        undo = self.lead_history_restored()  # in memory only: a refused request leaves the clearance (sd:12722)
+        try:
+            self.additional_request(head, list(self.state.get("passes") or []))
+        finally:
+            undo()
         metadata = self.api.api(self.api.prefix)
         base = self.base_branch(metadata)
         if not base or self.branch in (base, metadata.get("default_branch")):
