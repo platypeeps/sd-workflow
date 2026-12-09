@@ -1502,6 +1502,12 @@ def drop_writes(connection, plan: dict, *, who: str, note: str, left: str) -> li
                      "item parked; Unpark it, then Build it")
             elif lifted and row["id"] != plan["item"]:
                 park(connection, row["id"], ("ready",), stamp)
+            # Its blocked row leaves the bundle with it: left, a stale blocked build showed in today.builds for
+            # an item set aside ready (sd:12977).
+            connection.execute("UPDATE build SET status = 'cancelled', ended = ?, result = ? WHERE item = ? "
+                               "AND (id = ? OR parent = ?) AND scope = ? AND status = 'blocked'",
+                               (stamp, f"{ALONE}{who}: {DROPPED}{plan['run']}", row["id"], plan["lead"],
+                                plan["lead"], SCOPE))
             set_item_fields(connection, row["id"], branch=None)
         # A done lead leaves its bundle and nothing more: there is nothing left to build (pack sd:9863).
         if _done(items, plan["item"]):
