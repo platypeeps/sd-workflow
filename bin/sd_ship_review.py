@@ -401,6 +401,17 @@ def passing_lead(connection: Any, record: Any) -> bool:
     return isinstance(record, dict) and (record.get("status") in PASSING_LEAD_REVIEWS or lead_ruled(connection, record))
 
 
+def held_back(report: Any) -> list[dict]:
+    """sd:12672. Each finding of `report` that `sd-review` held back as advisory for repeating a rebutted or
+    ruled blocker (`HELD_NOTES`): a pass holding one rests on that ruling, which judged its tree alone."""
+    sd_lib.import_sd_db()
+    from sd_db.build_run import HELD_NOTES  # noqa: PLC0415
+
+    findings = report.get("findings") if isinstance(report, dict) else None
+    return [row for row in findings if isinstance(row, dict) and isinstance(row.get("summary"), str)
+            and row["summary"].rstrip().endswith(HELD_NOTES)] if isinstance(findings, list) else []
+
+
 def lead_review(connection: Any, root: pathlib.Path, repository: str, branch: str, head: str, base: str,
                 binding: dict | None, *, hot: bool = False) -> tuple[dict | None, str]:
     """sd:5988. The passing `sd-review --scope branch` pass recorded for `branch` that covers `head`, and why.
@@ -433,6 +444,8 @@ def lead_review(connection: Any, root: pathlib.Path, repository: str, branch: st
         return None, "it blocks, and a ruling answers not every blocker"
     if record.get("status") == "blocking":  # every blocker ruled (sd:11501): its rulings judged that tree alone
         record = {**record, "status": "ruled", "head_only": True}
+    elif record.get("held") != []:  # sd:12672: `sd-review` keeps each held-back repeat as `held`; none said is unknown
+        record = {**record, "head_only": True}
     if binding is None or not sd_lib.same_review_binding(record.get("binding"), binding):
         return None, "the review tools or policy changed since, or do not read"
     if record.get("copilot_automatic") is not False:
@@ -802,22 +815,38 @@ class SharedReview:
     def carry_of(self, reviewed: str, head: str, report: dict, blocked: bool) -> tuple[dict | None, list[str]]:
         """The carry from `reviewed` to `head`, and the files a ruled pass's blockers cite, or None.
 
-        A ruled pass keeps its narrow carry behind the cited files and the rulings' fence. A hotfix widens
+        A ruled pass keeps its narrow carry behind the cited files, the rulings' fence and a caller check
+        (`names_any`, sd:12672): the directory fence stops a caller beside the branch alone. A clean or
+        advisory pass that rests on a ruling (`ruled_rows`) is held the same way. A hotfix widens
         it too (sd:12869): the directory fence gives way to a caller check, so the merge must still leave
         every cited file alone and no file it changes may name one (`names_any`): such a caller can make
         a rebutted blocker reachable. The rulings' tests still run at `head` (`carried_clearance`), and
         Off lapses the carry (`drop_lapsed_hotfix_carry`)."""
         hot = self.hot()
         carried = carry_forward(self.root, reviewed, head, f"refs/remotes/origin/{self.state['base']}", hot=hot)
+        if carried is None:
+            return None, []
         # sd:13044: a carried row keeps the files the finding first ruled cited, which this report may drop.
-        cited = untouched_citations(self.root, {**report, "findings": [
-            *(report.get("findings") or []), *sd_ship_dispositions.kept_citations(self)]},
-            carried["from"], head) if carried and blocked else []
-        if carried is None or not (cited is None or (blocked and self.ruling_fenced(carried["from"], head))):
-            return carried, cited or []
+        ruled = {**report, "findings": [*(report.get("findings") or []), *sd_ship_dispositions.kept_citations(self)]} \
+            if blocked else {"findings": self.ruled_rows(report)}
+        if not ruled.get("findings"):
+            return carried, []
+        # sd:12672: the directory fence stops a caller beside the branch alone; one elsewhere is read by name.
+        cited = untouched_citations(self.root, ruled, carried["from"], head)
+        if cited is not None and not self.ruling_fenced(carried["from"], head) \
+                and not self.caller_brought(carried["from"], head, cited):
+            return carried, cited
         if not hot or cited is None or self.caller_brought(carried["from"], head, cited):
             return None, []
         return {**carried, "patch_id": None, "hotfix": True}, cited
+
+    def ruled_rows(self, report: dict) -> list[dict]:
+        """sd:12672. The findings a clean or advisory pass rests on a ruling for, as blockers: each one
+        `sd-review` held back as a rebutted repeat (`held_back`), and each row the last accepted
+        rebuttal of an earlier pass answered, as `carried` drops such a prior blocker unseen."""
+        last = sd_ship_dispositions.last_rebuttals(self)
+        answered = [row["raw_finding"] for row in (last[1] if last else []) if isinstance(row.get("raw_finding"), dict)]
+        return [dict(row, disposition="blocking") for row in (*held_back(report), *answered)]
 
     def caller_brought(self, reviewed: str, head: str, cited: list[str]) -> bool:
         """Whether a file `reviewed..head` changes names a cited file, at either head (`names_any`); a diff
