@@ -3414,9 +3414,9 @@ def unrecorded_reason(result: dict[str, Any], head: str, current: str, branch: s
 
 
 def _blockers(result: dict[str, Any]) -> dict[str, Any]:
-    """A blocking review's blockers, which `sd-ship adjudicate` answers (sd:10926); nothing for another status."""
-    rows = [row for row in result.get("findings") or () if isinstance(row, dict) and row.get("disposition") == "blocking"]
-    return {"findings": rows} if result.get("status") == "blocking" else {}
+    """A blocking review's blockers, which `sd-ship adjudicate` answers (sd:10926); else each repeat it held back (sd:12672)."""
+    rows = [row for row in result.get("findings") or () if isinstance(row, dict) and (row.get("disposition") == "blocking" if result.get("status") == "blocking" else str(row.get("summary") or "").rstrip().endswith((REPEAT_NOTE, RULED_NOTE)))]
+    return {"findings" if result.get("status") == "blocking" else "held": rows}  # `held` always: no list reads as unknown
 
 
 def record_lead_review(root: pathlib.Path, args: argparse.Namespace, result: dict[str, Any],
