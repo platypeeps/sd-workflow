@@ -1859,10 +1859,11 @@ class ThePages(unittest.TestCase):
         overview, state, other = (text.index(mark) for mark in ('data-place-view="overview"', 'id="state"', 'data-place-view="tasks"'))
         self.assertLess(overview, state)
         self.assertLess(state, other)
-        # sd:11195: HOA's /api/hoa feeds every view (its footer, Data sources, sits under each), so its #state is
-        # outside them all, before the first.
+        # sd:11624: HOA's Overview holds its #state again, as before sd:11195.
         text = (STATIC.parent / "hoa.html").read_text(encoding="utf-8")
-        self.assertLess(text.index('id="state"'), text.index('data-place-view="now"'))
+        overview, state, other = (text.index(mark) for mark in ('data-place-view="overview"', 'id="state"', 'data-place-view="tasks"'))
+        self.assertLess(overview, state)
+        self.assertLess(state, other)
 
 
 class Votes(Fixture):
