@@ -3990,7 +3990,8 @@ class Ship(SharedReview):
                            remote_state=pull.get("state"), receipt=self.receipt_view())
 
     def drop_closed(self) -> bool:
-        """Drop an idle old-shape item receipt once every pull request from its branch is closed for good (sd:12323).
+        """Drop an idle old-shape item receipt once every pull request from its branch is closed for good (sd:12323),
+        or none exists: one with a pass and no pull request (sd:13020).
 
         Clean break 2 deletes the readers such a receipt needs. Reconcile
         runs this under the ship lock on its writer; observe stays read-only
@@ -4013,7 +4014,7 @@ class Ship(SharedReview):
                 or self.state.get("train_commit")):
             return False
         reference = self.state.get("pull_request") or self.state.get("opened_pull_request")
-        if not reference or not self.key.startswith("ship:") or not self.store.old_shape(self.state):
+        if not self.key.startswith("ship:") or not self.store.old_shape(self.state):
             return False
         cutoff = datetime.now(timezone.utc) - retention.STALE_KEY_AGE
 
@@ -4028,9 +4029,12 @@ class Ship(SharedReview):
                 return False
             return closed is not None and closed.tzinfo is not None and closed < cutoff
 
-        pull = self.api.pull(reference["number"])
-        if str(pull.get("html_url", "")).lower() != reference["url"] or not gone(pull):
-            return False
+        # No reference: a prepare saved a pass, then its push or create failed (sd:13020). The branch's
+        # list below still finds a pull request a create opened before it could record one.
+        if reference:
+            pull = self.api.pull(reference["number"])
+            if str(pull.get("html_url", "")).lower() != reference["url"] or not gone(pull):
+                return False
         # Every state, not only open: a replacement closed this month can still reopen (triage 2026-12-07).
         pulls = self.api.pages(f"{self.api.prefix}/pulls?state=all&head={quote_branch(self.repository, self.branch)}")
         if not all(gone(other) for other in pulls):

@@ -5717,6 +5717,30 @@ roles:
         self.assertEqual(self.connection.execute("SELECT COUNT(*) FROM state WHERE key = ?", (key,)).fetchone()[0], 0)
         self.assertEqual(self.cli("reconcile").returncode, 3, "a second reconcile finds no receipt")
 
+    def test_reconcile_drops_an_idle_old_shape_receipt_with_a_pass_and_no_pull_request(self):
+        """sd:13020: a prepare that saved a review pass and then failed its push leaves an old-shape receipt
+        with no pull-request reference; the nightly prune keeps it for the pass, so reconcile drops it once
+        it sat `STALE_KEY_AGE` and every pull request from its branch reads closed that long, or none
+        exists. One open or closed this month keeps it."""
+        self.prepare()
+        key = self.operation("reconcile").key
+        revision, state = receipts.read(self.connection, key)
+        unsent = {name: value for name, value in state.items()
+                  if name not in ("pull_request", "opened_pull_request", "create_dispatched")}
+        self.assertTrue(unsent.get("passes"), "the receipt holds a review pass")
+        receipts.save(self.connection, key, revision,
+                      {**unsent, "phase": "reviewed", "binding_manifest": {"schema": 1}})
+        self.connection.execute("UPDATE state SET timestamp = '2026-01-01T00:00:00+00:00' WHERE key = ?", (key,))
+        self.connection.commit()
+        today = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+        stray = self.remote.pull(1)
+        for shown, closed_at in (("OPEN", None), ("CLOSED", today)):
+            stray.state, stray.closed_at = shown, closed_at
+            self.assertFalse(self.operation("reconcile").drop_closed(), f"a {shown} pull request keeps it")
+        stray.state, stray.closed_at = "CLOSED", "2026-01-01T00:00:00Z"
+        self.assertTrue(self.operation("reconcile").drop_closed(), "a pass with no pull request goes")
+        self.assertEqual(self.connection.execute("SELECT COUNT(*) FROM state WHERE key = ?", (key,)).fetchone()[0], 0)
+
     def test_only_the_reconcile_verb_drops_a_receipt_with_no_merge_in_flight(self):
         """Review of build/sd-3206 (bin/sd-ship:3876): prepare and merge call `reconcile()` to record a merge,
         and a merge dispatched or a train joined is in flight, so none of them drops a receipt: only the
