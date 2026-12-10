@@ -128,10 +128,12 @@ def plan(connection, items: list[int], *, now: str, sessions=None, gate=None) ->
     (pack sd:7933).
     """
     taken, refused = [], []
+    # The press's rides too: a written design selected with the code that waits on it (review of build/sd-3300).
+    riding = build._pressed_rides(connection, items)
     for item in items:
         try:
             # The Build's own check, so the dialog never disagrees with it; a build's park reads as the press lifts it.
-            taken.append(build._item(connection, item, lift=True))
+            taken.append(build._item(connection, item, riding=riding, lift=True))
         except build.BuildRefused as refusal:
             refused.append({"id": item, "why": str(refusal)})
     revisions = reads.revisions(connection, [row["id"] for row in taken]) if taken else {}

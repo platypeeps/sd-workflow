@@ -1010,7 +1010,9 @@ def from_build(root: pathlib.Path, build_id: int, environ: dict[str, str],
         # A pass, or a blocking review whose every blocker is ruled (sd:11501), read in this one snapshot.
         return run, lead, sd_ship_review.passing_lead(connection, lead)
     run, lead, passing = on_hub(queue, newest_run, write=False)
-    if run.get("outcome") is None:
+    # An open run at `enqueued` already handed its branch to the lane; an entry the lane skipped or failed
+    # leaves it there until a tick reads it, and a live one refuses below (`refuse_live`, sd:12643).
+    if run.get("outcome") is None and run.get("step") != "enqueued":
         raise LaneError(f"build {build_id} has not ended (step {run.get('step')}); its run enqueues it itself, "
                         f"and `sd-ship lane watch --item N` follows it")
     if run.get("repo") is None:
@@ -1418,6 +1420,10 @@ def check_contribution(tree: pathlib.Path, queue: Queue, item: int, body: str, h
     held = (declared or {}).get("contribution") or {}
     if not isinstance(held, dict) or not held:
         return
+    if held.get("via") == "fork":  # the lane pushes to origin; `sd-ship prepare` pushes to the fork (sd:12074)
+        raise LaneError("this repository's policy says to contribute from a fork, and the lane pushes to origin; "
+                        "nothing was queued or pushed: ship it with sd-ship prepare, which pushes to the fork",
+                        code="fork_unsupported")
     ref = on_hub(queue, lambda connection: (connection.execute(
         "SELECT external_id FROM item WHERE id = ?", (item,)).fetchone() or [None])[0], write=False)
     import sd_ship_body  # noqa: PLC0415

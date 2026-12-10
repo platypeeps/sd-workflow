@@ -45,7 +45,7 @@ function sections(S) {
   const row = (k, name) => k.lines ? html`<li class="list" data-key="${k.key}">
     <div class="what"><h3 id="f-${k.key}-h">${name}</h3><p>${k.description}</p></div>
     <div class="control">
-      <textarea class="fld" id="f-${k.key}" data-list="${k.key}" rows="6" placeholder="unset" spellcheck="false" autocapitalize="off" autocomplete="off" aria-labelledby="f-${k.key}-h">${k.value ?? ''}</textarea>
+      <textarea class="fld" id="f-${k.key}" data-list="${k.key}" rows="6" placeholder="unset" spellcheck="false" autocapitalize="off" autocomplete="off" aria-labelledby="f-${k.key}-h">\n${k.value ?? ''}</textarea>
       <div class="act"><button class="btn" type="button" data-save="${k.key}">Save</button>
       <span class="src">${k.problem ? `not read: ${k.problem}` : LIST_SOURCE[k.source] || k.source}</span></div>
       <span class="saved" id="f-${k.key}-out" role="status"></span>
