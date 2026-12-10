@@ -1779,7 +1779,10 @@ class EntryFileCallers(unittest.TestCase):
 
     def test_a_sibling_of_an_entry_file_or_a_go_file_is_a_caller(self) -> None:
         import tempfile
-        with tempfile.TemporaryDirectory() as work:
+
+        from tests.clean_env import clean_environment
+        # A hook's GIT_DIR or GIT_INDEX_FILE would aim the scratch repository at the caller's (lead review).
+        with tempfile.TemporaryDirectory() as work, patch.dict(os.environ, clean_environment(), clear=True):
             root = pathlib.Path(work)
             fixture._git(root, "init", "-q")
             (root / "other.py").write_text("x = 1\n")
