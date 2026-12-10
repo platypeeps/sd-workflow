@@ -252,6 +252,8 @@ def place_requeued(connection: sqlite3.Connection, repository: str, entries: lis
     stays. A slot saved as an index is dropped: a neighbour cancelled while the entry ran left it stale, so one
     set Off goes back by enqueue order among the ordinary entries. An anchor is kept: it names ids, so a
     cancelled neighbour drops out of it, and an operator's move made before the mark holds (sd:13008).
+    An ordinary entry whose mark held goes behind the hot entries that lead: one marked while it ran was placed
+    among the pending ones, which it was not, so its old position put it ahead (sd:13215).
     A read that fails raises."""
     item = entry.get("item")
     row = connection.execute("SELECT fields FROM item WHERE id = ?", (item,)).fetchone() if type(item) is int else None
@@ -259,6 +261,15 @@ def place_requeued(connection: sqlite3.Connection, repository: str, entries: lis
         if type(entry.get(HOTFIX_SLOT)) is not list:
             entry.pop(HOTFIX_SLOT, None)
         place_marked(connection, entries, entry, lane_enqueue_order(connection, repository))
+    elif not entry.get(HOTFIX):
+        rows = _pending_order(entries)
+        slots = [row.get("position") for row in rows]
+        at = rows.index(entry)
+        rows.remove(entry)
+        lead = next((index for index, row in enumerate(rows) if not row.get(HOTFIX)), len(rows))
+        rows.insert(max(at, lead), entry)
+        for row, slot in zip(rows, slots, strict=True):
+            row["position"] = slot
 
 
 def place_unmarked(entries: list[dict[str, Any]], entry: dict[str, Any], order: dict[str, int]) -> None:
