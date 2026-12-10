@@ -57,6 +57,7 @@ from sd_ship_remote import (
     unchecked,
 )
 from sd_ship_review import (
+    DEFERRED,
     HOTFIX_REUSED,
     RAW_CAPTURE_ENV,
     UNRULED_BLOCKERS,
@@ -2162,11 +2163,11 @@ class Ship(SharedReview):
         head, so publication and merge need nothing else. A failed gate spends
         no pass and the next prepare runs it again.
         """
+        skipped = self.dropped_deferral()
         if any(getattr(self.args, name, None) for name in REVIEW_REQUEST_FLAGS):
             return False
         if self.history.native(self.state) and not self.lead_supersedes(head):
             return False
-        skipped = self.state.get("review_skipped") or {}
         if skipped.get("head") == head and (skipped.get("check") or {}).get("status") == "pass":
             if self.lead_skip_holds(skipped, head):  # a lead pass is read again (review of sd:11501)
                 return True
@@ -2177,6 +2178,8 @@ class Ship(SharedReview):
         tiered = self.review_tier(head)
         if tiered["tier"] == "code" and not (tiered := self.lead_reviewed(head, tiered)):
             return False
+        if getattr(self.args, "defer_gate", False):  # sd:13236: the train's tip gate stands in for this one
+            return self.defer_gate(head, tiered)
         base = self.gate_check_base()
         check = adjudicated_check(self.root, head, base, self.database if base else None,
                                   getattr(self.args, "review_timeout", None) or sd_lib.gate_check_seconds(),
@@ -2192,6 +2195,22 @@ class Ship(SharedReview):
                                       "(--review-timeout raises the limit); no review pass was spent.")
         print(f"sd-ship: review skipped: {tiered['tier']} ({tiered['reason']}); the gate passed at {head[:12]}, "
               "no provider called", file=sys.stderr)
+        return True
+
+    def dropped_deferral(self) -> dict:
+        """The receipt's `review_skipped`, emptied first when it is a deferral: one is good for one train only."""
+        skipped = self.state.get("review_skipped") or {}
+        if (skipped.get("check") or {}).get("status") == DEFERRED:
+            self.save(review_skipped=None, reviewed_head=None)
+            return {}
+        return skipped
+
+    def defer_gate(self, head: str, tiered: dict) -> bool:
+        """Record `head`'s gate as deferred to its train's tip (`--defer-gate`, sd:13236); only a join accepts it."""
+        self.save(review_skipped={**tiered, "head": head, "check": {"status": DEFERRED},
+                                  "recorded_at": self.runtime.clock()}, reviewed_head=head)
+        print(f"sd-ship: review skipped: {tiered['tier']} ({tiered['reason']}); the gate at {head[:12]} is "
+              "deferred to the train's tip, so only a train join accepts it", file=sys.stderr)
         return True
 
     def lead_supersedes(self, head: str) -> bool:
@@ -4466,6 +4485,9 @@ def publication_flags(action) -> None:
     action.add_argument("--catch-up", action="store_true",
                         help="merge origin/<base> into a branch that is behind it (no rebase, no force push), "
                              "then review the new head's own diff")
+    action.add_argument("--defer-gate", action="store_true",
+                        help="for a head that needs the gate alone: record it deferred, which only a train "
+                             "join accepts; the train gates its tip once (sd:13236)")
 
 
 def review_timeout_flag(action) -> None:
