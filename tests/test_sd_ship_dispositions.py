@@ -31,7 +31,7 @@ class DispositionTests(unittest.TestCase):
     merge = fixture.ShipCase.merge
     cli = fixture.ShipCase.cli
 
-    def blocked(self, path="src.py", line=1):
+    def blocked(self, path="src.py"):
         provider = self.programs / "review-fixture"
         payload = {
             "type": "result",
@@ -40,8 +40,8 @@ class DispositionTests(unittest.TestCase):
                 "findings": [
                     {
                         "path": path,
-                        "line": line,
-                        "severity": "high", "instances": [f"{path}:{line}"],
+                        "line": 1,
+                        "severity": "high", "instances": [f"{path}:1"],
                         "family": "correctness",
                         "summary": "fixture disputed finding",
                         "evidence": "python3 src.py: Traceback",
@@ -1070,15 +1070,13 @@ class DispositionTests(unittest.TestCase):
         self.assertEqual(self.merge()["phase"], "merged")
 
 
-    def rebutted_outside_the_branch(self, test=None, cited=None, line=1):
-        """A blocker citing `cited`'s file, `lib/cited.txt` by default, a file main brought, rebutted and
-        cleared at its head."""
-        cited = cited or {"lib/cited.txt": "a\nb\n"}
-        self.remote.commit_on("main", "cited\n\nAuthored-with: human", files=cited)
+    def rebutted_outside_the_branch(self, test=None):
+        """A blocker citing `lib/cited.txt`, a file main brought, rebutted and cleared at its head."""
+        self.remote.commit_on("main", "cited\n\nAuthored-with: human", files={"lib/cited.txt": "a\nb\n"})
         fixture._git(self.root, "fetch", "-q", "origin", "main:refs/remotes/origin/main")
         fixture._git(self.root, "merge", "-q", "--no-ff", "-m", "Merge origin/main into topic\n\nAuthored-with: human",
                      "origin/main")
-        self.blocked(next(iter(cited)), line)
+        self.blocked("lib/cited.txt")
         self.accepted(self.with_test(test) if test else None)
         self.assertEqual(self.prepare()["phase"], "ready_to_send")
 
@@ -1320,9 +1318,9 @@ class DispositionTests(unittest.TestCase):
         provider.write_text(text)
         self.remote.commit_on("main", "far\n\nAuthored-with: human", files={"far/away.txt": "main\n"})
 
-    def findings_reviewed(self, *summaries, verdicts=(), instances=("src.py:1",), path="src.py"):
-        """The fixture reviewer reports the fixture's blocker on `path` once per summary, and `verdicts`."""
-        one = {"path": path, "line": 1, "severity": "high", "instances": list(instances),
+    def findings_reviewed(self, *summaries, verdicts=(), instances=("src.py:1",)):
+        """The fixture reviewer reports the fixture's blocker on src.py once per summary, and `verdicts`."""
+        one = {"path": "src.py", "line": 1, "severity": "high", "instances": list(instances),
                "family": "correctness", "evidence": "python3 src.py: Traceback"}
         found = {"type": "result", "subtype": "success",
                  "structured_output": {"findings": [{**one, "summary": text} for text in summaries],
@@ -1569,116 +1567,17 @@ class DispositionTests(unittest.TestCase):
         [row] = self.carried_proposal()["findings"]
         self.assertTrue(row["reason"].startswith(f"Carried from the review of {self.head[:12]}"), row["reason"])
 
-    def cited_function_moved(self, text, cited="def f():\n    return 1\n\n\ndef g():\n    return 2\n", line=1):
-        """A blocker at `line` of lib/cited.py, `cited` by default `f` and `g`, a file main brought,
-        rebutted and cleared; then main writes `text` to that file and the lane's prepare catches up."""
-        self.rebutted_outside_the_branch(cited={"lib/cited.py": cited}, line=line)
-        self.remote.commit_on("main", "edit cited\n\nAuthored-with: human", files={"lib/cited.py": text})
-
-    def judged_again(self):
-        """The catch-up head is reviewed and its repeat blocks: the rebuttal does not carry."""
-        with self.assertRaises(ship.Refusal) as caught:
-            self.prepare("--catch-up")
-        self.assertIn("findings", caught.exception.details)
-
-    def test_a_rejection_does_not_carry_once_main_edits_module_code_the_cited_function_reads(self):
-        """Review of sd:13159: `f` reads `LIMIT`; main's edit of that module-level line leaves `f`'s
-        source alone yet can make the finding true. Module code is part of the ground."""
-        self.cited_function_moved("def f():\n    return LIMIT\n\n\nLIMIT = 2\n",
-                                  cited="def f():\n    return LIMIT\n\n\nLIMIT = 1\n")
-        self.judged_again()
-
-    def test_a_rejection_does_not_carry_once_main_calls_the_cited_methods_class(self):
-        """Review of sd:13159: a finding in `C.__init__` is reached by `C()`; the watch named `__init__`
-        alone, so main's new `C()` in the same file carried it. The class's name is watched too."""
-        cited = "class C:\n    def __init__(self):\n        self.v = 1\n\n\ndef g():\n    return 2\n"
-        self.cited_function_moved(cited.replace("return 2", "return C()"), cited=cited, line=3)
-        self.judged_again()
-
     def test_a_rejection_does_not_carry_once_main_adds_a_relative_caller_of_a_cited_package(self):
         """Lane review of sd:13159: a cited `__init__.py` is named by its package, and a sibling reaches it
         with `from . import target`, which names neither; lifting the directory fence carried it."""
-        self.rebutted_outside_the_branch(cited={"lib/pkg/__init__.py": "def target():\n    return 1\n"})
-        self.remote.commit_on("main", "caller\n\nAuthored-with: human",
-                              files={"lib/pkg/caller.py": "from . import target\n"})
-        self.judged_again()
-
-    def test_a_rejection_does_not_carry_once_main_edits_a_wrapper_in_the_cited_file(self):
-        """Review of sd:13159: `g` holds `f` already; main's edit of `g` names no `f` in its changed lines
-        yet now calls it. A changed unit of the cited file that names a cited function is a caller."""
-        cited = "def f():\n    return 1\n\n\ndef g():\n    call = f\n    return 0\n"
-        self.cited_function_moved(cited.replace("return 0", "return call()"), cited=cited)
-        self.judged_again()
-
-    def test_a_rejection_does_not_carry_once_main_calls_the_cited_function_through_an_alias(self):
-        """Lead review of sd:13159 at dbfe74017: with `run = f` already in the file, main's edit of `g` to
-        `return run()` names neither `f` nor the file, yet now calls it."""
-        cited = "def f():\n    return 1\n\n\nrun = f\n\n\ndef g():\n    return 0\n"
-        self.cited_function_moved(cited.replace("return 0", "return run()"), cited=cited)
-        self.judged_again()
-
-    def test_a_rejection_does_not_carry_once_main_edits_an_earlier_definition_of_a_wrapper(self):
-        """Review of sd:13159, round 2: the changed units were keyed by name, so of two `g` the last stood
-        in for both, and main's edit of the first, which now calls `f`, went unread."""
-        cited = "def f():\n    return 1\n\n\ndef g():\n    return 0\n\n\ndef g():\n    return 2\n"
-        self.cited_function_moved(cited.replace("return 0", "return f()"), cited=cited)
-        self.judged_again()
-
-    def test_a_carried_rejection_keeps_the_line_of_a_function_the_fresh_finding_drops(self):
-        """Review of sd:13159, round 2: the ruled finding cited `f` and `g`; the repeat cites `f` alone. A
-        carried row kept the file with no line, and any lined citation of that file stood in for it, so
-        after one carry main's edit of `g` carried the ruling. The kept citation holds its line."""
-        text = "def f():\n    return 1\n\n\ndef g():\n    return 2\n\n\ndef h():\n    return 3\n"
-        self.remote.commit_on("main", "cited\n\nAuthored-with: human", files={"lib/cited.py": text})
+        self.remote.commit_on("main", "pkg\n\nAuthored-with: human", files={"lib/pkg/__init__.py": "def target():\n    return 1\n"})
         fixture._git(self.root, "fetch", "-q", "origin", "main:refs/remotes/origin/main")
         fixture._git(self.root, "merge", "-q", "--no-ff", "-m", "Merge origin/main into topic\n\nAuthored-with: human",
                      "origin/main")
-        self.findings_reviewed("fixture repeat one", path="lib/cited.py", instances=("lib/cited.py:1", "lib/cited.py:5"))
-        with self.assertRaises(ship.Refusal):
-            self.prepare()
-        self.head = fixture._git(self.root, "rev-parse", "HEAD")
-        self.proposal_file = self.directory / "dispositions.json"
+        self.blocked("lib/pkg/__init__.py")
         self.accepted()
-        self.findings_reviewed("fixture repeat one", path="lib/cited.py", instances=("lib/cited.py:1",), verdicts=[
-            {"id": "B1", "verdict": "fixed", "evidence": "lib/cited.py:5 is no part of it"}])
-        self.remote.commit_on("main", "edit h\n\nAuthored-with: human",
-                              files={"lib/cited.py": text.replace("return 3", "return 4")})
-        self.assertEqual(self.prepare("--catch-up")["phase"], "ready_to_send")
-        self.assertEqual(self.carried_proposal()["findings"][0]["cited"], ["lib/cited.py:1", "lib/cited.py:5"])
-        self.remote.commit_on("main", "edit g\n\nAuthored-with: human",
-                              files={"lib/cited.py": text.replace("return 3", "return 4").replace("return 2", "return 0")})
-        self.judged_again()
-
-    def test_a_carried_rejection_carries_again_across_another_edit_beside_the_cited_function(self):
-        """Review of sd:13159: a carried row keeps its files in `cited` with no line, and each was read
-        as a whole-file citation, so the second edit of `g` lost the rejection. A file a cited line
-        already covers is read by that line."""
-        self.cited_function_moved("def f():\n    return 1\n\n\ndef g():\n    return 3\n")
-        self.assertEqual(self.prepare("--catch-up")["phase"], "ready_to_send")
-        first = self.carried_proposal()["bindings"]["head"]
-        self.remote.commit_on("main", "edit again\n\nAuthored-with: human",
-                              files={"lib/cited.py": "def f():\n    return 1\n\n\ndef g():\n    return 4\n"})
-        self.assertEqual(self.prepare("--catch-up")["phase"], "ready_to_send")
-        self.assertNotEqual(self.carried_proposal()["bindings"]["head"], first, "the second edit carries")
-
-    def test_a_rejection_carries_once_main_edits_another_function_of_the_cited_file(self):
-        """sd:13159: the rebuttal answers the cited function, not the whole file. Main's edit of `g` leaves
-        `f` at lib/cited.py:1 as it was, so the repeat carries."""
-        self.cited_function_moved("def f():\n    return 1\n\n\ndef g():\n    return 3\n")
-        self.assertEqual(self.prepare("--catch-up")["phase"], "ready_to_send")
-        [row] = self.carried_proposal()["findings"]
-        self.assertTrue(row["reason"].startswith("Carried from the review of "), row["reason"])
-
-    def test_a_rejection_does_not_carry_once_main_edits_the_cited_function(self):
-        """sd:13159: an edit inside `f` moves what the rebuttal answered; the repeat is judged again."""
-        self.cited_function_moved("def f():\n    return 0\n\n\ndef g():\n    return 2\n")
-        with self.assertRaises(ship.Refusal) as caught:
-            self.prepare("--catch-up")
-        self.assertIn("findings", caught.exception.details)
-
-    def test_a_rejection_does_not_carry_once_main_calls_the_cited_function_in_its_file(self):
-        """sd:13159: `f` stays, but main's edit of the same file adds a caller of it: judged again."""
-        self.cited_function_moved("def f():\n    return 1\n\n\ndef g():\n    return f()\n")
+        self.assertEqual(self.prepare()["phase"], "ready_to_send")
+        self.remote.commit_on("main", "caller\n\nAuthored-with: human", files={"lib/pkg/caller.py": "from . import target\n"})
         with self.assertRaises(ship.Refusal) as caught:
             self.prepare("--catch-up")
         self.assertIn("findings", caught.exception.details)
@@ -1739,8 +1638,7 @@ class DispositionTests(unittest.TestCase):
         ruled = sd_ship_review.sd_ship_dispositions.ruled_files
         found = {"path": "a.py", "line": 3, "summary": "x", "instances": ["b.py:1"]}
         self.assertEqual(ruled([{"raw_finding": found, "cited": ["c/d.py"]}]), ["a.py", "b.py", "c/d.py"])
-        self.assertIn("c/d.py", ruled([{"raw_finding": found, "cited": ["c/d.py:7"]}]), "a kept line names its file")
-        for cited in ("c/d.py", [None], ["/abs.py"], ["../up.py"], [""], [":7"], ["/abs.py:7"]):
+        for cited in ("c/d.py", [None], ["/abs.py"], ["../up.py"], [""]):
             with self.subTest(cited=cited):
                 self.assertIsNone(ruled([{"raw_finding": found, "cited": cited}]))
 
@@ -1925,174 +1823,8 @@ class CarriedReasonBound(unittest.TestCase):
 
     def test_a_short_reason_is_marked_carried(self) -> None:
         carried = sd_ship_dispositions.carried_reason("a" * 40, "no data lost")
-        self.assertEqual(carried, "Carried from the review of aaaaaaaaaaaa, same finding, code unchanged: no data lost")
+        self.assertEqual(carried, "Carried from the review of aaaaaaaaaaaa, same finding, file unchanged: no data lost")
 
 
 if __name__ == "__main__":
     unittest.main()
-
-
-class CitedFunctionTests(unittest.TestCase):
-    """sd:13159: the units a rejection rests on, read from odd citations and odd source."""
-
-    def test_cited_places_reads_odd_lines_as_no_line(self) -> None:
-        # `b.py:0` names b.py, as `instance_files` strips it: the file a change to it moves (sd:13159).
-        # `g.py:²` is no line number: `str.isdigit` takes it, `int` refuses it.
-        rows = [{"path": "a.py", "line": True,
-                 "instances": ["b.py:0", "c.py:", "d:e.py:7", "é.py:2", "x\ny.py:3", 5, "g.py:²", "h.py:" + "9" * 5000]},
-                {"path": "", "line": 3}, {"path": None}, {"path": "f.py", "line": 10 ** 30}]
-        self.assertEqual(sd_ship_dispositions.cited_places(rows), [
-            ("a.py", None), ("b.py", None), ("c.py:", None), ("d:e.py", 7), ("é.py", 2), ("x\ny.py", 3),
-            ("g.py:²", None), ("h.py:" + "9" * 5000, None), ("f.py", 10 ** 30)])
-
-    def test_python_units_name_nested_and_decorated_code(self) -> None:
-        text = "import x\n\n@dec\nclass C:\n    def m(self):\n        return 'é'\n\nasync def f():\n    pass\n"
-        units = sd_ship_dispositions.python_units(text)
-        self.assertEqual([unit[:3] for unit in units], [("C", 3, 6), ("C.m", 5, 6), ("f", 8, 9)])
-        self.assertTrue(units[0][3].startswith("@dec\n"))
-        for broken in ("def (:\n", "", "\x00"):
-            with self.subTest(broken=broken):
-                self.assertEqual(sd_ship_dispositions.python_units(broken), [])
-
-    def test_python_ground_keeps_module_lines_and_drops_other_units(self) -> None:
-        text = "X = 1\n\n\nclass C:\n    def m(self):\n        return X\n\n\ndef g():\n    return 2\n"
-        name, ground, watch, first = sd_ship_dispositions.python_ground(text, 6)
-        self.assertEqual((name, watch, first), ("C", ["C", "m"], 4))
-        self.assertIn("X = 1\n", ground)
-        self.assertNotIn("def g", ground)
-        self.assertEqual(sd_ship_dispositions.python_ground(text, name="C")[1], ground)
-        for line in (1, 0, 10 ** 30):  # module code, before the file, past its end
-            with self.subTest(line=line):
-                self.assertIsNone(sd_ship_dispositions.python_ground(text, line))
-        self.assertIsNone(sd_ship_dispositions.python_ground("def f():\n    pass\n\n\ndef f():\n    pass\n", 1))
-        for odd in ("if X:\n    def f():\n        pass\n", "def (:\n", "\x00"):  # not in the module's own body; unparsed
-            with self.subTest(odd=odd):
-                self.assertIsNone(sd_ship_dispositions.python_ground(odd, 2))
-
-    def test_python_ground_holds_the_order_of_a_rebinding_and_the_cited_unit(self) -> None:
-        """Lane review of sd:13159: main moved `f = fallback` from before `def f` to after it; each
-        source kept its text, so the ground held while `f()` went from 1 to 0. A module statement's
-        place against the cited unit, and against a unit it rebinds, is part of the ground."""
-        ground = sd_ship_dispositions.python_ground
-        old = "def fallback():\n    return 0\n\n\nf = fallback\n\n\ndef f():\n    return 1\n"
-        new = "def fallback():\n    return 0\n\n\n\n\n\ndef f():\n    return 1\n\n\nf = fallback\n"
-        self.assertNotEqual(ground(old, 9)[1], ground(new, name="f")[1])
-        called = "def fallback():\n    return 0\n\n\ndef g():\n    return h()\n\n\nh = fallback\n\n\ndef h():\n    return 1\n"
-        moved = called.replace("h = fallback\n", "") + "\n\nh = fallback\n"
-        self.assertNotEqual(ground(called, 6)[1], ground(moved, name="g")[1], "a unit `g` calls, rebound")
-        beside = old + "\n\ndef added():\n    return 2\n"
-        here, there = sd_ship_dispositions.grounds(old, beside, 9)
-        self.assertEqual(here[1], there[1], "a unit added beside moves nothing")
-
-    def test_grounds_hold_what_runs_at_import_in_its_order(self) -> None:
-        """Lane review of sd:13159 at 6f1e1a300, one class: module code runs in order at import, so a moved
-        decorated unit, a moved default, a moved conditional def and two swapped definitions of one name
-        each change the cited function while every source stays the same. Each pair must differ."""
-        reg = "registry = []\n\n\ndef register(fn):\n    registry.append(fn.__name__)\n    return fn\n\n\n"
-        dec, snap = "@register\ndef a():\n    pass\n\n\n", "snapshot = list(registry)\n\n\n"
-        use = "def f():\n    return helper()\n"
-        cases = {
-            "decorator": (reg + dec + snap + "def f():\n    return snapshot\n",
-                          reg + snap + dec + "def f():\n    return snapshot\n"),
-            "default": ("value = 1\n\n\ndef helper(x=value):\n    return x\n\n\nvalue = 2\n\n\n" + use,
-                        "value = 1\nvalue = 2\n\n\ndef helper(x=value):\n    return x\n\n\n\n\n\n" + use),
-            "conditional": ("if True:\n    def helper():\n        return 1\n\n\ndef helper():\n    return 0\n\n\n" + use,
-                            "def helper():\n    return 0\n\n\nif True:\n    def helper():\n        return 1\n\n\n" + use),
-            "swapped": ("def helper():\n    return 0\n\n\ndef helper():\n    return 1\n\n\n" + use,
-                        "def helper():\n    return 1\n\n\ndef helper():\n    return 0\n\n\n" + use),
-        }
-        for case, (old, new) in cases.items():
-            with self.subTest(case=case):
-                line = len(old.splitlines())
-                here, there = sd_ship_dispositions.grounds(old, new, line)
-                self.assertIsNotNone(here)
-                self.assertNotEqual(here[1], (there or ("", ""))[1])
-        old = "def g():\n    return 2\n\n\ndef f():\n    return 1\n"
-        for kept in ("def g():\n    return 3\n\n\ndef f():\n    return 1\n",
-                     old + "\n\ndef added():\n    return 4\n"):
-            with self.subTest(kept=kept):
-                here, there = sd_ship_dispositions.grounds(old, kept, 6)
-                self.assertEqual(here[1], there[1], "another body edited, or a plain function added beside")
-
-    def test_python_ground_watches_aliases_and_a_call_added_beside(self) -> None:
-        """Lead review of sd:13159 at dbfe74017: a caller through `run = target` names `run`, so each alias,
-        and an alias of an alias, is watched. A function added beside whose default calls code runs at
-        import, so it is ground, unlike a plain one."""
-        text = "def target():\n    return 1\n\n\nrun = target\nagain = run\n"
-        self.assertEqual(sd_ship_dispositions.python_ground(text, 2)[2], ["target", "run", "again"])
-        old = "def f():\n    return 1\n"
-        here, there = sd_ship_dispositions.grounds(old, old + "\n\ndef added(x=setup()):\n    return x\n", 2)
-        self.assertNotEqual(here[1], there[1])
-
-    def test_grounds_hold_everything_the_cited_unit_reaches_by_name(self) -> None:
-        """Lane review of sd:13159 at 0c53c4a1e, and the rule that replaces the patches before it: the ground is
-        every name the cited unit reaches in its file. A function added beside that shadows an import or a
-        builtin it reads, a callee whose body changes or that turns async: each reaches it. A function out
-        of reach may change at will."""
-        use = "def f():\n    return helper() + len([])\n"
-        imp = "from other import helper\n\n\n"
-        callee = "def helper():\n    return 1\n\n\n"
-        cases = {
-            "shadows an import": (imp + use, imp + "def helper():\n    return 999\n\n\n" + use),
-            "shadows a builtin": (imp + use, imp + "def len(xs):\n    return 0\n\n\n" + use),
-            "callee body": (callee + use, callee.replace("1", "2") + use),
-            "callee async": (callee + use, "async " + callee + use),
-            "decorated, registered at import": (
-                "results = []\n\n\ndef register(fn):\n    results.append(fn())\n    return fn\n\n\n"
-                "@register\ndef a():\n    return 1\n\n\ndef f():\n    return results\n",
-                "results = []\n\n\ndef register(fn):\n    results.append(fn())\n    return fn\n\n\n"
-                "@register\ndef a():\n    return 2\n\n\ndef f():\n    return results\n"),
-            "callee of a callee": ("def inner():\n    return 1\n\n\ndef helper():\n    return inner()\n\n\n" + use,
-                                   "def inner():\n    return 2\n\n\ndef helper():\n    return inner()\n\n\n" + use),
-        }
-        for case, (old, new) in cases.items():
-            with self.subTest(case=case):
-                here, there = sd_ship_dispositions.grounds(old, new, len(old.splitlines()))
-                self.assertNotEqual(here[1], (there or ("", ""))[1])
-        old = callee + "def other():\n    return 1\n\n\n" + use
-        here, there = sd_ship_dispositions.grounds(old, old.replace("def other():\n    return 1", "def other():\n    return 7"),
-                                                   len(old.splitlines()))
-        self.assertEqual(here[1], there[1], "a function out of reach changed")
-
-    def test_a_line_separator_in_a_string_moves_no_ast_line(self) -> None:
-        """Lead review of sd:13159 at 3777937f6: `str.splitlines` splits on \\u2028, which Python's parser does
-        not, so a unit after one lost its last line and an edit there read as no change."""
-        old = 'SEP = "a\u2028b"\n\n\ndef f():\n    x = 1\n    return x\n'
-        here, there = sd_ship_dispositions.grounds(old, old.replace("return x", "return 2"), 5)
-        self.assertNotEqual(here[1], there[1])
-        self.assertEqual(sd_ship_dispositions.source_lines("a\r\nb\rc\u2028d\n"), ["a\r\n", "b\r", "c\u2028d\n"])
-
-    def test_a_rebuttal_stays_in_the_unit_it_was_ruled_in(self) -> None:
-        """Lead review of sd:13159 at fe858a00b: blank lines above `first` moved it onto the ruled line of
-        `second`, and a fresh finding with the same summary there took the rebuttal. A carried rebuttal
-        stays in its own top-level unit; within one, a reviewer's line may drift."""
-        import tempfile
-        with tempfile.TemporaryDirectory() as work:
-            root = pathlib.Path(work)
-            fixture._git(root, "init", "-q")
-            def commit(text):
-                (root / "checks.py").write_text(text)
-                fixture._git(root, "add", "checks.py")
-                fixture._git(root, "-c", "user.name=t", "-c", "user.email=t@example.test", "commit", "-q", "-m", "c")
-                return fixture._git(root, "rev-parse", "HEAD")
-            old = commit("def first():\n    return 1\n\n\ndef second():\n    return 2\n")
-            new = commit("\n\n\n\ndef first():\n    return 1\n\n\ndef second():\n    return 2\n")
-            same = sd_ship_dispositions.same_unit
-            self.assertFalse(same(root, (old, {"path": "checks.py", "line": 6}), (new, {"path": "checks.py", "line": 6})))
-            self.assertTrue(same(root, (old, {"path": "checks.py", "line": 6}), (new, {"path": "checks.py", "line": 9})))
-            self.assertTrue(same(root, (old, {"path": "checks.py", "line": 5}), (new, {"path": "checks.py", "line": 10})))
-            self.assertTrue(same(root, (old, {"path": "notes.md", "line": 6}), (new, {"path": "notes.md", "line": 2})))
-
-    def test_a_kept_line_follows_its_function_when_code_above_it_moves(self) -> None:
-        """Review of sd:13159, round 2: a kept `path:line` is read at a later head, where the line itself
-        may hold other code. It moves with its top-level unit, or it is no line at all."""
-        old = "def f():\n    return 1\n\n\ndef g():\n    x = 2\n    return x\n"
-        new = "def f():\n    return 1\n\n\ndef e():\n    return 0\n\n\ndef g():\n    x = 2\n    return x\n"
-        anchored = sd_ship_dispositions.anchored_line
-        self.assertEqual(anchored(old, new, 7), 11)
-        self.assertEqual(anchored(old, old, 7), 7)
-        self.assertIsNone(anchored(old, new.replace("x = 2", "x = 3"), 7), "its function changed")
-        self.assertIsNone(anchored(old, "def f():\n    return 1\n", 7), "its function is gone")
-        for line in (3, 0, 10 ** 30):
-            with self.subTest(line=line):
-                self.assertIsNone(anchored(old, new, line))
