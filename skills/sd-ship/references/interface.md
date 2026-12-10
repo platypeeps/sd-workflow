@@ -65,6 +65,7 @@ Never allocate another review ID to reset spent passes or discard history.
   Its `receipt` field holds the last review, a gate failure, and the local gate report; before a PR exists it reads the receipt alone.
 - `sd-ship reconcile --item ID --json` fetches merge evidence in an owned clone.
   Observation alone does not establish ancestry.
+  It deletes an old-shape item receipt idle 30 days once every PR from its branch reads closed, unmerged, for 30 days; the phase reads `dropped`.
   Reconciliation removes no branch, worktree, or clone.
 
 Add `--reuse-check` to prepare or standalone review only when explicitly reusing eligible deterministic-check evidence.

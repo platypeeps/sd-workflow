@@ -7,14 +7,8 @@
   (sd:4967, POST /api/hoa/alarm, the workflow database's view state), Acknowledge all on the Alarms toolbar (sd:5621, POST /api/hoa/alarms) and Run sweep on the HOA sweep row (sd:5095, POST /api/hoa/sweep,
   the checkout's tools/sweep.py in the background: Gmail drafts only); email is never sent; the Mission portal is never touched.
   Nothing here is sample data.
-  Views (places.js, sd:11195): Now (Readings, Alarm events, Phone line), Operations (Tasks, Map, Trends) and Board (Board votes,
-  Briefs, Reports), each panel a closed <details> whose summary is its headline line; Data sources is a closed footer under
-  every view. Tasks is hoa.js's table of /api/hoa's items, whose rows show the Tasks page's Details (task-details.js, sd:5671);
-  Alarm events is hoa.js's alarm ledger (sd:5286). Phone line (sd:9763) reads /api/hoa/phone: rosters, ring order, Edit,
-  Redeploy and Calls. Board votes (pack sd:8050) reads /api/hoa/votes; Add vote and a row's Edit post /api/hoa/vote (pack
-  sd:8058). Briefs and Reports each read /api/hoa/<panel> (places.py). A panel with a read reads each time its view shows. A
-  Briefs row shows its Details in the pane, the Briefs page's own (brief-details.js, sd:5620); a Reports row the Reports
-  page's (report-details.js, sd:5636).
+  Views (places.js, left to right as below; sd:11624 restored them after sd:11195 folded them into three, so the rail
+  lists each again): Overview is the above, the operations panels: Readings, Data sources, Map and Trends; Tasks is hoa.js's table of /api/hoa's items, whose rows show the Tasks page's Details (task-details.js, sd:5671); Briefs and Reports each read /api/hoa/<view> (places.py) when shown; Alarms, right of Reports (sd:5622), is hoa.js's alarm ledger (sd:5286). Phone line, right of Votes (sd:9763), reads /api/hoa/phone: rosters, ring order, Edit, Redeploy and Calls. Votes, right of Alarms (pack sd:8050), reads /api/hoa/votes: the board votes; Add vote and a row's Edit post /api/hoa/vote (pack sd:8058). A Briefs row shows its Details in the pane, the Briefs page's own (brief-details.js, sd:5620); a Reports row the Reports page's (report-details.js, sd:5636).
 -->
 <html lang="en">
 <head>
@@ -46,49 +40,31 @@
   </header>
 
   <!-- The toolbar standard (sd:5281): row 1, the views. It sits outside every view panel, as on Home: picking a view hides
-       the other panels, and the tabs must stay (review round 1). sd:11195: three views of three panels each, Now, Operations
-       and Board; each panel is a closed <details> whose summary is its headline line, and Data sources is a closed footer
-       under every view. A panel with data-api reads when its view shows (places.js). -->
+       the other panels, and the tabs must stay (review round 1). -->
   <div class="toolbar" id="toolbar" data-shift>
     <div class="place-switch" id="viewswitch" data-label="HOA views"></div>
   </div>
+  <!-- /api/hoa draws Overview, Tasks and Alarms, so its read state sits outside every view (sd:11624 review). -->
   <div id="state" hidden></div>
-  <div class="place-group" id="view-now" data-place-view="now" data-label="Now">
-  <details class="panel" id="readings">
-    <summary><h2 id="readings-h">Readings</h2> <span class="line" id="readings-line"></span></summary>
-    <annunciator-strip><ul class="annunciator" id="annunciator" aria-label="Water annunciator"></ul></annunciator-strip>
-  </details>
-  <details class="panel" id="alarms-panel">
-    <summary><h2 id="al-h">Alarm events</h2> <span class="line" id="al-line"></span></summary>
-    <div class="panel-head"><p>From <code>alarm-events.csv</code>, the last 30 days, newest first.</p><div class="tools" id="al-tools"></div></div>
-    <!-- pack sd:7084: Open | Acknowledged | All leads the filter row, then the table's filters; Acknowledge all is the head's. -->
-    <div class="filters toolbar-2" id="al-toolbar"><div class="vseg" id="al-show" role="group" aria-label="Alarm events shown"></div></div>
-    <table class="ledger" id="al-table" aria-labelledby="al-h" data-toolbar="al-toolbar">
-      <thead><tr><th scope="col"><span class="sr">State</span></th><th scope="col">Event</th><th scope="col">When</th><th scope="col" class="hide-sm">Kind</th><th scope="col" class="num hide-sm">Min</th><th scope="col" class="hide-sm">Notified</th><th scope="col"><span class="sr">Actions</span></th></tr></thead>
-      <tbody id="al-body"></tbody>
-    </table>
-  </details>
-  <details class="panel place-view" id="phone-panel" data-place-panel="phone" data-api="/api/hoa/phone">
-    <summary><h2 id="phone-h">Phone line</h2> <span class="line tally" id="phone-tally"></span></summary>
-    <div class="panel-head"><p>The Twilio line's rosters from <code>~/.config/hoa/twilio.env</code>, each member named, in this week's ring order. Edit writes the file; Redeploy pushes it to Twilio after a dry-run plan.</p></div>
-    <div id="phone-rows"></div>
-  </details>
-  </div>
+  <div id="view-overview" data-place-view="overview" data-label="Overview">
+  <h2 class="sr">Readings</h2>
+  <annunciator-strip><ul class="annunciator" id="annunciator" aria-label="Water annunciator"></ul></annunciator-strip>
 
-  <div class="place-group" id="view-operations" data-place-view="operations" data-label="Operations" hidden>
-  <details class="panel" id="tasks-panel">
-    <summary><h2 id="tasks-h">Tasks</h2> <span class="line" id="ob-line"></span></summary>
-    <div class="panel-head"><p>Every open item of the hoa checkout, and items tagged hoa (sd task edit N --area hoa), ranked by urgency: overdue, due within a week, the rest; All adds those done this week. Done closes one; Draft email saves a Gmail draft; you send it.</p></div>
-    <div class="filters toolbar-2" id="ob-toolbar"><div class="vseg" id="ob-show" role="group" aria-label="Tasks shown"></div><div class="chips" id="ob-kinds" role="group" aria-label="Kind"></div></div>
-    <table class="ledger" id="ob-table" aria-labelledby="tasks-h" data-toolbar="ob-toolbar">
-      <thead id="ob-head"></thead>
-      <tbody id="ob-body"></tbody>
-    </table>
-  </details>
-  <details class="panel" id="map-panel">
-    <summary><h2 id="map-h">Map</h2> <span class="line" id="map-line"></span></summary>
+  <section class="panel" id="sources" aria-labelledby="src-h">
     <div class="panel-head">
-      <p>Lots, tracts and plats from <code>base.geojson</code>; assets from <code>assets.geojson</code>.</p>
+      <div><h2 id="src-h">Data sources</h2><p>How old each HOA source is, from the checkout's <code>tools/source-ages.py</code>.</p></div>
+      <div class="tools" id="src-tools"></div>
+    </div>
+    <table class="ledger" id="src-table" aria-labelledby="src-h">
+      <thead><tr><th scope="col"><span class="sr">State</span></th><th scope="col">Source</th><th scope="col" class="hide-sm">Allowed</th><th scope="col" class="hide-sm">Refresh</th><th scope="col"><span class="sr">Actions</span></th></tr></thead>
+      <tbody id="src-body"></tbody>
+    </table>
+    <p class="list-help"><span>Run now starts the source's manual job, as Management's does; Download from Mission opens the portal in Chrome, waits for your login, then downloads; Run sweep starts the HOA sweep.</span></p>
+  </section>
+
+  <section class="panel" id="map-panel" aria-labelledby="map-h">
+    <div class="panel-head">
+      <div><h2 id="map-h">Map</h2><p>Lots, tracts and plats from <code>base.geojson</code>; assets from <code>assets.geojson</code>.</p></div>
       <div class="tools">
         <button class="btn quiet sm" type="button" id="fit"><svg class="i" aria-hidden="true"><use href="#i-maximize-2"/></svg>Fit to HOA</button>
         <button class="btn quiet sm" type="button" id="zoom-in" aria-label="Zoom in"><span class="zk" aria-hidden="true">+</span></button>
@@ -98,11 +74,11 @@
     </div>
     <div class="mapwrap"><div id="map" role="region" aria-label="HOA water assets map"></div></div>
     <ul class="legend" id="legend" aria-label="Asset types"></ul>
-  </details>
-  <details class="panel" id="trends">
-    <summary><h2 id="trends-h">Trends</h2> <span class="line" id="trends-line"></span></summary>
+  </section>
+
+  <section class="panel" id="trends" aria-labelledby="trends-h">
     <div class="panel-head">
-      <p>Daily Mission rows.</p>
+      <div><h2 id="trends-h">Trends</h2><p>Daily Mission rows.</p></div>
       <div class="range" id="range" role="group" aria-label="Time range">
         <button class="chip" type="button" data-range="1" aria-disabled="true" aria-pressed="false" title="Mission exports daily rows; 24h needs the hourly export">24h</button>
         <button class="chip" type="button" data-range="7" aria-pressed="true">7d</button>
@@ -115,36 +91,43 @@
     </div>
     <div class="trends" id="trend-list"></div>
     <p class="list-help"><span>Tap a day for its row.</span></p>
-  </details>
+  </section>
+
   </div>
 
-  <div class="place-group" id="view-board" data-place-view="board" data-label="Board" hidden>
-  <details class="panel place-view" id="votes-panel" data-place-panel="votes" data-api="/api/hoa/votes">
-    <summary><h2 id="votes-h">Board votes</h2> <span class="line tally" id="votes-tally"></span></summary>
-    <div class="panel-head"><p>The hoa checkout's votes in the workflow database, open first, then newest first. Add vote and Edit write them, as <code>sd votes</code> does.</p><div class="tools"><button class="btn quiet" type="button" data-cmd="vote.add" data-obj="votes">Add vote…</button></div></div>
-    <div id="votes-rows"></div>
-  </details>
-  <details class="panel place-view" id="briefs-panel" data-place-panel="briefs" data-api="/api/hoa/briefs">
-    <summary><h2 id="briefs-h">Briefs</h2> <span class="line tally" id="briefs-tally"></span></summary>
-    <div class="panel-head"><p>Briefs filed under the hoa checkout, or whose series names a job of the hoa report family.</p></div>
-    <div id="briefs-rows"></div>
-  </details>
-  <details class="panel place-view" id="reports-panel" data-place-panel="reports" data-api="/api/hoa/reports">
-    <summary><h2 id="reports-h">Reports</h2> <span class="line tally" id="reports-tally"></span></summary>
-    <div class="panel-head"><p>Reports of the jobs in the hoa report family (<code>dashboard.report_families</code> on Settings), from the newest 200.</p></div>
-    <div id="reports-rows"></div>
-  </details>
-  </div>
-
-  <details class="panel foot" id="sources">
-    <summary><h2 id="src-h">Data sources</h2> <span class="line" id="src-line"></span></summary>
-    <div class="panel-head"><p>How old each HOA source is, from the checkout's <code>tools/source-ages.py</code>.</p><div class="tools" id="src-tools"></div></div>
-    <table class="ledger" id="src-table" aria-labelledby="src-h">
-      <thead><tr><th scope="col"><span class="sr">State</span></th><th scope="col">Source</th><th scope="col" class="hide-sm">Allowed</th><th scope="col" class="hide-sm">Refresh</th><th scope="col"><span class="sr">Actions</span></th></tr></thead>
-      <tbody id="src-body"></tbody>
+  <section class="place-view" id="view-tasks" data-place-view="tasks" data-label="Tasks" aria-labelledby="tasks-h" hidden>
+    <div class="sec-head"><div><h2 id="tasks-h">Tasks</h2><p>Every open item of the hoa checkout, and items tagged hoa (sd task edit N --area hoa), ranked by urgency: overdue, due within a week, the rest; All adds those done this week. Done closes one; Draft email saves a Gmail draft; you send it.</p></div></div>
+    <div class="filters toolbar-2" id="ob-toolbar"><div class="vseg" id="ob-show" role="group" aria-label="Tasks shown"></div><div class="chips" id="ob-kinds" role="group" aria-label="Kind"></div></div>
+    <table class="ledger" id="ob-table" aria-labelledby="tasks-h" data-toolbar="ob-toolbar">
+      <thead id="ob-head"></thead>
+      <tbody id="ob-body"></tbody>
     </table>
-    <p class="list-help"><span>Run now starts the source's manual job, as Management's does; Download from Mission opens the portal in Chrome, waits for your login, then downloads; Run sweep starts the HOA sweep.</span></p>
-  </details>
+  </section>
+  <section class="place-view" id="view-briefs" data-place-view="briefs" data-label="Briefs" data-api="/api/hoa/briefs" aria-labelledby="briefs-h" hidden>
+    <div class="sec-head"><div><h2 id="briefs-h">Briefs</h2><p>Briefs filed under the hoa checkout, or whose series names a job of the hoa report family.</p></div><p class="tally" id="briefs-tally"></p></div>
+    <div id="briefs-rows"></div>
+  </section>
+  <section class="place-view" id="view-reports" data-place-view="reports" data-label="Reports" data-api="/api/hoa/reports" aria-labelledby="reports-h" hidden>
+    <div class="sec-head"><div><h2 id="reports-h">Reports</h2><p>Reports of the jobs in the hoa report family (<code>dashboard.report_families</code> on Settings), from the newest 200.</p></div><p class="tally" id="reports-tally"></p></div>
+    <div id="reports-rows"></div>
+  </section>
+  <section class="place-view" id="view-alarms" data-place-view="alarms" data-label="Alarms" aria-labelledby="al-h" hidden>
+    <div class="sec-head"><div><h2 id="al-h">Alarm events</h2><p>From <code>alarm-events.csv</code>, the last 30 days, newest first.</p></div><div class="tools" id="al-tools"></div></div>
+    <!-- pack sd:7084: Open | Acknowledged | All leads the filter row, then the table's filters; Acknowledge all is the head's. -->
+    <div class="filters toolbar-2" id="al-toolbar"><div class="vseg" id="al-show" role="group" aria-label="Alarm events shown"></div></div>
+    <table class="ledger" id="al-table" aria-labelledby="al-h" data-toolbar="al-toolbar">
+      <thead><tr><th scope="col"><span class="sr">State</span></th><th scope="col">Event</th><th scope="col">When</th><th scope="col" class="hide-sm">Kind</th><th scope="col" class="num hide-sm">Min</th><th scope="col" class="hide-sm">Notified</th><th scope="col"><span class="sr">Actions</span></th></tr></thead>
+      <tbody id="al-body"></tbody>
+    </table>
+  </section>
+  <section class="place-view" id="view-votes" data-place-view="votes" data-label="Votes" data-api="/api/hoa/votes" aria-labelledby="votes-h" hidden>
+    <div class="sec-head"><div><h2 id="votes-h">Board votes</h2><p>The hoa checkout's votes in the workflow database, open first, then newest first. Add vote and Edit write them, as <code>sd votes</code> does.</p></div><p class="tally" id="votes-tally"></p><div class="tools"><button class="btn quiet" type="button" data-cmd="vote.add" data-obj="votes">Add vote…</button></div></div>
+    <div id="votes-rows"></div>
+  </section>
+  <section class="place-view" id="view-phone" data-place-view="phone" data-label="Phone line" data-api="/api/hoa/phone" aria-labelledby="phone-h" hidden>
+    <div class="sec-head"><div><h2 id="phone-h">Phone line</h2><p>The Twilio line's rosters from <code>~/.config/hoa/twilio.env</code>, each member named, in this week's ring order. Edit writes the file; Redeploy pushes it to Twilio after a dry-run plan.</p></div><p class="tally" id="phone-tally"></p></div>
+    <div id="phone-rows"></div>
+  </section>
 </main>
 
 <div class="details" id="details"><p class="note">Reading the HOA water system…</p></div>

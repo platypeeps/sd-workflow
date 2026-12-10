@@ -118,26 +118,35 @@ class DispositionTests(unittest.TestCase):
         forged = dict(proposal, findings=[dict(proposal["findings"][0], lead=True)])
         self.rejected_proposal(forged)
 
-    def test_a_lead_review_is_answered_past_an_incomplete_ship_pass_and_never_parked(self):
+    def test_a_lead_review_is_answered_past_an_incomplete_ship_pass_and_parked(self):
         """sd:10926 ruling round. A prepare that failed with no valid receipt keeps its reserved pass at the
-        head: it is no review, so the lead's still answers. And `parked` clears nothing in the lead's store,
-        which `sd-review` reads for rebuttals alone: the template offers `rebutted`, and a parked row refuses."""
+        head: it is no review, so the lead's still answers. sd:12825: a park records there too, by template
+        or `--park`, and the lead review reads as ruled (`lead_ruled`), as a rebuttal's does."""
         from sd_db.writes import record_state
+        sd_ship_review = importlib.import_module("sd_ship_review")
         operation = self.operation()
         self.head = fixture._git(self.root, "rev-parse", "HEAD")
         self.proposal_file = self.directory / "dispositions.json"
         blocker = {"path": "src.py", "line": 1, "severity": "high", "summary": "fixture lead finding",
                    "family": "correctness", "evidence": "python3 src.py: Traceback", "disposition": "blocking"}
+        record = {"repository": operation.repository, "branch": operation.branch, "head": self.head,
+                  "status": "blocking", "findings": [blocker]}
         record_state(self.connection, "checkpoint", key=ship.sd_lib.lead_review_key(operation.repository, operation.branch),
-                     body={"repository": operation.repository, "branch": operation.branch, "head": self.head,
-                           "status": "blocking", "findings": [blocker]})
+                     body=record)
         operation.save(passes=[{"head": self.head, "execution_error": {"code": "invalid_receipt"}, "exit_code": 1}])
         result = self.command()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         template = json.loads(result.stdout)["proposal"]
-        self.assertEqual([row["response_disposition"] for row in template["findings"]], ["rebutted"])
-        template["findings"][0].update(response_disposition="parked", reason="a risk the lead accepts")
-        self.rejected_proposal(template)
+        self.assertEqual([row["response_disposition"] for row in template["findings"]], ["rebutted|parked"])
+        self.assertFalse(sd_ship_review.lead_ruled(self.connection, record))
+        result = self.command("--park", template["findings"][0]["finding_digest"][:12], "a risk the lead accepts")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(json.loads(result.stdout)["phase"], "disposition_recorded")
+        self.assertTrue(sd_ship_review.lead_ruled(self.connection, record))
+        template["findings"][0].update(response_disposition="parked", reason="a risk the lead accepts, by file")
+        self.accepted(template)
+        self.assertTrue(sd_ship_review.lead_ruled(self.connection, record))
+        self.assertEqual(sd_ship_review.unruled_lead_blockers(self.operation(), self.head), [])
 
     def test_a_lead_review_is_answered_past_a_ship_pass_one_reviewer_timed_out(self):
         """sd:10926 lead ruling. Two reviewers ran at the head and one timed out: the ship pass holds a
@@ -1278,6 +1287,25 @@ class DispositionTests(unittest.TestCase):
         self.assertTrue(row["reason"].startswith(f"Carried from the review of {self.head[:12]}"), row["reason"])
         self.assertIn("src.py:1 reads the value", row["reason"])
 
+    def test_a_carried_rejection_whose_test_fails_at_the_new_head_records_no_ruling(self):
+        """sd:12738: carry_rejections recorded an accepted proposal bound to the merge head before its
+        rebuttal test ran there; the test then failed, but the lane's `ruled` read that record as the
+        review ruled and let the blocked head through. The test runs before the record: none is kept."""
+        import sd_lane  # noqa: PLC0415 -- `fixture` puts bin/ on sys.path
+        self.blocked()
+        script = "import pathlib, sys; sys.exit(pathlib.Path('far/away.txt').exists())"
+        self.accepted(self.with_test([sys.executable, "-c", script]))
+        provider = self.programs / "review-fixture"  # reworded, so sd-review blocks and the carry decides
+        provider.write_text(provider.read_text().replace("fixture disputed finding", "Fixture  disputed finding."))
+        self.remote.commit_on("main", "far\n\nAuthored-with: human", files={"far/away.txt": "main\n"})
+        with self.assertRaises(ship.Refusal):
+            self.prepare("--catch-up")
+        head = fixture._git(self.root, "rev-parse", "HEAD")
+        self.assertNotEqual(head, self.head)
+        self.assertEqual(sd_lane.ruled(self.connection, self.remote.slug, self.item, "topic", head),
+                         (head, False), "a rebuttal whose test fails at the head rules its review")
+        self.assertEqual(self.carried_proposal()["bindings"]["head"], self.head)
+
     def repeat_after_a_far_merge(self, *changes):
         """The fixture's finding, each `(old, new)` text change applied, reviewed again after main moves far."""
         self.blocked()
@@ -1391,6 +1419,27 @@ class DispositionTests(unittest.TestCase):
         self.assertIn("findings", caught.exception.details)
         self.assertEqual(self.carried_proposal()["bindings"]["head"], self.head, "nothing new is recorded")
 
+    def test_a_carried_rejection_keeps_the_file_only_the_ruled_finding_cited(self):
+        """sd:13044: a carry recorded the fresh finding alone, so the next carry lost a file only the
+        ruled finding cited. After one carry, main changing that file carries nothing."""
+        self.findings_reviewed("fixture repeat one", instances=("src.py:1", "far/away.txt:1"))
+        with self.assertRaises(ship.Refusal):
+            self.prepare()
+        self.head = fixture._git(self.root, "rev-parse", "HEAD")
+        self.proposal_file = self.directory / "dispositions.json"
+        self.accepted()
+        self.findings_reviewed("fixture repeat one", verdicts=[
+            {"id": "B1", "verdict": "fixed", "evidence": "far/away.txt:1 is no part of it"}])
+        self.remote.commit_on("main", "other\n\nAuthored-with: human", files={"other/one.txt": "main\n"})
+        self.assertEqual(self.prepare("--catch-up")["phase"], "ready_to_send")
+        carried = self.carried_proposal()["bindings"]["head"]
+        self.assertNotEqual(carried, self.head, "the first merge carries")
+        self.remote.commit_on("main", "far\n\nAuthored-with: human", files={"far/away.txt": "main\n"})
+        with self.assertRaises(ship.Refusal) as caught:
+            self.prepare("--catch-up")
+        self.assertIn("findings", caught.exception.details)
+        self.assertEqual(self.carried_proposal()["bindings"]["head"], carried, "nothing new is recorded")
+
     def test_a_rejection_does_not_carry_to_a_finding_with_another_summary(self):
         """sd:11974 kept by sd:12739: another summary at the same place is another finding."""
         self.repeat_after_a_far_merge(("fixture disputed finding", "fixture other finding"))
@@ -1430,6 +1479,44 @@ class DispositionTests(unittest.TestCase):
             self.prepare("--catch-up")
         self.assertIn("findings", caught.exception.details)
         self.assertIsNone(self.operation().state.get("review_carry_forward"))
+
+    def test_a_cleared_rejection_does_not_carry_once_main_adds_a_caller_in_another_directory(self):
+        """sd:12672: the rulings' directory fence stops a caller beside the branch alone; main's caller
+        of the cited file in another directory carried the cleared pass unread. It is read by name."""
+        self.rebutted_and_cleared()
+        self.remote.commit_on("main", "caller\n\nAuthored-with: human", files={"far/caller.py": "import src\n"})
+        with self.assertRaises(ship.Refusal) as caught:
+            self.prepare("--catch-up")
+        self.assertIn("findings", caught.exception.details)
+        self.assertIsNone(self.operation().state.get("review_carry_forward"))
+
+    def test_a_clean_pass_after_a_rebuttal_does_not_carry_past_a_far_caller(self):
+        """sd:12672, note #114855: the rebutted blocker dropped out of the next pass (`carried`), so that
+        pass read clean and carried past main's files by the file-level fence alone. It rests on the
+        rebuttal, so main's caller of the cited file, in another directory, has the head reviewed again."""
+        self.rebutted_and_cleared()
+        (self.root / "notes.txt").write_text("more\n")
+        fixture._git(self.root, "add", "notes.txt")
+        fixture._git(self.root, "commit", "-q", "-m", "notes\n\nAuthored-with: human")
+        self.findings_reviewed()
+        self.assertEqual(self.prepare()["phase"], "ready_to_send")
+        self.assertEqual(self.operation().state["passes"][-1]["report"]["status"], "clean")
+        self.remote.commit_on("main", "caller\n\nAuthored-with: human", files={"far/caller.py": "import src\n"})
+        self.assertEqual(self.prepare("--catch-up")["phase"], "ready_to_send")
+        self.assertEqual(len(self.operation().state["passes"]), 3, "the catch-up head is reviewed again")
+
+    def test_a_clean_pass_after_a_rebuttal_carries_past_a_far_file_that_names_nothing(self):
+        """sd:12672 bound: a far file that names no cited file leaves the rebuttal's ground alone."""
+        self.rebutted_and_cleared()
+        (self.root / "notes.txt").write_text("more\n")
+        fixture._git(self.root, "add", "notes.txt")
+        fixture._git(self.root, "commit", "-q", "-m", "notes\n\nAuthored-with: human")
+        self.findings_reviewed()
+        self.assertEqual(self.prepare()["phase"], "ready_to_send")
+        self.remote.commit_on("main", "far\n\nAuthored-with: human", files={"far/away.txt": "main\n"})
+        with patch.object(ship, "review_process", side_effect=AssertionError("re-reviewed a far merge")):
+            self.assertEqual(self.prepare("--catch-up")["phase"], "ready_to_send")
+        self.assertEqual(len(self.operation().state["passes"]), 2)
 
     def test_a_hot_items_cleared_rejection_carries_across_a_clean_merge_beside_the_branch(self):
         """sd:12869: sd:11216 was hot, and its last pass cleared by a lead ruling. Each lane catch-up
@@ -1524,6 +1611,15 @@ class DispositionTests(unittest.TestCase):
             self.prepare("--restart-review", "the head was reworded")
         self.assertIn("findings", caught.exception.details)
         self.assertEqual(self.carried_proposal()["bindings"]["head"], self.head, "nothing new is recorded")
+
+    def test_a_kept_citation_of_the_wrong_shape_matches_no_file(self):
+        """sd:13044: a stored `cited` that is not a list of plain relative paths fails closed."""
+        ruled = sd_ship_review.sd_ship_dispositions.ruled_files
+        found = {"path": "a.py", "line": 3, "summary": "x", "instances": ["b.py:1"]}
+        self.assertEqual(ruled([{"raw_finding": found, "cited": ["c/d.py"]}]), ["a.py", "b.py", "c/d.py"])
+        for cited in ("c/d.py", [None], ["/abs.py"], ["../up.py"], [""]):
+            with self.subTest(cited=cited):
+                self.assertIsNone(ruled([{"raw_finding": found, "cited": cited}]))
 
     def test_a_finding_matches_on_its_exact_path_and_normalized_summary(self):
         """sd:12836: path and line exact, summary with case, runs of spaces and a final period folded."""

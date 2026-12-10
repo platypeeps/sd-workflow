@@ -1,5 +1,5 @@
-// Places: the HOA and Home pages' views (Home: Overview | Tasks | Briefs | Reports; HOA: Now | Operations | Board, each of
-// three panels, sd:11195), a realm place's (sd:5663,
+// Places: the HOA and Home pages' views (Overview | Tasks | Briefs | Reports; HOA adds Alarms, Votes and Phone line,
+// restored by sd:11624), a realm place's (sd:5663,
 // place.js: Overview | Tasks | Briefs | Reports) and Tasks' place views.
 // Data: a place view with data-api reads its own document when it is shown, /api/<place>/<view> (sd_dashboard/places.py).
 // Overview is the page's own read, and so is HOA's Tasks: hoa.js draws it from /api/hoa, which the annunciator and the badge
@@ -274,7 +274,7 @@
   // by key(row), else by id.
   const ROWS = {}, PUT = {}, sel = {}, RAW = {}, DETAILS = {};
   const shownView = () => window.shell?.view?.current?.();
-  // sd:11195: a view holds one panel, itself, or several (HOA's Now, Operations and Board): each [data-place-panel] in it,
+  // sd:11195: a view holds one panel, itself, or several (as HOA's Board was, sd:11195): each [data-place-panel] in it,
   // keyed by its own id as a view was. A panel shows while its view does; a row belongs to the shown panel that read it.
   const shows = panel => PANELS.some(p => p.id === panel && p.view === shownView());
   const shownPanels = () => PANELS.filter(p => p.view === shownView()).map(p => p.id);
@@ -481,7 +481,6 @@
   // Top level: places.js loads before shell.js, which reads PAGE_VIEWS when it loads.
   if (document.body.dataset.place && !document.documentElement.hasAttribute('data-kiosk')) {
     window.PAGE_VIEWS = blocks.map(b => ({ id: b.dataset.placeView, label: b.dataset.label, ...(b.dataset.api ? { api: b.dataset.api } : {}) }));
-    // sd:11195: a view of panels has no read of its own, so the rail counts none of its tables (shell.view.auto).
     document.addEventListener('shell:ready', place, { once: true });
   }
 })();
