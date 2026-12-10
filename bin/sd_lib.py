@@ -1604,6 +1604,33 @@ def repo_declaration(root: pathlib.Path | str, kind: str, environ: Mapping[str, 
     return held.get(kind)
 
 
+#: The `policy.ci.provider` values whose pull request checks gate a head, so `sd-ship prepare` runs no local gate.
+REMOTE_CI = ("github", "jenkins")
+
+
+def remote_ci(root: pathlib.Path | str, environ: Mapping[str, str] | None = None) -> str | None:
+    """The CI the row `root` is a checkout of declares outright, `github` or `jenkins`, else None (sd:13214).
+
+    `sd-ship prepare` skips the local gate for it: the pull request's checks gate the head, and a repository
+    whose `make check` needs what this machine lacks failed there every time. No declaration, `local`, or a
+    read that fails answers None, and the gate runs: `repo_ci` reads all three as `github`, so a misread
+    must not waive a check."""
+    try:
+        policy = repo_declaration(root, "policy", environ)
+    except (DatabaseUnreadable, ConfigError):
+        return None
+    ci = policy.get("ci") if isinstance(policy, dict) else None
+    provider = ci.get("provider") if isinstance(ci, dict) else None
+    return provider if provider in REMOTE_CI else None
+
+
+def skipped_gate(provider: str) -> dict[str, Any]:
+    """The gate check `remote_ci` stands for: a pass that names its skip, so no reader takes it for a run."""
+    summary = f"the local gate is skipped: policy.ci.provider is {provider}, whose pull request checks gate this head"
+    return {"status": "pass", "exit_code": None, "detail": "", "checks": None, "summary": summary,
+            "skipped": provider}
+
+
 def policy_base(root: pathlib.Path | str, environ: Mapping[str, str] | None = None) -> str | None:
     """`policy.base` of the row `root` is a checkout of: the branch its pull requests target (sd:12894).
 

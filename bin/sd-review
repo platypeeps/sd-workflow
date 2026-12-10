@@ -2936,6 +2936,11 @@ def review(
     if not gated:
         result["check"] = {"status": NOT_RUN_CHECK, "exit_code": None, "reason": "a lead's branch review; the lane's gate runs it (sd:5800)"}
         return result
+    if args.challenge and not getattr(args, "precheck_only", False) and (provider := sd_lib.remote_ci(root, env)):
+        # sd:13214: sd-ship prepare's gate, for a repository whose pull request checks are its CI.
+        result["check"] = sd_lib.skipped_gate(provider)
+        print(f"sd-review: {result['check']['summary']}", file=sys.stderr)
+        return after_gate(result, root, args, previous, env, (subject, prompt, _material, checklist), transport_overheads, chosen)
     result["check"] = (run_gate_check(root, runner, env, check_seconds, gate_branch, args, subject.head)
                        if gate_branch or args.scope in ("branch", "pr") else run_check(root, runner, env, check_seconds, sd_lib.gate_slot_bound(args)))
     return after_gate(result, root, args, previous, env, (subject, prompt, _material, checklist), transport_overheads, chosen)

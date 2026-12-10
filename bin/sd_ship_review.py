@@ -1973,6 +1973,7 @@ class SharedReview:
         passes[-1]["report"] = report
         passes[-1]["exit_code"] = code
         self.save(passes=passes, reviewed_head=head if code == 0 else None, phase="reviewed", **flake)
+        said_skipped_gate(report)
         try:
             validate_provider_selection(report, passes[-1].get("requested_provider"), completed=completed_depth(report))
         except Refusal:
@@ -2205,6 +2206,10 @@ def adjudicated_check(root: pathlib.Path, head: str, base: str | None, database:
     """
     import sd_gate_run  # noqa: PLC0415 -- only a prepare that clears adjudicated findings runs a gate here
 
+    if provider := sd_lib.remote_ci(root):  # sd:13214: the pull request's checks gate this head
+        check = sd_lib.skipped_gate(provider)
+        print(f"sd-ship: {check['summary']}", file=sys.stderr)
+        return check
     try:
         gate = sd_gate_run.check_in_worktree(root, head, timeout=timeout, base=sd_gate_run.base_ref(base),
                                              database=database, slot_timeout=slot_timeout,
@@ -2218,6 +2223,12 @@ def adjudicated_check(root: pathlib.Path, head: str, base: str | None, database:
              "detail": str(gate.get("stderr") or "").strip()[-2000:], "checks": (gate.get("report") or {}).get("checks"),
              "summary": gate.get("summary"), **({"slot_ran_out": True} if sd_lib.slot_ran_out(gate) else {})}
     return {**check, "reused": gate["reused"]} if gate.get("reused") else check
+
+
+def said_skipped_gate(report: dict) -> None:
+    """Say a gate sd-review skipped for a declared remote CI (sd:13214): its stderr stays its own."""
+    if (report.get("check") or {}).get("skipped"):
+        print(f"sd-ship: {report['check'].get('summary')}", file=sys.stderr)
 
 
 def handover_folder(root: pathlib.Path) -> pathlib.Path | None:
