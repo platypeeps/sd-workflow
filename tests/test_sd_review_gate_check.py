@@ -322,9 +322,9 @@ class BranchReviewCheck(ReviewFixture):
         self.assertGreater(challenged["check_seconds"], 0)
 
     def test_a_branch_review_that_asks_for_a_check_runs_one(self) -> None:
-        """sd:11422: only a plain review of HEAD, the one a lead pass records, skips; a `--reuse-check` miss runs the check."""
+        """sd:11422: only a review of HEAD a lead pass records, plain or lensed (sd:13072), skips; a `--reuse-check` miss runs the check."""
         root = self.repo()
-        for asked in ({"reuse_check": True}, {"challenge": True}, {"lens": "research-brief"}, {"provider": "codex"}, {"draft": True}):
+        for asked in ({"reuse_check": True}, {"challenge": True}, {"provider": "codex"}, {"draft": True}):
             with self.subTest(**asked):
                 self.trace.unlink(missing_ok=True)
                 runner = self.runner()

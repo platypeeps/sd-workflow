@@ -7981,6 +7981,20 @@ roles:
         self.assertEqual(self.operation().state["review_skipped"]["recorded_at"], state["review_skipped"]["recorded_at"],
                          "the gate ran twice at one head")
 
+    def test_a_lens_lead_review_of_the_head_stands_for_the_lane_review(self):
+        """sd:13072: a research repo's lead runs `--lens research-brief`; lane prepare reviewed in full again."""
+        calls = self.tiered_branch({"src.py": "value = 2\n"})
+        self.assertEqual(self.lead_review("--lens", "research-brief")["status"], "clean")
+        head = _git(self.root, "rev-parse", "HEAD")
+        record = self.lead_record()
+        self.assertIsNotNone(record, "a lens pass was not recorded for lane prepare")
+        self.assertEqual((record["head"], record["lens"]), (head, "research-brief"))
+        calls.unlink()
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            result = self.prepare()
+        self.assertEqual(result["review_skipped"], "lead-review", said.getvalue())
+        self.assertFalse(calls.exists(), "a reader was called for a head the lead's lens pass covers")
+
     def test_a_clean_catch_up_merge_after_the_lead_review_is_carried(self):
         calls = self.lead_reviewed_branch()
         reviewed = _git(self.root, "rev-parse", "HEAD")
