@@ -109,6 +109,16 @@ class Start(Case):
             self.start([code])
         run = self.start([code, design])
         self.assertEqual([member["item"] for member in run["members"]], [code, design])
+        # Review of build/sd-3449: the ride lets the code ship only with its design, at every delivery check.
+        teammate.end(self.db, code)
+        sd_ship_body = import_module("sd_ship_body")
+        with self.assertRaises(sd_ship_body.Refusal) as refused:
+            sd_ship_body.refuse_teammate_held(self.db, [code])
+        self.assertIn(f"sd:{code} waits on design sd:{design}", str(refused.exception))
+        self.assertEqual(refused.exception.workflow["blocker"]["code"], "teammate_design_left")
+        sd_ship_body.refuse_teammate_held(self.db, [code, design])
+        self.db.execute("UPDATE item SET status = 'done' WHERE id = ?", (design,))
+        sd_ship_body.refuse_teammate_held(self.db, [code])
 
     def test_a_start_refuses_and_writes_nothing(self):
         held, done, other = self.item(), self.item(status="done"), self.item(repo=B)

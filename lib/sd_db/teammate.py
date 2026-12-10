@@ -87,6 +87,22 @@ def holding(connection, item: int) -> dict | None:
     return dict(row) if row else None
 
 
+def design_left(connection, items) -> str | None:
+    """Why delivering `items` may not ship, or None: a delivered item's newest teammate run took a design it
+    waits on as a ride (`start`), and the delivery leaves that design out while it is open (`build.design_left`,
+    review of build/sd-3449)."""
+    delivered = list(dict.fromkeys(items))
+    for item in delivered:
+        row = connection.execute("SELECT COALESCE(parent, id) AS lead FROM build WHERE item = ? AND scope = ? "
+                                 "ORDER BY id DESC LIMIT 1", (item, SCOPE)).fetchone()
+        if row is None:
+            continue
+        left = build.design_left(connection, delivered, [member["item"] for member in members(connection, row["lead"])])
+        if left:
+            return left
+    return None
+
+
 def lane_holding(connection, item: int) -> str | None:
     """Why a lane entry still delivers `item`, or None (pack sd:7288).
 
