@@ -45,13 +45,15 @@ their own items and wait on this one.
 ## Failure table
 
 ```
-step               state moved              failure                    recovery                              test
-track watch        row: entry, item None    stop before item           rerun: entry found, item made         test_a_watch_entry_gets_one_item_...
-watch_item         item row made            stop before row write      rerun finds the item by source+URL    test_a_watch_whose_item_write_...
-write_tracked      row                      row changed since read     SettingStale refuses; nothing wrote   test_a_write_over_a_changed_row_...
-refresh watch      none until record        fetch fails                recorded as failed and raised         existing refresh failure path
-refresh watch      row: refreshed, pin      pin set by a racing run    first pin kept; newer record wins     record_refresh: pin only when None
-refresh watch      none                     pin force-pushed away      reported lost, not as no change       test_a_lost_pin_is_reported_...
-refresh output     none                     subject with escapes       _printable escapes control chars      test_a_watch_refresh_pins_then_...
-row read           none                     watch row of bad shape     refuses as "does not read"            test_a_watch_row_of_another_shape_...
+| step | state moved | failure | recovery | test |
+| --- | --- | --- | --- | --- |
+| track watch | row: entry, item None | stop before the item | rerun makes the item | test_a_watch_entry_gets_one_item_for_its_notes |
+| watch_item | item row made | stop before the row write | rerun finds it by source and URL | test_a_watch_whose_item_write_was_lost_finds_its_item_again |
+| write_tracked | row | row changed since read | SettingStale refuses; nothing written | test_a_write_over_a_changed_row_is_refused |
+| track on a seed | row written from the seed | write refused | list stays seeded; rerun writes it | test_tracking_a_seeded_repository_writes_the_seed_once |
+| refresh watch | none until the record | fetch fails | recorded as failed and raised | existing refresh failure path |
+| refresh watch | row: refreshed, pin | racing first pin | first pin kept, newer record wins | test_a_watch_refresh_pins_then_digests_and_installs_nothing |
+| refresh watch | none | pin force-pushed away | reported lost, not as no change | test_a_lost_pin_is_reported_not_read_as_no_change |
+| refresh output | none | subject with escapes | _printable escapes it | test_a_watch_refresh_pins_then_digests_and_installs_nothing |
+| row read | none | watch row of a bad shape | refused as does not read | test_a_watch_row_of_another_shape_does_not_read |
 ```
