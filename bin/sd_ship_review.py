@@ -404,6 +404,17 @@ def held_back(report: Any) -> list[dict]:
             and row["summary"].rstrip().endswith(HELD_NOTES)] if isinstance(findings, list) else []
 
 
+def settled_lead(record: dict) -> dict:
+    """A passing lead record, marked `head_only` when it rests on a ruling, which judged that tree alone."""
+    if record.get("status") == "blocking":  # every blocker ruled (sd:11501)
+        return {**record, "status": "ruled", "head_only": True}
+    # sd:12672: a held-back repeat rests on its ruling; sd:13110: so does a pass whose prompt listed a rebuttal no
+    # reader repeated. A record that says neither list is unknown.
+    if record.get("held") != [] or record.get("rebuttals") != 0:
+        return {**record, "head_only": True}
+    return record
+
+
 def lead_review(connection: Any, root: pathlib.Path, repository: str, branch: str, head: str, base: str,
                 binding: dict | None, *, hot: bool = False) -> tuple[dict | None, str]:
     """sd:5988. The passing `sd-review --scope branch` pass recorded for `branch` that covers `head`, and why.
@@ -434,10 +445,7 @@ def lead_review(connection: Any, root: pathlib.Path, repository: str, branch: st
         return None, "it names another subject"
     if not passing_lead(connection, record):
         return None, "it blocks, and a ruling answers not every blocker"
-    if record.get("status") == "blocking":  # every blocker ruled (sd:11501): its rulings judged that tree alone
-        record = {**record, "status": "ruled", "head_only": True}
-    elif record.get("held") != []:  # sd:12672: `sd-review` keeps each held-back repeat as `held`; none said is unknown
-        record = {**record, "head_only": True}
+    record = settled_lead(record)
     if binding is None or not sd_lib.same_review_binding(record.get("binding"), binding):
         return None, "the review tools or policy changed since, or do not read"
     if record.get("copilot_automatic") is not False:
