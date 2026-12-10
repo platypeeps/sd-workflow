@@ -505,6 +505,25 @@ class Queue(Case):
             with self.subTest(name):
                 self.assertTrue(holds(failed, merged, **how))
 
+    def test_a_newest_merge_that_owes_its_delivery_holds_its_items(self):
+        """sd:12572: a lead's merge that closes a member but still owes its delivery released the member, as its
+        newest entry was merged; the reconcile that clears `delivery_pending` ends the hold."""
+        lead, member = self.item(), self.item()
+
+        def holds(**fields) -> tuple[bool, bool]:
+            self.db.execute("DELETE FROM state WHERE key LIKE 'lane:v1:%'")
+            body = {"id": "e0", "item": lead, "closes": [member], "status": "merged", "claim": "deliver",
+                    "merge_commit": "c1"} | fields
+            self.db.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
+                            ("lane:v1:example/repo:e0", build.clock(), json.dumps(body)))
+            self.db.commit()
+            lanes = build.reads.lane_entries_by_item(self.db)
+            return build.lane_waits(self.db, lead, lanes), build.lane_waits(self.db, member, lanes)
+
+        self.assertEqual(holds(delivery_pending=True), (True, True))
+        self.assertEqual(holds(), (False, False))  # reconciled: the merge delivered
+        self.assertEqual(holds(delivery_pending=False), (False, False))
+
 
 class Claim(Case):
     def test_a_bundle_is_one_run_one_lease_and_its_items_in_progress(self):
