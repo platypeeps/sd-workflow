@@ -606,11 +606,13 @@ def context_unchanged(operation: Any, old: str, head: str, rebutted: list[dict])
 
     The cited file alone is not enough: a caller of it can change while it stays the same. So the
     branch's own change, fork..head against origin/<base>, keeps one patch-id; the base's new commits
-    stay out of the branch's files and directories (`base_near_branch` with `directories`, the sd:1485
-    ruling: sd:12629's file-level rule is for a pass with no ruling); nothing between the heads touches
-    a directory holding a file the blockers cite, by `path` or `instances`; and no changed file names
-    one (`names_any`). The ruled findings in `rebutted` cite too: a fresh finding matches one whatever
-    its `instances`, so a file only the ruled one cited is still the rebuttal's ground (sd:12836).
+    stay out of the branch's files (`base_near_branch`); nothing between the heads changes a file the
+    blockers cite, by `path` or `instances`; and no changed file names one (`names_any`). The fence is
+    the cited file, not its directory (sd:13159: the operator reversing sd:1485's directory fence for a
+    ruling, which lost every rejection in a repository whose code sits in one directory; a fence on the
+    cited function was tried and dropped, as what a function can depend on in its file is open-ended).
+    The ruled findings in `rebutted` cite too: a fresh finding matches one whatever its `instances`, so
+    a file only the ruled one cited is still the rebuttal's ground (sd:12836).
     An unread base, diff or citation is a change.
     """
     import sd_ship_review  # noqa: PLC0415 -- it imports this module
@@ -621,7 +623,7 @@ def context_unchanged(operation: Any, old: str, head: str, rebutted: list[dict])
     ref = f"refs/remotes/origin/{base}"
     before = sd_ship_review.own_patch_id(root, old, ref)
     if before is None or before != sd_ship_review.own_patch_id(root, head, ref) \
-            or sd_ship_review.base_near_branch(root, old, head, ref, directories=True):
+            or sd_ship_review.base_near_branch(root, old, head, ref):
         return False
     ruled = ruled_files(rebutted)
     cited = sd_ship_review.cited_files(operation.review_inputs(head))
@@ -629,10 +631,7 @@ def context_unchanged(operation: Any, old: str, head: str, rebutted: list[dict])
     if not cited or ruled is None or changed is None:
         return False
     cited = sorted({*cited, *ruled})
-    beside = {posixpath.dirname(path) for path in cited}
-    if any(posixpath.dirname(path) in beside for path in changed):
-        return False
-    return not names_any(root, (old, head), changed, cited)
+    return not changed & set(cited) and not names_any(root, (old, head), changed, cited)
 
 
 def ruled_files(rows: list[dict]) -> list[str] | None:
@@ -660,6 +659,24 @@ def kept_citations(operation: Any) -> list[dict]:
             for paths in kept for path in (paths if isinstance(paths, list) else [""])]
 
 
+#: Files a language reaches through their directory, not their own name (`names_any`).
+ENTRY_FILES = frozenset({"__init__.py", "__main__.py", "mod.rs", "lib.rs", "main.rs",
+                         "index.js", "index.mjs", "index.cjs", "index.jsx", "index.ts", "index.tsx"})
+
+
+def reached_by_directory(paths: set[str], cited: list[str]) -> bool:
+    """Whether a changed file in `paths` reaches a cited file through a directory, naming neither it nor its stem
+    (sd:13159 lane and lead reviews). A module's entry file is named by its directory, and a sibling reaches it
+    as `from . import x`, `use super::x` or `import x from '.'`: any file under it is a caller. A Go package is
+    its directory, so a file beside a cited .go file is one; a root-level Go package is imported by the module
+    path, which no name gives, so any Go change is one."""
+    packages = {posixpath.dirname(path) for path in cited if posixpath.basename(path) in ENTRY_FILES}
+    shared = {posixpath.dirname(path) for path in cited if path.endswith(".go")}
+    return any(not package or path.startswith(f"{package}/") for package in packages for path in paths) \
+        or any(posixpath.dirname(path) in shared for path in paths) \
+        or ("" in shared and any(path.endswith(".go") for path in paths))
+
+
 def names_any(root: pathlib.Path, commits: tuple[str, ...], paths: set[str], cited: list[str]) -> bool:
     """Whether a file in `paths`, at any of `commits`, names a cited file by its stem (sd:11974 review).
 
@@ -668,9 +685,14 @@ def names_any(root: pathlib.Path, commits: tuple[str, ...], paths: set[str], cit
 
     ponytail: a text match on the stem; a short stem names more than its callers, which only costs a review.
     """
-    stems = {posixpath.splitext(posixpath.basename(path))[0] for path in cited} - {""}
+    stems = {posixpath.basename(posixpath.dirname(path)) if posixpath.basename(path) in ENTRY_FILES
+             else posixpath.splitext(posixpath.basename(path))[0] for path in cited}
+    # A Go caller elsewhere imports the package, its directory, never the file (sd:13159 lane review).
+    stems = (stems | {posixpath.basename(posixpath.dirname(path)) for path in cited if path.endswith(".go")}) - {""}
     if not paths:
         return False
+    if reached_by_directory(paths, cited):
+        return True
     if not stems:
         return True
     patterns = [arg for stem in sorted(stems) for arg in ("-e", stem)]

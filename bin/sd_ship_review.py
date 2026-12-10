@@ -10,7 +10,6 @@ import hashlib
 import json
 import os
 import pathlib
-import posixpath
 import re
 import socket
 import sqlite3
@@ -242,7 +241,7 @@ def untouched_citations(root: pathlib.Path, report: dict, reviewed: str, head: s
     return None if cited is None or changed is None or changed & set(cited) else cited
 
 
-def base_near_branch(root: pathlib.Path, reviewed: str, head: str, base_ref: str, *, directories: bool = False) -> bool:
+def base_near_branch(root: pathlib.Path, reviewed: str, head: str, base_ref: str) -> bool:
     """Whether the base's new commits touch a file the branch touches (sd:1485, sd:12629).
 
     An unchanged patch-id does not show the branch's own files still read
@@ -250,13 +249,9 @@ def base_near_branch(root: pathlib.Path, reviewed: str, head: str, base_ref: str
     directory no longer counts: the operator ruled on 2026-12-05 that a
     merge of main reviews main's changes to the branch's files alone
     (sd:12629), and in a repository whose code sits in one directory every
-    merge of main read as near and paid a full re-review. Unanswerable
-    reads as near.
-
-    `directories` keeps sd:1485's wider fence, a file in a directory that
-    holds a branch file, for a carry that rests on a ruling: a ruling
-    judged callers a reviewer never read again, and no text match on main's
-    files proves none was added (review of sd:12629, round 3).
+    merge of main read as near and paid a full re-review. A carry that
+    rests on a ruling reads callers by name instead (sd:13159, the operator
+    lifting sd:1485's fence for rulings too). Unanswerable reads as near.
     """
     old = sd_lib.git_output(["merge-base", reviewed, base_ref], root)
     new = sd_lib.git_output(["merge-base", head, base_ref], root)
@@ -264,9 +259,6 @@ def base_near_branch(root: pathlib.Path, reviewed: str, head: str, base_ref: str
     own = paths_between(root, new, head) if new else None
     if brought is None or own is None:
         return True
-    if directories:
-        beside = {posixpath.dirname(path) for path in own}
-        return any(path in own or posixpath.dirname(path) in beside for path in brought)
     return bool(brought & own)
 
 
@@ -787,8 +779,8 @@ class SharedReview:
 
         A clean or advisory receipt, or a blocking one its recorded
         dispositions cleared (pack sd:10999) when the merge-in leaves every
-        file its blockers cite alone (`cited_files`) and stays behind the
-        rulings' fence (`ruling_fenced`): the rebuttal
+        file its blockers cite alone (`cited_files`) and brings no caller of
+        one (`caller_brought`, sd:13159): the rebuttal
         then answers the same finding at the same lines. Its clearance is read
         again at the new head, each row's test run there. `carry_forward`
         decides; the receipt records what it found, and the output names it.
@@ -822,10 +814,10 @@ class SharedReview:
     def carry_of(self, reviewed: str, head: str, report: dict, blocked: bool) -> tuple[dict | None, list[str]]:
         """The carry from `reviewed` to `head`, and the files a ruled pass's blockers cite, or None.
 
-        A ruled pass keeps its narrow carry behind the cited files, the rulings' fence and a caller check
-        (`names_any`, sd:12672): the directory fence stops a caller beside the branch alone. A clean or
-        advisory pass that rests on a ruling (`ruled_rows`) is held the same way. A hotfix widens
-        it too (sd:12869): the directory fence gives way to a caller check, so the merge must still leave
+        A ruled pass keeps its narrow carry behind the cited files and a caller check (`names_any`,
+        sd:12672); sd:13159 lifted the directory fence. A clean or advisory pass that rests on a ruling
+        (`ruled_rows`) is held the same way. A hotfix widens it too (sd:12869): it drops the patch-id and
+        the base's nearness to the branch's files (`carry_forward`), so the merge must still leave
         every cited file alone and no file it changes may name one (`names_any`): such a caller can make
         a rebutted blocker reachable. The rulings' tests still run at `head` (`carried_clearance`), and
         Off lapses the carry (`drop_lapsed_hotfix_carry`)."""
@@ -838,10 +830,9 @@ class SharedReview:
             if blocked else {"findings": self.ruled_rows(report)}
         if not ruled.get("findings"):
             return carried, []
-        # sd:12672: the directory fence stops a caller beside the branch alone; one elsewhere is read by name.
+        # sd:12672, sd:13159: a caller of a cited file, anywhere, is read by name.
         cited = untouched_citations(self.root, ruled, carried["from"], head)
-        if cited is not None and not self.ruling_fenced(carried["from"], head) \
-                and not self.caller_brought(carried["from"], head, cited):
+        if cited is not None and not self.caller_brought(carried["from"], head, cited):
             return carried, cited
         if not hot or cited is None or self.caller_brought(carried["from"], head, cited):
             return None, []
@@ -890,13 +881,6 @@ class SharedReview:
             raise Refusal(f"the carry to {head[:12]} covers the review only, and no gate passed at {head[:12]}",
                           code=GATE_FAILED, boundary="review", state="retryable_failure",
                           next_action="Prepare again; the carry runs the gate at this head.")
-
-    def ruling_fenced(self, reviewed: str, head: str) -> bool:
-        """Review of sd:12629. Whether main's merge comes beside a branch file: sd:1485's directory fence, which
-        sd:12629 lifts only for a pass with no ruling. A cleared blocking pass rests on rulings, and they judged
-        callers no reviewer reads again; it carries exactly as far as before sd:12629."""
-        return base_near_branch(self.root, reviewed, head, f"refs/remotes/origin/{self.state.get('base')}",
-                                directories=True)
 
     def carried_clearance(self, head: str, carried: dict | None = None) -> bool:
         """Clear a carried blocking pass at `head` (pack sd:10999); False, and a fresh review, when it fails there.
