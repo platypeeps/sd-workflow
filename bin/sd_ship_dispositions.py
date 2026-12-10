@@ -664,6 +664,19 @@ ENTRY_FILES = frozenset({"__init__.py", "__main__.py", "mod.rs", "lib.rs", "main
                          "index.js", "index.mjs", "index.cjs", "index.jsx", "index.ts", "index.tsx"})
 
 
+def reached_by_directory(paths: set[str], cited: list[str]) -> bool:
+    """Whether a changed file in `paths` reaches a cited file through a directory, naming neither it nor its stem
+    (sd:13159 lane and lead reviews). A module's entry file is named by its directory, and a sibling reaches it
+    as `from . import x`, `use super::x` or `import x from '.'`: any file under it is a caller. A Go package is
+    its directory, so a file beside a cited .go file is one; a root-level Go package is imported by the module
+    path, which no name gives, so any Go change is one."""
+    packages = {posixpath.dirname(path) for path in cited if posixpath.basename(path) in ENTRY_FILES}
+    shared = {posixpath.dirname(path) for path in cited if path.endswith(".go")}
+    return any(not package or path.startswith(f"{package}/") for package in packages for path in paths) \
+        or any(posixpath.dirname(path) in shared for path in paths) \
+        or ("" in shared and any(path.endswith(".go") for path in paths))
+
+
 def names_any(root: pathlib.Path, commits: tuple[str, ...], paths: set[str], cited: list[str]) -> bool:
     """Whether a file in `paths`, at any of `commits`, names a cited file by its stem (sd:11974 review).
 
@@ -672,20 +685,13 @@ def names_any(root: pathlib.Path, commits: tuple[str, ...], paths: set[str], cit
 
     ponytail: a text match on the stem; a short stem names more than its callers, which only costs a review.
     """
-    # A module's entry file is named by its directory, and a sibling reaches it without naming either
-    # (`from . import x`, `use super::x`, `import x from '.'`): any file under a cited entry file's
-    # directory is a caller. A Go package is its directory: a sibling calls a symbol by name alone, so
-    # any file beside a cited .go file is a caller (sd:13159 lane and lead reviews).
-    packages = {posixpath.dirname(path) for path in cited if posixpath.basename(path) in ENTRY_FILES}
-    shared = {posixpath.dirname(path) for path in cited if path.endswith(".go")}
     stems = {posixpath.basename(posixpath.dirname(path)) if posixpath.basename(path) in ENTRY_FILES
              else posixpath.splitext(posixpath.basename(path))[0] for path in cited}
     # A Go caller elsewhere imports the package, its directory, never the file (sd:13159 lane review).
-    stems = (stems | {posixpath.basename(directory) for directory in shared}) - {""}
+    stems = (stems | {posixpath.basename(posixpath.dirname(path)) for path in cited if path.endswith(".go")}) - {""}
     if not paths:
         return False
-    if any(not package or path.startswith(f"{package}/") for package in packages for path in paths) \
-            or any(posixpath.dirname(path) in shared for path in paths):
+    if reached_by_directory(paths, cited):
         return True
     if not stems:
         return True

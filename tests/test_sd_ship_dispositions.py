@@ -1799,6 +1799,8 @@ class EntryFileCallers(unittest.TestCase):
             self.assertFalse(names(root, (head,), {"other.py"}, ["lib/target.py"]), "a file naming nothing")
             # Lane review: a Go caller elsewhere imports the package directory, not the file.
             self.assertTrue(names(root, (head,), {"cmd/main.go"}, ["pkg/handler.go"]))
+            # A root-level Go package is imported by the module path alone (lane review).
+            self.assertTrue(names(root, (head,), {"cmd/tool/main.go"}, ["handler.go"]))
 
 
 class OneLineIdentityTests(unittest.TestCase):
