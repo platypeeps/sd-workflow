@@ -47,16 +47,16 @@ Operator ruling, note #122079 on sd:13236.
 ## Failure table
 
 ```
-step                state moved                 failure                     recovery                                test
-prepare --defer     receipt: check deferred     lone merge of that head     review_inputs refuses deferred          test_a_deferred_gate_runs_no_check_...
-prepare --defer     receipt: check deferred     next prepare, no flag       gate_only clears it and gates again     test_a_deferred_gate_runs_no_check_...
-member prepare      deferred record             train never lands           member's own claim prepares and gates   test_a_red_second_member_lands_...
-tip gate            none (gate only)            red tip                     bisect_red finds the green prefix       test_a_red_tip_lands_its_green_prefix_...
-bisect gate         sd-train/<tip> pushed       gate errs or times out      stop, blame none, lead merges alone     test_a_bisection_gate_that_errs_...
-bisect gate         sd-train/<tip> pushed       killed mid-gate             branch left; next train deletes none;   not tested: same as a killed tip gate
-                                                                            the PR never opened, so nothing merges
-prefix landing      train PR, fence, PUT        any land_train failure      as today: members failed, lead alone    existing TrainLanding cases
-red member          train record: red           still pending, unclaimed    its claim prepares without the flag     test_a_red_second_member_lands_...
+| step | state moved | failure | recovery | test |
+| --- | --- | --- | --- | --- |
+| prepare --defer-gate | receipt: check deferred | lone merge of that head | review_inputs refuses it | test_a_deferred_gate_runs_no_check_and_only_a_train_join_accepts_it |
+| prepare --defer-gate | receipt: check deferred | next prepare without the flag | gate_only clears it and gates again | test_a_deferred_gate_runs_no_check_and_only_a_train_join_accepts_it |
+| member prepare | receipt: check deferred | train never lands | member's own claim prepares and gates | test_each_member_after_the_claimed_entry_defers_its_gate_to_the_tip |
+| tip gate | none | red tip | bisect_red finds the green prefix | test_a_red_tip_lands_its_green_prefix_and_the_rest_ride_on |
+| bisect gate | sd-train/<tip> pushed, status posted | gate errs or times out | stop, blame none, lead merges alone | test_a_bisection_gate_that_errs_blames_no_member |
+| bisect gate | sd-train/<tip> pushed | killed mid-gate | branch left, no PR opened, nothing merges | not tested: same as a killed tip gate |
+| prefix landing | train PR, fence, PUT | land_train failure | as before: members failed, lead alone | existing TrainLanding cases |
+| red member | train record: red | pending, unclaimed | its claim prepares without the flag and gates | test_a_red_second_member_lands_the_claimed_entry_alone |
 ```
 
 A bisection gate posts `sd/local-gate` on a prefix commit. That status
