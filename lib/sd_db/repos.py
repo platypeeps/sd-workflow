@@ -591,8 +591,8 @@ def row_for(connection: sqlite3.Connection, path: Path | str) -> sqlite3.Row | N
     """The `repo` row for a disk path or a key, whichever form the row holds.
 
     The probe goes through `paths.keys`, so a caller that passes an absolute
-    path under the home finds the `~/` row, a caller that passes the key finds
-    it too, and a row written before migration 014 still matches (sd:1439).
+    path under the home finds the `~/` row and a caller that passes the key
+    finds it too (sd:1439).
     """
     probe = paths.keys(path)
     return connection.execute(
@@ -839,13 +839,16 @@ def intake_repos(connection: sqlite3.Connection) -> dict[str, str]:
     The shadow sync searches these for every issue, not only the operator's,
     and `intake_issues` reads what it stored. A repository whose remote is not
     on github.com has no GitHub issues to take, so it is left out.
+    The value is `issues_policy`'s, the row over its owner's preset (sd:12018 review): a preset of
+    `issues: read` takes in every repository of its owner. A row whose own declarations do not read is
+    left out, as before; a preset that does not read raises, as `issues_policy` does.
     """
     found: dict[str, str] = {}
     for row in connection.execute(
-            "SELECT path, remote FROM repo WHERE json_valid(declarations) "
-            "AND json_extract(declarations, '$.policy.issues') IN ('read', 'ask') ORDER BY path"):
+            "SELECT path, remote FROM repo WHERE declarations IS NULL OR (json_valid(declarations) "
+            "AND json_type(declarations) = 'object') ORDER BY path"):
         remote = parse_remote(row["remote"])
-        if remote.kind == "github":
+        if remote.kind == "github" and issues_policy(connection, row["path"]) in ("read", "ask"):
             found[row["path"]] = f"{remote.owner}/{remote.name}"
     return found
 
@@ -1067,7 +1070,8 @@ ISSUES = ("off", "read", "ask")
 def set_github_issues(connection: sqlite3.Connection, path: Path | str, value: str) -> tuple[str, str]:
     """Set one repository's `policy.issues`, keeping its other policy keys. Returns `(path, before)`.
 
-    `off` removes the key, and a policy left empty goes with it. Same
+    `off` removes the key, and a policy left empty goes with it; under an owner preset of `read` or
+    `ask` it is written instead, so the repository is off (sd:12018 review). Same
     refusals as `set_runner_merge`: a value that is not one of `ISSUES`,
     exactly, and a path no row holds.
     """
@@ -1076,7 +1080,12 @@ def set_github_issues(connection: sqlite3.Connection, path: Path | str, value: s
 
 def _set_policy_word(connection: sqlite3.Connection, path: Path | str, key: str, value: str,
                      words: tuple[str, ...], verb: str) -> tuple[str, str]:
-    """Set `policy.<key>` to one of `words`; the first word is the default, which no key holds."""
+    """Set `policy.<key>` to one of `words`; the first word is the default, which no key holds.
+
+    Under an owner preset that says otherwise the default is written as a key, since no key would
+    read the preset's word: `off` must turn a repository off (sd:12018 review). `before` is the word
+    in force, the row over its preset, as `issues_policy` reads it. A preset that does not read raises.
+    """
     if value not in words:
         raise RepoRefusal(f"{value!r} is not a {verb} setting; expected {', '.join(words)}")
     given = str(Path(path).expanduser().resolve())
@@ -1090,8 +1099,9 @@ def _set_policy_word(connection: sqlite3.Connection, path: Path | str, key: str,
                 f"{given} is not a registered repository; run `bin/sd-db repo add {given}`")
         held = _declarations(row["declarations"], row["path"])
         policy = dict(held.get("policy") or {})
-        before = policy.pop(key, words[0])
-        if value != words[0]:
+        inherited = owner_preset(connection, row["path"]).get(key, words[0])
+        before = policy.pop(key, inherited)
+        if value != words[0] or inherited != words[0]:
             policy[key] = value
         held = {**held, "policy": policy} if policy else {k: v for k, v in held.items() if k != "policy"}
         connection.execute("UPDATE repo SET declarations = ?, updated_at = ? WHERE path = ?",
@@ -1106,8 +1116,7 @@ def issues_policy(connection: sqlite3.Connection, path: Path | str) -> str:
     `ask`: also, each write an agent drafts waits for the operator. No row
     and no key read `off`. A declaration that does not read raises.
     """
-    held = declarations(connection, path) or {}
-    value = (held.get("policy") or {}).get("issues", "off")
+    value = policy(connection, path).get("issues", "off")
     return value if value in ISSUES else "off"
 
 
@@ -1133,8 +1142,7 @@ def issues_scope(connection: sqlite3.Connection, path: Path | str) -> str:
     them or asking their review. No row and no key read `all`. A declaration
     that does not read raises.
     """
-    held = declarations(connection, path) or {}
-    value = (held.get("policy") or {}).get("issues_scope", "all")
+    value = policy(connection, path).get("issues_scope", "all")
     return value if value in ISSUES_SCOPES else "all"
 
 
@@ -1384,6 +1392,54 @@ def declarations(connection: sqlite3.Connection, path: Path | str) -> dict[str, 
             raise
         return None if connection.execute(f"SELECT path {where}", probe).fetchone() is None else {}
     return None if row is None else _declarations(row["declarations"], row["path"])
+
+
+def owner_key(owner: str) -> str | None:
+    """The setting row of `owner`'s policy preset, as `sd_repo_policy.owner_key` spells it (sd:11308)."""
+    key = "policy.owner." + owner.lower().replace("-", "_")
+    return key if re.fullmatch(r"policy\.owner\.[a-z][a-z0-9_]*", key) else None
+
+
+def owner_preset(connection: sqlite3.Connection, path: Path | str) -> dict[str, Any]:
+    """The policy preset of the GitHub owner of the row at `path` (sd:11308); `{}` for none.
+
+    A preset that does not read as a JSON object raises `SdDbError`, never `{}`:
+    an unread preset is unknown. `sd_lib.owner_policy` checks its keys and shape.
+    """
+    from .writes import read_settings  # noqa: PLC0415 - writes imports nothing of this module's
+
+    probe = paths.keys(str(Path(path).expanduser().resolve()))
+    row = connection.execute(f"SELECT remote FROM repo WHERE path IN ({paths.placeholders(probe)}) ORDER BY path",
+                             probe).fetchone()
+    found = parse_remote(row["remote"]) if row is not None and row["remote"] else None
+    key = owner_key(found.owner) if found is not None and found.kind == "github" and found.owner else None
+    text = read_settings(connection, [key]).get(key) if key else None
+    if text is None:
+        return {}
+    try:
+        value = json.loads(text)
+    except (TypeError, ValueError, RecursionError):
+        value = None
+    if not isinstance(value, dict):
+        raise SdDbError(f"the setting row {key} does not read as a JSON object; correct that row")
+    return value
+
+
+def policy(connection: sqlite3.Connection, path: Path | str) -> dict[str, Any]:
+    """The row's `policy` over its owner's preset, key by key, as `sd_lib.owner_policy` merges them (sd:12018).
+
+    `{}` for no row. An object merges one level. Raises for a row or preset that does not read.
+    """
+    held = declarations(connection, path)
+    if held is None:
+        return {}
+    found = held.get("policy")
+    mine: dict[str, Any] = found if isinstance(found, dict) else {}
+    merged = dict(owner_preset(connection, path))
+    for key, value in mine.items():
+        theirs = merged.get(key)
+        merged[key] = {**theirs, **value} if isinstance(theirs, dict) and isinstance(value, dict) else value
+    return merged
 
 
 #: What `repo.ci` accepts, in the order the CHECK constraint lists them:

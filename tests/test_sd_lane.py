@@ -458,6 +458,26 @@ class Enqueue(Lane):
             sd_lane.retry(self.repo, 3, self.environ)
         self.assertEqual([row["status"] for row in self.entries()], ["failed", "pending"])
 
+    def test_a_retry_checks_a_contribution_policy_before_the_push(self) -> None:
+        """sd:12016 review: retry pushes the entry's head again; a fork-only policy declared since
+        refuses before `require_published`, as enqueue does."""
+        self.answers[(3, "prepare")] = {"ok": False, "phase": "reviewed", "error": "red"}
+        sd_lane.enqueue_entry(self.feature, 3, "fix: t", self.body, self.environ, claim="deliver")
+        sd_lane.run_lane(self.repo, self.environ, self.ship)
+        import sd_db
+        from sd_db.repos import set_declaration
+        self.register_items(0)
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            set_declaration(connection, str(self.repo), "policy", {"contribution": {"via": "fork"}})
+        finally:
+            connection.close()
+        with mock.patch.object(sd_lane, "require_published", side_effect=AssertionError("pushed")), \
+                self.assertRaises(sd_lane.LaneError) as refused:
+            sd_lane.retry(self.repo, 3, self.environ)
+        self.assertEqual(refused.exception.code, "fork_unsupported")
+        self.assertEqual([row["status"] for row in self.entries()], ["failed"])
+
     def test_the_live_check_reads_stored_closes_of_any_shape(self) -> None:
         """sd:11087 gate: a stored entry's `closes` is JSON of any shape. One that is no list names no
         item and raises nothing; a number kept as text still names its item."""
@@ -2182,12 +2202,13 @@ class Trees(Lane):
 
     def setUp(self) -> None:
         super().setUp()
-        # The tree key is the repo row's `gate_reuse` declaration (sd:5109), read in this process too.
-        seed_declaration(self.tmp, self.repo, "gate_reuse",
-                         {"schema_version": 1, "key": "tree", "reason": "the check reads no history"})
         home = mock.patch.dict(os.environ, {"HOME": str(self.tmp), "XDG_CONFIG_HOME": str(self.tmp / ".config")})
         home.start()
         self.addCleanup(home.stop)
+        # The tree key is the repo row's `gate_reuse` declaration (sd:5109), read in this process too. Seeded
+        # under this `HOME`, so the row holds the `~/` key the lane reads: none reads the absolute form (sd:12178).
+        seed_declaration(self.tmp, self.repo, "gate_reuse",
+                         {"schema_version": 1, "key": "tree", "reason": "the check reads no history"})
         self.commit_files(self.repo, {"declared.txt": "d\n"}, "declare")
         git(self.repo, "push", "-q", "origin", "main")
         git(self.repo, "remote", "set-head", "origin", "main")
@@ -8955,18 +8976,63 @@ class CommitConvention(SharedQueue):
     def test_a_preset_holds_only_keys_every_reader_takes_from_it(self) -> None:
         """sd:11308 review: prepare and merge read ci, merge and the other
         policy keys from the row, not the preset, so a preset `ci: local`
-        changed enqueue's view and not the gate's. A preset holds only
-        commit_convention until those readers take it (sd:11412)."""
+        changed enqueue's view and not the gate's. sd:12018 routes the
+        library's readers of issues, issues_scope, merge_method and
+        runtime_data through the preset; ci, merge, mode and review stay
+        row settings their raw readers take from the row alone."""
         self.register_items(0)
-        for key, value in (("ci", {"provider": "local"}), ("merge", "ask"), ("mode", "org"), ("issues", "read"),
-                           ("review", {"human": 1}), ("merge_method", "squash"), ("runtime_data", ["x/*"])):
+        for number, (key, value) in enumerate((("issues", "read"), ("issues_scope", "mine"),
+                                               ("merge_method", "rebase"), ("runtime_data", ["x/*"]),
+                                               ("test", {"setup": "make db"})), start=1):
+            with self.subTest(key=key):
+                self.preset("example", {key: value})
+                tree, _ = self.committed(f"taken-{key}", "chore: no body")
+                self.assertEqual(self.enqueue(tree, "chore: the slice", number)["status"], "pending")
+        for key, value in (("ci", {"provider": "local"}), ("merge", "ask"), ("mode", "org"),
+                           ("review", {"human": 1})):
             with self.subTest(key=key):
                 self.preset("example", {key: value})
                 tree, _ = self.committed(f"topic-{key}", "chore: no body")
+                queued = self.rows()
                 with self.assertRaises(sd_lane.LaneError) as refused:
-                    self.enqueue(tree, "chore: the slice")
-                self.assertEqual((refused.exception.code, self.rows()), (sd_lane.HUB_UNAVAILABLE, []))
+                    self.enqueue(tree, "chore: the slice", 9)
+                self.assertEqual((refused.exception.code, self.rows()), (sd_lane.HUB_UNAVAILABLE, queued))
                 self.assertIn(f"policy.owner.example holds {key}", str(refused.exception))
+
+    def contribute(self, contribution: dict) -> None:
+        import sd_db
+        from sd_db.repos import set_declaration
+        self.register_items(0)
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            set_declaration(connection, str(self.repo), "policy", {"contribution": contribution})
+        finally:
+            connection.close()
+
+    def test_a_contribution_policy_refuses_before_the_lane_pushes(self) -> None:
+        """sd:12016 review: enqueue pushed the branch to origin, and only prepare read the
+        contribution policy, so a fork-only, issue-first or template rule was met after the push."""
+        template = "## Summary\n\n## Test plan\n"
+        cases = (({"via": "fork"}, "fork_unsupported"), ({"issue_first": True}, "issue_first"),
+                 ({"pr_template": ".github/pull_request_template.md"}, "pr_template"),
+                 ({"pr_template": ".github/absent.md"}, "pr_template"))
+        for number, (contribution, code) in enumerate(cases):
+            with self.subTest(contribution=contribution):
+                self.contribute(contribution)
+                tree, _ = self.committed(f"topic-{number}", "fix: x")
+                (tree / ".github").mkdir(exist_ok=True)
+                (tree / ".github/pull_request_template.md").write_text(template, encoding="utf-8")
+                git(tree, "add", ".github")
+                git(tree, "commit", "-q", "-m", "chore: template")
+                self.body.write_text("## Summary\n\nWords.\n", encoding="utf-8")
+                self.git_verbs.clear()
+                with self.assertRaises(sd_lane.LaneError) as refused:
+                    self.enqueue(tree, "fix: the slice")
+                self.assertEqual((refused.exception.code, self.rows(), "push" in self.git_verbs),
+                                 (code, [], False))
+        self.contribute({"pr_template": ".github/pull_request_template.md"})
+        self.body.write_text("## Summary\n\nWords.\n\n## Test plan\n\nRan.\n", encoding="utf-8")
+        self.assertEqual(self.enqueue(tree, "fix: the slice")["status"], "pending")
 
     def test_another_owners_preset_and_an_unreadable_one(self) -> None:
         self.register_items(0)
@@ -9104,7 +9170,7 @@ class LineLimits(SharedQueue):
         self.assertIn(f"commit {own[:12]} line 3 is 80 characters", refused)
         self.assertIn(f"commit {merge[:12]} line 1 is 90 characters", refused)
         self.assertNotIn(tip[:12], refused)
-        self.assertNotIn("415", refused)
+        self.assertNotIn("is 415 characters", refused)
 
     def test_the_branchs_own_attribution_line_around_an_import_is_still_refused(self) -> None:
         """pack sd:11941 lead ruling: only the imported commits skip the attribution check;
@@ -13467,7 +13533,7 @@ class EnqueueFromBuild(SharedQueue):
         self.body_path.write_text(self.body_text, encoding="utf-8")
         self.lead_pass(self.head)
 
-    def run_row(self, *, outcome: str | None) -> None:
+    def run_row(self, *, outcome: str | None, step: str = "fixing") -> None:
         import sd_db
         connection = sd_db.connect(home=self.tmp)
         try:
@@ -13477,9 +13543,9 @@ class EnqueueFromBuild(SharedQueue):
             connection.execute(
                 "INSERT INTO runner_run (id, build, run, repo, branch, owner, work_path, retained_path, "
                 "outcome, step, created_at, updated_at, released_at) "
-                "VALUES (?, ?, 1, ?, ?, 'fixture', ?, ?, ?, 'fixing', ?, ?, ?)",
+                "VALUES (?, ?, 1, ?, ?, 'fixture', ?, ?, ?, ?, ?, ?, ?)",
                 (f"run-{self.build}", self.build, str(self.repo), self.branch, str(self.tree),
-                 str(self.tree), outcome, "2026-11-30T00:00:00+00:00", "2026-11-30T00:00:00+00:00", released))
+                 str(self.tree), outcome, step, "2026-11-30T00:00:00+00:00", "2026-11-30T00:00:00+00:00", released))
             connection.execute("UPDATE build SET run_count = 1 WHERE id = ? OR parent = ?",
                                (self.build, self.build))
             connection.commit()
@@ -13517,6 +13583,17 @@ class EnqueueFromBuild(SharedQueue):
                          (self.lead, [self.member], self.head, "fix(lane): a build", self.body_text, "deliver",
                           self.branch, str(self.tree)))
         self.assertEqual(self.remote_tip(self.branch), self.head)
+
+    def test_an_open_run_whose_entry_the_lane_skipped_enqueues(self) -> None:
+        """sd:12643: the lane skipped the run's entry (head moved), and `--build` refused the run still open at
+        `enqueued` until a tick ended it; the lead wrote the body by hand. A live entry still refuses."""
+        self.run_row(outcome=None, step="enqueued")
+        answer = self.enqueue("--build", str(self.build))
+        self.assertTrue(answer["ok"], answer)
+        self.assertEqual([entry["expected_head"] for entry in self.entries()], [self.head])
+        again = self.enqueue("--build", str(self.build))
+        self.assertFalse(again["ok"], again)
+        self.assertEqual(len(self.entries()), 1)
 
     def test_a_head_moved_since_the_lead_pass_is_refused(self) -> None:
         git(self.tree, "commit", "-q", "--allow-empty", "-m", "fix: after the pass")
