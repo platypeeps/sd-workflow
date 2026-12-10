@@ -57,10 +57,11 @@ class FakeSocks5:
     """A SOCKS5 server on loopback: records each CONNECT, then relays or refuses."""
 
     def __init__(self, refuse: int = 0, greeting: bytes = b"\x05\x00",
-                 unreachable: tuple[str, ...] = ()) -> None:
+                 unreachable: tuple[str, ...] = (), refused: tuple[str, ...] = ()) -> None:
         self.refuse = refuse
         self.greeting = greeting
         self.unreachable = unreachable
+        self.refused = refused
         self.requests: list[tuple[int, str, int]] = []
         #: Every byte the client sent past the CONNECT, as the proxy relayed it.
         self.relayed = bytearray()
@@ -99,7 +100,7 @@ class FakeSocks5:
             (port,) = struct.unpack(">H", _exactly(conn, 2))
             self.requests.append((kind, host, port))
             bound = b"\x01" + socket.inet_aton("127.0.0.1") + struct.pack(">H", 1)
-            refuse = 4 if host in self.unreachable else self.refuse
+            refuse = 4 if host in self.unreachable else 5 if host in self.refused else self.refuse
             if refuse:
                 conn.sendall(bytes([5, refuse, 0]) + bound)
                 conn.close()
@@ -373,7 +374,7 @@ class TheHubAddress(Proxied):
     def test_a_refused_address_dials_the_hub_name_once(self):
         """sd:10994: after a promote moves the name, `address` holds the dead
         hub's IP; the dial falls back to the name and says the address is stale."""
-        fake = self.proxy(unreachable=(self.ADDRESS,))
+        fake = self.proxy(refused=(self.ADDRESS,))
         os.environ["ALL_PROXY"] = f"socks5h://127.0.0.1:{fake.port}"
         home = self.name_hub(address=self.ADDRESS)
         with mock.patch.object(remote, "_stale", set()), \
@@ -384,6 +385,38 @@ class TheHubAddress(Proxied):
                                          (3, HUB, self.served.port)])
         self.assertEqual(err.getvalue().count(self.ADDRESS), 1)
         self.assertIn("stale", err.getvalue())
+
+    def test_an_unreachable_address_dials_the_name_and_is_tried_again(self):
+        """sd:13183: a host-unreachable reply is no proof the address moved; it is not called stale."""
+        fake = self.proxy(unreachable=(self.ADDRESS,))
+        os.environ["ALL_PROXY"] = f"socks5h://127.0.0.1:{fake.port}"
+        home = self.name_hub(address=self.ADDRESS)
+        with mock.patch.object(remote, "_stale", set()), \
+                mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+            self.open_named(home)
+            self.open_named(home)
+        self.assertEqual(fake.requests, [(1, self.ADDRESS, self.served.port), (3, HUB, self.served.port)] * 2)
+        self.assertNotIn("stale", err.getvalue())
+
+    def test_a_timed_out_direct_address_dials_the_name_and_is_tried_again(self):
+        """sd:13183: a connect timeout (a busy tailnet) left the address stale for the process."""
+        real = socket.create_connection
+        tried = []
+
+        def connect(where, *args, **kwargs):
+            tried.append(where[0])
+            if where[0] == self.ADDRESS:
+                raise TimeoutError("timed out")
+            return real(where, *args, **kwargs)
+
+        home = self.name_hub(address=self.ADDRESS)
+        with mock.patch.object(remote, "_stale", set()), \
+                mock.patch("sys.stderr", new_callable=io.StringIO) as err, \
+                mock.patch.object(remote.socket, "create_connection", side_effect=connect):
+            self.open_named(home)
+            self.open_named(home)
+        self.assertEqual(tried, [self.ADDRESS, HUB] * 2)
+        self.assertNotIn("stale", err.getvalue())
 
     def test_a_refused_direct_address_dials_the_hub_name(self):
         real = socket.create_connection
