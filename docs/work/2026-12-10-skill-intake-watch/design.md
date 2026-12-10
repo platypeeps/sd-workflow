@@ -34,6 +34,14 @@ Operator ruling, note #122082 on sd:13232. Part 1 of 3.
 Parts 2 (the weekly review and its job) and 3 (the Intake page) are
 their own items and wait on this one.
 
+## Acceptance criteria
+
+- `sd skill intake --track URL --kind watch` records a watch entry
+  and one item for its notes.
+- `--refresh` on it installs nothing and reports the commits, tags
+  and changed docs since its pin.
+- A `--track` on a seeded list writes it.
+
 ## Failure table
 
 ```

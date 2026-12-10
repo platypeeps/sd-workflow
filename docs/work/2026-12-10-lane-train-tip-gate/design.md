@@ -36,6 +36,14 @@ Operator ruling, note #122079 on sd:13236.
    meets the run's deadline ends the search and blames no member.
 4. `TRAIN` goes from 3 to 6. `sd.lane_train` still overrides it.
 
+## Acceptance criteria
+
+- A train of 6 queued entries runs one gate at its tip; each member
+  after the claimed entry prepares with `--defer-gate`.
+- A red tip is bisected: the green prefix lands without a second gate
+  of its tip, and the first red member is not landed.
+- A bisection gate that errs blames no member.
+
 ## Failure table
 
 ```
