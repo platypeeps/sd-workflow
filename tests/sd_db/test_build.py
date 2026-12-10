@@ -5199,6 +5199,12 @@ class OpenPullBundle(Case):
         self.receipt(first, opened, branch="build/sd-3", phase="push_dispatch", field="opened_pull_request")
         self.assertIn(f"{opened} of sd:{first}", build.lane_holds(self.db, self.rows(fresh)).get(900, ""))
 
+    def test_a_design_draft_is_not_held_by_an_open_pull_request(self):
+        """Lead review of build/sd-3388 at 26c307d2d: a design draft run is read-only and opens no bundle pull
+        request, so pickup takes it beside an open one, as before the hold."""
+        design = self.item(fields={"work_kind": "design"})
+        self.assertEqual(build.lane_holds(self.db, self.rows(design)), {})
+
     def test_its_own_item_and_an_urgent_one_are_not_held(self):
         urgent = self.item(fields={"urgent": True}, priority=1)
         row = {**self.rows(urgent)[0], "lead_fields": json.dumps({"urgent": True})}

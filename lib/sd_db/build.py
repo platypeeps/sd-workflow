@@ -3532,8 +3532,11 @@ def lane_holds(connection, rows: list) -> dict[int, str]:
             own = _pull_url(connection, row["item"])
         except SdDbError:
             own = None
-        # The row's own pull request, linked on it or on another item, is its branch, not another bundle.
-        pull = next(((item, url) for item, url in pulls[repo] if item != row["item"] and url != own), None)
+        # The row's own pull request, linked on it or on another item, is its branch, not another bundle. A
+        # design draft run is read-only and opens no bundle pull request, so none holds it (lead review of
+        # build/sd-3388); a written design rides a code bundle, which waits itself.
+        pull = None if work_kind(connection, row["item"]) == DESIGN_KIND else next(
+            ((item, url) for item, url in pulls[repo] if item != row["item"] and url != own), None)
         if pull is not None:
             held[row["id"]] = (f"Build waits on open pull request {pull[1]} of sd:{pull[0]}: one open bundle "
                                f"branch per repository; it builds after that one merges or closes (sd:12895)")
