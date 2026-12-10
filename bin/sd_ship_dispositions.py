@@ -663,11 +663,12 @@ def cited_code_unchanged(root: pathlib.Path, heads: tuple[str, str], changed: se
 def cited_places(rows: list[dict]) -> list[tuple[str, int | None]]:
     """Each `(path, line)` the rows cite: `path` and `line`, and each `path:line` of `instances`; a
     line that is not a positive int is None. Paths are checked where they are read (`cited_files`)."""
-    places: list[tuple[str, int | None]] = []
+    places: list[tuple[Any, int | None]] = []  # a row's path may be absent; dropped below
     for row in rows:
         line = row.get("line")
         places.append((row.get("path"), line if type(line) is int and line > 0 else None))
-        for entry in row.get("instances") if isinstance(row.get("instances"), list) else []:
+        instances = row.get("instances")
+        for entry in instances if isinstance(instances, list) else []:
             if isinstance(entry, str) and entry.strip():
                 path, _, number = entry.strip().rpartition(":")
                 places.append((path, int(number)) if path and number.isdigit() and int(number) > 0
@@ -698,7 +699,7 @@ def python_units(text: str) -> list[tuple[str, int, int, str]]:
     return units
 
 
-def module_spans(text: str) -> list[tuple[ast.stmt, int, int, bool]] | None:
+def module_spans(text: str) -> list[tuple[Any, int, int, bool]] | None:
     """Each statement of Python `text`'s own body: node, first line (decorators too), last line, and
     whether it is a def or class. None for text that does not parse."""
     try:
@@ -801,7 +802,7 @@ def wrapper_moved(root: pathlib.Path, heads: tuple[str, str], paths: set[str], w
         if texts[0] is None or texts[1] is None:
             return True
         # Counted, not keyed by name: of two definitions of one name the last would stand in for both.
-        old, new = (collections.Counter((unit[0], unit[3]) for unit in python_units(text) if "." not in unit[0])
+        old, new = (collections.Counter((unit[0], unit[3]) for unit in python_units(text or "") if "." not in unit[0])
                     for text in texts)
         moved = [source for _, source in ((old - new) + (new - old))]
         if pattern is not None and any(pattern.search(source) for source in moved):
@@ -880,7 +881,7 @@ def carried_row(root: pathlib.Path, old: str, new: str, row: dict, rebutted: lis
     if None in cited or not (same_blob(root, old, new, path) or unchanged_function(root, new, old, path, line)):
         return None
     return dict(row, response_disposition="rebutted", reason=carried_reason(old, match["reason"]),
-                test=match.get("test") or [], cited=sorted(set(cited)))
+                test=match.get("test") or [], cited=sorted({place for place in cited if place is not None}))
 
 
 def carried_reason(old: str, reason: str) -> str:
