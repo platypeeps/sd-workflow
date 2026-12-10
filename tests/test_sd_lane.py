@@ -2181,12 +2181,13 @@ class Trees(Lane):
 
     def setUp(self) -> None:
         super().setUp()
-        # The tree key is the repo row's `gate_reuse` declaration (sd:5109), read in this process too.
-        seed_declaration(self.tmp, self.repo, "gate_reuse",
-                         {"schema_version": 1, "key": "tree", "reason": "the check reads no history"})
         home = mock.patch.dict(os.environ, {"HOME": str(self.tmp), "XDG_CONFIG_HOME": str(self.tmp / ".config")})
         home.start()
         self.addCleanup(home.stop)
+        # The tree key is the repo row's `gate_reuse` declaration (sd:5109), read in this process too. Seeded
+        # under this `HOME`, so the row holds the `~/` key the lane reads: none reads the absolute form (sd:12178).
+        seed_declaration(self.tmp, self.repo, "gate_reuse",
+                         {"schema_version": 1, "key": "tree", "reason": "the check reads no history"})
         self.commit_files(self.repo, {"declared.txt": "d\n"}, "declare")
         git(self.repo, "push", "-q", "origin", "main")
         git(self.repo, "remote", "set-head", "origin", "main")
@@ -9148,7 +9149,7 @@ class LineLimits(SharedQueue):
         self.assertIn(f"commit {own[:12]} line 3 is 80 characters", refused)
         self.assertIn(f"commit {merge[:12]} line 1 is 90 characters", refused)
         self.assertNotIn(tip[:12], refused)
-        self.assertNotIn("415", refused)
+        self.assertNotIn("is 415 characters", refused)
 
     def test_the_branchs_own_attribution_line_around_an_import_is_still_refused(self) -> None:
         """pack sd:11941 lead ruling: only the imported commits skip the attribution check;
