@@ -2537,10 +2537,10 @@ def metered_bills(
 
 def covers_from(subject: Subject, args: argparse.Namespace, previous: dict[str, Any] | None, binding: Any) -> str | None:
     """The base a passing run stands for (pack sd:9769): a full branch pass its own; a verify pass its prior's, under one binding."""
-    if binding is not None and subject.scope == "branch" and not unrecorded(args, subject.paths, UNRECORDED_OPTIONS[2:]):  # an unread binding is none
+    if binding is not None and subject.scope == "branch" and not any(getattr(args, name, None) for name in UNRECORDED_OPTIONS[2:]):  # an unread binding is none
         if not getattr(args, "base", None):
             return subject.base
-        chained = (previous or {}).get("covers_from") if sd_lib.same_review_binding((previous or {}).get("binding"), binding) else None
+        chained = (previous or {}).get("covers_from") if sd_lib.same_review_binding((previous or {}).get("binding"), binding) and not (previous or {}).get("lens") else None  # no chain through a lens pass (sd:13072)
         if subject.delta:  # past a catch-up, from its fork, when the chain covered the reviewed head's own (sd:11510)
             return subject.delta["fork"] if chained == subject.delta["from"] else None
         return chained
@@ -2782,7 +2782,7 @@ def review(
     chosen = sorted(chosen, key=unready)  # an unready reader falls back (sd:10231)
     depth = sd_route.reader_depth(asked, ready := sum(not unready(provider) for provider in chosen))  # cut to the ready readers (#43332, sd:12530)
     providers = [provider.name for provider in chosen[:depth]]
-    phase, check_seconds, gated = phase_seconds(args), gate_seconds(args, env), not (args.scope == "branch" and not unrecorded(args, subject.paths, ("gate_check", "challenge", "precheck_only", *UNRECORDED_OPTIONS)))  # sd:11422, sd:11530: a lead's plain branch review runs and plans no gate; sd-ship passes --challenge
+    phase, check_seconds, gated = phase_seconds(args), gate_seconds(args, env), not (args.scope == "branch" and not any(getattr(args, name, None) for name in ("gate_check", "challenge", "precheck_only", *UNRECORDED_OPTIONS)))  # sd:11422, sd:11530: a lead's plain branch review runs and plans no gate; sd-ship passes --challenge
     timing: dict[str, Any] = {"setup_seconds": SETUP_TIMEOUT_SECONDS, "phase_seconds": phase,
               "check_seconds": check_seconds if gated else 0, "slot_seconds": sd_lib.gate_slot_bound(args) if gated else 0,
               "candidates": [{"name": provider.name, "recipient": str(sd_registry.recipient(provider))}
@@ -3382,22 +3382,8 @@ def main(argv: list[str] | None = None) -> int:
 
 #: What makes a run other than a plain branch review of HEAD: a fix verification,
 #: another subject, one named reader, or a pass sd-ship dispatched for its receipt.
-#: A lens pass is `unrecorded` unless it reads markdown alone (sd:13072).
-UNRECORDED_OPTIONS = ("base", "verify_report", "resume_report", "item", "draft", "provider",
+UNRECORDED_OPTIONS = ("base", "verify_report", "resume_report", "item", "draft", "lens", "provider",
                       "expected_timing", "reuse_check", "preflight", "explain", "dry_run")
-
-
-def unrecorded(args: argparse.Namespace, paths: Sequence[str], names: Sequence[str] = UNRECORDED_OPTIONS) -> bool:
-    """Whether a run is other than the lead's branch pass lane prepare may reuse: one of `names` set, or a lens.
-
-    A lens reads the change as an argument, not as code, so its pass stands for the
-    lane's review only as a full pass whose every changed path is markdown (review of
-    sd:13072): a branch with code, or a verify round, whose earlier rounds' paths its
-    delta does not show, keeps the lane's code review.
-    """
-    lens = getattr(args, "lens", None) and (getattr(args, "base", None) or getattr(args, "verify_report", None) or not paths
-                                            or not all(isinstance(path, str) and path.lower().endswith(".md") for path in paths))
-    return bool(lens) or any(getattr(args, name, None) for name in names)
 
 
 def recorded_base(root: pathlib.Path, result: dict[str, Any], head: str, verified: bool) -> str:
@@ -3443,15 +3429,13 @@ def record_lead_review(root: pathlib.Path, args: argparse.Namespace, result: dic
     """
     status = result.get("status")
     verified = bool(getattr(args, "verify_report", None) and getattr(args, "base", None))
-    paths = (result.get("subject") or {}).get("paths")
-    paths = paths if isinstance(paths, list) else []
-    if args.scope != "branch" or status not in ("clean", "advisory", "blocking") or any(
-            getattr(args, name, None) for name in UNRECORDED_OPTIONS if not (verified and name in ("base", "verify_report"))):
-        return
-    if unrecorded(args, paths, ()):
-        print(f"sd-review: the {args.lens} lens pass was not recorded for lane prepare: it reads markdown as an "
-              "argument, and this pass covers code or one verify round; the lane reviews it in full (sd:13072)",
+    if args.scope == "branch" and getattr(args, "lens", None) and status in ("clean", "advisory"):
+        # sd:13072: a lens reads the change as an argument, so no reader of the lead record may take it as a code review.
+        print(f"sd-review: the {args.lens} lens pass is not recorded for lane prepare, which reviews the branch "
+              "as code; run a plain `sd-review --scope branch` before enqueue for the pass the lane reuses",
               file=sys.stderr)
+    if (args.scope != "branch" or status not in ("clean", "advisory", "blocking") or any(
+            getattr(args, name, None) for name in UNRECORDED_OPTIONS if not (verified and name in ("base", "verify_report")))):
         return
     try:
         head = result["subject"]["head"]
@@ -3467,7 +3451,7 @@ def record_lead_review(root: pathlib.Path, args: argparse.Namespace, result: dic
             library.record_state(connection, "checkpoint", key=sd_lib.lead_review_key(f"{owner}/{name}", branch), body={
                 "repository": f"{owner}/{name}", "branch": branch, "head": head, "base": base,
                 "status": status, "binding": result["binding"], "reviewed_by": result.get("reviewed_by", []),
-                "challenge": bool(args.challenge), "lens": getattr(args, "lens", None), "copilot_automatic": copilot.get("automatic"), "rebuttals": result.get("rebuttals"), **_blockers(result)})  # sd:13110
+                "challenge": bool(args.challenge), "copilot_automatic": copilot.get("automatic"), "rebuttals": result.get("rebuttals"), **_blockers(result)})  # sd:13110
     except Exception as error:  # any failure: the review stands, and the lane reviews in full
         print(f"sd-review: the {status} pass was not recorded for lane prepare: {type(error).__name__}: {error}",
               file=sys.stderr)

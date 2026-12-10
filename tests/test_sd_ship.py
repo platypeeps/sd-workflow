@@ -7981,52 +7981,66 @@ roles:
         self.assertEqual(self.operation().state["review_skipped"]["recorded_at"], state["review_skipped"]["recorded_at"],
                          "the gate ran twice at one head")
 
-    def test_a_lens_lead_review_of_a_markdown_head_stands_for_the_lane_review(self):
-        """sd:13072: a research repo's lead runs `--lens research-brief`; lane prepare reviewed in full again."""
-        calls = self.tiered_branch({"brief.md": "A claim.\n"}, policy='{"docs_skip": []}')
-        self.assertEqual(self.lead_review("--lens", "research-brief")["status"], "clean")
-        head = _git(self.root, "rev-parse", "HEAD")
-        record = self.lead_record()
-        self.assertIsNotNone(record, "a lens pass was not recorded for lane prepare")
-        self.assertEqual((record["head"], record["lens"]), (head, "research-brief"))
-        calls.unlink()
-        with contextlib.redirect_stderr(io.StringIO()) as said:
-            result = self.prepare()
-        self.assertEqual(result["review_skipped"], "lead-review", said.getvalue())
-        self.assertFalse(calls.exists(), "a reader was called for a head the lead's lens pass covers")
-
-    def test_a_lens_lead_review_of_code_does_not_stand_for_the_lane_review(self):
-        """Review of sd:13072: the lens reads a change as an argument, so a branch with code keeps the lane's
-        code review: the pass is not recorded, and prepare reviews in full."""
-        calls = self.tiered_branch({"brief.md": "A claim.\n", "src.py": "value = 2\n"}, policy='{"docs_skip": []}')
+    def lens_review(self) -> str:
         done = subprocess.run([sys.executable, str(ROOT / "bin/sd-review"), "--scope", "branch", "--json",
                                "--lens", "research-brief"], cwd=self.root, capture_output=True, text=True,
                               timeout=300, check=False, env=clean_environment(
                                   HOME=os.environ["HOME"], XDG_CONFIG_HOME=os.environ["XDG_CONFIG_HOME"]))
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertIsNone(self.lead_record(), "a lens pass over code was recorded for lane prepare")
-        self.assertIn("the research-brief lens pass was not recorded for lane prepare", done.stderr)
+        return done.stderr
+
+    def test_a_lens_review_is_never_the_lane_s_review_and_names_the_plain_pass(self):
+        """sd:13072, after three review rounds: a lens reads a change as an argument, so its pass is no
+        code review for any reader of the lead record, markdown included (a guide or a spec steers agents).
+        It is not recorded; `sd-review` says so and names the plain pass the lane reuses."""
+        calls = self.tiered_branch({"brief.md": "A claim.\n"}, policy='{"docs_skip": []}')
+        for more in ({}, {"AGENTS.md": "Do this.\n", "src.py": "value = 2\n"}):
+            with self.subTest(more=sorted(more)):
+                for name, text in more.items():
+                    (self.root / name).write_text(text)
+                    _git(self.root, "add", name)
+                if more:
+                    _git(self.root, "commit", "-q", "-m", "more\n\nAuthored-with: human")
+                said = self.lens_review()
+                self.assertIsNone(self.lead_record(), "a lens pass was recorded as the lead's review")
+                self.assertIn("sd-review: the research-brief lens pass is not recorded for lane prepare", said)
+                self.assertIn("`sd-review --scope branch`", said)
         calls.unlink()
         self.assert_full_review(calls, "none recorded for tiered")
 
-    def test_a_lens_pass_covers_a_branch_of_markdown_alone(self):
-        """Review of sd:13072: `covers_from` names no base for a lens pass over code, or a lens verify round,
-        whose earlier rounds' paths the delta does not show."""
+    def test_a_plain_pass_after_a_lens_pass_is_what_the_lane_reuses(self):
+        """sd:13072: the research lead's second, plain pass saves the lane round the lens pass could not."""
+        calls = self.tiered_branch({"brief.md": "A claim.\n"}, policy='{"docs_skip": []}')
+        self.lens_review()
+        self.assertEqual(self.lead_review()["status"], "clean")
+        self.assertNotIn("lens", self.lead_record())
+        calls.unlink()
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            result = self.prepare()
+        self.assertEqual(result["review_skipped"], "lead-review", said.getvalue())
+        self.assertFalse(calls.exists(), "a reader was called for a head the lead's plain pass covers")
+
+    def test_a_lens_pass_covers_no_branch_and_no_chain_passes_through_one(self):
+        """Review of sd:13072: `covers_from` names no base for a lens pass, so a plain verify round after a
+        lensed report chains to nothing and is not recorded as a review of the whole branch."""
         review = ship.sd_lib.sibling("sd_review_lead_record", "sd-review")
-        lens = review.build_parser().parse_args(["--scope", "branch", "--lens", "research-brief"])
-        plain = review.build_parser().parse_args(["--scope", "branch"])
-        verify = review.build_parser().parse_args(["--scope", "branch", "--lens", "research-brief",
-                                                   "--verify-report", "prior.json", "--base", "b" * 40])
-
-        def subject(*paths):
-            return review.Subject("branch", "b" * 40, "h" * 40, paths, 1, "")
-
-        self.assertEqual(review.covers_from(subject("brief.md", "notes/More.MD"), lens, None, {}), "b" * 40)
-        for args, paths in ((lens, ("brief.md", "src.py")), (lens, ("brief.md", "bin/tool")), (lens, ()),
-                            (verify, ("brief.md",))):
-            with self.subTest(paths=paths, verify=args is verify):
-                self.assertIsNone(review.covers_from(subject(*paths), args, None, {}))
-        self.assertEqual(review.covers_from(subject("src.py"), plain, None, {}), "b" * 40)
+        parse = review.build_parser().parse_args
+        lens, base, head = parse(["--scope", "branch", "--lens", "research-brief"]), "b" * 40, "h" * 40
+        verify = parse(["--scope", "branch", "--verify-report", "prior.json", "--base", head])
+        for paths in (("brief.md",), ("brief.md", "src.py"), ("AGENTS.md",), ()):
+            with self.subTest(paths=paths):
+                lensed = review.covers_from(review.Subject("branch", base, head, paths, 1, ""), lens, None, {})
+                self.assertIsNone(lensed)
+                prior = {"covers_from": lensed, "binding": {}, "lens": "research-brief"}
+                self.assertIsNone(review.covers_from(review.Subject("branch", head, "n" * 40, ("brief.md",), 1, ""),
+                                                     verify, prior, {}))
+        plain = {"covers_from": base, "binding": {}, "lens": None}  # the chain a build's rounds make stands
+        self.assertEqual(review.covers_from(review.Subject("branch", head, "n" * 40, ("brief.md",), 1, ""),
+                                            verify, plain, {}), base)
+        # A report that claims a base under a lens (an older tool's, a hand edit) is no link either.
+        forged = {"covers_from": base, "binding": {}, "lens": "research-brief"}
+        self.assertIsNone(review.covers_from(review.Subject("branch", head, "n" * 40, ("brief.md",), 1, ""),
+                                             verify, forged, {}))
 
     def test_a_clean_catch_up_merge_after_the_lead_review_is_carried(self):
         calls = self.lead_reviewed_branch()
