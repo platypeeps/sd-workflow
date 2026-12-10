@@ -726,8 +726,8 @@ def module_ground(lines: list[str], spans: list[tuple[Any, int, int, bool]], hel
     """
     runs = import_time_names(spans)
     names = collections.Counter(spot.name for spot, _, _, top in spans if top)
-    parts = [ground_part(spot, "".join(lines[start - 1:end]), held, spot.name in runs or names.get(spot.name, 0) > 1,
-                         beside) for spot, start, end, _ in spans]
+    parts = [ground_part(spot, "".join(lines[start - 1:end]), held,
+                         top and (spot.name in runs or names[spot.name] > 1), beside) for spot, start, end, top in spans]
     parts = [part for part in parts if part is not None]
     return "\0".join(parts)
 
