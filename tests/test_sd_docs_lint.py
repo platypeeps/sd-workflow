@@ -687,6 +687,35 @@ class PullRequestPrivacyTests(LintFixture):
         self.assertIn("exit 0", said)
         self.assertNotIn("enqueue", said)
 
+    def enqueue_lint(self, title_text: str, *, origin_head: bool = True) -> str:
+        """The `--pr-title` run's exit and stderr, on a branch one clean commit past origin/main."""
+        who = ("-c", "user.name=operator", "-c", "user.email=operator@example.test")
+        self.git(*who, "commit", "-q", "--allow-empty", "-m", "chore: base")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        if origin_head:
+            self.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+        self.git("checkout", "-q", "-b", "build/x")
+        self.git(*who, "commit", "-q", "--allow-empty", "-m", "fix: work")
+        title, body = self.repo / "pr.title", self.repo / "pr.md"
+        title.write_text(title_text, encoding="utf-8")
+        body.write_text("## Summary\n", encoding="utf-8")
+        with in_directory(self.repo), contextlib.redirect_stderr(io.StringIO()) as said:
+            code = lint.main(["--body-only", "--pr-body", str(body), "--pr-title", str(title)])
+        return f"exit {code}\n{said.getvalue()}"
+
+    def test_green_no_origin_head_measures_against_origin_main_as_the_supervisor_does(self) -> None:
+        """sd:12839 review: the supervisor's base falls back to origin/main when origin/HEAD is absent;
+        the lint's base must too, not a local default branch (here `master`) that origin does not hold."""
+        said = self.enqueue_lint("fix: work\n", origin_head=False)
+        self.assertNotIn("enqueue", said)
+        self.assertIn("exit 0", said)
+
+    def test_red_a_two_line_title_fails_as_the_supervisor_blocks_it(self) -> None:
+        """sd:12839 review: the supervisor blocks a title with a newline; the lint must fail it first."""
+        said = self.enqueue_lint("fix: work\nmore\n")
+        self.assertIn("exit 1", said)
+        self.assertIn("the title holds more than one line", said)
+
     def test_red_an_unreadable_title_file_is_an_argument_error(self) -> None:
         with in_directory(self.repo), contextlib.redirect_stderr(io.StringIO()) as said:
             self.assertEqual(lint.main(["--body-only", "--pr-body", str(self.repo / "none.md"),

@@ -432,16 +432,19 @@ def check_enqueue_rules(root: pathlib.Path, title: str, body: str, report: Repor
     """sd:12839: what `lane enqueue` would refuse in the title, the body and the branch commits.
 
     The supervisor's own check (`sd_operations.enqueue_refusals`), against
-    the base `sd_lib.branch_base` names: the lane's line, Conventional title
-    and attribution checks, then the leak guard. An unresolved base fails:
+    the base the supervisor reads (`Supervisor.base`): `policy.base`, else
+    `origin/HEAD`, else `origin/main`. The lane's line, Conventional title
+    and attribution checks, then the leak guard. An unread policy fails:
     unchecked is no pass.
     """
     import sd_operations
     try:
-        base = sd_lib.branch_base(root)
+        declared = sd_lib.policy_base(root)
     except sd_lib.ConfigError as error:
         report.fail("enqueue", f"not checked: {error}")
         return
+    base = (f"origin/{declared}" if declared else
+            sd_lib.git_output(["symbolic-ref", "--short", "refs/remotes/origin/HEAD"], root) or "origin/main")
     for refusal in sd_operations.enqueue_refusals(root, base, "HEAD", title, body):
         report.fail("enqueue", refusal)
 
@@ -453,6 +456,9 @@ def check_pr_title_file(root: pathlib.Path, path: pathlib.Path, body: str, repor
     except (OSError, UnicodeDecodeError) as error:
         print(f"error: cannot read --pr-title: {error}", file=sys.stderr)
         return False
+    if "\n" in title:  # the supervisor blocks it (`Supervisor` title check), and a squash subject is one line
+        report.fail("enqueue", "the title holds more than one line; write it on one line")
+        return True
     check_enqueue_rules(root, title, body, report)
     return True
 
