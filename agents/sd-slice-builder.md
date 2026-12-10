@@ -82,7 +82,7 @@ Effort is `high` on purpose: multi-file code, tests and evidence. You hold no Ag
    Write the pull-request title, the Conventional Commit enqueue takes as `--title`, alone to the title file
    your brief names, else to `<file>.title` beside the body.
    Check both with `sd-docs-lint --pr-body <file> --pr-title <title file>`: it runs enqueue's own title, body
-   and commit checks and the leak guard (sd:12839). Fix every FAIL it prints before you report.
+   and commit checks and the leak guard. Fix every FAIL it prints before you report.
 8. Note each item before you report, one per item: `sd task note N '<head> <fail-first line>; <result lines>'`.
    Keep it short: the head commit, the fail-first line and the result lines; the evidence is in the pull-request body.
    Report, then freeze: no further commits. The lead reviews and tests the head and enqueues it; the lane gates, prepares and pushes.

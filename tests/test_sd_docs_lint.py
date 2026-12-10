@@ -657,11 +657,11 @@ class PullRequestPrivacyTests(LintFixture):
         """sd:12839: `--pr-title` runs the lane's enqueue check (`enqueue_refusals`) before the
         builder reports: a 64-character title, a 73-character body line and a non-Conventional
         title each fail, as enqueue refuses them."""
-        self.git("-c", "user.name=operator", "-c", "user.email=operator@example.test",
+        self.git("-c", "user.name=operator", "-c", "user.email=operator@example.test", "-c", "commit.gpgsign=false",
                  "commit", "-q", "--allow-empty", "-m", "chore: base")
         self.git("update-ref", "refs/remotes/origin/main", "HEAD")
         self.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
-        self.git("-c", "user.name=operator", "-c", "user.email=operator@example.test",
+        self.git("-c", "user.name=operator", "-c", "user.email=operator@example.test", "-c", "commit.gpgsign=false",
                  "commit", "-q", "--allow-empty", "-m", "fix: work\n\n" + "c" * 73)
         title = self.repo / "pr.title"
         body = self.repo / "pr.md"
@@ -678,7 +678,7 @@ class PullRequestPrivacyTests(LintFixture):
         self.assertIn("the title is 64 characters (limit 63)", said)
         self.assertIn("body line 3 is 73 characters (limit 72)", said)
         self.assertRegex(said, r"commit [0-9a-f]{12} line 3 is 73 characters")
-        self.git("-c", "user.name=operator", "-c", "user.email=operator@example.test",
+        self.git("-c", "user.name=operator", "-c", "user.email=operator@example.test", "-c", "commit.gpgsign=false",
                  "commit", "-q", "--amend", "--allow-empty", "-m", "fix: work")
         said = lint_said("Fix the thing\n", "## Summary\n")
         self.assertIn("exit 1", said)
@@ -687,15 +687,15 @@ class PullRequestPrivacyTests(LintFixture):
         self.assertIn("exit 0", said)
         self.assertNotIn("enqueue", said)
 
-    def enqueue_lint(self, title_text: str, *, origin_head: bool = True) -> str:
+    def enqueue_lint(self, title_text: str, *, origin_head: bool = True, commit: str = "fix: work") -> str:
         """The `--pr-title` run's exit and stderr, on a branch one clean commit past origin/main."""
-        who = ("-c", "user.name=operator", "-c", "user.email=operator@example.test")
+        who = ("-c", "user.name=operator", "-c", "user.email=operator@example.test", "-c", "commit.gpgsign=false")
         self.git(*who, "commit", "-q", "--allow-empty", "-m", "chore: base")
         self.git("update-ref", "refs/remotes/origin/main", "HEAD")
         if origin_head:
             self.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
         self.git("checkout", "-q", "-b", "build/x")
-        self.git(*who, "commit", "-q", "--allow-empty", "-m", "fix: work")
+        self.git(*who, "commit", "-q", "--allow-empty", "-m", commit)
         title, body = self.repo / "pr.title", self.repo / "pr.md"
         title.write_text(title_text, encoding="utf-8")
         body.write_text("## Summary\n", encoding="utf-8")
@@ -715,6 +715,12 @@ class PullRequestPrivacyTests(LintFixture):
         said = self.enqueue_lint("fix: work\nmore\n")
         self.assertIn("exit 1", said)
         self.assertIn("the title holds more than one line", said)
+
+    def test_red_a_two_line_title_hides_no_commit_failure(self) -> None:
+        """Review: the title's failure ended the run, so a long commit line showed only on the next run."""
+        said = self.enqueue_lint("fix: work\nmore\n", commit="fix: work\n\n" + "c" * 73)
+        self.assertIn("the title holds more than one line", said)
+        self.assertRegex(said, r"commit [0-9a-f]{12} line 3 is 73 characters")
 
     def test_red_an_unreadable_title_file_is_an_argument_error(self) -> None:
         with in_directory(self.repo), contextlib.redirect_stderr(io.StringIO()) as said:

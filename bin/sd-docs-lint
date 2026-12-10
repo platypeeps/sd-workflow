@@ -458,7 +458,6 @@ def check_pr_title_file(root: pathlib.Path, path: pathlib.Path, body: str, repor
         return False
     if "\n" in title:  # the supervisor blocks it (`Supervisor` title check), and a squash subject is one line
         report.fail("enqueue", "the title holds more than one line; write it on one line")
-        return True
     check_enqueue_rules(root, title, body, report)
     return True
 
