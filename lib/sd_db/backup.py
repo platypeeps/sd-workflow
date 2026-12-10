@@ -477,10 +477,12 @@ def _compatible_runner_records(saved: dict[str, bytes], live: dict[str, bytes]) 
     from .runner_journal import current as current_record
     for name in set(saved) & set(live):
         # Either copy may predate a column rename (pack sd:11274): both read under today's names.
-        old, current = (current_record(json.loads(data)["record"]) for data in (saved[name], live[name]))
+        # A snapshot taken before `refresh_released` keyed the live file names
+        # the repository by its absolute path: both sides keyed (sd:12177).
         # One written before migration 018 has no `detached_from` (sd:2581).
+        old, current = (canonical(current_record(json.loads(data)["record"])) for data in (saved[name], live[name]))
         if (any(old[key] != current[key] for key in ("id", "build", "run", "repo", "branch", "work_path", "retained_path"))
-                or old["journal_version"] == current["journal_version"] and canonical(old) != canonical(current)):
+                or old["journal_version"] == current["journal_version"] and old != current):
             raise BackupError(f"runner journal conflicts with live evidence: {name}; preserve both copies")
 
 

@@ -163,16 +163,22 @@ class BackupCheck(unittest.TestCase):
         with self.assertRaisesRegex(BackupError, "conflicts with live evidence"):
             backup._compatible_runner_records({name: envelope({**old, "detail": "other"})}, {name: envelope(self.row)})
 
-    def test_a_restore_refuses_a_saved_journal_naming_the_absolute_path(self):
-        """Clean break 3 (sd:12177): a pre-014 saved copy no longer reads as the live keyed one."""
+    def test_a_restore_reads_a_pre_refresh_saved_journal_naming_the_absolute_path(self):
+        """sd:12177 lead review: a snapshot taken before `refresh_released` keyed
+        the live journal holds the absolute path; it is the same repository."""
         def envelope(record: dict) -> bytes:
             body = json.dumps(record, sort_keys=True, separators=(",", ":")).encode()
             return json.dumps({"record": record, "sha256": hashlib.sha256(body).hexdigest()}).encode()
-        old = {**self.row, "repo": str(self.home / "repos" / "x"), "journal_version": 0}
-        live = {**self.row, "repo": "~/repos/x", "journal_version": 1}
         name = f"{self.ident}.json"
+        live = {**self.row, "repo": "~/repos/x"}
+        for version in (live["journal_version"], live["journal_version"] + 1):
+            with self.subTest(version=version):
+                old = {**self.row, "repo": str(self.home / "repos" / "x")}
+                backup._compatible_runner_records(
+                    {name: envelope(old)}, {name: envelope({**live, "journal_version": version})})
+        other = {**self.row, "repo": str(self.home / "repos" / "other")}
         with self.assertRaisesRegex(BackupError, "conflicts with live evidence"):
-            backup._compatible_runner_records({name: envelope(old)}, {name: envelope(live)})
+            backup._compatible_runner_records({name: envelope(other)}, {name: envelope(live)})
 
     def test_a_journal_written_before_042_still_matches_its_row(self):
         """pack sd:6093: 042 added the build columns, NULL on a runner run; the nightly check still passes."""
