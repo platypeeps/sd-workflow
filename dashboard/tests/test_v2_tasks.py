@@ -1753,7 +1753,7 @@ change('det-body', 'New words'); await flush(); lastUndo().undo(); await flush()
         # A kind with no body field here is a report or idea; the seed's `work` row became a task (sd:11977).
         self.details[str(port)]["item"]["body"] = json.dumps({"text": "Task words"})
         out = self.run_page(f"open({port}); await flush(); R.port = ELS.details.html;")
-        self.assertIn('<textarea id="det-body" class="fld" rows="4">Task words</textarea>', out["R"]["port"])
+        self.assertIn('<textarea id="det-body" class="fld" rows="4">\nTask words</textarea>', out["R"]["port"])
 
     # A field the operator is in when Details redraws: its live node, the text and the caret, as the redraw found them.
     EDITING = """const editing = (id, value, extra) => { const n = Object.assign(El(id), { value, selectionStart: 4, selectionEnd: 6 }, extra || {});
