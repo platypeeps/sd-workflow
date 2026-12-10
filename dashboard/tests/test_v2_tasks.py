@@ -23,6 +23,7 @@ import os
 import re
 import subprocess
 import unittest
+from html.parser import HTMLParser
 from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import quote, urlencode, urlsplit
@@ -495,8 +496,11 @@ function shellRun(c, o) {
   if (off !== true) { OUT.toasts.push({ msg: 'off: ' + off }); return; }
   // ON_CONFIRM(c, o) is what happens while the dialog is open: the shell's confirm resolves later, so the row can be gone.
   if (c.risk === 'confirm' || c.fields || asksFirst(c, o)) { OUT.confirms.push(c.id); if (typeof ON_CONFIRM === 'function') ON_CONFIRM(c, o); }
-  var v = c.fields ? Object.fromEntries(c.fields(o).map(f => [f.name, String((f.name in FIELD_VALUES ? FIELD_VALUES[f.name] : f.value) || '').trim()])) : undefined;
-  if (c.fields && c.fields(o).some(f => f.required && !v[f.name])) { OUT.toasts.push({ msg: 'not run: OK is off until ' + c.fields(o).filter(f => f.required && !v[f.name]).map(f => f.label).join(', ') + ' is typed' }); return; }
+  // A verbatim field (Edit routine's prompt, sd:11887) keeps what was typed, as shell.js's confirm does; required still trims.
+  var v = c.fields ? Object.fromEntries(c.fields(o).map(f => { var t = String((f.name in FIELD_VALUES ? FIELD_VALUES[f.name] : f.value) || ''); return [f.name, f.verbatim ? t : t.trim()]; })) : undefined;
+  var checked = c.fields ? c.fields(o).map(f => f.check ? f.check(v[f.name]) : '').find(Boolean) : '';
+  if (checked) { OUT.toasts.push({ msg: 'not run: ' + checked }); return; }
+  if (c.fields && c.fields(o).some(f => f.required && !v[f.name].trim())) { OUT.toasts.push({ msg: 'not run: OK is off until ' + c.fields(o).filter(f => f.required && !v[f.name].trim()).map(f => f.label).join(', ') + ' is typed' }); return; }
   var msg = runOne(c, o, v);
   if (thenable(msg)) { settleOne(c, o, msg, { toast: shellToast }); return document.dispatchEvent(new CustomEvent('shell:ran', { detail: { cmd: c.id, obj: o.id } })); }
   if (msg === null) return document.dispatchEvent(new CustomEvent('shell:ran', { detail: { cmd: c.id, obj: o.id, form: true } }));
@@ -511,7 +515,7 @@ function shellBulk(c, objs) {
   if (handOver(c, objs, () => { OUT.cleared = (OUT.cleared || 0) + 1; })) return;
   var fs = c.fields ? c.fields({ id: 'bulk' }) : [], v = fs.length ? Object.fromEntries(fs.map(f => [f.name, String((f.name in FIELD_VALUES ? FIELD_VALUES[f.name] : f.value) || '').trim()])) : undefined;
   if (c.risk === 'confirm' || fs.length || objs.length > 25 || objs.some(o => asksFirst(c, o))) OUT.confirms.push(c.id);
-  if (fs.some(f => f.required && !v[f.name])) { OUT.toasts.push({ msg: 'not run: OK is off until ' + fs.filter(f => f.required && !v[f.name]).map(f => f.label).join(', ') + ' is typed' }); return; }
+  if (fs.some(f => f.required && !v[f.name])) { OUT.toasts.push({ msg: 'not run: OK is off until ' + fs.filter(f => f.required && !v[f.name].trim()).map(f => f.label).join(', ') + ' is typed' }); return; }
   OUT.bulkCli = objs.map(o => c.cli ? c.cli(o, v || {}) : '').join(' && ');
   var rs = runEach(c, objs, v);
   settleBulk(c, objs, rs, { toast: shellToast, plural: window.markup.plural });
@@ -717,6 +721,50 @@ OUT.toasts[0].undo(); await flush();""")
         self.assertNotIn("keep: `Don't", SHELL_JS)
         self.assertIn("keep: /^cancel\\b/i.test(act) ? 'Keep it' : 'Cancel'", SHELL_JS)
 
+class _Text(HTMLParser):
+    """The text of each <textarea> or <pre>, as a browser's parser makes it. html.parser reads <textarea> as RCDATA and
+    decodes its character references; the spec steps it leaves out are added here: the input stream turns CR LF and CR
+    into LF (HTML 13.2.3.5), a LF right after a <textarea> or <pre> start tag is dropped (13.2.6.4.7), and U+0000 in
+    RCDATA becomes U+FFFD (13.2.5.3)."""
+
+    def __init__(self, tag):
+        super().__init__(convert_charrefs=True)
+        self.tag, self.open, self.found = tag, False, []
+
+    def handle_starttag(self, tag, attrs):
+        if tag == self.tag:
+            self.open = True
+            self.found.append("")
+
+    def handle_endtag(self, tag):
+        if tag == self.tag:
+            self.open = False
+
+    def handle_data(self, data):
+        if self.open:
+            self.found[-1] += data
+
+
+def parsed_text(markup: str, tag: str) -> list[str]:
+    reader = _Text(tag)
+    reader.feed(markup.replace("\r\n", "\n").replace("\r", "\n"))
+    reader.close()
+    texts = [text[1:] if text.startswith("\n") else text for text in reader.found]
+    return [text.replace("\0", "\ufffd") for text in texts] if tag == "textarea" else texts
+
+
+def textarea_value(field: dict) -> str:
+    """What a browser's textarea holds once shell.js's confirm draws `field`: the rendered markup, parsed."""
+    case = TheConfirmFields("confirm")
+    out = case.confirm(f"inputs[{json.dumps(field['name'])}] = {{ value: '', tagName: 'TEXTAREA' }};\n"
+                       "const p = confirmAction({ title: 't', fields: [" + json.dumps(field) + "] });\n"
+                       "OUT.form = confirmDlg.html; close('no'); await p;")
+    found = parsed_text(out["form"], "textarea")
+    if len(found) != 1:
+        raise AssertionError(f"the dialog drew {len(found)} textareas: {out['form']}")
+    return found[0]
+
+
 class TheConfirmFields(unittest.TestCase):
     """shell.js's confirmAction with fields (sd:2200), run against a stand-in dialog: OK is off until a required field is typed."""
 
@@ -725,9 +773,9 @@ class TheConfirmFields(unittest.TestCase):
         script = "var window = globalThis;\n" + MARKUP_JS + r"""
 const { html } = window.markup, put = (el, m) => { el.html = String(m); }, CLOSE_X = '';
 var OUT = { focused: null, result: null, error: null };
-const yes = { disabled: false }, no = {}, line = { textContent: '' }, said = { textContent: '' }, inputs = { reason: { value: '', tagName: 'INPUT' } }, L = {};
+const yes = { disabled: false }, no = {}, line = { textContent: '' }, said = { textContent: '' }, checked = { textContent: '' }, inputs = { reason: { value: '', tagName: 'INPUT' } }, L = {};
 const form = { elements: inputs, addEventListener: (t, f) => { (L[t] = L[t] || []).push(f); },
-  querySelector: s => s === '[value="yes"]' ? yes : s === '#confirm-cli' ? line : s === '#confirm-said' ? said : null,
+  querySelector: s => s === '[value="yes"]' ? yes : s === '#confirm-cli' ? line : s === '#confirm-said' ? said : s === '#confirm-check' ? checked : null,
   requestSubmit: b => { confirmDlg.returnValue = b === yes ? 'yes' : 'no'; confirmDlg.onclose(); } };
 var confirmDlg = { html: '', returnValue: '', onclose: null, querySelector: s => s === 'form' ? form : s === '[value="no"]' ? no : null };
 const modal = (d, first) => { OUT.focused = first === inputs.reason ? 'reason' : first === no ? 'keep' : null; return null; };
@@ -814,9 +862,58 @@ OUT.form = confirmDlg.html; OUT.off = yes.disabled; close('yes'); OUT.result = a
         out = self.confirm("""inputs.motion = { value: 'Line one\\nLine two', tagName: 'TEXTAREA' };
 const p = confirmAction({ title: 'Edit: CI-1?', fields: [{ name: 'motion', label: 'Motion', multiline: true, value: 'Line one\\nLine <two>' }] });
 OUT.form = confirmDlg.html; close('yes'); OUT.result = await p;""")
-        self.assertIn('<textarea class="cap-in" id="cf-motion" name="motion" rows="3" spellcheck="false">Line one\nLine &lt;two&gt;</textarea>', out["form"])
+        self.assertIn('<textarea class="cap-in" id="cf-motion" name="motion" rows="3" spellcheck="false">\nLine one\nLine &lt;two&gt;</textarea>', out["form"])
         self.assertNotIn('<input class="cap-in" id="cf-motion"', out["form"])
         self.assertEqual(out["result"]["values"], {"motion": "Line one\nLine two"})
+
+    def test_a_multiline_field_may_ask_for_more_rows(self):
+        """sd:11887: a routine's prompt runs to pages, so Edit routine's textarea asks for 16 rows; 3 stays the default."""
+        out = self.confirm("""inputs.body = { value: 'x', tagName: 'TEXTAREA' };
+const p = confirmAction({ title: 'Edit routine: digest?', fields: [{ name: 'body', label: 'Prompt', multiline: true, rows: 16, value: 'x' }] });
+OUT.form = confirmDlg.html; close('yes'); OUT.result = await p;""")
+        self.assertIn('<textarea class="cap-in" id="cf-body" name="body" rows="16" spellcheck="false">\nx</textarea>', out["form"])
+
+    def test_a_raw_field_keeps_what_was_typed_and_a_blank_one_keeps_ok_off(self):
+        """sd:11887: a routine's prompt is Markdown, where leading spaces make a code block; its field is verbatim, untrimmed.
+        Required still means more than white space."""
+        out = self.confirm("""inputs.body = { value: '    Print this example.\\n', tagName: 'TEXTAREA' };
+const p = confirmAction({ title: 'Edit routine: digest?', fields: [{ name: 'body', label: 'Prompt', multiline: true, verbatim: true, required: true, value: 'x' }] });
+close('yes'); OUT.result = await p;
+inputs.body = { value: '   ', tagName: 'TEXTAREA' };
+const q = confirmAction({ title: 'Edit routine: digest?', fields: [{ name: 'body', label: 'Prompt', multiline: true, verbatim: true, required: true, value: 'x' }] });
+OUT.off = yes.disabled; close('yes'); OUT.blank = await q;""")
+        self.assertEqual(out["result"], {"yes": True, "from": None, "values": {"body": "    Print this example.\n"}})
+        self.assertTrue(out["off"])
+        self.assertFalse(out["blank"]["yes"])
+
+    def test_a_multiline_field_draws_its_value_so_a_browser_reads_it_back_unchanged(self):
+        """Lead review of 6915f1ce7, sd:11887: an untouched confirm must post the stored text. Each way the drawn
+        textarea could change it: the parser eats a LF right after <textarea>; & < > " ' and text that looks like a
+        reference or an end tag must come back as typed. Read through the rendered markup, parsed."""
+        for value in ("\n# Digest\n", "\n\nTwo blank lines first\n", "a & b <c> &amp; &lt; \"q\" 'q'",
+                      "</textarea><b>x</b>", "    indented\n\ttabbed\n", "trailing   \n\n", "", "x"):
+            with self.subTest(value=value):
+                self.assertEqual(textarea_value({"name": "body", "label": "Prompt", "multiline": True, "verbatim": True,
+                                                 "value": value}), value)
+
+    def test_a_drawn_textarea_turns_cr_into_lf_and_nul_into_a_replacement(self):
+        """The two changes the parser makes that drawing cannot undo; health.js's Edit routine handles each."""
+        field = {"name": "body", "label": "Prompt", "multiline": True, "verbatim": True}
+        self.assertEqual(textarea_value({**field, "value": "a\r\nb\rc\n"}), "a\nb\nc\n")
+        self.assertEqual(textarea_value({**field, "value": "a\u0000b"}), "a\ufffdb")
+
+    def test_a_field_check_keeps_ok_off_and_says_why(self):
+        """sd:11887 round 3: a prompt past the server's limit is refused in the dialog, which stays open with the reason
+        and the text; OK on it runs nothing."""
+        out = self.confirm("""inputs.body = { value: 'short', tagName: 'TEXTAREA' };
+const p = confirmAction({ title: 'Edit routine: digest?', fields: [{ name: 'body', label: 'Prompt', multiline: true, verbatim: true, value: 'short',
+  check: v => v.length > 8 ? `${v.length} characters; the limit is 8` : '' }] });
+OUT.form = confirmDlg.html; OUT.steps = [[yes.disabled, checked.textContent]];
+inputs.body.value = 'much too long'; (L.input || []).forEach(f => f({})); OUT.steps.push([yes.disabled, checked.textContent]);
+close('yes'); OUT.result = await p;""")
+        self.assertIn('<p class="why" id="confirm-check" aria-live="polite"></p>', out["form"])
+        self.assertEqual(out["steps"], [[False, ""], [True, "13 characters; the limit is 8"]])
+        self.assertEqual((out["result"]["yes"], out["result"]["values"]), (False, {"body": "much too long"}))
 
     def test_a_confirm_without_fields_is_unchanged(self):
         out = self.confirm("""const p = confirmAction({ title: 'Delete: x?', cli: 'sd x' }); OUT.off = yes.disabled; close('yes'); OUT.result = await p;""")
@@ -1460,13 +1557,26 @@ change('det-hotfix', 'hot'); await flush(); R.set = ELS.details.html;
 change('det-hotfix', 'off'); await flush();""", self.HOT_ECHO)
         [select] = re.findall(r'<select id="det-hotfix"[^>]*>.*?</select>', out["R"]["html"], re.S)
         self.assertIn('<option value="off" selected>Off</option><option value="hot">Hot</option>', select)
-        self.assertRegex(select, r'<option value="super" disabled title="not available yet[^"]*">Super \(not available yet\)</option>')
+        self.assertRegex(select, r'<option value="super" disabled title="set by sd-ship hotfix pin --item N[^"]*">Super \(sd-ship hotfix pin\)</option>')
         self.assertEqual(out["R"]["superPosts"], 0, "Super wrote nothing")
         self.assertIn('<option value="hot" selected>Hot</option>', out["R"]["set"])
         bodies = [(p[0], {k: v for k, v in p[1].items() if k != "revision"}) for p in out["posts"]]
         self.assertEqual(bodies, [(f"/api/items/{plan}", {"hotfix": "hot"}), (f"/api/items/{plan}", {"hotfix": "off"})])
         msgs = [t[0] for t in out["toasts"]]
         self.assertIn(f"#{plan} hotfix → hot · sd task edit {plan} --hotfix hot", msgs)
+
+    def test_leaving_super_offers_no_undo_since_only_the_pin_sets_it(self):
+        """sd:12912. Off (or Hot) on a Super item writes the mark and its toast says there is no Undo: the edit
+        refuses `hotfix: super` without a pin, so an Undo could only fail."""
+        plan = self.ids["plan"]
+        self.row("plan")["hotfix"] = "super"
+        out = self.run_page(self.CHANGE + f"""open({plan}); await flush(); R.html = ELS.details.html;
+change('det-hotfix', 'off'); await flush(); R.undo = !!lastUndo(); R.said = lastToast().msg;""", self.HOT_ECHO)
+        self.assertIn('<option value="super" selected>', out["R"]["html"])
+        bodies = [(p[0], {k: v for k, v in p[1].items() if k != "revision"}) for p in out["posts"]]
+        self.assertEqual(bodies, [(f"/api/items/{plan}", {"hotfix": "off"})])
+        self.assertFalse(out["R"]["undo"], "no Undo that would post hotfix: super")
+        self.assertIn("no Undo: sd-ship hotfix pin sets Super", out["R"]["said"])
 
     FIELDS_ECHO = """(path, body) => { const row = DOC.rows.find(r => path.startsWith('/api/items/' + r.id)); window.WROTE = (window.WROTE || 0) + 1;
   const fields = body.hotfix && body.hotfix !== 'off' ? JSON.stringify({ hotfix: body.hotfix }) : null;
@@ -1610,13 +1720,20 @@ change('det-title', '   '); await flush();
 change('det-title', ' Plan the big review '); await flush(); lastUndo().undo(); await flush();
 change('det-body', 'New words'); await flush(); lastUndo().undo(); await flush();""", self.ECHO)
         self.assertIn('<input id="det-title" class="fld" value="Plan the review" required>', out["R"]["html"])
-        self.assertIn('<textarea id="det-body" class="fld" rows="4">Old words</textarea>', out["R"]["html"])
+        self.assertIn('<textarea id="det-body" class="fld" rows="4">\nOld words</textarea>', out["R"]["html"])
         bodies = [{k: v for k, v in p[1].items() if k != "revision"} for p in out["posts"]]
         self.assertEqual(bodies, [{"title": "Plan the big review"}, {"title": "Plan the review"}, {"body": "New words"}, {"body": "Old words"}])
         msgs = [t[0] for t in out["toasts"]]
         self.assertEqual(msgs[0], f"#{plan} not changed: a title is required")
         self.assertIn(f"#{plan} title → Plan the big review · sd task edit {plan} --title 'Plan the big review'", msgs)
         self.assertIn(f"#{plan} description changed · sd task edit {plan} --body 'New words'", msgs)
+
+    def test_the_description_keeps_a_leading_line_feed(self):
+        """sd:12298: the parser drops a LF right after <textarea>, so a description that opens with one lost it."""
+        plan = self.ids["plan"]
+        self.details[str(plan)]["item"]["body"] = json.dumps({"text": "\nOld words"})
+        out = self.run_page(f"open({plan}); await flush(); R.html = ELS.details.html;")
+        self.assertEqual(parsed_text(out["R"]["html"], "textarea"), ["\nOld words"])
 
     def test_the_description_edits_the_stored_bodys_text(self):
         # Review 2026-10-12, lane entry 225 class pass: the item body is stored as JSON, {"text": ...} (workflow._fields), and
@@ -1625,7 +1742,7 @@ change('det-body', 'New words'); await flush(); lastUndo().undo(); await flush()
         plan, port = self.ids["plan"], self.ids["port"]
         self.details[str(plan)]["item"]["body"] = json.dumps({"text": "Old words"})
         out = self.run_page(f"open({plan}); await flush(); R.text = ELS.details.html;")
-        self.assertIn('<textarea id="det-body" class="fld" rows="4">Old words</textarea>', out["R"]["text"], "the field shows the stored JSON")
+        self.assertIn('<textarea id="det-body" class="fld" rows="4">\nOld words</textarea>', out["R"]["text"], "the field shows the stored JSON")
         self.details[str(plan)]["item"]["body"] = "{not json"
         out = self.run_page(f"open({plan}); await flush(); R.bad = ELS.details.html;")
         self.assertNotIn('id="det-body"', out["R"]["bad"])
@@ -1690,7 +1807,7 @@ document.getElementById = x => x === 'det-body' && !String(ELS.details.html).inc
 open({plan}); await flush(); editing('det-body', 'Typed words'); {detail}
 change('det-p', '1'); await flush(); R.html = ELS.details.html;""", self.BODY_ECHO)["R"]
         self.assertEqual(got["pending"].get("kept"), "det-body", "a write that dropped the reading dropped the typed description")
-        self.assertIn('<textarea id="det-body" class="fld" rows="4">Old words</textarea>', got["pending"]["html"])
+        self.assertIn('<textarea id="det-body" class="fld" rows="4">\nOld words</textarea>', got["pending"]["html"])
         self.assertEqual(got["read"].get("kept"), "det-body")
 
     def test_each_details_fields_undo_restores_the_value_its_write_replaced(self):

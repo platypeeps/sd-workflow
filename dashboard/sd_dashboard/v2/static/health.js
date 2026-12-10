@@ -222,7 +222,20 @@ function human(schedule) {
     return html`<h3>Log</h3><p class="why">${g.cut ? `The last ${plural(g.text.split('\n').filter(Boolean).length, 'line')} of ` : ''}<span class="mono">${file}</span>.</p>
       ${g.text ? html`<pre class="code" tabindex="0" aria-label="${c.name} log">${g.text}</pre>` : html`<p class="empty">The log is empty.</p>`}`;
   }
-  const SCHED_HELP = '<b>Scheduled jobs,</b> failed first, then by next run. Last 7 days has one mark per local day, read from the job\'s log: a day its calendar leaves out is not scheduled. Last run is when each run started and ended, and how it exited. Times use this browser\'s clock; the jobs use the Mac\'s.';
+  // The routine panel (sd:11887): a job whose prompt names a sys.routine row shows that row's body as stored, the text
+  // the run reads, and each body an edit replaced, newest first. Edit routine is a command on the job (below). A
+  // routine the read could not find says why; a job that names none shows no section.
+  const routineHelp = r => `The prompt this job runs, from sd:${r.item}. It runs as stored; Edit routine changes it, and keeps the old text below.`;
+  function routineDetail(c) {
+    const r = c.routine; if (!r) return '';
+    if (r.error) return html`<h3>Routine</h3><p class="unread"><b>Routine not read:</b> ${r.error}</p>`;
+    return html`<h3>Routine</h3><p class="tally"><span class="mono">${r.name}</span><span>stage ${r.stage}</span><a href="${shell.itemHref(r.item)}">sd:${String(r.item)}</a></p>
+      <p class="why">${routineHelp(r)}</p>${r.stage === 'paused' ? html`<p class="why"><b>Paused:</b> each scheduled run of this job skips, and its log says so, until Resume routine.</p>` : ''}
+      ${r.body ? html`<pre class="code prompt" tabindex="0" aria-label="${r.name} routine">\n${r.body}</pre>` : html`<p class="empty">The routine's body is empty.</p>`}
+      <h3>Routine history</h3>${r.history.length ? html`<ul class="list">${r.history.map(h => html`<li><details><summary><time class="rel" datetime="${h.at}" data-long></time> · replaced by ${h.who}</summary><pre class="code prompt">\n${h.body}</pre></details></li>`)}</ul>`
+        : html`<p class="why">No edit yet: an edit here keeps the text it replaced.</p>`}`;
+  }
+  const SCHED_HELP ='<b>Scheduled jobs,</b> failed first, then by next run. Last 7 days has one mark per local day, read from the job\'s log: a day its calendar leaves out is not scheduled. Last run is when each run started and ended, and how it exited. Times use this browser\'s clock; the jobs use the Mac\'s.';
   // Each job's last seven local days (moved from Reports' run cadence table, sd:11304): report-details.js's marks, so a day
   // reads as it does on Reports and in a report's Details.
   const RD = window.reportDetails;
@@ -259,7 +272,7 @@ function human(schedule) {
       <h3>Last 7 days</h3><p class="tally">${days(c).map(x => html`<span title="${x.d}: ${x.t}"><span class="${RD.glyphClass(x.st)}" aria-hidden="true">${x.g}</span> ${RD.dayName(x.d)}<span class="sr"> ${x.t}</span></span>`)}</p>
       <p><a href="/reports?job=${encodeURIComponent(c.name)}">Reports from ${c.name}</a></p>
       ${c.last_exit === 127 ? html`<p class="why">Exit 127: the shell could not find the command. A retry fails the same way until the path is fixed.</p>` : ''}
-      <h3>Fix</h3>${shell.commands.bar(id)}${logDetail(c)}`);
+      <h3>Fix</h3>${shell.commands.bar(id)}${routineDetail(c)}${logDetail(c)}`);
     shell.commands.select(id);
     shell.suggest([`Why did ${c.name} exit ${c.last_exit ?? 0}?`, `What does ${c.name} do and who reads its output?`, 'Which schedules overlap tonight?']);
   }
@@ -417,7 +430,7 @@ function human(schedule) {
       if (view === VIEW) use(view);
       const { ROWS: rows } = S[view], snoozed = hidden, failed = areas.filter(a => a.error || a.stale), source = view === 'machine' ? machineSource() : `/api/health/${view}`;
       const jobs = cron.map(c => ({ id: `cron:${c.name}`, type: 'job', label: c.name, job: c.name, name: c.name, service: c.service, failed: c.rank === 'warning',
-        running: c.state === 'running', pid: c.pid, exit: c.last_exit, revision: c.revision, caps: c.capabilities || {} }));
+        running: c.state === 'running', pid: c.pid, exit: c.last_exit, revision: c.revision, caps: c.capabilities || {}, routine: c.routine || null }));
       return { objects: [...rows.map(r => ({ ...r, label: r.what })), ...jobs, ...snoozed.map(window.snooze.object)],
         state: failed.length ? { kind: 'partial', text: `${failed.map(a => `${a.name}: ${a.error || a.stale}`).join(' · ')}. The other areas are current.`, source }
           : doc.snooze_error ? window.snooze.unread(doc.snooze_error, source) : null };
@@ -506,7 +519,108 @@ function human(schedule) {
     if (e.status >= 400 && e.status < 500) throw e;
     return `Not known whether ${o.job} was ${verb}: ${e.message}. Health was read again; check ${o.job} before you act again.`;
   });
-  const statusHref = o => (o.list || []).find(x => x.href)?.href || o.url || '';
+  // A routine write (sd:11887): on only for a routine the read found. A 4xx wrote nothing and says why; any other
+  // failure may follow a write that landed, so the page reads again and says it is not known.
+  // A textarea turns U+0000 into U+FFFD, so an untouched confirm would post a changed body (sd:11887 review).
+  // One save per routine at a time: two in flight answered out of order, and the older answer erased or overwrote the
+  // newer draft (sd:11887 lane review).
+  const SAVING = new Set();
+  const routineFound = o => !o.routine ? 'this job\'s prompt names no routine' : o.routine.error
+    || (!o.routine.revision ? 'the routine carries no revision: read Health again' : true);
+  const routineReady = o => routineFound(o) !== true ? routineFound(o)
+    : SAVING.has(o.routine.item) ? 'a save of this routine is still pending: wait for its answer'
+    : o.routine.body.includes('\u0000') ? 'the prompt holds a NUL character, which a browser cannot edit: edit it with sd store' : true;
+  // The server refuses a request past MAX_BODY bytes (server.py); the dialog refuses such a prompt first. The request is
+  // JSON, counted as UTF-8 here (sd:11887 round 3).
+  const MAX_BODY = 65536;
+  const utf8 = s => { let n = 0; for (const ch of s) { const c = ch.codePointAt(0); n += c < 0x80 ? 1 : c < 0x800 ? 2 : c < 0x10000 ? 3 : 4; } return n; };
+  const tooLarge = (r, body) => { const n = utf8(JSON.stringify({ revision: r.revision, body }));
+    return n > MAX_BODY ? `the prompt makes a ${n.toLocaleString('en-US')} byte request; the limit is ${MAX_BODY}` : ''; };
+  // A save the server refused, or whose outcome is not known, keeps what was typed: the next Edit routine opens on it,
+  // with the reason. Nothing opens the dialog by itself: a late refusal could replace another open editor and discard
+  // its text (sd:11887 lane review). A save that lands drops it.
+  // Kept in localStorage, one key per routine item (a job may name another routine next): an expired session refuses
+  // the save and the Health read, and the reload that recovers must not lose the text; one key each, so a tab that
+  // read its drafts earlier never writes over another tab's (sd:11887 lane review).
+  // This page's own keep wins over storage, a cleared one too (null): storage that refused a newer draft (its quota)
+  // still held the older one, which hid the newer text and let an older save's answer drop or replace it (sd:11887
+  // class pass). A draft storage refused lives in this page alone (UNSTORED), and the reload after five minutes hidden
+  // discarded it: while one is held, the page asks before it unloads (the browser's own "leave this page?").
+  const DRAFTS = new Map(), UNSTORED = new Set();
+  // An open dialog holds typed text until it closes, so a reload then would discard it too (lead review at ef51c561).
+  window.addEventListener('beforeunload', e => { if (UNSTORED.size || document.querySelector('dialog[open]')) { e.preventDefault(); e.returnValue = true; } }); // older engines read returnValue
+  const draftKey = item => `health.routine-draft.${item}`;
+  const draft = o => {
+    const item = String(o.routine?.item);
+    if (DRAFTS.has(item)) return DRAFTS.get(item) || undefined;
+    try { const kept = localStorage.getItem(draftKey(item)); if (kept) return JSON.parse(kept); } catch (_) { /* blocked */ }
+    return undefined;
+  };
+  const keep = (item, value) => {
+    item = String(item);
+    DRAFTS.set(item, value || null); UNSTORED.delete(item);
+    try { if (value) localStorage.setItem(draftKey(item), JSON.stringify(value)); else localStorage.removeItem(draftKey(item)); }
+    catch (_) { if (value) UNSTORED.add(item); /* blocked or full: the draft lasts this page */ }
+    window.unsavedDraft = UNSTORED.size > 0; // the shell's hidden-tab reload waits while one is held (lane review)
+  };
+  const reopen = (o, body, why) => { keep(o.routine.item, { body, why }); return load(); };
+  const editRoutine = (o, values) => {
+    // The field is verbatim: what was typed is the body. A textarea turns CR LF and CR into LF, so the stored body is
+    // compared after the same step: an untouched confirm posts nothing (sd:11887 review).
+    const r = o.routine, body = values?.body ?? '';
+    // A still-rendered button and the palette call run() without `when`: the save itself refuses a second (lane review).
+    // The editor has closed by then, so its text is kept as the draft before the refusal (lane review).
+    if (SAVING.has(r.item)) {
+      const pending = 'a save of this routine is still pending: wait for its answer';
+      return reopen(o, body, `Not saved: ${pending}; Edit routine opens on this text.`)
+        .then(() => { throw Object.assign(new Error(pending), { status: 409 }); });
+    }
+    // Confirming the stored body posts nothing but is the operator's answer to a kept draft: it drops it, or the draft
+    // outlived reloads and later showed over a newer stored body (sd:11887 lead review).
+    if (body === r.body.replace(/\r\n?/g, '\n')) {
+      keep(r.item, null);
+      return Promise.reject(Object.assign(new Error('the body is the same'), { status: 400 }));
+    }
+    const big = tooLarge(r, body);
+    if (big) return reopen(o, body, big).then(() => { throw Object.assign(new Error(big), { status: 413 }); });
+    SAVING.add(r.item);
+    // Kept before the request goes, so a reload while it is pending (the Reload control, a hidden-tab return) keeps
+    // the text; a save that lands drops it unless another was kept meanwhile (sd:11887 lead review).
+    keep(r.item, { body, why: 'Not known whether it was saved: the page closed while it was saving; check its body.' });
+    const before = JSON.stringify(draft(o) ?? null);
+    return shell.post(`/api/items/${encodeURIComponent(r.item)}`, { revision: r.revision, body }).finally(() => SAVING.delete(r.item)).then(() => {
+      if (JSON.stringify(draft(o) ?? null) === before) keep(r.item, null); // a draft kept while it was pending stays
+      load();
+      return `Routine saved · ${r.name}`;
+    }, e => {
+      const known = e.status >= 400 && e.status < 500;
+      const why = e.status === 409 ? `The stored prompt changed since you opened it (${e.message}); Health was read again: saving replaces the new text with yours.`
+        : known ? `Not saved: ${e.message}.` : `Not known whether it was saved: ${e.message}; Health was read again.`;
+      // A draft kept while this save was pending is newer than its body: it stays, and only the page is read again.
+      const newer = JSON.stringify(draft(o) ?? null) !== before;
+      return (newer ? load() : reopen(o, body, why)).then(() => {
+        if (known) throw e;
+        return `Not known whether ${r.name} was saved: ${e.message}. Health was read again; check its body before you edit again.`;
+      });
+    });
+  };
+  // Pause and Resume (sd:12286): one stage move on the routine row, active <-> paused, through the item stage route at the
+  // revision Details showed (records.edit_row). launchd still starts the job; cron-jobs exec skips a run whose routine is
+  // paused (system sd:12279). A 4xx moved nothing and says why; any other failure may follow a move that landed.
+  const STAGE_OFF = { active: 'the routine is active: Pause stops its runs', paused: 'the routine is paused: Resume runs it again' };
+  const stageFrom = from => o => routineFound(o) !== true ? routineFound(o)
+    : o.routine.stage === from || STAGE_OFF[o.routine.stage] || `the routine's stage is ${o.routine.stage}, not ${from}`;
+  const stageLine = to => o => `sd store set sys.routine ${shell.shq(o.routine?.name)} status ${to} --revision ${o.routine?.revision}`;
+  const routineStage = (to, verb) => o => { const r = o.routine;
+    return shell.post(`/api/items/${encodeURIComponent(r.item)}/stage`, { revision: r.revision, stage: to }).then(() => {
+      load();
+      return `Routine ${verb} · ${r.name}`;
+    }, e => {
+      load();
+      if (e.status >= 400 && e.status < 500) throw e;
+      return `Not known whether ${r.name} was ${verb}: ${e.message}. Health was read again; check its stage before you act again.`;
+    }); };
+  const statusHref = o =>(o.list || []).find(x => x.href)?.href || o.url || '';
   // A satellite's row is a stored reading: an action here would run on this hub, so its line is for that host.
   const local = o => !o.host || `read on ${o.host}: this hub would run it on itself; run the line on ${o.host}`;
   const can = action => o => local(o) !== true ? local(o)
@@ -591,6 +705,28 @@ function human(schedule) {
         run: jobWrite('cancel', 'cancelled', 'Cancel sent') },
       window.commands.showLog({ job: o => ({ name: o.job }), run: o => { select(o.id, true); return `${o.job}'s log is in Details`; } }),
       window.commands.printJob({ job: o => ({ name: o.job, service: o.service, exit: o.exit }) }),
+      // sd:11887: Edit routine writes the routine row's body through the item route, records.edit_row at the revision
+      // Details showed, as Tasks edits a base row; the edit keeps the old body as a note, Routine history. No sd verb
+      // replaces a whole body, so the line is the route. The dialog trims what was typed: a body that ended in a newline
+      // keeps one, and a body that did not change posts nothing.
+      { id: 'routine.edit', on: 'job', label: 'Edit routine', does: 'Opens the routine\'s prompt to edit; the old text stays in its history.', key: 'e', icon: 'pen-line', risk: 'confirm',
+        executes: true, primary: () => false, when: routineReady,
+        cli: o => `no sd verb: the dashboard writes sd:${o.routine?.item}'s body (records.edit_row); sd store get sys.routine ${o.routine?.name} --field body reads it`,
+        sends: o => `POST /api/items/${o.routine?.item} {body, revision}`,
+        fields: o => [{ name: 'body', label: `${o.routine?.name || o.job} prompt`, required: true, multiline: true, verbatim: true, rows: 16,
+          value: draft(o)?.body ?? (o.routine?.body || ''), check: v => o.routine ? tooLarge(o.routine, v) : '' }],
+        consequence: o => `${draft(o)?.why ? `${draft(o).why} ` : ''}Replaces the prompt ${o.job} runs from its next run on. The text it replaces stays in Routine history.`,
+        run: (o, values) => editRoutine(o, values) },
+      { id: 'routine.pause', on: 'job', label: 'Pause routine', does: 'Stops the routine\'s runs: each one skips until Resume.', key: 'z', icon: 'square', risk: 'confirm',
+        executes: true, primary: () => false, when: stageFrom('active'), cli: stageLine('paused'),
+        sends: o => `POST /api/items/${o.routine?.item}/stage {stage: paused, revision}`,
+        consequence: o => `Moves ${o.routine?.name} to paused. Each run of ${o.job}, and of any job that reads ${o.routine?.name}, skips and logs "skipped: paused" until Resume; Run now skips too. A run going now finishes.`,
+        run: routineStage('paused', 'paused') },
+      { id: 'routine.resume', on: 'job', label: 'Resume routine', does: 'Lets the routine\'s runs carry out its prompt again.', key: 'u', icon: 'play', risk: 'confirm',
+        executes: true, primary: o => o.routine?.stage === 'paused', when: stageFrom('paused'), cli: stageLine('active'),
+        sends: o => `POST /api/items/${o.routine?.item}/stage {stage: active, revision}`,
+        consequence: o => `Moves ${o.routine?.name} back to active: the next run of ${o.job} carries out its prompt again. Skipped runs are not made up.`,
+        run: routineStage('active', 'resumed') },
     );
     // Ports are read-only: each line is copy only.
     C.register(

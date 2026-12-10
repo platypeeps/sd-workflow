@@ -878,9 +878,11 @@
   // or the option whose value is the field's value (pack sd:7708).
   // A text field's value, when given, is typed in already and can be changed (sd:3523).
   // multiline: true is a textarea (pack sd:8058 review): an <input> drops a value's newlines, so stored text with lines
-  // came back changed and a write sent it stripped. Enter in it is a new line; OK stays the button.
+  // came back changed and a write sent it stripped. Enter in it is a new line; OK stays the button. `rows` asks for more
+  // than 3 lines: a routine's prompt (sd:11887).
+  // The LF after <textarea> is the one the parser drops, so a value that opens with a LF keeps it (sd:11887 review).
   const fieldOf = f => html`<label class="label" for="cf-${f.name}">${f.label}</label>${f.multiline
-    ? html`<textarea class="cap-in" id="cf-${f.name}" name="${f.name}" rows="3" spellcheck="false"${f.required ? html` required aria-required="true"` : ''}${f.placeholder ? html` placeholder="${f.placeholder}"` : ''}${f.help ? html` aria-describedby="${`cf-${f.name}-help`}"` : ''}>${f.value || ''}</textarea>`
+    ? html`<textarea class="cap-in" id="cf-${f.name}" name="${f.name}" rows="${String(f.rows || 3)}" spellcheck="false"${f.required ? html` required aria-required="true"` : ''}${f.placeholder ? html` placeholder="${f.placeholder}"` : ''}${f.help ? html` aria-describedby="${`cf-${f.name}-help`}"` : ''}>\n${f.value || ''}</textarea>`
     : f.options
     ? html`<select class="cap-in" id="cf-${f.name}" name="${f.name}"${f.help ? html` aria-describedby="${`cf-${f.name}-help`}"` : ''}>${f.options.map(x => html`<option value="${x.value}"${x.value === f.value ? html` selected` : ''}>${x.label}</option>`)}</select>`
     : html`<input class="cap-in" id="cf-${f.name}" name="${f.name}" autocomplete="off" spellcheck="false"${f.required ? html` required aria-required="true"` : ''} value="${f.value || ''}" placeholder="${f.placeholder || ''}"${f.help ? html` aria-describedby="${`cf-${f.name}-help`}"` : ''}>`}${f.help ? html`<p id="cf-${f.name}-help">${f.help}</p>` : ''}`;
@@ -892,14 +894,18 @@
     return new Promise(done => {
       put(confirmDlg, html`<form method="dialog" class="confirm-body">
         <h2 id="confirm-h">${title}</h2>${CLOSE_X}${say({}) ? html`<p id="confirm-said">${say({})}</p>` : ''}
-        ${fields.map(fieldOf)}
+        ${fields.map(fieldOf)}${fields.some(x => x.check) ? html`<p class="why" id="confirm-check" aria-live="polite"></p>` : ''}
         ${line({}) ? html`<div class="cli"><code id="confirm-cli">${line({})}</code></div>` : ''}
         <div class="actions"><button class="btn quiet" value="no" formnovalidate data-cancel>${keep}</button><button class="btn${danger ? ' danger' : ''}" value="yes">${ok}</button></div></form>`);
       const f = confirmDlg.querySelector('form'), yes = f.querySelector('[value="yes"]');
-      const values = () => Object.fromEntries(fields.map(x => [x.name, f.elements[x.name].value.trim()]));
-      const filled = () => fields.every(x => !x.required || values()[x.name]);
-      const show = () => { const c = f.querySelector('#confirm-cli'), b = f.querySelector('#confirm-said');
-        if (c) c.textContent = line(values()); if (b) b.textContent = say(values()); yes.disabled = !filled(); };
+      // A verbatim field keeps what was typed (sd:11887): a routine's prompt is Markdown, where an indent is a code block.
+      const values = () => Object.fromEntries(fields.map(x => { const v = f.elements[x.name].value; return [x.name, x.verbatim ? v : v.trim()]; }));
+      // A field's check(value) answers why its value cannot be sent ('' when it can): OK stays off and the dialog stays
+      // open with the reason and the text (a routine's prompt past the server's limit, sd:11887).
+      const why = () => fields.map(x => x.check ? x.check(values()[x.name]) : '').find(Boolean) || '';
+      const filled = () => fields.every(x => !x.required || values()[x.name].trim()) && !why();
+      const show = () => { const c = f.querySelector('#confirm-cli'), b = f.querySelector('#confirm-said'), k = f.querySelector('#confirm-check');
+        if (c) c.textContent = line(values()); if (b) b.textContent = say(values()); if (k) k.textContent = why(); yes.disabled = !filled(); };
       if (fields.length) {
         f.addEventListener('input', show); show();
         f.addEventListener('keydown', e => { if (e.key !== 'Enter' || e.isComposing || e.target.tagName !== 'INPUT') return; e.preventDefault(); if (!yes.disabled) f.requestSubmit(yes); });
@@ -936,6 +942,10 @@
       .then(({ yes, from, values }) => { if (!yes) return; go(values); const a = document.activeElement; if (!a || a === body) refocus(from); });
   }
 
+  // A button, menu entry or palette entry drawn while its command was on runs it through here: one drawn before the
+  // command went off says why and opens nothing, so no editor takes text the command would refuse (Edit routine
+  // while a save is pending, sd:11887 class pass). A page's own commands.run keeps reading when() itself.
+  function runLive(c, o) { const off = offWhy(c, o); if (off) { toast(`${c.label} is off: ${off}`); return; } run(c, o); }
   // Proposal cards (chat writes). Approve is the confirmation; both approve and discard get Undo.
   // A card's approve button may carry data-done ("Draft created in Gmail") and data-undone ("Draft deleted").
   document.addEventListener('click', e => {
@@ -1020,14 +1030,14 @@
     if (e.key === 'Escape' || e.key === 'Tab') { e.preventDefault(); e.stopPropagation(); closeMenu(); return; }
     if (e.key === 'c') { e.preventDefault(); menuEl.querySelector('[data-menu-ask]').click(); return; }
     const c = menuObj && live(menuObj).find(x => x.key === e.key);
-    if (c) { e.preventDefault(); e.stopPropagation(); const o = menuObj; closeMenu(); run(c, o); }
+    if (c) { e.preventDefault(); e.stopPropagation(); const o = menuObj; closeMenu(); runLive(c, o); }
   });
   // menu:end
   document.addEventListener('click', e => {
     const m = e.target.closest('[data-menu-for]');
     if (m) { e.stopPropagation(); menuEl.hidden || menuObj?.id !== m.dataset.menuFor ? openMenu(m.dataset.menuFor, m) : closeMenu(); return; }
     const k = e.target.closest('[data-cmd][data-obj]');
-    if (k) { e.stopPropagation(); const o = OBJ.get(k.dataset.obj), c = REG.find(x => x.id === k.dataset.cmd); if (menuEl.contains(k)) closeMenu(); if (o && c) run(c, o); return; }
+    if (k) { e.stopPropagation(); const o = OBJ.get(k.dataset.obj), c = REG.find(x => x.id === k.dataset.cmd); if (menuEl.contains(k)) closeMenu(); if (o && c) runLive(c, o); return; }
     const op = e.target.closest('[data-menu-open]');
     if (op) { closeMenu(); document.dispatchEvent(new CustomEvent('shell:open', { detail: op.dataset.menuOpen })); return; }
     const ask = e.target.closest('[data-menu-ask]');
@@ -1242,7 +1252,7 @@
     if (o.dataset.pview) { viewShow(o.dataset.pview); return; }
     if (o.hasAttribute('data-chat')) { openChat(); if (palIn.value.trim()) send(palIn.value.trim()); return; }
     if (o.hasAttribute('data-capture')) return openCapture();
-    if (o.dataset.run) { const s = OBJ.get(selId), c = REG.find(x => x.id === o.dataset.run); return run(c, s); }
+    if (o.dataset.run) { const s = OBJ.get(selId), c = REG.find(x => x.id === o.dataset.run); return runLive(c, s); }
     extra[+o.dataset.cmd]?.run?.();
   }
   function openPal() { closeMenu(); buildPal(); palIn.value = ''; palFilter(); modal(pal, palIn); }
@@ -1772,7 +1782,9 @@
   keys.addEventListener('keydown', e => { if (e.key === '?') { e.preventDefault(); keys.close(); } });
   let chord = 0;
   document.addEventListener('keydown', e => {
-    if ((e.metaKey || e.ctrlKey) && e.key === 'k') { e.preventDefault(); pal.open ? pal.close() : openPal(); return; }
+    // Over another open dialog Cmd-K opens nothing: a command run from the palette reuses the one confirm dialog, and
+    // a page it goes to unloads this one; either dropped an open editor's text (sd:11887 class pass).
+    if ((e.metaKey || e.ctrlKey) && e.key === 'k') { e.preventDefault(); if (pal.open) pal.close(); else if (!document.querySelector('dialog[open]')) openPal(); return; }
     // Esc does one thing: close the topmost overlay (help, action menu, the pane as a bottom sheet, the rail menu), else clear
     // the page's filter through PAGE_LIST.clear(). The docked pane is not an overlay, so a wide Esc goes to the filter.
     if (e.key === 'Escape') {
@@ -1916,7 +1928,9 @@
   let hiddenAt = 0;
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) hiddenAt = Date.now();
-    else if (hiddenAt && Date.now() - hiddenAt >= 5 * 60 * 1000) location.reload();
+    // An open dialog, or a draft a page holds only in memory (window.unsavedDraft), holds typed text a reload would
+    // discard; it waits for the next return (sd:11887 lead and lane review).
+    else if (hiddenAt && Date.now() - hiddenAt >= 5 * 60 * 1000 && !document.querySelector('dialog[open]') && !window.unsavedDraft) location.reload();
   });
 
   // usage:start

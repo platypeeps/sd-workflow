@@ -753,8 +753,11 @@
           .then(yes => { if (yes) commitEdit(byKey(t.key) || t, ch, `area → ${to}`, { keep: ['own'], before: r => ({ own: (r.area_set && r.area) || null }),
             check: r => ((r.area_set && r.area) || null) !== a || `its area is already ${to}` }); });
         return false; }
-      // The hotfix mark (`fields.hotfix`): Off or Hot; Super stays off until its hub pin exists.
+      // The hotfix mark (`fields.hotfix`): Off or Hot; Super is set by `sd-ship hotfix pin`.
       if (id === 'det-hotfix') { if (v === t.hotfix || !window.commands.HOTFIX_SET.includes(v)) return false;
+        // Leaving Super has no Undo: only `sd-ship hotfix pin` sets it, so the edit would refuse the way back.
+        if (t.hotfix === 'super') { editRun(t, { hotfix: v }, () => `${label(t)} hotfix → ${v} · no Undo: sd-ship hotfix pin sets Super`,
+          { check: r => r.hotfix !== v || `its hotfix mark is already ${v}` }).then(r => toast(r.text), err => failed(label(t), err)); return true; }
         commitEdit(t, { hotfix: v }, `hotfix → ${v}`, { check: r => r.hotfix !== v || `its hotfix mark is already ${v}` }); return true; }
       if (id === 'det-q') return v !== quadOf(t) && toQuad(t.key, v);
       if (id === 'det-p') { const n = v ? +v : null; if (n === t.p) return false;
@@ -786,7 +789,7 @@
       // edit_item takes a body for a task or a followup only.
       const desc = body === undefined || !['task', 'followup'].includes(t.kind) ? ''
         : body === null ? html`<h3>Description</h3><p class="why">The saved description is not valid JSON, so it is hidden and nothing here can overwrite it. Fix it from the terminal: <code>sd task edit ${t.id} --body</code>.</p>`
-        : html`<h3><label for="det-body">Description</label></h3><textarea id="det-body" class="fld" rows="4"${dis}>${body}</textarea>`;
+        : html`<h3><label for="det-body">Description</label></h3><textarea id="det-body" class="fld" rows="4"${dis}>\n${body}</textarea>`;
       if (!d) return html`${desc}<h3>History, notes and builds</h3><p class="why">${DET.failed[t.id] ? `Not read: ${DET.failed[t.id]}` : 'Reading the history, notes and builds…'}</p>`;
       const it = d.item;
       // The item's cost (sd:6031): each build's spent cost rows, `~` when any is an estimate (`bound`); no cap.
