@@ -252,7 +252,7 @@ CORE_CONFIG = {
                                      "back below it. It grants nothing."},
     "lane_train": {"pattern": "[1-9]",
                    "description": "How many queued entries of one repository one lane run gates at once as a "
-                                  "stack, 1 to 9; 1 gates each entry alone. Unset reads 3 (sd:9899). It grants "
+                                  "stack, 1 to 9; 1 gates each entry alone. Unset reads 6 (sd:13236). It grants "
                                   "nothing."},
     "review_slots": {"pattern": "[0-9]+",
                      "description": "How many reviews may run their reviewers at once on this machine; 0 is no cap. "

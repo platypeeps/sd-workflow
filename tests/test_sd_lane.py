@@ -2867,6 +2867,10 @@ class TrainChecks(unittest.TestCase):
     """sd:12222 build review: under protection no read names, the train's tip must pass every check, and in a
     `repo.ci = local` repository that is the `sd/local-gate` status, never GitHub Actions runs it never gets."""
 
+    def test_an_unset_train_is_six_long(self) -> None:
+        """sd:13236: one tip gate per train makes a longer train cheap, so the default went from 3 to 6."""
+        self.assertEqual(sd_lane.TRAIN, 6)
+
     def test_the_train_checks_its_tip_as_the_repositorys_ci_says(self) -> None:
         import sd_local_gate
         import sd_ship_remote
@@ -2988,12 +2992,15 @@ class TrainLanding(Trees):
         self.on_join: dict[int, Callable[[], None]] = {}
         self.during_gate: Callable[[], None] = lambda: None
         self.after_ready: Callable[[], None] = lambda: None
+        self.red: set[str] = set()  # tips whose gate fails, as `train_gate` and `land` answer them
+        self.gated: list[str] = []  # each tip a bisection gated, in order
         patcher = mock.patch.object(sd_lane, "land_train", self.land)
         patcher.start()
         self.addCleanup(patcher.stop)
         self.train_states: list[str] = []  # what GitHub shows of a sent train's pull request, read by read
         self.deleted: list[str] = []
-        for name, fake in (("train_state", self.train_state), ("scratch_git", self.scratch_git)):
+        for name, fake in (("train_state", self.train_state), ("scratch_git", self.scratch_git),
+                           ("train_api", lambda root, database: object()), ("train_gate", self.train_gate)):
             patcher = mock.patch.object(sd_lane, name, fake, create=True)
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -3001,9 +3008,15 @@ class TrainLanding(Trees):
     def train_state(self, root: pathlib.Path, branch: str) -> str:
         return self.train_states.pop(0) if self.train_states else "closed"
 
+    def train_gate(self, api: object, root: pathlib.Path, tip: str, base: str) -> dict:
+        self.gated.append(tip)
+        return {"status": "failure" if tip in self.red else "success", "summary": "sd-check", "head": tip}
+
     def scratch_git(self, tree: pathlib.Path, *args: str) -> str | None:
         if args[:4] == ("push", "--quiet", "origin", "--delete") and args[4].startswith("sd-train/"):
             self.deleted.append(args[4])
+        if args[:3] == ("push", "--quiet", "origin") and ":refs/heads/sd-train/" in args[3]:
+            return ""  # a bisection's push of a joined commit the recorder made up
         return real_scratch_git(tree, *args)
 
     def gate(self, root: pathlib.Path, head: str, base: str) -> dict:
@@ -3021,13 +3034,15 @@ class TrainLanding(Trees):
 
     def land(self, root: pathlib.Path, tip: str, base: str, items: list[int],
              ready: Callable[[], str | None] = lambda: None, checks: Callable[[], str | None] = lambda: None,
-                 *, database: pathlib.Path) -> dict:
+             *, database: pathlib.Path, gated: dict | None = None) -> dict:
         """The recorder's landing; once merged, a member's next prepare reconciles, as `sd-ship` does.
 
         `during_gate` runs where the train gate runs; `checks`, then `ready`, are read after it, as `land_train`
         reads them.
         """
         self.landed.append((root, tip, base, items))
+        if gated is None and tip in self.red:  # the tip's gate failed: `land_joined` bisects
+            return {"status": "failed", "reason": f"the train gate at {tip} did not pass", "red": True}
         self.during_gate()
         why = checks() or ready()
         if why is not None:
@@ -3260,6 +3275,46 @@ class TrainLanding(Trees):
         self.assertEqual(entries[0]["train_landing"]["status"], "failed")
         self.assertEqual(entries[1]["train"]["status"], "failed")
         self.assertEqual([entry["status"] for entry in entries], ["merged"] * 3)
+
+    def test_each_member_after_the_claimed_entry_defers_its_gate_to_the_tip(self) -> None:
+        """sd:13236: the train's tip gate is the members' one gate; the claimed entry's prepare still gates."""
+        self.queue_three()
+        sd_lane.run_lane(self.repo, self.environ, self.ship, self.gate)
+        deferred = {int(argv[argv.index("--item") + 1]): "--defer-gate" in argv
+                    for argv in self.calls if argv[2] == "prepare"}
+        self.assertEqual(deferred, {1: False, 2: True, 3: True})
+
+    def test_a_red_tip_lands_its_green_prefix_and_the_rest_ride_on(self) -> None:
+        """sd:13236: a red train tip is bisected; the green prefix lands from the gate it already passed."""
+        self.red = {"3" * 40}
+        self.queue_three()
+        sd_lane.run_lane(self.repo, self.environ, self.ship, self.gate)
+        self.assertEqual(self.gated, ["2" * 40])  # one gate past the tip's: log2 of the train
+        self.assertEqual([(tip, items) for _root, tip, _base, items in self.landed[:2]],
+                         [("3" * 40, [1, 2, 3]), ("2" * 40, [1, 2])])
+        entries = self.entries()
+        self.assertEqual(entries[0]["train_landing"]["red_item"], 3)
+        self.assertEqual(entries[1]["train"]["status"], "landed")
+        self.assertEqual(entries[2]["train"]["status"], "red")
+        self.assertEqual(self.reconciles()[:2], [2, 1])  # sd:3 was not landed with them
+
+    def test_a_red_second_member_lands_the_claimed_entry_alone(self) -> None:
+        self.red = {"2" * 40, "3" * 40}
+        self.queue_three()
+        sd_lane.run_lane(self.repo, self.environ, self.ship, self.gate)
+        self.assertEqual(self.gated[0], "2" * 40)
+        self.assertEqual(len([items for *_, items in self.landed if items[0] == 1]), 1, "a prefix of one landed")
+        self.assertEqual(self.entries()[1]["train"]["status"], "red")  # sd:3's record is its next train's
+        self.assertEqual(self.merges()[0], 1)  # the claimed entry merges alone on its own gate
+
+    def test_a_bisection_gate_that_errs_blames_no_member(self) -> None:
+        self.red = {"3" * 40}
+        self.queue_three()
+        with mock.patch.object(sd_lane, "train_gate", lambda *args: {"status": "error", "summary": "slot"}):
+            sd_lane.run_lane(self.repo, self.environ, self.ship, self.gate)
+        entries = self.entries()
+        self.assertIn("its bisection stopped", entries[0]["train_landing"]["reason"])
+        self.assertEqual(entries[1]["train"]["status"], "failed")
 
     def test_a_landing_that_raises_leaves_the_claimed_entry_to_merge_alone(self) -> None:
         def broken(*args: object) -> dict:

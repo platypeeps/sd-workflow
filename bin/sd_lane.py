@@ -153,7 +153,7 @@ the one two ahead runs on. An entry that does not merge cancels each gate
 whose prediction ran through it, and the next claim gates those entries
 again. A stop, a TERM or the deadline cancels every gate.
 
-A train stacks up to `sd.lane_train` entries (sd:9899; unset 3, 1 is no
+A train stacks up to `sd.lane_train` entries (sd:9899; unset 6, 1 is no
 train). The claimed entry and the pending ones after it, each with its
 worktree here, stack in a scratch worktree as `landings` predicts them; a
 member that conflicts drops to the next train and stays pending. The top
@@ -322,8 +322,8 @@ PLACES = ("up", "down", "top")
 Ship = Callable[[list[str], pathlib.Path], dict[str, Any]]
 #: `(root, head, base) -> the gate's result`: the next entry's gate on a predicted landing (sd:2586).
 Gate = Callable[[pathlib.Path, str, str], dict[str, Any]]
-#: Entries one train gates at once when `sd.lane_train` is unset (sd:9899); 1 is the lane before trains.
-TRAIN = 3
+#: Entries one train gates at once when `sd.lane_train` is unset (sd:9899, 3 -> 6 by sd:13236); 1 is the lane before trains.
+TRAIN = 6
 #: `(item, body, main checkout) -> what happened`: the landing's item note (sd:2568). `note_ended` also
 #: passes `kind=`, `comment` or `followup` (sd:7357).
 Note = Callable[..., str]
@@ -3630,8 +3630,12 @@ def only_shots(text: str) -> bool:
 
 
 def prepare_step(entry: dict[str, Any], worktree: pathlib.Path, log: pathlib.Path, ship: Ship,
-                 renewed: Callable[[], None], deadline: float = math.inf) -> tuple[dict[str, Any], pathlib.Path]:
+                 renewed: Callable[[], None], deadline: float = math.inf,
+                 defer: bool = False) -> tuple[dict[str, Any], pathlib.Path]:
     """`sd-ship prepare`'s answer and its log; the body and acceptance texts go to private temporary files.
+
+    `defer` is a train member's: a head that needs the gate alone leaves it
+    to the train's tip gate (`--defer-gate`, sd:13236).
 
     An incomplete review gets the one `--retry-review` an operator would
     give it, and no second (sd:3037); `renewed` renews the claim's lease
@@ -3648,7 +3652,7 @@ def prepare_step(entry: dict[str, Any], worktree: pathlib.Path, log: pathlib.Pat
             claim += ["--acceptance-file", str(pathlib.Path(private) / "acceptance.md")]
         closes = [part for number in entry.get("closes") or () for part in ("--item", str(number))]
         argv = ["-C", str(worktree), "prepare", "--item", str(entry["item"]), *closes, *claim, "--catch-up",
-                "--title", entry["title"], "--body-file", str(body), "--json"]
+                "--title", entry["title"], "--body-file", str(body), "--json", *(["--defer-gate"] if defer else [])]
         prepared = ship([*argv, "--slot-timeout", str(slot_wait_seconds(deadline, clock()))], prepare_log)
         if blocker_code(prepared) == "review_incomplete":
             renewed()
@@ -4284,7 +4288,7 @@ def land_as_train(entry: dict[str, Any], queue: Queue, ship: Ship, head: str, lo
             continue
         joined.append((row, pathlib.Path(row["worktree"]), placed, onto, landing))
         onto = landing
-    answer = land_joined(joined, queue, ship, onto, base[0], logs, record, renewed, fence)
+    answer = land_joined(joined, queue, ship, onto, base[0], logs, record, renewed, fence, deadline)
     mark_train(queue, record, items)
     return answer
 
@@ -4292,8 +4296,15 @@ def land_as_train(entry: dict[str, Any], queue: Queue, ship: Ship, head: str, lo
 def land_joined(joined: list[Joined], queue: Queue, ship: Ship, tip: str,
                 branch: str, logs: pathlib.Path, record: dict[str, dict[str, Any]],
                 renewed: Callable[[], None] = lambda: None,
-                fence: Callable[[list[dict[str, Any]], str], None] = lambda members, tip: None) -> dict[str, Any]:
-    """`land_as_train`'s landing of the joined members at `tip`, each member's outcome written into `record`."""
+                fence: Callable[[list[dict[str, Any]], str], None] = lambda members, tip: None,
+                deadline: float = math.inf) -> dict[str, Any]:
+    """`land_as_train`'s landing of the joined members at `tip`, each member's outcome written into `record`.
+
+    A tip whose gate fails is bisected (`bisect_red`, sd:13236): the green
+    prefix lands from its own gated tip, the first red member is recorded
+    `red`, and the rest ride the next train. The red member is not failed
+    here: no claim holds it, and its own claim's prepare gates it alone.
+    """
     items = [row["item"] for row, *_ in joined]
     if len(joined) < 2:
         return {"status": "skipped", "items": items, "reason": "fewer than two members joined"}
@@ -4310,8 +4321,28 @@ def land_joined(joined: list[Joined], queue: Queue, ship: Ship, tip: str,
             return str(error)
         return None
     # The rejoins take minutes, so the queue is read after them, and the fence reads it again in its own write.
+    database = hub_database(queue.environ)
     landed = land_train(joined[0][1], tip, branch, items, lambda: train_stop(joined, queue, renewed) or fenced(),
-                        checks=lambda: rejoin_stop(joined, ship, logs), database=hub_database(queue.environ))
+                        checks=lambda: rejoin_stop(joined, ship, logs), database=database)
+    if landed.get("red"):
+        green, gated, why = bisect_red(joined, branch, database, deadline)
+        if why:
+            landed = {**landed, "reason": f"{landed.get('reason')}; its bisection stopped: {why}"[:600]}
+        else:
+            red = joined[green][0]
+            record[red["id"]] = {"status": "red", "reason": f"the train gate turned red when sd:{red['item']} "
+                                                            "joined; its own claim gates it alone"}
+            for row, *_ in joined[green + 1:]:
+                record[row["id"]] = {"status": "dropped",
+                                     "reason": f"sd:{red['item']} turned the train red; it rides the next train"}
+            joined, items = joined[:green], items[:green]
+            landed = {**landed, "red_item": red["item"]}
+            if len(joined) >= 2 and gated is not None:  # the lambdas read the prefix: `joined` is rebound
+                tip = gated["tip"]
+                landed = {**land_train(joined[0][1], tip, branch, items,
+                                       lambda: train_stop(joined, queue, renewed) or fenced(),
+                                       checks=lambda: rejoin_stop(joined, ship, logs), database=database,
+                                       gated=gated), "red_item": red["item"]}
     if landed.get("status") != "merged":
         for row, *_ in joined[1:]:
             record[row["id"]] = {"status": "unknown" if landed.get("status") == "unknown" else "failed",
@@ -4418,7 +4449,7 @@ def prepared_member(row: dict[str, Any], queue: Queue, ship: Ship, logs: pathlib
     if not mark_row(queue, row, {TRAIN_PREPARING: row["expected_head"]}, drop=(TRAIN_PLACED,)):
         return row, None, "its row could not be marked before its prepare"
     prepared, _ = prepare_step(row, tree, logs.with_name(f"train-prepare-{row['item']}-{logs.name}"), ship,
-                               renewed, deadline)
+                               renewed, deadline, defer=True)
     stopped = prepare_stop(row, tree, prepared)
     placed = None if stopped is not None else str(prepared.get("head"))
     followed = follow_prepare(queue, row, placed)
@@ -4631,7 +4662,8 @@ def join_member(row: dict[str, Any], tree: pathlib.Path, head: str, onto: str, s
 
 def land_train(root: pathlib.Path, tip: str, base: str, items: list[int],
                ready: Callable[[], str | None] = lambda: None,
-               checks: Callable[[], str | None] = lambda: None, *, database: pathlib.Path) -> dict[str, Any]:
+               checks: Callable[[], str | None] = lambda: None, *, database: pathlib.Path,
+               gated: dict[str, Any] | None = None) -> dict[str, Any]:
     """One train pull request at `tip`: pushed, gated once, merged with a merge commit (sd:9923).
 
     A direct push of the base is refused under protection; a pull request
@@ -4644,8 +4676,12 @@ def land_train(root: pathlib.Path, tip: str, base: str, items: list[int],
     fast `ready` is the last read before the PUT: a member held, a claim
     lost, or a base that moved during the gate sends no merge, since
     GitHub would land a combination the gate never saw.
+
+    `gated` is a passing gate of `tip` that `bisect_red` already ran and
+    posted, so a green prefix is not gated twice (sd:13236). A gate that
+    failed answers `red`, which `land_joined` bisects; any other gate
+    answer, an error or a timeout, is no proof against a member.
     """
-    import sd_local_gate  # noqa: PLC0415 -- the GitHub client loads only for a train landing
     import sd_ship_hold  # noqa: PLC0415
     import sd_ship_remote  # noqa: PLC0415
     require_sd_db()
@@ -4655,12 +4691,11 @@ def land_train(root: pathlib.Path, tip: str, base: str, items: list[int],
         return {"status": "failed", "reason": f"the push of {branch} failed"}
     outcome: dict[str, Any] | None = None  # set once the PUT is sent: from there GitHub may have merged
     try:
-        api = sd_ship_remote.GitHub(root, sd_ship_remote.slug(lane_git(root, "config", "--get", "remote.origin.url")
-                                                              or ""))
-        api.ci = train_ci(database, root)  # as `sd-ship merge` sets it, before `every_check` reads it (sd:12267)
-        gate = sd_local_gate.local_gate(api, root, tip, base=base)
+        api = train_api(root, database)
+        gate = gated if gated is not None and gated.get("status") == "success" else train_gate(api, root, tip, base)
         if gate.get("status") != "success":
-            return {"status": "failed", "reason": f"the train gate at {tip} did not pass: {gate.get('summary')}"[:600]}
+            return {"status": "failed", "reason": f"the train gate at {tip} did not pass: {gate.get('summary')}"[:600],
+                    **({"red": True} if gate.get("status") == "failure" else {})}
         why = base_moved(root, tip, base) or checks()
         if why is not None:
             return {"status": "failed", "reason": why[:600]}
@@ -4697,6 +4732,64 @@ def land_train(root: pathlib.Path, tip: str, base: str, items: list[int],
     finally:
         scratch_git(root, "push", "--quiet", "origin", "--delete", branch)
     return outcome
+
+
+def train_api(root: pathlib.Path, database: pathlib.Path) -> Any:
+    """The GitHub client a train lands and gates through, its `ci` set as `sd-ship merge` sets it (sd:12267)."""
+    import sd_ship_remote  # noqa: PLC0415 -- the GitHub client loads only for a train landing
+    api = sd_ship_remote.GitHub(root, sd_ship_remote.slug(lane_git(root, "config", "--get", "remote.origin.url")
+                                                          or ""))
+    api.ci = train_ci(database, root)  # before `every_check` reads it
+    return api
+
+
+def train_gate(api: Any, root: pathlib.Path, tip: str, base: str) -> dict[str, Any]:
+    """The merge gate at `tip`, posted as `sd/local-gate` there: a train's tip, or a prefix's in `bisect_red`."""
+    import sd_local_gate  # noqa: PLC0415
+    return sd_local_gate.local_gate(api, root, tip, base=base)
+
+
+def bisect_red(joined: list[Joined], base: str, database: pathlib.Path,
+               deadline: float = math.inf) -> tuple[int, dict[str, Any] | None, str]:
+    """How many joined members land green below the first red one, the gate of that prefix, and why not (sd:13236).
+
+    The whole train's tip failed its gate. The claimed entry alone passed
+    its own prepare's gate, so a prefix of one is green, and the train of
+    all is red: each step gates the middle prefix's landing, so a train of
+    N costs about log2 N gates. Each prefix tip is an ancestor of the
+    pushed train tip. A gate that neither passes nor fails (an error, a
+    timeout, a slot it never got), or the run's deadline, ends the search
+    with why: no member is blamed on a gate that proved nothing. The
+    answer is `(green, gated, "")`: `gated` is None when only the claimed
+    entry is green.
+    """
+    green, red, gated = 1, len(joined), None
+    api = None
+    while red - green > 1:
+        if clock() >= deadline:
+            return 0, None, OUT_OF_BUDGET
+        middle = (green + red) // 2
+        root, tip = joined[0][1], joined[middle - 1][4]
+        branch = TRAIN_BRANCH.format(tip[:12])  # GitHub takes a status only on a commit it holds
+        try:
+            if scratch_git(root, "push", "--quiet", "origin", f"{tip}:refs/heads/{branch}") is None:
+                return 0, None, f"the push of {branch} failed"
+            api = api or train_api(root, database)
+            result = train_gate(api, root, tip, base)
+        except Stop:
+            raise
+        except Exception as error:  # noqa: BLE001 -- a gate that cannot run proves nothing
+            return 0, None, f"the gate of the train's first {middle} could not run: {type(error).__name__}: {error}"
+        finally:
+            scratch_git(root, "push", "--quiet", "origin", "--delete", branch)
+        status = result.get("status")
+        if status == "success":
+            green, gated = middle, {**result, "tip": tip}
+        elif status == "failure":
+            red = middle
+        else:
+            return 0, None, f"the gate of the train's first {middle} answered {status}: {result.get('summary')}"
+    return green, gated, ""
 
 
 def train_ci(database: pathlib.Path, root: pathlib.Path) -> str:
