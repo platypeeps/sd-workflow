@@ -10,8 +10,7 @@ path at the moment something touches the disk. Nothing else converts:
 
 * `store` -- disk path or key in, key out. Every writer and every probe.
 * `expand` -- key in, disk path out. Every disk use.
-* `keys` -- the key plus the legacy absolute form, for `IN (...)` probes, so
-  a row written before migration 014 still matches.
+* `keys` -- every form a writer stores for a path, for `IN (...)` probes.
 * `same` -- whether two paths name one repository, for comparisons in Python.
 * `same_key` -- whether a repository value stored in JSON (a receipt, a
   proof, a journal) names the same repository as a column 014 rewrote.
@@ -167,24 +166,22 @@ def key(value: str | None) -> str | None:
 def keys(path: os.PathLike[str] | str) -> tuple[str, ...]:
     """Every stored form a row for this path may hold, the key first.
 
-    The key; the resolved absolute path when it differs, which is what a row
-    written before migration 014 holds; and the text as given when it is an
-    absolute path that differs from both, which is what a writer that did not
-    resolve stored. For `WHERE path IN (...)` probes: the column is never
-    wrapped in a function, so the index still serves the lookup. A value that
-    is not a path probes as itself.
+    A path under the home has one: its `~/` key. Migration 014 left no
+    absolute value under the home, and no writer stores one, so no probe
+    reads that form (clean break, sd:12178). A path outside the home has the
+    resolved form `store` gives and the text as given, which `key` keeps.
+    For `WHERE path IN (...)` probes: the column is never wrapped in a
+    function, so the index still serves the lookup. A value that is not a
+    path probes as itself.
     """
     text = os.fspath(path)
     try:
         stored = store(text)
     except NotAPath:
         return (text,)
-    found = [stored]
     if stored.startswith("~"):
-        found.append(str(_full(stored).resolve()))
-    if os.path.isabs(text):
-        found.append(text)
-    return tuple(dict.fromkeys(found))
+        return (stored,)
+    return tuple(dict.fromkeys((stored, text)))
 
 
 def same(left: os.PathLike[str] | str | None, right: os.PathLike[str] | str | None) -> bool:

@@ -33,7 +33,7 @@ from sd_dashboard import (
 )
 from sd_db import writes
 from test_v2_registry import GROUPS, Registers
-from test_v2_tasks import FETCH_JS, STAND_IN
+from test_v2_tasks import FETCH_JS, STAND_IN, parsed_text
 from test_v2_today import OSASCRIPT
 from test_workflow_actions import BrowserSession
 
@@ -714,6 +714,12 @@ class TheFleetSection(unittest.TestCase):
         self.assertEqual(out["R"]["after_change"], 0, "a list saved on change")
         self.assertEqual(out["posts"], [["/api/settings/list", {"key": "dashboard.realms", "text": "realm|lab|Lab|/repos/lab", "before": "d" * 64}, 64]])
         self.assertEqual(out["R"]["out"], "Saved")
+
+    def test_a_list_keeps_a_leading_line_feed(self):
+        """sd:12298: the parser drops a LF right after <textarea>, so a list that opens with one lost it."""
+        doc = {**FLEET_DOC, "dashboard": [{**self.LIST, "value": "\nrealm|work|Work|/repos/example-work/*\n"}], "dashboard_reason": ""}
+        out = self.run_page("R.list = ELS.dashboard.html;", self.answer("[200, {}]", doc))
+        self.assertEqual(parsed_text(out["R"]["list"], "textarea"), ["\nrealm|work|Work|/repos/example-work/*\n"])
 
     def test_a_list_save_refused_keeps_the_text_and_names_the_problem(self):
         doc = {**FLEET_DOC, "dashboard": [self.LIST], "dashboard_reason": ""}
