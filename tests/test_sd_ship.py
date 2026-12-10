@@ -126,6 +126,10 @@ class ShipDouble(GitHubDouble):
         #: repository read that carries no permissions at all.
         self.push = True
         self.fork = False
+        #: Other repositories the double answers `GET /repos/{slug}` for, by
+        #: slug, and the bare repository each head owner pushes to (sd:12074).
+        self.repositories: dict[str, dict] = {}
+        self.fork_paths: dict[str, pathlib.Path] = {}
         self.no_permissions = False
         #: What GitHub answers a token that does not administer the repository for classic protection: 404, or
         #: 403 (sd:12222). `branch_refusal` is the branch read failing; it otherwise says `protection.enabled`.
@@ -181,7 +185,8 @@ class ShipDouble(GitHubDouble):
                 "state": "closed" if pull.state == "MERGED" else pull.state.lower(),
                 "merged": pull.state == "MERGED", "draft": pull.draft, "closed_at": getattr(pull, "closed_at", None),
                 "html_url": f"https://github.com/{self.remote.slug}/pull/{pull.number}",
-                "head": {"ref": pull.head, "sha": head, "repo": {"full_name": self.remote.slug}},
+                "head": {"ref": pull.head, "sha": head,
+                         "repo": {"full_name": getattr(pull, "head_repo", self.remote.slug)}},
                 "base": {"ref": pull.base},
                 "requested_reviewers": ([{"login": self.copilot_requested_login}]
                                           if pull.number in self.copilot_pending else []),
@@ -203,6 +208,8 @@ class ShipDouble(GitHubDouble):
             if self.no_permissions:
                 del value["permissions"]
             return code, value
+        if method == "GET" and path.removeprefix("/repos/") in self.repositories:
+            return 200, self.repositories[path.removeprefix("/repos/")]
         if method == "GET" and path == f"{prefix}/collaborators":
             page = int(query.get("page", [1])[0])
             return 200, self.remote.collaborators[(page - 1) * 100:page * 100]
@@ -210,7 +217,12 @@ class ShipDouble(GitHubDouble):
             if method == "POST":
                 if self.no_create_result:
                     raise RemoteRefusal(503, "create transport failed")
-                pull = self.remote.open_pull_request(body["head"], base=body["base"], title=body["title"], body=body["body"])
+                owner, _, ref = body["head"].rpartition(":")
+                pull = self.remote.open_pull_request(ref, base=body["base"], title=body["title"], body=body["body"])
+                if owner:  # a fork's branch, `owner:branch`: its head is the fork's
+                    fork = self.fork_paths[owner]
+                    pull.head_repo = f"{owner}/{self.remote.slug.split('/')[1]}"
+                    pull.head_sha = lambda _remote, ref=ref: _git(fork, "rev-parse", ref)
                 pull.draft = self.create_draft
                 pull.checks = [{"name": "check", "status": "completed", "conclusion": "success",
                                 "head_sha": pull.head_sha(self.remote), "app": {"id": 7}}]
@@ -2486,7 +2498,7 @@ roles:
 
     def test_pr_template_headings_are_kept_and_fork_is_refused(self):
         """sd:12016. contribution.pr_template refuses a body without one of the committed template's
-        headings, before any push; via: fork refuses, as it is not yet acted on."""
+        headings, before any push; via: fork with no fork remote refuses (sd:12074)."""
         set_declaration(self.connection, str(self.operator), "policy",
                         {"contribution": {"pr_template": ".github/pull_request_template.md"}})
         template = self.root / ".github/pull_request_template.md"
@@ -2503,7 +2515,7 @@ roles:
         self.assertIn("is not committed", str(caught.exception))
         self.assertEqual(self.remote.pull_requests, {})
         for policy, code in (({"pr_template": ".github/pull_request_template.md"}, "pr_template"),
-                             ({"via": "fork"}, "fork_unsupported")):
+                             ({"via": "fork"}, "fork_remote")):
             with self.subTest(code=code):
                 set_declaration(self.connection, str(self.operator), "policy", {"contribution": policy})
                 with self.assertRaises(ship.Refusal) as caught:
@@ -2517,6 +2529,91 @@ roles:
         body.write_text("## Summary\n\nConcrete change.\n\n## Test plan\n\nRan it.\n", encoding="utf-8")
         self.assertEqual(self.prepare("--body-file", str(body), "--title", "chore: template")["phase"],
                          "ready_to_send")
+
+    def test_via_fork_pushes_to_the_fork_and_opens_the_pull_request_across(self):
+        """sd:12074. contribution.via fork pushes the branch to the one remote that names a fork of
+        this repository the token may push to, and opens the pull request from `owner:branch`;
+        origin's branch never moves. Without such a remote prepare refuses before any push."""
+        set_declaration(self.connection, str(self.operator), "policy", {"contribution": {"via": "fork"}})
+        before = self.remote.rev_parse("topic")
+        (self.root / "src.py").write_text("value = 2\n", encoding="utf-8")
+        _git(self.root, "commit", "-qam", "change\n\nAuthored-with: human")
+        head = _git(self.root, "rev-parse", "HEAD")
+        fork = self.directory / "fork.git"
+        _git(self.directory, "clone", "-q", "--bare", str(self.remote.path), str(fork))
+        fork_url = "https://github.com/operator/repo.git"
+        transport = self.programs / "git"
+        transport.write_text(transport.read_text().replace(
+            " -c ", f" -c {shlex.quote(f'url.{fork}.insteadOf={fork_url}')} -c ", 1))
+        _git(self.root, "remote", "add", "fork", fork_url)
+        self.double.fork_paths["operator"] = fork
+        for rights in ({"push": False}, None):
+            with self.subTest(rights=rights):
+                self.double.repositories.pop("operator/repo", None)
+                if rights is not None:  # a fork the token may not push to is not the operator's
+                    self.double.repositories["operator/repo"] = {
+                        "full_name": "operator/repo", "fork": True, "parent": {"full_name": "fixture/repo"},
+                        "permissions": rights}
+                with self.assertRaises(ship.Refusal) as caught:
+                    self.prepare()
+                self.assertEqual(caught.exception.workflow["blocker"]["code"], "fork_remote")
+                self.assertEqual(self.remote.pull_requests, {})
+        self.double.repositories["operator/repo"] = {
+            "full_name": "operator/repo", "fork": True, "parent": {"full_name": "fixture/repo"},
+            "permissions": {"push": True}}
+        # Git pushes to every push URL, so a second one, here origin's, is not the fork (sd:12074 review).
+        _git(self.root, "config", "remote.fork.pushurl", fork_url)
+        _git(self.root, "config", "--add", "remote.fork.pushurl", self.remote_url)
+        with self.assertRaises(ship.Refusal) as caught:
+            self.prepare()
+        self.assertEqual(caught.exception.workflow["blocker"]["code"], "fork_remote")
+        self.assertEqual(self.remote.rev_parse("topic"), before)
+        self.assertEqual(self.remote.pull_requests, {})
+        _git(self.root, "config", "--unset-all", "remote.fork.pushurl")
+        # A rewrite rule sends the checked URL elsewhere when git uses it (sd:12074 review round 2).
+        mirror = self.directory / "mirror/repo.git"
+        _git(self.directory, "clone", "-q", "--bare", str(self.remote.path), str(mirror))
+        _git(self.root, "config", "remote.fork.pushurl", fork_url)
+        # An empty prefix matches every URL, as git reads it (sd:12074 review round 3).
+        for rule, prefix in (("pushInsteadOf", "https://github.com/operator/"),
+                             ("insteadOf", "https://github.com/operator/"), ("pushInsteadOf", "")):
+            with self.subTest(rule=rule, prefix=prefix):
+                key = f"url.{mirror.parent}/.{rule}"
+                _git(self.root, "config", key, prefix)
+                with self.assertRaises(ship.Refusal) as caught:
+                    self.prepare()
+                _git(self.root, "config", "--unset-all", key)
+                self.assertEqual(caught.exception.workflow["blocker"]["code"], "fork_remote")
+                self.assertEqual(_git(mirror, "rev-parse", "topic"), before)
+                self.assertEqual(self.remote.pull_requests, {})
+        # A rule written after discovery, while the review runs, is read again at the push.
+        key = f"url.{mirror.parent}/.pushInsteadOf"
+        with patch.object(ship.Ship, "check_review", side_effect=lambda _head: _git(
+                self.root, "config", key, "https://github.com/operator/")), \
+                self.assertRaises(ship.Refusal) as caught:
+            self.prepare()
+        _git(self.root, "config", "--unset-all", key)
+        self.assertEqual(caught.exception.workflow["blocker"]["code"], "fork_remote")
+        self.assertEqual(_git(mirror, "rev-parse", "topic"), before)
+        _git(self.root, "config", "--unset-all", "remote.fork.pushurl")
+        self.assertEqual(self.prepare()["phase"], "ready_to_send")
+        self.assertEqual(_git(fork, "rev-parse", "topic"), head)
+        self.assertEqual(self.remote.rev_parse("topic"), before)
+        [pull] = self.remote.pull_requests.values()
+        self.assertEqual((pull.head, pull.head_repo), ("topic", "operator/repo"))
+        self.assertEqual(self.prepare()["phase"], "ready_to_send")  # a rerun finds it, opens no second one
+        self.assertEqual(len(self.remote.pull_requests), 1)
+
+    def test_unread_rewrite_rules_refuse_and_no_rule_passes(self):
+        """sd:12074. The rules read goes through `sd_lib.git_output`, with its timeout: no answer refuses
+        as retryable, and a repository with no rewrite rule passes."""
+        url = "https://github.com/operator/repo.git"
+        this = SimpleNamespace(root=self.root)
+        self.assertIsNone(ship.Ship.refuse_rewritten(this, url))
+        with patch.object(ship.sd_lib, "git_output", return_value=None), self.assertRaises(ship.Refusal) as caught:
+            ship.Ship.refuse_rewritten(this, url)
+        self.assertEqual(caught.exception.workflow["blocker"]["code"], "fork_remote")
+        self.assertEqual(caught.exception.workflow["state"], "retryable_failure")
 
     def test_pr_template_is_checked_again_at_a_rebased_head_before_the_push(self):
         """sd:12012 lane review: a catch-up rebase can bring in a template with a new heading; the
@@ -3933,6 +4030,7 @@ roles:
         """sd:12222: GitHub lets a push user merge; a row of `auto` accepts it."""
         self.prepare()
         self.double.admin = False
+        self.double.review_decision = None  # no review rule: GitHub answers null (sd:12751 reads REVIEW_REQUIRED)
         result = self.merge()
         self.assertEqual(result["phase"], "merged")
         authority = result["row_authorized_merge"]
@@ -11879,6 +11977,7 @@ class DeclaredGapCase(unittest.TestCase):
         self.double.rulesets = {42: {"id": 42, "name": "main", "enforcement": "active",
                                      **({"current_user_can_bypass": can_bypass} if can_bypass else {})}}
         self.remote.protection = classic
+        self.double.review_decision = "APPROVED"  # CLASSIC's one approval is given (sd:12751)
         self.green()
 
     def test_a_push_only_token_merges_under_a_ruleset_it_cannot_bypass(self):
@@ -11905,6 +12004,19 @@ class DeclaredGapCase(unittest.TestCase):
         self.assertEqual(self.puts(), 1)
         self.assertEqual(result["protection"]["source"], "classic-unseen")
         self.assertIs(result["protection"]["push_only"], True)
+
+    def test_unseen_classic_protection_awaiting_an_approval_waits_on_review(self):
+        """sd:12751: a push-only token reads no classic review rule, so `required_approvals` read 0, no hold
+        asked GitHub, and its `blocked` merge box was classed merge_rules_unconfirmed, a retry. GitHub's
+        review decision says an approval is due: the merge waits on review, as `approval_required`."""
+        self.push_only(rules=False, classic=self.CLASSIC)
+        self.double.review_decision = "REVIEW_REQUIRED"
+        self.double.blocked_pull_reads = 99  # GitHub's merge box while the approval is due
+        refusal = self.refuse(r"^waits on review: .*review decision is REVIEW_REQUIRED", "approval_required")
+        self.assertEqual(refusal.workflow["state"], "operator_decision")
+        self.double.review_decision, self.double.blocked_pull_reads = "APPROVED", 0
+        self.merge()
+        self.assertEqual(self.puts(), 1)
 
     def test_the_base_advancing_before_the_put_refuses_under_unseen_classic_protection(self):
         """sd:12222 class pass: classic protection a push-only token cannot read may not be strict, so the
