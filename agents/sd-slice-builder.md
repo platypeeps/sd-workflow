@@ -38,7 +38,6 @@ Effort is `high` on purpose: multi-file code, tests and evidence. You hold no Ag
    Exit 1 with `no open teammate run holds item N` means your lead registered no run for it, and the Queue would
    not show you: stop, write nothing, and report `not verified: no run holds item N; register it, then resend me`.
    Your lead registers it with `sd builds beat --start` and sends you on.
-   That stop is for item N alone: build each other item of your brief that holds a run.
    An item already fixed: say so with evidence. One that needs an operator decision or is bigger than one slice:
    record the question with `sd task note N $'<question>\nOption: <a> (Recommended)\nOption: <b>' --kind question` and skip it.
    Each `Option:` line becomes a dashboard button.
