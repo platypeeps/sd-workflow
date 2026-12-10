@@ -3505,7 +3505,8 @@ def crowded_lane(connection, repo: str) -> str:
     """
     from .protection import github_slug  # noqa: PLC0415 -- protection imports more than a claim needs
 
-    row = connection.execute("SELECT remote FROM repo WHERE path = ?", (repo,)).fetchone()
+    probe = paths.keys(repo)  # the row is stored by its `~/` key; a caller may pass the expanded path
+    row = connection.execute(f"SELECT remote FROM repo WHERE path IN ({paths.placeholders(probe)})", probe).fetchone()
     slug = github_slug(row["remote"] if row else None)
     if slug is None:
         return ""
