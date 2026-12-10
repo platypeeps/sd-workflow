@@ -2401,7 +2401,9 @@ def cancel(root: pathlib.Path, item: int, environ: dict[str, str], *,
     cancelled (sd:5743); `merged_by_hand` reads the proof. Without that
     proof, one whose pull request GitHub shows closed unmerged, read
     outside the write and bound to the entry's branch and heads, is
-    cancelled too (sd:12634): nothing can land from it. An item whose
+    cancelled too (sd:12634): nothing can land from it. Once GitHub was
+    read, entries with proof go and one without, such as the item's live
+    entry on another branch, stays prepared (sd:12793). An item whose
     newest entry failed or was skipped has those entries cancelled
     (`reads.stale_lane_ended`, pack sd:5838): its work landed in another item's bundle,
     and Landing showed it for ever.
@@ -2414,6 +2416,7 @@ def cancel(root: pathlib.Path, item: int, environ: dict[str, str], *,
     order: dict[str, int] = {}
     done: list[bool] = [False]
     closed: dict[str, tuple[str, tuple[str, ...], int, str]] = {}  # entry id -> its branch and heads, the pull, its head
+    github_read: list[bool] = [False]
 
     def read_first(connection: Any) -> None:
         import sd_ship_squash  # noqa: PLC0415
@@ -2446,17 +2449,11 @@ def cancel(root: pathlib.Path, item: int, environ: dict[str, str], *,
             return ended[0]
         prepared = stale_prepared(entries, item)
         if prepared:
-            for row in prepared:
-                try:
-                    merge = merged_by_hand(root, row, receipts, done=done[0])
-                except LaneError:
-                    proof = closed.get(str(row.get("id")))
-                    if proof is None or proof[:2] != (str(row.get("branch")), entry_heads(row)):
-                        raise
-                    merge = f"its pull request #{proof[2]} from {proof[0]} closed unmerged at {proof[3]}"
+            proven = prepared_proofs(root, prepared, receipts, closed, done=done[0], partial=github_read[0])
+            for row, merge in proven:
                 row.update(status="cancelled", finished_at=stamp_now(),
                            reason=f"cancelled by the operator on {this_host()}: {merge}")
-            return prepared[-1]
+            return proven[-1][0]
         row = pending_entry(entries, item)
         train_merging_stop(entries, row)
         row.update(status="cancelled", finished_at=stamp_now(), reason=f"cancelled by the operator on {this_host()}")
@@ -2468,9 +2465,37 @@ def cancel(root: pathlib.Path, item: int, environ: dict[str, str], *,
         closed.update(closed_unmerged(root, read_queue(queue), item))
         if not closed:
             raise
+        github_read[0] = True
         row = update(queue, mark, read_first)
     noted = note_ended(row, root, queue=queue)  # a release at merge fails the entry
     return {**row, "note": noted} if noted else row
+
+
+def prepared_proofs(root: pathlib.Path, prepared: list[dict[str, Any]], receipts: list[dict[str, Any]],
+                    closed: dict[str, tuple[str, tuple[str, ...], int, str]], *, done: bool,
+                    partial: bool) -> list[tuple[dict[str, Any], str]]:
+    """Each prepared entry `cancel` may drop, with why: a merged receipt, or its pull request closed unmerged.
+
+    `closed` is GitHub's answer read outside the write, used only while the
+    entry keeps the branch and heads it was read for (sd:12634). An entry
+    without proof refuses the cancel, unless `partial`, GitHub having been
+    read, and another entry has proof: that one, such as the item's live
+    entry on another branch, stays prepared (sd:12793).
+    """
+    proven: list[tuple[dict[str, Any], str]] = []
+    refusal: LaneError | None = None
+    for row in prepared:
+        try:
+            proven.append((row, merged_by_hand(root, row, receipts, done=done)))
+        except LaneError as error:
+            proof = closed.get(str(row.get("id")))
+            if proof is None or proof[:2] != (str(row.get("branch")), entry_heads(row)):
+                refusal = refusal or error
+                continue
+            proven.append((row, f"its pull request #{proof[2]} from {proof[0]} closed unmerged at {proof[3]}"))
+    if refusal is not None and (not proven or not partial):
+        raise refusal
+    return proven
 
 
 #: A full commit name, as a queue row or GitHub gives one; anything else is never handed to git as a revision.
