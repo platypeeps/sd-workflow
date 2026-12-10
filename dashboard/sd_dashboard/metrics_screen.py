@@ -111,7 +111,7 @@ MONTHS = 6
 #: the refusal's text; its `code` is mostly empty, so the codes count only when present.
 GATE_FAILED = re.compile(r"\bthe repository gate failed\b|\bsd/local-gate is failure on\b")
 GATE_CODES = frozenset({"gate_failed", "ci_not_passing"})
-#: sd-ship's refusal when the gate's slot wait ran out (pack sd:7412). Its text says the gate failed, but no check ran,
+#: sd-ship's refusal when the gate's slot wait ran out (pack sd:7412). No check ran, and since sd:13239 its text says so,
 #: so the entry is no gate run; the lane puts such an entry back, and only a lane before it failed one.
 SLOT_WAIT = "gate_slot_wait"
 

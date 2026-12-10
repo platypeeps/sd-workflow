@@ -614,6 +614,10 @@ class ASlotWaitThatRanOut(unittest.TestCase):
             review.review(head)
         blocker = caught.exception.workflow["blocker"]
         self.assertEqual((blocker["code"], blocker["retryable"]), ("gate_slot_wait", True))
+        # sd:13239: 41 of 90 lane prepare refusals since 12-02 said "the repository gate failed" when no check ran.
+        self.assertNotIn("gate failed", str(caught.exception))
+        self.assertTrue(str(caught.exception).startswith("no gate slot came free, so the repository gate did not "
+                                                         "run"), str(caught.exception)[:200])
         return str(caught.exception)
 
     def test_it_keeps_the_cleared_review_and_names_its_own_code(self):
@@ -627,6 +631,14 @@ class ASlotWaitThatRanOut(unittest.TestCase):
             self.assertIn("its review pass stays kept", self.refused(review))
         self.assertEqual(process.call_count, 0)
         self.assertEqual(gate.call_args.kwargs["slot_timeout"], ship.sd_lib.GATE_SLOT_SECONDS)
+
+    def test_every_gate_refusal_names_a_slot_wait_as_no_run(self):
+        """sd:13239: each of the five gate refusals leads with these words, a slot wait's and a failure's."""
+        self.assertEqual(sd_ship_review.gate_failed_words(SLOT_CHECK),
+                         "no gate slot came free, so the repository gate did not run")
+        self.assertEqual(sd_ship_review.gate_failed_words({**SLOT_CHECK, "slot_ran_out": False}),
+                         "the repository gate failed")
+        self.assertEqual(sd_ship_review.gate_failed_words({"slot_ran_out": "yes"}), "the repository gate failed")
 
     def test_a_gate_that_failed_its_checks_keeps_the_gate_failed_code(self):
         review, _process = self.context(state=AClearedReviewOutlivesItsGate.kept(self))

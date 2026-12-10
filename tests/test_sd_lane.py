@@ -1925,7 +1925,8 @@ class Runner(Lane):
     #: `sd-ship`'s answer when the gate's slot wait ran out at the bound the lane gave it (pack sd:7412): the review
     #: cleared and its pass is kept, so the answer says one pass was spent.
     SLOT_WAIT = {"ok": False, "phase": "prepare", "passes_spent": 1,
-                 "error": "the repository gate failed after the review cleared; the review pass is kept: "
+                 "error": "no gate slot came free, so the repository gate did not run after the review cleared; "
+                          "the review pass is kept: "
                           "no gate slot came free within 600s",
                  "workflow": {"blocker": {"code": "gate_slot_wait", "retryable": True}}}
 
