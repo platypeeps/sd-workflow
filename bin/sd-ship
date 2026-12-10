@@ -4043,9 +4043,6 @@ class Ship(SharedReview):
         reference = self.state.get("pull_request") or self.state.get("opened_pull_request")
         if not self.key.startswith("ship:") or not self.store.old_shape(self.state):
             return False
-        # An explicit Copilot choice keeps it, as the nightly prune does: a retried prepare reads it.
-        if any(self.state.get(flag) is True for flag in retention.DIRECTION_KEYS):
-            return False
         cutoff = datetime.now(timezone.utc) - retention.STALE_KEY_AGE
 
         def gone(pull: object) -> bool:
@@ -4065,6 +4062,10 @@ class Ship(SharedReview):
             pull = self.api.pull(reference["number"])
             if str(pull.get("html_url", "")).lower() != reference["url"] or not gone(pull):
                 return False
+        elif any(self.state.get(flag) is True for flag in retention.DIRECTION_KEYS):
+            # An explicit Copilot choice keeps an unsent receipt, as the nightly prune does: a retried prepare
+            # reads it. One with a pull request closed past the cutoff goes like any other (lane review).
+            return False
         elif self.state.get("create_dispatched"):
             # A create went out and recorded nothing: the marker is what refuses a retry that would open a
             # replacement for the pull request someone closed at this head (review of build/sd-3369, round 4).

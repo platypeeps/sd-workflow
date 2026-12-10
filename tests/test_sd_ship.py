@@ -5749,6 +5749,26 @@ roles:
         self.assertTrue(self.operation("reconcile").drop_closed(), "a pass with no pull request goes")
         self.assertEqual(self.connection.execute("SELECT COUNT(*) FROM state WHERE key = ?", (key,)).fetchone()[0], 0)
 
+    def test_a_copilot_flag_does_not_keep_a_receipt_whose_pull_request_closed_long_ago(self):
+        """Lane review of sd:13020: `copilot_review_suppressed` (a `--copilot-review skip` prepare) or
+        `copilot_review_owed` (a request that failed after the pull request opened) stays on the receipt. The
+        Copilot check ran before the reference, so a closed pull request's old receipt never dropped and
+        reconcile failed on it. The choice keeps only an unsent receipt, which a retried prepare reads."""
+        self.prepare()
+        key = self.operation("reconcile").key
+        revision, state = receipts.read(self.connection, key)
+        self.remote.pull(1).state, self.remote.pull(1).closed_at = "CLOSED", "2026-01-01T00:00:00Z"
+        for flag in ("copilot_review_suppressed", "copilot_review_owed"):
+            with self.subTest(flag=flag):
+                current = receipts.read(self.connection, key)[0]
+                receipts.save(self.connection, key, current,
+                              {**state, "binding_manifest": {"schema": 1}, flag: True})
+                self.connection.execute("UPDATE state SET timestamp = '2026-01-01T00:00:00+00:00' WHERE key = ?",
+                                        (key,))
+                self.connection.commit()
+                self.assertTrue(self.operation("reconcile").drop_closed(), f"{flag} on a closed pull request")
+                receipts.save(self.connection, key, 0, state)
+
     def class_kept(self, key):
         """Review of build/sd-3369: each case where `drop_closed` must keep an otherwise droppable receipt.
         Under `contribution.via: fork` the branch's pull requests live under the fork owner (`head_repo`),
