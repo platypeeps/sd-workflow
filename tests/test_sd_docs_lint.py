@@ -16,6 +16,8 @@ import unittest
 from types import ModuleType
 from unittest import mock
 
+from tests.clean_env import clean_environment
+
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 
@@ -78,6 +80,11 @@ class LintFixture(unittest.TestCase):
     """A throwaway repository laid out the way the rules expect it."""
 
     def setUp(self) -> None:
+        # A hook's GIT_DIR would point every git call below at the caller's
+        # checkout (lane review of sd:12839): run them in a clean environment.
+        clean = mock.patch.dict(os.environ, clean_environment(), clear=True)
+        clean.start()
+        self.addCleanup(clean.stop)
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.repo = pathlib.Path(self._tmp.name)
@@ -628,6 +635,30 @@ class BodyOnlyTests(LintFixture):
         with in_directory(self.repo), contextlib.redirect_stderr(io.StringIO()) as said:
             self.assertEqual(lint.main(["--body-only", "--pr-body", str(body)]), 2)
         self.assertIn("error: cannot read --pr-body: 'utf-8' codec can't decode", said.getvalue())
+
+
+class FixtureIsolationTests(unittest.TestCase):
+    """Lane review of sd:12839: a git hook exports `GIT_DIR`, and a fixture's
+    `git -C <tmp>` then commits to the caller's checkout and moves its
+    origin/main. The fixture runs every git call in a clean environment."""
+
+    def test_a_fixture_commit_never_lands_in_the_repository_git_dir_names(self) -> None:
+        with tempfile.TemporaryDirectory() as caller:
+            subprocess.run(["git", "init", "-q", caller], check=True, capture_output=True,
+                           env=clean_environment())
+            before = sorted(p.name for p in (pathlib.Path(caller) / ".git" / "refs" / "heads").iterdir())
+            with mock.patch.dict(os.environ, {"GIT_DIR": str(pathlib.Path(caller) / ".git")}):
+                fixture = PullRequestPrivacyTests("test_red_the_title_and_commits_get_enqueues_own_check")
+                fixture.setUp()
+                try:
+                    fixture.git("-c", "user.name=operator", "-c", "user.email=operator@example.test",
+                                "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "chore: base")
+                    fixture.git("update-ref", "refs/remotes/origin/main", "HEAD")
+                finally:
+                    fixture.doCleanups()
+            after = sorted(p.name for p in (pathlib.Path(caller) / ".git" / "refs" / "heads").iterdir())
+            self.assertEqual(before, after)
+            self.assertFalse((pathlib.Path(caller) / ".git" / "refs" / "remotes").exists())
 
 
 class PullRequestPrivacyTests(LintFixture):
