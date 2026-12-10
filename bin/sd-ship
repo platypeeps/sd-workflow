@@ -5135,11 +5135,17 @@ FOLLOWING_VERBS = frozenset({"reconcile"})
 def hub_follower(origin: str):
     """A `hub.on_mismatch` that follows the hub's pins once and runs this command again from `origin`.
 
+    It disarms itself first, so a refusal that stands is not followed again
+    by the next hub open in the same process.
+
     The re-run starts in the directory the command started in, so a relative
     `-C` or script path resolves as it did the first time.
     """
     def handler(mismatch) -> None:
-        from sd_db import follow  # noqa: PLC0415 - the copy main imported
+        sd_lib.on_mismatch = None  # once per process: a later hub open after a refusal stood keeps it
+        sd_lib.import_sd_db()  # the gateway first, as for every sd_db import here
+        from sd_db import follow, hub  # noqa: PLC0415 - the copy main imported
+        hub.on_mismatch = None
         try:
             plugins = sd_lib.machine_config().get("plugins")
         except sd_lib.ConfigError:  # unread: no root, so `attempt` names the refusal
