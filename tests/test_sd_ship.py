@@ -4030,6 +4030,7 @@ roles:
         """sd:12222: GitHub lets a push user merge; a row of `auto` accepts it."""
         self.prepare()
         self.double.admin = False
+        self.double.review_decision = None  # no review rule: GitHub answers null (sd:12751 reads REVIEW_REQUIRED)
         result = self.merge()
         self.assertEqual(result["phase"], "merged")
         authority = result["row_authorized_merge"]
@@ -8643,6 +8644,28 @@ roles:
         _git(self.root, "merge", "-q", "--no-ff", "-m", "Merge origin/main\n\nAuthored-with: human", "origin/main")
         self.assert_full_review(calls, f"the pass of {reviewed[:12]} settled on rulings")
 
+    def test_a_clean_lead_pass_resting_on_an_unrepeated_rebuttal_is_not_carried_across_a_merge(self):
+        """sd:13110: the prompt listed a rebuttal, no reader repeated it, so nothing was held back and the
+        pass is clean; it still rests on that rebuttal, which judged that tree alone."""
+        from sd_db.writes import record_state
+        calls = self.tiered_branch({"src.py": "value = 2\n"})
+        reviewed = _git(self.root, "rev-parse", "HEAD")
+        raw = {"path": "src.py", "line": 1, "severity": "high", "family": "correctness",
+               "instances": ["src.py:1"], "summary": "fixture finding", "disposition": "blocking"}
+        record_state(self.connection, "checkpoint", key="ship-adjudication:fixture", body={
+            "decision": "accepted", "proposal": {"schema_version": 1, "bindings": {
+                "repository": "fixture/repo", "branch": "tiered", "head": reviewed}, "findings": [{
+                    "index": 1, "finding_digest": ship.sd_ship_dispositions.digest(raw), "raw_finding": raw,
+                    "response_disposition": "rebutted", "reason": "a reason", "test": []}]}})
+        report = self.lead_review()
+        self.assertEqual((report["status"], report["findings"]), ("clean", []))
+        self.assertEqual((self.lead_record()["held"], self.lead_record().get("rebuttals")), ([], 1))
+        calls.unlink()
+        self.remote.commit_on("main", "caller\n\nAuthored-with: human", files={"far/caller.py": "import src\n"})
+        _git(self.root, "fetch", "-q", "origin")
+        _git(self.root, "merge", "-q", "--no-ff", "-m", "Merge origin/main\n\nAuthored-with: human", "origin/main")
+        self.assert_full_review(calls, f"the pass of {reviewed[:12]} settled on rulings")
+
     def test_a_lead_pass_of_a_later_head_supersedes_the_lane_s_own(self):
         """sd:12629: the lane reviewed H; the lead fixed it, passed H2; the lane's catch-up then verified H..head
         against its old report instead of reusing the lead's newer pass."""
@@ -12057,6 +12080,7 @@ class DeclaredGapCase(unittest.TestCase):
         self.double.rulesets = {42: {"id": 42, "name": "main", "enforcement": "active",
                                      **({"current_user_can_bypass": can_bypass} if can_bypass else {})}}
         self.remote.protection = classic
+        self.double.review_decision = "APPROVED"  # CLASSIC's one approval is given (sd:12751)
         self.green()
 
     def test_a_push_only_token_merges_under_a_ruleset_it_cannot_bypass(self):
@@ -12083,6 +12107,19 @@ class DeclaredGapCase(unittest.TestCase):
         self.assertEqual(self.puts(), 1)
         self.assertEqual(result["protection"]["source"], "classic-unseen")
         self.assertIs(result["protection"]["push_only"], True)
+
+    def test_unseen_classic_protection_awaiting_an_approval_waits_on_review(self):
+        """sd:12751: a push-only token reads no classic review rule, so `required_approvals` read 0, no hold
+        asked GitHub, and its `blocked` merge box was classed merge_rules_unconfirmed, a retry. GitHub's
+        review decision says an approval is due: the merge waits on review, as `approval_required`."""
+        self.push_only(rules=False, classic=self.CLASSIC)
+        self.double.review_decision = "REVIEW_REQUIRED"
+        self.double.blocked_pull_reads = 99  # GitHub's merge box while the approval is due
+        refusal = self.refuse(r"^waits on review: .*review decision is REVIEW_REQUIRED", "approval_required")
+        self.assertEqual(refusal.workflow["state"], "operator_decision")
+        self.double.review_decision, self.double.blocked_pull_reads = "APPROVED", 0
+        self.merge()
+        self.assertEqual(self.puts(), 1)
 
     def test_the_base_advancing_before_the_put_refuses_under_unseen_classic_protection(self):
         """sd:12222 class pass: classic protection a push-only token cannot read may not be strict, so the

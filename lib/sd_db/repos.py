@@ -591,8 +591,8 @@ def row_for(connection: sqlite3.Connection, path: Path | str) -> sqlite3.Row | N
     """The `repo` row for a disk path or a key, whichever form the row holds.
 
     The probe goes through `paths.keys`, so a caller that passes an absolute
-    path under the home finds the `~/` row, a caller that passes the key finds
-    it too, and a row written before migration 014 still matches (sd:1439).
+    path under the home finds the `~/` row and a caller that passes the key
+    finds it too (sd:1439).
     """
     probe = paths.keys(path)
     return connection.execute(

@@ -730,7 +730,8 @@ def carry_rejections(operation: Any, head: str) -> tuple[bool, frozenset[str]]:
     is recorded and the review blocks on the rest alone (sd:12740): (False,
     the digests that carry), which the refusal leaves out and `adjudicate`
     fills in. Each row keeps its reason, marked as carried, and its test,
-    which the clearance runs at `head`.
+    which runs at `head` before the record: a record made first read as a
+    ruling of `head` to the lane once the test failed there (sd:12738).
     """
     try:
         bindings, rows = context(operation, head)
@@ -742,8 +743,10 @@ def carry_rejections(operation: Any, head: str) -> tuple[bool, frozenset[str]]:
         return False, digests
     proposal = {"schema_version": 1, "bindings": bindings, "findings": [carried[row["index"]] for row in rows]}
     try:
-        record_accepted(operation, proposal, validate(operation, head, proposal))
-    except Refusal:
+        record_accepted(operation, proposal, validate(operation, head, proposal, run_tests=True))
+    except Refusal as refusal:
+        print(f"sd-ship: the rebuttals carried to {head[:12]} do not hold there ({refusal.args[0]}); "
+              "nothing is recorded and the review blocks", file=sys.stderr)
         return False, frozenset()
     print(f"sd-ship: each blocking finding at {head[:12]} is one rebutted earlier on an unchanged file; "
           "the rebuttals carry forward", file=sys.stderr)

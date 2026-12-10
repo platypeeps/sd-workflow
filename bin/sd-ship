@@ -45,6 +45,7 @@ from sd_ship_history import timeout_evidence as timeout_evidence
 from sd_ship_history import validate_additional_requests as validate_additional_requests
 from sd_ship_item import ItemIdentity
 from sd_ship_remote import (
+    CLASSIC_UNSEEN,
     COPILOT_REQUEST_REFUSED,
     GitHub,
     Refusal,
@@ -534,11 +535,32 @@ def commit_paths(root: pathlib.Path, args) -> None:
     run(root, ["git", "--literal-pathspecs", "commit", "--only", "--file=-", "--", *paths], input=message)
 
 
+#: The review decisions GitHub gives a pull request whose merge still awaits an approval (sd:12751).
+AWAITING_REVIEW = ("REVIEW_REQUIRED", "CHANGES_REQUESTED")
+
+
 def required_approvals(protection: dict | None) -> int:
     """The approving reviews the base's protection requires, 0 when it names none (sd:12011)."""
     reviews = protection.get("required_pull_request_reviews") if isinstance(protection, dict) else None
     count = reviews.get("required_approving_review_count") if isinstance(reviews, dict) else None
     return count if type(count) is int and count > 0 else 0
+
+
+def github_review_rule(protection: dict | None) -> tuple[int, str, bool] | None:
+    """The approvals GitHub's own protection requires, its name, and whether the count was read; None for no
+    rule. Classic protection a push-only token cannot read hides its count: one at least (sd:12751)."""
+    required = required_approvals(protection)
+    if required:
+        return required, "GitHub's branch protection", True
+    if isinstance(protection, dict) and protection.get("source") == CLASSIC_UNSEEN:
+        return 1, "GitHub's branch protection, unseen by this token,", False
+    return None
+
+
+def approval_due(decision: object, rule: tuple[int, str, bool]) -> bool:
+    """Whether GitHub's review `decision` leaves an approval due under `rule`. A hidden rule is due only on a
+    decision that says so: none, or another word, is no review rule GitHub enforces (sd:12751)."""
+    return decision != "APPROVED" and (rule[2] or decision in AWAITING_REVIEW)
 
 
 def requested_reviewers(pull: dict) -> list[str]:
@@ -3813,19 +3835,20 @@ class Ship(SharedReview):
         (sd:12011). GitHub's own rule is its `reviewDecision`, not an exact-head count: it keeps an approval past
         a push that leaves the diff unchanged, even under stale-review dismissal (lane review of build/sd-2988).
         The refusal reads `waits on review`, and names the reviewers GitHub requested on the pull request, the
-        CODEOWNERS of the change, or that it requested none.
+        CODEOWNERS of the change, or that it requested none. Classic protection a push-only token cannot read
+        hides its count, so its review decision alone says whether an approval is due (sd:12751).
         """
         policy = sd_lib.sibling("sd_repo_policy", "sd_repo_policy.py")
         held = policy.effective(self.declared_policy())
         self.published_body_hold(number, head)  # an edit on GitHub since prepare (sd:12016 review)
         self.cla_hold(policy, held, head)
         order = held["review"].get("bot_order") or []
-        declared, required = held["review"].get("human") or 0, required_approvals(protection)
-        if not (declared or required or order):
+        declared, github = held["review"].get("human") or 0, github_review_rule(protection)
+        if not (declared or github or order):
             return
         reviews = self.api.pages(f"{self.api.prefix}/pulls/{number}/reviews")
         bot_order_hold(policy, order, reviews, head)
-        if not (declared or required):
+        if not (declared or github):
             return
         approved = policy.approvals(reviews, head)
         decided = ""
@@ -3833,17 +3856,17 @@ class Ship(SharedReview):
             rule, need = "this repository's policy", declared
             named = [str(name) for name in held["review"].get("reviewers") or []]
         else:
-            if not required:
+            if not github:
                 return
             # GitHub decides its own rule: it keeps an approval of an earlier commit while the diff is unchanged,
             # and marks one it dismissed DISMISSED, so the live approvals of any commit are what it counts.
             decision = readiness_read(self.api, number).get("reviewDecision")
-            if decision == "APPROVED":
+            if not approval_due(decision, github):
                 return
             approved = policy.approvals(
                 [{**review, "commit_id": head} for review in reviews if isinstance(review, dict)], head)
-            rule, need, named = "GitHub's branch protection", required, []
-            decided = f" (GitHub's review decision is {decision})"
+            need, rule, _ = github
+            named, decided = [], f" (GitHub's review decision is {decision})"
         # The names ride the answer as `reviewers`, so the lane entry and Queue name them (sd:12463).
         named = named or requested_reviewers(self.api.pull(number))
         who = ", ".join(named) or \
