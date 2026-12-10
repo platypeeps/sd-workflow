@@ -2833,6 +2833,23 @@ roles:
                     check = review.adjudicated_check(self.root, _git(self.root, "rev-parse", "HEAD"), None, None, 60)
                 self.assertEqual(check.get("skipped"), policy["ci"]["provider"])
 
+    def test_an_explicit_gate_request_runs_under_a_declared_remote_ci(self):
+        """Review of sd:13214: the skip read the policy alone, so `--gate-check`, which sd-ship passes as the
+        local gate's run, and an `adjudicated_check` given a `base` returned a skipped pass. A run asked for
+        explicitly runs."""
+        self.remote.commit_on("topic", "fail\n\nAuthored-with: human", files={"Makefile": "check:\n\t@exit 1\n"})
+        _git(self.root, "fetch", "-q", "origin", "topic")
+        _git(self.root, "reset", "-q", "--hard", "FETCH_HEAD")
+        set_declaration(self.connection, str(self.operator), "policy", {"ci": {"provider": "github"}})
+        with patch.object(ship.sd_lib, "repo_ci", lambda connection, root: "local"):  # sd-ship passes --gate-check
+            with self.assertRaisesRegex(ship.Refusal, "the repository gate failed"):
+                self.prepare()
+        review = sys.modules["sd_ship_review"]
+        head = _git(self.root, "rev-parse", "HEAD")
+        check = review.adjudicated_check(self.root, head, "main", self.database, 60)
+        self.assertNotIn("skipped", check)
+        self.assertEqual(check["status"], "fail")
+
     def test_a_pending_refusal_names_who_did_review_the_head(self):
         """sd:3499. A renamed Copilot bot's review read as pending forever,
         with "wait, then retry"; the refusal names the logins that reviewed the head."""
