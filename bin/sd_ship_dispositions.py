@@ -712,6 +712,17 @@ def module_spans(text: str) -> list[tuple[Any, int, int, bool]] | None:
             for node in body]
 
 
+def module_ground(lines: list[str], spans: list[tuple[Any, int, int, bool]], held: Any) -> str:
+    """The module statements of `python_ground`, in order, each unit among them marked by name when it is
+    `held` or a statement rebinds its name: moving `f = fallback` past `def f` changes `f` and keeps
+    every source (sd:13159 lane review). Other units stay out, so one added beside moves nothing."""
+    walked = [found for spot, _, _, top in spans if not top for found in ast.walk(spot)]
+    bound = {found.id for found in walked if isinstance(found, ast.Name) and isinstance(found.ctx, ast.Store)} | \
+        {(found.asname or found.name).split(".")[0] for found in walked if isinstance(found, ast.alias)}
+    return "".join(("".join(lines[start - 1:end]) if not top else f"\1{spot.name}") + "\0"
+                   for spot, start, end, top in spans if not top or spot is held or spot.name in bound)
+
+
 def python_ground(text: str, line: int | None = None, name: str | None = None) -> tuple[str, str, list[str], int] | None:
     """The cited ground of Python `text`: the def or class in the module's own body that holds `line` (or
     is named `name`), its source, and the source of every module statement that is no such unit; blank
@@ -725,7 +736,7 @@ def python_ground(text: str, line: int | None = None, name: str | None = None) -
         return None
     lines = text.splitlines(keepends=True)
     node, first, last, _ = held[0]
-    module = "".join("".join(lines[start - 1:end]) + "\0" for _, start, end, top in spans if not top)
+    module = module_ground(lines, spans, node)
     inside = [unit for unit in python_units(text) if line is not None and unit[0].split(".")[0] == node.name
               and first <= unit[1] and unit[1] <= line <= unit[2]]
     watch = max(inside, key=lambda unit: unit[1])[0].split(".") if inside else [node.name]
@@ -851,9 +862,15 @@ def names_any(root: pathlib.Path, commits: tuple[str, ...], paths: set[str], cit
 
     ponytail: a text match on the stem; a short stem names more than its callers, which only costs a review.
     """
-    stems = {posixpath.splitext(posixpath.basename(path))[0] for path in cited} - {""}
+    # A package's `__init__.py` is named by its package, and a sibling may reach it as `from . import x`,
+    # which names neither: any file inside a cited package is a caller (sd:13159 lane).
+    packages = {posixpath.dirname(path) for path in cited if posixpath.basename(path) in {"__init__.py", "__main__.py"}}
+    stems = {posixpath.basename(posixpath.dirname(path)) if posixpath.basename(path) in {"__init__.py", "__main__.py"}
+             else posixpath.splitext(posixpath.basename(path))[0] for path in cited} - {""}
     if not paths:
         return False
+    if any(not package or path.startswith(f"{package}/") for package in packages for path in paths):
+        return True
     if not stems:
         return True
     patterns = [arg for stem in sorted(stems) for arg in ("-e", stem)]

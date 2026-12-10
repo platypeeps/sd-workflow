@@ -1595,6 +1595,14 @@ class DispositionTests(unittest.TestCase):
         self.cited_function_moved(cited.replace("return 2", "return C()"), cited=cited, line=3)
         self.judged_again()
 
+    def test_a_rejection_does_not_carry_once_main_adds_a_relative_caller_of_a_cited_package(self):
+        """Lane review of sd:13159: a cited `__init__.py` is named by its package, and a sibling reaches it
+        with `from . import target`, which names neither; lifting the directory fence carried it."""
+        self.rebutted_outside_the_branch(cited={"lib/pkg/__init__.py": "def target():\n    return 1\n"})
+        self.remote.commit_on("main", "caller\n\nAuthored-with: human",
+                              files={"lib/pkg/caller.py": "from . import target\n"})
+        self.judged_again()
+
     def test_a_rejection_does_not_carry_once_main_edits_a_wrapper_in_the_cited_file(self):
         """Review of sd:13159: `g` holds `f` already; main's edit of `g` names no `f` in its changed lines
         yet now calls it. A changed unit of the cited file that names a cited function is a caller."""
@@ -1953,6 +1961,20 @@ class CitedFunctionTests(unittest.TestCase):
         for odd in ("if X:\n    def f():\n        pass\n", "def (:\n", "\x00"):  # not in the module's own body; unparsed
             with self.subTest(odd=odd):
                 self.assertIsNone(sd_ship_dispositions.python_ground(odd, 2))
+
+    def test_python_ground_holds_the_order_of_a_rebinding_and_the_cited_unit(self) -> None:
+        """Lane review of sd:13159: main moved `f = fallback` from before `def f` to after it; each
+        source kept its text, so the ground held while `f()` went from 1 to 0. A module statement's
+        place against the cited unit, and against a unit it rebinds, is part of the ground."""
+        ground = sd_ship_dispositions.python_ground
+        old = "def fallback():\n    return 0\n\n\nf = fallback\n\n\ndef f():\n    return 1\n"
+        new = "def fallback():\n    return 0\n\n\n\n\n\ndef f():\n    return 1\n\n\nf = fallback\n"
+        self.assertNotEqual(ground(old, 9)[1], ground(new, name="f")[1])
+        called = "def fallback():\n    return 0\n\n\ndef g():\n    return h()\n\n\nh = fallback\n\n\ndef h():\n    return 1\n"
+        moved = called.replace("h = fallback\n", "") + "\n\nh = fallback\n"
+        self.assertNotEqual(ground(called, 6)[1], ground(moved, name="g")[1], "a unit `g` calls, rebound")
+        beside = old + "\n\ndef added():\n    return 2\n"
+        self.assertEqual(ground(old, 9)[1], ground(beside, name="f")[1], "a unit added beside moves nothing")
 
     def test_a_kept_line_follows_its_function_when_code_above_it_moves(self) -> None:
         """Review of sd:13159, round 2: a kept `path:line` is read at a later head, where the line itself
