@@ -325,6 +325,18 @@ def _lines(path: pathlib.Path) -> int:
     return len(path.read_text(encoding="utf-8").splitlines())
 
 
+#: The review lane's line cap; raise it only with its reason in the test below.
+REVIEW_LANE_CAP = 5600
+#: Main's lane size when the cap was last raised (sd:13240).
+LANE_MEASURED_AT_RAISE = 5475
+
+
+def _lane_over_cap(total: int, names: list) -> str | None:
+    if total <= REVIEW_LANE_CAP:
+        return None
+    return f"the review lane is {total} lines across {names}, cap {REVIEW_LANE_CAP}"
+
+
 class LineBudgetTests(unittest.TestCase):
     """Budgets measured over what they name, enumerated from the filesystem.
 
@@ -342,9 +354,9 @@ class LineBudgetTests(unittest.TestCase):
         # bin/ module it imports. A cap that measures one file is a cap you
         # can duck by adding a second file.
         #
-        # The number is the lane's exact size, so it is a ratchet: the next
-        # line spent has to be argued for here. Raise this only with the reason
-        # written down; a cap moved in silence is not a cap.
+        # The cap sat at the lane's exact size until sd:13240; it now keeps
+        # room over main, so a branch need not argue each line. Raise it only
+        # with the reason written down; a cap moved in silence is not a cap.
         #
         # 2043 -> 2069 is sd:376, which gates the five provider-capability
         # lines on a registry that reads or a reviewer that resolves: 26 lines
@@ -1320,13 +1332,23 @@ class LineBudgetTests(unittest.TestCase):
         # reader, the primaries in turn; measured 5474 (2026-12-06).
         # 5474 -> 5475: its review fix reads a merge past git's clean
         # merge as the branch's own change; measured 5475.
+        # 5475 -> 5600 is sd:13240: main sat at the cap, so three
+        # unrelated branches failed the lane gate in two days for lines
+        # they had to add. The cap now keeps 125 lines of room over main;
+        # a raise still names its reason here. Measured: 5475 at 1daf4d2c7
+        # (2026-12-10), the lane listed in the message below.
         lane = sorted(REVIEW_LANE)
         total = sum(_lines(path) for path in lane)
-        self.assertLessEqual(
-            total,
-            5475,
-            f"the review lane is {total} lines across {[p.name for p in lane]}",
-        )
+        self.assertIsNone(_lane_over_cap(total, [p.name for p in lane]))
+
+    def test_the_cap_leaves_room_over_main_measured_at_the_raise(self) -> None:
+        # A branch that adds under 100 lines to the lane passes (sd:13240).
+        self.assertIsNone(_lane_over_cap(LANE_MEASURED_AT_RAISE + 100, []))
+
+    def test_a_lane_pushed_over_the_cap_still_fails(self) -> None:
+        message = _lane_over_cap(REVIEW_LANE_CAP + 1, ["fixture.py"])
+        self.assertIn(f"{REVIEW_LANE_CAP + 1} lines", message)
+        self.assertIn("fixture.py", message)
 
     # The `bin/` ceiling used to be asserted here too, at 8,000. R11-D15
     # re-derived it at 14,000 and updated `tests/test_loc_caps.py` and
