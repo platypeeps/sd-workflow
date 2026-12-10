@@ -1401,15 +1401,11 @@ def refuse_contribution(contribution: dict, repository: str, ref: str | None,
                         read_template: Callable[[str], str | None] | None, bodies: dict[str, str]) -> None:
     """Refuse, before any push, what the policy's `contribution` does not allow (sd:12016).
 
-    `via: fork` refuses: nothing pushes to a fork yet (sd:12074). `issue_first` needs `ref`, the item's,
+    `via: fork` is `sd-ship`'s push target, not checked here (sd:12074). `issue_first` needs `ref`, the item's,
     to be a GitHub issue of `repository`. `pr_template` needs each visible heading of the template
     `read_template` returns, None for one not committed, in every body of `bodies`, by what each is;
     `read_template` None checks no template, for a head already published.
     """
-    if contribution.get("via") == "fork":
-        raise Refusal("this repository's policy says to contribute from a fork, which sd-ship does not do yet; "
-                      "nothing was pushed", code="fork_unsupported", boundary="policy", state="operator_decision",
-                      next_action="Push to the fork and open the pull request by hand, or declare via: branch.")
     if contribution.get("issue_first"):
         found = re.fullmatch(r"github:([^/\s]+/[^#\s]+)#([1-9][0-9]*)", ref or "")
         if found is None or found[1].lower() != repository.lower():

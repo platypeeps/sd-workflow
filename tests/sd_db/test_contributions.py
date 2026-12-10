@@ -3,6 +3,7 @@
 import copy
 import hashlib
 import json
+import os
 import sqlite3
 import subprocess
 import tempfile
@@ -587,6 +588,15 @@ class ProjectionTests(ContributionCase):
         self.observe(state="merged")
         result = c.projection(self.db, repo=[metadata["local_clone"], "upstream/project"])
         self.assertEqual([r["lane"] for r in result], ["awaiting_you", "merged"])
+
+    def test_a_local_clone_under_the_home_matches_its_path_and_its_key(self):
+        """sd:12178 review: `local_clone` is stored absolute, so a filter's `~/` key alone must still find it."""
+        with mock.patch.dict(os.environ, {"HOME": str(self.root.resolve())}):
+            metadata = self.metadata()
+            c.capture(self.db, title="Local", changes=metadata, who="operator")
+            for given in (metadata["local_clone"], "~/clone"):
+                with self.subTest(given=given):
+                    self.assertEqual([r["title"] for r in c.projection(self.db, repo=given)], ["Local"])
 
     def test_unfiled_explicit_dependency_stays_awaiting_them_until_proven_unblock(self):
         metadata = self.metadata()

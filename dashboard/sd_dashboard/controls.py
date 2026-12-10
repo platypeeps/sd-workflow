@@ -27,7 +27,7 @@ def select(label, name, choices, selected=None, *, id=None):
 def textarea(label, name, value="", *, id=None, rows=4, required=False):
     identifier = id or f"field-{name}"
     return tag("div", tag("label", label, for_=identifier),
-        tag("textarea", value, id=identifier, name=name, rows=rows,
+        tag("textarea", Markup("\n"), value, id=identifier, name=name, rows=rows,
             required=required, maxlength=50000), class_="field")
 
 

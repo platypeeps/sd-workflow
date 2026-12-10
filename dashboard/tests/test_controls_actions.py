@@ -2,6 +2,7 @@
 import json
 import re
 import sqlite3
+import unittest
 from pathlib import Path
 from unittest.mock import patch
 
@@ -18,6 +19,7 @@ from sd_db import (
 from sd_db.writes import add_note, set_item_fields, upsert_repo
 
 from .test_capture_screen import Fields
+from .test_v2_tasks import parsed_text
 from .test_workflow_actions import BrowserSession
 
 REGISTRY = """bills:
@@ -323,7 +325,7 @@ class ItemRepository(BrowserSession):
     def details_form(self, item):
         """The `Save details` form only, so a whole-page parse proves nothing about another form's field."""
         panel = str(controls.item_controls(self.connection, item))
-        return re.search(rf'<form[^>]*action="/api/items/{item}"[^>]*>.*?</form>', panel).group(0)
+        return re.search(rf'<form[^>]*action="/api/items/{item}"[^>]*>.*?</form>', panel, re.S).group(0)
 
     def test_the_change_set_matches_sd_task_edit_and_the_blank_choice_is_first(self):
         remote_less = "/repos/no-remote"
@@ -452,7 +454,7 @@ class ItemKind(BrowserSession):
         self.assertEqual(workflow.schema_kinds(reader), tuple(kind for kind in workflow.schema_kinds(reader)
                                                              if kind != "followup"))
         panel = str(controls.item_controls(reader, item))
-        form = re.search(rf'<form[^>]*action="/api/items/{item}"[^>]*>.*?</form>', panel).group(0)
+        form = re.search(rf'<form[^>]*action="/api/items/{item}"[^>]*>.*?</form>', panel, re.S).group(0)
         options = Fields(form).options["kind"]
         self.assertEqual([entry["attributes"]["value"] for entry in options], ["task", "idea"])
         # What the select offers is what the library accepts, and nothing
@@ -818,3 +820,9 @@ class BulkAcknowledgeRetired(BrowserSession):
         self.assertEqual(self.post("/api/reports/acknowledge-clean", body)[0], 404)
         self.assertEqual(self.request("/api/reports/clean?before=2026-09-10", headers={"Cookie": self.cookie})[0], 404)
         self.assertEqual(before, self.snapshot())
+
+
+class TextareaValue(unittest.TestCase):
+    def test_a_value_that_opens_with_a_line_feed_keeps_it(self):
+        """sd:12298: the parser drops a LF right after <textarea>, so a body that opened with one lost it on save."""
+        self.assertEqual(parsed_text(str(controls.textarea("Details", "body", "\nWords")), "textarea"), ["\nWords"])

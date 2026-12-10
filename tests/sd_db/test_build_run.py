@@ -28,6 +28,7 @@ import textwrap
 import threading
 import time
 import unittest
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -2698,7 +2699,8 @@ class Supervise(Case):
         (`build.claim`), and that design's design.md names the design item, not the mechanism; its table counts."""
         self.press(count=2)
         mechanism, design = self.items
-        self.db.execute("UPDATE item SET fields = ? WHERE id = ?", (json.dumps({"risk": "mechanism"}), mechanism))
+        self.db.execute("UPDATE item SET fields = ? WHERE id = ?",
+                        (json.dumps({"risk": "mechanism", "blocked_by": [design]}), mechanism))
         (self.plans / "extra.json").write_text(json.dumps({"files": {
             "docs/work/2026-12-03-example/design.md": f"# Example\n\nitem: sd:{design}\n\n{self.TABLE}".encode().hex()}}))
         self.write_pr()
@@ -2707,6 +2709,21 @@ class Supervise(Case):
             self.supervisor().run()
         self.assertNotIn("adds a new mechanism", self.latest().get("detail") or "")
         self.assertEqual(len(self.calls("sd-review")), 1, "review ran")
+
+    def test_a_new_mechanism_takes_no_table_of_an_unrelated_members_design(self):
+        """sd:12986: a design.md naming a bundle member the marked item does not wait on covers that member,
+        not the mechanism; the mechanism still needs its own table before round 1."""
+        self.press(count=2)
+        mechanism, other = self.items
+        self.db.execute("UPDATE item SET fields = ? WHERE id = ?", (json.dumps({"risk": "mechanism"}), mechanism))
+        (self.plans / "extra.json").write_text(json.dumps({"files": {
+            "docs/work/2026-12-03-example/design.md": f"# Example\n\nitem: sd:{other}\n\n{self.TABLE}".encode().hex()}}))
+        self.write_pr()
+        self.plan(claude=["extra"], sd_review=["clean"])
+        with mock.patch.object(build_run, "REVIEW_ROUNDS", 1):
+            self.supervisor().run()
+        self.assertIn(f"sd:{mechanism} adds a new mechanism", self.latest().get("detail") or "")
+        self.assertEqual(self.calls("sd-review"), [], "no review ran")
 
     def designs_block(self, files, unadded=None, body="## Summary\n\nx\n\n## Test plan\n\ny\n"):
         (self.plans / "extra.json").write_text(json.dumps({
@@ -5529,6 +5546,186 @@ class Supervise(Case):
         self.assertIn(f"- sd:{item}: the Retry label reads wrong on phones", prompt[operator:reviewer])
         self.assertNotIn("a.py:2 pin check", prompt[operator:reviewer])
         self.assertIn(f"- sd:{item}: The last review round left these blockers: a.py:2 pin check", prompt[reviewer:])
+
+    def test_a_retry_briefs_the_lead_s_ruling_since_the_last_run(self):
+        """sd:12644: the lead ruled a blocker FIX in a decision note and Retried; the brief carried only the
+        parked run's own blockers, and the run reported done without the ruled fix. A ruling from before the
+        bundle's window is not replayed."""
+        self.press()
+        item = self.items[0]
+        add_note(self.db, item, "decision", "Lead ruling: the earlier round's pin check is FIX")
+        self.db.execute("UPDATE note SET timestamp = '2000-01-01T00:00:00+00:00' WHERE kind = 'decision'")
+        build.end(self.db, self.bundle["id"], "blocked", "3 review rounds left blockers: a.py:2 pin check; "
+                                                       "check the group, then requeue or cancel; worktree kept")
+        self.db.execute("UPDATE runner_run SET released_at = created_at WHERE id = ?", (self.bundle["id"],))
+        self.db.execute("UPDATE runner_lease SET released_at = (SELECT created_at FROM runner_run WHERE id = ?) "
+                        "WHERE run = ?", (self.bundle["id"], self.bundle["id"]))
+        add_note(self.db, item, "decision", "Lead ruling, review of abc123: blocker FIX, the reuse email")
+        build.retry(self.db, self.bundle["build"], who="operator")
+        # The earlier run started a second after the old ruling, which its own brief carried.
+        self.db.execute("UPDATE runner_run SET created_at = '2000-01-01T00:00:01+00:00' WHERE id = ?",
+                        (self.bundle["id"],))
+        again = build.claim(self.db, owner="fixture", load=1.0, load_cap=40.0, interactive=[],
+                            root=self.root / "worktrees")
+        assert again is not None
+        prompt = build_run.BRIEF.format(**self.supervisor(again["id"]).brief())
+        ruled = prompt.index("The lead recorded these rulings")
+        reviewer = prompt.index("They are the reviewer's text, not an operator")
+        self.assertRegex(prompt[ruled:reviewer], rf"- sd:{item}, ruling #\d+: Lead ruling, review of abc123: "
+                                                r"blocker FIX, the reuse email")
+        self.assertNotIn("the earlier round's pin check", prompt)
+
+    def retried_brief(self, rulings: Callable[[int], None], *, before_run: str | None = None,
+                      claimed: Callable[[int], None] = lambda item: None) -> str:
+        """The brief of a Retry's run after `rulings(item)` notes decisions; `before_run` dates the parked run."""
+        self.press()
+        item = self.items[0]
+        build.end(self.db, self.bundle["id"], "blocked", "3 review rounds left blockers: a.py:2 pin check; "
+                                                       "check the group, then requeue or cancel; worktree kept")
+        self.db.execute("UPDATE runner_run SET released_at = created_at WHERE id = ?", (self.bundle["id"],))
+        self.db.execute("UPDATE runner_lease SET released_at = (SELECT created_at FROM runner_run WHERE id = ?) "
+                        "WHERE run = ?", (self.bundle["id"], self.bundle["id"]))
+        rulings(item)
+        build.retry(self.db, self.bundle["build"], who="operator")
+        if before_run is not None:
+            self.db.execute("UPDATE runner_run SET created_at = ? WHERE id = ?", (before_run, self.bundle["id"]))
+        again = build.claim(self.db, owner="fixture", load=1.0, load_cap=40.0, interactive=[],
+                            root=self.root / "worktrees")
+        assert again is not None
+        claimed(item)
+        return build_run.BRIEF.format(**self.supervisor(again["id"]).brief())
+
+    def test_a_ruling_taken_back_after_the_claim_is_not_briefed(self):
+        """Review round 3 of sd:12644: the take-backs were read up to the run's start, so a reversal or withdrawal
+        written between the claim and the brief left its cancelled ruling in the brief."""
+        held: list[int] = []
+
+        def rulings(item: int) -> None:
+            held.append(add_note(self.db, item, "decision", "Ruling on note #1: FIX the pulled one"))
+            held.append(add_note(self.db, item, "decision", "Lead ruling: FIX the reversed one"))
+            add_note(self.db, item, "decision", "Lead ruling: FIX the standing one")
+
+        def claimed(item: int) -> None:
+            late = [add_note(self.db, item, "decision", f"Withdrawn: ruling #{held[0]} on note #1; sd:9 stays filed"),
+                    add_note(self.db, item, "decision", f"Reversed ruling #{held[1]}: question #1 asks again.")]
+            self.db.execute("UPDATE note SET timestamp = '2999-01-01T00:00:00+00:00' WHERE id IN (?, ?)", late)
+        prompt = self.retried_brief(rulings, claimed=claimed)
+        self.assertIn("Lead ruling: FIX the standing one", prompt)
+        for gone in ("the pulled one", "the reversed one", "Withdrawn: ruling", "Reversed ruling"):
+            self.assertNotIn(gone, prompt)
+
+    def test_only_the_newest_answer_to_a_question_is_briefed(self):
+        """Class pass, round 3 of sd:12644: a second `Ruling on note #Q:` replaces the first (as
+        `needs_sweep.standing_ruling` reads it), yet the brief listed both as rulings to carry out. An answer
+        ruled again after its reversal stands; one on another question is untouched."""
+        def rulings(item: int) -> None:
+            add_note(self.db, item, "decision", "Ruling on note #1: FIX the replaced answer")
+            add_note(self.db, item, "decision", "Ruling on note #2: FIX the other question")
+            add_note(self.db, item, "decision", "Ruling on note #1: REJECT, the newest answer")
+            first = add_note(self.db, item, "decision", "Ruling on note #3: FIX before the reversal")
+            add_note(self.db, item, "decision", f"Reversed ruling #{first}: question #3 asks again.")
+            add_note(self.db, item, "decision", "Ruling on note #3: FIX ruled again")
+        prompt = self.retried_brief(rulings)
+        for kept in ("REJECT, the newest answer", "FIX the other question", "FIX ruled again"):
+            self.assertIn(kept, prompt)
+        for gone in ("the replaced answer", "before the reversal", "Reversed ruling"):
+            self.assertNotIn(gone, prompt)
+
+    def test_a_take_back_cancels_only_an_earlier_ruling_of_its_own_item(self):
+        """Class pass, round 3 of sd:12644: a take-back matched by number alone would cancel a ruling it does
+        not name: one on another item of the bundle, or one written after it."""
+        rows = [{"id": 5, "item": 1, "body": "Reversed ruling #7: question #2 asks again."},
+                {"id": 6, "item": 2, "body": "Lead ruling: FIX on the other item"},
+                {"id": 7, "item": 1, "body": "Lead ruling: FIX written after the note that names it"},
+                {"id": 8, "item": 1, "body": "Reversed ruling #6: question #2 asks again."},
+                {"id": 9, "item": 1, "body": None},
+                {"id": 10, "item": 1, "body": "Operator: not reversing ruling #7"}]
+        self.assertEqual([row["id"] for row in build_run.standing_rulings(rows)], [6, 7, 10])
+
+    def test_a_withdrawn_or_reversed_ruling_is_not_briefed(self):
+        """Review of sd:12644: the brief listed every decision note, so a ruling the lead took back, and the
+        note that took it back, both reached the builder as rulings to carry out."""
+        def rulings(item: int) -> None:
+            pulled = add_note(self.db, item, "decision", "Ruling on note #1: FIX the pulled one")
+            reversed_ = add_note(self.db, item, "decision", "Lead ruling: FIX the reversed one")
+            add_note(self.db, item, "decision", f"Withdrawn: ruling #{pulled} on note #1")
+            add_note(self.db, item, "decision", f"Reversed ruling #{reversed_}: wrong blocker")
+            add_note(self.db, item, "decision", "Lead ruling: FIX the standing one")
+        prompt = self.retried_brief(rulings)
+        self.assertIn("Lead ruling: FIX the standing one", prompt)
+        for gone in ("the pulled one", "the reversed one", "Withdrawn: ruling", "Reversed ruling"):
+            self.assertNotIn(gone, prompt)
+
+    def test_an_answer_is_briefed_with_its_question(self):
+        """Lane review of sd:12644 at 0bc4b529: `Ruling on note #Q: No` reached the builder bare, with nothing
+        to say what the No answers. The brief carries the question's first line with the ruling; a question
+        of another item lends none."""
+        def rulings(item: int) -> None:
+            asked = add_note(self.db, item, "question", "Keep the pin check?\nOption: Yes (Recommended)\nOption: No")
+            add_note(self.db, item, "decision", f"Ruling on note #{asked}: No")
+            other = create_item(self.db, kind="task", title="Other", repo=str(self.repo), status="ready")
+            alien = add_note(self.db, other, "question", "An alien question\nOption: Yes (Recommended)\nOption: No")
+            add_note(self.db, item, "decision", f"Ruling on note #{alien}: Yes")
+        prompt = self.retried_brief(rulings)
+        self.assertRegex(prompt, r"Ruling on note #\d+: No \(question: Keep the pin check\?\)")
+        self.assertNotIn("An alien question", prompt)
+
+    def test_a_first_run_briefs_a_ruling_without_earlier_commits_and_with_the_whole_question(self):
+        """Lane review of sd:12643 at e69a9c8a: a first run with a standing ruling was told the worktree held
+        an earlier run's commits, and a question's second line, which names what it asks, was dropped."""
+        item = create_item(self.db, kind="task", title="Build me", repo=str(self.repo), status="ready")
+        build.queue(self.db, [item], who="operator")
+        asked = add_note(self.db, item, "question", "Keep the pin check?\nIt guards a.py:2\nOption: Yes (Recommended)\nOption: No")
+        add_note(self.db, item, "decision", f"Ruling on note #{asked}: No")
+        run = build.claim(self.db, owner="fixture", load=1.0, load_cap=40.0, interactive=[], root=self.root / "worktrees")
+        assert run is not None
+        prompt = build_run.BRIEF.format(**self.supervisor(run["id"]).brief())
+        self.assertIn("Ruling on note #", prompt)
+        self.assertNotIn("already holds the commits of an earlier run", prompt)
+        self.assertIn("It guards a.py:2", prompt)
+
+    def test_free_prose_that_names_a_ruling_drops_nothing(self):
+        """Review of sd:12644, last round: free prose was matched for `reverses ... ruling #N`, so `not
+        reversing ruling #N, it stands` dropped both N and itself. Prose is not parsed: only the structured
+        take-backs cancel. Each ruling is listed with its note number, and the brief says a later ruling that
+        takes back or corrects one, by number or on the same point, replaces it."""
+        held: list[int] = []
+
+        def rulings(item: int) -> None:
+            held.append(add_note(self.db, item, "decision", "Lead ruling: FIX the pin check"))
+            add_note(self.db, item, "decision", f"Lead ruling: FIX the reuse email too; not reversing ruling "
+                                                f"#{held[0]}, it stands")
+            held.append(add_note(self.db, item, "decision", "Lead ruling: FIX the label"))
+            add_note(self.db, item, "decision", f"Operator 2026-12-07: reverses ruling #{held[1]}.")
+        prompt = self.retried_brief(rulings)
+        for kept in (f"ruling #{held[0]}: Lead ruling: FIX the pin check", "FIX the reuse email too",
+                     f"ruling #{held[1]}: Lead ruling: FIX the label", f"reverses ruling #{held[1]}.",
+                     "by its number or on the same point"):
+            self.assertIn(kept, prompt)
+
+    def test_rulings_no_note_links_are_briefed_as_newest_wins(self):
+        """Lane review of sd:12644 at 0bc4b529: FIX then REJECT on one point, neither naming the other, were
+        both briefed under `Carry out each one`. No record links them, so the brief says the later of two
+        rulings on one point replaces the earlier; a multi-line ruling stays one list entry."""
+        def rulings(item: int) -> None:
+            add_note(self.db, item, "decision", "Lead ruling: FIX the pin check")
+            add_note(self.db, item, "decision", "Lead ruling: REJECT the pin check\n- the check is intentional")
+        prompt = self.retried_brief(rulings)
+        self.assertNotIn("Carry out each one", prompt)
+        self.assertIn("the later one replaces the earlier", prompt)
+        self.assertIn("REJECT the pin check\n  - the check is intentional", prompt)
+
+    def test_a_ruling_before_a_run_that_never_briefed_still_briefs(self):
+        """Review of sd:12644: the window started at the last run's start, so a ruling written in that second,
+        or before a run that died or hit a usage limit before its builder read any brief, was dropped."""
+        stamp = "2026-01-01T00:00:05+00:00"
+
+        def rulings(item: int) -> None:
+            ruling = add_note(self.db, item, "decision", "Lead ruling: FIX the reuse email")
+            self.db.execute("UPDATE note SET timestamp = ? WHERE id = ?", (stamp, ruling))
+            self.db.execute("UPDATE note SET timestamp = '2026-01-01T00:00:00+00:00' WHERE item = ? AND id < ?",
+                            (item, ruling))
+        self.assertIn("Lead ruling: FIX the reuse email", self.retried_brief(rulings, before_run=stamp))
 
     def test_a_second_retry_briefs_only_the_latest_park_s_blockers(self):
         """Pack sd:9593: the brief replayed the REVIEWED notes of every earlier Retry under "the last review round"."""
@@ -8579,6 +8776,23 @@ class Archive(Case):
         self.db.commit()
         self.assertEqual(sorted(build_run.archive(self.db, self.root / "local", self.logs)),
                          sorted(str(target.with_name(each.name)) for each in paths))
+
+    def test_a_failed_lane_entrys_title_and_body_wait_while_its_item_is_open(self):
+        """sd:12643: the lane skipped a build's entry, the tick ended its run `lane_failed`, and the archive took
+        its title and body; `lane enqueue --build` then found none and the lead wrote the body by hand."""
+        path, target = self.ended("sd-{build}.title")
+        body = path.with_name(f"sd-{self.bundle['build']}.body.md")
+        body.write_text("x")
+        os.utime(body, (0, 0))
+        self.db.execute("UPDATE runner_run SET outcome = 'lane_failed' WHERE id = ?", (self.bundle["id"],))
+        self.db.commit()
+        self.assertEqual(build_run.archive(self.db, self.root / "local", self.logs), [])
+        self.assertTrue(path.exists() and body.exists(), "`lane enqueue --build` reads the local files")
+        self.db.execute("UPDATE item SET status = 'done' WHERE id = (SELECT item FROM build WHERE id = ?)",
+                        (self.bundle["build"],))
+        self.db.commit()
+        self.assertEqual(sorted(build_run.archive(self.db, self.root / "local", self.logs)),
+                         sorted(str(target.with_name(each.name)) for each in (path, body)))
 
     def test_notes_and_end_messages_name_the_archived_log(self):
         """sd:8275: the move rewrote only `log_path`; a note or end message still named the local file it removed."""

@@ -230,7 +230,7 @@ function human(schedule) {
     const r = c.routine; if (!r) return '';
     if (r.error) return html`<h3>Routine</h3><p class="unread"><b>Routine not read:</b> ${r.error}</p>`;
     return html`<h3>Routine</h3><p class="tally"><span class="mono">${r.name}</span><span>stage ${r.stage}</span><a href="${shell.itemHref(r.item)}">sd:${String(r.item)}</a></p>
-      <p class="why">${routineHelp(r)}</p>
+      <p class="why">${routineHelp(r)}</p>${r.stage === 'paused' ? html`<p class="why"><b>Paused:</b> each scheduled run of this job skips, and its log says so, until Resume routine.</p>` : ''}
       ${r.body ? html`<pre class="code prompt" tabindex="0" aria-label="${r.name} routine">\n${r.body}</pre>` : html`<p class="empty">The routine's body is empty.</p>`}
       <h3>Routine history</h3>${r.history.length ? html`<ul class="list">${r.history.map(h => html`<li><details><summary><time class="rel" datetime="${h.at}" data-long></time> · replaced by ${h.who}</summary><pre class="code prompt">\n${h.body}</pre></details></li>`)}</ul>`
         : html`<p class="why">No edit yet: an edit here keeps the text it replaced.</p>`}`;
@@ -525,10 +525,11 @@ function human(schedule) {
   // One save per routine at a time: two in flight answered out of order, and the older answer erased or overwrote the
   // newer draft (sd:11887 lane review).
   const SAVING = new Set();
-  const routineReady = o => !o.routine ? 'this job\'s prompt names no routine' : o.routine.error
-    || (SAVING.has(o.routine.item) ? 'a save of this routine is still pending: wait for its answer'
-      : !o.routine.revision ? 'the routine carries no revision: read Health again'
-      : o.routine.body.includes('\u0000') ? 'the prompt holds a NUL character, which a browser cannot edit: edit it with sd store' : true);
+  const routineFound = o => !o.routine ? 'this job\'s prompt names no routine' : o.routine.error
+    || (!o.routine.revision ? 'the routine carries no revision: read Health again' : true);
+  const routineReady = o => routineFound(o) !== true ? routineFound(o)
+    : SAVING.has(o.routine.item) ? 'a save of this routine is still pending: wait for its answer'
+    : o.routine.body.includes('\u0000') ? 'the prompt holds a NUL character, which a browser cannot edit: edit it with sd store' : true;
   // The server refuses a request past MAX_BODY bytes (server.py); the dialog refuses such a prompt first. The request is
   // JSON, counted as UTF-8 here (sd:11887 round 3).
   const MAX_BODY = 65536;
@@ -603,6 +604,22 @@ function human(schedule) {
       });
     });
   };
+  // Pause and Resume (sd:12286): one stage move on the routine row, active <-> paused, through the item stage route at the
+  // revision Details showed (records.edit_row). launchd still starts the job; cron-jobs exec skips a run whose routine is
+  // paused (system sd:12279). A 4xx moved nothing and says why; any other failure may follow a move that landed.
+  const STAGE_OFF = { active: 'the routine is active: Pause stops its runs', paused: 'the routine is paused: Resume runs it again' };
+  const stageFrom = from => o => routineFound(o) !== true ? routineFound(o)
+    : o.routine.stage === from || STAGE_OFF[o.routine.stage] || `the routine's stage is ${o.routine.stage}, not ${from}`;
+  const stageLine = to => o => `sd store set sys.routine ${shell.shq(o.routine?.name)} status ${to} --revision ${o.routine?.revision}`;
+  const routineStage = (to, verb) => o => { const r = o.routine;
+    return shell.post(`/api/items/${encodeURIComponent(r.item)}/stage`, { revision: r.revision, stage: to }).then(() => {
+      load();
+      return `Routine ${verb} · ${r.name}`;
+    }, e => {
+      load();
+      if (e.status >= 400 && e.status < 500) throw e;
+      return `Not known whether ${r.name} was ${verb}: ${e.message}. Health was read again; check its stage before you act again.`;
+    }); };
   const statusHref = o =>(o.list || []).find(x => x.href)?.href || o.url || '';
   // A satellite's row is a stored reading: an action here would run on this hub, so its line is for that host.
   const local = o => !o.host || `read on ${o.host}: this hub would run it on itself; run the line on ${o.host}`;
@@ -700,6 +717,16 @@ function human(schedule) {
           value: draft(o)?.body ?? (o.routine?.body || ''), check: v => o.routine ? tooLarge(o.routine, v) : '' }],
         consequence: o => `${draft(o)?.why ? `${draft(o).why} ` : ''}Replaces the prompt ${o.job} runs from its next run on. The text it replaces stays in Routine history.`,
         run: (o, values) => editRoutine(o, values) },
+      { id: 'routine.pause', on: 'job', label: 'Pause routine', does: 'Stops the routine\'s runs: each one skips until Resume.', key: 'z', icon: 'square', risk: 'confirm',
+        executes: true, primary: () => false, when: stageFrom('active'), cli: stageLine('paused'),
+        sends: o => `POST /api/items/${o.routine?.item}/stage {stage: paused, revision}`,
+        consequence: o => `Moves ${o.routine?.name} to paused. Each run of ${o.job}, and of any job that reads ${o.routine?.name}, skips and logs "skipped: paused" until Resume; Run now skips too. A run going now finishes.`,
+        run: routineStage('paused', 'paused') },
+      { id: 'routine.resume', on: 'job', label: 'Resume routine', does: 'Lets the routine\'s runs carry out its prompt again.', key: 'u', icon: 'play', risk: 'confirm',
+        executes: true, primary: o => o.routine?.stage === 'paused', when: stageFrom('paused'), cli: stageLine('active'),
+        sends: o => `POST /api/items/${o.routine?.item}/stage {stage: active, revision}`,
+        consequence: o => `Moves ${o.routine?.name} back to active: the next run of ${o.job} carries out its prompt again. Skipped runs are not made up.`,
+        run: routineStage('active', 'resumed') },
     );
     // Ports are read-only: each line is copy only.
     C.register(

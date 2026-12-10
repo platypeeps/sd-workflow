@@ -94,8 +94,7 @@ def item_for_artifact(connection: sqlite3.Connection, repo: str, path: str) -> s
     not identities and are never compared.
     """
     path = _relative(path)
-    # Every stored form of the repository: the key, and the absolute form a
-    # row written before migration 014 holds (sd:1439).
+    # Every stored form of the repository (sd:1439).
     probe = paths.keys(repo)
     marks = paths.placeholders(probe)
     rows = list(connection.execute(

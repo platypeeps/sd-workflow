@@ -793,6 +793,11 @@ class RowActivity(unittest.TestCase):
         scratch = tempfile.TemporaryDirectory()
         self.addCleanup(scratch.cleanup)
         self.home = pathlib.Path(os.path.realpath(scratch.name))
+        # Written under the home `read` uses, so the rows hold its `~/` keys: no reader takes the
+        # absolute form under the home (sd:12178).
+        patcher = unittest.mock.patch.dict(os.environ, {"HOME": str(self.home)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
         sd_db.initialise(home=self.home)
         self.connection = sd_db.connect(sd_db.default_path(self.home), write=True)
         self.addCleanup(self.connection.close)
@@ -807,10 +812,10 @@ class RowActivity(unittest.TestCase):
             subprocess.run(["git", "-C", str(self.root), *args], check=True,
                            capture_output=True)
         self.root = self.root.resolve()
-        sd_db.writes.upsert_repo(self.connection, str(self.root))
+        sd_db.writes.upsert_repo(self.connection, sd_db.paths.key(str(self.root)))
         self.item = sd_db.writes.create_item(
             self.connection, kind="task", title="x", status="planning",
-            repo=str(self.root), source=sd_lib.ITEM_ROW_SOURCE,
+            repo=sd_db.paths.key(str(self.root)), source=sd_lib.ITEM_ROW_SOURCE,
             external_id=sd_lib.external_id(self.root, self.item_dir),
         )
 

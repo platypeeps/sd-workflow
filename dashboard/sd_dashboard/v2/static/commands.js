@@ -508,12 +508,12 @@
 
   // Hotfix (fields.hotfix): the operator's mark on a workflow fix, as `sd task edit N --hotfix hot|off` sets it. Hot puts
   // the item's lane entry first and reuses its review across a clean merge of main; the gate still runs. Super pins the
-  // hub to the fix, which is not built yet, so its option stays off with that reason. One control on Details and on a
+  // hub to the fix: only `sd-ship hotfix pin` sets it, after the head's review and gate, so its option stays off here. One control on Details and on a
   // bundle's Queue rows, where it marks the bundle's lead item, the item its lane entry names.
   const HOTFIX = [['off', 'Off'], ['hot', 'Hot'], ['super', 'Super']];
   const HOTFIX_SET = ['off', 'hot'];
-  const SUPER_OFF = 'not available yet: the hub pin a super-hotfix needs is not built';
-  const HOTFIX_HELP = 'Hot puts the item first in the merge lane and reuses its review across a clean merge of main; the gate still runs. Super is not available yet.';
+  const SUPER_OFF = 'set by sd-ship hotfix pin --item N: it checks the head\'s review and gate, then pins the hub to it';
+  const HOTFIX_HELP = 'Hot puts the item first in the merge lane and reuses its review across a clean merge of main; the gate still runs. Super also pins the hub to the fix; run sd-ship hotfix pin --item N in its worktree.';
   // A labelled select: `id` names it, `mark` is the item's mark, `off` why the whole control cannot change (or ''),
   // `hint(name, text)` the page's help icon. `data` adds attributes the page's change handler reads.
   function hotfixField(id, mark, off, hint, data = '') {
@@ -524,7 +524,7 @@
     const { html } = window.markup;
     const now = mark || 'off';
     return html`<select id="${id}" class="fld hotfix" data-hotfix="${now}"${label ? html` aria-label="${label}"` : ''}${data}${off ? html` disabled title="${off}"` : ''}>${
-      HOTFIX.map(([v, name]) => html`<option value="${v}"${v === now ? html` selected` : v === 'super' ? html` disabled title="${SUPER_OFF}"` : ''}>${v === 'super' ? `${name} (not available yet)` : name}</option>`)}</select>`;
+      HOTFIX.map(([v, name]) => html`<option value="${v}"${v === now ? html` selected` : v === 'super' ? html` disabled title="${SUPER_OFF}"` : ''}>${v === 'super' ? `${name} (sd-ship hotfix pin)` : name}</option>`)}</select>`;
   }
   // The bundle row's write: the lead item's edit route with the revision the row read, and the bundle's items for its note.
   const hotfixSet = (lead, mark, revision, bundle) => window.shell.post(`/api/items/${lead}`, { hotfix: mark, revision, ...(bundle && bundle.length > 1 ? { bundle } : {}) });
