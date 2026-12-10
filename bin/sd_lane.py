@@ -2449,7 +2449,7 @@ def cancel(root: pathlib.Path, item: int, environ: dict[str, str], *,
             return ended[0]
         prepared = stale_prepared(entries, item)
         if prepared:
-            proven = prepared_proofs(root, prepared, receipts, closed, done=done[0], partial=github_read[0])
+            proven = prepared_proofs(root, prepared, receipts, closed, order, done=done[0], partial=github_read[0])
             for row, merge in proven:
                 row.update(status="cancelled", finished_at=stamp_now(),
                            reason=f"cancelled by the operator on {this_host()}: {merge}")
@@ -2472,17 +2472,21 @@ def cancel(root: pathlib.Path, item: int, environ: dict[str, str], *,
 
 
 def prepared_proofs(root: pathlib.Path, prepared: list[dict[str, Any]], receipts: list[dict[str, Any]],
-                    closed: dict[str, tuple[str, tuple[str, ...], int, str]], *, done: bool,
-                    partial: bool) -> list[tuple[dict[str, Any], str]]:
+                    closed: dict[str, tuple[str, tuple[str, ...], int, str]], order: dict[str, int], *,
+                    done: bool, partial: bool) -> list[tuple[dict[str, Any], str]]:
     """Each prepared entry `cancel` may drop, with why: a merged receipt, or its pull request closed unmerged.
 
     `closed` is GitHub's answer read outside the write, used only while the
     entry keeps the branch and heads it was read for (sd:12634). An entry
     without proof refuses the cancel, unless `partial`, GitHub having been
     read, and another entry has proof: that one, such as the item's live
-    entry on another branch, stays prepared (sd:12793).
+    entry on another branch, stays prepared (sd:12793). Only while each
+    kept entry is newer, by `order`, than each one cancelled: a cancelled
+    newest entry is what retry, Landing and `check_successor` read, which
+    would hide the live one and point retry at the closed branch.
     """
     proven: list[tuple[dict[str, Any], str]] = []
+    kept: list[dict[str, Any]] = []
     refusal: LaneError | None = None
     for row in prepared:
         try:
@@ -2491,9 +2495,12 @@ def prepared_proofs(root: pathlib.Path, prepared: list[dict[str, Any]], receipts
             proof = closed.get(str(row.get("id")))
             if proof is None or proof[:2] != (str(row.get("branch")), entry_heads(row)):
                 refusal = refusal or error
+                kept.append(row)
                 continue
             proven.append((row, f"its pull request #{proof[2]} from {proof[0]} closed unmerged at {proof[3]}"))
-    if refusal is not None and (not proven or not partial):
+    if refusal is not None and (not proven or not partial or
+                                max(order.get(str(row.get("id")), 0) for row, _ in proven)
+                                >= min(order.get(str(row.get("id")), 0) for row in kept)):
         raise refusal
     return proven
 

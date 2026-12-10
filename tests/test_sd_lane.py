@@ -11583,6 +11583,19 @@ class CancelMerged(SharedQueue):
         self.assertIn("pull request #7 from topic-1 closed unmerged", cancelled["reason"])
         self.refused([open_pull])  # the live entry alone has no proof
 
+    def test_a_closed_entry_newer_than_a_live_one_is_refused(self) -> None:
+        """sd:12793 review: an older entry's pull request is open and the newer one's closed. Cancelling
+        the newer would leave a cancelled entry as the item's newest, so retry would read it and Landing hide
+        the live one; the cancel refuses and nothing changes."""
+        head = self.prepared()
+        tree, [newer] = self.committed("topic-2", "redo")
+        sd_lane.enqueue_entry(tree, 1, "fix: one", self.body, self.environ, claim="deliver")
+        sd_lane.run_lane(self.repo, self.environ, self.ship)
+        closed_pull = {**self.pull(newer, 9), "head": {"ref": "topic-2", "sha": newer}}
+        self.refused([self.pull(head, 7, state="open"), closed_pull])
+        self.assertEqual([(row["branch"], row["status"]) for row in self.entries()],
+                         [("topic-1", "prepared"), ("topic-2", "prepared")])
+
     def test_a_closed_pull_request_at_a_head_that_holds_the_entrys_is_proof(self) -> None:
         """sd:12634: the branch moved on past the queued head (a catch-up), then its pull request closed."""
         self.prepared()
