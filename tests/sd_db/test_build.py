@@ -18,7 +18,17 @@ from pathlib import Path
 from typing import Any
 from unittest import mock
 
-from sd_db import build, draft, operations, recovery, remote, runner, today, workflow
+from sd_db import (
+    build,
+    draft,
+    operations,
+    recovery,
+    remote,
+    runner,
+    ship,
+    today,
+    workflow,
+)
 from sd_db.database import connect
 from sd_db.errors import BackupError, SdDbError
 from sd_db.migrate import initialise
@@ -5064,7 +5074,16 @@ class OpenPullBundle(Case):
         super().setUp()
         upsert_repo(self.db, A, remote="git@github.com:Example/Repo.git", managed=1)
         self.pulled = self.item(status="in_progress", fields={"contribution": {"pull_url": self.PULL}})
+        self.receipt(self.pulled)
         self.observed("open")
+
+    def receipt(self, item, url=None, repository="example/repo", phase="ready_to_send", branch="build/sd-1"):
+        """The ship receipt `sd-ship prepare` writes for the operator's own pull request: the bundle's identity."""
+        body = {"protocol": 1, "repository": repository, "branch": branch, "item": item, "phase": phase,
+                "pull_request": {"url": url or self.PULL, "number": 7}}
+        with self.db:
+            self.db.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
+                            (ship.receipt_key(repository, branch, item), build.clock(), json.dumps(body)))
 
     def observed(self, state, url=None):
         with self.db:
@@ -5074,7 +5093,7 @@ class OpenPullBundle(Case):
 
     def lane(self, status):
         body = {"id": status, "item": self.pulled, "closes": [self.pulled], "status": status,
-                "branch": "build/sd-1"}
+                "branch": "build/sd-1", "repository": "example/repo"}
         with self.db:
             self.db.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
                             (f"lane:v1:example/repo:{status}", build.clock(), json.dumps(body)))
@@ -5117,15 +5136,33 @@ class OpenPullBundle(Case):
         fresh = self.item()
         self.observed("closed")
         other = "https://github.com/example/upstream/pull/3"
-        self.item(status="in_progress", fields={"contribution": {"pull_url": other}})
+        self.receipt(self.item(status="in_progress"), other)
         self.observed("open", other)
         self.assertEqual(build.lane_holds(self.db, self.rows(fresh)), {}, "another repository's pull request")
-        self.item(status="in_progress", fields={"contribution": {"pull_url": "not a pull request"}})
-        self.assertEqual(build.lane_holds(self.db, self.rows(fresh)), {}, "a link that does not read")
+        self.receipt(self.item(status="in_progress"), "not a pull request")
+        self.assertEqual(build.lane_holds(self.db, self.rows(fresh)), {}, "a receipt url that does not read")
         self.observed("open")
         self.assertEqual(list(build.lane_holds(self.db, self.rows(fresh))), [900], "the control")
         upsert_repo(self.db, A, remote="git@github.com:Example/Repo.git", managed=0)
         self.assertEqual(build.lane_holds(self.db, self.rows(fresh)), {}, "an unmanaged repository's draft")
+
+    def test_only_the_operators_shipped_pull_request_is_the_bundle(self):
+        """Lane review of build/sd-3388 at 40fbcf7a2: a coworker's pull request linked to a review task for
+        contribution tracking is no bundle of ours, so it holds nothing; the ship receipt names the bundle,
+        one the contribution sync has yet to link too."""
+        fresh = self.item()
+        self.observed("closed")
+        coworker = "https://github.com/example/repo/pull/9"
+        self.item(status="in_progress", fields={"contribution": {"pull_url": coworker}})
+        self.observed("open", coworker)
+        self.assertEqual(build.lane_holds(self.db, self.rows(fresh)), {}, "a tracked coworker pull request")
+        shipped = "https://github.com/example/repo/pull/11"
+        unlinked = self.item(status="in_progress")
+        self.receipt(unlinked, shipped, branch="build/sd-2")
+        self.assertIn(f"{shipped} of sd:{unlinked}", build.lane_holds(self.db, self.rows(fresh)).get(900, ""),
+                      "a shipped pull request not yet linked, unread, holds")
+        self.receipt(unlinked, shipped, branch="build/sd-2", phase="merged")
+        self.assertEqual(build.lane_holds(self.db, self.rows(fresh)), {}, "its newest receipt merged")
 
     def test_its_own_item_and_an_urgent_one_are_not_held(self):
         urgent = self.item(fields={"urgent": True}, priority=1)

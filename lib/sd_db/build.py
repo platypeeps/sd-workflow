@@ -2593,13 +2593,19 @@ def _pull_waits(connection, item: int) -> bool | None:
     would open a second one. Its contribution observation, else its newest PR lane note, says the state; an unread
     pull request or metadata that does not read holds. Note text names no pull request: an unrelated PR a decision
     cites, which no observer reads, would hold the claim for ever (lane review of sd:11521). None: no linked PR."""
-    from . import build_run, contributions  # noqa: PLC0415 -- both import this module
     try:
         url = _pull_url(connection, item)
     except SdDbError:
         return True
     if url is None:
         return None
+    return _url_waits(connection, item, url)
+
+
+def _url_waits(connection, item: int, url: str) -> bool:
+    """Whether pull request `url` of `item` is not yet merged or closed: the observer's state, else the item's
+    newest lane note for it; unread counts as open."""
+    from . import build_run, contributions  # noqa: PLC0415 -- both import this module
     state = build_run.pull_state(connection, url)
     if state is None:
         lanes = contributions.lane_notes(connection, item, url)
@@ -3563,38 +3569,58 @@ def lane_holds(connection, rows: list) -> dict[int, str]:
 
 
 def open_pulls(connection, repo: str, lanes: dict) -> list[tuple[int, str]]:
-    """Each open item of `repo` whose linked pull request is not merged or closed (`_pull_waits`, unread counts
-    as open), with its url, oldest item first; an item whose newest standing lane entry is pending or running is
-    moving through the lane and left out (sd:12895). `lanes`, `reads.lane_entries_by_item` read once.
+    """Each open item of `repo` whose newest ship receipt names a pull request not yet merged or closed, with its
+    url, oldest item first (sd:12895). `lanes`, `reads.lane_entries_by_item` read once.
+
+    The receipt `sd-ship prepare` writes is the bundle's identity: a contribution `pull_url` also tracks a
+    coworker's pull request linked to a review task, which is no bundle of ours (lane review of build/sd-3388),
+    and a shipped pull request the contribution sync has yet to link is one. The newest receipt per item counts,
+    as `contributions.link_shipped` reads it; one at `merged` holds nothing. The pull request's state is the
+    observer's, else the item's lane notes; an unread one counts as open (`_url_waits`). An item whose newest
+    standing lane entry is pending or running is in the lane: `lane_holds` holds by that entry's branch instead.
 
     Only a pull request proved this repository's counts (review of build/sd-3388): the repository is managed
     (an unmanaged one's builds end in drafts its owners merge, pack sd:7868), the item's repository is matched
-    by `paths.keys`, and the pull request is on the repository's own GitHub remote; a link that does not read
-    names no repository, so it holds nothing here (`_pull_waits` still holds its own item's claim)."""
-    from .contributions import PULL  # noqa: PLC0415 -- contributions imports this module
+    by `paths.keys`, and the receipt and its pull request name the repository's own GitHub remote; a receipt
+    that does not read names no repository, so it holds nothing here."""
+    from .contributions import PULL, _url  # noqa: PLC0415 -- contributions imports this module
     probe = paths.keys(repo)
     marks = paths.placeholders(probe)
     home = connection.execute(f"SELECT managed, remote FROM repo WHERE path IN ({marks})", probe).fetchone()
     name = github_repository(home["remote"]).lower() if home is not None and home["managed"] else ""
     if not name:
         return []
-    found = []
+    newest: dict[int, tuple[int, dict]] = {}
     for row in connection.execute(
-            f"SELECT id FROM item WHERE repo IN ({marks}) AND status NOT IN ('done', 'cancelled') AND json_extract("
-            "CASE WHEN json_valid(fields) THEN fields END, '$.contribution.pull_url') IS NOT NULL ORDER BY id",
-            probe).fetchall():
-        item = row["id"]
+            "SELECT id, body FROM state WHERE id IN (SELECT MAX(id) FROM state WHERE kind = 'checkpoint' "
+            "AND key >= 'ship:' AND key < 'ship;' GROUP BY key) AND json_valid(body) "
+            "AND lower(json_extract(body, '$.repository')) = ?", (name,)):
+        try:
+            receipt = json.loads(row["body"])
+        except (TypeError, ValueError):
+            continue
+        item = receipt.get("item") if isinstance(receipt, dict) and receipt.get("protocol") == 1 else None
+        if type(item) is int and (item not in newest or row["id"] > newest[item][0]):
+            newest[item] = (row["id"], receipt)
+    open_items = {row["id"] for row in connection.execute(
+        f"SELECT id FROM item WHERE repo IN ({marks}) AND status NOT IN ('done', 'cancelled')", probe)}
+    found = []
+    for item in sorted(newest.keys() & open_items):
+        receipt = newest[item][1]
+        if receipt.get("phase") == "merged":
+            continue
         standing = [entry for _key, _first, entry in lanes.get(item, []) if entry.get("status") != "cancelled"]
         if standing and standing[-1].get("status") in ("pending", "running"):
             continue
+        pull = receipt.get("pull_request")
         try:
-            url = _pull_url(connection, item)
+            url = _url(pull.get("url") if isinstance(pull, dict) else None)
         except SdDbError:
             continue
-        match = PULL.fullmatch(url) if url else None
-        if url is None or match is None or f"{match[1]}/{match[2]}" != name:
+        match = PULL.fullmatch(url)
+        if match is None or f"{match[1]}/{match[2]}" != name:
             continue
-        if _pull_waits(connection, item):
+        if _url_waits(connection, item, url):
             found.append((item, url))
     return found
 
