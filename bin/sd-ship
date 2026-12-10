@@ -3803,7 +3803,9 @@ class Ship(SharedReview):
         held = (f"; {self.branch} holds {len(merges)} merge commit{'s' if len(merges) != 1 else ''}, "
                 f"which a rebase merge cannot land" if merges and "rebase" in methods else "")
         # On the merge base, never on origin/<base>: a branch behind would revert the base's newer work.
-        recipe = (f", or make the branch one commit: git reset --soft $(git merge-base HEAD origin/{base}) "
+        # Both steps, not a choice: one commit lands by rebase only once the policy says rebase (lane review).
+        recipe = (f"; a rebase merge also needs the branch as one commit: "
+                  f"git reset --soft $(git merge-base HEAD origin/{base}) "
                   f"&& git commit -m '<title>'" if held else "")
         raise Refusal(f"the {base} ruleset allows only {', '.join(methods) or 'no'} merge methods"
                       f"{' and requires linear history' if linear else ''}, and this repository's policy merges "

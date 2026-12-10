@@ -11892,6 +11892,9 @@ class DeclaredGapCase(unittest.TestCase):
         self.assertIn("allows only rebase", str(refused.exception))
         self.assertIn("1 merge commit", str(refused.exception))
         self.assertIn("git merge-base HEAD origin/main", refused.exception.workflow["next_action"])
+        # Lane review of sd:12177: one commit alone is no way out while the policy squashes.
+        self.assertNotIn("or make the branch one commit", refused.exception.workflow["next_action"])
+        self.assertIn("a rebase merge also needs the branch as one commit", refused.exception.workflow["next_action"])
         self.assertEqual(self.remote.pull_requests, {})
 
     def rebase_only(self, methods, linear=True) -> None:
