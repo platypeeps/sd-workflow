@@ -70,6 +70,7 @@ from . import (
     repos,
     runner_journal,
     sessions,
+    workflow,
 )
 from .build import Probe
 from .config import system_checkout
@@ -3189,23 +3190,37 @@ class Supervisor:
 
     def unplanned(self, head: str, body: str) -> list[str]:
         """The refusal for a member that adds a new mechanism (`build.mechanism`) when neither the body nor a
-        docs/work design.md at `head` holds a failure table, or none (sd:11508): its table comes before round 1,
-        whether or not the change adds a design.md."""
-        marked = [item for item in [self.lead, *self.others] if build.mechanism(self.db, item)]
+        docs/work design.md at `head` holds its failure table, or none (sd:11508): its table comes before round 1,
+        whether or not the change adds a design.md. A design.md covers the marked item it names, or one naming a
+        member the marked item waits on (`fields.blocked_by`): a mechanism lead takes the design it waits on into
+        its claim, and that design.md names the design item (lead review of sd:11216). One naming any other
+        member covers that member alone (sd:12986)."""
+        members = [self.lead, *self.others]
+        marked = [item for item in members if build.mechanism(self.db, item)]
         if not marked or failure_table(body):
             return []
         git = [*self.tools.git, "-C", str(self.work)]
-        # Any member's design.md counts: a mechanism lead takes the design it waits on into its claim, and that
-        # design.md names the design item (lead review of sd:11216).
-        members = [self.lead, *self.others]
+        tabled: set[int] = set()
         for path in _read([*git, "ls-tree", "-r", "-z", "--name-only", head, "--", "docs/work"],
                           env=self.env).split("\0"):
             if re.fullmatch(r"docs/work/[^/]+/design\.md", path):
                 text = _read_bytes([*git, "cat-file", "blob", f"{head}:{path}"], env=self.env).decode("utf-8", "replace")
-                if re.search(r"^item:\s*sd:(" + "|".join(map(str, members)) + r")\b", text, re.M) and failure_table(text):
-                    return []
-        return [f"{', '.join(f'sd:{item}' for item in marked)} adds a new mechanism, and neither the body nor its "
+                if failure_table(text):
+                    tabled |= {int(found) for found in re.findall(r"^item:\s*sd:([0-9]+)\b", text, re.M)}
+        bare = [item for item in marked if not ({item} | (set(self.waits_on(item)) & set(members))) & tabled]
+        if not bare:
+            return []
+        return [f"{', '.join(f'sd:{item}' for item in bare)} adds a new mechanism, and neither the body nor its "
                 f"design.md holds a failure table: {FAILURE_TABLE_RULE}. Add the table, one row per step"]
+
+    def waits_on(self, item: int) -> list[int]:
+        """The items `item` waits on (`fields.blocked_by`); none when its fields do not read, so no other
+        member's design.md covers it."""
+        row = self.db.execute("SELECT fields FROM item WHERE id = ?", (item,)).fetchone()
+        try:
+            return workflow.item_blocked_by(row) if row else []
+        except ValueError:
+            return []
 
     def undesigned(self, head: str, body: str) -> list[str]:
         """The refusal for a design item the branch closes with no design.md of its own, or none (review of

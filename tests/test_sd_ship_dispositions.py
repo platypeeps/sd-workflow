@@ -1287,6 +1287,25 @@ class DispositionTests(unittest.TestCase):
         self.assertTrue(row["reason"].startswith(f"Carried from the review of {self.head[:12]}"), row["reason"])
         self.assertIn("src.py:1 reads the value", row["reason"])
 
+    def test_a_carried_rejection_whose_test_fails_at_the_new_head_records_no_ruling(self):
+        """sd:12738: carry_rejections recorded an accepted proposal bound to the merge head before its
+        rebuttal test ran there; the test then failed, but the lane's `ruled` read that record as the
+        review ruled and let the blocked head through. The test runs before the record: none is kept."""
+        import sd_lane  # noqa: PLC0415 -- `fixture` puts bin/ on sys.path
+        self.blocked()
+        script = "import pathlib, sys; sys.exit(pathlib.Path('far/away.txt').exists())"
+        self.accepted(self.with_test([sys.executable, "-c", script]))
+        provider = self.programs / "review-fixture"  # reworded, so sd-review blocks and the carry decides
+        provider.write_text(provider.read_text().replace("fixture disputed finding", "Fixture  disputed finding."))
+        self.remote.commit_on("main", "far\n\nAuthored-with: human", files={"far/away.txt": "main\n"})
+        with self.assertRaises(ship.Refusal):
+            self.prepare("--catch-up")
+        head = fixture._git(self.root, "rev-parse", "HEAD")
+        self.assertNotEqual(head, self.head)
+        self.assertEqual(sd_lane.ruled(self.connection, self.remote.slug, self.item, "topic", head),
+                         (head, False), "a rebuttal whose test fails at the head rules its review")
+        self.assertEqual(self.carried_proposal()["bindings"]["head"], self.head)
+
     def repeat_after_a_far_merge(self, *changes):
         """The fixture's finding, each `(old, new)` text change applied, reviewed again after main moves far."""
         self.blocked()

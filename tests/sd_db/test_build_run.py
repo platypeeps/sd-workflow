@@ -2750,7 +2750,8 @@ class Supervise(Case):
         (`build.claim`), and that design's design.md names the design item, not the mechanism; its table counts."""
         self.press(count=2)
         mechanism, design = self.items
-        self.db.execute("UPDATE item SET fields = ? WHERE id = ?", (json.dumps({"risk": "mechanism"}), mechanism))
+        self.db.execute("UPDATE item SET fields = ? WHERE id = ?",
+                        (json.dumps({"risk": "mechanism", "blocked_by": [design]}), mechanism))
         (self.plans / "extra.json").write_text(json.dumps({"files": {
             "docs/work/2026-12-03-example/design.md": f"# Example\n\nitem: sd:{design}\n\n{self.TABLE}".encode().hex()}}))
         self.write_pr()
@@ -2759,6 +2760,21 @@ class Supervise(Case):
             self.supervisor().run()
         self.assertNotIn("adds a new mechanism", self.latest().get("detail") or "")
         self.assertEqual(len(self.calls("sd-review")), 1, "review ran")
+
+    def test_a_new_mechanism_takes_no_table_of_an_unrelated_members_design(self):
+        """sd:12986: a design.md naming a bundle member the marked item does not wait on covers that member,
+        not the mechanism; the mechanism still needs its own table before round 1."""
+        self.press(count=2)
+        mechanism, other = self.items
+        self.db.execute("UPDATE item SET fields = ? WHERE id = ?", (json.dumps({"risk": "mechanism"}), mechanism))
+        (self.plans / "extra.json").write_text(json.dumps({"files": {
+            "docs/work/2026-12-03-example/design.md": f"# Example\n\nitem: sd:{other}\n\n{self.TABLE}".encode().hex()}}))
+        self.write_pr()
+        self.plan(claude=["extra"], sd_review=["clean"])
+        with mock.patch.object(build_run, "REVIEW_ROUNDS", 1):
+            self.supervisor().run()
+        self.assertIn(f"sd:{mechanism} adds a new mechanism", self.latest().get("detail") or "")
+        self.assertEqual(self.calls("sd-review"), [], "no review ran")
 
     def designs_block(self, files, unadded=None, body="## Summary\n\nx\n\n## Test plan\n\ny\n"):
         (self.plans / "extra.json").write_text(json.dumps({

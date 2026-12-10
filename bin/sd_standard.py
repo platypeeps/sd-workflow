@@ -314,7 +314,7 @@ def open_stamp_item(connection: Any, path: str) -> int | None:
     sd_lib.import_sd_db()
     from sd_db import paths  # noqa: PLC0415
 
-    # Every stored form of the path, as repos.row_for probes: an item written before 014 holds the absolute one.
+    # Every stored form of the path, as repos.row_for probes.
     probe = paths.keys(path)
     found = connection.execute(f"SELECT id FROM item WHERE repo IN ({paths.placeholders(probe)}) AND title = ? AND status != 'done' "  # nosec B608 - only ? placeholders are interpolated
                                "ORDER BY id", (*probe, STAMP_TITLE)).fetchone()
