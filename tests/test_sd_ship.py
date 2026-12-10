@@ -8563,6 +8563,28 @@ roles:
         _git(self.root, "merge", "-q", "--no-ff", "-m", "Merge origin/main\n\nAuthored-with: human", "origin/main")
         self.assert_full_review(calls, f"the pass of {reviewed[:12]} settled on rulings")
 
+    def test_a_clean_lead_pass_resting_on_an_unrepeated_rebuttal_is_not_carried_across_a_merge(self):
+        """sd:13110: the prompt listed a rebuttal, no reader repeated it, so nothing was held back and the
+        pass is clean; it still rests on that rebuttal, which judged that tree alone."""
+        from sd_db.writes import record_state
+        calls = self.tiered_branch({"src.py": "value = 2\n"})
+        reviewed = _git(self.root, "rev-parse", "HEAD")
+        raw = {"path": "src.py", "line": 1, "severity": "high", "family": "correctness",
+               "instances": ["src.py:1"], "summary": "fixture finding", "disposition": "blocking"}
+        record_state(self.connection, "checkpoint", key="ship-adjudication:fixture", body={
+            "decision": "accepted", "proposal": {"schema_version": 1, "bindings": {
+                "repository": "fixture/repo", "branch": "tiered", "head": reviewed}, "findings": [{
+                    "index": 1, "finding_digest": ship.sd_ship_dispositions.digest(raw), "raw_finding": raw,
+                    "response_disposition": "rebutted", "reason": "a reason", "test": []}]}})
+        report = self.lead_review()
+        self.assertEqual((report["status"], report["findings"]), ("clean", []))
+        self.assertEqual((self.lead_record()["held"], self.lead_record().get("rebuttals")), ([], 1))
+        calls.unlink()
+        self.remote.commit_on("main", "caller\n\nAuthored-with: human", files={"far/caller.py": "import src\n"})
+        _git(self.root, "fetch", "-q", "origin")
+        _git(self.root, "merge", "-q", "--no-ff", "-m", "Merge origin/main\n\nAuthored-with: human", "origin/main")
+        self.assert_full_review(calls, f"the pass of {reviewed[:12]} settled on rulings")
+
     def test_a_lead_pass_of_a_later_head_supersedes_the_lane_s_own(self):
         """sd:12629: the lane reviewed H; the lead fixed it, passed H2; the lane's catch-up then verified H..head
         against its old report instead of reusing the lead's newer pass."""
