@@ -56,6 +56,7 @@ Operator ruling, note #122079 on sd:13236.
 | bisect gate | sd-train/<tip> pushed, status posted | gate errs or times out | stop, blame none, lead merges alone | test_a_bisection_gate_that_errs_blames_no_member |
 | bisect gate | sd-train/<tip> pushed | killed mid-gate | branch left, no PR opened, nothing merges | not tested: same as a killed tip gate |
 | tip gate, bisect gate | none | gate times out, waits out its slot, faults or is killed: all answer `failure` | gate_red reads none as red: no member blamed, no bisection | test_only_a_check_that_ran_and_failed_proves_a_gate_red, test_a_tip_gate_that_timed_out_is_not_red |
+| tip gate, bisect gate | none | precheck (lint) fails, so every check row is unrun with no exit code | gate_red reads the precheck's own exit: red, and it bisects | test_a_tip_red_at_its_precheck_is_bisected_too, test_only_a_check_that_ran_and_failed_proves_a_gate_red |
 | prefix landing | train PR, fence, PUT | land_train failure | as before: members failed, lead alone | existing TrainLanding cases |
 | red member | train record: red | pending, unclaimed | its claim prepares without the flag and gates | test_a_red_second_member_lands_the_claimed_entry_alone |
 ```

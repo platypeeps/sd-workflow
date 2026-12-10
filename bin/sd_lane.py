@@ -4750,20 +4750,26 @@ def train_gate(api: Any, root: pathlib.Path, tip: str, base: str) -> dict[str, A
 
 
 def gate_red(result: dict[str, Any]) -> bool:
-    """Whether a gate's failure is the tree's own: `sd-check` ran, and each failed check exited by itself.
+    """Whether a gate's failure is the tree's own: `sd-check` ran, and what failed exited by itself.
 
     `check_reading` calls every non-pass `failure`: a timeout (a failed
     check with no exit code), a slot wait that ran out, a configuration
     fault (exit 2), a check a signal ended, a report that did not parse.
     None of those says the tree is red, so none blames a member or starts
-    a bisection (review of sd:13236).
+    a bisection (review of sd:13236). A precheck that ran and failed is
+    the tree's: `sd-check` then fails every planned check unrun, so the
+    precheck's own exit decides and those rows are not read (round 4).
     """
     report = result.get("report")
-    checks = report.get("checks") if isinstance(report, dict) else None
+    if not isinstance(report, dict) or result.get("status") != "failure" or result.get("exit_code") != 1 \
+            or sd_lib.slot_ran_out(result):
+        return False
+    checks, precheck = report.get("checks"), report.get("precheck")
     failed = [row for row in checks if isinstance(row, dict) and row.get("status") == "fail"] \
         if isinstance(checks, list) else []
-    return (result.get("status") == "failure" and result.get("exit_code") == 1 and not sd_lib.slot_ran_out(result)
-            and bool(failed) and all(type(row.get("exit_code")) is int and row["exit_code"] > 0 for row in failed))
+    if isinstance(precheck, dict) and precheck.get("status") == "fail":
+        failed = [precheck]
+    return bool(failed) and all(type(row.get("exit_code")) is int and row["exit_code"] > 0 for row in failed)
 
 
 def bisect_red(joined: list[Joined], base: str, database: pathlib.Path,

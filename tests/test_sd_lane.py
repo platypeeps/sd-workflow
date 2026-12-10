@@ -2873,6 +2873,11 @@ SLOT_GATE = {"status": "failure", "exit_code": 1, "summary": "no slot",
              "report": {"status": "fail", "gate_slot": {"timed_out": True},
                         "checks": [{"name": "test", "status": "fail", "exit_code": 1}]}}
 FAULT_GATE = {"status": "failure", "exit_code": 2, "summary": "configuration fault", "report": None}
+#: A precheck (lint) that ran and failed: `sd-check` then fails every planned check unrun, with no exit code.
+BLOCKED = {"name": "test", "status": "fail", "exit_code": None, "reason": "precheck failed, so this did not run"}
+PRECHECK_GATE = {"status": "failure", "exit_code": 1, "summary": "precheck fail",
+                 "report": {"status": "fail", "precheck": {"name": "precheck", "status": "fail", "exit_code": 2},
+                            "checks": [BLOCKED]}}
 
 
 class TrainChecks(unittest.TestCase):
@@ -2882,6 +2887,13 @@ class TrainChecks(unittest.TestCase):
     def test_only_a_check_that_ran_and_failed_proves_a_gate_red(self) -> None:
         """Review of sd:13236: every non-pass is `failure`, so a timeout blamed a member and started a bisection."""
         self.assertTrue(sd_lane.gate_red(RED_GATE))
+        self.assertTrue(sd_lane.gate_red(PRECHECK_GATE), "a lint failure is the tree's: it bisects")
+        hung = {**PRECHECK_GATE, "report": {**PRECHECK_GATE["report"], "precheck": {"status": "fail", "exit_code": None}}}
+        refused = {**PRECHECK_GATE, "report": {"status": "fail", "checks": [BLOCKED]}}  # a service or env refusal
+        passed = {**PRECHECK_GATE, "report": {"status": "fail", "precheck": {"status": "pass", "exit_code": 0},
+                                              "checks": [BLOCKED]}}
+        for unproven in (hung, refused, passed):
+            self.assertFalse(sd_lane.gate_red(unproven), unproven)
         killed = {**RED_GATE, "report": {"status": "fail", "checks": [{"status": "fail", "exit_code": -15}]}}
         for unproven in (TIMED_OUT_GATE, SLOT_GATE, FAULT_GATE, killed, {"status": "failure", "exit_code": None},
                          {"status": "failure", "exit_code": 1, "report": {"status": "fail", "checks": []}},
@@ -3081,7 +3093,8 @@ class TrainLanding(Trees):
         """
         self.landed.append((root, tip, base, items))
         if gated is None and tip in self.red:  # the tip's gate failed: `land_joined` bisects
-            return {"status": "failed", "reason": f"the train gate at {tip} did not pass", "red": True}
+            return {"status": "failed", "reason": f"the train gate at {tip} did not pass",
+                    **({"red": True} if sd_lane.gate_red(RED_GATE) else {})}
         self.during_gate()
         why = checks() or ready()
         if why is not None:
@@ -3336,6 +3349,15 @@ class TrainLanding(Trees):
         self.assertEqual(entries[1]["train"]["status"], "landed")
         self.assertEqual(entries[2]["train"]["status"], "red")
         self.assertEqual(self.reconciles()[:2], [2, 1])  # sd:3 was not landed with them
+
+    def test_a_tip_red_at_its_precheck_is_bisected_too(self) -> None:
+        """Round 4 of sd:13236: a lint failure left every check unrun, and the lane read that as no proof."""
+        self.red = {"3" * 40}
+        self.queue_three()
+        with mock.patch.dict(RED_GATE, PRECHECK_GATE):
+            sd_lane.run_lane(self.repo, self.environ, self.ship, self.gate)
+        self.assertEqual(self.gated, ["2" * 40])
+        self.assertEqual(self.entries()[0]["train_landing"]["red_item"], 3)
 
     def test_a_red_second_member_lands_the_claimed_entry_alone(self) -> None:
         self.red = {"2" * 40, "3" * 40}
