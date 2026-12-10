@@ -190,7 +190,7 @@
 .queue .pip.caution { background: var(--color-caution-lamp); border-color: transparent; color: var(--color-caution-lamp-ink); }
 /* sd:12237: approved PRs in the review box: a green count beside the total; every one approved lights the box green. */
 .queue .pip:has(.ok) { width: auto; min-width: var(--q-tile); padding-inline: var(--space-3xs); }
-.queue .pip .ok { margin-left: var(--space-3xs); font-weight: 600; color: var(--color-ok); }
+.queue .pip .ok { margin-left: var(--space-xs); font-weight: 600; color: var(--color-ok); }
 .queue .pip.ok { background: var(--color-ok-lamp); border-color: transparent; color: var(--color-ink); }
 /* pack sd:8138: each box is a toggle; pressed is a 2px ink ring, so the lamp fill stays (rulings #49024, #49052). */
 .queue .tile { padding: 0; margin: 0; border: 0; background: none; font: inherit; cursor: pointer; border-radius: var(--radius-sm); }
