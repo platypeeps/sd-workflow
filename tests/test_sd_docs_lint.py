@@ -653,6 +653,46 @@ class PullRequestPrivacyTests(LintFixture):
         report = self.run_lint("## Summary\n\n" + "z" * 73 + "\n")
         self.assertEqual(report.failures, ["pull request body: line 3 is 73 characters (limit 72)"])
 
+    def test_red_the_title_and_commits_get_enqueues_own_check(self) -> None:
+        """sd:12839: `--pr-title` runs the lane's enqueue check (`enqueue_refusals`) before the
+        builder reports: a 64-character title, a 73-character body line and a non-Conventional
+        title each fail, as enqueue refuses them."""
+        self.git("-c", "user.name=operator", "-c", "user.email=operator@example.test",
+                 "commit", "-q", "--allow-empty", "-m", "chore: base")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+        self.git("-c", "user.name=operator", "-c", "user.email=operator@example.test",
+                 "commit", "-q", "--allow-empty", "-m", "fix: work\n\n" + "c" * 73)
+        title = self.repo / "pr.title"
+        body = self.repo / "pr.md"
+
+        def lint_said(title_text: str, body_text: str) -> str:
+            title.write_text(title_text, encoding="utf-8")
+            body.write_text(body_text, encoding="utf-8")
+            with in_directory(self.repo), contextlib.redirect_stderr(io.StringIO()) as said:
+                code = lint.main(["--body-only", "--pr-body", str(body), "--pr-title", str(title)])
+            return f"exit {code}\n{said.getvalue()}"
+
+        said = lint_said("fix: " + "t" * 59 + "\n", "## Summary\n\n" + "z" * 73 + "\n")
+        self.assertIn("exit 1", said)
+        self.assertIn("the title is 64 characters (limit 63)", said)
+        self.assertIn("body line 3 is 73 characters (limit 72)", said)
+        self.assertRegex(said, r"commit [0-9a-f]{12} line 3 is 73 characters")
+        self.git("-c", "user.name=operator", "-c", "user.email=operator@example.test",
+                 "commit", "-q", "--amend", "--allow-empty", "-m", "fix: work")
+        said = lint_said("Fix the thing\n", "## Summary\n")
+        self.assertIn("exit 1", said)
+        self.assertIn("is not a Conventional Commits header", said)
+        said = lint_said("fix: " + "t" * 58 + "\n", "## Summary\n")
+        self.assertIn("exit 0", said)
+        self.assertNotIn("enqueue", said)
+
+    def test_red_an_unreadable_title_file_is_an_argument_error(self) -> None:
+        with in_directory(self.repo), contextlib.redirect_stderr(io.StringIO()) as said:
+            self.assertEqual(lint.main(["--body-only", "--pr-body", str(self.repo / "none.md"),
+                                        "--pr-title", str(self.repo / "none.title")]), 2)
+        self.assertIn("cannot read", said.getvalue())
+
     def test_green_a_body_only_run_measures_no_line(self) -> None:
         """pack sd:10220: `--body-only` lints a foreign repository's body, which no lane line check
         refuses, and `sd-ship` measures its own body first (`sd_ship_body.docs_lint`)."""
