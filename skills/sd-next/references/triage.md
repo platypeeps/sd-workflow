@@ -10,7 +10,8 @@ Budget: about 45 minutes. Follow `references/decide-ask-record.md` to decide, as
 1. Collect
    - every planning, ready or blocked item, each with its open question notes;
    - every suggested item, the dashboard Queue's Suggested rows: in `sd today --here --all`, the `Queues` rows whose Queue is `ready`, the items due today or before, `Planned` and `Unscheduled`;
-   - every parked item, with its open question notes: `sd store items --parked --belongs-to <repo>` for each repo, plus blocked items whose reason says Parked;
+   - every parked item, with its open question notes: `sd store items --parked --belongs-to <repo>` for each repo, plus blocked items whose reason says Parked.
+     Read every row, never cut by `head`: one cut list hid parked items from a triage;
    - every build in `sd builds list` for these repos that is blocked, cancelled, or running with no recent beat;
      a build whose reason says `enqueued no commit with a` or `no commit carries` the item's `Closes: sd:N` trailer means the item left its bundle; a blocked one may ride an uncited commit, so rule it once that lane entry lands, and a cancelled one sets the item ready again: read its builder's report note and its last decision note, which often say it is already fixed, waits on another item, or holds an operator ruling;
    - every failed lane entry: in `sd today --here --all`, each `Queues` row with Queue `lane` and State `failed` or `skipped`, with its reason, code and step from `sd-ship -C <checkout> lane list` in that repo's checkout.
@@ -65,8 +66,11 @@ Budget: about 45 minutes. Follow `references/decide-ask-record.md` to decide, as
      A gate or merge failure with no review blocker: fix it as a commit on a new head and queue it again as above, or run `sd-ship lane retry N` when nothing in the branch needs to change.
      A failure with code `member_cancelled_alone` is the exception: never `sd-ship lane retry N`, which checks the saved `closes` again and refuses.
      Queue it again with `sd-ship lane enqueue --build <build>`, which leaves that member out, or the long form without it.
-   - A build whose item left its bundle: act on what its notes say. Close an item a builder found fixed, citing the fix (`sd task status N done --reason "<fix and where it landed>"`);
-     add a wait with `--blocked-by`, naming every item `sd task show N` lists under `waits on:` plus the new one, as `--blocked-by` replaces the set; press it again once its ruling allows a build; cancel the build once its item is closed or rides another bundle.
+   - A build whose item left its bundle: act on what its notes say. Close an item a builder found fixed only once the fix is on the default branch, citing the squash commit there (`sd task status N done --reason "<fix and where it landed>"`).
+     The lane squashes, so a branch commit's sha never reaches the default branch, and a satellite lane may have merged it: fetch the default branch first (`git fetch origin`); if the fetch fails, set the item planning as below and decide it on the next run, as Build queues every ready item; then read the change itself there, the lines or the test the builder's note names (`git show origin/main:<path>`), and find its squash with `git log origin/main -- <path>`; never look for the branch sha.
+     A fix still on a bundle branch, in the lane or building, is not landed: that bundle may fail or drop it, so set the item planning (`sd task status N planning`) with a note naming the bundle's lead: auto-pickup takes ready items only, and a wait would clear and build it the moment that lead is done, or never, as a merge can leave the lead out and a cancel never finishes it.
+     Once that bundle has left the lane and stopped building, merged, failed or cancelled (`lane list`, `sd builds list`), close the item only once the default branch holds the fix itself, read the same way, and set it ready to build only when it does not: a later triage decides it by this rule, not as a suggested planning item.
+     When its notes name another wait, add it with `--blocked-by`, naming every item `sd task show N` lists under `waits on:` plus the new one, as `--blocked-by` replaces the set; press it again once its ruling allows a build; cancel the build once its item is closed or rides another bundle.
    - An item that waits on an unfinished item with no `waits on:` line: add it with `--blocked-by`, so no press builds it early.
      An item whose `waits on:` items are all done builds as it is: no edit needed.
    - A stale build: retry it with `sd builds build N` if its item is still wanted; if the item is done or superseded, cancel it with `sd builds cancel <build> --if-revision <revision>` and put the reason in `sd task note N "<reason>"`.
@@ -77,6 +81,9 @@ Budget: about 45 minutes. Follow `references/decide-ask-record.md` to decide, as
      naming every item `sd task show N` lists under `waits on:` plus M, as `--blocked-by` replaces the set.
      One that waits on nothing is decided as a planning item above: set ready and built in step 3, or left planning with a note naming what it lacks.
    - An advisory finding no item holds yet: file it as an item for the repo's next PR, with that file's filing command and `--ref advisory:<date>:<slug>`, or close it with a reason a reader can check. Never treat one as a blocker.
+   - It waits on a reply to a nudge (a Slack DM or channel, a mail thread): read every message since the nudge, top-level and in threads, before you call it unanswered.
+     In Slack, read the conversation with `slack_read_channel`, `oldest` set to the nudge's timestamp, then each thread it shows: a top-level DM reply sat unread 14 days while two triages read only the nudge's thread.
+     A reply found: note it on the item with its link, then decide the item again.
    - It waits on the operator: add it to the questions for step 4.
      A step only the operator can do (an interactive login, a password, a TTY, credentials only they hold) is no build:
      make it a followup (`sd task edit N --kind followup`), which neither a press nor auto-pickup builds.
@@ -107,7 +114,7 @@ Budget: about 45 minutes. Follow `references/decide-ask-record.md` to decide, as
 ## Park review
 
 "park review" runs only the parked part of the triage above, for this repo and its companion repos, with the same tag, budget and shared file.
-List them with `sd store items --parked --belongs-to <repo>` for each repo, plus blocked items whose reason says Parked.
+List them with `sd store items --parked --belongs-to <repo>` for each repo, plus blocked items whose reason says Parked; read every row, never cut by `head`.
 Before any press, read the open question notes of every planning, ready, blocked or parked item of each repository, as step 1 does: step 0's hold needs them, parked or not.
 For each, read why it was parked and what it waits on.
 
@@ -116,6 +123,7 @@ For each, read why it was parked and what it waits on.
 - If it was parked by a failed review or build: fix or split it, then retry its build with `sd builds build N`, the dashboard's Retry.
   Parked by the round cap: record each build or review blocker and name the blockers' class as step 2 says, then retry it so its builder runs that class pass.
   A lane blocker among them: never file it or retry the build for it. Reject it with `sd-ship adjudicate`, then `sd-ship lane retry N`; or fix it on a new head, then queue it again with `sd-ship lane enqueue --build <build>`, or the long form for a hand branch, one `--item` per member the lane still delivers, as step 2 says.
+- If it waits on a reply to a nudge: read every message since the nudge, top-level and in threads, as step 2 says, before you call it unanswered.
 - If it waits on the operator: ask, as that file says, and build it only after the answer, decided again as in step 2.
 - A repository that step 0 holds is asked first in every case, then built in. Before that, read its open question notes again: the read before the asking is older than the answers, and only a question whose answer is recorded, as that file says, stops holding.
 - Otherwise: leave it parked, with a note naming what it still waits on.

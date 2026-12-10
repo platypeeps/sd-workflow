@@ -58,6 +58,7 @@ IMPORT_EXEMPT = {
     "sd_setup_github.py": "sd-review imports it only for the `setup-github` subcommand",
     "sd_setup_guard.py": "reached only through sd_setup_github.py",
     "sd_install.py": "sd-ship imports it only after a verified merge, to re-provision sd_db (sd:2108)",
+    "sd_ship_hotfix.py": "sd-ship runs it only for `hotfix pin`, which reads a review and a gate, never makes one",
     "sd_lane.py": "sd-ship's `lane` verbs queue and run prepare and merge; they decide no verdict or gate",
     "sd_jev_shadow.py": "the Jev shadow stages record an answer and never read it back; they decide no verdict",
 }
