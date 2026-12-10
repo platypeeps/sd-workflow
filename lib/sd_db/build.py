@@ -3607,7 +3607,8 @@ def open_pulls(connection, repo: str, lanes: dict) -> list[tuple[int, str]]:
     The receipt `sd-ship prepare` writes is the bundle's identity: a contribution `pull_url` also tracks a
     coworker's pull request linked to a review task, which is no bundle of ours (lane review of build/sd-3388),
     and a shipped pull request the contribution sync has yet to link is one. The newest receipt per item counts,
-    as `contributions.link_shipped` reads it; one at `merged` holds nothing. The pull request's state is the
+    as `contributions.link_shipped` reads it; one at `merged` holds nothing. Its `pull_request` names the pull
+    request, else its `opened_pull_request`: a first prepare whose review request failed saves only that. The pull request's state is the
     observer's, else the item's lane notes; an unread one counts as open (`_url_waits`). An item whose newest
     standing lane entry is pending or running is in the lane: `lane_holds` holds by that entry's branch instead.
 
@@ -3644,7 +3645,8 @@ def open_pulls(connection, repo: str, lanes: dict) -> list[tuple[int, str]]:
         standing = [entry for _key, _first, entry in lanes.get(item, []) if entry.get("status") != "cancelled"]
         if standing and standing[-1].get("status") in ("pending", "running"):
             continue
-        pull = receipt.get("pull_request")
+        # A first prepare whose review request failed recorded its open pull request apart (bin/sd-ship).
+        pull = receipt.get("pull_request") or receipt.get("opened_pull_request")
         try:
             url = _url(pull.get("url") if isinstance(pull, dict) else None)
         except SdDbError:

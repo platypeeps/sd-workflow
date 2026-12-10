@@ -5077,10 +5077,13 @@ class OpenPullBundle(Case):
         self.receipt(self.pulled)
         self.observed("open")
 
-    def receipt(self, item, url=None, repository="example/repo", phase="ready_to_send", branch="build/sd-1"):
+    HEAD = "a" * 40
+
+    def receipt(self, item, url=None, repository="example/repo", phase="ready_to_send", branch="build/sd-1",
+                field="pull_request"):
         """The ship receipt `sd-ship prepare` writes for the operator's own pull request: the bundle's identity."""
         body = {"protocol": 1, "repository": repository, "branch": branch, "item": item, "phase": phase,
-                "pull_request": {"url": url or self.PULL, "number": 7}}
+                field: {"url": url or self.PULL, "number": 7}}
         with self.db:
             self.db.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
                             (ship.receipt_key(repository, branch, item), build.clock(), json.dumps(body)))
@@ -5185,6 +5188,16 @@ class OpenPullBundle(Case):
         shared = {"id": 901, "item": apart, "repo": A, "fields": json.dumps({"area": "lane"})}
         with mock.patch.object(build, "changed_paths", return_value=set()):
             self.assertIn("it shares area lane", build.lane_holds(self.db, [shared]).get(901, ""))
+
+    def test_a_pull_request_opened_before_its_review_request_failed_holds(self):
+        """Lead review of build/sd-3388 at 26c307d2d: a first prepare whose Copilot request fails saved the
+        pull request as `opened_pull_request` only (bin/sd-ship), yet it is open on GitHub."""
+        fresh = self.item()
+        self.observed("closed")
+        opened = "https://github.com/example/repo/pull/12"
+        first = self.item(status="in_progress")
+        self.receipt(first, opened, branch="build/sd-3", phase="push_dispatch", field="opened_pull_request")
+        self.assertIn(f"{opened} of sd:{first}", build.lane_holds(self.db, self.rows(fresh)).get(900, ""))
 
     def test_its_own_item_and_an_urgent_one_are_not_held(self):
         urgent = self.item(fields={"urgent": True}, priority=1)
