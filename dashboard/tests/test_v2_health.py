@@ -1995,6 +1995,8 @@ R.start = off('service.start', 'sat-a:svc:com.example.beta');""", doc, view="mac
             ["jobs.log", "job", "safe", "l", False, False],
             ["jobs.print", "job", "safe", "p", True, False],
             ["routine.edit", "job", "confirm", "e", True, False],
+            ["routine.pause", "job", "confirm", "z", True, False],
+            ["routine.resume", "job", "confirm", "u", True, False],
             ["port.inspect", "port", "safe", "i", True, False],
             ["credential.probe", "credential", "safe", "r", True, False],
             ["credential.signin", "credential", "safe", "i", True, False],
@@ -2986,9 +2988,9 @@ class TheRoutinePanel(Collectors, ScreenCase):
         jobs.jobs_dirs = [Path(self.tmp.name) / "host-jobs", folder]
         return jobs
 
-    def routine(self, title="daily-digest", body="# Digest\n\nRead the inbox.\n"):
+    def routine(self, title="daily-digest", body="# Digest\n\nRead the inbox.\n", stage="active"):
         return create_item(self.connection, kind="idea", title=title, status="done", source="vault",
-                           external_id=f"routine:routine/{title}.md", path=f"routine/{title}.md", stage="active",
+                           external_id=f"routine:routine/{title}.md", path=f"routine/{title}.md", stage=stage,
                            fields={"kind": "routine"}, body={"markdown": body})
 
     def edited(self, item):
@@ -3440,6 +3442,63 @@ R.kept = c.fields(C.get('cron:digest'))[0].value === BIG;""".replace("BIG", json
                             " R.off = cmd('routine.edit').when(C.get('cron:digest'));", doc, view="jobs")
         self.assertIn("<b>Routine not read:</b> no routine row has the title", out["R"]["d"])
         self.assertIn("no routine row has the title", out["R"]["off"])
+
+    def staged(self, stage, answer):
+        """A digest job on a routine at `stage`, with Pause and Resume run on it against `answer`'s stage route."""
+        item = self.routine(stage=stage)
+        doc = {**self.run_doc(), "schedules": health_page.schedules(self.connection, self.backend({"digest": self.PROMPT}), NOW)}
+        revision = records.get_row(self.connection, item)["revision"]
+        route = f"/api/items/{item}/stage"
+        script = ("ANSWER = (path, body) => HEALTH_READ(path) ? HEALTH(path) : path === " + json.dumps(route) + " ? " + answer
+                  + " : [404, { error: 'no answer' }];\n" + self.PICK
+                  + """const o = C.get('cron:digest'), p = cmd('routine.pause'), r = cmd('routine.resume');
+R.pause = p.when(o); R.resume = r.when(o); R.plain = p.when(C.get('cron:plain') || { routine: null });
+R.cli = [p.cli(o), r.cli(o)]; R.said = [p.consequence(o, {}), r.consequence(o, {})];
+pick('cron:digest'); await flush(); R.d = ELS.details.html; OUT.gets = [];
+shellRun(R.pause === true ? p : r, o); await flush();""")
+        return item, revision, route, self.run_page(script, doc, view="jobs")
+
+    def test_pause_moves_the_routine_stage_at_its_revision_and_reads_health_again(self):
+        """sd:12286: Pause posts the stage route at the revision Details showed (records.edit_row, one step); cron-jobs
+        exec skips a run whose routine is paused (system sd:12279). Resume is off while the routine is active."""
+        item, revision, route, out = self.staged("active", "[200, { item: {}, revision: 'r2' }]")
+        self.assertEqual(out["R"]["pause"], True)
+        self.assertEqual(out["R"]["resume"], "the routine is active: Pause stops its runs")
+        self.assertEqual(out["R"]["plain"], "this job's prompt names no routine")
+        self.assertEqual(out["R"]["cli"][0], f"sd store set sys.routine 'daily-digest' status paused --revision {revision}")
+        self.assertIn("skips and logs \"skipped: paused\"", out["R"]["said"][0])
+        self.assertIn("<span>stage active</span>", out["R"]["d"])
+        self.assertEqual(out["confirms"], ["routine.pause"])
+        self.assertEqual([post[:2] for post in out["posts"]], [[route, {"revision": revision, "stage": "paused"}]])
+        self.assertEqual([t[0] for t in out["toasts"]], ["Routine paused · daily-digest"])
+        self.assertIn("/api/health/jobs", out["gets"])
+
+    def test_a_paused_routine_offers_resume_and_details_say_its_runs_skip(self):
+        item, revision, route, out = self.staged("paused", "[200, { item: {}, revision: 'r2' }]")
+        self.assertEqual(out["R"]["pause"], "the routine is paused: Resume runs it again")
+        self.assertEqual(out["R"]["resume"], True)
+        self.assertEqual(out["R"]["cli"][1], f"sd store set sys.routine 'daily-digest' status active --revision {revision}")
+        self.assertIn("<span>stage paused</span>", out["R"]["d"])
+        self.assertIn("<b>Paused:</b> each scheduled run of this job skips", out["R"]["d"])
+        self.assertEqual([post[:2] for post in out["posts"]], [[route, {"revision": revision, "stage": "active"}]])
+        self.assertEqual([t[0] for t in out["toasts"]], ["Routine resumed · daily-digest"])
+
+    def test_a_refused_pause_says_why_and_a_lost_answer_says_not_known(self):
+        """A 4xx wrote nothing and says why; any other failure may follow a write that landed: Health reads again."""
+        _, _, route, out = self.staged("active", "[409, { error: 'state changed; refresh before trying again' }]")
+        self.assertEqual([post[0] for post in out["posts"]], [route])
+        self.assertTrue(out["toasts"][0][0].startswith("digest not changed: state changed"), out["toasts"])
+        self.connection.execute("DELETE FROM item")
+        _, _, route, out = self.staged("active", "[502, { error: 'bad gateway' }]")
+        self.assertEqual([post[0] for post in out["posts"]], [route])
+        self.assertTrue(out["toasts"][0][0].startswith("Not known whether daily-digest was paused: "), out["toasts"])
+        self.assertIn("/api/health/jobs", out["gets"])
+
+    def test_pause_and_resume_are_off_for_a_routine_not_read(self):
+        doc = {**self.run_doc(), "schedules": health_page.schedules(self.connection, self.backend({"digest": self.PROMPT}), NOW)}
+        out = self.run_page("R.off = ['routine.pause', 'routine.resume'].map(id => cmd(id).when(C.get('cron:digest')));", doc, view="jobs")
+        for off in out["R"]["off"]:
+            self.assertIn("no routine row has the title", off)
 
 
 class TheRegistration(Registers, unittest.TestCase):

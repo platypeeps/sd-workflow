@@ -174,14 +174,6 @@ def lead_context(operation: Any, head: str) -> tuple[dict, list[dict]] | None:
              "source": sd_lib.LEAD_REVIEW_SOURCE, "lead_review_digest": digest(record)}, rows) if rows else None
 
 
-def choices(bindings: dict) -> tuple[str, ...]:
-    """The dispositions a proposal may give: a lead review's takes a rebuttal alone, as nothing reads a parked
-    row in its store and the finding would block again (ruling round, sd:10926)."""
-    import sd_lib  # noqa: PLC0415
-
-    return DISPOSITIONS[:1] if bindings.get("source") == sd_lib.LEAD_REVIEW_SOURCE else DISPOSITIONS
-
-
 def recorded_key(operation: Any, bindings: dict) -> str:
     """Where a proposal records: a lead review's apart from the ship review's, which prepare reads (sd:10926)."""
     import sd_lib  # noqa: PLC0415
@@ -322,13 +314,15 @@ def validate(operation: Any, head: str, proposal: Any, *, run_tests: bool = Fals
     if not isinstance(rows, list) or len(rows) != len(expected):
         raise Refusal("every blocking finding needs one separate disposition")
     for row, identity in zip(rows, expected, strict=True):
-        if (not isinstance(row, dict) or set(row) - {"test"} != set(identity) | {"response_disposition", "reason"}
+        if (not isinstance(row, dict) or set(row) - {"test", "cited"} != set(identity) | {"response_disposition", "reason"}
                 or type(row.get("index")) is not int or digest({name: row.get(name) for name in identity}) != digest(identity)):
             raise Refusal("disposition finding indices, raw findings or digests changed")
-        if row["response_disposition"] not in choices(bindings):
+        if row["response_disposition"] not in DISPOSITIONS:
             raise Refusal("only a rebuttal or a parked risk can clear a blocker: response_disposition is "
-                          f"{' or '.join(map(repr, choices(bindings)))}, not {row['response_disposition']!r}")
+                          f"{' or '.join(map(repr, DISPOSITIONS))}, not {row['response_disposition']!r}")
         text(row["reason"], "reason")
+        if "cited" in row and ruled_files([row]) is None:
+            raise Refusal("disposition cited is a list of plain relative paths")
     tests = [test_argv(row.get("test")) for row in rows]
     if run_tests:
         run_row_tests(operation, head, tests)
@@ -515,7 +509,7 @@ def adjudicate(operation: Any) -> dict:
     proposal: Any  # a file's proposal is unchecked JSON until `validate` reads it
     if not records(args):
         proposal = {"schema_version": 1, "bindings": bindings, "findings": [
-            carried.get(row["index"]) or dict(row, response_disposition="|".join(choices(bindings)), reason="", test=[])
+            carried.get(row["index"]) or dict(row, response_disposition="|".join(DISPOSITIONS), reason="", test=[])
             for row in rows]}
         # sd:9966: the dispositions this review already holds, which a filled template replaces whole.
         revision, value = operation.store.read(operation.connection, recorded_key(operation, bindings))
@@ -629,9 +623,7 @@ def context_unchanged(operation: Any, old: str, head: str, rebutted: list[dict])
     if before is None or before != sd_ship_review.own_patch_id(root, head, ref) \
             or sd_ship_review.base_near_branch(root, old, head, ref, directories=True):
         return False
-    ruled = sd_ship_review.cited_files({"findings": [
-        dict(row["raw_finding"], disposition="blocking") if isinstance(row.get("raw_finding"), dict) else {}
-        for row in rebutted]})
+    ruled = ruled_files(rebutted)
     cited = sd_ship_review.cited_files(operation.review_inputs(head))
     changed = sd_ship_review.paths_between(root, old, head)
     if not cited or ruled is None or changed is None:
@@ -641,6 +633,31 @@ def context_unchanged(operation: Any, old: str, head: str, rebutted: list[dict])
     if any(posixpath.dirname(path) in beside for path in changed):
         return False
     return not names_any(root, (old, head), changed, cited)
+
+
+def ruled_files(rows: list[dict]) -> list[str] | None:
+    """Every file the ruled rows cite: each `raw_finding`'s `path` and `instances`, and the `cited` list
+    a carried row keeps of the finding first ruled (sd:13044). None for a citation not plainly relative."""
+    import sd_ship_review  # noqa: PLC0415 -- it imports this module
+
+    kept = [row.get("cited", []) for row in rows]
+    if not all(isinstance(paths, list) and all(isinstance(path, str) for path in paths) for paths in kept):
+        return None
+    return sd_ship_review.cited_files({"findings": [
+        *(dict(row["raw_finding"], disposition="blocking") if isinstance(row.get("raw_finding"), dict) else {}
+          for row in rows),
+        *({"path": path, "disposition": "blocking"} for paths in kept for path in paths)]})
+
+
+def kept_citations(operation: Any) -> list[dict]:
+    """The files the accepted proposal's carried rows keep in `cited`, each as a blocking finding for
+    `sd_ship_review.cited_files` (sd:13044); an entry not a string reads as an unmatched citation."""
+    revision, value = operation.store.read(operation.connection, key(operation))
+    proposal = value.get("proposal") if revision and isinstance(value, dict) else None
+    rows = proposal.get("findings") if isinstance(proposal, dict) else None
+    kept = [row.get("cited", []) for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
+    return [{"path": path if isinstance(path, str) else "", "disposition": "blocking"}
+            for paths in kept for path in (paths if isinstance(paths, list) else [""])]
 
 
 def names_any(root: pathlib.Path, commits: tuple[str, ...], paths: set[str], cited: list[str]) -> bool:
@@ -668,12 +685,15 @@ def names_any(root: pathlib.Path, commits: tuple[str, ...], paths: set[str], cit
 
 
 def carried_row(root: pathlib.Path, old: str, new: str, row: dict, rebutted: list[dict]) -> dict | None:
-    """`row` rebutted again with the reason and test of its match in `rebutted`, or None for no match."""
+    """`row` rebutted again with the reason and test of its match in `rebutted`, or None for no match.
+    It keeps every file the match cited in `cited`: the fresh finding may drop one the rebuttal
+    rests on, and the next carry reads only what this row records (sd:13044)."""
     match = next((one for one in rebutted if same_finding(one.get("raw_finding"), row["raw_finding"])), None)
-    if match is None or not same_blob(root, old, new, row["raw_finding"]["path"]):
+    cited = ruled_files([match]) if match is not None else None
+    if match is None or cited is None or not same_blob(root, old, new, row["raw_finding"]["path"]):
         return None
     return dict(row, response_disposition="rebutted", reason=carried_reason(old, match["reason"]),
-                test=match.get("test") or [])
+                test=match.get("test") or [], cited=cited)
 
 
 def carried_reason(old: str, reason: str) -> str:
@@ -710,7 +730,8 @@ def carry_rejections(operation: Any, head: str) -> tuple[bool, frozenset[str]]:
     is recorded and the review blocks on the rest alone (sd:12740): (False,
     the digests that carry), which the refusal leaves out and `adjudicate`
     fills in. Each row keeps its reason, marked as carried, and its test,
-    which the clearance runs at `head`.
+    which runs at `head` before the record: a record made first read as a
+    ruling of `head` to the lane once the test failed there (sd:12738).
     """
     try:
         bindings, rows = context(operation, head)
@@ -722,8 +743,10 @@ def carry_rejections(operation: Any, head: str) -> tuple[bool, frozenset[str]]:
         return False, digests
     proposal = {"schema_version": 1, "bindings": bindings, "findings": [carried[row["index"]] for row in rows]}
     try:
-        record_accepted(operation, proposal, validate(operation, head, proposal))
-    except Refusal:
+        record_accepted(operation, proposal, validate(operation, head, proposal, run_tests=True))
+    except Refusal as refusal:
+        print(f"sd-ship: the rebuttals carried to {head[:12]} do not hold there ({refusal.args[0]}); "
+              "nothing is recorded and the review blocks", file=sys.stderr)
         return False, frozenset()
     print(f"sd-ship: each blocking finding at {head[:12]} is one rebutted earlier on an unchanged file; "
           "the rebuttals carry forward", file=sys.stderr)
