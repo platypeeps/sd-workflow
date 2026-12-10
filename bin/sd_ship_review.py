@@ -369,6 +369,8 @@ def lead_ruled(connection: Any, record: Any) -> bool:
 
 #: sd:12331. The refusal code of a prepare whose head the lead's blocking review left unruled: `sd_lane.UNRULED`.
 UNRULED_BLOCKERS = "unruled_blockers"
+#: A gate-only head's check left to its train's tip gate (`--defer-gate`, sd:13236); only a train join accepts it.
+DEFERRED = "deferred"
 
 
 def unruled_lead_blockers(operation: Any, head: str) -> list[dict]:
@@ -719,7 +721,7 @@ class SharedReview:
         if not passes and waived.get("head") == head and empty_branch_base(self.root, head) == waived.get("base"):
             return {"status": "clean", "findings": [], "subject": {"base": waived["base"], "head": head, "paths": []}}
         skipped = self.state.get("review_skipped") or {}
-        if (not passes and skipped.get("head") == head and (skipped.get("check") or {}).get("status") == "pass"
+        if (not passes and skipped.get("head") == head and self.skip_checked(skipped)
                 and self.lead_skip_holds(skipped, head)):
             # sd:2998. The gate alone cleared a docs-only or pin-bump head.
             return {"status": "clean", "findings": [], "review_skipped": skipped["tier"],
@@ -740,6 +742,13 @@ class SharedReview:
         self.history.validate_coverage(self.state, report)
         validate_findings(report)
         return report
+
+    def skip_checked(self, skipped: dict) -> bool:
+        """Whether a skipped review's gate stands: it passed, or it is deferred and this is a train join or the
+        prepare that deferred it (`--defer-gate`, sd:13236). A lone merge, or any other command, refuses."""
+        status = (skipped.get("check") or {}).get("status")
+        return status == "pass" or (status == DEFERRED and bool(
+            getattr(self.args, "train_onto", None) or getattr(self.args, "defer_gate", False)))
 
     def lead_skip_holds(self, skipped: dict, head: str) -> bool:
         """Review of sd:11501. A gate pass a lead review stood for holds only while that lead review, read again,
