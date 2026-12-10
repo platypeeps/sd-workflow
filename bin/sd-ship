@@ -3814,8 +3814,10 @@ class Ship(SharedReview):
                       f"{' and requires linear history' if linear else ''}, and this repository's policy merges "
                       f"by {method}{held}; nothing was pushed",
                       code="policy_merge_method", boundary="policy", state="operator_decision",
-                      next_action=f"Declare a merge_method the ruleset allows with `sd-db repo declare <path> policy`"
-                                  f"{recipe}, then prepare again.",
+                      # The verb takes the policy JSON; with none it only prints the policy (lead review).
+                      next_action=f"Declare a merge_method the ruleset allows: put \"merge_method\": "
+                                  f"\"{(methods or ['rebase'])[0]}\" in the repository's policy JSON and run "
+                                  f"`sd-db repo declare <path> policy '<that JSON>'`{recipe}, then prepare again.",
                       details={"method": method, "allowed": methods, "linear": linear, "merge_commits": merges})
 
     def merge_rules(self, base: str, number: int, head: str, protection: dict) -> None:

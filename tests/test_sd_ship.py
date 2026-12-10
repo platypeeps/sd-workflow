@@ -11895,6 +11895,9 @@ class DeclaredGapCase(unittest.TestCase):
         # Lane review of sd:12177: one commit alone is no way out while the policy squashes.
         self.assertNotIn("or make the branch one commit", refused.exception.workflow["next_action"])
         self.assertIn("a rebase merge also needs the branch as one commit", refused.exception.workflow["next_action"])
+        # Lead review: `sd-db repo declare <path> policy` with no JSON only prints the policy.
+        self.assertIn("\"merge_method\": \"rebase\"", refused.exception.workflow["next_action"])
+        self.assertIn("policy '<that JSON>'", refused.exception.workflow["next_action"])
         self.assertEqual(self.remote.pull_requests, {})
 
     def test_a_rules_read_that_never_answers_leaves_the_early_check_to_merge(self):
