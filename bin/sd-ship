@@ -3805,11 +3805,9 @@ class Ship(SharedReview):
         merges = git(self.root, "rev-list", "--merges", f"refs/remotes/origin/{base}..{head}").split()
         held = (f"; {self.branch} holds {len(merges)} merge commit{'s' if len(merges) != 1 else ''}, "
                 f"which a rebase merge cannot land" if merges and "rebase" in methods else "")
-        # On the merge base, never on origin/<base>: a branch behind would revert the base's newer work.
-        # Both steps, not a choice: one commit lands by rebase only once the policy says rebase (lane review).
-        recipe = (f"; a rebase merge also needs the branch as one commit: "
-                  f"git reset --soft $(git merge-base HEAD origin/{base}) "
-                  f"&& git commit -m '<title>'" if held else "")
+        # Both steps, not a choice. No shell recipe: one ran against the caller's index and committed
+        # whatever was staged there (lead review); the caller rebases as their branch needs.
+        recipe = f"; a rebase merge also needs the branch rebased onto origin/{base} with no merge commit" if held else ""
         raise Refusal(f"the {base} ruleset allows only {', '.join(methods) or 'no'} merge methods"
                       f"{' and requires linear history' if linear else ''}, and this repository's policy merges "
                       f"by {method}{held}; nothing was pushed",
