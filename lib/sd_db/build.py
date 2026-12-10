@@ -3508,8 +3508,10 @@ def lane_holds(connection, rows: list) -> dict[int, str]:
     is a member's. A branch git cannot read holds nothing: a merged and deleted branch reads so too, and a
     wrong hold stalls the repository, where a missed one costs one conflict rebuild.
 
-    Only a lane entry at `enqueued` holds: an unmanaged repository's draft pull request sits there too
+    Only a run at `enqueued` holds: an unmanaged repository's draft pull request sits there too
     (`DRAFT_PULL` in `detail`) but never lands in our main, and a run at `checking` or `cleaning` has merged.
+    A pending or running lane entry of the repository holds by itself (`_lane_branches`): after `sd-ship lane
+    retry` or a hand enqueue no enqueued run covers it (lane review of build/sd-3388).
 
     Another item's open pull request that is not moving through the lane holds every row of its repository
     (`open_pulls`, sd:12895): it is the repository's open bundle though no run is live, as a hand merge waits.
@@ -3552,6 +3554,12 @@ def lane_holds(connection, rows: list) -> dict[int, str]:
                     "WHERE (build.id = ? OR build.parent = ?) AND build.status != 'cancelled'",
                     (run_row["build"], run_row["build"])) if (area := item_area(member))}
                 lanes[repo].append((run_row["branch"], changed_paths(repo, run_row["branch"], base) or set(), areas))
+            entries = reads.lane_entries_by_item(connection) if entries is None else entries
+            for branch_name, members in _lane_branches(connection, repo, entries, {b for b, _c, _a in lanes[repo]}):
+                areas = {(member["id"], area) for member in connection.execute(
+                    f"SELECT id, fields FROM item WHERE id IN ({', '.join('?' for _ in members)})", members)
+                    if (area := item_area(member))}
+                lanes[repo].append((branch_name, changed_paths(repo, branch_name, base) or set(), areas))
         if not lanes[repo]:
             continue
         title, body = item_text(connection, row["item"])
@@ -3566,6 +3574,30 @@ def lane_holds(connection, rows: list) -> dict[int, str]:
                                    f"bundle after that merges (sd:11408)")
                 break
     return held
+
+
+def _lane_branches(connection, repo: str, lanes: dict, listed: set) -> list[tuple[str, list[int]]]:
+    """Each branch of `repo` a pending or running lane entry carries, not in `listed`, with the items it
+    delivers, in enqueue order. The entry names the repository by its GitHub `owner/name`; a repository with no
+    GitHub remote has no lane entry to read. `lanes`, `reads.lane_entries_by_item` read once."""
+    probe = paths.keys(repo)
+    home = connection.execute(f"SELECT remote FROM repo WHERE path IN ({paths.placeholders(probe)})",
+                              probe).fetchone()
+    name = github_repository(home["remote"]).lower() if home is not None else ""
+    if not name:
+        return []
+    found: dict[str, tuple[int, dict]] = {}
+    for entries in lanes.values():
+        for key, first, entry in entries:
+            found.setdefault(key, (first, entry))
+    branches: dict[str, list[int]] = {}
+    for _first, entry in sorted(found.values(), key=lambda each: each[0]):
+        branch_name = entry.get("branch")
+        if (entry.get("status") in ("pending", "running") and isinstance(branch_name, str) and branch_name
+                and str(entry.get("repository") or "").lower() == name and branch_name not in listed):
+            members = branches.setdefault(branch_name, [])
+            members.extend(item for item in reads.lane_delivered(entry) if item is not None and item not in members)
+    return list(branches.items())
 
 
 def open_pulls(connection, repo: str, lanes: dict) -> list[tuple[int, str]]:

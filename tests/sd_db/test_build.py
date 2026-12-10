@@ -5164,6 +5164,28 @@ class OpenPullBundle(Case):
         self.receipt(unlinked, shipped, branch="build/sd-2", phase="merged")
         self.assertEqual(build.lane_holds(self.db, self.rows(fresh)), {}, "its newest receipt merged")
 
+    def test_a_lane_entry_holds_what_its_branch_changes_with_no_runner_run(self):
+        """Lane review of build/sd-3388 at 40fbcf7a2: after `sd-ship lane retry` or a hand enqueue no
+        enqueued runner_run covers the entry, so a pending or running entry must hold by itself."""
+        touching = create_item(self.db, kind="task", title="Fix it", repo=A, status="ready",
+                               body={"text": "Edit bin/sd_lane.py:12."})
+        apart = self.item()
+        changed = {"build/sd-1": {"bin/sd_lane.py"}}
+        for status in ("pending", "running"):
+            with self.subTest(status=status):
+                self.lane(status)
+                with mock.patch.object(build, "changed_paths",
+                                       side_effect=lambda repo, branch, base: changed.get(branch)):
+                    held = build.lane_holds(self.db, self.rows(touching, apart))
+                self.assertEqual(list(held), [900], "the item naming a path that branch changes")
+                self.assertIn("Build waits on bundle build/sd-1 in the lane", held[900])
+        with self.db:
+            self.db.execute("UPDATE item SET fields = json_set(fields, '$.area', 'lane') WHERE id = ?",
+                            (self.pulled,))
+        shared = {"id": 901, "item": apart, "repo": A, "fields": json.dumps({"area": "lane"})}
+        with mock.patch.object(build, "changed_paths", return_value=set()):
+            self.assertIn("it shares area lane", build.lane_holds(self.db, [shared]).get(901, ""))
+
     def test_its_own_item_and_an_urgent_one_are_not_held(self):
         urgent = self.item(fields={"urgent": True}, priority=1)
         row = {**self.rows(urgent)[0], "lead_fields": json.dumps({"urgent": True})}
