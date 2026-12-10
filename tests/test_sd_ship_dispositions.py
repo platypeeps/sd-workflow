@@ -2037,6 +2037,11 @@ class CitedFunctionTests(unittest.TestCase):
             "shadows a builtin": (imp + use, imp + "def len(xs):\n    return 0\n\n\n" + use),
             "callee body": (callee + use, callee.replace("1", "2") + use),
             "callee async": (callee + use, "async " + callee + use),
+            "decorated, registered at import": (
+                "results = []\n\n\ndef register(fn):\n    results.append(fn())\n    return fn\n\n\n"
+                "@register\ndef a():\n    return 1\n\n\ndef f():\n    return results\n",
+                "results = []\n\n\ndef register(fn):\n    results.append(fn())\n    return fn\n\n\n"
+                "@register\ndef a():\n    return 2\n\n\ndef f():\n    return results\n"),
             "callee of a callee": ("def inner():\n    return 1\n\n\ndef helper():\n    return inner()\n\n\n" + use,
                                    "def inner():\n    return 2\n\n\ndef helper():\n    return inner()\n\n\n" + use),
         }

@@ -736,6 +736,8 @@ def reach(spans: list[tuple[Any, int, int, bool]], held: Any) -> set[str]:
             defs[spot.name].append(spot)
     known = reads(held) | {name for spot, _, _, _ in spans
                            for part in (signature(spot) if isinstance(spot, FUNCTIONS) else [spot]) for name in reads(part)}
+    # `@d def a` runs `a = d(a)` at import: that code reads `a`, so a decorated function is in reach.
+    known |= {spot.name for spot, _, _, _ in spans if isinstance(spot, FUNCTIONS) and spot.decorator_list}
     frontier = set(known)
     while frontier:
         for spot in defs.get(frontier.pop(), []):
