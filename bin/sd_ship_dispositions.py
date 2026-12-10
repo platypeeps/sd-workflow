@@ -671,8 +671,10 @@ def cited_places(rows: list[dict]) -> list[tuple[str, int | None]]:
         for entry in instances if isinstance(instances, list) else []:
             if isinstance(entry, str) and entry.strip():
                 path, _, number = entry.strip().rpartition(":")
-                # `path:0` names `path`, as `instance_files` reads it; ASCII digits only, as `int` takes no other.
-                places.append((path, int(number) or None) if path and number.isascii() and number.isdigit()
+                # `path:0` names `path`, as `instance_files` reads it; ASCII digits only, as `int` takes no other,
+                # and at most 18: `int` refuses a string past 4,300 digits.
+                places.append((path, int(number) or None)
+                              if path and number.isascii() and number.isdigit() and len(number) <= 18
                               else (entry.strip(), None))
     return [(path, line) for path, line in places if isinstance(path, str) and path]
 
