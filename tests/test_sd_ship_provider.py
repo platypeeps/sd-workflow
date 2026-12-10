@@ -73,7 +73,8 @@ class ProviderSelection(unittest.TestCase):
                                      setup_seconds=3600, diagnostic_bytes=4096)
         args = SimpleNamespace(provider=provider, retry_review=False, reuse_check=False, additional_review_for=None,
                                request_reason=None, review_history_digest=None, path=[], message_file=None, author=None)
-        store = SimpleNamespace(save=Mock(return_value=2))
+        # The store finds no row, as a fresh item has none; production always passes one that reads.
+        store = SimpleNamespace(save=Mock(return_value=2), read=Mock(return_value=(None, None)))
         review = ship.SharedReview(pathlib.Path("."), None, pathlib.Path("unused"), args, store=store,
                                    repository="fixture/repo", branch="topic", head=head, key="key", revision=1,
                                    state=copy.deepcopy(state) if state is not None else {"passes": []},
