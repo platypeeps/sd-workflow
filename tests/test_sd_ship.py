@@ -5732,8 +5732,14 @@ roles:
                       {**unsent, "phase": "reviewed", "binding_manifest": {"schema": 1}})
         self.connection.execute("UPDATE state SET timestamp = '2026-01-01T00:00:00+00:00' WHERE key = ?", (key,))
         self.connection.commit()
-        today = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+        # Review round 4: while its item is open a retried prepare still reads the saved title, body and
+        # delivery, as the nightly prune's `_delivered` keeps an unsent receipt; so only a done item's goes.
         stray = self.remote.pull(1)
+        stray.state, stray.closed_at = "CLOSED", "2026-01-01T00:00:00Z"
+        self.assertFalse(self.operation("reconcile").drop_closed(), "an open item keeps it")
+        self.connection.execute("UPDATE item SET status = 'done' WHERE id = ?", (self.item,))
+        self.connection.commit()
+        today = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
         for shown, closed_at in (("OPEN", None), ("CLOSED", today)):
             stray.state, stray.closed_at = shown, closed_at
             self.assertFalse(self.operation("reconcile").drop_closed(), f"a {shown} pull request keeps it")
@@ -5746,7 +5752,7 @@ roles:
         """Review of build/sd-3369: each case where `drop_closed` must keep an otherwise droppable receipt.
         Under `contribution.via: fork` the branch's pull requests live under the fork owner (`head_repo`),
         and an unreadable fork remote keeps it; an explicit Copilot choice (`DIRECTION_KEYS`), which the
-        nightly prune keeps, keeps it too. Returns the cases that dropped; each restores the receipt."""
+        nightly prune keeps, keeps it too, as does a create marker with no reference. Returns the cases that dropped; each restores the receipt."""
         revision, state = receipts.read(self.connection, key)
         dropped = []
         fork_open = {"state": "open", "merged": False, "merged_at": None, "closed_at": None}
@@ -5785,6 +5791,9 @@ roles:
         _git(self.root, "remote", "remove", "fork")
         for flag in ("copilot_review_owed", "copilot_review_suppressed"):
             keep(f"{flag} true", {flag: True})
+        # Review round 4: a create dispatched with no reference recorded; the marker is what refuses a
+        # retry that would open a replacement for the pull request someone closed at this head.
+        keep("a create dispatched with no reference", {"create_dispatched": True})
         self.assertEqual(dropped, [], "each case keeps the receipt")
         self.assertEqual(receipts.read(self.connection, key)[1], state)
         return dropped

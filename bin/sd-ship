@@ -4042,6 +4042,14 @@ class Ship(SharedReview):
             pull = self.api.pull(reference["number"])
             if str(pull.get("html_url", "")).lower() != reference["url"] or not gone(pull):
                 return False
+        elif self.state.get("create_dispatched"):
+            # A create went out and recorded nothing: the marker is what refuses a retry that would open a
+            # replacement for the pull request someone closed at this head (review of build/sd-3369, round 4).
+            return False
+        elif retention.item_open(self.connection, self.args.item):
+            # Its title, body and delivery are what a retried prepare reads, so it waits for its item to be
+            # done, as the nightly prune keeps an unsent receipt (review of build/sd-3369, round 4).
+            return False
         # Every state, not only open: a replacement closed this month can still reopen (triage 2026-12-07).
         owners = self.head_owners()
         if owners is None:

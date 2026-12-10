@@ -573,6 +573,13 @@ def _unsent(body: dict) -> bool:
             and not any(body.get(key) is True for key in DIRECTION_KEYS))
 
 
+def item_open(connection, item: object) -> bool:
+    """Whether `item` names a row not yet `done`: a receipt with no pull request keeps the inputs a retried
+    prepare reads while it is (lead review, round 4; `sd-ship reconcile`, review of build/sd-3369)."""
+    return type(item) is int and connection.execute(
+        "SELECT 1 FROM item WHERE id = ? AND status != 'done'", (item,)).fetchone() is not None
+
+
 def _delivered(connection, ident: int) -> bool:
     """Whether newest row `ident` may go: not a ship receipt, or each item its merge closes is `done`.
 
@@ -591,9 +598,7 @@ def _delivered(connection, ident: int) -> bool:
         if _unsent(body):
             # No pull request, so it closed nothing (sd:12283); but it holds the inputs a retried prepare reads
             # (title, body, delivery, Copilot choice), so it waits for its item to be done (lead review, round 4).
-            item = body.get("item")
-            return type(item) is not int or connection.execute(
-                "SELECT 1 FROM item WHERE id = ? AND status != 'done'", (item,)).fetchone() is None
+            return not item_open(connection, body.get("item"))
         closing = body.get("closing")
         named = closing["items"] if isinstance(closing, dict) else [
             int(number) for number in TITLE_ID.findall(str(body.get("title") or ""))]
