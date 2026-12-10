@@ -11897,6 +11897,24 @@ class DeclaredGapCase(unittest.TestCase):
         self.assertIn("a rebase merge also needs the branch as one commit", refused.exception.workflow["next_action"])
         self.assertEqual(self.remote.pull_requests, {})
 
+    def test_a_rules_read_that_never_answers_leaves_the_early_check_to_merge(self):
+        """Lead review of sd:12177: the early read is advice. A request that fails before GitHub answers
+        (no status line, a timeout, bad JSON) raised out of prepare; it is now an unread answer, named on
+        stderr, and merge's own read decides."""
+        self.rebase_only(["rebase"])
+        merge = _git(self.root, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-p", "origin/main", "-m", "Merge main")
+        _git(self.root, "reset", "-q", "--hard", merge)
+        remote = sys.modules["sd_ship_remote"]
+        err = io.StringIO()
+        with patch.object(remote.GitHub, "rulesets_observed",
+                          side_effect=remote.Refusal("gh api returned no HTTP status line")), \
+                contextlib.redirect_stderr(err):
+            try:
+                self.prepare()
+            except ship.Refusal as refused:
+                self.assertNotIn("no HTTP status line", str(refused))
+        self.assertIn("rulesets were not read before the push: gh api returned no HTTP status line", err.getvalue())
+
     def rebase_only(self, methods, linear=True) -> None:
         rules = self.gating_rules() + ([{"type": "required_linear_history", "ruleset_id": 42}] if linear else [])
         rules[1]["parameters"]["allowed_merge_methods"] = methods

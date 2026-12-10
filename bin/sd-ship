@@ -3788,7 +3788,10 @@ class Ship(SharedReview):
         Merge reads the same rules again (`merge_rules`); this is the early answer. A rules read that
         fails is named on stderr and leaves the answer to merge, whose gate refuses an unread one.
         """
-        read = self.api.rulesets_observed(base)
+        try:
+            read = self.api.rulesets_observed(base)
+        except Refusal as refused:  # a request that never answered (no status line, timeout, bad JSON) is unread too
+            read = {"error": str(refused)}
         if read["error"]:
             print(f"sd-ship: {base}'s rulesets were not read before the push: {read['error']}; "
                   "merge reads them again", file=sys.stderr)
