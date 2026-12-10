@@ -48,6 +48,7 @@ These run without being asked.
   Blocking findings are fixed or recorded before the branch leaves.
   Under `repo.ci = local`, see **Gate first, then review the same head** under [Parallel work](#parallel-work).
 - The required check runs on the exact head: `sd/local-gate` under `repo.ci = local`, CI otherwise.
+  A row whose policy declares `ci.provider` as `github` or `jenkins` skips the local gate at `sd-ship prepare` and says so; a row that declares none still runs it.
   Preserve review, ownership, protection, and authorization gates.
 - `sd-ship` commits enumerated paths, pushes, opens the pull request, waits
   for CI once in the background, merges with an explicit title and body

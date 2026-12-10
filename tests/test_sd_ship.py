@@ -2804,6 +2804,35 @@ roles:
             self.assertEqual(self.merge()["phase"], "merged")
         self.assertEqual(read.call_args.args[:3], (ci, 1, head))
 
+    def test_a_declared_remote_ci_skips_the_local_gate_at_prepare(self):
+        """sd:13214. A repository whose policy names GitHub or Jenkins as its CI ran the local gate at prepare
+        too, and one whose `make check` cannot run on this machine failed there every time. A declared remote CI
+        skips it and says so; a row that declares no CI still runs it, as a misread must not waive a check."""
+        jenkins = {"provider": "jenkins", "url": "http://127.0.0.1:9", "job": "team/repo/PR-{pr}"}
+        for policy in ({"ci": {"provider": "github"}}, {"ci": jenkins}, {}):
+            with self.subTest(policy=policy):
+                self.doCleanups()
+                self.setUp()
+                self.remote.commit_on("topic", "fail\n\nAuthored-with: human", files={"Makefile": "check:\n\t@exit 1\n"})
+                _git(self.root, "fetch", "-q", "origin", "topic")
+                _git(self.root, "reset", "-q", "--hard", "FETCH_HEAD")
+                set_declaration(self.connection, str(self.operator), "policy", policy)
+                if not policy:
+                    with self.assertRaisesRegex(ship.Refusal, "the repository gate failed"):
+                        self.prepare()
+                    continue
+                stderr = io.StringIO()
+                with contextlib.redirect_stderr(stderr):
+                    self.assertEqual(self.prepare()["phase"], "ready_to_send")
+                check = self.operation().state["passes"][-1]["report"]["check"]
+                self.assertEqual((check["status"], check.get("skipped")), ("pass", policy["ci"]["provider"]))
+                self.assertIn("the local gate is skipped", stderr.getvalue())
+                # sd-ship's own gate runs (a docs-only tier, a carry, an adjudicated review) skip it the same way.
+                review = sys.modules["sd_ship_review"]
+                with patch.object(review.sd_lib, "run_group", side_effect=AssertionError("a gate ran")):
+                    check = review.adjudicated_check(self.root, _git(self.root, "rev-parse", "HEAD"), None, None, 60)
+                self.assertEqual(check.get("skipped"), policy["ci"]["provider"])
+
     def test_a_pending_refusal_names_who_did_review_the_head(self):
         """sd:3499. A renamed Copilot bot's review read as pending forever,
         with "wait, then retry"; the refusal names the logins that reviewed the head."""
