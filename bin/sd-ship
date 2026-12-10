@@ -5148,8 +5148,58 @@ def done(phase: str, next_action: str) -> dict:
     return {"schema_version": 1, "phase": phase, "state": "success", "blocker": None, "next_action": next_action}
 
 
+#: Verbs that may run again from their start after a follow of the hub's pins (sd:13206):
+#: reconcile sends no merge and settles what a lost run left. A verb that moves state keeps the refusal,
+#: as `sd_db.follow` says.
+FOLLOWING_VERBS = frozenset({"reconcile"})
+
+
+def hub_follower(origin: str):
+    """A `hub.on_mismatch` that follows the hub's pins once and runs this command again from `origin`.
+
+    It disarms itself first, so a refusal that stands is not followed again
+    by the next hub open in the same process.
+
+    The re-run starts in the directory the command started in, so a relative
+    `-C` or script path resolves as it did the first time.
+    """
+    def handler(mismatch) -> None:
+        sd_lib.on_mismatch = None  # once per process: a later hub open after a refusal stood keeps it
+        sd_lib.import_sd_db()  # the gateway first, as for every sd_db import here
+        from sd_db import follow, hub  # noqa: PLC0415 - the copy main imported
+        hub.on_mismatch = None
+        try:
+            plugins = sd_lib.machine_config().get("plugins")
+        except sd_lib.ConfigError:  # unread: no root, so `attempt` names the refusal
+            plugins = None
+        roots = plugins if isinstance(plugins, list) and all(isinstance(p, str) for p in plugins) else []
+
+        def rerun(argv, env):
+            os.chdir(origin)
+            follow._exec(argv, env)
+        follow.attempt(mismatch, roots, rerun=rerun)
+    return handler
+
+
+def mismatch_handler(command: str, *, from_line: bool):
+    """`hub_follower` for a following verb run from the command line, else `None`.
+
+    Only a run from the command line re-runs `sys.argv`. A lane's own child
+    keeps the refusal: the lane's hub probe puts its entry back and follow
+    runs after.
+    """
+    if not from_line or command not in FOLLOWING_VERBS or os.environ.get(sd_lane.LANE_CHILD):
+        return None
+    try:
+        return hub_follower(os.getcwd())
+    except OSError:  # a removed cwd: a re-run could not start where this one did
+        return None
+
+
 def main(argv=None) -> int:
     args = parser().parse_args(argv)
+    # Set before the import that installs it.
+    sd_lib.on_mismatch = mismatch_handler(args.command, from_line=argv is None)
     try:
         sd_lib.enter_directory(args.chdir, error=Refusal)
     except Refusal as error:
