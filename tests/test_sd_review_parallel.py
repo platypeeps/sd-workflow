@@ -653,3 +653,49 @@ class AParallelReportIsVerified(ParallelFixture):
                     self.assertEqual((result["subject"]["base"], result["status"]), (head, status), result["findings"])
                     self.assertEqual(result["covers_from"], chain, "the verify pass lost its prior's chain")
                     self.assertEqual(result["reviewed_by"], ["codex", "second"])
+
+
+CODEX_AGY_THIRD = """
+bills:
+  first:  { cost: subscription }
+  second: { cost: subscription }
+  third:  { cost: subscription }
+
+providers:
+  codex:  { start: "codex exec", vendor: openai, bill: first, roles: [reviewer], reader: codex-json, env: [] }
+  agy:    { start: "agy", model: gemini-3.1-pro-high, vendor: google, bill: second, roles: [reviewer],
+            reader: agy-json, env: [] }
+  third:  { start: "third exec", vendor: thirdvendor, bill: third, roles: [reviewer], reader: codex-json, env: [] }
+
+roles:
+  author: []
+  reviewer: [codex, agy, third]
+"""
+
+
+class AnAgyExitThreeFreesItsSlot(ParallelFixture):
+    """sd:13054: agy exits 3 on a spent quota; it says why, and the next ready reader takes its slot."""
+
+    def test_the_next_ready_reader_answers_in_its_place(self) -> None:
+        (self.tool_bin / "agy").write_text("#!/usr/bin/env python3\nraise SystemExit('fixture must use FakeRunner')\n")
+        (self.tool_bin / "agy").chmod(0o700)
+        root = self.prepare(CODEX_AGY_THIRD, "codex@codex, agy@agy, third@third")
+        spent = sd_review.Completed(3, "", "Error: RESOURCE_EXHAUSTED (code 8): try again later\n")
+        result = self.review(root, FakeRunner({"agy": spent}))
+        self.assertEqual(result["reviewed_by"], ["codex", "third"], result["outcomes"])
+        self.assertEqual((result["requested_reviews"], result["completed_reviews"]), (2, 2))
+        self.assertEqual(result["status"], "clean")
+        agy = next(row for row in result["outcomes"] if row["backend"] == "agy")
+        self.assertEqual(agy["status"], sd_review.RATE_LIMITED)
+        self.assertTrue(agy["detail"].startswith("agy skipped (quota): stopped on its rate limit (exit 3)"), agy["detail"])
+        self.assertTrue(agy["detail"].endswith(": Error: RESOURCE_EXHAUSTED (code 8): try again later"), agy["detail"])
+
+    def test_an_exit_three_with_no_quota_word_still_frees_its_slot(self) -> None:
+        (self.tool_bin / "agy").write_text("#!/usr/bin/env python3\nraise SystemExit('fixture must use FakeRunner')\n")
+        (self.tool_bin / "agy").chmod(0o700)
+        root = self.prepare(CODEX_AGY_THIRD, "codex@codex, agy@agy, third@third")
+        result = self.review(root, FakeRunner({"agy": sd_review.Completed(3, "", "Error: model unavailable\n")}))
+        self.assertEqual(result["reviewed_by"], ["codex", "third"], result["outcomes"])
+        agy = next(row for row in result["outcomes"] if row["backend"] == "agy")
+        self.assertEqual(agy["status"], sd_review.UNAVAILABLE)
+        self.assertIn("(exit 3): Error: model unavailable", agy["detail"])
