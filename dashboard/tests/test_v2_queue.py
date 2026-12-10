@@ -2113,7 +2113,7 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         [select] = re.findall(r'<select id="hot-run-r1"[^>]*>.*?</select>', out["R"]["html"], re.S)
         self.assertIn('aria-label="Hotfix of bundle lead #7"', select)
         self.assertIn('<option value="off" selected>Off</option><option value="hot">Hot</option>', select)
-        self.assertRegex(select, r'<option value="super" disabled title="not available yet[^"]*">Super \(not available yet\)</option>')
+        self.assertRegex(select, r'<option value="super" disabled title="set by sd-ship hotfix pin --item N[^"]*">Super \(sd-ship hotfix pin\)</option>')
         self.assertEqual(out["R"]["superPosts"], 0, "Super wrote nothing")
         self.assertEqual([p[:2] for p in out["posts"]],
                          [["/api/items/7", {"hotfix": "hot", "revision": "c" * 64, "bundle": [7, 8]}]])
@@ -2137,7 +2137,7 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
                             " R.superPosts = OUT.posts.length; hot('hot'); await flush(); await flush();", answers=answers)
         [select] = re.findall(r'<select id="hot-entry-9-next"[^>]*>.*?</select>', out["R"]["html"], re.S)
         self.assertIn('aria-label="Hotfix of bundle lead #9"', select)
-        self.assertRegex(select, r'<option value="super" disabled title="not available yet[^"]*">Super \(not available yet\)</option>')
+        self.assertRegex(select, r'<option value="super" disabled title="set by sd-ship hotfix pin --item N[^"]*">Super \(sd-ship hotfix pin\)</option>')
         self.assertEqual(out["R"]["superPosts"], 0, "Super wrote nothing")
         self.assertEqual([p[:2] for p in out["posts"]],
                          [["/api/items/9", {"hotfix": "hot", "revision": "e" * 64, "bundle": [9, 4]}]])

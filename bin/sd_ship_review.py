@@ -401,6 +401,17 @@ def passing_lead(connection: Any, record: Any) -> bool:
     return isinstance(record, dict) and (record.get("status") in PASSING_LEAD_REVIEWS or lead_ruled(connection, record))
 
 
+def held_back(report: Any) -> list[dict]:
+    """sd:12672. Each finding of `report` that `sd-review` held back as advisory for repeating a rebutted or
+    ruled blocker (`HELD_NOTES`): a pass holding one rests on that ruling, which judged its tree alone."""
+    sd_lib.import_sd_db()
+    from sd_db.build_run import HELD_NOTES  # noqa: PLC0415
+
+    findings = report.get("findings") if isinstance(report, dict) else None
+    return [row for row in findings if isinstance(row, dict) and isinstance(row.get("summary"), str)
+            and row["summary"].rstrip().endswith(HELD_NOTES)] if isinstance(findings, list) else []
+
+
 def lead_review(connection: Any, root: pathlib.Path, repository: str, branch: str, head: str, base: str,
                 binding: dict | None, *, hot: bool = False) -> tuple[dict | None, str]:
     """sd:5988. The passing `sd-review --scope branch` pass recorded for `branch` that covers `head`, and why.
@@ -433,6 +444,8 @@ def lead_review(connection: Any, root: pathlib.Path, repository: str, branch: st
         return None, "it blocks, and a ruling answers not every blocker"
     if record.get("status") == "blocking":  # every blocker ruled (sd:11501): its rulings judged that tree alone
         record = {**record, "status": "ruled", "head_only": True}
+    elif record.get("held") != []:  # sd:12672: `sd-review` keeps each held-back repeat as `held`; none said is unknown
+        record = {**record, "head_only": True}
     if binding is None or not sd_lib.same_review_binding(record.get("binding"), binding):
         return None, "the review tools or policy changed since, or do not read"
     if record.get("copilot_automatic") is not False:
@@ -802,22 +815,38 @@ class SharedReview:
     def carry_of(self, reviewed: str, head: str, report: dict, blocked: bool) -> tuple[dict | None, list[str]]:
         """The carry from `reviewed` to `head`, and the files a ruled pass's blockers cite, or None.
 
-        A ruled pass keeps its narrow carry behind the cited files and the rulings' fence. A hotfix widens
+        A ruled pass keeps its narrow carry behind the cited files, the rulings' fence and a caller check
+        (`names_any`, sd:12672): the directory fence stops a caller beside the branch alone. A clean or
+        advisory pass that rests on a ruling (`ruled_rows`) is held the same way. A hotfix widens
         it too (sd:12869): the directory fence gives way to a caller check, so the merge must still leave
         every cited file alone and no file it changes may name one (`names_any`): such a caller can make
         a rebutted blocker reachable. The rulings' tests still run at `head` (`carried_clearance`), and
         Off lapses the carry (`drop_lapsed_hotfix_carry`)."""
         hot = self.hot()
         carried = carry_forward(self.root, reviewed, head, f"refs/remotes/origin/{self.state['base']}", hot=hot)
+        if carried is None:
+            return None, []
         # sd:13044: a carried row keeps the files the finding first ruled cited, which this report may drop.
-        cited = untouched_citations(self.root, {**report, "findings": [
-            *(report.get("findings") or []), *sd_ship_dispositions.kept_citations(self)]},
-            carried["from"], head) if carried and blocked else []
-        if carried is None or not (cited is None or (blocked and self.ruling_fenced(carried["from"], head))):
-            return carried, cited or []
+        ruled = {**report, "findings": [*(report.get("findings") or []), *sd_ship_dispositions.kept_citations(self)]} \
+            if blocked else {"findings": self.ruled_rows(report)}
+        if not ruled.get("findings"):
+            return carried, []
+        # sd:12672: the directory fence stops a caller beside the branch alone; one elsewhere is read by name.
+        cited = untouched_citations(self.root, ruled, carried["from"], head)
+        if cited is not None and not self.ruling_fenced(carried["from"], head) \
+                and not self.caller_brought(carried["from"], head, cited):
+            return carried, cited
         if not hot or cited is None or self.caller_brought(carried["from"], head, cited):
             return None, []
         return {**carried, "patch_id": None, "hotfix": True}, cited
+
+    def ruled_rows(self, report: dict) -> list[dict]:
+        """sd:12672. The findings a clean or advisory pass rests on a ruling for, as blockers: each one
+        `sd-review` held back as a rebutted repeat (`held_back`), and each row the last accepted
+        rebuttal of an earlier pass answered, as `carried` drops such a prior blocker unseen."""
+        last = sd_ship_dispositions.last_rebuttals(self)
+        answered = [row["raw_finding"] for row in (last[1] if last else []) if isinstance(row.get("raw_finding"), dict)]
+        return [dict(row, disposition="blocking") for row in (*held_back(report), *answered)]
 
     def caller_brought(self, reviewed: str, head: str, cited: list[str]) -> bool:
         """Whether a file `reviewed..head` changes names a cited file, at either head (`names_any`); a diff
@@ -904,10 +933,12 @@ class SharedReview:
         requested = getattr(self.args, "provider", None)
         return requested is None or report.get("reviewed_by") == [requested]
 
-    def check_review(self, head: str, *, refresh_adjudication: bool = False, run_gate: bool = False) -> dict | None:
+    def check_review(self, head: str, *, refresh_adjudication: bool = False, run_gate: bool = False,
+                     run_tests: bool | None = None) -> dict | None:
+        """`run_tests` defaults to `run_gate`: a read runs no test (sd:10893); False for tests just run."""
         report = self.review_inputs(head)
         if report["status"] == "blocking":
-            clearance = sd_ship_dispositions.accepted(self, head, run_tests=run_gate)  # a read runs no test (sd:10893)
+            clearance = sd_ship_dispositions.accepted(self, head, run_tests=run_gate if run_tests is None else run_tests)
             if (report.get("check") or {}).get("status") == GATE_NOT_RUN:
                 self.adjudicated_gate(head, run=run_gate)
             if not refresh_adjudication and self.state.get("review_clearance") != clearance:
@@ -1538,6 +1569,49 @@ class SharedReview:
             self.restart_review(head)
         # A resumed review is on the hub now; what follows treats it as any recorded pass (sd:3340).
         self.resume_held(head)
+        undo = self.lead_history_restored()
+        try:
+            self.review_stored_history(head)
+        finally:
+            undo()
+
+    def lead_history_restored(self) -> Callable[[], None]:
+        """sd:12722. Put the passes a lead pass set aside back, in memory, for a post-cap `--additional-review-for`.
+
+        The request aggregates the active history, and a lead pass reused at
+        the cap left none. Only the last set-aside, only a lead's (a restart's
+        heads may be unreachable), and only while no pass is active. Nothing
+        is saved here: the reservation of the requested pass is the one write
+        that moves the history, so a request refused before it leaves the
+        head's `review_skipped` clearance as it was. The returned undo puts
+        the stored shape back unless that reservation was saved, and saves it
+        again when a write in between (a preflight diagnostic) stored the
+        restored one.
+        """
+        superseded = list(self.state.get("superseded_reviews") or [])
+        passes = superseded[-1].get("passes") if superseded and isinstance(superseded[-1], dict) else None
+        if (getattr(self.args, "additional_review_for", None) is None or self.history.native(self.state)
+                or not isinstance(passes, list) or not passes or "lead_review_head" not in superseded[-1]
+                or self.history.spent(self.state) < AUTOMATIC_CODE_REVIEW_PASSES):
+            return lambda: None
+        keys = ("passes", "superseded_reviews", "review_skipped", "reviewed_head")
+        before, revision = {key: self.state.get(key, ABSENT) for key in keys}, self.revision
+        self.state.update(passes=list(passes), superseded_reviews=superseded[:-1], review_skipped=None,
+                          reviewed_head=None)
+
+        def undo() -> None:
+            if len(self.history.native(self.state)) > len(passes):
+                return  # the requested pass is reserved: the restored history is now the stored one
+            for key, value in before.items():
+                if value is ABSENT:
+                    self.state.pop(key, None)
+                else:
+                    self.state[key] = value
+            if self.revision != revision:
+                self.save()
+        return undo
+
+    def review_stored_history(self, head: str) -> None:
         passes = self.history.native(self.state)
         if not passes and (base := empty_branch_base(self.root, head)):
             print(f"sd-ship: {head[:12]} changes no file against {base[:12]}; local review skipped, no provider called",
@@ -1922,7 +1996,9 @@ class SharedReview:
             recorded, carried = sd_ship_dispositions.carry_rejections(self, head)
             if not recorded:
                 raise sd_ship_dispositions.blocking_refusal(self, head, report, message, carried)
-            self.blocking_reuse(head, head)  # sd:11974: the clearance a later prepare would reach
+            # sd:11974: the clearance a later prepare would reach; the carry ran its tests (sd:12738)
+            self.save(reviewed_head=head, review_clearance=self.check_review(
+                head, refresh_adjudication=True, run_gate=True, run_tests=False))
         self.check_review(head)
         if self.runtime.current_head(self.root) != head:
             raise Refusal("HEAD or checkout changed during local checks and review")

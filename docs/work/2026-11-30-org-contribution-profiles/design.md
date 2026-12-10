@@ -53,10 +53,12 @@ row. No new table, column or file kind.
    `-` read as `_`, as a setting key allows; a login that starts with
    a digit takes no preset. A preset that does not read, or that
    makes the merged policy invalid, refuses like an unread row.
-   Slice 1 limits a preset to `commit_convention`: the library reads
-   `ci`, `merge`, `mode`, `issues` and `review` from the row itself
-   (`repos.repo_ci`, `policy_merge`, `issues_policy`), so a preset of
-   them would split enqueue from the gate. sd:12018 widens it.
+   Slice 1 limited a preset to `commit_convention`. sd:12018 adds
+   `issues`, `issues_scope`, `merge_method`, `runtime_data` and
+   `test`: the library's readers of them take `repos.policy`, the row
+   over its preset. `ci`, `merge`, `mode` and `review` stay out: the
+   row's own text gives `repo.ci`, `runner_merge` and the baseline's
+   approvals, and merge permission is one setting per repository.
 2. **New keys**, each in `sd_repo_policy` with its validator:
    - `commit_convention.trailers`: a list of required trailer
      templates, `"Ref: {jira}"` or `"Signed-off-by: {author}"`.
@@ -109,9 +111,12 @@ behaviour silently).
 | Enqueue check: types | none before push | docs: in a doc-only org | refused, names allowed types | test_an_owner_preset_refuses_a_type_it_does_not_list |
 | Enqueue check: trailers | none before push | Ref or DCO line missing | refused, names the template | test_a_trailer_template_is_required_in_the_trailer_block |
 | Enqueue check: attribution | none before push | Co-Authored-By under none | refused, names the line | test_attribution_none_refuses_a_co_author_or_generated_line |
-| Prepare: bot order | review requests | a bot never answers | entry holds, names the bot | test_bot_order_waits_in_order |
-| Prepare: fork | push to fork, cross PR | fork missing | refused before push; names fork | test_fork_push_needs_fork |
-| Prepare: issue_first | none | no github ref on item | refused before PR | test_issue_first_needs_ref |
+| Merge: bot order | none | a bot never reviews the head | holds, names the bot | test_bot_order_waits_in_order |
+| Prepare: fork remote | none | no remote, or several, names a pushable fork | refused before review and push | test_via_fork_pushes_to_the_fork_and_opens_the_pull_request_across |
+| Prepare: fork push | fork branch | create lost after push | rerun finds the PR by fork:branch | test_via_fork_pushes_to_the_fork_and_opens_the_pull_request_across |
+| Enqueue: fork | none | via: fork, the lane pushes to origin | refused before push | test_a_contribution_policy_refuses_before_the_lane_pushes |
+| Prepare: issue_first | none | no github ref on item | refused before push | test_issue_first_needs_ref |
+| Prepare: pr_template | none | heading missing, or template not committed | refused before push | test_pr_template_headings_are_kept_and_fork_is_refused |
 | Merge: cla | none | CLA check red or absent | holds; never reads absent as green | test_cla_absent_is_not_green |
 | Detect | none (prints only) | unreadable or odd config | names the file, proposes nothing for it | test_detect_reads_commitlint_types |
 | Preset edit mid-lane | setting row | entry checked under old preset | merge re-reads the effective policy | test_merge_rereads_policy |
@@ -123,8 +128,10 @@ behaviour silently).
    policy, `trailers`, `attribution`, an example org preset in
    the tests. Leaves every machine working: no owner row exists until
    the operator writes one.
-2. **Review order and contribution** (pack): `bot_order`,
-   `contribution`, their `sd-ship prepare` and merge checks: sd:12016.
+2. **Review order and contribution** (pack, sd:12016): `bot_order`,
+   `contribution`, their `sd-ship prepare` and merge checks. Fork
+   push is sd:12074: prepare pushes to the one remote naming a fork
+   the token may push to; the lane still refuses `via: fork`.
 3. **Detect** (pack): `sd repo detect`: sd:12017.
 4. **Prose** (system): the CLAUDE.md lines the keys replace, under
    sd:11282.

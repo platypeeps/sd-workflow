@@ -34,6 +34,7 @@ import sd_local_gate
 import sd_ship_body
 import sd_ship_dispositions as sd_ship_dispositions
 import sd_ship_hold
+import sd_ship_hotfix
 import sd_ship_jenkins
 import sd_ship_squash
 from sd_ship_bindings import binding_manifest, review_binding
@@ -44,6 +45,7 @@ from sd_ship_history import timeout_evidence as timeout_evidence
 from sd_ship_history import validate_additional_requests as validate_additional_requests
 from sd_ship_item import ItemIdentity
 from sd_ship_remote import (
+    CLASSIC_UNSEEN,
     COPILOT_REQUEST_REFUSED,
     GitHub,
     Refusal,
@@ -533,11 +535,32 @@ def commit_paths(root: pathlib.Path, args) -> None:
     run(root, ["git", "--literal-pathspecs", "commit", "--only", "--file=-", "--", *paths], input=message)
 
 
+#: The review decisions GitHub gives a pull request whose merge still awaits an approval (sd:12751).
+AWAITING_REVIEW = ("REVIEW_REQUIRED", "CHANGES_REQUESTED")
+
+
 def required_approvals(protection: dict | None) -> int:
     """The approving reviews the base's protection requires, 0 when it names none (sd:12011)."""
     reviews = protection.get("required_pull_request_reviews") if isinstance(protection, dict) else None
     count = reviews.get("required_approving_review_count") if isinstance(reviews, dict) else None
     return count if type(count) is int and count > 0 else 0
+
+
+def github_review_rule(protection: dict | None) -> tuple[int, str, bool] | None:
+    """The approvals GitHub's own protection requires, its name, and whether the count was read; None for no
+    rule. Classic protection a push-only token cannot read hides its count: one at least (sd:12751)."""
+    required = required_approvals(protection)
+    if required:
+        return required, "GitHub's branch protection", True
+    if isinstance(protection, dict) and protection.get("source") == CLASSIC_UNSEEN:
+        return 1, "GitHub's branch protection, unseen by this token,", False
+    return None
+
+
+def approval_due(decision: object, rule: tuple[int, str, bool]) -> bool:
+    """Whether GitHub's review `decision` leaves an approval due under `rule`. A hidden rule is due only on a
+    decision that says so: none, or another word, is no review rule GitHub enforces (sd:12751)."""
+    return decision != "APPROVED" and (rule[2] or decision in AWAITING_REVIEW)
 
 
 def requested_reviewers(pull: dict) -> list[str]:
@@ -742,6 +765,16 @@ def settled_followups(connection: sqlite3.Connection, item: int) -> set[int]:
         if sd_lane.lane_note(row[1], row[2])}
 
 
+def bot_order_hold(policy, order: list, reviews: list, head: str) -> None:
+    """Refuse while a bot in the policy's order has not reviewed `head`: each reviews before any human counts."""
+    waiting = policy.pending_bot(order, reviews, head)
+    if waiting:
+        raise Refusal(f"this repository's policy waits on {waiting} to review {head[:12]}, in the order "
+                      f"{', '.join(order)}", code="bot_review_pending", boundary="ci",
+                      state="retryable_failure",
+                      next_action=f"Wait for {waiting} to review this head, then retry merge.")
+
+
 class Ship(SharedReview):
     #: True while a prepare publishes a pending claim (`claimed`, sd:9268).
     publishing = False
@@ -784,6 +817,9 @@ class Ship(SharedReview):
     #: `branch` except for a merge that ships the item's receipt branch from
     #: another checkout (sd:2037).
     checkout_branch: str | None = None
+    #: `head_repo`'s answer, read once a run. A class default, as the no-item path
+    #: returns from `__init__` before any instance field is set (sd:12074 review).
+    _head_repo: tuple[str, str] | None = None
 
     def __init__(self, root: pathlib.Path, connection, database: pathlib.Path, args):
         from sd_db import ship
@@ -862,7 +898,7 @@ class Ship(SharedReview):
         """
         if self.branch == self.checkout_branch:
             return current_head(self.root)
-        git(self.root, "fetch", "--no-tags", "origin", f"refs/heads/{self.branch}")
+        git(self.root, "fetch", "--no-tags", self.head_target(), f"refs/heads/{self.branch}")
         return git(self.root, "rev-parse", "FETCH_HEAD")
 
     def acceptance(self) -> dict | None:
@@ -1356,12 +1392,99 @@ class Ship(SharedReview):
             return self.state["body"], "state"
         return default, "default"
 
+    def head_repo(self) -> tuple[str, str]:
+        """Where the branch is pushed, leased and fetched, and the GitHub repository that is (sd:12074).
+
+        `origin` and this repository, or under the policy's `contribution.via: fork` the validated push URL
+        of the one other remote that names a fork of this repository the token may push to: the URL, not
+        the remote's name, as a name reaches every push URL and a fetch URL nobody checked. The pull
+        request still opens here, from `owner:branch`.
+        """
+        if self._head_repo is None:
+            via = ((self.declared_policy() or {}).get("contribution") or {}).get("via")
+            self._head_repo = self.fork_remote() if via == "fork" else ("origin", self.repository)
+        return self._head_repo
+
+    def head_target(self) -> str:
+        """What git is given to push, lease and fetch the branch: `origin`, or the fork's checked URL.
+
+        The URL is checked against git's rewrite rules now, at each use: a rule added since discovery,
+        minutes of review ago, would send it elsewhere (sd:12074 review).
+        """
+        target = self.head_repo()[0]
+        if target != "origin":
+            self.refuse_rewritten(target)
+        return target
+
+    def refuse_rewritten(self, url: str) -> None:
+        """Refuse `url` when a `url.<base>.insteadOf` or `pushInsteadOf` rule would send it elsewhere.
+
+        Git applies both to a URL it is handed, by prefix, and `pushInsteadOf` even where the remote's
+        explicit push URL was exempt: the repository reached would not be the one GitHub answered for.
+        A rules read that fails refuses too: unread rules are not no rules.
+        """
+        # Every setting, filtered here: `--list` exits 0 with no rule, where `--get-regexp` exits 1 as a failure does.
+        read = sd_lib.git_output(["config", "-z", "--list"], self.root)
+        if read is None:
+            raise Refusal("git's URL rewrite rules were not read, so where a push to the fork goes is unknown; "
+                          "nothing was pushed", code="fork_remote", boundary="runtime",
+                          state="retryable_failure", next_action="Check `git config --list`, then prepare again.")
+        rules = [rule for rule in (entry.partition("\n") for entry in read.split("\0") if entry)
+                 if re.fullmatch(r"url\..*\.(insteadof|pushinsteadof)", rule[0], re.DOTALL)]
+        # An empty prefix counts: git matches it against every URL (sd:12074 review round 3).
+        hit = [key for key, _, prefix in rules if url.startswith(prefix)]
+        if hit:
+            raise Refusal(f"git would rewrite the fork's URL {url} ({', '.join(hit)}), so the push would not reach "
+                          "the repository GitHub answered for; nothing was pushed", code="fork_remote",
+                          boundary="policy", state="operator_decision",
+                          next_action="Remove the rule, or give the fork's remote one push URL no rule rewrites, "
+                                      "then prepare again.")
+
+    def fork_remote(self) -> tuple[str, str]:
+        """The push URL and repository of the one remote that is a fork of this one the token may push to.
+
+        A remote with more than one push URL is none: git pushes to each, and only one was checked.
+        """
+        found, unread = [], []
+        for name in git(self.root, "remote").split():
+            urls = git(self.root, "remote", "get-url", "--push", "--all", name).split()
+            try:
+                named = slug(urls[0]) if len(urls) == 1 else ""
+            except Refusal:  # not a github.com repository
+                continue
+            if not named:
+                continue
+            if name == "origin" or named == self.repository:
+                continue
+            try:
+                answer = self.api.api(f"repos/{named}")
+            except Refusal:
+                unread.append(name)
+                continue
+            answer = answer if isinstance(answer, dict) else {}
+            parent, rights = answer.get("parent"), answer.get("permissions")
+            if answer.get("fork") is True and isinstance(parent, dict) and isinstance(rights, dict) \
+                    and str(parent.get("full_name") or "").lower() == self.repository and rights.get("push") is True:
+                found.append((name, urls[0], named))
+        if len(found) != 1:
+            why = (f"{len(found)} remotes name a fork of {self.repository} you may push to: "
+                   f"{', '.join(name for name, _, _ in found)}" if found
+                   else f"no git remote names a fork of {self.repository} you may push to")
+            raise Refusal(f"this repository's policy says to contribute from a fork, and {why}"
+                          f"{'; GitHub did not answer for ' + ', '.join(unread) if unread else ''}; "
+                          "nothing was pushed", code="fork_remote", boundary="policy", state="operator_decision",
+                          next_action=f"Fork {self.repository} on GitHub, keep one git remote for it, "
+                                      "with one push URL (git remote add fork <url>), then prepare again.")
+        self.refuse_rewritten(found[0][1])  # before the review; `head_target` reads the rules again at each use
+        return found[0][1], found[0][2]
+
     def open_pull_number(self) -> int | None:
-        """The one open pull request from this branch of this repository, or None."""
-        pulls = self.api.pages(f"{self.api.prefix}/pulls?state=open&head={quote_branch(self.repository, self.branch)}")
+        """The one open pull request from this branch of the head repository, or None."""
+        fork = self.head_repo()[1]
+        pulls = self.api.pages(f"{self.api.prefix}/pulls?state=all&head={quote_branch(fork, self.branch)}")
         numbers = [pull.get("number") for pull in pulls
                    if pull.get("state") == "open" and pull.get("head", {}).get("ref") == self.branch
-                   and str(pull.get("head", {}).get("repo", {}).get("full_name", "")).lower() == self.repository]
+                   and str(pull.get("head", {}).get("repo", {}).get("full_name", "")).lower() == fork]
         return numbers[0] if len(numbers) == 1 and type(numbers[0]) is int else None
 
     def publication_claim(self) -> tuple[str, bool, dict | None, bool]:
@@ -2085,6 +2208,8 @@ class Ship(SharedReview):
         blocker open (`lane_blockers_ruled`). The passes go under `superseded_reviews` and
         still count against the cap, as a restart's do. The same head, or a
         lead pass the lane's history already passed, leaves the history alone.
+        At the cap, `lead_history_restored` puts them back for an explicit
+        `--additional-review-for` (sd:12722).
         """
         passes = self.history.native(self.state)
         if not passes or self.history.requires_continuation(self.state):
@@ -2352,7 +2477,11 @@ class Ship(SharedReview):
         commit_paths(self.root, self.args)
         head = current_head(self.root)
         self.refuse_unruled_lead(head)  # before a catch-up moves the head it blocked (sd:12331)
-        self.additional_request(head, list(self.state.get("passes") or []))
+        undo = self.lead_history_restored()  # in memory only: a refused request leaves the clearance (sd:12722)
+        try:
+            self.additional_request(head, list(self.state.get("passes") or []))
+        finally:
+            undo()
         metadata = self.api.api(self.api.prefix)
         base = self.base_branch(metadata)
         if not base or self.branch in (base, metadata.get("default_branch")):
@@ -2381,6 +2510,7 @@ class Ship(SharedReview):
         if not title or re.match(r"(?i)wip\b", title):
             raise Refusal("provide a final --title; wip titles never reach the default branch")
         body, deliver, claim, local_work = self.publication_claim()
+        self.contribution_hold(body, head)
         if self.args.deliver:
             self.refuse_design_delivery(base, head)
         mode = self.resolve_mode()
@@ -2465,11 +2595,14 @@ class Ship(SharedReview):
             if self.planning_artifacts(f"origin/{base}", head):
                 raise Refusal("guest destination cannot receive local planning artifacts")
         self.check_review(head)
+        if head != pushed_from:  # a rebase can bring in a new template; check the head it pushes (sd:12012)
+            self.contribution_hold(body, head)
         if current_head(self.root) != head:
             raise Refusal("HEAD moved before push")
         lease = self.lease(head, pushed_from) if rebase else []
         self.save(phase="push_dispatch", head=head, **self.opened_at(head))
-        git(self.root, "push", *lease, "origin", f"{head}:refs/heads/{self.branch}")
+        fork = self.head_repo()[1]
+        git(self.root, "push", *lease, self.head_target(), f"{head}:refs/heads/{self.branch}")
         if current_head(self.root) != head:
             raise Refusal("HEAD moved during push; remote still contains only the reviewed commit")
         # Only an open pull request binds. A merged or closed one that once
@@ -2477,9 +2610,9 @@ class Ship(SharedReview):
         # every later push as a changed head (sd:2656).
         def matching(state: str) -> list[dict]:
             pulls = self.api.pages(f"{self.api.prefix}/pulls?state={state}"
-                                   f"&head={quote_branch(self.repository, self.branch)}&base={base}")
+                                   f"&head={quote_branch(fork, self.branch)}&base={base}")
             return [pull for pull in pulls if pull.get("head", {}).get("ref") == self.branch
-                    and str(pull.get("head", {}).get("repo", {}).get("full_name", "")).lower() == self.repository
+                    and str(pull.get("head", {}).get("repo", {}).get("full_name", "")).lower() == fork
                     and pull.get("base", {}).get("ref") == base]
 
         candidates = matching("open")
@@ -2497,7 +2630,9 @@ class Ship(SharedReview):
             self.save(create_dispatched=True, phase="create_dispatch")
             try:
                 pull = self.api.api(f"{self.api.prefix}/pulls", method="POST",
-                                    body={"title": title, "body": body, "head": self.branch, "base": base,
+                                    body={"title": title, "body": body, "base": base,
+                                          "head": self.branch if fork == self.repository
+                                          else f"{fork.split('/')[0]}:{self.branch}",
                                           "draft": False})
             except Refusal:
                 # A refused retry (422) or a lost answer: the one GitHub holds, if any.
@@ -2511,6 +2646,7 @@ class Ship(SharedReview):
         if type(number) is not int or number <= 0:
             raise Refusal("GitHub did not return a pull-request number")
         pull = self.pushed_pull(number, head)
+        self.published_body_hold(number, head, pull)  # the body in force, read after the push (sd:12016 review)
         reference = {"number": number, "repository": self.repository, "base": base,
                      "url": f"https://github.com/{self.repository}/pull/{number}"}
         if str(pull.get("html_url", "")).lower() != reference["url"]:
@@ -3626,7 +3762,8 @@ class Ship(SharedReview):
         A rebase rewrites the pushed branch, so the push replaces it; the lease refuses anything pushed
         between this read and the push, and a remote head this checkout never held refuses here.
         """
-        listed = git(self.root, "ls-remote", "origin", f"refs/heads/{self.branch}").split()
+        name = self.head_target()
+        listed = git(self.root, "ls-remote", name, f"refs/heads/{self.branch}").split()
         remote = listed[0] if listed else ""
         # Each reviewed head was this checkout's, a review `--restart-review` set aside too.
         reviews = [self.state] + list(self.state.get("superseded_reviews") or [])
@@ -3634,10 +3771,11 @@ class Ship(SharedReview):
             str(entry.get("head")) for review in reviews for entry in review.get("passes") or []}
         # A commit this clone lacks is someone else's push, never an ancestor.
         if remote and remote not in known and not sd_ship_squash.reaches(self.root, remote, before):
-            raise Refusal(f"origin/{self.branch} is at {remote[:12]}, which this checkout never held; "
+            where = f"{'origin' if name == 'origin' else self.head_repo()[1]}/{self.branch}"
+            raise Refusal(f"{where} is at {remote[:12]}, which this checkout never held; "
                           "a rebase push would drop it", code="head_moved", boundary="input",
                           state="operator_decision",
-                          next_action=f"Fetch origin/{self.branch}, bring its commits in, then run prepare again.")
+                          next_action=f"Fetch {where}, bring its commits in, then run prepare again.")
         return [f"--force-with-lease=refs/heads/{self.branch}:{remote}"]
 
     def merge_rules(self, base: str, number: int, head: str, protection: dict) -> None:
@@ -3671,6 +3809,17 @@ class Ship(SharedReview):
                           next_action="Wait for the window to end, or lift it with `sd-db repo freeze <path> off`, "
                                       "then retry merge.")
 
+    def cla_hold(self, policy, held: dict, head: str) -> None:
+        """Refuse a merge whose policy requires a CLA check that has not passed on `head`: no record is no pass."""
+        if not (held.get("contribution") or {}).get("cla"):
+            return
+        runs, statuses = self.api.check_records(head)
+        if not policy.cla_passed(runs, statuses, head):
+            raise Refusal(f"this repository's policy requires a passing CLA check on {head[:12]}, and none "
+                          f"of {', '.join(policy.CLA_CHECKS)} passed there", code="cla_pending",
+                          boundary="ci", state="retryable_failure",
+                          next_action="Sign the CLA or wait for its check on this head, then retry merge.")
+
     def policy_hold(self, number: int, head: str, protection: dict | None = None) -> None:
         """Refuse what the repository's `policy` declaration, or GitHub's own protection, does not allow at merge
         time (sd:6715).
@@ -3682,31 +3831,38 @@ class Ship(SharedReview):
         (sd:12011). GitHub's own rule is its `reviewDecision`, not an exact-head count: it keeps an approval past
         a push that leaves the diff unchanged, even under stale-review dismissal (lane review of build/sd-2988).
         The refusal reads `waits on review`, and names the reviewers GitHub requested on the pull request, the
-        CODEOWNERS of the change, or that it requested none.
+        CODEOWNERS of the change, or that it requested none. Classic protection a push-only token cannot read
+        hides its count, so its review decision alone says whether an approval is due (sd:12751).
         """
         policy = sd_lib.sibling("sd_repo_policy", "sd_repo_policy.py")
         held = policy.effective(self.declared_policy())
-        declared, required = held["review"].get("human") or 0, required_approvals(protection)
-        if not (declared or required):
+        self.published_body_hold(number, head)  # an edit on GitHub since prepare (sd:12016 review)
+        self.cla_hold(policy, held, head)
+        order = held["review"].get("bot_order") or []
+        declared, github = held["review"].get("human") or 0, github_review_rule(protection)
+        if not (declared or github or order):
             return
         reviews = self.api.pages(f"{self.api.prefix}/pulls/{number}/reviews")
+        bot_order_hold(policy, order, reviews, head)
+        if not (declared or github):
+            return
         approved = policy.approvals(reviews, head)
         decided = ""
         if declared > len(approved):
             rule, need = "this repository's policy", declared
             named = [str(name) for name in held["review"].get("reviewers") or []]
         else:
-            if not required:
+            if not github:
                 return
             # GitHub decides its own rule: it keeps an approval of an earlier commit while the diff is unchanged,
             # and marks one it dismissed DISMISSED, so the live approvals of any commit are what it counts.
             decision = readiness_read(self.api, number).get("reviewDecision")
-            if decision == "APPROVED":
+            if not approval_due(decision, github):
                 return
             approved = policy.approvals(
                 [{**review, "commit_id": head} for review in reviews if isinstance(review, dict)], head)
-            rule, need, named = "GitHub's branch protection", required, []
-            decided = f" (GitHub's review decision is {decision})"
+            need, rule, _ = github
+            named, decided = [], f" (GitHub's review decision is {decision})"
         # The names ride the answer as `reviewers`, so the lane entry and Queue name them (sd:12463).
         named = named or requested_reviewers(self.api.pull(number))
         who = ", ".join(named) or \
@@ -3716,6 +3872,53 @@ class Ship(SharedReview):
                       f"{decided}",
                       code="approval_required", state="operator_decision", details={"reviewers": named},
                       next_action=f"Ask {who} to approve the pull request at this head, then retry merge.")
+
+    def contribution_hold(self, body: str, head: str) -> None:
+        """Refuse, before any push, what the policy's `contribution` does not allow (sd:12016).
+
+        `sd_ship_body.refuse_contribution` decides, as lane enqueue and retry do before their push. The item's
+        ref is read now; the template is the one committed at `head`, not the working tree, so an uncommitted
+        or ignored file counts as none. An open pull request keeps the body GitHub shows until someone edits
+        it, as prepare never rewrites it: that body must meet the template too.
+        """
+        held = (self.declared_policy() or {}).get("contribution") or {}
+        if not held:
+            return
+        self.head_repo()  # a fork policy with no fork to push to refuses here, before the review (sd:12074)
+        row = None if self.args.no_item else self.connection.execute(
+            "SELECT external_id FROM item WHERE id = ?", (self.args.item,)).fetchone()
+        bodies = {"the pull-request body": body}
+        if held.get("pr_template"):
+            pull = self.state.get("pull_request") or self.state.get("opened_pull_request") or {}
+            number = pull.get("number") if type(pull.get("number")) is int else self.open_pull_number()
+            if number is not None:
+                bodies[f"pull request #{number}'s body on GitHub"] = str(
+                    self.api.pull(number).get("body") or "").replace("\r\n", "\n")
+        sd_ship_body.refuse_contribution(held, self.repository, str((row or [None])[0] or ""),
+                                         lambda path: sd_lib.git_show(self.root, f"{head}:{path}"), bodies)
+
+    def published_body_hold(self, number: int, head: str, pull: dict | None = None) -> None:
+        """Refuse a pull request whose body on GitHub lacks a heading of the policy's `pr_template` (sd:12016).
+
+        The body in force is the one GitHub holds, which anyone can edit: `contribution_hold` reads it before
+        the push, minutes of review earlier. This reads it once the pull request shows the pushed head, before
+        prepare records it ready, and again at merge, before the gate and after it. The template is the one
+        committed at `head`; one that does not read refuses, as its headings are unknown.
+        """
+        template = ((self.declared_policy() or {}).get("contribution") or {}).get("pr_template")
+        if not template:
+            return
+        text = sd_lib.git_show(self.root, f"{head}:{template}")
+        body = str((pull if pull is not None else self.api.pull(number)).get("body") or "")
+        missing = None if text is None else sd_ship_body.missing_headings(text, body.replace("\r\n", "\n"))
+        if missing is None or missing:
+            why = (f"the policy's pr_template {template} is not committed at {head[:12]}" if missing is None
+                   else f"pull request #{number}'s body on GitHub lacks the heading(s) of {template}: "
+                        f"{', '.join(missing)}")
+            raise Refusal(f"{why}; the pull request is not ready", code="pr_template", boundary="policy",
+                          state="operator_decision",
+                          next_action=f"Edit pull request #{number}'s body on GitHub to hold each heading, "
+                                      "then run the command again.")
 
     def jenkins_ci(self) -> dict | None:
         """The policy's `ci` when it names Jenkins, else None (sd:6880)."""
@@ -3809,6 +4012,54 @@ class Ship(SharedReview):
         return self.result("ready_to_send", merged=False, observed_only=True, verified=False,
                            remote_state=pull.get("state"), receipt=self.receipt_view())
 
+    def drop_closed(self) -> bool:
+        """Drop an idle old-shape item receipt once every pull request from its branch is closed for good (sd:12323).
+
+        Clean break 2 deletes the readers such a receipt needs. Reconcile
+        runs this under the ship lock on its writer; observe stays read-only
+        (triage 2026-12-07). It acts on this call's own GitHub reads, never a
+        stored one: a reading kept for the nightly prune let a reopened pull
+        request lose its receipt. The receipt sat `STALE_KEY_AGE`, and every
+        pull request from the branch, the receipt's own and any replacement
+        that would bind it at its next prepare (`matching("open")`), reads
+        closed, unmerged, by a `closed_at` older than that: any one open,
+        merged, closed since or of no readable time keeps it, as one may
+        still reopen. A merged one is reconcile's to record, and a no-item
+        record is not a receipt.
+        """
+        sd_lib.import_sd_db()  # main() resolved it already; this keeps the gateway's order visible here
+        from sd_db import retention
+
+        # Only the `reconcile` verb drops: prepare and merge call `reconcile()` to record a merge, and a
+        # merge dispatched or a train joined is in flight (review of build/sd-3206, bin/sd-ship:3876).
+        if (self.args.command != "reconcile" or self.state.get("phase") in ("merged", "merge_dispatch")
+                or self.state.get("train_commit")):
+            return False
+        reference = self.state.get("pull_request") or self.state.get("opened_pull_request")
+        if not reference or not self.key.startswith("ship:") or not self.store.old_shape(self.state):
+            return False
+        cutoff = datetime.now(timezone.utc) - retention.STALE_KEY_AGE
+
+        def gone(pull: object) -> bool:
+            if not isinstance(pull, dict) or pull.get("state") != "closed" or pull.get("merged") \
+                    or pull.get("merged_at") is not None:
+                return False
+            closed_at = pull.get("closed_at")
+            try:
+                closed = datetime.fromisoformat(closed_at.replace("Z", "+00:00")) if isinstance(closed_at, str) else None
+            except ValueError:
+                return False
+            return closed is not None and closed.tzinfo is not None and closed < cutoff
+
+        pull = self.api.pull(reference["number"])
+        if str(pull.get("html_url", "")).lower() != reference["url"] or not gone(pull):
+            return False
+        # Every state, not only open: a replacement closed this month can still reopen (triage 2026-12-07).
+        pulls = self.api.pages(f"{self.api.prefix}/pulls?state=all&head={quote_branch(self.repository, self.branch)}")
+        if not all(gone(other) for other in pulls):
+            return False
+        return self.store.drop_idle(self.connection, self.key, self.revision, before=cutoff.isoformat(timespec="seconds"))
+
     def observe_command(self) -> str:
         """The command that prints this identity's ship receipt."""
         selector = f"--no-item --review-id {self.args.review_id}" if self.args.no_item else f"--item {self.args.item}"
@@ -3853,6 +4104,8 @@ class Ship(SharedReview):
         return reference, pull, commit
 
     def reconcile(self) -> dict:
+        if self.drop_closed():
+            return self.result("dropped", merged=False, receipt=self.receipt_view())
         reference, pull, commit = self.merged_pull()
         # The merged pull request's own base decides (`merged_pull` checked it is the prepared one): a policy
         # changed since the merge must not strand its delivery (sd:12894).
@@ -4380,6 +4633,13 @@ def parser():
     body.add_argument("--pr", type=int, metavar="N",
                       help="lint pull request N: without --body-file its live body is read")
     body.add_argument("--json", action="store_true")
+    hotfix = commands.add_parser("hotfix", help="the super-hotfix's hub pin (sd:12912)")
+    pinning = hotfix.add_subparsers(dest="verb", required=True).add_parser(
+        "pin", help="in the item's worktree: check the head's branch review and gate, pin the hub's pack to the "
+                    "head through repo-sync.sh refresh --to, then mark the item super")
+    pinning.add_argument("--item", type=int, required=True, help="the open item the branch delivers")
+    pinning.add_argument("--database", type=pathlib.Path, help="the workflow database (default: this machine's)")
+    pinning.set_defaults(json=True)  # it answers in JSON alone
     for name in ("prepare", "merge", "reconcile", "observe"):
         action = commands.add_parser(name)
         identity_flags(action, closes=name == "prepare")
@@ -4707,7 +4967,8 @@ def unmanaged_command(root: pathlib.Path, connection, args, store) -> dict:
         # itself and stopped before its note already wrote the method nowhere else, so `unknown` loses nothing.
         return merged_result(connection, args.item, api, pull["number"], "unknown", pull["merge_commit_sha"], None)
     method = declared_merge_method(declarations, path,
-                                   lambda value: repos.set_declaration(connection, path, "policy", value), api)
+                                   lambda value: repos.set_declaration(connection, path, "policy", value), api,
+                                   preset=repos.owner_preset(connection, path))
     ready = readiness(api, pull["number"], head, method)
     refuse_unready(ready)
     if args.command == "prepare":
@@ -4716,8 +4977,10 @@ def unmanaged_command(root: pathlib.Path, connection, args, store) -> dict:
     return merged_result(connection, args.item, api, pull["number"], method, send_merge(api, ready, method), ready)
 
 
-def declared_merge_method(declarations: dict, path: str, declare=None, api: GitHub | None = None) -> str:
-    """The `policy` declaration's `merge_method`, else one GitHub allows, declared through `declare` (sd:11360).
+def declared_merge_method(declarations: dict, path: str, declare=None, api: GitHub | None = None,
+                          preset: dict | None = None) -> str:
+    """The `policy` declaration's `merge_method`, else its owner `preset`'s (sd:12018), else one GitHub allows,
+    declared through `declare` (sd:11360). A preset's method is read, never copied into the row.
 
     One allowed method is declared; of several, the first of squash, rebase, merge. A declared method is kept,
     so a later change on GitHub refuses as `merge_method_not_allowed`. None allowed, or an unread answer,
@@ -4725,8 +4988,9 @@ def declared_merge_method(declarations: dict, path: str, declare=None, api: GitH
     """
     held = declarations.get("policy")
     policy: dict = held if isinstance(held, dict) else {}
-    if policy.get("merge_method") in ALLOW_FIELD:
-        return policy["merge_method"]
+    for held in (policy, preset or {}):
+        if held.get("merge_method") in ALLOW_FIELD:
+            return held["merge_method"]
     metadata = api.api(api.prefix) if api is not None and declare is not None else None
     allowed = [method for method, field in ALLOW_FIELD.items()
                if isinstance(metadata, dict) and metadata.get(field) is True]
@@ -4899,6 +5163,8 @@ def main(argv=None) -> int:
         print(json.dumps(failure(args.command, Refusal(f"install matching sd_db: {error}", code="library_incompatible",
                          boundary="runtime", state="operator_decision", next_action="Install the matching sd_db library, then retry."))))
         return 3
+    if args.command == "hotfix":
+        return hotfix_command(args, Patient, connect, default_path, (WorkflowError, SdDbError))
     try:
         root = sd_lib.repo_root(None)
         unmanaged = github_only(root, args)
@@ -4917,6 +5183,22 @@ def main(argv=None) -> int:
         if is_hub_fault(error, BUILD_FAULTS):
             hand_over_gate()
     print(json.dumps(result, indent=2, sort_keys=True) if args.json else result)
+    return 0 if result["ok"] else 3
+
+
+def hotfix_command(args, patient, connect, default_path, faults: tuple) -> int:
+    """`sd-ship hotfix pin` (sd:12912): the prerequisites, the hub pin and the super mark, as JSON."""
+    try:
+        database = args.database or default_path()
+        connection = patient(connect(database, write=True))
+        try:
+            result = sd_ship_hotfix.pin(connection, args.item, database)
+        finally:
+            connection.close()
+    except (Refusal, *faults, sd_lib.ConfigError, OSError, sqlite3.Error, ValueError,
+            subprocess.SubprocessError) as error:
+        result = failure(args.command, error)
+    print(json.dumps(result, indent=2, sort_keys=True))
     return 0 if result["ok"] else 3
 
 
