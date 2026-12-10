@@ -2206,7 +2206,8 @@ def adjudicated_check(root: pathlib.Path, head: str, base: str | None, database:
     """
     import sd_gate_run  # noqa: PLC0415 -- only a prepare that clears adjudicated findings runs a gate here
 
-    if provider := sd_lib.remote_ci(root):  # sd:13214: the pull request's checks gate this head
+    if not base and (provider := sd_lib.remote_ci(root)):  # sd:13214: the pull request's checks gate this head;
+        # a `base` asks for the local gate's own run, as `--gate-check` does in sd-review
         check = sd_lib.skipped_gate(provider)
         print(f"sd-ship: {check['summary']}", file=sys.stderr)
         return check
