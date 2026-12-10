@@ -122,7 +122,7 @@ addEventListener('DOMContentLoaded', () => {
   const nudgeable = o => !o.url ? 'not filed on GitHub' : o.lane !== 'awaiting_them' ? 'the next step is yours, not theirs' : true;
   const nudgeText = o => `Hi, a friendly nudge on this ${isIssue(o) ? 'issue' : 'pull request'}. Is there anything I can change or add to help it along?`;
   const nudgeDraft = r => DRAFTS.has(r.key) ? html`<section class="nudge" aria-labelledby="nudge-h"><h3 id="nudge-h">Nudge draft</h3>
-      <textarea class="cap-in" id="nudge-text" rows="5" maxlength="4000" aria-describedby="nudge-why">${DRAFTS.get(r.key)}</textarea>
+      <textarea class="cap-in" id="nudge-text" rows="5" maxlength="4000" aria-describedby="nudge-why">\n${DRAFTS.get(r.key)}</textarea>
       <p class="why" id="nudge-why">Nothing is posted until Post nudge, which asks first and names ${r.url}.</p></section>` : '';
   function registerCommands() {
     C.register(

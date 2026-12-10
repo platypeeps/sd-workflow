@@ -1611,14 +1611,10 @@ def _write_marker(repo: str) -> None:
 
 
 def _journal_path(connection: sqlite3.Connection, repo: str) -> Path:
-    """The journal is named by a hash of the repository, so it probes the hash
-    of each stored form: a journal written before migration 014 is named by
-    the absolute path (sd:1439). A new journal takes the key's name."""
+    """The journal is named by a hash of the repository's stored key (sd:1439)."""
     refuse_hub_only(connection, "the writing cutover journal")
     database = Path(connection.execute("PRAGMA database_list").fetchone()[2])
-    names = [database.parent / f"writing-cutover-{_hash(form.encode())[:16]}.json"
-             for form in sdpaths.keys(repo)]
-    return next((name for name in names if name.exists()), names[0])
+    return database.parent / f"writing-cutover-{_hash(sdpaths.keys(repo)[0].encode())[:16]}.json"
 
 
 def _save_journal(path: Path, journal: dict) -> None:

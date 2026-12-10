@@ -16,7 +16,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
-from sd_db import build, build_run, operations, paths, runner, workflow, writes
+from sd_db import build, build_run, operations, paths, runner, today, workflow, writes
 from sd_db.writes import add_note, create_build, record_state, upsert_repo
 
 from tests.clean_env import GIT_ISOLATION
@@ -1829,6 +1829,17 @@ class DropMemberReads(LaneFailedRepo):
         self.assertEqual(self.statuses(items[2:]), ["blocked"])
         self.drop(run, items[1])
         self.assertEqual(self.park_from(items[2]), ("parked", "ready"))
+
+    def test_a_blocked_member_set_aside_leaves_no_blocked_build_row(self):
+        """sd:12977: the drop set the blocked member aside (ready, branch cleared) and left its blocked build
+        row, so a stale blocked build showed in today.builds. Its row is cancelled out of the bundle."""
+        items, run = self.lane_failed_bundle(cited=2, asked=True)
+        self.assertIn(items[2], [row["item"] for row in today.builds(self.db) if row["status"] == "blocked"])
+        self.drop(run, items[1])
+        self.assertEqual([row["item"] for row in today.builds(self.db)
+                          if row["item"] == items[2] and row["status"] == "blocked"], [])
+        self.assertEqual(self.db.execute("SELECT status FROM build WHERE item = ? AND parent = ?",
+                                         (items[2], run["build"])).fetchone()[0], "cancelled")
 
 
     def test_a_kept_member_under_a_run_park_queues_again(self):

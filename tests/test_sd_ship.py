@@ -4030,6 +4030,7 @@ roles:
         """sd:12222: GitHub lets a push user merge; a row of `auto` accepts it."""
         self.prepare()
         self.double.admin = False
+        self.double.review_decision = None  # no review rule: GitHub answers null (sd:12751 reads REVIEW_REQUIRED)
         result = self.merge()
         self.assertEqual(result["phase"], "merged")
         authority = result["row_authorized_merge"]
@@ -11976,6 +11977,7 @@ class DeclaredGapCase(unittest.TestCase):
         self.double.rulesets = {42: {"id": 42, "name": "main", "enforcement": "active",
                                      **({"current_user_can_bypass": can_bypass} if can_bypass else {})}}
         self.remote.protection = classic
+        self.double.review_decision = "APPROVED"  # CLASSIC's one approval is given (sd:12751)
         self.green()
 
     def test_a_push_only_token_merges_under_a_ruleset_it_cannot_bypass(self):
@@ -12002,6 +12004,19 @@ class DeclaredGapCase(unittest.TestCase):
         self.assertEqual(self.puts(), 1)
         self.assertEqual(result["protection"]["source"], "classic-unseen")
         self.assertIs(result["protection"]["push_only"], True)
+
+    def test_unseen_classic_protection_awaiting_an_approval_waits_on_review(self):
+        """sd:12751: a push-only token reads no classic review rule, so `required_approvals` read 0, no hold
+        asked GitHub, and its `blocked` merge box was classed merge_rules_unconfirmed, a retry. GitHub's
+        review decision says an approval is due: the merge waits on review, as `approval_required`."""
+        self.push_only(rules=False, classic=self.CLASSIC)
+        self.double.review_decision = "REVIEW_REQUIRED"
+        self.double.blocked_pull_reads = 99  # GitHub's merge box while the approval is due
+        refusal = self.refuse(r"^waits on review: .*review decision is REVIEW_REQUIRED", "approval_required")
+        self.assertEqual(refusal.workflow["state"], "operator_decision")
+        self.double.review_decision, self.double.blocked_pull_reads = "APPROVED", 0
+        self.merge()
+        self.assertEqual(self.puts(), 1)
 
     def test_the_base_advancing_before_the_put_refuses_under_unseen_classic_protection(self):
         """sd:12222 class pass: classic protection a push-only token cannot read may not be strict, so the
