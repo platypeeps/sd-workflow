@@ -13,7 +13,7 @@ from unittest import mock
 from sd_dashboard import home_koi, home_map, home_screen, v2
 from sd_db import assets, writes
 from support import NOW, ScreenCase
-from test_v2_tasks import STAND_IN
+from test_v2_tasks import STAND_IN, parsed_text
 from test_v2_today import OSASCRIPT
 
 STATIC = Path(v2.__file__).resolve().parent / "static"
@@ -361,6 +361,13 @@ const form = { dataset: { attach: 'upload' }, elements: { file: { files: [{ name
 (DOC_LISTENERS.submit || []).forEach(f => f({ target: form, preventDefault() {} })); await flush(); await flush();""")
         self.assertEqual(out["posts"], [["/api/home/attach/file", {"name": "scales.jpg"}],
                                         ["/api/home/attach", {"asset": 2, "sha256": "a" * 64, "name": "scales.jpg"}]])
+
+    def test_health_notes_keep_a_leading_line_feed(self):
+        """sd:12298: the parser drops a LF right after <textarea>, so notes that open with one lost it."""
+        self.DOC = json.loads(json.dumps(TheKoiScript.DOC))
+        self.DOC["fish"][0]["fields"]["health"] = "\nFin rot"
+        out = self.attach_js(self.SELECT)
+        self.assertEqual(parsed_text(out["R"]["form"], "textarea"), ["\nFin rot"])
 
     def test_a_new_fish_shows_no_section(self):
         out = self.attach_js("click('#koi-add'); await flush(); R.form = ELS['koi-form'].html;")

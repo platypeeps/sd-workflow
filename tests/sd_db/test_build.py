@@ -505,6 +505,25 @@ class Queue(Case):
             with self.subTest(name):
                 self.assertTrue(holds(failed, merged, **how))
 
+    def test_a_newest_merge_that_owes_its_delivery_holds_its_items(self):
+        """sd:12572: a lead's merge that closes a member but still owes its delivery released the member, as its
+        newest entry was merged; the reconcile that clears `delivery_pending` ends the hold."""
+        lead, member = self.item(), self.item()
+
+        def holds(**fields) -> tuple[bool, bool]:
+            self.db.execute("DELETE FROM state WHERE key LIKE 'lane:v1:%'")
+            body = {"id": "e0", "item": lead, "closes": [member], "status": "merged", "claim": "deliver",
+                    "merge_commit": "c1"} | fields
+            self.db.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
+                            ("lane:v1:example/repo:e0", build.clock(), json.dumps(body)))
+            self.db.commit()
+            lanes = build.reads.lane_entries_by_item(self.db)
+            return build.lane_waits(self.db, lead, lanes), build.lane_waits(self.db, member, lanes)
+
+        self.assertEqual(holds(delivery_pending=True), (True, True))
+        self.assertEqual(holds(), (False, False))  # reconciled: the merge delivered
+        self.assertEqual(holds(delivery_pending=False), (False, False))
+
 
 class Claim(Case):
     def test_a_bundle_is_one_run_one_lease_and_its_items_in_progress(self):
@@ -2959,6 +2978,17 @@ class Reap(Case):
         self.assertEqual([(entry["item"], entry["status"]) for entry in queued], [(self.items[1], "queued")])
         self.assertNotIn(queued[0]["id"], (lead, member))
         self.assertEqual(self.statuses(self.items), ["planning", "ready"])
+
+    def test_build_again_on_a_cancelled_bundle_whose_lead_is_parked_from_planning_presses_fresh(self):
+        """Class pass of pack sd:12143: the press read the lead's raw status, took `parked` for one that wants a
+        build, and routed the member into a Retry that reads under the park and refuses its planning lead."""
+        lead, member = self.cancelled_with_a_done_item(0, "planning")
+        self.db.execute("UPDATE item SET status = 'parked', fields = json_set(COALESCE(fields, '{}'), '$.park', "
+                        "json_object('from', 'planning', 'at', '2026-12-04T00:00:00+00:00', 'hand', "
+                        "'Parked by operator')) WHERE id = ?", (self.items[0],))
+        queued = build.queue_again(self.db, [self.items[1]], who="operator")
+        self.assertEqual([(entry["item"], entry["status"]) for entry in queued], [(self.items[1], "queued")])
+        self.assertNotIn(queued[0]["id"], (lead, member))
 
     def build_the_planning_one(self, planning):
         """Review of build/sd-1653: Build on a planning item of an ended bundle queued only the other item and

@@ -118,7 +118,9 @@ behaviour silently).
 | Prepare: replacement pending (sd:12420) | none | a retry sends another Copilot request | reads pending; sends nothing | test_an_out_of_turn_copilot_review_is_requested_again |
 | Merge: replacement pending (sd:12420) | none | hold asks the operator to request again | waits, retryable | test_an_out_of_turn_bot_with_a_review_requested_waits |
 | Merge: human after bots (sd:12420) | none | approval before the last bot | not counted; holds | test_a_human_approval_before_the_last_bot_holds_the_merge |
-| Prepare: fork | none until sd:12074 | via: fork | refused before push | test_pr_template_headings_are_kept_and_fork_is_refused |
+| Prepare: fork remote | none | no remote, or several, names a pushable fork | refused before review and push | test_via_fork_pushes_to_the_fork_and_opens_the_pull_request_across |
+| Prepare: fork push | fork branch | create lost after push | rerun finds the PR by fork:branch | test_via_fork_pushes_to_the_fork_and_opens_the_pull_request_across |
+| Enqueue: fork | none | via: fork, the lane pushes to origin | refused before push | test_a_contribution_policy_refuses_before_the_lane_pushes |
 | Prepare: issue_first | none | no github ref on item | refused before push | test_issue_first_needs_ref |
 | Prepare: pr_template | none | heading missing, or template not committed | refused before push | test_pr_template_headings_are_kept_and_fork_is_refused |
 | Merge: cla | none | CLA check red or absent | holds; never reads absent as green | test_cla_absent_is_not_green |
@@ -134,7 +136,8 @@ behaviour silently).
    the operator writes one.
 2. **Review order and contribution** (pack, sd:12016): `bot_order`,
    `contribution`, their `sd-ship prepare` and merge checks. Fork
-   push is sd:12074; until it lands, `via: fork` refuses.
+   push is sd:12074: prepare pushes to the one remote naming a fork
+   the token may push to; the lane still refuses `via: fork`.
 3. **Detect** (pack): `sd repo detect`: sd:12017.
 4. **Prose** (system): the CLAUDE.md lines the keys replace, under
    sd:11282.

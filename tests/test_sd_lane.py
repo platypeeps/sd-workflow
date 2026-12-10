@@ -816,6 +816,27 @@ class Enqueue(Lane):
                 self.assertEqual(sd_lane.claim_entry(queue, "next")["item"], a)
                 sd_lane.update(queue, lambda entries: [row.update(status="cancelled") for row in entries])
 
+    def test_an_entry_set_off_while_running_keeps_a_move_made_before_its_mark(self) -> None:
+        """sd:13008: enqueue A, B, C; C moved to top; A goes hot and runs; A is set Off and requeued. The
+        requeue dropped A's anchor and read enqueue order, which put A ahead of C again: [A, C, B]."""
+        for how in ("put_back", "handoff", "reclaim", "hub_stop"):
+            with self.subTest(how=how):
+                items = self.register_items(3)
+                a, b, c = items
+                queue = self.store()
+                for number, item in enumerate(items):
+                    sd_lane.add_entry(queue, {"id": f"m{how}{number}", "status": "pending", "item": item,
+                                              "branch": f"b{item}", "expected_head": "h"})
+                sd_lane.move(self.repo, c, "top", self.environ)
+                self.mark_hot(a)
+                claimed = sd_lane.claim_entry(queue, "mine")
+                self.assertEqual(claimed["item"], a)
+                self.mark_hot(a, mark="off")
+                self.requeue_claimed(queue, claimed, how)
+                mine = [(item, mark) for item, mark in self.pending() if item in items]
+                self.assertEqual(mine, [(c, None), (a, None), (b, None)])
+                sd_lane.update(queue, lambda entries: [row.update(status="cancelled") for row in entries])
+
     def test_an_entry_marked_hot_while_running_leads_once_requeued(self) -> None:
         """sd:12767, the other way: Hot on a running entry is read when a requeue puts it back."""
         items = self.register_items(3)
@@ -2181,12 +2202,13 @@ class Trees(Lane):
 
     def setUp(self) -> None:
         super().setUp()
-        # The tree key is the repo row's `gate_reuse` declaration (sd:5109), read in this process too.
-        seed_declaration(self.tmp, self.repo, "gate_reuse",
-                         {"schema_version": 1, "key": "tree", "reason": "the check reads no history"})
         home = mock.patch.dict(os.environ, {"HOME": str(self.tmp), "XDG_CONFIG_HOME": str(self.tmp / ".config")})
         home.start()
         self.addCleanup(home.stop)
+        # The tree key is the repo row's `gate_reuse` declaration (sd:5109), read in this process too. Seeded
+        # under this `HOME`, so the row holds the `~/` key the lane reads: none reads the absolute form (sd:12178).
+        seed_declaration(self.tmp, self.repo, "gate_reuse",
+                         {"schema_version": 1, "key": "tree", "reason": "the check reads no history"})
         self.commit_files(self.repo, {"declared.txt": "d\n"}, "declare")
         git(self.repo, "push", "-q", "origin", "main")
         git(self.repo, "remote", "set-head", "origin", "main")
@@ -9148,7 +9170,7 @@ class LineLimits(SharedQueue):
         self.assertIn(f"commit {own[:12]} line 3 is 80 characters", refused)
         self.assertIn(f"commit {merge[:12]} line 1 is 90 characters", refused)
         self.assertNotIn(tip[:12], refused)
-        self.assertNotIn("415", refused)
+        self.assertNotIn("is 415 characters", refused)
 
     def test_the_branchs_own_attribution_line_around_an_import_is_still_refused(self) -> None:
         """pack sd:11941 lead ruling: only the imported commits skip the attribution check;
