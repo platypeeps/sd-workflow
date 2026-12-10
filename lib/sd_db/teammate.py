@@ -198,6 +198,8 @@ def start(connection, items: list[int], *, worktree: str, branch: str, budget_mi
         if restoration_pending(connection):
             raise TeammateRefused("database restore reimport is incomplete; teammate runs are held")
         repos, rows = set(), []
+        # A written design started with code that waits on it rides that code's run, as at the press (sd:12794).
+        riding = build._pressed_rides(connection, items)
         for item in items:
             row = connection.execute(build._REPO, (item,)).fetchone()
             if row is None:
@@ -207,7 +209,7 @@ def start(connection, items: list[int], *, worktree: str, branch: str, budget_mi
                 raise TeammateRefused(f"item {item} needs a registered repository")
             if row["status"] in CLOSED:
                 raise TeammateRefused(f"item {item} is {row['status']}")
-            waiting = build.paused(connection, item)  # as the Build reads it (pack sd:9570, sd:11231)
+            waiting = build.paused(connection, item, riding=riding)  # as the Build reads it (pack sd:9570, sd:11231)
             if waiting:
                 raise TeammateRefused(f"item {item} {waiting}")
             held = holding(connection, item)

@@ -90,6 +90,26 @@ class Start(Case):
         self.assertEqual(run["due"], later(row["created_at"], 90 * 60))
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM runner_lease").fetchone()[0], 0)
 
+    def test_a_written_design_in_the_same_start_holds_its_code_no_more(self):
+        """sd:12794: a code item that waits on a written design started with it, as the press reads the pair
+        (`_pressed_rides`); an unwritten design, or one left out of the start, still holds it."""
+        design = self.item(status="ready")
+        self.db.execute("UPDATE item SET fields = ? WHERE id = ?", (json.dumps({"work_kind": "design"}), design))
+        [run] = build.queue(self.db, [design], who="operator")
+        self.db.execute("UPDATE build SET status = 'done' WHERE id = ?", (run["id"],))
+        self.db.execute("UPDATE item SET status = 'ready' WHERE id = ?", (design,))
+        code = self.item()
+        workflow.edit_item(self.db, code, {"blocked_by": [design]}, who="operator")
+        with self.assertRaisesRegex(teammate.TeammateRefused, f"waits on sd:{design}"):
+            self.start([code, design])  # no design written yet
+        with self.assertRaisesRegex(teammate.TeammateRefused, f"waits on sd:{design}"):
+            self.start([code])
+        writes.add_note(self.db, design, "comment", "Design:\n\nProblem: x", session="draft:fixture")
+        with self.assertRaisesRegex(teammate.TeammateRefused, f"waits on sd:{design}"):
+            self.start([code])
+        run = self.start([code, design])
+        self.assertEqual([member["item"] for member in run["members"]], [code, design])
+
     def test_a_start_refuses_and_writes_nothing(self):
         held, done, other = self.item(), self.item(status="done"), self.item(repo=B)
         self.start([held])
