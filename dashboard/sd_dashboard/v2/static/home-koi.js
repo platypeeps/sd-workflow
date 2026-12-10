@@ -49,7 +49,7 @@
       <label>Name <input name="name" required maxlength="200" value="${f ? f.name : ''}"></label>
       <label>Variety <input name="variety" value="${v.variety || ''}"></label>
       <label>Acquired <input name="acquired" type="date" value="${v.acquired || ''}"></label>
-      <label>Health notes <textarea name="health" rows="2">${v.health || ''}</textarea></label>
+      <label>Health notes <textarea name="health" rows="2">\n${v.health || ''}</textarea></label>
       <label>Photo address <input name="photo" type="url" value="${f?.photo || ''}"></label>
       <fieldset><legend>Measurement</legend><label>Date <input name="m-date" type="date"></label><label>Size (in) <input name="m-size" inputmode="decimal"></label><label>Weight (lb) <input name="m-weight" inputmode="decimal"></label></fieldset>
       <div class="ed-act"><button class="btn" type="submit">Save</button>${f ? html`<button class="btn quiet" type="button" id="koi-delete">Delete</button>` : ''}</div></form>
