@@ -749,7 +749,9 @@ def ground_part(spot: Any, source: str, held: Any, whole: bool, beside: frozense
         return f"\1{spot.name}"
     if not isinstance(spot, FUNCTIONS) or whole:
         return source
-    if spot.name in beside and not spot.decorator_list:
+    # Added beside and running nothing at import: no decorator, and no call in a default or annotation.
+    if spot.name in beside and not spot.decorator_list \
+            and not any(isinstance(node, ast.Call) for part in signature(spot) for node in ast.walk(part)):
         return None
     return f"\1{spot.name}\2" + "".join(ast.unparse(part) for part in signature(spot))
 
@@ -771,7 +773,23 @@ def python_ground(text: str, line: int | None = None, name: str | None = None,
     inside = [unit for unit in python_units(text) if line is not None and unit[0].split(".")[0] == node.name
               and first <= unit[1] and unit[1] <= line <= unit[2]]
     watch = max(inside, key=lambda unit: unit[1])[0].split(".") if inside else [node.name]
-    return node.name, "".join(lines[first - 1:last]) + "\0" + module, watch, first
+    return node.name, "".join(lines[first - 1:last]) + "\0" + module, watch + aliases(spans, node.name), first
+
+
+def aliases(spans: list[tuple[Any, int, int, bool]], name: str) -> list[str]:
+    """Each module name bound to a value that reads `name`, and to one that reads those (`run = target`):
+    a caller through an alias names the alias, not the cited unit (sd:13159 lead review)."""
+    found, known = [], {name}
+    while True:
+        more = {target.id for spot, _, _, top in spans if not top for node in ast.walk(spot)
+                if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None
+                and any(isinstance(read, ast.Name) and read.id in known for read in ast.walk(node.value))
+                for each in (node.targets if isinstance(node, ast.Assign) else [node.target])
+                for target in ast.walk(each) if isinstance(target, ast.Name)} - known
+        if not more:
+            return found
+        found += sorted(more)
+        known |= more
 
 
 def grounds(old: str, new: str, line: int) -> tuple[Any, Any]:

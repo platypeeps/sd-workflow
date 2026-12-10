@@ -1610,6 +1610,13 @@ class DispositionTests(unittest.TestCase):
         self.cited_function_moved(cited.replace("return 0", "return call()"), cited=cited)
         self.judged_again()
 
+    def test_a_rejection_does_not_carry_once_main_calls_the_cited_function_through_an_alias(self):
+        """Lead review of sd:13159 at dbfe74017: with `run = f` already in the file, main's edit of `g` to
+        `return run()` names neither `f` nor the file, yet now calls it."""
+        cited = "def f():\n    return 1\n\n\nrun = f\n\n\ndef g():\n    return 0\n"
+        self.cited_function_moved(cited.replace("return 0", "return run()"), cited=cited)
+        self.judged_again()
+
     def test_a_rejection_does_not_carry_once_main_edits_an_earlier_definition_of_a_wrapper(self):
         """Review of sd:13159, round 2: the changed units were keyed by name, so of two `g` the last stood
         in for both, and main's edit of the first, which now calls `f`, went unread."""
@@ -2006,6 +2013,16 @@ class CitedFunctionTests(unittest.TestCase):
             with self.subTest(kept=kept):
                 here, there = sd_ship_dispositions.grounds(old, kept, 6)
                 self.assertEqual(here[1], there[1], "another body edited, or a plain function added beside")
+
+    def test_python_ground_watches_aliases_and_a_call_added_beside(self) -> None:
+        """Lead review of sd:13159 at dbfe74017: a caller through `run = target` names `run`, so each alias,
+        and an alias of an alias, is watched. A function added beside whose default calls code runs at
+        import, so it is ground, unlike a plain one."""
+        text = "def target():\n    return 1\n\n\nrun = target\nagain = run\n"
+        self.assertEqual(sd_ship_dispositions.python_ground(text, 2)[2], ["target", "run", "again"])
+        old = "def f():\n    return 1\n"
+        here, there = sd_ship_dispositions.grounds(old, old + "\n\ndef added(x=setup()):\n    return x\n", 2)
+        self.assertNotEqual(here[1], there[1])
 
     def test_a_kept_line_follows_its_function_when_code_above_it_moves(self) -> None:
         """Review of sd:13159, round 2: a kept `path:line` is read at a later head, where the line itself
