@@ -662,7 +662,7 @@ def cited_code_unchanged(root: pathlib.Path, heads: tuple[str, str], changed: se
 
 def cited_places(rows: list[dict]) -> list[tuple[str, int | None]]:
     """Each `(path, line)` the rows cite: `path` and `line`, and each `path:line` of `instances`; a
-    line that is not a positive int is None. Paths are checked where they are read (`cited_files`)."""
+    line that is not a positive int is None, and `path:0` is `path` with none. Paths are checked where they are read (`cited_files`)."""
     places: list[tuple[Any, int | None]] = []  # a row's path may be absent; dropped below
     for row in rows:
         line = row.get("line")
@@ -671,7 +671,8 @@ def cited_places(rows: list[dict]) -> list[tuple[str, int | None]]:
         for entry in instances if isinstance(instances, list) else []:
             if isinstance(entry, str) and entry.strip():
                 path, _, number = entry.strip().rpartition(":")
-                places.append((path, int(number)) if path and number.isdigit() and int(number) > 0
+                # `path:0` names `path`, as `instance_files` reads it; ASCII digits only, as `int` takes no other.
+                places.append((path, int(number) or None) if path and number.isascii() and number.isdigit()
                               else (entry.strip(), None))
     return [(path, line) for path, line in places if isinstance(path, str) and path]
 

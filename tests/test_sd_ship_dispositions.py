@@ -1921,11 +1921,14 @@ class CitedFunctionTests(unittest.TestCase):
     """sd:13159: the units a rejection rests on, read from odd citations and odd source."""
 
     def test_cited_places_reads_odd_lines_as_no_line(self) -> None:
-        rows = [{"path": "a.py", "line": True, "instances": ["b.py:0", "c.py:", "d:e.py:7", "é.py:2", "x\ny.py:3", 5]},
+        # `b.py:0` names b.py, as `instance_files` strips it: the file a change to it moves (sd:13159).
+        # `g.py:²` is no line number: `str.isdigit` takes it, `int` refuses it.
+        rows = [{"path": "a.py", "line": True,
+                 "instances": ["b.py:0", "c.py:", "d:e.py:7", "é.py:2", "x\ny.py:3", 5, "g.py:²"]},
                 {"path": "", "line": 3}, {"path": None}, {"path": "f.py", "line": 10 ** 30}]
         self.assertEqual(sd_ship_dispositions.cited_places(rows), [
-            ("a.py", None), ("b.py:0", None), ("c.py:", None), ("d:e.py", 7), ("é.py", 2), ("x\ny.py", 3),
-            ("f.py", 10 ** 30)])
+            ("a.py", None), ("b.py", None), ("c.py:", None), ("d:e.py", 7), ("é.py", 2), ("x\ny.py", 3),
+            ("g.py:²", None), ("f.py", 10 ** 30)])
 
     def test_python_units_name_nested_and_decorated_code(self) -> None:
         text = "import x\n\n@dec\nclass C:\n    def m(self):\n        return 'é'\n\nasync def f():\n    pass\n"
