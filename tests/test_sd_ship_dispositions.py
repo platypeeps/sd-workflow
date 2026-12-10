@@ -2054,6 +2054,14 @@ class CitedFunctionTests(unittest.TestCase):
                                                    len(old.splitlines()))
         self.assertEqual(here[1], there[1], "a function out of reach changed")
 
+    def test_a_line_separator_in_a_string_moves_no_ast_line(self) -> None:
+        """Lead review of sd:13159 at 3777937f6: `str.splitlines` splits on \\u2028, which Python's parser does
+        not, so a unit after one lost its last line and an edit there read as no change."""
+        old = 'SEP = "a\u2028b"\n\n\ndef f():\n    x = 1\n    return x\n'
+        here, there = sd_ship_dispositions.grounds(old, old.replace("return x", "return 2"), 5)
+        self.assertNotEqual(here[1], there[1])
+        self.assertEqual(sd_ship_dispositions.source_lines("a\r\nb\rc\u2028d\n"), ["a\r\n", "b\r", "c\u2028d\n"])
+
     def test_a_kept_line_follows_its_function_when_code_above_it_moves(self) -> None:
         """Review of sd:13159, round 2: a kept `path:line` is read at a later head, where the line itself
         may hold other code. It moves with its top-level unit, or it is no line at all."""

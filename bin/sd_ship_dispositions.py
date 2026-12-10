@@ -679,6 +679,13 @@ def cited_places(rows: list[dict]) -> list[tuple[str, int | None]]:
     return [(path, line) for path, line in places if isinstance(path, str) and path]
 
 
+def source_lines(text: str) -> list[str]:
+    """`text` split as Python's parser counts lines, on \\n, \\r\\n and \\r only, each kept with its end: `str.splitlines`
+    also splits on \\u2028, \\f and others, which a string or comment may hold, and an AST line number would then
+    slice the wrong line (sd:13159 lead review; tests/test_sd_review.py holds a \\u2028)."""
+    return re.findall(r"[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+$", text)
+
+
 def python_units(text: str) -> list[tuple[str, int, int, str]]:
     """Each def and class of Python `text`: dotted name, first line (decorators too), last line and its source.
     Text that does not parse holds none."""
@@ -686,7 +693,7 @@ def python_units(text: str) -> list[tuple[str, int, int, str]]:
         tree = ast.parse(text)
     except (SyntaxError, ValueError):
         return []
-    lines, units = text.splitlines(keepends=True), []
+    lines, units = source_lines(text), []
 
     def visit(node: ast.AST, prefix: str) -> None:
         for child in ast.iter_child_nodes(node):
@@ -787,7 +794,7 @@ def python_ground(text: str, line: int | None = None, name: str | None = None,
     held = [span for span in tops if (span[0].name == name if line is None else span[1] <= line <= span[2])]
     if len(held) != 1 or [span[0].name for span in tops].count(held[0][0].name) != 1:
         return None
-    lines = text.splitlines(keepends=True)
+    lines = source_lines(text)
     node, first, last, _ = held[0]
     module = module_ground(lines, spans, node, beside)
     inside = [unit for unit in python_units(text) if line is not None and unit[0].split(".")[0] == node.name
