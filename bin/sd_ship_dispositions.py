@@ -712,23 +712,54 @@ def module_spans(text: str) -> list[tuple[Any, int, int, bool]] | None:
             for node in body]
 
 
-def module_ground(lines: list[str], spans: list[tuple[Any, int, int, bool]], held: Any) -> str:
-    """The module statements of `python_ground`, in order, each unit among them marked by name when it is
-    `held` or a statement rebinds its name: moving `f = fallback` past `def f` changes `f` and keeps
-    every source (sd:13159 lane review). Other units stay out, so one added beside moves nothing."""
-    walked = [found for spot, _, _, top in spans if not top for found in ast.walk(spot)]
-    bound = {found.id for found in walked if isinstance(found, ast.Name) and isinstance(found.ctx, ast.Store)} | \
-        {(found.asname or found.name).split(".")[0] for found in walked if isinstance(found, ast.alias)}
-    return "".join(("".join(lines[start - 1:end]) if not top else f"\1{spot.name}") + "\0"
-                   for spot, start, end, top in spans if not top or spot is held or spot.name in bound)
+FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
 
 
-def python_ground(text: str, line: int | None = None, name: str | None = None) -> tuple[str, str, list[str], int] | None:
+def module_ground(lines: list[str], spans: list[tuple[Any, int, int, bool]], held: Any, beside: frozenset[str]) -> str:
+    """The module of `python_ground`, every top-level statement in order (sd:13159 lane reviews): what runs at
+    import is ground, as reordering it, a decorator, a default or a class body can change the cited unit.
+    Only another function's body runs later, so it stands as its name and signature, and its source too
+    when its name is defined twice (the last one wins) or module code calls it at import. A plain
+    function in `beside`, a name only one head defines, is left out, so one added beside moves nothing.
+
+    ponytail: a class is ground whole, so an edit to an uncited class's method costs a review.
+    """
+    runs = import_time_names(spans)
+    names = collections.Counter(spot.name for spot, _, _, top in spans if top)
+    parts = [ground_part(spot, "".join(lines[start - 1:end]), held, spot.name in runs or names.get(spot.name, 0) > 1,
+                         beside) for spot, start, end, _ in spans]
+    parts = [part for part in parts if part is not None]
+    return "\0".join(parts)
+
+
+def signature(spot: Any) -> list[Any]:
+    """What of a function runs when its def does: decorators, defaults and annotations."""
+    return [*spot.decorator_list, spot.args, *([spot.returns] if spot.returns else [])]
+
+
+def import_time_names(spans: list[tuple[Any, int, int, bool]]) -> set[str]:
+    """Every name module code reads at import: in each statement but a def's body (`signature`)."""
+    parts = [part for spot, _, _, _ in spans for part in (signature(spot) if isinstance(spot, FUNCTIONS) else [spot])]
+    return {found.id for part in parts for found in ast.walk(part) if isinstance(found, ast.Name)}
+
+
+def ground_part(spot: Any, source: str, held: Any, whole: bool, beside: frozenset[str]) -> str | None:
+    """One statement's part of `module_ground`, or None for a plain function only one head defines."""
+    if spot is held:
+        return f"\1{spot.name}"
+    if not isinstance(spot, FUNCTIONS) or whole:
+        return source
+    if spot.name in beside and not spot.decorator_list:
+        return None
+    return f"\1{spot.name}\2" + "".join(ast.unparse(part) for part in signature(spot))
+
+
+def python_ground(text: str, line: int | None = None, name: str | None = None,
+                  beside: frozenset[str] = frozenset()) -> tuple[str, str, list[str], int] | None:
     """The cited ground of Python `text`: the def or class in the module's own body that holds `line` (or
-    is named `name`), its source, and the source of every module statement that is no such unit; blank
-    lines and comments between statements are no part of it, so a function added beside it moves
-    nothing. With the unit's name, the names to watch, each part of the innermost unit's dotted name
-    (`C` and `__init__`: `C()` calls it), and the unit's first line. None when no single such unit holds it."""
+    is named `name`), its source, and the module around it (`module_ground`, with `beside`). With the
+    unit's name, the names to watch, each part of the innermost unit's dotted name (`C` and `__init__`:
+    `C()` calls it), and the unit's first line. None when no single such unit holds it."""
     spans = module_spans(text) or []
     tops = [span for span in spans if span[3]]
     held = [span for span in tops if (span[0].name == name if line is None else span[1] <= line <= span[2])]
@@ -736,19 +767,27 @@ def python_ground(text: str, line: int | None = None, name: str | None = None) -
         return None
     lines = text.splitlines(keepends=True)
     node, first, last, _ = held[0]
-    module = module_ground(lines, spans, node)
+    module = module_ground(lines, spans, node, beside)
     inside = [unit for unit in python_units(text) if line is not None and unit[0].split(".")[0] == node.name
               and first <= unit[1] and unit[1] <= line <= unit[2]]
     watch = max(inside, key=lambda unit: unit[1])[0].split(".") if inside else [node.name]
     return node.name, "".join(lines[first - 1:last]) + "\0" + module, watch, first
 
 
+def grounds(old: str, new: str, line: int) -> tuple[Any, Any]:
+    """`python_ground` of `line` in `old` and of the same unit in `new`, each without the functions only
+    one of the two defines (`beside`)."""
+    names = [{span[0].name for span in module_spans(text) or [] if span[3]} for text in (old, new)]
+    beside = frozenset(names[0] ^ names[1])
+    here = python_ground(old, line, beside=beside)
+    return here, python_ground(new, name=here[0], beside=beside) if here else None
+
+
 def anchored_line(old: str, new: str, line: int) -> int | None:
     """Where `line` of Python text `old` sits in `new`: the same offset in the top-level unit holding it,
     when `new` holds the same ground (`python_ground`); None when it moved or names no such unit. A kept
     citation is read at a later head, so its line follows its function."""
-    here = python_ground(old, line)
-    there = python_ground(new, name=here[0]) if here else None
+    here, there = grounds(old, new, line)
     if not here or not there or there[1] != here[1]:
         return None
     return there[3] + line - here[3]
@@ -791,8 +830,7 @@ def unchanged_function(root: pathlib.Path, at: str, other: str, path: str, line:
         return None
     if texts[0] is None or texts[1] is None:
         return None
-    here = python_ground(texts[0], line)
-    there = python_ground(texts[1], name=here[0]) if here else None
+    here, there = grounds(texts[0], texts[1], line)
     return here[2] if here and there and there[1] == here[1] else None
 
 

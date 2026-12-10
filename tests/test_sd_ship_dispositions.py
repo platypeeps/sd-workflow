@@ -1974,7 +1974,38 @@ class CitedFunctionTests(unittest.TestCase):
         moved = called.replace("h = fallback\n", "") + "\n\nh = fallback\n"
         self.assertNotEqual(ground(called, 6)[1], ground(moved, name="g")[1], "a unit `g` calls, rebound")
         beside = old + "\n\ndef added():\n    return 2\n"
-        self.assertEqual(ground(old, 9)[1], ground(beside, name="f")[1], "a unit added beside moves nothing")
+        here, there = sd_ship_dispositions.grounds(old, beside, 9)
+        self.assertEqual(here[1], there[1], "a unit added beside moves nothing")
+
+    def test_grounds_hold_what_runs_at_import_in_its_order(self) -> None:
+        """Lane review of sd:13159 at 6f1e1a300, one class: module code runs in order at import, so a moved
+        decorated unit, a moved default, a moved conditional def and two swapped definitions of one name
+        each change the cited function while every source stays the same. Each pair must differ."""
+        reg = "registry = []\n\n\ndef register(fn):\n    registry.append(fn.__name__)\n    return fn\n\n\n"
+        dec, snap = "@register\ndef a():\n    pass\n\n\n", "snapshot = list(registry)\n\n\n"
+        use = "def f():\n    return helper()\n"
+        cases = {
+            "decorator": (reg + dec + snap + "def f():\n    return snapshot\n",
+                          reg + snap + dec + "def f():\n    return snapshot\n"),
+            "default": ("value = 1\n\n\ndef helper(x=value):\n    return x\n\n\nvalue = 2\n\n\n" + use,
+                        "value = 1\nvalue = 2\n\n\ndef helper(x=value):\n    return x\n\n\n\n\n\n" + use),
+            "conditional": ("if True:\n    def helper():\n        return 1\n\n\ndef helper():\n    return 0\n\n\n" + use,
+                            "def helper():\n    return 0\n\n\nif True:\n    def helper():\n        return 1\n\n\n" + use),
+            "swapped": ("def helper():\n    return 0\n\n\ndef helper():\n    return 1\n\n\n" + use,
+                        "def helper():\n    return 1\n\n\ndef helper():\n    return 0\n\n\n" + use),
+        }
+        for case, (old, new) in cases.items():
+            with self.subTest(case=case):
+                line = len(old.splitlines())
+                here, there = sd_ship_dispositions.grounds(old, new, line)
+                self.assertIsNotNone(here)
+                self.assertNotEqual(here[1], (there or ("", ""))[1])
+        old = "def g():\n    return 2\n\n\ndef f():\n    return 1\n"
+        for kept in ("def g():\n    return 3\n\n\ndef f():\n    return 1\n",
+                     old + "\n\ndef added():\n    return 4\n"):
+            with self.subTest(kept=kept):
+                here, there = sd_ship_dispositions.grounds(old, kept, 6)
+                self.assertEqual(here[1], there[1], "another body edited, or a plain function added beside")
 
     def test_a_kept_line_follows_its_function_when_code_above_it_moves(self) -> None:
         """Review of sd:13159, round 2: a kept `path:line` is read at a later head, where the line itself
