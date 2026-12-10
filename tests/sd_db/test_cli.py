@@ -767,8 +767,11 @@ class RemoveCase(CliCase):
         self.older = create_item(self.db, kind="task", title="task38-queue-only", status="done")
         create_build(self.db, role="author", status="done", item=self.older)
         self.source = str(self.home / "checkouts" / "provisioning-probe")
-        upsert_repo(self.db, self.source)
-        self.probe = create_item(self.db, kind="task", title="runner provisioning probe", status="done", repo=self.source)
+        # Stored as its key under the entrypoint's home, as every writer there stores it: no reader takes
+        # the absolute form under the home (sd:12178).
+        key = "~/" + Path(self.source).relative_to(self.home).as_posix()
+        upsert_repo(self.db, key)
+        self.probe = create_item(self.db, kind="task", title="runner provisioning probe", status="done", repo=key)
         for kind in ("decision", "exec", "decision", "exec", "decision"):
             if kind == "exec":
                 add_note(self.db, self.probe, kind, "{}", session="runner", started=STAMP, ended=STAMP, exit_code=0)
@@ -783,11 +786,11 @@ class RemoveCase(CliCase):
             self.db.execute(
                 "INSERT INTO runner_run (id, build, run, repo, branch, owner, work_path, retained_path,"
                 " created_at, updated_at, released_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-                (ident, work, 1, self.source, "sd/probe", "runner",
+                (ident, work, 1, key, "sd/probe", "runner",
                  str(self.home / "work" / str(self.probe) / f"{work}-1-{ident}"),
                  str(self.retained / str(work) / "1" / "clone"), STAMP, STAMP, STAMP))
             self.db.execute("INSERT INTO runner_lease (run, repo, branch, exclusive, acquired_at, released_at)"
-                            " VALUES (?,?,?,?,?,?)", (ident, self.source, "sd/probe", 1, STAMP, STAMP))
+                            " VALUES (?,?,?,?,?,?)", (ident, key, "sd/probe", 1, STAMP, STAMP))
             self.runs.append(ident)
         create_build(self.db, role="author", status="done", item=self.older)
         self.journal = runner_journal.directory(self.database)
