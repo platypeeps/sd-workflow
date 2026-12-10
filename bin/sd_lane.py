@@ -4695,7 +4695,7 @@ def land_train(root: pathlib.Path, tip: str, base: str, items: list[int],
         gate = gated if gated is not None and gated.get("status") == "success" else train_gate(api, root, tip, base)
         if gate.get("status") != "success":
             return {"status": "failed", "reason": f"the train gate at {tip} did not pass: {gate.get('summary')}"[:600],
-                    **({"red": True} if gate.get("status") == "failure" else {})}
+                    **({"red": True} if gate_red(gate) else {})}
         why = base_moved(root, tip, base) or checks()
         if why is not None:
             return {"status": "failed", "reason": why[:600]}
@@ -4749,6 +4749,23 @@ def train_gate(api: Any, root: pathlib.Path, tip: str, base: str) -> dict[str, A
     return sd_local_gate.local_gate(api, root, tip, base=base)
 
 
+def gate_red(result: dict[str, Any]) -> bool:
+    """Whether a gate's failure is the tree's own: `sd-check` ran, and each failed check exited by itself.
+
+    `check_reading` calls every non-pass `failure`: a timeout (a failed
+    check with no exit code), a slot wait that ran out, a configuration
+    fault (exit 2), a check a signal ended, a report that did not parse.
+    None of those says the tree is red, so none blames a member or starts
+    a bisection (review of sd:13236).
+    """
+    report = result.get("report")
+    checks = report.get("checks") if isinstance(report, dict) else None
+    failed = [row for row in checks if isinstance(row, dict) and row.get("status") == "fail"] \
+        if isinstance(checks, list) else []
+    return (result.get("status") == "failure" and result.get("exit_code") == 1 and not sd_lib.slot_ran_out(result)
+            and bool(failed) and all(type(row.get("exit_code")) is int and row["exit_code"] > 0 for row in failed))
+
+
 def bisect_red(joined: list[Joined], base: str, database: pathlib.Path,
                deadline: float = math.inf) -> tuple[int, dict[str, Any] | None, str]:
     """How many joined members land green below the first red one, the gate of that prefix, and why not (sd:13236).
@@ -4758,7 +4775,7 @@ def bisect_red(joined: list[Joined], base: str, database: pathlib.Path,
     all is red: each step gates the middle prefix's landing, so a train of
     N costs about log2 N gates. Each prefix tip is an ancestor of the
     pushed train tip. A gate that neither passes nor fails (an error, a
-    timeout, a slot it never got), or the run's deadline, ends the search
+    timeout, a slot it never got: `gate_red`), or the run's deadline, ends the search
     with why: no member is blamed on a gate that proved nothing. The
     answer is `(green, gated, "")`: `gated` is None when only the claimed
     entry is green.
@@ -4782,13 +4799,13 @@ def bisect_red(joined: list[Joined], base: str, database: pathlib.Path,
             return 0, None, f"the gate of the train's first {middle} could not run: {type(error).__name__}: {error}"
         finally:
             scratch_git(root, "push", "--quiet", "origin", "--delete", branch)
-        status = result.get("status")
-        if status == "success":
+        if result.get("status") == "success":
             green, gated = middle, {**result, "tip": tip}
-        elif status == "failure":
+        elif gate_red(result):
             red = middle
         else:
-            return 0, None, f"the gate of the train's first {middle} answered {status}: {result.get('summary')}"
+            return 0, None, (f"the gate of the train's first {middle} neither passed nor proved it red "
+                             f"({result.get('status')}): {result.get('summary')}")
     return green, gated, ""
 
 

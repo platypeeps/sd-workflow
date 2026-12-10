@@ -2863,9 +2863,48 @@ class Train(Trees):
 
 
 
+#: Gate answers as `sd_gate_run.check_reading` shapes them. Only the first proves the tree red (sd:13236 review).
+RED_GATE = {"status": "failure", "exit_code": 1,
+            "report": {"status": "fail", "checks": [{"name": "test", "status": "fail", "exit_code": 2}]}}
+TIMED_OUT_GATE = {"status": "failure", "exit_code": 1, "summary": "timed out",
+                  "report": {"status": "fail", "checks": [{"name": "test", "status": "fail", "exit_code": None,
+                                                           "reason": "timed out after 3600s"}]}}
+SLOT_GATE = {"status": "failure", "exit_code": 1, "summary": "no slot",
+             "report": {"status": "fail", "gate_slot": {"timed_out": True},
+                        "checks": [{"name": "test", "status": "fail", "exit_code": 1}]}}
+FAULT_GATE = {"status": "failure", "exit_code": 2, "summary": "configuration fault", "report": None}
+
+
 class TrainChecks(unittest.TestCase):
     """sd:12222 build review: under protection no read names, the train's tip must pass every check, and in a
     `repo.ci = local` repository that is the `sd/local-gate` status, never GitHub Actions runs it never gets."""
+
+    def test_only_a_check_that_ran_and_failed_proves_a_gate_red(self) -> None:
+        """Review of sd:13236: every non-pass is `failure`, so a timeout blamed a member and started a bisection."""
+        self.assertTrue(sd_lane.gate_red(RED_GATE))
+        killed = {**RED_GATE, "report": {"status": "fail", "checks": [{"status": "fail", "exit_code": -15}]}}
+        for unproven in (TIMED_OUT_GATE, SLOT_GATE, FAULT_GATE, killed, {"status": "failure", "exit_code": None},
+                         {"status": "failure", "exit_code": 1, "report": {"status": "fail", "checks": []}},
+                         {"status": "failure", "exit_code": 1, "report": {"status": "fail", "checks": "x"}},
+                         {"status": "success", "exit_code": 0}, {}):
+            self.assertFalse(sd_lane.gate_red(unproven), unproven)
+
+    def test_a_tip_gate_that_timed_out_is_not_red(self) -> None:
+        import sd_local_gate
+        import sd_ship_remote
+
+        with tempfile.TemporaryDirectory() as folder:
+            database = pathlib.Path(folder) / "sd.db"
+            from sd_db.database import connect
+
+            connect(database, create=True).close()
+            for gate, red in ((TIMED_OUT_GATE, False), (RED_GATE, True)):
+                with (mock.patch.object(sd_lane, "scratch_git", return_value=""),
+                      mock.patch.object(sd_lane, "lane_git", return_value="https://github.com/example/repo.git"),
+                      mock.patch.object(sd_ship_remote, "GitHub", lambda root, slug: mock.Mock()),
+                      mock.patch.object(sd_local_gate, "local_gate", return_value=gate)):
+                    outcome = sd_lane.land_train(pathlib.Path(folder), "a" * 40, "main", [1, 2], database=database)
+                self.assertEqual((outcome["status"], outcome.get("red", False)), ("failed", red), outcome)
 
     def test_an_unset_train_is_six_long(self) -> None:
         """sd:13236: one tip gate per train makes a longer train cheap, so the default went from 3 to 6."""
@@ -3010,7 +3049,7 @@ class TrainLanding(Trees):
 
     def train_gate(self, api: object, root: pathlib.Path, tip: str, base: str) -> dict:
         self.gated.append(tip)
-        return {"status": "failure" if tip in self.red else "success", "summary": "sd-check", "head": tip}
+        return {**(RED_GATE if tip in self.red else {"status": "success"}), "summary": "sd-check", "head": tip}
 
     def scratch_git(self, tree: pathlib.Path, *args: str) -> str | None:
         if args[:4] == ("push", "--quiet", "origin", "--delete") and args[4].startswith("sd-train/"):
@@ -3308,13 +3347,18 @@ class TrainLanding(Trees):
         self.assertEqual(self.merges()[0], 1)  # the claimed entry merges alone on its own gate
 
     def test_a_bisection_gate_that_errs_blames_no_member(self) -> None:
-        self.red = {"3" * 40}
-        self.queue_three()
-        with mock.patch.object(sd_lane, "train_gate", lambda *args: {"status": "error", "summary": "slot"}):
-            sd_lane.run_lane(self.repo, self.environ, self.ship, self.gate)
-        entries = self.entries()
-        self.assertIn("its bisection stopped", entries[0]["train_landing"]["reason"])
-        self.assertEqual(entries[1]["train"]["status"], "failed")
+        """A gate fails for a timeout, a slot it never got or a fault too: none of those is the member's."""
+        for unproven in ({"status": "error", "summary": "slot"}, TIMED_OUT_GATE, SLOT_GATE, FAULT_GATE):
+            with self.subTest(gate=unproven.get("summary")):
+                self.setUp()
+                self.red = {"3" * 40}
+                self.queue_three()
+                with mock.patch.object(sd_lane, "train_gate", lambda *args, answer=unproven: answer):
+                    sd_lane.run_lane(self.repo, self.environ, self.ship, self.gate)
+                entries = self.entries()
+                self.assertIn("its bisection stopped", entries[0]["train_landing"]["reason"])
+                self.assertEqual(entries[1]["train"]["status"], "failed")
+                self.doCleanups()
 
     def test_a_landing_that_raises_leaves_the_claimed_entry_to_merge_alone(self) -> None:
         def broken(*args: object) -> dict:
