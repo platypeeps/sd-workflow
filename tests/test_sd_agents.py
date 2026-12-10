@@ -301,6 +301,20 @@ class SliceBuilderBeat(unittest.TestCase):
         self.assertIn("no open teammate run holds item", body)
         self.assertIn("skip every later beat", body)
 
+    def test_the_slice_builder_stops_when_the_lead_registered_no_run(self) -> None:
+        """sd:12788: a builder the lead spawned with no run was missing from the Queue. Operator ruling after
+        eight review rounds on self-registration: the lead registers every builder; one that finds no run
+        stops before it writes anything and asks to be registered."""
+        _, body = (AGENTS / "sd-slice-builder.md").read_text(encoding="utf-8").split("\n---\n", 1)
+        probe = body.index("run `sd builds beat N` once for each item of your brief")
+        # Review: a note is a write, so the probe precedes the question note too.
+        self.assertLess(probe, body.index("--kind question"), "probe before any note")
+        self.assertLess(probe, body.index("worktree add -b"), "probe before any write")
+        self.assertLess(probe, body.index("sd task status N in_progress"), "probe before the claim")
+        self.assertIn("stop, write nothing, and report `not verified: no run holds item N", body)
+        self.assertNotIn("sd builds beat --start N [M ...]", body)
+        reference = (AGENTS.parent / "docs" / "workflow-reference.md").read_text(encoding="utf-8")
+        self.assertNotIn("a builder you did not register may have registered itself", reference)
 
 class SliceBuilderTestPause(unittest.TestCase):
     """sd:3173. Lane gates timed out while builders ran their focused tests beside them;
