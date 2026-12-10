@@ -1154,6 +1154,33 @@ class LaneFix(Fixture):
         self.assertEqual(self.queued(), 0)
         self.assertEqual(self.lane_entry(f"e-failed-{lead}")["status"], "failed")
 
+    def press_after_merged_split(self, pressed):
+        """sd:12873: a member split by hand whose own entry merged, its item done. A press of the kept members
+        builds them fresh on a new branch from origin/main, as `split_left` and Fix's refusal name, never the
+        bundle sent back on the branch that holds the merged member's commits."""
+        lead, rider, left = items = [self.ready(), self.ready(), self.ready()]
+        run = self.lane_failed(items, ident=f"e-failed-{lead}")
+        self.hand_entry(f"e-split-{rider}", rider, f"lead/sd-{rider}", "merged")
+        transition(self.connection, rider, "done", who="operator", reason=f"merged on lead/sd-{rider}")
+        for item in (lead, left):
+            self.assertEqual(build.split_left(self.connection, item), run["branch"])
+        press = {"lead": [lead], "left": [left], "both": [lead, left]}[pressed]
+        queued = build.queue_again(self.connection, press, who="operator")
+        self.assertEqual(sorted(row["item"] for row in queued), press)
+        self.assertNotIn(run["build"], [row["id"] for row in queued], "a fresh build, not the bundle's")
+        again = build.claim(self.connection, owner="fixture", root=self.path.parent / "worktrees", **IDLE)
+        self.assertNotEqual(again["branch"], run["branch"], "a new branch, not the old bundle's")
+        self.assertEqual(self.builds_of(rider), 1)
+
+    def test_a_press_of_the_lead_after_a_split_member_merged_builds_it_fresh(self):
+        self.press_after_merged_split("lead")
+
+    def test_a_press_of_a_member_after_a_split_member_merged_builds_it_fresh(self):
+        self.press_after_merged_split("left")
+
+    def test_a_press_of_both_after_a_split_member_merged_builds_them_fresh(self):
+        self.press_after_merged_split("both")
+
     def test_a_press_of_a_member_whose_lead_split_entry_failed_builds_it_alone(self):
         """Lead review of sd:12374, class pass: the split read its lead's live entry only. Once the lead's own
         entry failed, waiting on its Retry, the member left behind was no longer split off: without a finding the
