@@ -57,11 +57,16 @@ class AStoredKey(HomeCase):
         self.assertIsNone(paths.key(None))
         self.assertEqual(paths.key("owner/name"), "owner/name")
 
-    def test_a_probe_carries_the_key_and_the_legacy_absolute_form(self):
-        probe = paths.keys(str(self.home / "repos/one"))
-        self.assertEqual(probe[0], "~/repos/one")
-        self.assertIn(str(self.home / "repos/one"), probe)
-        self.assertEqual(paths.keys("~/repos/one"), ("~/repos/one", str(self.home / "repos/one")))
+    def test_a_probe_under_the_home_carries_the_key_alone(self):
+        # Clean break (sd:12178): migration 014 left no absolute key under the home, so no probe reads one.
+        self.assertEqual(paths.keys(str(self.home / "repos/one")), ("~/repos/one",))
+        self.assertEqual(paths.keys("~/repos/one"), ("~/repos/one",))
+
+    def test_a_probe_outside_the_home_carries_both_writer_forms(self):
+        # `key` stores an outside path as given and `store` resolves it; both are current forms.
+        given = str(Path(self.outside.name) / "repo")
+        resolved = str(Path(self.outside.name).resolve() / "repo")
+        self.assertEqual(paths.keys(given), tuple(dict.fromkeys((resolved, given))))
 
     def test_same_compares_the_keys(self):
         self.assertTrue(paths.same("~/repos/one", self.home / "repos/one"))

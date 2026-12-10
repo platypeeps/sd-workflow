@@ -411,6 +411,17 @@ def held_back(report: Any) -> list[dict]:
             and row["summary"].rstrip().endswith(HELD_NOTES)] if isinstance(findings, list) else []
 
 
+def settled_lead(record: dict) -> dict:
+    """A passing lead record, marked `head_only` when it rests on a ruling, which judged that tree alone."""
+    if record.get("status") == "blocking":  # every blocker ruled (sd:11501)
+        return {**record, "status": "ruled", "head_only": True}
+    # sd:12672: a held-back repeat rests on its ruling; sd:13110: so does a pass whose prompt listed a rebuttal no
+    # reader repeated. A record that says neither list is unknown.
+    if record.get("held") != [] or record.get("rebuttals") != 0:
+        return {**record, "head_only": True}
+    return record
+
+
 def lead_review(connection: Any, root: pathlib.Path, repository: str, branch: str, head: str, base: str,
                 binding: dict | None, *, hot: bool = False) -> tuple[dict | None, str]:
     """sd:5988. The passing `sd-review --scope branch` pass recorded for `branch` that covers `head`, and why.
@@ -441,10 +452,7 @@ def lead_review(connection: Any, root: pathlib.Path, repository: str, branch: st
         return None, "it names another subject"
     if not passing_lead(connection, record):
         return None, "it blocks, and a ruling answers not every blocker"
-    if record.get("status") == "blocking":  # every blocker ruled (sd:11501): its rulings judged that tree alone
-        record = {**record, "status": "ruled", "head_only": True}
-    elif record.get("held") != []:  # sd:12672: `sd-review` keeps each held-back repeat as `held`; none said is unknown
-        record = {**record, "head_only": True}
+    record = settled_lead(record)
     if binding is None or not sd_lib.same_review_binding(record.get("binding"), binding):
         return None, "the review tools or policy changed since, or do not read"
     if record.get("copilot_automatic") is not False:
@@ -932,10 +940,12 @@ class SharedReview:
         requested = getattr(self.args, "provider", None)
         return requested is None or report.get("reviewed_by") == [requested]
 
-    def check_review(self, head: str, *, refresh_adjudication: bool = False, run_gate: bool = False) -> dict | None:
+    def check_review(self, head: str, *, refresh_adjudication: bool = False, run_gate: bool = False,
+                     run_tests: bool | None = None) -> dict | None:
+        """`run_tests` defaults to `run_gate`: a read runs no test (sd:10893); False for tests just run."""
         report = self.review_inputs(head)
         if report["status"] == "blocking":
-            clearance = sd_ship_dispositions.accepted(self, head, run_tests=run_gate)  # a read runs no test (sd:10893)
+            clearance = sd_ship_dispositions.accepted(self, head, run_tests=run_gate if run_tests is None else run_tests)
             if (report.get("check") or {}).get("status") == GATE_NOT_RUN:
                 self.adjudicated_gate(head, run=run_gate)
             if not refresh_adjudication and self.state.get("review_clearance") != clearance:
@@ -1993,7 +2003,9 @@ class SharedReview:
             recorded, carried = sd_ship_dispositions.carry_rejections(self, head)
             if not recorded:
                 raise sd_ship_dispositions.blocking_refusal(self, head, report, message, carried)
-            self.blocking_reuse(head, head)  # sd:11974: the clearance a later prepare would reach
+            # sd:11974: the clearance a later prepare would reach; the carry ran its tests (sd:12738)
+            self.save(reviewed_head=head, review_clearance=self.check_review(
+                head, refresh_adjudication=True, run_gate=True, run_tests=False))
         self.check_review(head)
         if self.runtime.current_head(self.root) != head:
             raise Refusal("HEAD or checkout changed during local checks and review")

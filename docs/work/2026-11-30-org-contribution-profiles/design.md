@@ -112,7 +112,9 @@ behaviour silently).
 | Enqueue check: trailers | none before push | Ref or DCO line missing | refused, names the template | test_a_trailer_template_is_required_in_the_trailer_block |
 | Enqueue check: attribution | none before push | Co-Authored-By under none | refused, names the line | test_attribution_none_refuses_a_co_author_or_generated_line |
 | Merge: bot order | none | a bot never reviews the head | holds, names the bot | test_bot_order_waits_in_order |
-| Prepare: fork | none until sd:12074 | via: fork | refused before push | test_pr_template_headings_are_kept_and_fork_is_refused |
+| Prepare: fork remote | none | no remote, or several, names a pushable fork | refused before review and push | test_via_fork_pushes_to_the_fork_and_opens_the_pull_request_across |
+| Prepare: fork push | fork branch | create lost after push | rerun finds the PR by fork:branch | test_via_fork_pushes_to_the_fork_and_opens_the_pull_request_across |
+| Enqueue: fork | none | via: fork, the lane pushes to origin | refused before push | test_a_contribution_policy_refuses_before_the_lane_pushes |
 | Prepare: issue_first | none | no github ref on item | refused before push | test_issue_first_needs_ref |
 | Prepare: pr_template | none | heading missing, or template not committed | refused before push | test_pr_template_headings_are_kept_and_fork_is_refused |
 | Merge: cla | none | CLA check red or absent | holds; never reads absent as green | test_cla_absent_is_not_green |
@@ -128,7 +130,8 @@ behaviour silently).
    the operator writes one.
 2. **Review order and contribution** (pack, sd:12016): `bot_order`,
    `contribution`, their `sd-ship prepare` and merge checks. Fork
-   push is sd:12074; until it lands, `via: fork` refuses.
+   push is sd:12074: prepare pushes to the one remote naming a fork
+   the token may push to; the lane still refuses `via: fork`.
 3. **Detect** (pack): `sd repo detect`: sd:12017.
 4. **Prose** (system): the CLAUDE.md lines the keys replace, under
    sd:11282.
