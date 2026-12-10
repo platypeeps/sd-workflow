@@ -659,6 +659,11 @@ def kept_citations(operation: Any) -> list[dict]:
             for paths in kept for path in (paths if isinstance(paths, list) else [""])]
 
 
+#: Files a language reaches through their directory, not their own name (`names_any`).
+ENTRY_FILES = frozenset({"__init__.py", "__main__.py", "mod.rs", "lib.rs", "main.rs",
+                         "index.js", "index.mjs", "index.cjs", "index.jsx", "index.ts", "index.tsx"})
+
+
 def names_any(root: pathlib.Path, commits: tuple[str, ...], paths: set[str], cited: list[str]) -> bool:
     """Whether a file in `paths`, at any of `commits`, names a cited file by its stem (sd:11974 review).
 
@@ -667,14 +672,18 @@ def names_any(root: pathlib.Path, commits: tuple[str, ...], paths: set[str], cit
 
     ponytail: a text match on the stem; a short stem names more than its callers, which only costs a review.
     """
-    # A package's `__init__.py` is named by its package, and a sibling may reach it as `from . import x`,
-    # which names neither: any file inside a cited package is a caller (sd:13159 lane).
-    packages = {posixpath.dirname(path) for path in cited if posixpath.basename(path) in {"__init__.py", "__main__.py"}}
-    stems = {posixpath.basename(posixpath.dirname(path)) if posixpath.basename(path) in {"__init__.py", "__main__.py"}
+    # A module's entry file is named by its directory, and a sibling reaches it without naming either
+    # (`from . import x`, `use super::x`, `import x from '.'`): any file under a cited entry file's
+    # directory is a caller. A Go package is its directory: a sibling calls a symbol by name alone, so
+    # any file beside a cited .go file is a caller (sd:13159 lane and lead reviews).
+    packages = {posixpath.dirname(path) for path in cited if posixpath.basename(path) in ENTRY_FILES}
+    shared = {posixpath.dirname(path) for path in cited if path.endswith(".go")}
+    stems = {posixpath.basename(posixpath.dirname(path)) if posixpath.basename(path) in ENTRY_FILES
              else posixpath.splitext(posixpath.basename(path))[0] for path in cited} - {""}
     if not paths:
         return False
-    if any(not package or path.startswith(f"{package}/") for package in packages for path in paths):
+    if any(not package or path.startswith(f"{package}/") for package in packages for path in paths) \
+            or any(posixpath.dirname(path) in shared for path in paths):
         return True
     if not stems:
         return True

@@ -1773,6 +1773,27 @@ class GateWaivable(unittest.TestCase):
                 self.assertFalse(sd_ship_dispositions.gate_waivable(check))
 
 
+class EntryFileCallers(unittest.TestCase):
+    """Lead review of sd:13159: a module's entry file, or a Go file, is reached through its directory.
+    A sibling that names no cited file is still a caller; elsewhere only a name is."""
+
+    def test_a_sibling_of_an_entry_file_or_a_go_file_is_a_caller(self) -> None:
+        import tempfile
+        with tempfile.TemporaryDirectory() as work:
+            root = pathlib.Path(work)
+            fixture._git(root, "init", "-q")
+            (root / "other.py").write_text("x = 1\n")
+            fixture._git(root, "add", "other.py")
+            fixture._git(root, "-c", "user.name=t", "-c", "user.email=t@example.test", "commit", "-q", "-m", "c")
+            head = fixture._git(root, "rev-parse", "HEAD")
+            names = sd_ship_dispositions.names_any
+            for cited, sibling in (("src/foo/mod.rs", "src/foo/bar.rs"), ("src/pkg/index.ts", "src/pkg/caller.ts"),
+                                   ("pkg/handler.go", "pkg/caller.go"), ("lib/pkg/__init__.py", "lib/pkg/deep/a.py")):
+                with self.subTest(cited=cited):
+                    self.assertTrue(names(root, (head,), {sibling}, [cited]))
+            self.assertFalse(names(root, (head,), {"other.py"}, ["lib/target.py"]), "a file naming nothing")
+
+
 class OneLineIdentityTests(unittest.TestCase):
     """Review of sd:11281: a flag names its finding by digest, so a newer review at the same head,
     whose index 1 is another finding, cannot take a rebuttal meant for the one the caller saw."""
