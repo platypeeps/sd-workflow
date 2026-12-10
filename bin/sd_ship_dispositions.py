@@ -981,8 +981,29 @@ def carried_row(root: pathlib.Path, old: str, new: str, row: dict, rebutted: lis
              for place in cited_places([match["raw_finding"], {"instances": match.get("cited", [])}])]
     if None in cited or not (same_blob(root, old, new, path) or unchanged_function(root, new, old, path, line)):
         return None
+    if not same_unit(root, (old, match["raw_finding"]), (new, row["raw_finding"])):
+        return None
     return dict(row, response_disposition="rebutted", reason=carried_reason(old, match["reason"]),
                 test=match.get("test") or [], cited=sorted({place for place in cited if place is not None}))
+
+
+def same_unit(root: pathlib.Path, ruled: tuple[str, dict], fresh: tuple[str, dict]) -> bool:
+    """Whether the ruled finding, read at its commit, and the fresh one, read at theirs, sit in the same
+    top-level function or class of one Python file (sd:13159 lead review): a line shift must not hand a
+    rebuttal to a finding with the same summary in another function. Within one unit the lines may drift,
+    as a reviewer's do. A finding with no line, or in a file that is not Python, is not checked here."""
+    units = []
+    for commit, finding in (ruled, fresh):
+        path, line = finding.get("path"), finding.get("line")
+        if not isinstance(path, str) or not path.endswith(".py") or type(line) is not int or line <= 0:
+            return True
+        try:
+            text = sd_lib.git_show(root, f"{commit}:{path}")
+        except UnicodeDecodeError:
+            return False
+        ground = python_ground(text, line) if text is not None else None
+        units.append((path, ground[0] if ground else None))
+    return units[0] == units[1] and units[0][1] is not None
 
 
 def carried_reason(old: str, reason: str) -> str:

@@ -2062,6 +2062,27 @@ class CitedFunctionTests(unittest.TestCase):
         self.assertNotEqual(here[1], there[1])
         self.assertEqual(sd_ship_dispositions.source_lines("a\r\nb\rc\u2028d\n"), ["a\r\n", "b\r", "c\u2028d\n"])
 
+    def test_a_rebuttal_stays_in_the_unit_it_was_ruled_in(self) -> None:
+        """Lead review of sd:13159 at fe858a00b: blank lines above `first` moved it onto the ruled line of
+        `second`, and a fresh finding with the same summary there took the rebuttal. A carried rebuttal
+        stays in its own top-level unit; within one, a reviewer's line may drift."""
+        import tempfile
+        with tempfile.TemporaryDirectory() as work:
+            root = pathlib.Path(work)
+            fixture._git(root, "init", "-q")
+            def commit(text):
+                (root / "checks.py").write_text(text)
+                fixture._git(root, "add", "checks.py")
+                fixture._git(root, "-c", "user.name=t", "-c", "user.email=t@example.test", "commit", "-q", "-m", "c")
+                return fixture._git(root, "rev-parse", "HEAD")
+            old = commit("def first():\n    return 1\n\n\ndef second():\n    return 2\n")
+            new = commit("\n\n\n\ndef first():\n    return 1\n\n\ndef second():\n    return 2\n")
+            same = sd_ship_dispositions.same_unit
+            self.assertFalse(same(root, (old, {"path": "checks.py", "line": 6}), (new, {"path": "checks.py", "line": 6})))
+            self.assertTrue(same(root, (old, {"path": "checks.py", "line": 6}), (new, {"path": "checks.py", "line": 9})))
+            self.assertTrue(same(root, (old, {"path": "checks.py", "line": 5}), (new, {"path": "checks.py", "line": 10})))
+            self.assertTrue(same(root, (old, {"path": "notes.md", "line": 6}), (new, {"path": "notes.md", "line": 2})))
+
     def test_a_kept_line_follows_its_function_when_code_above_it_moves(self) -> None:
         """Review of sd:13159, round 2: a kept `path:line` is read at a later head, where the line itself
         may hold other code. It moves with its top-level unit, or it is no line at all."""
