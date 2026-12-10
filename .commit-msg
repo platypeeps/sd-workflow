@@ -1,0 +1,18 @@
+fix(ship): carry a rejection until main edits a cited file
+
+A lead's rejection still failed to carry after sd:13159: the caller
+check by name (`names_any`) grepped every file main's merge changed
+for the cited file's stem. In the pack a core module's stem is named
+almost everywhere, so nearly every merge read as a new caller and the
+ruled finding blocked the lane again (sd:12987, sd:12922, sd:12211,
+sd:11218 on 2026-12-10).
+
+The operator ruled that a ruling carries on the cited file alone: a
+caller main brings had its own review on its own PR.
+
+- `context_unchanged` refuses only when main changed a cited file.
+- `SharedReview.carry_of` carries a ruled pass while every cited file
+  is untouched; `caller_brought` goes, with its dead hotfix branch.
+- `names_any`, `reached_by_directory` and `ENTRY_FILES` go.
+
+Closes: sd:13323

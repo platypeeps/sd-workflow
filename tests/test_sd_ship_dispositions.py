@@ -1448,27 +1448,22 @@ class DispositionTests(unittest.TestCase):
         self.assertIn("findings", caught.exception.details)
         self.assertEqual(self.carried_proposal()["bindings"]["head"], self.head, "nothing new is recorded")
 
-    def test_a_rejection_does_not_carry_once_main_changes_a_file_beside_the_cited_one(self):
-        """sd:11974 review, round 3: main can bring a caller of the cited code while the cited file and the
-        branch's diff stay the same. Main's commits beside the cited file, or beside a file the branch
-        changes, carry nothing: the finding is judged again."""
-        self.blocked()
-        self.accepted()
-        self.remote.commit_on("main", "caller\n\nAuthored-with: human", files={"caller.py": "import src\n"})
-        with self.assertRaises(ship.Refusal) as caught:
-            self.prepare("--catch-up")
-        self.assertIn("findings", caught.exception.details)
-        self.assertEqual(self.carried_proposal()["bindings"]["head"], self.head, "nothing new is recorded")
+    def test_a_rejection_carries_past_a_caller_main_adds_beside_the_cited_file(self):
+        """sd:13323: a caller main brings had its own review on its own PR. Only main's edit of a cited
+        file ends the rebuttal's carry; the name check read nearly every merge as a caller."""
+        self.main_brings_after_a_rebuttal({"caller.py": "import src\n"})
 
-    def test_a_cleared_rejection_does_not_carry_once_main_adds_a_caller_beside_the_cited_file(self):
-        """sd:12629: a sibling file no longer stops the carry of a cleared pass, so a caller main brings
-        beside the cited file is read by name, as `context_unchanged` reads one (sd:11974 review)."""
+    def test_a_cleared_rejection_carries_past_a_caller_main_adds_beside_the_cited_file(self):
+        """sd:13323: the cleared pass carries until main edits a cited file; a caller is no fence."""
+        self.cleared_carries_past({"caller.py": "import src\n"})
+
+    def cleared_carries_past(self, files):
+        """A cleared rebuttal, then main commits `files`: the catch-up carries with no new review."""
         self.rebutted_and_cleared()
-        self.remote.commit_on("main", "caller\n\nAuthored-with: human", files={"caller.py": "import src\n"})
-        with self.assertRaises(ship.Refusal) as caught:
-            self.prepare("--catch-up")
-        self.assertIn("findings", caught.exception.details)
-        self.assertIsNone(self.operation().state.get("review_carry_forward"))
+        self.remote.commit_on("main", "main work\n\nAuthored-with: human", files=files)
+        with patch.object(ship, "review_process", side_effect=AssertionError("re-reviewed a merge")):
+            self.assertEqual(self.prepare("--catch-up")["phase"], "ready_to_send")
+        self.assertEqual(len(self.operation().state["passes"]), 1, "the catch-up head is not reviewed again")
 
     def test_a_cleared_rejection_carries_past_a_file_main_adds_beside_the_branch(self):
         """sd:13159: the operator reversed sd:1485's directory fence for a ruling. beside.py names no cited
@@ -1479,20 +1474,13 @@ class DispositionTests(unittest.TestCase):
             self.assertEqual(self.prepare("--catch-up")["phase"], "ready_to_send")
         self.assertEqual(len(self.operation().state["passes"]), 1, "the catch-up head is not reviewed again")
 
-    def test_a_cleared_rejection_does_not_carry_once_main_adds_a_caller_in_another_directory(self):
-        """sd:12672: the rulings' directory fence stops a caller beside the branch alone; main's caller
-        of the cited file in another directory carried the cleared pass unread. It is read by name."""
-        self.rebutted_and_cleared()
-        self.remote.commit_on("main", "caller\n\nAuthored-with: human", files={"far/caller.py": "import src\n"})
-        with self.assertRaises(ship.Refusal) as caught:
-            self.prepare("--catch-up")
-        self.assertIn("findings", caught.exception.details)
-        self.assertIsNone(self.operation().state.get("review_carry_forward"))
+    def test_a_cleared_rejection_carries_past_a_caller_main_adds_in_another_directory(self):
+        """sd:13323: a caller of the cited file elsewhere no longer stops the cleared pass's carry."""
+        self.cleared_carries_past({"far/caller.py": "import src\n"})
 
-    def test_a_clean_pass_after_a_rebuttal_does_not_carry_past_a_far_caller(self):
-        """sd:12672, note #114855: the rebutted blocker dropped out of the next pass (`carried`), so that
-        pass read clean and carried past main's files by the file-level fence alone. It rests on the
-        rebuttal, so main's caller of the cited file, in another directory, has the head reviewed again."""
+    def test_a_clean_pass_after_a_rebuttal_carries_past_a_far_caller(self):
+        """sd:12672, note #114855: a clean pass that rests on a rebuttal is held as a ruled pass is.
+        Since sd:13323 that hold is the cited file alone: main's far caller carries it."""
         self.rebutted_and_cleared()
         (self.root / "notes.txt").write_text("more\n")
         fixture._git(self.root, "add", "notes.txt")
@@ -1501,8 +1489,9 @@ class DispositionTests(unittest.TestCase):
         self.assertEqual(self.prepare()["phase"], "ready_to_send")
         self.assertEqual(self.operation().state["passes"][-1]["report"]["status"], "clean")
         self.remote.commit_on("main", "caller\n\nAuthored-with: human", files={"far/caller.py": "import src\n"})
-        self.assertEqual(self.prepare("--catch-up")["phase"], "ready_to_send")
-        self.assertEqual(len(self.operation().state["passes"]), 3, "the catch-up head is reviewed again")
+        with patch.object(ship, "review_process", side_effect=AssertionError("re-reviewed a far caller")):
+            self.assertEqual(self.prepare("--catch-up")["phase"], "ready_to_send")
+        self.assertEqual(len(self.operation().state["passes"]), 2, "the catch-up head is not reviewed again")
 
     def test_a_clean_pass_after_a_rebuttal_carries_past_a_far_file_that_names_nothing(self):
         """sd:12672 bound: a far file that names no cited file leaves the rebuttal's ground alone."""
@@ -1541,14 +1530,6 @@ class DispositionTests(unittest.TestCase):
         self.assertEqual(len(state["passes"]), 2, "the catch-up head is reviewed again")
         self.assertFalse((state.get("review_carry_forward") or {}).get("hotfix"))
 
-    def test_a_hot_items_ruling_does_not_carry_once_main_adds_a_caller_of_the_cited_file(self):
-        """Review of sd:12869: the hotfix widening dropped the rulings' fence, so a caller main adds,
-        which can make the rebutted blocker reachable, carried the ruling unread. A file main's
-        merge changes that names a cited file still reviews the head."""
-        self.rebutted_and_cleared()
-        self.remote.commit_on("main", "caller\n\nAuthored-with: human", files={"caller.py": "import src\n"})
-        self.hot_catch_up_reviews_again()
-
     def test_a_hot_items_ruling_does_not_carry_once_main_edits_the_cited_file(self):
         """Review of sd:12869, the same class: the widening also dropped the cited-file check, so main's
         clean edit of the very file a ruling judged carried it. That head is reviewed again."""
@@ -1567,9 +1548,9 @@ class DispositionTests(unittest.TestCase):
         [row] = self.carried_proposal()["findings"]
         self.assertTrue(row["reason"].startswith(f"Carried from the review of {self.head[:12]}"), row["reason"])
 
-    def test_a_rejection_does_not_carry_once_main_adds_a_relative_caller_of_a_cited_package(self):
-        """Lane review of sd:13159: a cited `__init__.py` is named by its package, and a sibling reaches it
-        with `from . import target`, which names neither; lifting the directory fence carried it."""
+    def test_a_rejection_carries_past_a_relative_caller_main_adds_to_a_cited_package(self):
+        """sd:13323: a sibling's `from . import target` is a caller like any other; the rebuttal of the
+        cited `__init__.py` carries until main edits that file."""
         self.remote.commit_on("main", "pkg\n\nAuthored-with: human", files={"lib/pkg/__init__.py": "def target():\n    return 1\n"})
         fixture._git(self.root, "fetch", "-q", "origin", "main:refs/remotes/origin/main")
         fixture._git(self.root, "merge", "-q", "--no-ff", "-m", "Merge origin/main into topic\n\nAuthored-with: human",
@@ -1578,31 +1559,29 @@ class DispositionTests(unittest.TestCase):
         self.accepted()
         self.assertEqual(self.prepare()["phase"], "ready_to_send")
         self.remote.commit_on("main", "caller\n\nAuthored-with: human", files={"lib/pkg/caller.py": "from . import target\n"})
-        with self.assertRaises(ship.Refusal) as caught:
-            self.prepare("--catch-up")
-        self.assertIn("findings", caught.exception.details)
+        with patch.object(ship, "review_process", side_effect=AssertionError("re-reviewed a relative caller")):
+            self.assertEqual(self.prepare("--catch-up")["phase"], "ready_to_send")
 
     def main_brings_after_a_rebuttal(self, files):
-        """A rebutted blocker on src.py, then main commits `files` and the lane's prepare catches up."""
+        """A rebutted blocker on src.py, then main commits `files` and the lane's prepare catches up: the
+        repeat carries, as main left the cited file alone (sd:13323)."""
         self.blocked()
         self.accepted()
         self.remote.commit_on("main", "main work\n\nAuthored-with: human", files=files)
-        with self.assertRaises(ship.Refusal) as caught:
-            self.prepare("--catch-up")
-        self.assertIn("findings", caught.exception.details)
-        self.assertEqual(self.carried_proposal()["bindings"]["head"], self.head, "nothing new is recorded")
+        self.assertEqual(self.prepare("--catch-up")["phase"], "ready_to_send")
+        [row] = self.carried_proposal()["findings"]
+        self.assertTrue(row["reason"].startswith(f"Carried from the review of {self.head[:12]}"), row["reason"])
 
-    def test_a_rejection_does_not_carry_once_main_adds_a_caller_in_another_directory(self):
-        """sd:11974 review: a directory is no fence. Main brings a caller of the cited file far from it; the
-        caller can make the rebutted finding true, so nothing carries."""
+    def test_a_rejection_carries_past_a_caller_main_adds_in_another_directory(self):
+        """sd:13323: main's far caller of the cited file had its own review; the rebuttal carries."""
         self.main_brings_after_a_rebuttal({"far/caller.py": "import src\n"})
 
-    def test_a_rejection_does_not_carry_once_main_names_the_cited_file_elsewhere(self):
-        """A caller need not be code in the same language: a script naming `src.py` runs it."""
+    def test_a_rejection_carries_past_a_script_main_adds_naming_the_cited_file(self):
+        """sd:13323: a script naming `src.py` is a caller too, and no fence either."""
         self.main_brings_after_a_rebuttal({"far/run.sh": "python3 src.py --all\n"})
 
-    def test_a_rejection_does_not_carry_once_main_drops_a_far_caller(self):
-        """The old side counts too: main editing away a far caller's reference changes what reaches src."""
+    def test_a_rejection_carries_past_main_dropping_a_far_caller(self):
+        """sd:13323: main editing away a far caller's reference leaves the cited file alone."""
         self.remote.commit_on("main", "caller\n\nAuthored-with: human", files={"far/caller.py": "import src\n"})
         fixture._git(self.root, "fetch", "-q", "origin")
         fixture._git(self.root, "merge", "-q", "--no-edit", "origin/main")
@@ -1771,36 +1750,6 @@ class GateWaivable(unittest.TestCase):
                       {"status": "not_run", "exit_code": "0"}, {}, None, "pass"):
             with self.subTest(check=check):
                 self.assertFalse(sd_ship_dispositions.gate_waivable(check))
-
-
-class EntryFileCallers(unittest.TestCase):
-    """Lead review of sd:13159: a module's entry file, or a Go file, is reached through its directory.
-    A sibling that names no cited file is still a caller; elsewhere only a name is."""
-
-    def test_a_sibling_of_an_entry_file_or_a_go_file_is_a_caller(self) -> None:
-        import tempfile
-
-        from tests.clean_env import clean_environment
-        # A hook's GIT_DIR or GIT_INDEX_FILE would aim the scratch repository at the caller's (lead review).
-        with tempfile.TemporaryDirectory() as work, patch.dict(os.environ, clean_environment(), clear=True):
-            root = pathlib.Path(work)
-            fixture._git(root, "init", "-q")
-            (root / "other.py").write_text("x = 1\n")
-            (root / "cmd").mkdir()
-            (root / "cmd" / "main.go").write_text('import "example.test/repo/pkg"\n\nfunc main() { pkg.Handle() }\n')
-            fixture._git(root, "add", "other.py", "cmd/main.go")
-            fixture._git(root, "-c", "user.name=t", "-c", "user.email=t@example.test", "commit", "-q", "-m", "c")
-            head = fixture._git(root, "rev-parse", "HEAD")
-            names = sd_ship_dispositions.names_any
-            for cited, sibling in (("src/foo/mod.rs", "src/foo/bar.rs"), ("src/pkg/index.ts", "src/pkg/caller.ts"),
-                                   ("pkg/handler.go", "pkg/caller.go"), ("lib/pkg/__init__.py", "lib/pkg/deep/a.py")):
-                with self.subTest(cited=cited):
-                    self.assertTrue(names(root, (head,), {sibling}, [cited]))
-            self.assertFalse(names(root, (head,), {"other.py"}, ["lib/target.py"]), "a file naming nothing")
-            # Lane review: a Go caller elsewhere imports the package directory, not the file.
-            self.assertTrue(names(root, (head,), {"cmd/main.go"}, ["pkg/handler.go"]))
-            # A root-level Go package is imported by the module path alone (lane review).
-            self.assertTrue(names(root, (head,), {"cmd/tool/main.go"}, ["handler.go"]))
 
 
 class OneLineIdentityTests(unittest.TestCase):
