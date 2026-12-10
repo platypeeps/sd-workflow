@@ -1547,13 +1547,26 @@ change('det-hotfix', 'hot'); await flush(); R.set = ELS.details.html;
 change('det-hotfix', 'off'); await flush();""", self.HOT_ECHO)
         [select] = re.findall(r'<select id="det-hotfix"[^>]*>.*?</select>', out["R"]["html"], re.S)
         self.assertIn('<option value="off" selected>Off</option><option value="hot">Hot</option>', select)
-        self.assertRegex(select, r'<option value="super" disabled title="not available yet[^"]*">Super \(not available yet\)</option>')
+        self.assertRegex(select, r'<option value="super" disabled title="set by sd-ship hotfix pin --item N[^"]*">Super \(sd-ship hotfix pin\)</option>')
         self.assertEqual(out["R"]["superPosts"], 0, "Super wrote nothing")
         self.assertIn('<option value="hot" selected>Hot</option>', out["R"]["set"])
         bodies = [(p[0], {k: v for k, v in p[1].items() if k != "revision"}) for p in out["posts"]]
         self.assertEqual(bodies, [(f"/api/items/{plan}", {"hotfix": "hot"}), (f"/api/items/{plan}", {"hotfix": "off"})])
         msgs = [t[0] for t in out["toasts"]]
         self.assertIn(f"#{plan} hotfix → hot · sd task edit {plan} --hotfix hot", msgs)
+
+    def test_leaving_super_offers_no_undo_since_only_the_pin_sets_it(self):
+        """sd:12912. Off (or Hot) on a Super item writes the mark and its toast says there is no Undo: the edit
+        refuses `hotfix: super` without a pin, so an Undo could only fail."""
+        plan = self.ids["plan"]
+        self.row("plan")["hotfix"] = "super"
+        out = self.run_page(self.CHANGE + f"""open({plan}); await flush(); R.html = ELS.details.html;
+change('det-hotfix', 'off'); await flush(); R.undo = !!lastUndo(); R.said = lastToast().msg;""", self.HOT_ECHO)
+        self.assertIn('<option value="super" selected>', out["R"]["html"])
+        bodies = [(p[0], {k: v for k, v in p[1].items() if k != "revision"}) for p in out["posts"]]
+        self.assertEqual(bodies, [(f"/api/items/{plan}", {"hotfix": "off"})])
+        self.assertFalse(out["R"]["undo"], "no Undo that would post hotfix: super")
+        self.assertIn("no Undo: sd-ship hotfix pin sets Super", out["R"]["said"])
 
     FIELDS_ECHO = """(path, body) => { const row = DOC.rows.find(r => path.startsWith('/api/items/' + r.id)); window.WROTE = (window.WROTE || 0) + 1;
   const fields = body.hotfix && body.hotfix !== 'off' ? JSON.stringify({ hotfix: body.hotfix }) : null;
@@ -1697,13 +1710,20 @@ change('det-title', '   '); await flush();
 change('det-title', ' Plan the big review '); await flush(); lastUndo().undo(); await flush();
 change('det-body', 'New words'); await flush(); lastUndo().undo(); await flush();""", self.ECHO)
         self.assertIn('<input id="det-title" class="fld" value="Plan the review" required>', out["R"]["html"])
-        self.assertIn('<textarea id="det-body" class="fld" rows="4">Old words</textarea>', out["R"]["html"])
+        self.assertIn('<textarea id="det-body" class="fld" rows="4">\nOld words</textarea>', out["R"]["html"])
         bodies = [{k: v for k, v in p[1].items() if k != "revision"} for p in out["posts"]]
         self.assertEqual(bodies, [{"title": "Plan the big review"}, {"title": "Plan the review"}, {"body": "New words"}, {"body": "Old words"}])
         msgs = [t[0] for t in out["toasts"]]
         self.assertEqual(msgs[0], f"#{plan} not changed: a title is required")
         self.assertIn(f"#{plan} title → Plan the big review · sd task edit {plan} --title 'Plan the big review'", msgs)
         self.assertIn(f"#{plan} description changed · sd task edit {plan} --body 'New words'", msgs)
+
+    def test_the_description_keeps_a_leading_line_feed(self):
+        """sd:12298: the parser drops a LF right after <textarea>, so a description that opens with one lost it."""
+        plan = self.ids["plan"]
+        self.details[str(plan)]["item"]["body"] = json.dumps({"text": "\nOld words"})
+        out = self.run_page(f"open({plan}); await flush(); R.html = ELS.details.html;")
+        self.assertEqual(parsed_text(out["R"]["html"], "textarea"), ["\nOld words"])
 
     def test_the_description_edits_the_stored_bodys_text(self):
         # Review 2026-10-12, lane entry 225 class pass: the item body is stored as JSON, {"text": ...} (workflow._fields), and
@@ -1712,7 +1732,7 @@ change('det-body', 'New words'); await flush(); lastUndo().undo(); await flush()
         plan, port = self.ids["plan"], self.ids["port"]
         self.details[str(plan)]["item"]["body"] = json.dumps({"text": "Old words"})
         out = self.run_page(f"open({plan}); await flush(); R.text = ELS.details.html;")
-        self.assertIn('<textarea id="det-body" class="fld" rows="4">Old words</textarea>', out["R"]["text"], "the field shows the stored JSON")
+        self.assertIn('<textarea id="det-body" class="fld" rows="4">\nOld words</textarea>', out["R"]["text"], "the field shows the stored JSON")
         self.details[str(plan)]["item"]["body"] = "{not json"
         out = self.run_page(f"open({plan}); await flush(); R.bad = ELS.details.html;")
         self.assertNotIn('id="det-body"', out["R"]["bad"])
@@ -1777,7 +1797,7 @@ document.getElementById = x => x === 'det-body' && !String(ELS.details.html).inc
 open({plan}); await flush(); editing('det-body', 'Typed words'); {detail}
 change('det-p', '1'); await flush(); R.html = ELS.details.html;""", self.BODY_ECHO)["R"]
         self.assertEqual(got["pending"].get("kept"), "det-body", "a write that dropped the reading dropped the typed description")
-        self.assertIn('<textarea id="det-body" class="fld" rows="4">Old words</textarea>', got["pending"]["html"])
+        self.assertIn('<textarea id="det-body" class="fld" rows="4">\nOld words</textarea>', got["pending"]["html"])
         self.assertEqual(got["read"].get("kept"), "det-body")
 
     def test_each_details_fields_undo_restores_the_value_its_write_replaced(self):
