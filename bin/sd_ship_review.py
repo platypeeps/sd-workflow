@@ -835,10 +835,16 @@ class SharedReview:
     def ruled_rows(self, report: dict) -> list[dict]:
         """sd:12672. The findings a clean or advisory pass rests on a ruling for, as blockers: each one
         `sd-review` held back as a rebutted repeat (`held_back`), and each row the last accepted
-        rebuttal of an earlier pass answered, as `carried` drops such a prior blocker unseen."""
+        rebuttal of an earlier pass answered, as `carried` drops such a prior blocker unseen. A carried row
+        keeps in `cited` the files the finding first ruled cited, which its `raw_finding` may drop (sd:13044,
+        sd:13323); each is a blocker too, and an entry or a list of another type reads as unmatched."""
         last = sd_ship_dispositions.last_rebuttals(self)
-        answered = [row["raw_finding"] for row in (last[1] if last else []) if isinstance(row.get("raw_finding"), dict)]
-        return [dict(row, disposition="blocking") for row in (*held_back(report), *answered)]
+        rows = last[1] if last else []
+        answered = [row["raw_finding"] for row in rows if isinstance(row.get("raw_finding"), dict)]
+        cited = [row.get("cited", []) for row in rows]
+        kept = [{"path": path if isinstance(path, str) else ""}
+                for paths in cited for path in (paths if isinstance(paths, list) else [""])]
+        return [dict(row, disposition="blocking") for row in (*held_back(report), *answered, *kept)]
 
     def carry_gate(self, head: str, carried: dict) -> dict:
         """Round 4 of sd:12719, sd:12765. A carry covers the review only, hot or plain: the gate runs at `head`

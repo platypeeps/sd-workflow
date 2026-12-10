@@ -1440,6 +1440,31 @@ class DispositionTests(unittest.TestCase):
         self.assertIn("findings", caught.exception.details)
         self.assertEqual(self.carried_proposal()["bindings"]["head"], carried, "nothing new is recorded")
 
+    def test_a_clean_pass_after_a_carried_rejection_keeps_the_file_only_the_ruled_finding_cited(self):
+        """sd:13323 scope (lane review on sd:12176): a clean pass after a carried rebuttal rests on it,
+        but `ruled_rows` read the carried row's `raw_finding` alone and dropped the files it keeps in
+        `cited`. Main editing such a file carried the clean pass; the head is reviewed again."""
+        self.findings_reviewed("fixture repeat one", instances=("src.py:1", "far/away.txt:1"))
+        with self.assertRaises(ship.Refusal):
+            self.prepare()
+        self.head = fixture._git(self.root, "rev-parse", "HEAD")
+        self.proposal_file = self.directory / "dispositions.json"
+        self.accepted()
+        self.findings_reviewed("fixture repeat one")
+        self.remote.commit_on("main", "other\n\nAuthored-with: human", files={"other/one.txt": "main\n"})
+        self.assertEqual(self.prepare("--catch-up")["phase"], "ready_to_send")
+        self.assertIn("far/away.txt", self.carried_proposal()["findings"][0]["cited"])
+        (self.root / "notes.txt").write_text("more\n")
+        fixture._git(self.root, "add", "notes.txt")
+        fixture._git(self.root, "commit", "-q", "-m", "notes\n\nAuthored-with: human")
+        self.findings_reviewed()
+        self.assertEqual(self.prepare()["phase"], "ready_to_send")
+        passes = len(self.operation().state["passes"])
+        self.remote.commit_on("main", "far\n\nAuthored-with: human", files={"far/away.txt": "main\n"})
+        with contextlib.suppress(ship.Refusal):  # the fresh review's verdict is the fixture's
+            self.prepare("--catch-up")
+        self.assertEqual(len(self.operation().state["passes"]), passes + 1, "the catch-up head is reviewed again")
+
     def test_a_rejection_does_not_carry_to_a_finding_with_another_summary(self):
         """sd:11974 kept by sd:12739: another summary at the same place is another finding."""
         self.repeat_after_a_far_merge(("fixture disputed finding", "fixture other finding"))
