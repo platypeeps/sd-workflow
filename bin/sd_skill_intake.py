@@ -1113,13 +1113,20 @@ def write_tracked(connection: Any, entries: list[dict[str, Any]], before: str | 
 
 
 def tracked(connection: Any, root: pathlib.Path, home: pathlib.Path) -> dict[str, Any]:
-    """Each tracked repository with the installed skills adopted from it, then the adopted ones not tracked."""
+    """Each tracked skill source with the installed skills adopted from it, then the adopted ones not tracked.
+
+    `repos` holds skill sources only: its readers, the Skills page among
+    them, review, refresh and re-track each row as one. A watch entry is
+    listed apart, in `watched` (review of sd:13232).
+    """
 
     _raw, entries, seeded = read_tracked(connection, root, home)
     found = installed_from(root, home)
     keys = {entry["url"].lower() for entry in entries}
     return {"key": TRACKED_KEY, "seeded": seeded,
-            "repos": [{**entry, "skills": found.get(entry["url"].lower(), {}).get("skills", [])} for entry in entries],
+            "repos": [{**entry, "skills": found.get(entry["url"].lower(), {}).get("skills", [])}
+                      for entry in entries if entry["kind"] == "skill"],
+            "watched": [entry for entry in entries if entry["kind"] == "watch"],
             "untracked": [value for key, value in sorted(found.items()) if key not in keys]}
 
 
@@ -1166,12 +1173,23 @@ WATCH_SOURCE = "skill-intake-watch"
 
 
 def watch_item(connection: Any, repo: str, root: pathlib.Path) -> int:
-    """The open item for `repo`'s watch notes, made once: a rerun finds the one an earlier run made."""
+    """The open item for `repo`'s watch notes, made once: a rerun finds the one an earlier run made.
 
-    row = connection.execute("SELECT id FROM item WHERE source = ? AND external_id = ? AND status != 'done' "
-                             "ORDER BY id DESC LIMIT 1", (WATCH_SOURCE, repo.lower())).fetchone()
-    if row is not None:
-        return int(row[0])
+    One item may hold a source and `external_id`. The first is the URL;
+    once the operator closed that one, the next is `<URL>#<the done
+    item>`, so a done item is not read as no item (review of sd:13232).
+    A URL holds no `#`, and the prefix is compared whole, so a longer
+    repository name is never this one's.
+    """
+
+    key = repo.lower()
+    rows = connection.execute(
+        "SELECT id, status FROM item WHERE source = ? AND (external_id = ? OR substr(external_id, 1, ?) = ?) "
+        "ORDER BY id DESC", (WATCH_SOURCE, key, len(key) + 1, key + "#")).fetchall()
+    live = next((int(row[0]) for row in rows if row[1] != "done"), None)
+    if live is not None:
+        return live
+    external = f"{key}#{int(rows[0][0])}" if rows else key
     name, sd_db = repo[len(GITHUB):], sd_lib.import_sd_db().module
     home_repo = sd_lib.registered_base(root, sd_db, connection)
     if sd_db.repos.row_for(connection, home_repo) is None:
@@ -1179,7 +1197,7 @@ def watch_item(connection: Any, repo: str, root: pathlib.Path) -> int:
                           "run it from a registered checkout")
     return int(_writes().create_item(
         connection, kind="task", title=f"Watch {name}: adopt, watch or untrack its changes", repo=home_repo,
-        source=WATCH_SOURCE, external_id=repo.lower(),
+        source=WATCH_SOURCE, external_id=external,
         body={"text": f"Holds the weekly digest notes of the watched repository {repo} "
                       "(`sd skill intake --refresh`, sd:13232)."}))
 
@@ -1366,7 +1384,9 @@ def watch_digest(entry: dict[str, Any]) -> dict[str, Any]:
         head = _git(work, "rev-parse", "FETCH_HEAD^{commit}").strip()
         base = {"url": entry["url"], "kind": "watch", "branch": branch, "commit": head, "pin": pin,
                 "commits": [], "commit_count": 0, "tags": [], "docs": [], "doc_count": 0,
-                "skills": []}  # the Skills page reads a refresh's skills; a watch has none (sd:13232 part 3 shows it)
+                # Every field a skill refresh's report holds, empty: a reader of any refresh report, the Skills
+                # page's among them, reads these without asking the kind (review of sd:13232).
+                "skills": [], "counts": {}, "recovered": []}
         if pin is None:
             return {**base, "pin": head, "result": f"pinned at {head[:12]}: nothing to compare yet"}
         if pin == head:
@@ -1508,9 +1528,10 @@ def refresh(connection: Any, url: str, root: pathlib.Path, home: pathlib.Path, t
 
 
 def tracked_text(view: dict[str, Any]) -> str:
+    count = len(view["repos"]) + len(view["watched"])
     out = [f"tracked{' (seeded from the installed skills, not yet written)' if view['seeded'] else ''}: "
-           f"{len(view['repos'])} repositor{'y' if len(view['repos']) == 1 else 'ies'}"]
-    for repo in view["repos"]:
+           f"{count} repositor{'y' if count == 1 else 'ies'}"]
+    for repo in view["repos"] + view["watched"]:
         last = f"refreshed {repo['refreshed']}: {repo['result']}" if repo["refreshed"] else "never refreshed"
         if repo["kind"] == "watch":
             pin = f"pinned at {repo['pin'][:12]}" if repo["pin"] else "not pinned"

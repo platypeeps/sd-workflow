@@ -1140,6 +1140,42 @@ class TheWatch(TrackedCase):
         self.assertTrue(digest["lost"])
         self.assertIn("is not on main any more", digest["result"])
 
+    def test_a_watch_entry_is_listed_apart_from_the_skill_sources(self) -> None:
+        """Review of sd:13232: the Skills page reads `repos` as skill sources: it reviewed a watch as one and
+        crashed, and its Undo of an untrack tracked the watch again as a skill source."""
+        self.install("ledger")
+        intake.track(self.connection, "https://github.com/example/other", None, self.root, self.home, "watch")
+        view = self.view()
+        self.assertEqual([repo["url"] for repo in view["repos"]], [self.REPO])
+        self.assertEqual([(repo["url"], repo["kind"]) for repo in view["watched"]],
+                         [("https://github.com/example/other", "watch")])
+        self.assertEqual(view["untracked"], [])
+        self.assertIn("https://github.com/example/other (watch, sd:", intake.tracked_text(view))
+
+    def test_a_watch_report_holds_every_field_a_refresh_report_does(self) -> None:
+        """A reader of any refresh report (the page's `drawRefresh`) reads these without asking the kind."""
+        self.watch()
+        report = self.refresh()
+        self.assertEqual((report["skills"], report["recovered"], report["counts"]), ([], [], {}))
+        self.assertTrue({"url", "branch", "commit", "result", "refreshed", "recorded", "unrecorded"} <= set(report))
+
+    def test_a_watch_whose_item_is_done_gets_a_new_item(self) -> None:
+        """Review of sd:13232: one item per source and URL, so a done item refused every later `--track`."""
+        self.watch()
+        first = self.row()[0]["item"]
+        self.connection.execute("UPDATE item SET status = 'done' WHERE id = ?", (first,))
+        self.connection.commit()
+        intake.untrack(self.connection, self.REPO, self.root, self.home)
+        self.watch()
+        second = self.row()[0]["item"]
+        self.assertNotEqual(second, first)
+        intake.untrack(self.connection, self.REPO, self.root, self.home)
+        self.watch()
+        self.assertEqual(self.row()[0]["item"], second, "the open item is found again")
+        other = "https://github.com/example/skills-more"
+        intake.track(self.connection, other, None, self.root, self.home, "watch")
+        self.assertNotIn(self.row()[-1]["item"], (first, second), "a longer name is another repository")
+
     def test_a_watch_takes_no_scope_or_apply_and_does_not_switch_kind(self) -> None:
         with self.assertRaisesRegex(intake.IntakeError, "takes no --scope"):
             intake.track(self.connection, self.REPO, "pack", self.root, self.home, "watch")

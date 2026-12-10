@@ -39,7 +39,8 @@ installed skill whose verdict is install, and prints each one's rollback. `--unt
 `--track <repo URL> --kind watch` watches a repository instead: it installs
 nothing and gets one item to hold its notes. Its `--refresh` digests the
 commits, tags and changed docs on the default branch since its pin; the
-first refresh sets the pin. Any `--track` writes a list still read from the
+first refresh sets the pin. `--tracked` lists watch entries apart, as
+`watched` in its JSON: `repos` holds skill sources only. Any `--track` writes a list still read from the
 seed, so refresh records stick.
 An install keeps the copy it replaced. `sd skill intake <name> --rollback`
 shows the swap back to that copy, and `--approve` makes it; a second

@@ -55,5 +55,8 @@ their own items and wait on this one.
 | refresh watch | row: refreshed, pin | racing first pin | first pin kept, newer record wins | test_a_watch_refresh_pins_then_digests_and_installs_nothing |
 | refresh watch | none | pin force-pushed away | reported lost, not as no change | test_a_lost_pin_is_reported_not_read_as_no_change |
 | refresh output | none | subject with escapes | _printable escapes it | test_a_watch_refresh_pins_then_digests_and_installs_nothing |
+| --tracked view | none | a watch entry in `repos`, which the Skills page reviews, refreshes and re-tracks as a skill source | `repos` holds skill sources only; watch entries are in `watched` | test_a_watch_entry_is_listed_apart_from_the_skill_sources |
+| refresh report | none | a watch report read as a skill refresh report (`skills`, `recovered`, `counts`) | the watch report holds each of those fields, empty | test_a_watch_report_holds_every_field_a_refresh_report_does |
+| watch_item | item row made | the item is done: one item per source and URL refused the next track | a done item is not the open one; the next is keyed `<URL>#<done item>` | test_a_watch_whose_item_is_done_gets_a_new_item |
 | row read | none | watch row of a bad shape | refused as does not read | test_a_watch_row_of_another_shape_does_not_read |
 ```
