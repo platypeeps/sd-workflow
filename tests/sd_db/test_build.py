@@ -1971,6 +1971,19 @@ class Writes(Case):
             self.assertEqual(build.lane_holds(self.db, [urgent]), {}, "an urgent item never waits (sd:9700)")
             self.assertEqual(build.lane_holds(self.db, [{**row, "repo": B}]), {}, "B's remote names no lane")
 
+    def test_the_lane_cap_finds_a_home_repository_by_its_absolute_path(self):
+        """Review of sd:13237: the repo row is stored by its `~/` key, so a raw `path = ?` probe with the
+        expanded path found no row and held nothing (`paths.keys`)."""
+        home = self.root / "home"
+        repo = home / "repos" / "example"
+        repo.mkdir(parents=True)
+        with mock.patch.dict("os.environ", {"HOME": str(home)}):
+            upsert_repo(self.db, "~/repos/example", remote="git@github.com:example/repo.git", managed=1)
+            self.assertEqual(self.count("SELECT COUNT(*) FROM repo WHERE path = ?", "~/repos/example"), 1)
+            self.lane_pending(build.LANE_PENDING_CAP + 1)
+            self.assertIn("more than 6 pending", build.crowded_lane(self.db, str(repo)))
+            self.assertIn("more than 6 pending", build.crowded_lane(self.db, "~/repos/example"))
+
     def test_a_lane_hold_reads_the_bundle_against_the_declared_base(self):
         """sd:12894: a bundle's changed paths are measured from `origin/<policy.base>`; from main, a nightly
         bundle would list every path nightly has changed and hold unrelated builds."""
