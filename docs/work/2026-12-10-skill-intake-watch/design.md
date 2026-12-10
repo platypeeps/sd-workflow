@@ -1,0 +1,49 @@
+---
+title: Skill intake part 1, watch entries and their change digest
+created: 2026-12-10
+item: sd:13232
+---
+
+# Design: skill-intake-watch
+
+## Problem
+
+`sd skill intake` tracks repositories only to install their skills. The
+operator wants to watch outside frameworks too, starting with one
+named in sd:13229-13231, without installing anything. The tracked list
+was never written, so no refresh record ever stuck.
+
+## Approach
+
+Operator ruling, note #122082 on sd:13232. Part 1 of 3.
+
+1. A tracked entry gets a `kind`: `skill` (today's) or `watch`. It
+   stays on the one setting row, `skills.intake_repos`; no new store.
+   A row without `kind` reads as `skill`.
+2. `--track URL --kind watch` adds a watch entry with no scope, a
+   `pin` and an `item`. The item, a planning task on the checkout's
+   repository, holds the entry's notes. It is found again by its
+   source and URL, so a rerun makes no second item.
+3. `--refresh URL` on a watch entry fetches commits and trees only
+   and reports the commits, tags and changed docs since the pin. The
+   first refresh sets the pin to the head and digests nothing. Only
+   part 2's weekly review moves a pin once it is set.
+4. Any `--track` writes a list still read from the seed, so the seed
+   is written once and later records stick.
+
+Parts 2 (the weekly review and its job) and 3 (the Intake page) are
+their own items and wait on this one.
+
+## Failure table
+
+```
+step               state moved              failure                    recovery                              test
+track watch        row: entry, item None    stop before item           rerun: entry found, item made         test_a_watch_entry_gets_one_item_...
+watch_item         item row made            stop before row write      rerun finds the item by source+URL    test_a_watch_whose_item_write_...
+write_tracked      row                      row changed since read     SettingStale refuses; nothing wrote   test_a_write_over_a_changed_row_...
+refresh watch      none until record        fetch fails                recorded as failed and raised         existing refresh failure path
+refresh watch      row: refreshed, pin      pin set by a racing run    first pin kept; newer record wins     record_refresh: pin only when None
+refresh watch      none                     pin force-pushed away      reported lost, not as no change       test_a_lost_pin_is_reported_...
+refresh output     none                     subject with escapes       _printable escapes control chars      test_a_watch_refresh_pins_then_...
+row read           none                     watch row of bad shape     refuses as "does not read"            test_a_watch_row_of_another_shape_...
+```

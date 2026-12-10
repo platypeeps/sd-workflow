@@ -1081,6 +1081,91 @@ class TheRefresh(TrackedCase):
         self.assertIsNone(self.row()[0]["refreshed"])
 
 
+class TheWatch(TrackedCase):
+    """sd:13232: a watched repository installs nothing; its refresh digests what changed since its pin."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        from sd_db.writes import upsert_repo  # noqa: PLC0415
+
+        upsert_repo(self.connection, str(self.root))  # the watch item's repository
+
+    def watch(self) -> dict:
+        return intake.track(self.connection, self.REPO, None, self.root, self.home, "watch")
+
+    def test_a_watch_entry_gets_one_item_for_its_notes(self) -> None:
+        self.watch()
+        [entry] = self.row()
+        self.assertEqual((entry["kind"], entry["scope"], entry["pin"]), ("watch", None, None))
+        item = self.connection.execute("SELECT title, source FROM item WHERE id = ?", (entry["item"],)).fetchone()
+        self.assertEqual(tuple(item), ("Watch example/skills: adopt, watch or untrack its changes",
+                                       intake.WATCH_SOURCE))
+        self.watch()
+        self.assertEqual(self.row(), [entry])
+        self.assertEqual(self.connection.execute("SELECT count(*) FROM item").fetchone()[0], 1)
+
+    def test_a_watch_whose_item_write_was_lost_finds_its_item_again(self) -> None:
+        """A run stopped after the item and before the row's write makes no second item on its rerun."""
+        made = intake.watch_item(self.connection, self.REPO, self.root)
+        self.watch()
+        self.assertEqual(self.row()[0]["item"], made)
+
+    def test_a_watch_refresh_pins_then_digests_and_installs_nothing(self) -> None:
+        self.watch()
+        before = self.tree()
+        first = self.refresh()
+        pin = self.git("rev-parse", "HEAD")
+        self.assertEqual((first["pin"], first["commit_count"]), (pin, 0))
+        self.assertEqual(self.row()[0]["pin"], pin)
+        (self.upstream / "docs").mkdir()
+        (self.upstream / "docs" / "guide.md").write_text("A new idea.\n")
+        (self.upstream / "tool.py").write_text("print('x')\n")
+        self.git("add", "-A")
+        self.git("-c", "user.name=t", "-c", "user.email=t@example.test", "commit", "-qm", "feat: idea\n\x1b[31m")
+        self.git("tag", "v1.0")
+        digest = self.refresh()
+        self.assertEqual((digest["commit_count"], digest["tags"], digest["docs"]), (1, ["v1.0"], ["docs/guide.md"]))
+        self.assertEqual(digest["result"], f"1 commit, 1 tag, 1 changed doc since {pin[:12]}")
+        self.assertEqual(self.row()[0]["pin"], pin, "a refresh moves no pin once one is set")
+        self.assertEqual(self.tree(), before)
+        self.assertNotIn("\x1b", intake.refresh_text(digest))
+
+    def test_a_lost_pin_is_reported_not_read_as_no_change(self) -> None:
+        self.watch()
+        raw = json.dumps([{**self.row()[0], "pin": "0" * 40}])
+        from sd_db.writes import set_setting  # noqa: PLC0415
+
+        set_setting(self.connection, intake.TRACKED_KEY, raw)
+        digest = self.refresh()
+        self.assertTrue(digest["lost"])
+        self.assertIn("is not on main any more", digest["result"])
+
+    def test_a_watch_takes_no_scope_or_apply_and_does_not_switch_kind(self) -> None:
+        with self.assertRaisesRegex(intake.IntakeError, "takes no --scope"):
+            intake.track(self.connection, self.REPO, "pack", self.root, self.home, "watch")
+        self.watch()
+        with self.assertRaisesRegex(intake.IntakeError, "tracked as watch"):
+            intake.track(self.connection, self.REPO, None, self.root, self.home)
+        with self.assertRaisesRegex(intake.IntakeError, "takes no --apply"):
+            intake.refresh(self.connection, self.REPO, self.root, self.home, TODAY, apply=True)
+
+    def test_a_watch_row_of_another_shape_does_not_read(self) -> None:
+        from sd_db.writes import set_setting  # noqa: PLC0415
+
+        for bad in ({"kind": "watch", "scope": "pack"}, {"kind": "watch", "scope": None, "pin": "main"},
+                    {"kind": "watch", "scope": None, "item": True}, {"kind": "mirror", "scope": "pack"}):
+            set_setting(self.connection, intake.TRACKED_KEY, json.dumps([{"url": self.REPO, **bad}]))
+            with self.assertRaisesRegex(intake.IntakeError, "does not read", msg=bad):
+                self.view()
+
+    def test_tracking_a_seeded_repository_writes_the_seed_once(self) -> None:
+        self.install("ledger")
+        self.assertEqual(self.row(), "absent")
+        intake.track(self.connection, self.REPO, None, self.root, self.home)
+        self.assertEqual([entry["url"] for entry in self.row()], [self.REPO])
+        self.assertFalse(self.view()["seeded"])
+
+
 class TheTrackingVerb(TrackedCase):
     """`sd skill intake --tracked|--track|--untrack|--refresh`: the list and the survey from the CLI."""
 
@@ -1122,6 +1207,18 @@ class TheTrackingVerb(TrackedCase):
         self.assertRegex(output, r"skipped: sd-installer: ")
         with self.assertRaises(sd_skill.SkillRefusal):
             self.run_verb("--track", self.REPO, "--apply")
+
+    def test_track_kind_watch_then_refresh_prints_the_digest(self) -> None:
+        from sd_db.writes import upsert_repo  # noqa: PLC0415
+
+        upsert_repo(self.connection, str(self.root))
+        code, output = self.run_verb("--track", self.REPO, "--kind", "watch")
+        self.assertIn("(watch, sd:", output)
+        code, output = self.run_verb("--refresh", self.REPO)
+        self.assertEqual(code, 0)
+        self.assertIn("result: pinned at", output)
+        with self.assertRaisesRegex(sd_skill.SkillRefusal, "--kind goes with --track"):
+            self.run_verb("--tracked", "--kind", "watch")
 
     def test_one_action_at_a_time(self) -> None:
         for argv in ((), (URL.format("ledger"), "--refresh", self.REPO), ("--refresh", self.REPO, "--approve", "0" * 16),
