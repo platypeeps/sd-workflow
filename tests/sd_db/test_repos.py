@@ -1963,7 +1963,9 @@ class TheOwnerPreset(RepoCase):
         from sd_db.writes import set_setting
 
         self.set_setting = set_setting
-        self.path = str(self.checkouts / "one")
+        # sd:12932: resolved, as every library writer stores a path: macOS's
+        # `/var/folders` temp dir is a symlink, and the readers resolve.
+        self.path = str((self.checkouts / "one").resolve())
         upsert_repo(self.connection, self.path, remote="git@github.com:Example-Org/one.git")
 
     def preset(self, owner: str, value: Any) -> None:
@@ -2016,7 +2018,7 @@ class TheOwnerPreset(RepoCase):
 
         self.preset("other_org", {"issues": "read"})
         self.assertEqual(repos.issues_policy(self.connection, self.path), "off")
-        bare = str(self.checkouts / "two")
+        bare = str((self.checkouts / "two").resolve())
         upsert_repo(self.connection, bare)
         self.assertEqual(repos.policy(self.connection, bare), {})
         self.assertEqual(repos.policy(self.connection, str(self.checkouts / "none")), {})
