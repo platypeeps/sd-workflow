@@ -715,21 +715,10 @@ def module_spans(text: str) -> list[tuple[Any, int, int, bool]] | None:
 FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
 
 
-def module_ground(lines: list[str], spans: list[tuple[Any, int, int, bool]], held: Any, beside: frozenset[str]) -> str:
-    """The module of `python_ground`, every top-level statement in order (sd:13159 lane reviews): what runs at
-    import is ground, as reordering it, a decorator, a default or a class body can change the cited unit.
-    Only another function's body runs later, so it stands as its name and signature, and its source too
-    when its name is defined twice (the last one wins) or module code calls it at import. A plain
-    function in `beside`, a name only one head defines, is left out, so one added beside moves nothing.
-
-    ponytail: a class is ground whole, so an edit to an uncited class's method costs a review.
-    """
-    runs = import_time_names(spans)
-    names = collections.Counter(spot.name for spot, _, _, top in spans if top)
-    parts = [ground_part(spot, "".join(lines[start - 1:end]), held,
-                         top and (spot.name in runs or names[spot.name] > 1), beside) for spot, start, end, top in spans]
-    parts = [part for part in parts if part is not None]
-    return "\0".join(parts)
+def reads(node: Any) -> set[str]:
+    """Every bare name `node` reads or declares global: what static name resolution can follow."""
+    return {found.id for found in ast.walk(node) if isinstance(found, ast.Name)} | {
+        name for found in ast.walk(node) if isinstance(found, (ast.Global, ast.Nonlocal)) for name in found.names}
 
 
 def signature(spot: Any) -> list[Any]:
@@ -737,23 +726,49 @@ def signature(spot: Any) -> list[Any]:
     return [*spot.decorator_list, spot.args, *([spot.returns] if spot.returns else [])]
 
 
-def import_time_names(spans: list[tuple[Any, int, int, bool]]) -> set[str]:
-    """Every name module code reads at import: in each statement but a def's body (`signature`)."""
-    parts = [part for spot, _, _, _ in spans for part in (signature(spot) if isinstance(spot, FUNCTIONS) else [spot])]
-    return {found.id for part in parts for found in ast.walk(part) if isinstance(found, ast.Name)}
+def reach(spans: list[tuple[Any, int, int, bool]], held: Any) -> set[str]:
+    """Every name the cited unit `held` can reach in its own file (sd:13159): the names it reads, the names
+    module code reads at import (statements, class bodies, each def's `signature`), and, through each
+    top-level function so named, the names that function reads, until nothing new is read."""
+    defs = collections.defaultdict(list)
+    for spot, _, _, _ in spans:
+        if isinstance(spot, FUNCTIONS):
+            defs[spot.name].append(spot)
+    known = reads(held) | {name for spot, _, _, _ in spans
+                           for part in (signature(spot) if isinstance(spot, FUNCTIONS) else [spot]) for name in reads(part)}
+    frontier = set(known)
+    while frontier:
+        for spot in defs.get(frontier.pop(), []):
+            more = reads(spot) - known
+            known |= more
+            frontier |= more
+    return known
 
 
-def ground_part(spot: Any, source: str, held: Any, whole: bool, beside: frozenset[str]) -> str | None:
-    """One statement's part of `module_ground`, or None for a plain function only one head defines."""
-    if spot is held:
-        return f"\1{spot.name}"
-    if not isinstance(spot, FUNCTIONS) or whole:
-        return source
-    # Added beside and running nothing at import: no decorator, and no call in a default or annotation.
-    if spot.name in beside and not spot.decorator_list \
-            and not any(isinstance(node, ast.Call) for part in signature(spot) for node in ast.walk(part)):
-        return None
-    return f"\1{spot.name}\2" + "".join(ast.unparse(part) for part in signature(spot))
+def module_ground(lines: list[str], spans: list[tuple[Any, int, int, bool]], held: Any, beside: frozenset[str]) -> str:
+    """The module of `python_ground`, every top-level statement in order: what runs at import, and every
+    function the cited unit can reach (`reach`), is ground whole. Only a function out of reach stands as
+    its kind, name and `signature`, as its body never runs on the cited unit's behalf; one only one head
+    defines (`beside`) that runs nothing at import is left out, so a function added beside moves nothing.
+
+    The rule's bound, against which a finding is fixed or rejected (operator 2026-12-10): names resolved
+    statically within the cited file. Out of it: other files, whose callers and callees have their own
+    review (#120792), and lookup at run time (`getattr`, `globals()`, `exec`, a module `__getattr__`).
+
+    ponytail: a class is ground whole, so an edit to an uncited class's method costs a review.
+    """
+    near = reach(spans, held)
+    parts = []
+    for spot, start, end, _ in spans:
+        if spot is held:
+            parts.append(f"\1{spot.name}")
+        elif not isinstance(spot, FUNCTIONS) or spot.name in near:
+            parts.append("".join(lines[start - 1:end]))
+        elif spot.name not in beside or spot.decorator_list \
+                or any(isinstance(node, ast.Call) for part in signature(spot) for node in ast.walk(part)):
+            kind = "async " if isinstance(spot, ast.AsyncFunctionDef) else ""
+            parts.append(f"\1{kind}{spot.name}\2" + "\3".join(ast.unparse(part) for part in signature(spot)))
+    return "\0".join(parts)
 
 
 def python_ground(text: str, line: int | None = None, name: str | None = None,
@@ -761,7 +776,8 @@ def python_ground(text: str, line: int | None = None, name: str | None = None,
     """The cited ground of Python `text`: the def or class in the module's own body that holds `line` (or
     is named `name`), its source, and the module around it (`module_ground`, with `beside`). With the
     unit's name, the names to watch, each part of the innermost unit's dotted name (`C` and `__init__`:
-    `C()` calls it), and the unit's first line. None when no single such unit holds it."""
+    `C()` calls it) and each alias of the unit (`aliases`), and the unit's first line. None when no
+    single such unit holds it."""
     spans = module_spans(text) or []
     tops = [span for span in spans if span[3]]
     held = [span for span in tops if (span[0].name == name if line is None else span[1] <= line <= span[2])]

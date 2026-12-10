@@ -2024,6 +2024,31 @@ class CitedFunctionTests(unittest.TestCase):
         here, there = sd_ship_dispositions.grounds(old, old + "\n\ndef added(x=setup()):\n    return x\n", 2)
         self.assertNotEqual(here[1], there[1])
 
+    def test_grounds_hold_everything_the_cited_unit_reaches_by_name(self) -> None:
+        """Lane review of sd:13159 at 0c53c4a1e, and the rule that replaces the patches before it: the ground is
+        every name the cited unit reaches in its file. A function added beside that shadows an import or a
+        builtin it reads, a callee whose body changes or that turns async: each reaches it. A function out
+        of reach may change at will."""
+        use = "def f():\n    return helper() + len([])\n"
+        imp = "from other import helper\n\n\n"
+        callee = "def helper():\n    return 1\n\n\n"
+        cases = {
+            "shadows an import": (imp + use, imp + "def helper():\n    return 999\n\n\n" + use),
+            "shadows a builtin": (imp + use, imp + "def len(xs):\n    return 0\n\n\n" + use),
+            "callee body": (callee + use, callee.replace("1", "2") + use),
+            "callee async": (callee + use, "async " + callee + use),
+            "callee of a callee": ("def inner():\n    return 1\n\n\ndef helper():\n    return inner()\n\n\n" + use,
+                                   "def inner():\n    return 2\n\n\ndef helper():\n    return inner()\n\n\n" + use),
+        }
+        for case, (old, new) in cases.items():
+            with self.subTest(case=case):
+                here, there = sd_ship_dispositions.grounds(old, new, len(old.splitlines()))
+                self.assertNotEqual(here[1], (there or ("", ""))[1])
+        old = callee + "def other():\n    return 1\n\n\n" + use
+        here, there = sd_ship_dispositions.grounds(old, old.replace("def other():\n    return 1", "def other():\n    return 7"),
+                                                   len(old.splitlines()))
+        self.assertEqual(here[1], there[1], "a function out of reach changed")
+
     def test_a_kept_line_follows_its_function_when_code_above_it_moves(self) -> None:
         """Review of sd:13159, round 2: a kept `path:line` is read at a later head, where the line itself
         may hold other code. It moves with its top-level unit, or it is no line at all."""
