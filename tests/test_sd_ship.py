@@ -11901,7 +11901,7 @@ class DeclaredGapCase(unittest.TestCase):
     def test_prepare_refuses_a_rebase_only_base_before_it_pushes(self):
         """sd:12997. The base's ruleset allows only rebase and requires linear history; the policy squashes
         and the branch holds a merge commit. Prepare refuses before its review or push, names the allowed
-        methods and the merge commit, and gives the one-commit recipe."""
+        methods and the merge commit, and gives no rebase step."""
         rules = self.gating_rules() + [{"type": "required_linear_history", "ruleset_id": 42}]
         rules[1]["parameters"]["allowed_merge_methods"] = ["rebase"]
         self.double.rules = rules
@@ -11917,8 +11917,9 @@ class DeclaredGapCase(unittest.TestCase):
         self.assertNotIn("git reset", refused.exception.workflow["next_action"])
         # Lane review of sd:12177: one commit alone is no way out while the policy squashes.
         self.assertNotIn("or make the branch one commit", refused.exception.workflow["next_action"])
-        self.assertIn("a rebase merge also needs the branch rebased onto origin/main with no merge commit",
-                      refused.exception.workflow["next_action"])
+        # Lane review of sd:12177: a rebase drops a merge commit's own edits; prepare's tree check
+        # protects only its own replay, so the refusal names the merge commit and gives no rebase step.
+        self.assertNotIn("rebase", refused.exception.workflow["next_action"].replace("\"rebase\"", ""))
         # Lead review: `sd-db repo declare <path> policy` with no JSON only prints the policy.
         self.assertIn("\"merge_method\": \"rebase\"", refused.exception.workflow["next_action"])
         self.assertIn("policy '<that JSON>'", refused.exception.workflow["next_action"])

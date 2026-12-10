@@ -3805,9 +3805,8 @@ class Ship(SharedReview):
         merges = git(self.root, "rev-list", "--merges", f"refs/remotes/origin/{base}..{head}").split()
         held = (f"; {self.branch} holds {len(merges)} merge commit{'s' if len(merges) != 1 else ''}, "
                 f"which a rebase merge cannot land" if merges and "rebase" in methods else "")
-        # Both steps, not a choice. No shell recipe: one ran against the caller's index and committed
-        # whatever was staged there (lead review); the caller rebases as their branch needs.
-        recipe = f"; a rebase merge also needs the branch rebased onto origin/{base} with no merge commit" if held else ""
+        # No rebase step: one ran against the caller's index (lead review), and a rebase drops a merge
+        # commit's own edits (lane review of sd:12177); the message names the merge commits instead.
         raise Refusal(f"the {base} ruleset allows only {', '.join(methods) or 'no'} merge methods"
                       f"{' and requires linear history' if linear else ''}, and this repository's policy merges "
                       f"by {method}{held}; nothing was pushed",
@@ -3815,7 +3814,7 @@ class Ship(SharedReview):
                       # The verb takes the policy JSON; with none it only prints the policy (lead review).
                       next_action=f"Declare a merge_method the ruleset allows: put \"merge_method\": "
                                   f"\"{(methods or ['rebase'])[0]}\" in the repository's policy JSON and run "
-                                  f"`sd-db repo declare <path> policy '<that JSON>'`{recipe}, then prepare again.",
+                                  f"`sd-db repo declare <path> policy '<that JSON>'`, then prepare again.",
                       details={"method": method, "allowed": methods, "linear": linear, "merge_commits": merges})
 
     def merge_rules(self, base: str, number: int, head: str, protection: dict) -> None:
