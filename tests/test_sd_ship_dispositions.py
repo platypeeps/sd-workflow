@@ -1783,7 +1783,9 @@ class EntryFileCallers(unittest.TestCase):
             root = pathlib.Path(work)
             fixture._git(root, "init", "-q")
             (root / "other.py").write_text("x = 1\n")
-            fixture._git(root, "add", "other.py")
+            (root / "cmd").mkdir()
+            (root / "cmd" / "main.go").write_text('import "example.test/repo/pkg"\n\nfunc main() { pkg.Handle() }\n')
+            fixture._git(root, "add", "other.py", "cmd/main.go")
             fixture._git(root, "-c", "user.name=t", "-c", "user.email=t@example.test", "commit", "-q", "-m", "c")
             head = fixture._git(root, "rev-parse", "HEAD")
             names = sd_ship_dispositions.names_any
@@ -1792,6 +1794,8 @@ class EntryFileCallers(unittest.TestCase):
                 with self.subTest(cited=cited):
                     self.assertTrue(names(root, (head,), {sibling}, [cited]))
             self.assertFalse(names(root, (head,), {"other.py"}, ["lib/target.py"]), "a file naming nothing")
+            # Lane review: a Go caller elsewhere imports the package directory, not the file.
+            self.assertTrue(names(root, (head,), {"cmd/main.go"}, ["pkg/handler.go"]))
 
 
 class OneLineIdentityTests(unittest.TestCase):

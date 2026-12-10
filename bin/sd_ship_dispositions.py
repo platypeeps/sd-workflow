@@ -679,7 +679,9 @@ def names_any(root: pathlib.Path, commits: tuple[str, ...], paths: set[str], cit
     packages = {posixpath.dirname(path) for path in cited if posixpath.basename(path) in ENTRY_FILES}
     shared = {posixpath.dirname(path) for path in cited if path.endswith(".go")}
     stems = {posixpath.basename(posixpath.dirname(path)) if posixpath.basename(path) in ENTRY_FILES
-             else posixpath.splitext(posixpath.basename(path))[0] for path in cited} - {""}
+             else posixpath.splitext(posixpath.basename(path))[0] for path in cited}
+    # A Go caller elsewhere imports the package, its directory, never the file (sd:13159 lane review).
+    stems = (stems | {posixpath.basename(directory) for directory in shared}) - {""}
     if not paths:
         return False
     if any(not package or path.startswith(f"{package}/") for package in packages for path in paths) \
