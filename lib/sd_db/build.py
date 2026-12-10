@@ -3556,19 +3556,32 @@ def lane_holds(connection, rows: list) -> dict[int, str]:
                     "SELECT item.id, item.fields FROM build JOIN item ON item.id = build.item "
                     "WHERE (build.id = ? OR build.parent = ?) AND build.status != 'cancelled'",
                     (run_row["build"], run_row["build"])) if (area := item_area(member))}
-                lanes[repo].append((run_row["branch"], changed_paths(repo, run_row["branch"], base) or set(), areas))
+                lanes[repo].append((run_row["branch"], changed_paths(repo, run_row["branch"], base) or set(), areas,
+                                    ""))
             entries = reads.lane_entries_by_item(connection) if entries is None else entries
-            for branch_name, members in _lane_branches(connection, repo, entries, {b for b, _c, _a in lanes[repo]}):
+            listed = {b for b, _c, _a, _h in lanes[repo]}
+            for branch_name, head, members in _lane_branches(connection, repo, entries, listed):
                 areas = {(member["id"], area) for member in connection.execute(
                     f"SELECT id, fields FROM item WHERE id IN ({', '.join('?' for _ in members)})", members)
                     if (area := item_area(member))}
-                lanes[repo].append((branch_name, changed_paths(repo, branch_name, base) or set(), areas))
+                # Its queued head, not the bare branch: a forwarded entry may exist only as origin/<branch>
+                # here. A head git cannot read holds every row: `None`, unanswerable (lead review of sd-3388).
+                # Each member is listed with no area, so its own entry never holds it.
+                lanes[repo].append((branch_name, changed_paths(repo, head, base) if head else None,
+                                    areas | {(member, "") for member in members}, head or "none recorded"))
         if not lanes[repo]:
             continue
         title, body = item_text(connection, row["item"])
         text = f"{title}\n{body}"
         area = item_area(row)
-        for branch_name, changed, areas in lanes[repo]:
+        for branch_name, changed, areas, head in lanes[repo]:
+            if changed is None:
+                if all(m != row["item"] for m, _a in areas):  # its own entry's item is not held by it
+                    held[row["id"]] = (f"Build waits on bundle {branch_name} in the lane: git cannot read its "
+                                       f"queued head {head[:12]}, so what it changes is unknown; it joins the "
+                                       f"next bundle after that merges (sd:11408)")
+                    break
+                continue
             named = sorted(path for path in changed if names_path(text, path))
             # An item's own skipped build in that bundle holds nothing (review of sd:11408).
             if named or (area is not None and any(a == area and m != row["item"] for m, a in areas)):
@@ -3579,10 +3592,11 @@ def lane_holds(connection, rows: list) -> dict[int, str]:
     return held
 
 
-def _lane_branches(connection, repo: str, lanes: dict, listed: set) -> list[tuple[str, list[int]]]:
-    """Each branch of `repo` a pending or running lane entry carries, not in `listed`, with the items it
-    delivers, in enqueue order. The entry names the repository by its GitHub `owner/name`; a repository with no
-    GitHub remote has no lane entry to read. `lanes`, `reads.lane_entries_by_item` read once."""
+def _lane_branches(connection, repo: str, lanes: dict, listed: set) -> list[tuple[str, str, list[int]]]:
+    """Each branch of `repo` a pending or running lane entry carries, not in `listed`, with its newest entry's
+    queued head (`expected_head`, "" when it names no commit id) and the items it delivers, in enqueue order.
+    The entry names the repository by its GitHub `owner/name`; a repository with no GitHub remote has no lane
+    entry to read. `lanes`, `reads.lane_entries_by_item` read once."""
     probe = paths.keys(repo)
     home = connection.execute(f"SELECT remote FROM repo WHERE path IN ({paths.placeholders(probe)})",
                               probe).fetchone()
@@ -3593,14 +3607,17 @@ def _lane_branches(connection, repo: str, lanes: dict, listed: set) -> list[tupl
     for entries in lanes.values():
         for key, first, entry in entries:
             found.setdefault(key, (first, entry))
-    branches: dict[str, list[int]] = {}
+    branches: dict[str, tuple[str, list[int]]] = {}
     for _first, entry in sorted(found.values(), key=lambda each: each[0]):
         branch_name = entry.get("branch")
         if (entry.get("status") in ("pending", "running") and isinstance(branch_name, str) and branch_name
                 and str(entry.get("repository") or "").lower() == name and branch_name not in listed):
-            members = branches.setdefault(branch_name, [])
+            head = entry.get("expected_head")
+            head = head if isinstance(head, str) and re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", head) else ""
+            members = branches.get(branch_name, ("", []))[1]
             members.extend(item for item in reads.lane_delivered(entry) if item is not None and item not in members)
-    return list(branches.items())
+            branches[branch_name] = (head, members)
+    return [(branch_name, head, members) for branch_name, (head, members) in branches.items()]
 
 
 def open_pulls(connection, repo: str, lanes: dict) -> list[tuple[int, str]]:

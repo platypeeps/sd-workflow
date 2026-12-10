@@ -5096,7 +5096,7 @@ class OpenPullBundle(Case):
 
     def lane(self, status):
         body = {"id": status, "item": self.pulled, "closes": [self.pulled], "status": status,
-                "branch": "build/sd-1", "repository": "example/repo"}
+                "branch": "build/sd-1", "repository": "example/repo", "expected_head": self.HEAD}
         with self.db:
             self.db.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
                             (f"lane:v1:example/repo:{status}", build.clock(), json.dumps(body)))
@@ -5130,7 +5130,8 @@ class OpenPullBundle(Case):
         for status, held in (("pending", False), ("running", False), ("prepared", True), ("failed", True)):
             with self.subTest(status=status):
                 self.lane(status)
-                self.assertEqual(bool(build.lane_holds(self.db, self.rows(fresh))), held)
+                with mock.patch.object(build, "changed_paths", return_value=set()):  # its head reads
+                    self.assertEqual(bool(build.lane_holds(self.db, self.rows(fresh))), held)
 
     def test_only_this_repositorys_pull_request_in_a_managed_repository_holds(self):
         """Review of build/sd-3388, class "a pull request counted as a repository's bundle without proving it
@@ -5173,7 +5174,7 @@ class OpenPullBundle(Case):
         touching = create_item(self.db, kind="task", title="Fix it", repo=A, status="ready",
                                body={"text": "Edit bin/sd_lane.py:12."})
         apart = self.item()
-        changed = {"build/sd-1": {"bin/sd_lane.py"}}
+        changed = {self.HEAD: {"bin/sd_lane.py"}}
         for status in ("pending", "running"):
             with self.subTest(status=status):
                 self.lane(status)
@@ -5188,6 +5189,17 @@ class OpenPullBundle(Case):
         shared = {"id": 901, "item": apart, "repo": A, "fields": json.dumps({"area": "lane"})}
         with mock.patch.object(build, "changed_paths", return_value=set()):
             self.assertIn("it shares area lane", build.lane_holds(self.db, [shared]).get(901, ""))
+
+    def test_a_lane_entry_whose_queued_head_does_not_read_holds_the_repository(self):
+        """Lead review of build/sd-3388 at 26c307d2d: a forwarded entry may exist only as origin/<branch> on
+        this host, so the entry's queued head is diffed, and a head git cannot read holds: unanswerable is
+        held, not "changes nothing"."""
+        self.lane("pending")
+        fresh, other = self.item(), self.item()
+        with mock.patch.object(build, "changed_paths", return_value=None):
+            held = build.lane_holds(self.db, self.rows(fresh, other))
+        self.assertEqual(sorted(held), [900, 901])
+        self.assertIn(f"git cannot read its queued head {self.HEAD[:12]}", held[900])
 
     def test_a_pull_request_opened_before_its_review_request_failed_holds(self):
         """Lead review of build/sd-3388 at 26c307d2d: a first prepare whose Copilot request fails saved the
