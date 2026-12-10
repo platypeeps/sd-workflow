@@ -30,7 +30,7 @@ from test_contribution_screen import contribution, seed_registered
 from test_v2_read import READ_SHELL
 from test_v2_registry import Registers
 from test_v2_shell_shared import cell_grammar
-from test_v2_tasks import SHELL, STAND_IN
+from test_v2_tasks import SHELL, STAND_IN, parsed_text
 from test_v2_today import OSASCRIPT, Refused
 from test_workflow_actions import BrowserSession
 
@@ -770,6 +770,14 @@ shellRun(cmd('contribution.nudge'), ext); shellRun(cmd('contribution.open'), ext
         # sd:5887: the draft is in Details, editable, and names where Post nudge would post it.
         self.assertIn('<textarea class="cap-in" id="nudge-text"', out["R"]["det"])
         self.assertIn(f"Nothing is posted until Post nudge, which asks first and names {EXTERNAL}.", out["R"]["det"])
+
+    def test_a_redrawn_nudge_draft_keeps_a_leading_line_feed(self):
+        """sd:12298: the parser drops a LF right after <textarea>, so a redrawn draft that opens with one lost it."""
+        out = self.run_page("""const ext = C.get('github:""" + EXTERNAL + """');
+shellRun(cmd('contribution.nudge'), ext); await flush();
+ELS.details.listeners.input.forEach(f => f({ target: { id: 'nudge-text', value: '\\nAny news?' } }));
+shellRun(cmd('contribution.nudge'), ext); await flush(); R.det = ELS.details.html;""")
+        self.assertEqual(parsed_text(out["R"]["det"], "textarea"), ["\nAny news?"])
 
     def test_post_nudge_asks_naming_the_pull_request_and_posts_the_edited_draft(self):
         out = self.run_page("""const ext = C.get('github:""" + EXTERNAL + """'), post = cmd('contribution.post');
