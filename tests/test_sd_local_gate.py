@@ -1796,6 +1796,27 @@ class RamDiskGate(Repository):
                 places[name] = sd_gate_cache.worktree_place(self.root, head)["dir"]
         self.assertEqual(places, {"room": str(self.disk), "short": str(self.outer)})
 
+    def test_a_tree_that_tracks_a_dockerfile_or_compose_file_stays_off_the_disk(self) -> None:
+        """sd:13435: Docker Desktop's VM keeps handles to bind-mounted paths after the gate deletes them, so their
+        pages stay resident and the disk never detaches. A name that only starts like one goes on the disk."""
+        names = {"Dockerfile": True, "web/Dockerfile.dev": True, "api.Dockerfile": True, "compose.yaml": True,
+                 "compose.local.yml": True, "deploy/docker-compose.yml": True, "docker-compose.prod.yaml": True,
+                 "scripts/compose-worker.mjs": False, "Dockerfiles.md": False, "compose.yml.txt": False}
+        places = {}
+        for name in names:
+            path = self.root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("x\n", encoding="utf-8")
+            places[name] = sd_gate_cache.worktree_place(self.root, self.commit(self.recipe()))["dir"]
+            git(self.root, "rm", "-q", name)
+        expected = {name: str(self.outer if docker else self.disk) for name, docker in names.items()}
+        self.assertEqual(places, expected)
+
+    def test_a_docker_head_under_a_temp_dir_on_the_disk_goes_off_it(self) -> None:
+        self.nested_on_disk()
+        (self.root / "Dockerfile").write_text("FROM scratch\n", encoding="utf-8")
+        self.assertEqual(sd_gate_cache.worktree_place(self.root, self.commit(self.recipe()))["dir"], str(self.system))
+
     def test_a_head_that_cannot_be_read_counts_as_one_that_tracks_cargo(self) -> None:
         self.commit(self.recipe())
         place = sd_gate_cache.worktree_place(self.root, "0" * 40)["dir"]

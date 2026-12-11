@@ -864,6 +864,24 @@ class ReviewCosts(unittest.TestCase):
         self.assertEqual((found[lead]["lane"], found[lead]["lane_blocking"]), (3, 2))
 
 
+    def test_a_pass_charges_each_item_its_own_closing_set_names(self):
+        """sd:13131: a pass records the closing set it reviewed, so a co-delivered item pays for the passes it
+        received and no other; a set's bad entries, the owner named again, and a pass without one charge no one
+        else."""
+        lead, other, later = (create_item(self.db, kind="task", title=title, repo="/example/repo", status="done")
+                              for title in ("Lead", "Co-delivered", "Joined later"))
+        cost = {"report": {"status": "blocking", "outcomes": [{"cost": {"usd": 1.0}}]}}
+        record_state(self.db, "checkpoint", key="ship:bundle", body={
+            "item": lead, "branch": "build/sd-1", "protocol": 1,
+            "passes": [{"head": "a"}, {"head": "b", "closing": [other, lead, "x", True], **cost},
+                       {"head": "c", "closing": [other, later]}],
+            "superseded_reviews": [{"passes": [{"head": "z", "closing": "not a list"}]}]})
+        found = reads.review_costs(self.db, [lead, other, later])
+        self.assertEqual((found[lead]["lane"], found[lead]["lane_blocking"], found[lead]["usd"]), (4, 1, 1.0))
+        self.assertEqual((found[other]["lane"], found[other]["lane_blocking"], found[other]["usd"]), (2, 1, 1.0))
+        self.assertEqual((found[later]["lane"], found[later]["rounds"]), (1, 1))
+        self.assertNotIn(later, reads.review_costs(self.db, [other]))
+
 class TheReviewGeneration(unittest.TestCase):
     """The queue page's review generation lives in `reads`, not `ship`:
     `adjudicator_binding` hashes `sd_db/ship.py` byte for byte, so a
