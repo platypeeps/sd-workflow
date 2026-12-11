@@ -3504,13 +3504,15 @@ class ReapThree(Case):
     def test_build_of_the_lead_and_a_moved_member_retries_one_and_builds_the_other_fresh(self):
         """Class pass, review of build/sd-3336 (sd:13070): the press sent the moved member fresh, and the
         bundle's Retry still took it as a member, so it queued twice and the whole press refused. The moved
-        member leaves its bundle first: the lead's Retry resumes the rest, and it builds fresh where it reads."""
+        member leaves its bundle first: the lead's Retry resumes the part the press named, the lead alone, not
+        the unnamed member (sd:13101), and the moved one builds fresh where it reads."""
         row = self._ended()
         lead, member, moved = self.items
         old = self._old(row)
         self.db.execute("UPDATE item SET repo = ? WHERE id = ?", (B, moved))
         queued = {entry["item"]: entry["id"] for entry in build.queue_again(self.db, [lead, moved], who="operator")}
-        self.assertEqual((queued[lead], queued[member]), (old[lead], old[member]), "Retry of the rest")
+        self.assertEqual(queued[lead], old[lead], "Retry of the part")
+        self.assertNotIn(member, queued, "the unnamed member is no part of a part press")
         self.assertGreater(queued[moved], max(old.values()), "a fresh press where it reads now")
         self.assertEqual(self.count("SELECT COUNT(*) FROM build WHERE item = ? AND status = 'queued'", moved), 1)
 
@@ -6252,6 +6254,30 @@ class Hosts(Case):
         self.assertEqual([entry["item"] for entry in queued], [item])
         self.assertGreater(queued[0]["id"], cancelled, "a fresh press, not the stranded bundle's Retry")
         self.assertEqual(self.count("SELECT status FROM build WHERE id = ?", first["build"]), "blocked")
+
+    def test_a_part_press_with_a_member_moved_to_a_hub_repo_retries_the_part_on_its_satellite(self):
+        """Sd:13101: a satellite bundle A B C ended; C moved to a hub-hosted repository; the press names A and C.
+        C leaves the bundle and builds fresh on the hub; the Retry is the part A alone, B not queued, and the
+        satellite claims it, its worktree being there."""
+        items = [self.item(repo=SAT) for _ in range(3)]
+        build.queue(self.db, items, who="operator")
+        first = self.claim(hosts=WORK)
+        build.write(self.db, first["id"], step="building")
+        ended = build.run(self.db, build.reap(self.db, now=later(first["created_at"], build.STALE_SECONDS + 1),
+                                              hosts=WORK)[0]["retry"])
+        build.reap(self.db, now=later(ended["created_at"], build.STALE_SECONDS + 1), hosts=WORK)
+        lead, member, moved = items
+        old = {one["item"]: one["id"] for one in build.run(self.db, ended["id"])["members"]}
+        self.db.execute("UPDATE item SET repo = ? WHERE id = ?", (A, moved))
+        queued = {entry["item"]: entry["id"] for entry in build.queue_again(self.db, [lead, moved], who="operator")}
+        self.assertEqual(queued.get(lead), old[lead], "Retry of the lead's bundle")
+        self.assertNotIn(member, queued, "the unnamed member is no part of a part press")
+        self.assertEqual(self.count("SELECT status FROM build WHERE id = ?", old[member]), "cancelled",
+                         "it leaves the bundle, as a part Retry leaves an unnamed member")
+        self.assertGreater(queued[moved], max(old.values()), "a fresh press where it reads now")
+        run = self.claim(hosts=WORK)
+        self.assertIsNotNone(run, "the satellite claims its bundle's Retry")
+        self.assertEqual(run["build"], first["build"])
 
     def test_build_by_item_presses_fresh_a_satellite_bundle_whose_lane_moved_to_the_hub(self):
         """Review of build/sd-1378: as the satellite-to-satellite case, but the lane moved to the hub. `_stranded`

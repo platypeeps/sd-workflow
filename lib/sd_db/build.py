@@ -1989,9 +1989,32 @@ def _part(connection, lead: int, status: str, selected: Collection[int]) -> set[
     the press named a part, so an unnamed open member must not ride along (review of build/sd-1654, build.py:1209)."""
     # The press decides part or whole; a member marked design since then leaves the part, as Retry leaves it out,
     # and its design run is its own fresh Build (review round 3 and lane review of build/sd-2933).
-    named = {member["item"] for member in _members(connection, lead, status)
+    # A named member that left because its item moved (`_moved_out`) still counts as named, then leaves the part:
+    # the press's own `_leave_moved` turned a part into the whole bundle and queued an unnamed member (sd:13101).
+    # One kept member that is not the lead reads as a press of that member alone, its whole bundle's Retry
+    # (review of build/sd-3336).
+    moved = _moved_out(connection, lead)
+    named = {member["item"] for member in _members(connection, lead, status) + moved
              if member["item"] in set(selected) and _reads(connection, member)}
-    return {item for item in named if not _undesigned(connection, item)} if len(named) > 1 else None
+    kept = named - {member["item"] for member in moved}
+    head = connection.execute("SELECT item FROM build WHERE id = ?", (lead,)).fetchone()
+    if len(named) < 2 or (len(kept) < 2 and (head is None or head["item"] not in kept)):
+        return None
+    return {item for item in kept if not _undesigned(connection, item)}
+
+
+def _moved_out(connection, lead: int) -> list[dict]:
+    """Each member that left build `lead`'s bundle on its own (`ALONE`) whose item now reads another repository
+    than the bundle's work (`_work_repo`): what `_leave_moved` and the claim's moved drop leave behind."""
+    row = connection.execute("SELECT id, item, parent FROM build WHERE id = ?", (lead,)).fetchone()
+    home = _work_repo(connection, row) if row is not None else None
+    if home is None:
+        return []
+    return [dict(member) for member in connection.execute(
+        f"SELECT build.id, build.item, item.repo FROM build JOIN item ON item.id = build.item "
+        f"WHERE build.parent = ? AND build.scope = ? AND COALESCE(build.result, '') LIKE '{ALONE}%' "
+        f"ORDER BY build.id", (lead, SCOPE))
+        if member["repo"] is None or not paths.same(home, member["repo"])]
 
 
 def _past_cancel(rows: list):
