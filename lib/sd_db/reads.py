@@ -465,6 +465,18 @@ def review_round_counts(connection: sqlite3.Connection, items: list[int]) -> lis
         "GROUP BY 1, 2", items)]
 
 
+def note_times(connection: sqlite3.Connection, items: list[int]) -> dict[int, list[str]]:
+    """Each of `items`' note timestamps, by item; an item with no note maps to an empty list. Decide's stale-idea
+    count reads it (sd:11220) without loading the notes' bodies."""
+    found: dict[int, list[str]] = {item: [] for item in items}
+    if not found:
+        return found
+    marks = ",".join("?" * len(found))
+    for item, stamp in connection.execute(f"SELECT item, timestamp FROM note WHERE item IN ({marks})", list(found)):
+        found[item].append(stamp)
+    return found
+
+
 def brief_notes(connection: sqlite3.Connection, items: list[int]) -> list[sqlite3.Row]:
     """The open `followup` and `question` notes on `items`, newest first.
 
