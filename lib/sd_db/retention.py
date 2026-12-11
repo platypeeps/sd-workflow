@@ -559,10 +559,6 @@ def _victims(connection, *, now: datetime) -> list[tuple]:
     return [row for row in rows if row[0] != row[2] or _delivered(connection, row[0])]
 
 
-#: The `sd:<n>` ids a receipt's title names, as `sd_ship_body.title_ids` reads them.
-TITLE_ID = re.compile(r"\bsd:([0-9]+)\b")
-
-
 def _unsent(body: dict) -> bool:
     """Whether a ship receipt's body is before any pull request and any review pass, the predicate `_victims`'s
     SQL spells: an `UNSENT_PHASES` phase, no `OPENED_KEYS` field at all (one present, even null, keeps the
@@ -579,9 +575,10 @@ def _delivered(connection, ident: int) -> bool:
     `sd-ship` saves `merged` before it records delivery or closes the
     co-delivered items (review of sd:8879), so a delivery error or a
     landed-tree hold leaves a merged receipt reconcile still needs. Those
-    items are its `item` when it delivers, and its stored `closing` items,
-    or, for a receipt prepared before sd:3704, its title's. An item with
-    no row keeps the receipt: nothing says it was delivered.
+    items are its `item` when it delivers, and its `closing` items, the
+    published set or, while a prepare publishes, its pending one. A title
+    names none (clean break 2, sd:12176). An item with no row keeps the
+    receipt: nothing says it was delivered.
     """
     row = connection.execute("SELECT key, body FROM state WHERE id = ?", (ident,)).fetchone()
     if row is None or not str(row["key"]).startswith("ship:"):
@@ -594,9 +591,8 @@ def _delivered(connection, ident: int) -> bool:
             item = body.get("item")
             return type(item) is not int or connection.execute(
                 "SELECT 1 FROM item WHERE id = ? AND status != 'done'", (item,)).fetchone() is None
-        closing = body.get("closing")
-        named = closing["items"] if isinstance(closing, dict) else [
-            int(number) for number in TITLE_ID.findall(str(body.get("title") or ""))]
+        named = [number for closing in (body.get("closing"), (body.get("pending") or {}).get("closing"))
+                 if isinstance(closing, dict) for number in closing["items"]]
         items = {*([body["item"]] if body.get("deliver") else []), *named}
         if not all(type(item) is int for item in items):
             return False

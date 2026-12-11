@@ -1679,9 +1679,9 @@ roles:
 
     def test_a_report_from_before_the_key_keeps_its_recorded_opt_out(self):
         """A report written before `repository` travelled in it cannot say
-        whether its `automatic: false` was the repository opting out, so that
-        verdict is a ceiling: the machine default does not turn it into a
-        request, and a report with no verdict at all grants nothing."""
+        whether its `automatic: false` was the repository opting out, so it is
+        evidence of no tier (sd:12176): the machine default does not turn it
+        into a request, and a report with no verdict at all grants nothing."""
         self.route_deep_saying_nothing_about_copilot()
         self.machine_copilot("never")
         head = _git(self.root, "rev-parse", "HEAD")
@@ -1698,8 +1698,8 @@ roles:
         self.assertFalse(ship.Ship.copilot_selected(bare))
 
     def test_a_report_from_before_the_key_still_yields_to_never(self):
-        """The verdict of its day is a ceiling and not a grant: `never` set
-        since subtracts from a recorded `true`."""
+        """A recorded `true` from before the key is no grant (sd:12176):
+        under `never` set since, nothing is requested."""
         self.route_deep_saying_nothing_about_copilot()
         self.machine_copilot(None)
         head = _git(self.root, "rev-parse", "HEAD")
@@ -1777,6 +1777,9 @@ roles:
         self.assertIsNone(ship.Ship.copilot_repository_now([recorded(False), recorded(None)]))
         self.assertIs(ship.Ship.copilot_repository_now([recorded(False), legacy]), False)
         self.assertIsNone(ship.Ship.copilot_repository_now([legacy]))
+        # Clean break 2 (sd:12176): a pass from before the key is evidence of no tier, grant or not.
+        self.assertIsNone(ship.Ship.copilot_pass_tier(legacy))
+        self.assertEqual(ship.Ship.copilot_pass_tier(recorded(None)), ("deep", 1))
         self.machine_copilot("always")
         self.assertFalse(ship.Ship.copilot_selected([recorded(None), recorded(False)]))
         self.assertTrue(ship.Ship.copilot_selected([recorded(False), recorded(None)]))
@@ -5021,36 +5024,23 @@ roles:
         self.assertIn("prepare", caught.exception.workflow["next_action"])
         self.assertIsNone(getattr(self.remote.pull(number), "merged_head", None))
 
-    def test_an_older_receipt_at_merge_dispatch_closes_what_its_title_named(self):
-        """Failure table, row 5: prepare routes `merge_dispatch` to reconcile, so it
-        cannot add the field. That receipt keeps the title rule it was sent under."""
+    def test_an_older_receipt_at_merge_dispatch_without_a_closing_set_refuses_the_merge(self):
+        """Clean break 2 (sd:12176): a receipt with no closing set no longer closes its title's
+        ids, even at `merge_dispatch`; migration 059 gave every stored one an empty set, and a
+        receipt still without one refuses until a prepare reads the set at its head."""
         self.task_item("task")
         batched = self.closes_items()[:1]
-        self.unanswered("--deliver", "--title", f"A change (sd:{batched[0]})").prepare()
+        number = self.unanswered("--deliver", "--title", f"A change (sd:{batched[0]})").prepare()[
+            "pull_request"]["number"]
         operation = self.operation()
         del operation.state["closing"]
         operation.state["phase"] = "merge_dispatch"
         operation.save()
-        with patch.object(ship.time, "sleep"):
-            result = self.merge()
-        self.assert_closed_by_merge(result)
-        self.assertEqual(result.get("closed_items"), [f"sd:{batched[0]}"])
-
-    def test_an_older_associate_only_receipt_at_merge_dispatch_still_closes_nothing(self):
-        """Codex review of sd:3704: under the old rule an associate-only title named
-        context only (sd:3365), so its ids are no delivery claim to refuse."""
-        self.task_item("task")
-        other = self.closes_items()[0]
-        self.unanswered("--associate-only", "--title", f"A slice (sd:{other})").prepare()
-        operation = self.operation()
-        del operation.state["closing"]
-        operation.state["phase"] = "merge_dispatch"
-        operation.save()
-        with patch.object(ship.time, "sleep"):
-            result = self.merge()
-        self.assertEqual(result["phase"], "merged")
-        self.assertFalse(result.get("closed_items"))
-        self.assertEqual(self.status_of(other), "planning")
+        with patch.object(ship.time, "sleep"), self.assertRaises(ship.Refusal) as caught:
+            self.merge()
+        self.assertEqual(caught.exception.workflow["blocker"]["code"], "closing_set_stale")
+        self.assertIsNone(getattr(self.remote.pull(number), "merged_head", None))
+        self.assertEqual(self.status_of(batched[0]), "planning")
 
     def test_a_lost_merge_response_still_closes_the_named_items(self):
         """Failure table: the `PUT` lands and its answer is lost; reconcile closes the stored set."""
@@ -7991,6 +7981,67 @@ roles:
             self.assertEqual(self.prepare()["review_skipped"], "lead-review")
         self.assertEqual(self.operation().state["review_skipped"]["recorded_at"], state["review_skipped"]["recorded_at"],
                          "the gate ran twice at one head")
+
+    def lens_review(self) -> str:
+        done = subprocess.run([sys.executable, str(ROOT / "bin/sd-review"), "--scope", "branch", "--json",
+                               "--lens", "research-brief"], cwd=self.root, capture_output=True, text=True,
+                              timeout=300, check=False, env=clean_environment(
+                                  HOME=os.environ["HOME"], XDG_CONFIG_HOME=os.environ["XDG_CONFIG_HOME"]))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return done.stderr
+
+    def test_a_lens_review_is_never_the_lane_s_review_and_names_the_plain_pass(self):
+        """sd:13072, after three review rounds: a lens reads a change as an argument, so its pass is no
+        code review for any reader of the lead record, markdown included (a guide or a spec steers agents).
+        It is not recorded; `sd-review` says so and names the plain pass the lane reuses."""
+        calls = self.tiered_branch({"brief.md": "A claim.\n"}, policy='{"docs_skip": []}')
+        for more in ({}, {"AGENTS.md": "Do this.\n", "src.py": "value = 2\n"}):
+            with self.subTest(more=sorted(more)):
+                for name, text in more.items():
+                    (self.root / name).write_text(text)
+                    _git(self.root, "add", name)
+                if more:
+                    _git(self.root, "commit", "-q", "-m", "more\n\nAuthored-with: human")
+                said = self.lens_review()
+                self.assertIsNone(self.lead_record(), "a lens pass was recorded as the lead's review")
+                self.assertIn("sd-review: the research-brief lens pass is not recorded for lane prepare", said)
+                self.assertIn("`sd-review --scope branch`", said)
+        calls.unlink()
+        self.assert_full_review(calls, "none recorded for tiered")
+
+    def test_a_plain_pass_after_a_lens_pass_is_what_the_lane_reuses(self):
+        """sd:13072: the research lead's second, plain pass saves the lane round the lens pass could not."""
+        calls = self.tiered_branch({"brief.md": "A claim.\n"}, policy='{"docs_skip": []}')
+        self.lens_review()
+        self.assertEqual(self.lead_review()["status"], "clean")
+        self.assertNotIn("lens", self.lead_record())
+        calls.unlink()
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            result = self.prepare()
+        self.assertEqual(result["review_skipped"], "lead-review", said.getvalue())
+        self.assertFalse(calls.exists(), "a reader was called for a head the lead's plain pass covers")
+
+    def test_a_lens_pass_covers_no_branch_and_no_chain_passes_through_one(self):
+        """Review of sd:13072: `covers_from` names no base for a lens pass, so a plain verify round after a
+        lensed report chains to nothing and is not recorded as a review of the whole branch."""
+        review = ship.sd_lib.sibling("sd_review_lead_record", "sd-review")
+        parse = review.build_parser().parse_args
+        lens, base, head = parse(["--scope", "branch", "--lens", "research-brief"]), "b" * 40, "h" * 40
+        verify = parse(["--scope", "branch", "--verify-report", "prior.json", "--base", head])
+        for paths in (("brief.md",), ("brief.md", "src.py"), ("AGENTS.md",), ()):
+            with self.subTest(paths=paths):
+                lensed = review.covers_from(review.Subject("branch", base, head, paths, 1, ""), lens, None, {})
+                self.assertIsNone(lensed)
+                prior = {"covers_from": lensed, "binding": {}, "lens": "research-brief"}
+                self.assertIsNone(review.covers_from(review.Subject("branch", head, "n" * 40, ("brief.md",), 1, ""),
+                                                     verify, prior, {}))
+        plain = {"covers_from": base, "binding": {}, "lens": None}  # the chain a build's rounds make stands
+        self.assertEqual(review.covers_from(review.Subject("branch", head, "n" * 40, ("brief.md",), 1, ""),
+                                            verify, plain, {}), base)
+        # A report that claims a base under a lens (an older tool's, a hand edit) is no link either.
+        forged = {"covers_from": base, "binding": {}, "lens": "research-brief"}
+        self.assertIsNone(review.covers_from(review.Subject("branch", head, "n" * 40, ("brief.md",), 1, ""),
+                                             verify, forged, {}))
 
     def test_a_clean_catch_up_merge_after_the_lead_review_is_carried(self):
         calls = self.lead_reviewed_branch()
