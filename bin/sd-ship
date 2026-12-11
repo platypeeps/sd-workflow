@@ -31,6 +31,7 @@ import sd_gate_receipts
 import sd_lane
 import sd_lib
 import sd_local_gate
+import sd_protection
 import sd_ship_body
 import sd_ship_dispositions as sd_ship_dispositions
 import sd_ship_hold
@@ -2505,7 +2506,8 @@ class Ship(SharedReview):
         base = self.base_branch(metadata)
         if not base or self.branch in (base, metadata.get("default_branch")):
             raise Refusal("prepare requires a feature branch distinct from the remote default and the base")
-        if self.merges_here():  # before review, not at merge, and before a catch-up commits (sd:12251)
+        merges_here = self.merges_here()
+        if merges_here:  # before review, not at merge, and before a catch-up commits (sd:12251)
             method_disabled(metadata, self.merge_method())
         # A fetch updates only this clone's remote refs; never merge or rebase
         # an operator's checkout implicitly to make a check pass.
@@ -2516,6 +2518,8 @@ class Ship(SharedReview):
         if default and default != base:
             git(self.root, "fetch", "--no-tags", "origin", f"refs/heads/{default}:refs/remotes/origin/{default}")
         git(self.root, "symbolic-ref", "refs/remotes/origin/HEAD", f"refs/remotes/origin/{default or base}")
+        if merges_here:
+            self.refuse_unlandable(base, head)
         # Under rebase each commit lands as it is: `rebase_branch` below
         # catches up by rebasing, never by a merge commit (sd:6790).
         rebase = self.merge_method() == "rebase"
@@ -3797,6 +3801,41 @@ class Ship(SharedReview):
                           next_action=f"Fetch {where}, bring its commits in, then run prepare again.")
         return [f"--force-with-lease=refs/heads/{self.branch}:{remote}"]
 
+    def refuse_unlandable(self, base: str, head: str) -> None:
+        """Refuse before review or push when the base's rulesets cannot land this policy's method (sd:12997).
+
+        Merge reads the same rules again (`merge_rules`); this is the early answer. A rules read that
+        fails is named on stderr and leaves the answer to merge, whose gate refuses an unread one.
+        """
+        try:
+            read = self.api.rulesets_observed(base)
+        except Refusal as refused:  # a request that never answered (no status line, timeout, bad JSON) is unread too
+            read = {"error": str(refused)}
+        if read["error"]:
+            print(f"sd-ship: {base}'s rulesets were not read before the push: {read['error']}; "
+                  "merge reads them again", file=sys.stderr)
+            return
+        methods, linear = sd_protection.landing_rules(read["rules"], read["rulesets"])
+        method = self.merge_method()
+        if linear:  # linear history refuses a merge commit on the base, whatever the methods list names
+            methods = [name for name in (methods or ["merge", "rebase", "squash"]) if name != "merge"]
+        if methods is None or method in methods:
+            return
+        merges = git(self.root, "rev-list", "--merges", f"refs/remotes/origin/{base}..{head}").split()
+        held = (f"; {self.branch} holds {len(merges)} merge commit{'s' if len(merges) != 1 else ''}, "
+                f"which a rebase merge cannot land" if merges and "rebase" in methods else "")
+        # No rebase step: one ran against the caller's index (lead review), and a rebase drops a merge
+        # commit's own edits (lane review of sd:12177); the message names the merge commits instead.
+        raise Refusal(f"the {base} ruleset allows only {', '.join(methods) or 'no'} merge methods"
+                      f"{' and requires linear history' if linear else ''}, and this repository's policy merges "
+                      f"by {method}{held}; nothing was pushed",
+                      code="policy_merge_method", boundary="policy", state="operator_decision",
+                      # The verb takes the policy JSON; with none it only prints the policy (lead review).
+                      next_action=f"Declare a merge_method the ruleset allows: put \"merge_method\": "
+                                  f"\"{(methods or ['rebase'])[0]}\" in the repository's policy JSON and run "
+                                  f"`sd-db repo declare <path> policy '<that JSON>'`, then prepare again.",
+                      details={"method": method, "allowed": methods, "linear": linear, "merge_commits": merges})
+
     def merge_rules(self, base: str, number: int, head: str, protection: dict) -> None:
         """The base ruleset's merge methods, the repository's policy (sd:6715), then its Jenkins job (sd:6880)."""
         merge_allowed(base, protection, self.merge_method())
@@ -3959,7 +3998,7 @@ class Ship(SharedReview):
         prepare's later `--item`s or the closing set it stored: the set lane enqueue reads (sd:11436 review)."""
         if self.args.no_item or not self.args.item:
             items: tuple[int, ...] = ()
-        elif hasattr(self.args, "closes"):  # prepare: its later `--item`s, as the lane passes the entry's closes
+        elif self.args.command == "prepare":  # its later `--item`s, as the lane passes the entry's closes
             items = (self.args.item, *self.args.closes)
         else:  # merge: the closing set prepare stored
             items = (self.args.item, *((self.state.get("closing") or {}).get("items") or []))
@@ -4549,7 +4588,9 @@ def squash_title(pull: dict, prepared: str) -> str:
 
 
 class ItemList(argparse.Action):
-    """`prepare --item`: the first claims the item; each later one is an item the merge closes (sd:3704)."""
+    """`prepare --item`: the first claims the item; each later one is an item the merge closes (sd:3704).
+
+    `merge` takes the same list, so its receipt key is the first item's, as prepare wrote it (sd:12893)."""
 
     def __call__(self, parser, namespace, value, option_string=None):
         if namespace.item is None:
@@ -4664,7 +4705,7 @@ def parser():
     pinning.set_defaults(json=True)  # it answers in JSON alone
     for name in ("prepare", "merge", "reconcile", "observe"):
         action = commands.add_parser(name)
-        identity_flags(action, closes=name == "prepare")
+        identity_flags(action, closes=name in ("prepare", "merge"))
         if name in ("prepare", "merge"):
             lock_wait_flag(action)
         if name == "prepare":
