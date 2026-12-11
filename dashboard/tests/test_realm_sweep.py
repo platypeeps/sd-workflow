@@ -329,12 +329,29 @@ class Run(unittest.TestCase):
         self.assertEqual(filed.returncode, 0, filed.stdout + filed.stderr)
         item = json.loads(filed.stdout)["item"]
         self.assertEqual((item["kind"], json.loads(item["fields"])), ("followup", {"area": "personal", "owed_by": "others"}))
-        for realm in ("personal", "work"):
-            self.assertIn(f" --area {realm} --owed-by others", realm_sweep.waiter(realm, "."))
+        self.assertIn(" --area personal --owed-by others", realm_sweep.waiter("personal", "."))
         self.assertEqual(self.sweep("run", "personal").returncode, 0)
         prompt = self.prompts()[0][self.prompts()[0].index("-p") + 1]
         self.assertIn("sd task add --kind followup --no-repo --area personal --owed-by others --priority 3", prompt)
         self.assertIn("Others owe me", prompt)
+
+    def test_the_work_wait_files_in_a_store_whose_tasks_name_no_work_realm(self):
+        """Review of build/sd-3481 (sd:11218). Class: a sweep write that needs a setting the sweep does not require.
+        A Work sweep needs only its `sweep.work.*` settings, but its wait add wrote `--area work`, which `sd task add`
+        refuses unless `dashboard.realms` names a work realm: no wait was ever filed. The ref names the sweep, and the
+        draft route reads the account from it, so the wait files with no area."""
+        env = {**self.env, "SD_PACK_ROOT": str(PACK_LIB.parent), "PATH": f"{Path(sys.executable).parent}:/usr/bin:/bin"}
+        repo = (self.root / "work-repo").resolve(strict=False)
+        repo.mkdir()
+        sd_db.upsert_repo(self.connection, str(repo))
+        self.connection.commit()
+        [add] = [realm_sweep.waiter("work", str(repo)).split()[1:]]
+        filed = subprocess.run([sys.executable, str(PACK_LIB.parent / "bin" / "sd"), *add, "--priority", "3", "--ref",
+                                "work-sweep:gmail-m3", "--json", "Waiting on the review"],
+                               cwd=self.root, env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(filed.returncode, 0, filed.stdout + filed.stderr)
+        item = json.loads(filed.stdout)["item"]
+        self.assertEqual((item["kind"], json.loads(item["fields"])), ("followup", {"owed_by": "others"}))
 
     def test_each_sweep_reads_its_sent_mail_for_the_replies_the_operator_waits_on(self):
         """Review of build/sd-3311 (sd:11218). Class: a prompt rule that asks for a fact its run never reads. The wait
@@ -353,10 +370,12 @@ class Run(unittest.TestCase):
                 sent = {"personal": "`in:sent newer_than:14d -to:hoa@example.test`", "work": "`in:sent newer_than:14d`"}
                 self.assertIn(f"Then search Gmail with {sent[realm]}", mail)
                 self.assertNotIn("in:inbox", mail)
-                self.assertIn(f"--area {realm} --owed-by others", prompt)
+                # Review of build/sd-3481: Work's wait carries no --area (its ref names the sweep's account).
+                self.assertIn("--owed-by others --priority 3", prompt)
                 self.assertIn("last message is the operator's", mail)
                 rule = prompt[prompt.index("- A reply the operator waits on"):prompt.index("Drafts. ")]
                 self.assertIn(f"--ref {realm}-sweep:gmail-<id>", rule)
+                self.assertEqual(f"--area {realm} --owed-by" in rule, realm == "personal")
                 self.assertIn("the Mail step's sent mail", rule)
 
     def test_the_sent_search_keeps_only_the_exclusions_of_a_mail_query(self):

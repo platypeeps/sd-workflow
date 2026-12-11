@@ -1045,10 +1045,11 @@ def _capture(sd_db: Any, workflow: Any, args: argparse.Namespace,
     _priority_checked(args)
     if getattr(args, "owed_by", None) is not None and args.kind != "followup":
         raise WorkRefusal(f"--owed-by marks a followup someone else owes, not a {args.kind}")
-    if getattr(args, "owed_by", None) is not None and args.area is None:
-        # Round 3 of build/sd-3311: a nudge about it is a mail draft, saved in the account of the item's own area.
-        raise WorkRefusal("--owed-by needs --area (personal, or a realm id such as work): a nudge about the "
-                          "followup drafts in that area's mail account")
+    if getattr(args, "owed_by", None) is not None and args.area is None and args.ref is None:
+        # Round 3 of build/sd-3311: a nudge about it is a mail draft, saved in the account of the item's own area, or
+        # of the sweep its `<realm>-sweep:` ref names (review of build/sd-3481); with neither, the route refuses it.
+        raise WorkRefusal("--owed-by needs --area (personal, or a realm id such as work) or the sweep's --ref: a "
+                          "nudge about the followup drafts in that mail account")
     with workflow.transaction(connection):
         if args.ref is not None:
             filed = sd_db.writes.item_by_external(connection, REF_SOURCE, args.ref)
@@ -1874,8 +1875,8 @@ def register(groups: Any, store: Any) -> None:
     _recurrence_flags(add)
     add.add_argument("--owed-by", choices=["others"],
                      help="a followup someone else owes you, a reply you wait on: Decide's Followups "
-                          "lists it under Others owe me (sd:11218); needs --area, whose mail account "
-                          "a nudge about it drafts in")
+                          "lists it under Others owe me (sd:11218); needs --area or a sweep's --ref, "
+                          "whose mail account a nudge about it drafts in")
     add.add_argument("--ref", metavar="SOURCE:ID",
                      help="the occurrence that raised the item, such as job:repo-sync:42; a second "
                           "add with the same reference refuses and names the item")

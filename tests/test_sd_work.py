@@ -100,6 +100,12 @@ class TaskCLI(unittest.TestCase):
                             code=1).stderr
         self.assertIn("--owed-by needs --area", refused)
         self.assertEqual(self.call("store", "items", "--json").stdout, before, "a refused add files nothing")
+        # Review of build/sd-3481: the Work sweep's wait names its account by its ref, and a store whose Tasks define no
+        # work realm refuses `--area work`, so a ref alone carries it.
+        state = json.loads(self.call("task", "add", "Waiting on the review", "--kind", "followup", "--no-repo",
+                                     "--priority", 3, "--ref", "work-sweep:gmail-m2", "--owed-by", "others",
+                                     "--json").stdout)
+        self.assertEqual(json.loads(state["item"]["fields"]), {"owed_by": "others"})
         refused = self.call("task", "add", "A task", "--priority", 3, "--owed-by", "others", code=1).stderr
         self.assertIn("--owed-by marks a followup someone else owes, not a task", refused)
         self.call("task", "add", "F", "--kind", "followup", "--priority", 3, "--owed-by", "me", code=2)

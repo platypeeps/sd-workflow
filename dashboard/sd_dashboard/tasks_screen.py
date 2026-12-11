@@ -233,6 +233,7 @@ def _rows(connection, rows, found, *, now: str) -> list[dict]:
     from sd_db import build
     from sd_db.today import landing_ids
 
+    from .email_draft import _swept_by
     from .hoa_screen import checkout
     from .places import area_of, realm_of, report_realm
     from .screens import _repo_labels
@@ -310,6 +311,8 @@ def _rows(connection, rows, found, *, now: str) -> list[dict]:
             "created": state["item"]["created_at"], "owed_by": _owed_by(state["item"]),
             # sd:11218: a followup a run filed stays on Tasks, off Decide's Followups and Today's count.
             "machine": machine_filed(row["source"], row["external_id"]),
+            # Review of build/sd-3481: a realm sweep's wait drafts in the account its ref names, area or none.
+            "swept": _swept_by(row) is not None,
             # sd:11220: an idea untouched 90 days waits in Decide's Stale ideas group, where Revive brings it back.
             "stale": stale_idea(row, state, now=now),
             **_base_fields(state["item"]),

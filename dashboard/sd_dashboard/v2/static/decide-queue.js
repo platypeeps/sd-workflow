@@ -186,9 +186,10 @@ addEventListener('DOMContentLoaded', () => {
       askFirst: true, executes: true, sends: o => `POST /api/items/${o.row.id}/draft-email {revision}`,
       consequence: o => `Claude writes an email from #${o.row.id}'s title and notes and saves it as a Gmail draft with no recipient. Nothing is sent. A note on the item names the draft.`,
       primary: o => o.row.owed_by === 'others',
-      // The draft goes to the account of the followup's own area, and the route refuses one with none (round 3 of sd:11218).
+      // The draft goes to the account of the followup's own area, or of the sweep that filed it (`swept`, review of
+      // build/sd-3481), and the route refuses one with neither (round 3 of sd:11218).
       when: o => o.row.owed_by !== 'others' ? 'only a followup someone else owes takes a nudge'
-        : o.row.area_set || 'it has no area of its own: set Area on its page, so the draft goes to that account', cli: o => `POST /api/items/${o.row.id}/draft-email`,
+        : o.row.area_set || o.row.swept || 'it has no area of its own: set Area on its page, so the draft goes to that account', cli: o => `POST /api/items/${o.row.id}/draft-email`,
       run: o => write(o.row, `/api/items/${o.row.id}/draft-email`, {}).then(() => `Nudge drafted, not sent · ${o.label}`) });
 
   const row = (t, mine) => {

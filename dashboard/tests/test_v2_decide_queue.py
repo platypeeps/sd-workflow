@@ -332,6 +332,16 @@ shellRun(cmd('followup.nudge'), C.get('followup:{bare}')); await flush();""")
         self.assertEqual(out["R"]["off"], ["it has no area of its own: set Area on its page, so the draft goes to that account", ""])
         self.assertEqual(out["posts"], [])
 
+    def test_a_nudge_is_on_for_a_sweep_wait_with_no_area(self):
+        """Review of build/sd-3481 (sd:11218): the Work sweep files its wait with no area when Tasks name no work realm,
+        and the draft route reads the account from its `work-sweep:` ref, so the row offers the nudge."""
+        swept = create_item(self.connection, kind="followup", title="Waiting on the review", status="planning",
+                            source="task-ref", external_id="work-sweep:gmail-m4", fields={"owed_by": "others"})
+        self.connection.commit()
+        self.doc = tasks_screen.document(self.connection, now=NOW)
+        out = self.run_page(f"R.off = C.offWhy(cmd('followup.nudge'), C.get('followup:{swept}'));")
+        self.assertEqual(out["R"]["off"], "")
+
     def test_done_and_snooze_take_undo(self):
         import datetime
 

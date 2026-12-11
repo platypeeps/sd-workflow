@@ -355,12 +355,16 @@ def adder(realm: str, followups: str) -> str:
 
 def waiter(realm: str, followups: str) -> str:
     """The realm's add for a reply the operator waits on (sd:11218): a followup marked `--owed-by others`. Its prefix is
-    `adder`'s, so the allowlist's one add rule covers it. `--area` writes the run's realm on the item (round 3 of
-    build/sd-3311): a nudge about it drafts in that realm's account, read from the item, never inferred from where it
-    was filed."""
+    `adder`'s, so the allowlist's one add rule covers it. A nudge about it drafts in the account of the sweep its
+    `<realm>-sweep:` ref names (`email_draft._swept_by`), never one inferred from where it was filed. `--area` goes
+    only with a built-in area (`workflow.AREAS`): any other needs a `dashboard.realms` line the sweep does not require,
+    and `sd task add` refused the whole add without one (review of build/sd-3481)."""
+    from sd_db.workflow import AREAS
+
     add = adder(realm, followups)
     kind = "" if realm == "personal" else " --kind followup"
-    return f"{add}{kind} --area {realm} --owed-by others"
+    area = f" --area {realm}" if realm in AREAS else ""
+    return f"{add}{kind}{area} --owed-by others"
 
 
 def allowed_tools(realm: str, folder: Path, followups: str = "") -> list[str]:
