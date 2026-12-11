@@ -7,7 +7,7 @@ import re
 import subprocess
 
 from sd_dashboard import server
-from sd_db import messages, writes
+from sd_db import messages, routine_briefs, writes
 from test_v2_tasks import MARKUP_JS, STAND_IN, V2
 from test_v2_today import OSASCRIPT, Refused
 from test_workflow_actions import BrowserSession
@@ -57,6 +57,29 @@ class ThePage(BrowserSession):
             self.assertEqual(self.post("/api/messages/read", bad)[0], 400, bad)
 
 
+def file_brief(case, stem):
+    return routine_briefs.add(case.connection, stem, "---\nseries: x\n---\n\nA lead.\n", repo=case.repo(),
+                              who="test", at="2026-11-30T12:00:00Z")["item"]
+
+
+class TheDigest(BrowserSession):
+    """sd:13441: the newest Slack Daily Digest brief, linked at the top of the page."""
+
+    def read(self):
+        status, _, body = self.request("/api/messages", headers={"Cookie": self.cookie})
+        self.assertEqual(status, 200, body)
+        return json.loads(body)
+
+    def test_the_read_names_the_newest_digest_and_no_other_brief(self):
+        self.assertIsNone(self.read()["digest"])
+        file_brief(self, "2026-11-28 - Slack Daily Digest")
+        newest = file_brief(self, "2026-11-29 - Slack Daily Digest")
+        file_brief(self, "2026-11-30 - Morning Brief")
+        self.assertEqual(self.read()["digest"], {"item": newest, "date": "2026-11-29", "new": True})
+        routine_briefs.mark_read(self.connection, [newest], who="test")
+        self.assertEqual(self.read()["digest"]["new"], False)
+
+
 class TheScript(BrowserSession):
     def run_page(self, doc, click=False):
         script = (STAND_IN + MARKUP_JS + f"\nconst DOC = {json.dumps(doc)}; const CLICK = {json.dumps(click)};\n" + r"""
@@ -65,7 +88,7 @@ window.shell = { read: spec => ({ load: async () => { try { spec.adopt(JSON.pars
 """ + MESSAGES_JS + """
 var R = {};
 (async () => { try { (WIN_LISTENERS.DOMContentLoaded || []).forEach(f => f()); for (let i = 0; i < 50; i++) await null;
-  R.sub = ELS.sub.textContent; R.groups = ELS.groups.html; R.tools = ELS.tools.html;
+  R.sub = ELS.sub.textContent; R.digest = ELS.digest.html; R.digestHidden = ELS.digest.hidden; R.groups = ELS.groups.html; R.tools = ELS.tools.html;
   if (CLICK) { ELS.tools.listeners.click[0]({ target: { closest: () => ({ dataset: { mine: '1' } }) } });
     for (let i = 0; i < 50; i++) await null; R.after = ELS.groups.html; R.toolsAfter = ELS.tools.html; R.subAfter = ELS.sub.textContent;
     // A Mark read button the page drew before the filter went on, clicked after it.
@@ -169,3 +192,16 @@ function run() { OUT.R = R; return JSON.stringify(OUT); }
         out = self.run_page(messages.read(self.connection))
         self.assertNotIn("data-mine", out["tools"])
         self.assertIn('href="/settings#f-dashboard.operator_mentions"', out["tools"])
+
+    def test_the_digest_links_its_brief_and_shows_nothing_without_one(self):
+        """sd:13441: one line under the heading links the newest digest, marked new while unread."""
+        doc = messages.read(self.connection)
+        out = self.run_page({**doc, "digest": {"item": 42, "date": "2026-11-29", "new": True}})
+        self.assertFalse(out["digestHidden"])
+        self.assertIn('<a href="/item/42">Slack digest 2026-11-29</a>', out["digest"])
+        self.assertIn('class="count"', out["digest"])
+        out = self.run_page({**doc, "digest": {"item": 42, "date": "2026-11-29", "new": False}})
+        self.assertNotIn('class="count"', out["digest"])
+        out = self.run_page({**doc, "digest": None})
+        self.assertTrue(out["digestHidden"])
+        self.assertNotIn("/item/", out["digest"] or "")
