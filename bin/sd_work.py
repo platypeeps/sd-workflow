@@ -1043,6 +1043,13 @@ def _capture(sd_db: Any, workflow: Any, args: argparse.Namespace,
     """
     _ref_checked(args)
     _priority_checked(args)
+    if getattr(args, "owed_by", None) is not None and args.kind != "followup":
+        raise WorkRefusal(f"--owed-by marks a followup someone else owes, not a {args.kind}")
+    if getattr(args, "owed_by", None) is not None and args.area is None and args.ref is None:
+        # Round 3 of build/sd-3311: a nudge about it is a mail draft, saved in the account of the item's own area, or
+        # of the sweep its `<realm>-sweep:` ref names (review of build/sd-3481); with neither, the route refuses it.
+        raise WorkRefusal("--owed-by needs --area (personal, or a realm id such as work) or the sweep's --ref: a "
+                          "nudge about the followup drafts in that mail account")
     with workflow.transaction(connection):
         if args.ref is not None:
             filed = sd_db.writes.item_by_external(connection, REF_SOURCE, args.ref)
@@ -1062,12 +1069,23 @@ def _capture(sd_db: Any, workflow: Any, args: argparse.Namespace,
         if args.area is not None:
             # While the row is a task, whose area `edit_item` sets and checks (sd:11217).
             state = workflow.edit_item(connection, item, {"area": args.area}, who=who)
+        if getattr(args, "owed_by", None) is not None:
+            _owed_by(sd_db, connection, item, args.owed_by)
         if args.kind == "task":
             return state if args.ref is None and args.area is None else workflow.item_state(connection, item)
         if args.recur is not None:
             return workflow.edit_item(connection, item, {"kind": args.kind}, who=who)
         sd_db.writes.set_item_fields(connection, item, kind=args.kind)
         return workflow.item_state(connection, item)
+
+
+def _owed_by(sd_db: Any, connection: Any, item: int, who: str) -> None:
+    """Set a followup's `fields.owed_by` (sd:11218): `others` is a reply the operator waits on, which Decide's
+    Followups lists under Others owe me. The row's other fields stay; `_owed_checked` already refused any other kind."""
+    (stored,) = connection.execute("SELECT fields FROM item WHERE id = ?", (item,)).fetchone()
+    fields = json.loads(stored or "{}")
+    fields["owed_by"] = who
+    sd_db.writes.set_item_fields(connection, item, fields=json.dumps(fields, sort_keys=True))
 
 
 #: The `item.source` of a row `sd task add --ref` filed (sd:1902). The whole
@@ -1855,6 +1873,10 @@ def register(groups: Any, store: Any) -> None:
                           "dashboard.realms id such as work; an idea takes one (sd:11217)")
     kind.choices = LibraryKinds()  # after add_argument: see `LibraryKinds`
     _recurrence_flags(add)
+    add.add_argument("--owed-by", choices=["others"],
+                     help="a followup someone else owes you, a reply you wait on: Decide's Followups "
+                          "lists it under Others owe me (sd:11218); needs --area or a sweep's --ref, "
+                          "whose mail account a nudge about it drafts in")
     add.add_argument("--ref", metavar="SOURCE:ID",
                      help="the occurrence that raised the item, such as job:repo-sync:42; a second "
                           "add with the same reference refuses and names the item")
