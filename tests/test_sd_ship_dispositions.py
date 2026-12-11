@@ -1627,6 +1627,71 @@ class DispositionTests(unittest.TestCase):
             self.prepare()
         self.assertIn("findings", caught.exception.details)
 
+    def branch_shares_a_file_with_main(self):
+        """The branch edits help.md's first line, a file main brought; `main_edits_help` edits its last."""
+        self.help = "".join(f"{letter}\n" for letter in "abcdefghij")
+        self.remote.commit_on("main", "help\n\nAuthored-with: human", files={"help.md": self.help})
+        fixture._git(self.root, "fetch", "-q", "origin", "main:refs/remotes/origin/main")
+        fixture._git(self.root, "merge", "-q", "--no-ff", "-m", "Merge origin/main into topic\n\nAuthored-with: human",
+                     "origin/main")
+        (self.root / "help.md").write_text("A" + self.help[1:])
+        fixture._git(self.root, "commit", "-q", "-am", "help\n\nAuthored-with: human")
+
+    def main_edits_help(self):
+        self.remote.commit_on("main", "help end\n\nAuthored-with: human", files={"help.md": self.help[:-2] + "J\n"})
+
+    def test_a_rejection_carries_past_main_editing_a_branch_file_it_does_not_cite(self):
+        """sd:13395: the branch and main both edited help.md, and `base_near_branch` refused the carry
+        though the ruling cites src.py alone. A ruled carry is fenced by its cited files: it carries."""
+        self.branch_shares_a_file_with_main()
+        self.blocked()
+        self.accepted()
+        self.main_edits_help()
+        self.assertEqual(self.prepare("--catch-up")["phase"], "ready_to_send")
+        [row] = self.carried_proposal()["findings"]
+        self.assertTrue(row["reason"].startswith(f"Carried from the review of {self.head[:12]}"), row["reason"])
+
+    def test_a_cleared_rejection_carries_past_main_editing_a_branch_file_it_does_not_cite(self):
+        """sd:13395: the cleared pass carries too; main's edit of help.md is no cited file."""
+        self.branch_shares_a_file_with_main()
+        self.rebutted_and_cleared()
+        self.main_edits_help()
+        with patch.object(ship, "review_process", side_effect=AssertionError("re-reviewed a shared-file merge")):
+            self.assertEqual(self.prepare("--catch-up")["phase"], "ready_to_send")
+        self.assertEqual(len(self.operation().state["passes"]), 1, "the catch-up head is not reviewed again")
+
+    def test_a_rejection_does_not_carry_once_main_edits_the_cited_branch_file(self):
+        """sd:13395: the ruling cites help.md, and main edits it: the rebuttal's ground moved."""
+        self.branch_shares_a_file_with_main()
+        self.blocked("help.md")
+        self.accepted()
+        self.main_edits_help()
+        with self.assertRaises(ship.Refusal) as caught:
+            self.prepare("--catch-up")
+        self.assertIn("findings", caught.exception.details)
+        self.assertEqual(self.carried_proposal()["bindings"]["head"], self.head, "nothing new is recorded")
+
+    def test_a_cleared_rejection_does_not_carry_once_main_edits_the_cited_branch_file(self):
+        """sd:13395: the cleared pass on help.md is reviewed again once main edits help.md."""
+        self.branch_shares_a_file_with_main()
+        self.blocked("help.md")
+        self.accepted()
+        self.assertEqual(self.prepare()["phase"], "ready_to_send")
+        self.main_edits_help()
+        with contextlib.suppress(ship.Refusal):  # the fresh review's verdict is the fixture's
+            self.prepare("--catch-up")
+        self.assertEqual(len(self.operation().state["passes"]), 2, "the catch-up head is reviewed again")
+
+    def test_a_clean_pass_with_no_ruling_keeps_the_branch_file_fence(self):
+        """sd:13395 bound: a clean pass that rests on no ruling cites nothing, so main's edit of a
+        branch file still reviews the head again (sd:1485)."""
+        self.branch_shares_a_file_with_main()
+        self.assertEqual(self.prepare()["phase"], "ready_to_send")
+        self.main_edits_help()
+        with contextlib.suppress(ship.Refusal):
+            self.prepare("--catch-up")
+        self.assertEqual(len(self.operation().state["passes"]), 2, "the catch-up head is reviewed again")
+
     def test_a_rejection_does_not_carry_past_a_review_restart(self):
         """sd:11974 review: `--restart-review` sets the old passes aside, and with them the rebuttals that
         answered them; the restarted review is judged on its own findings."""
