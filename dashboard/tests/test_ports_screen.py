@@ -218,7 +218,8 @@ class PortParser(unittest.TestCase):
             snapshot = collectors.parse_ports(self.legacy(names))
             self.assertEqual((snapshot["clash"], snapshot["busy"]), (2, 2))
             self.assertTrue(snapshot["complete"])
-            self.assertEqual(snapshot["listeners"]["9000"]["source"], "lsof-legacy")
+            # Clean break 3 (sd:12177): a BUSY line is a conflict, never a listener.
+            self.assertEqual(snapshot["listeners"]["9000"]["source"], "unavailable")
 
     def test_missing_evidence_is_unknown_and_truncated_inventory_is_partial(self):
         output = self.legacy("alpha beta")
@@ -228,7 +229,8 @@ class PortParser(unittest.TestCase):
         self.assertEqual(snapshot["listeners"]["9000"]["state"], "unknown")
 
     def test_bad_or_contradictory_observations_never_claim_clear(self):
-        output = self.legacy("alpha beta") + "  CLEAR port 9000 no TCP listener observed\n"
+        output = (self.legacy("alpha beta") + "  LISTEN port 9000 held by postgres (pid 32)\n"
+                  "  CLEAR port 9000 no TCP listener observed\n")
         snapshot = collectors.parse_ports(output)
         self.assertEqual(snapshot["listeners"]["9000"]["state"], "unknown")
         snapshot = collectors.parse_ports("  LISTEN port 99 SECRET raw output\n")
