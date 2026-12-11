@@ -120,6 +120,30 @@ class OpenFollowups(unittest.TestCase):
             self.assertEqual(reads.open_followups(connection), [])
 
 
+class NoteTimes(unittest.TestCase):
+    def test_each_item_gets_its_own_note_times_and_none_gets_an_empty_list(self):
+        # sd:11218: Decide's stale-idea count read note times with its own SQL; the library holds it now.
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "sd.db"
+            initialise(path)
+            connection = connect(path)
+            self.addCleanup(connection.close)
+            noted = create_item(connection, kind="task", title="Noted", status="planning")
+            bare = create_item(connection, kind="task", title="Bare", status="planning")
+            other = create_item(connection, kind="task", title="Other", status="planning")
+            add_note(connection, noted, "comment", "one")
+            add_note(connection, other, "comment", "not asked for")
+            before = len(reads.note_times(connection, [noted])[noted])
+            add_note(connection, noted, "comment", "two")
+            # `create_item` writes the item's own "opened" note; an id with no note maps to [].
+            times = reads.note_times(connection, [noted, bare, 999999])
+            self.assertEqual(set(times), {noted, bare, 999999})
+            self.assertEqual(len(times[noted]), before + 1)
+            self.assertEqual(len(times[bare]), 1)
+            self.assertEqual(times[999999], [])
+            self.assertEqual(reads.note_times(connection, []), {})
+
+
 class ParkedWritingReads(unittest.TestCase):
     def test_due_date_does_not_put_parked_writing_back_in_today(self):
         with tempfile.TemporaryDirectory() as temporary:
