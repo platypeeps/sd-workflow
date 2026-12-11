@@ -3529,6 +3529,33 @@ class ReapThree(Case):
         self.assertEqual(self.count("SELECT COUNT(*) FROM build WHERE item = ? AND status = 'queued'", moved), 1)
         self.assertEqual(self.claim()["build"], self.bundle["build"], "the claim resumes the bundle's branch")
 
+    def test_build_of_the_lead_and_a_moved_member_frees_what_the_lead_waits_on(self):
+        """Review of build/sd-3418: the lead waits on an unnamed member; a press of the lead and a moved member
+        read as the part of the lead alone, whose Retry refused the lead's wait and so the whole press. The part
+        stands only when it holds what the lead waits on: else the whole bundle's Retry frees that member."""
+        from sd_db.workflow import edit_item
+        self._ended()
+        lead, ahead, moved = self.items
+        edit_item(self.db, lead, {"blocked_by": [ahead]}, who="operator")
+        self.db.execute("UPDATE item SET repo = ? WHERE id = ?", (B, moved))
+        queued = {entry["item"] for entry in build.queue_again(self.db, [lead, moved], who="operator")}
+        self.assertEqual(queued, {ahead, moved}, "the member the lead waits on and the moved one build fresh")
+
+    def test_build_of_the_lead_and_an_earlier_left_moved_member_retries_the_whole_bundle(self):
+        """Review of build/sd-3418: a member that left its bundle before this press (on its own, then moved)
+        counted as named, so the press read a part and left an unnamed member out. Only a member this press
+        detaches counts: the lead's press is its whole bundle's Retry, as before."""
+        row = self._ended()
+        lead, member, gone = self.items
+        old = self._old(row)
+        self.db.execute("UPDATE build SET status = 'cancelled', result = ? WHERE id = ?",
+                        (f"{build.ALONE}operator", old[gone]))
+        transition(self.db, gone, "ready", who="operator")
+        self.db.execute("UPDATE item SET repo = ? WHERE id = ?", (B, gone))
+        queued = {entry["item"]: entry["id"] for entry in build.queue_again(self.db, [lead, gone], who="operator")}
+        self.assertEqual((queued.get(lead), queued.get(member)), (old[lead], old[member]), "the whole bundle")
+        self.assertGreater(queued[gone], max(old.values()), "a fresh press where it reads now")
+
     def test_build_past_a_cancelled_press_retries_its_bundle_when_another_member_moved(self):
         """Class pass, review of build/sd-3336: `_retry_row` read every member's repository, so a member with a
         press cancelled before it ran, beside an unselected moved member, read that cancelled press and built
