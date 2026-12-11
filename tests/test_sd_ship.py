@@ -7897,6 +7897,25 @@ roles:
         with self.assertRaisesRegex(ship.Refusal, "no completed local review receipt"):
             self.operation().check_review(_git(self.root, "rev-parse", "HEAD"))
 
+    def test_a_deferred_gate_runs_no_check_and_only_a_train_join_accepts_it(self):
+        """sd:13236: a train member's prepare leaves its gate to the train's tip. The record holds for a
+        `--train-onto` join; a lone merge refuses, and the next prepare without the flag gates again."""
+        calls = self.tiered_branch({"README.md": "words\n"}, check="exit 1")  # a gate that ran would fail
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            result = self.prepare("--defer-gate")
+        self.assertEqual((result["phase"], result["review_skipped"]), ("ready_to_send", "docs-only"))
+        self.assertIn("deferred to the train's tip", said.getvalue())
+        self.assertFalse(calls.exists())
+        state, head = self.operation().state, _git(self.root, "rev-parse", "HEAD")
+        self.assertEqual(state["review_skipped"]["check"], {"status": "deferred"})
+        with self.assertRaisesRegex(ship.Refusal, "no completed local review receipt"):
+            self.operation("merge", "--manual", "--expected-head", head).check_review(head)
+        joining = self.operation("merge", "--manual", "--expected-head", head, "--train-onto", head)
+        self.assertIsNone(joining.check_review(head))
+        with self.assertRaisesRegex(ship.Refusal, "review skipped: docs-only; the repository gate failed"):
+            self.prepare()
+        self.assertEqual(self.operation().state["review_skipped"]["check"]["status"], "fail")
+
     def test_a_pack_pin_bump_skips_the_model_review(self):
         calls = self.tiered_branch({".sd-pack-rev": "0" * 40 + "\n"})
         with contextlib.redirect_stderr(io.StringIO()) as said:

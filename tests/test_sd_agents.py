@@ -316,6 +316,17 @@ class SliceBuilderBeat(unittest.TestCase):
         reference = (AGENTS.parent / "docs" / "workflow-reference.md").read_text(encoding="utf-8")
         self.assertNotIn("a builder you did not register may have registered itself", reference)
 
+class SliceBuilderChecksEnqueueRules(unittest.TestCase):
+    """sd:12839: 24 lane enqueues refused a body line over 72, a title over 63 or a title that is no
+    Conventional Commit. The builder runs enqueue's own check on its title, body and commits first."""
+
+    def test_the_slice_builder_runs_the_enqueue_check_before_the_report(self) -> None:
+        _, body = (AGENTS / "sd-slice-builder.md").read_text(encoding="utf-8").split("\n---\n", 1)
+        check = body.index("sd-docs-lint --pr-body <file> --pr-title <title file>")
+        self.assertLess(check, body.index("## Report"))
+        self.assertIn("Fix every FAIL it prints before you report", body)
+
+
 class SliceBuilderTestPause(unittest.TestCase):
     """sd:3173. Lane gates timed out while builders ran their focused tests beside them;
     run through `sd gate run`, a builder's tests wait in the machine gate queue.

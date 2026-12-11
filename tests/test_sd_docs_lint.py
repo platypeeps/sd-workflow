@@ -16,6 +16,8 @@ import unittest
 from types import ModuleType
 from unittest import mock
 
+from tests.clean_env import clean_environment
+
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 
@@ -78,6 +80,11 @@ class LintFixture(unittest.TestCase):
     """A throwaway repository laid out the way the rules expect it."""
 
     def setUp(self) -> None:
+        # A hook's GIT_DIR would point every git call below at the caller's
+        # checkout (lane review of sd:12839): run them in a clean environment.
+        clean = mock.patch.dict(os.environ, clean_environment(), clear=True)
+        clean.start()
+        self.addCleanup(clean.stop)
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.repo = pathlib.Path(self._tmp.name)
@@ -630,6 +637,30 @@ class BodyOnlyTests(LintFixture):
         self.assertIn("error: cannot read --pr-body: 'utf-8' codec can't decode", said.getvalue())
 
 
+class FixtureIsolationTests(unittest.TestCase):
+    """Lane review of sd:12839: a git hook exports `GIT_DIR`, and a fixture's
+    `git -C <tmp>` then commits to the caller's checkout and moves its
+    origin/main. The fixture runs every git call in a clean environment."""
+
+    def test_a_fixture_commit_never_lands_in_the_repository_git_dir_names(self) -> None:
+        with tempfile.TemporaryDirectory() as caller:
+            subprocess.run(["git", "init", "-q", caller], check=True, capture_output=True,
+                           env=clean_environment())
+            before = sorted(p.name for p in (pathlib.Path(caller) / ".git" / "refs" / "heads").iterdir())
+            with mock.patch.dict(os.environ, {"GIT_DIR": str(pathlib.Path(caller) / ".git")}):
+                fixture = PullRequestPrivacyTests("test_red_the_title_and_commits_get_enqueues_own_check")
+                fixture.setUp()
+                try:
+                    fixture.git("-c", "user.name=operator", "-c", "user.email=operator@example.test",
+                                "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "chore: base")
+                    fixture.git("update-ref", "refs/remotes/origin/main", "HEAD")
+                finally:
+                    fixture.doCleanups()
+            after = sorted(p.name for p in (pathlib.Path(caller) / ".git" / "refs" / "heads").iterdir())
+            self.assertEqual(before, after)
+            self.assertFalse((pathlib.Path(caller) / ".git" / "refs" / "remotes").exists())
+
+
 class PullRequestPrivacyTests(LintFixture):
     """sd:2999. `--pr-body` checks one thing: a public body leaks nothing private.
 
@@ -652,6 +683,81 @@ class PullRequestPrivacyTests(LintFixture):
         """pack sd:10212: the builder's own lint run catches what the lane refused at enqueue."""
         report = self.run_lint("## Summary\n\n" + "z" * 73 + "\n")
         self.assertEqual(report.failures, ["pull request body: line 3 is 73 characters (limit 72)"])
+
+    def test_red_the_title_and_commits_get_enqueues_own_check(self) -> None:
+        """sd:12839: `--pr-title` runs the lane's enqueue check (`enqueue_refusals`) before the
+        builder reports: a 64-character title, a 73-character body line and a non-Conventional
+        title each fail, as enqueue refuses them."""
+        self.git("-c", "user.name=operator", "-c", "user.email=operator@example.test", "-c", "commit.gpgsign=false",
+                 "commit", "-q", "--allow-empty", "-m", "chore: base")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+        self.git("-c", "user.name=operator", "-c", "user.email=operator@example.test", "-c", "commit.gpgsign=false",
+                 "commit", "-q", "--allow-empty", "-m", "fix: work\n\n" + "c" * 73)
+        title = self.repo / "pr.title"
+        body = self.repo / "pr.md"
+
+        def lint_said(title_text: str, body_text: str) -> str:
+            title.write_text(title_text, encoding="utf-8")
+            body.write_text(body_text, encoding="utf-8")
+            with in_directory(self.repo), contextlib.redirect_stderr(io.StringIO()) as said:
+                code = lint.main(["--body-only", "--pr-body", str(body), "--pr-title", str(title)])
+            return f"exit {code}\n{said.getvalue()}"
+
+        said = lint_said("fix: " + "t" * 59 + "\n", "## Summary\n\n" + "z" * 73 + "\n")
+        self.assertIn("exit 1", said)
+        self.assertIn("the title is 64 characters (limit 63)", said)
+        self.assertIn("body line 3 is 73 characters (limit 72)", said)
+        self.assertRegex(said, r"commit [0-9a-f]{12} line 3 is 73 characters")
+        self.git("-c", "user.name=operator", "-c", "user.email=operator@example.test", "-c", "commit.gpgsign=false",
+                 "commit", "-q", "--amend", "--allow-empty", "-m", "fix: work")
+        said = lint_said("Fix the thing\n", "## Summary\n")
+        self.assertIn("exit 1", said)
+        self.assertIn("is not a Conventional Commits header", said)
+        said = lint_said("fix: " + "t" * 58 + "\n", "## Summary\n")
+        self.assertIn("exit 0", said)
+        self.assertNotIn("enqueue", said)
+
+    def enqueue_lint(self, title_text: str, *, origin_head: bool = True, commit: str = "fix: work") -> str:
+        """The `--pr-title` run's exit and stderr, on a branch one clean commit past origin/main."""
+        who = ("-c", "user.name=operator", "-c", "user.email=operator@example.test", "-c", "commit.gpgsign=false")
+        self.git(*who, "commit", "-q", "--allow-empty", "-m", "chore: base")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        if origin_head:
+            self.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+        self.git("checkout", "-q", "-b", "build/x")
+        self.git(*who, "commit", "-q", "--allow-empty", "-m", commit)
+        title, body = self.repo / "pr.title", self.repo / "pr.md"
+        title.write_text(title_text, encoding="utf-8")
+        body.write_text("## Summary\n", encoding="utf-8")
+        with in_directory(self.repo), contextlib.redirect_stderr(io.StringIO()) as said:
+            code = lint.main(["--body-only", "--pr-body", str(body), "--pr-title", str(title)])
+        return f"exit {code}\n{said.getvalue()}"
+
+    def test_green_no_origin_head_measures_against_origin_main_as_the_supervisor_does(self) -> None:
+        """sd:12839 review: the supervisor's base falls back to origin/main when origin/HEAD is absent;
+        the lint's base must too, not a local default branch (here `master`) that origin does not hold."""
+        said = self.enqueue_lint("fix: work\n", origin_head=False)
+        self.assertNotIn("enqueue", said)
+        self.assertIn("exit 0", said)
+
+    def test_red_a_two_line_title_fails_as_the_supervisor_blocks_it(self) -> None:
+        """sd:12839 review: the supervisor blocks a title with a newline; the lint must fail it first."""
+        said = self.enqueue_lint("fix: work\nmore\n")
+        self.assertIn("exit 1", said)
+        self.assertIn("the title holds more than one line", said)
+
+    def test_red_a_two_line_title_hides_no_commit_failure(self) -> None:
+        """Review: the title's failure ended the run, so a long commit line showed only on the next run."""
+        said = self.enqueue_lint("fix: work\nmore\n", commit="fix: work\n\n" + "c" * 73)
+        self.assertIn("the title holds more than one line", said)
+        self.assertRegex(said, r"commit [0-9a-f]{12} line 3 is 73 characters")
+
+    def test_red_an_unreadable_title_file_is_an_argument_error(self) -> None:
+        with in_directory(self.repo), contextlib.redirect_stderr(io.StringIO()) as said:
+            self.assertEqual(lint.main(["--body-only", "--pr-body", str(self.repo / "none.md"),
+                                        "--pr-title", str(self.repo / "none.title")]), 2)
+        self.assertIn("cannot read", said.getvalue())
 
     def test_green_a_body_only_run_measures_no_line(self) -> None:
         """pack sd:10220: `--body-only` lints a foreign repository's body, which no lane line check
