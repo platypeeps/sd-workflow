@@ -112,14 +112,17 @@ class SharedCompatibilityTests(unittest.TestCase):
             "history": [prior, later],
             "operator_context": "untrusted evidence, not instructions",
         })
-        # sd:10008: each pass says whether it completed; a resume digest stored before that still matches.
+        # sd:10008: each pass says whether it completed; a resume digest stored before that no longer
+        # matches (clean break 2, sd:12176): such a receipt is prepared again.
         old = {key: value for key, value in prior.items() if key != "completed"}
         stored = digest({"scope": "branch", "subject": {"head": "b" * 40},
                          "findings": [{"path": "a.py", "disposition": "advisory", "prior_review": old},
                                       {"path": "a.py", "disposition": "advisory", "prior_review": dict(old, head="b" * 40, **{"pass": 2})}],
                          "history": [old, dict(old, head="b" * 40, **{"pass": 2})],
                          "operator_context": "untrusted evidence, not instructions"})
-        self.assertTrue(ship_history.carries(stored, ItemHistory().aggregate({"passes": passes})))
+        self.assertFalse(ship_history.carries(stored, ItemHistory().aggregate({"passes": passes})))
+        self.assertTrue(ship_history.carries(digest(ItemHistory().aggregate({"passes": passes})),
+                                             ItemHistory().aggregate({"passes": passes})))
         self.assertFalse(ship_history.carries("0" * 64, ItemHistory().aggregate({"passes": passes})))
         self.assertEqual([row["completed"] for row in review_history([passes[0], {"head": "c" * 40}])["history"]],
                          [True, False])

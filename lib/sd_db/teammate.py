@@ -87,6 +87,22 @@ def holding(connection, item: int) -> dict | None:
     return dict(row) if row else None
 
 
+def design_left(connection, items) -> str | None:
+    """Why delivering `items` may not ship, or None: a delivered item's newest teammate run took a design it
+    waits on as a ride (`start`), and the delivery leaves that design out while it is open (`build.design_left`,
+    review of build/sd-3449)."""
+    delivered = list(dict.fromkeys(items))
+    for item in delivered:
+        row = connection.execute("SELECT COALESCE(parent, id) AS lead FROM build WHERE item = ? AND scope = ? "
+                                 "ORDER BY id DESC LIMIT 1", (item, SCOPE)).fetchone()
+        if row is None:
+            continue
+        left = build.design_left(connection, delivered, [member["item"] for member in members(connection, row["lead"])])
+        if left:
+            return left
+    return None
+
+
 def lane_holding(connection, item: int) -> str | None:
     """Why a lane entry still delivers `item`, or None (pack sd:7288).
 
@@ -198,6 +214,8 @@ def start(connection, items: list[int], *, worktree: str, branch: str, budget_mi
         if restoration_pending(connection):
             raise TeammateRefused("database restore reimport is incomplete; teammate runs are held")
         repos, rows = set(), []
+        # A written design started with code that waits on it rides that code's run, as at the press (sd:12794).
+        riding = build._pressed_rides(connection, items)
         for item in items:
             row = connection.execute(build._REPO, (item,)).fetchone()
             if row is None:
@@ -207,7 +225,7 @@ def start(connection, items: list[int], *, worktree: str, branch: str, budget_mi
                 raise TeammateRefused(f"item {item} needs a registered repository")
             if row["status"] in CLOSED:
                 raise TeammateRefused(f"item {item} is {row['status']}")
-            waiting = build.paused(connection, item)  # as the Build reads it (pack sd:9570, sd:11231)
+            waiting = build.paused(connection, item, riding=riding)  # as the Build reads it (pack sd:9570, sd:11231)
             if waiting:
                 raise TeammateRefused(f"item {item} {waiting}")
             held = holding(connection, item)
