@@ -7539,6 +7539,8 @@ def run_parallel(order: list[tuple[str, pathlib.Path]], start: Start, deadline: 
     and each lane it waits for ended, and a detached lane still running is
     its row `detached` with its pid (sd:13467). `held` names the lanes whose
     runner an earlier run started; each counts against `cap` and as running.
+    A lane that does not fit while only such runners run is not waited for:
+    its row is `deferred`, and the next tick starts it with a whole budget.
     """
     rows: list[list[dict[str, Any]]] = [[] for _ in order]
     running: dict[int, StartedLane] = {}
@@ -7585,6 +7587,12 @@ def run_parallel(order: list[tuple[str, pathlib.Path]], start: Start, deadline: 
             if lane_fits(ids):  # read again after a wait, and fit again: an empty lane may have got an entry
                 ids, waited = pending({checkout: frozenset()}).get(checkout, frozenset()), False
                 continue
+            if all(lane.detached for lane in running.values()):
+                # Only runners this run does not wait for hold the room: waiting kept the tick alive for
+                # hours and left the lane a spent budget; the next tick starts it (sd:13467).
+                rows[index].append({"deferred": "no room beside runners this run does not wait for; the next "
+                                                "tick starts it"})
+                return
             waited = True
             time.sleep(START_POLL_SECONDS)
         begin_lane(index, ids)

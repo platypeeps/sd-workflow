@@ -12798,22 +12798,36 @@ class HostedParallel(Lane):
         entries = sd_lane.read_queue(sd_lane.queue_for(self.zeta, self.environ))
         self.assertEqual([row["status"] for row in entries if row["item"] == 3], ["merged"])
 
-    def test_a_runner_an_earlier_tick_started_counts_against_the_cap(self) -> None:
-        """sd:13467. A detached runner outlives its tick, so the next tick counts each lane whose runner
-        lock another process holds; with the cap full, a lane with work does not start."""
-        a, b = self.tmp / "a", self.tmp / "b"
-        released, starts = threading.Event(), []
+    def test_a_lane_with_no_room_but_runners_it_does_not_wait_for_is_deferred(self) -> None:
+        """Review of build/sd-3508: with the cap full of an earlier tick's runners, or the room taken by
+        its own detached lane's gate, the tick waited; the lane it then started got what was left of the
+        tick's budget, none past it. It now leaves such a lane to the next tick at once."""
+        a, b, c = self.tmp / "a", self.tmp / "b", self.tmp / "c"
+        starts: list[tuple[str, float]] = []
 
         def start(checkout: pathlib.Path, budget: float) -> sd_lane.StartedLane:
-            starts.append((checkout.name, released.is_set()))
-            return sd_lane.StartedLane(lambda: {"ran": []})
-        timer = threading.Timer(0.3, released.set)  # a's runner ends
-        timer.start()
-        self.addCleanup(timer.cancel)
-        sd_lane.run_parallel([("b", b)], start, sd_lane.clock() + 60, lambda: None,
-                             lambda seen: {b: frozenset({"x"})} if not seen.get(b) else {},
-                             cap=1, held=lambda running: set() if released.is_set() else {a})
-        self.assertEqual(starts, [("b", True)], "b started while a's runner held the one place")
+            starts.append((checkout.name, budget))
+            return sd_lane.StartedLane(lambda: None, detached=True)  # runs on past the tick
+        deadline = sd_lane.clock() + 3600
+
+        def bounded(*args: Any, **kwargs: Any) -> list[dict]:
+            answer: list[list[dict]] = []
+            thread = threading.Thread(target=lambda: answer.append(sd_lane.run_parallel(*args, **kwargs)),
+                                      daemon=True)
+            thread.start()
+            thread.join(10)  # bounds a hang, not a speed: before the fix the tick waited on lanes it does not own
+            self.assertFalse(thread.is_alive(), "the tick waited on a lane it does not own")
+            return answer[0]
+        rows = bounded([("b", b)], start, deadline, lambda: None,
+                       lambda seen: {b: frozenset({"x"})} if not seen.get(b) else {},
+                       cap=1, held=lambda running: {a})
+        self.assertEqual(starts, [])
+        self.assertIn("deferred", rows[0])
+        rows = bounded([("b", b), ("c", c)], start, deadline, lambda: "1 lane gate holds the slot",
+                       lambda seen: {lane: frozenset({"x"}) for lane, ids in seen.items() if not ids})
+        self.assertEqual([name for name, _ in starts], ["b"], "c waited on b's gate")
+        self.assertGreater(starts[0][1], 3500, "b got the tick's budget, not what a wait left")
+        self.assertIn("deferred", next(row for row in rows if row["path"] == "c"))
 
     def test_a_lane_run_terms_itself_at_the_job_limit(self) -> None:
         """sd:13467. The job's TERM at its limit no longer reaches a runner in its own session, so a
