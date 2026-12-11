@@ -406,12 +406,82 @@ class Policy(unittest.TestCase):
 
     def test_bot_order_names_the_first_bot_without_a_review_of_the_head(self):
         head = "a" * 40
-        reviews = [{"user": {"login": "Scanner[bot]"}, "state": "COMMENTED", "commit_id": head},
-                   {"user": {"login": "linter[bot]"}, "state": "COMMENTED", "commit_id": "b" * 40}, None]
+        reviews = [{"user": {"login": "Scanner[bot]"}, "state": "COMMENTED", "commit_id": head,
+                    "submitted_at": "2026-09-19T20:00:00Z"},
+                   {"user": {"login": "linter[bot]"}, "state": "COMMENTED", "commit_id": "b" * 40,
+                    "submitted_at": "2026-09-19T20:01:00Z"}, None]
         self.assertEqual(sd_repo_policy.pending_bot(["linter[bot]", "scanner[bot]"], reviews, head),
                          "linter[bot]")
-        reviews.append({"user": {"login": "linter[bot]"}, "state": "APPROVED", "commit_id": head})
+        reviews.append({"user": {"login": "linter[bot]"}, "state": "APPROVED", "commit_id": head,
+                        "submitted_at": "2026-09-19T20:02:00Z"})
+        # sd:12420: scanner reviewed before linter, out of turn; it must review again after linter.
+        self.assertEqual(sd_repo_policy.pending_bot(["linter[bot]", "scanner[bot]"], reviews, head),
+                         "scanner[bot]")
+        reviews.append({"user": {"login": "scanner[bot]"}, "state": "COMMENTED", "commit_id": head,
+                        "submitted_at": "2026-09-19T20:03:00+00:00"})
         self.assertIsNone(sd_repo_policy.pending_bot(["linter[bot]", "scanner[bot]"], reviews, head))
+
+    def test_bot_order_reads_review_time_not_list_position(self):
+        """sd:12420: the turn is the time GitHub stamps a review submitted, compared as an instant across
+        offsets; list position breaks a tie only. A review with no, a naive or a malformed time has no
+        turn, so it holds rather than passes."""
+        head, order = "a" * 40, ["linter[bot]", "scanner[bot]"]
+
+        def bot(login, when):
+            return {"user": {"login": login}, "state": "COMMENTED", "commit_id": head, "submitted_at": when}
+
+        # Listed scanner first, but stamped after linter once the offset is applied.
+        self.assertIsNone(sd_repo_policy.pending_bot(
+            order, [bot("scanner[bot]", "2026-09-19T14:05:00-06:00"), bot("linter[bot]", "2026-09-19T20:00:00Z")],
+            head))
+        # The same second: list order decides, linter listed first passes, scanner first holds.
+        same = "2026-09-19T20:00:00Z"
+        self.assertIsNone(sd_repo_policy.pending_bot(order, [bot("linter[bot]", same), bot("scanner[bot]", same)],
+                                                     head))
+        self.assertEqual(sd_repo_policy.pending_bot(
+            order, [bot("scanner[bot]", same), bot("linter[bot]", same)], head), "scanner[bot]")
+        for when in (None, "", "2026-09-19T20:00:00", "yesterday", 1700000000, ["x"], "2026-09-19T20:00:00Z\n"):
+            with self.subTest(when=when):
+                self.assertEqual(sd_repo_policy.pending_bot(["linter[bot]"], [bot("linter[bot]", when)], head),
+                                 "linter[bot]")
+
+    def test_an_out_of_turn_review_is_told_from_no_review(self):
+        """sd:12420 review: a bot that reviewed the head before the bot it follows waits on a new review a
+        retry never asks for, so the caller must tell it from one that has not reviewed at all."""
+        head, order = "a" * 40, ["linter[bot]", "scanner[bot]"]
+
+        def bot(login, when, commit=head, state="COMMENTED"):
+            return {"user": {"login": login}, "state": state, "commit_id": commit, "submitted_at": when}
+
+        early = bot("Scanner[bot]", "2026-09-19T19:00:00Z")
+        linter = bot("linter[bot]", "2026-09-19T20:00:00Z")
+        self.assertEqual(sd_repo_policy.pending_bot(order, [early, linter], head), "scanner[bot]")
+        self.assertTrue(sd_repo_policy.reviewed_out_of_turn("scanner[bot]", [early, linter], head))
+        for reviews in ([linter], [linter, bot("scanner[bot]", "2026-09-19T19:00:00Z", "b" * 40)],
+                        [linter, bot("scanner[bot]", "2026-09-19T19:00:00Z", state="PENDING")],
+                        [linter, bot("scanner[bot]", None)], [linter, None, "junk"]):
+            with self.subTest(reviews=reviews):
+                self.assertFalse(sd_repo_policy.reviewed_out_of_turn("scanner[bot]", reviews, head))
+
+    def test_a_human_approval_counts_only_after_the_last_bot(self):
+        """sd:12420: under review.bot_order a human approval counts only when submitted after the last bot's
+        turn; one given before, or while a bot waits, does not."""
+        head, order = "a" * 40, ["linter[bot]", "scanner[bot]"]
+
+        def review(login, when, state="APPROVED", kind="User"):
+            return {"user": {"login": login, "type": kind}, "state": state, "commit_id": head, "submitted_at": when}
+
+        early = review("reviewer-a", "2026-09-19T19:00:00Z")
+        bots = [review("linter[bot]", "2026-09-19T20:00:00Z", "COMMENTED", "Bot"),
+                review("scanner[bot]", "2026-09-19T20:01:00Z", "COMMENTED", "Bot")]
+        self.assertEqual(sd_repo_policy.approvals([early, *bots], head), ["reviewer-a"], "no order: as before")
+        self.assertEqual(sd_repo_policy.approvals([early, *bots], head, order), [])
+        self.assertEqual(sd_repo_policy.approvals([early, bots[0]], head, order), [], "a bot still waits")
+        late = review("reviewer-b", "2026-09-19T20:02:00Z")
+        self.assertEqual(sd_repo_policy.approvals([early, *bots, late], head, order), ["reviewer-b"])
+        again = review("reviewer-a", "2026-09-19T20:03:00Z")
+        self.assertEqual(sd_repo_policy.approvals([early, *bots, late, again], head, order),
+                         ["reviewer-a", "reviewer-b"])
 
     def test_a_dco_check_is_no_cla(self):
         """sd:12016 review: a DCO check certifies each commit's origin, not a signed CLA, so its pass
@@ -431,7 +501,8 @@ class Policy(unittest.TestCase):
         head = "a" * 40
         reviews = [{"user": {"login": "linter[bot]"}, "state": "PENDING", "commit_id": head}]
         self.assertEqual(sd_repo_policy.pending_bot(["linter[bot]"], reviews, head), "linter[bot]")
-        reviews.append({"user": {"login": "linter[bot]"}, "state": "COMMENTED", "commit_id": head})
+        reviews.append({"user": {"login": "linter[bot]"}, "state": "COMMENTED", "commit_id": head,
+                        "submitted_at": "2026-09-19T20:00:00Z"})
         self.assertIsNone(sd_repo_policy.pending_bot(["linter[bot]"], reviews, head))
 
     def test_extreme_values_are_refused_not_raised(self):

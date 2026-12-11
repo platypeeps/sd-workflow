@@ -140,15 +140,58 @@ def _document(connection, *, now: str) -> dict:
 #: operator's own: Decide's Followups splits "I owe" from "Others owe me" on it.
 OWED_BY_OTHERS = "others"
 
+#: The `--ref` sources a session or job run files a followup under (sd:11218): the skills' runs (advisory, open
+#: threads, consolidate, triage, closeout, deep and research reviews), a review batch, and a satellite's request to
+#: the hub. Such a followup is work for a session, not one the operator owes, so Tasks keeps it and Decide does not.
+MACHINE_REFS = frozenset({"advisory", "open-threads", "consolidate", "triage", "closeout", "deep-review",
+                          "research-review", "review", "hub"})
+
+
+#: An idea untouched this many days, by its row and its notes, sits in Decide's Stale ideas group, out of the queue
+#: (sd:11220). It is read, not written: no job parks it, and Revive's note is the touch that brings it back.
+STALE_DAYS = 90
+
+
+def stale_idea(row, state: dict, *, now: str) -> bool:
+    """Whether an idea row has gone untouched `STALE_DAYS` days: its `updated_at` and every note's time are all older.
+    A stamp that does not read counts as touched now, so an unreadable row stays in the queue (sd:11220)."""
+    if row["kind"] not in reads.IDEA_KINDS:
+        return False
+    stamps = [state["item"].get("updated_at"), state["item"].get("created_at"),
+              *(note.get("timestamp") for note in state["notes"])]
+    parsed = [reads._parse(stamp) for stamp in stamps if stamp]
+    current = reads._parse(now)
+    if current is None or not parsed or any(stamp is None for stamp in parsed):
+        return False
+    return current - max(parsed) >= timedelta(days=STALE_DAYS)
+
+
+def ideas_waiting(connection, *, now: str) -> int:
+    """How many ideas Decide's Ideas queue holds, as its tab counts them (`_decide_counts`): open, unparked, not
+    scheduled and not stale. Today's "to decide" line reads it (sd:11222) without the whole Tasks document: one read of
+    the ideas and one of their notes' times."""
+    rows = [row for row in reads.backlog_items(connection, now=now)
+            if row["kind"] in reads.IDEA_KINDS and row["status"] != "done" and not is_scheduled(row)]
+    if not rows:
+        return 0
+    times = reads.note_times(connection, [row["id"] for row in rows])
+    return sum(not stale_idea(row, {"item": dict(row), "notes": [{"timestamp": stamp} for stamp in times[row["id"]]]},
+                              now=now) for row in rows)
+
+
+def machine_filed(source, external_id) -> bool:
+    """Whether an item's ref names a run that filed it (`MACHINE_REFS`), by its source part exactly (sd:11218)."""
+    return source == "task-ref" and isinstance(external_id, str) and external_id.split(":", 1)[0] in MACHINE_REFS
+
 
 def decide_queue(row: dict) -> str | None:
     """The Decide tab that lists a Tasks row, `ideas` or `followups`, or None for a row Tasks keeps (sd:11216).
 
     Every idea kind (`reads.IDEA_KINDS`, a vault plugin row is one with its `base`) is an idea; a `followup` is a
-    followup."""
+    followup, unless a run filed it (`machine`, sd:11218): Tasks keeps that one."""
     if row["kind"] in reads.IDEA_KINDS:
         return "ideas"
-    return "followups" if row["kind"] == "followup" else None
+    return "followups" if row["kind"] == "followup" and not row.get("machine") else None
 
 
 def on_decide(row: dict) -> str | None:
@@ -165,7 +208,8 @@ def _decide_counts(rows: list[dict]) -> dict:
     counts = {"ideas": 0, "followups": 0}
     for row in rows:
         queue = on_decide(row)
-        if queue:
+        # A stale idea (sd:11220) waits in its own group, not the queue the count says waits on the operator.
+        if queue and not row.get("stale"):
             counts[queue] += 1
     return counts
 
@@ -189,6 +233,7 @@ def _rows(connection, rows, found, *, now: str) -> list[dict]:
     from sd_db import build
     from sd_db.today import landing_ids
 
+    from .email_draft import _swept_by
     from .hoa_screen import checkout
     from .places import area_of, realm_of, report_realm
     from .screens import _repo_labels
@@ -264,6 +309,12 @@ def _rows(connection, rows, found, *, now: str) -> list[dict]:
             "advisory": row["source"] == "task-ref" and str(row["external_id"] or "").startswith(ADVISORY_REFS),
             # sd:11216: Decide's Ideas shows the oldest first and each card's age; Followups splits on who owes it.
             "created": state["item"]["created_at"], "owed_by": _owed_by(state["item"]),
+            # sd:11218: a followup a run filed stays on Tasks, off Decide's Followups and Today's count.
+            "machine": machine_filed(row["source"], row["external_id"]),
+            # Review of build/sd-3481: a realm sweep's wait drafts in the account its ref names, area or none.
+            "swept": _swept_by(row) is not None,
+            # sd:11220: an idea untouched 90 days waits in Decide's Stale ideas group, where Revive brings it back.
+            "stale": stale_idea(row, state, now=now),
             **_base_fields(state["item"]),
         })
     return out

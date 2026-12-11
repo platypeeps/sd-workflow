@@ -38,7 +38,8 @@ On the hub the gate's folder goes on the RAM disk once it is ready (`sd_tmpdisk`
 `TMPDIR` with it. A gate start then cleans both places: the disk, and the inherited temp dir that older gates
 and runs used. A commit that tracks a `Cargo.toml` goes there only with `sd_tmpdisk.RUST_FREE` free, and else
 stays off it, even from a temp dir on it: with no warm folder free its build goes cold into the worktree's
-`target/`, about 4.5 GB (sd:10972).
+`target/`, about 4.5 GB (sd:10972). A commit that tracks a Dockerfile or a compose file never goes there:
+Docker Desktop's VM keeps handles to the paths its check bind-mounts, so the disk could not detach (sd:13435).
 """
 
 from __future__ import annotations
@@ -76,6 +77,9 @@ GIB = 1024 ** 3
 GATE_PREFIX = "sd-local-gate-"
 #: The whole folder name `tempfile` makes from that prefix; nine digits keep a pid within `os.kill`'s range.
 GATE_FOLDER = re.compile(r"sd-local-gate-([0-9]{1,9})-[a-z0-9_]+")
+#: A file name that marks a head whose check may bind-mount its tree into Docker: Docker Desktop's VM then
+#: keeps handles to the deleted paths, and the RAM disk can never detach (sd:13435).
+DOCKER_FILE = re.compile(r"Dockerfile(?:\.[^/]+)?|[^/]+\.Dockerfile|(?:docker-)?compose(?:\.[^/.]+)*\.ya?ml")
 #: The check's own `TMPDIR`, beside the gate's worktree: the gate's cleanup removes what the check's tests leave (sd:3032).
 # ponytail: one letter, so a socket under it fits macOS's 104-byte path cap (sd:3086); move TMPDIR to /tmp if 24 bytes stop sufficing.
 TEMPORARY = "t"
@@ -139,13 +143,16 @@ def worktree_place(root: pathlib.Path, head: str) -> Place:
 
     The folder goes on the RAM disk when `sd_tmpdisk` reads it ready, and when `head` may track a `Cargo.toml`
     only with room for a cold `target/`; a read of `head` that fails counts as one that does. Such a head on a
-    disk without that room, or a disk not ready, never goes on the disk,
+    disk without that room, a head that may track a Dockerfile or compose file (`DOCKER_FILE`, sd:13435), or a
+    disk not ready, never goes on the disk,
     even from a temp dir that lies on it (`gate_temporary`). Both places are cleaned first, the inherited one too
     (older gates and runs left their folders there), and the disk whatever its free space (`reap_places`).
     """
     inherited = str(pathlib.Path(tempfile.gettempdir()).resolve())
     listed = sd_lib.git_output(["ls-tree", "-r", "-z", "--name-only", head], root)
-    rust = listed is None or any(pathlib.PurePosixPath(name).name == "Cargo.toml" for name in listed.split("\0") if name)
+    names = {pathlib.PurePosixPath(name).name for name in (listed or "").split("\0") if name}
+    rust = listed is None or "Cargo.toml" in names
+    docker = listed is None or any(DOCKER_FILE.fullmatch(name) for name in names)
     places = [pathlib.Path(place) for place in sd_tmpdisk.reap_places(inherited)]
     for temporary in places:
         if removed := reap_temporary(temporary, owners=not sd_tmpdisk.within(temporary)):
@@ -160,7 +167,9 @@ def worktree_place(root: pathlib.Path, head: str) -> Place:
             sd_lib.git_output(["worktree", "remove", "--force", str(tree)], root)
             shutil.rmtree(tree.parent, ignore_errors=True)  # and the check's `TMPDIR` beside it (sd:3032)
     # Placed after the reap, so the room it freed counts; a Rust head needs room for a cold `target/` (sd:10972).
-    return {"dir": sd_tmpdisk.gate_temporary(inherited, rust=rust), "prefix": f"{GATE_PREFIX}{os.getpid()}-"}
+    # A Docker head stays off the disk whatever its room: its bind mounts pin the disk (sd:13435).
+    place = sd_tmpdisk.off_disk(inherited) if docker else sd_tmpdisk.gate_temporary(inherited, rust=rust)
+    return {"dir": place, "prefix": f"{GATE_PREFIX}{os.getpid()}-"}
 
 
 def gate_folder(root: pathlib.Path, head: str) -> tempfile.TemporaryDirectory[str]:
