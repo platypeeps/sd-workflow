@@ -1,6 +1,7 @@
-"""Skills (sd:2123): the pack catalog with each skill's weekly use. Try, Review, Promote and Demote post routes that
+"""Intake (sd:2123; Skills until sd:13303): the pack catalog with each skill's weekly use. Try, Review, Promote and Demote post routes that
 stay in server.py's action_route. Re-import and Evaluate post /api/skills/intake, which runs `sd skill intake` and nothing
-else (sd:3992). The Intake view reads the tracked repositories at /api/skills/intake/repos and changes them at
+else (sd:3992). The Sources view reads the tracked skill repositories, and the Watched view the watch
+entries beside them, at /api/skills/intake/repos and changes them at
 /api/skills/intake/tracking, through the same verb (system sd:5478). The Usage view (sd:5881, Metrics' Skills view
 until then) reads /api/skills/usage. The old screen, kept under /classic/, was retired in sd:3402."""
 
@@ -52,9 +53,9 @@ def _tracking(payload, principal):
 
 
 PAGE = Page(
-    section="Skills",
-    routes=("/skills",),
-    html="skills.html",
+    section="Intake",
+    routes=("/intake",),
+    html="intake.html",
     item="sd:2123",
     api=(Api("/api/skills", _read), Api("/api/skills/intake", write=_intake),
          Api("/api/skills/intake/repos", _repos), Api("/api/skills/intake/tracking", write=_tracking),

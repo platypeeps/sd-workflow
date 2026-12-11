@@ -1,4 +1,4 @@
-// Skills (sd:2123): the design source's products/system/designs/pages/skills.js at 2729265, ported. Each change from the
+// Intake (sd:2123; Skills until sd:13303): the design source's products/system/designs/pages/skills.js at 2729265, ported. Each change from the
 // reference is marked "build:". The rows are /api/skills (skills_screen.document): the catalog the old screen renders, each
 // skill's use in the last three Monday-start weeks, and the use records no catalog skill explains; never sample data.
 // Try, Review, Promote and Demote ask first and post the routes the old screen posts: no verb ends a trial early, and a
@@ -18,8 +18,10 @@
 const { html, put, plural, cells } = window.markup;
 // The views, for the shell's view switch: the catalog, then the tracked repositories and skill use (sd:5881,
 // skills-usage.js), each read the first time its view opens.
-window.PAGE_VIEWS = [{ id: 'catalog', label: 'Catalog' }, { id: 'intake', label: 'Intake', api: '/api/skills/intake/repos' },
-  { id: 'usage', label: 'Usage', api: '/api/skills/usage' }];
+// sd:13303: the page is Intake; its Skills view is the catalog, Sources the tracked skill repositories, and Watched the
+// watch entries `sd skill intake --tracked` lists apart (sd:13232), read by the same reader as Sources.
+window.PAGE_VIEWS = [{ id: 'catalog', label: 'Skills' }, { id: 'intake', label: 'Sources', api: '/api/skills/intake/repos' },
+  { id: 'watched', label: 'Watched', api: '/api/skills/intake/repos' }, { id: 'usage', label: 'Usage', api: '/api/skills/usage' }];
 // Palette "This page" group and the key sheet. shell.js reads both at start, so they are set before the shell runs.
 window.PAGE_KEYS = [['/', 'Filter, run or adopt a skill'], ['→', 'In the field: the next reading (filter, run, adopt)']];
 window.PAGE_COMMANDS = [
@@ -456,6 +458,18 @@ const shq = window.shell.shq; // every value in a line the operator copies is si
     document.getElementById('intake-tally').textContent = REPOS?.seeded ? 'From the installed skills, not yet saved' : '';
     put(document.getElementById('intake-foot'), REPOS ? html`The list is the <code>${REPOS.key}</code> setting; until it is first changed, it is read from the installed skills: their Provenance, the <code>skills</code> lock file and linked GitHub checkouts. Remove keeps the installed skills.` : html``);
     window.shell.view?.count('intake', REPOS ? rows.length : null);
+    drawWatched();
+  }
+  // Watched (sd:13303): each watch entry with its pin, its item and its last refresh; read only, the CLI changes them.
+  function drawWatched() {
+    const rows = REPOS?.watched || [];
+    put(document.getElementById('watched-rows'), html`${rows.length ? rows.map(w => html`<tr>
+      <td class="name">${w.url}</td>
+      <td class="avail">${w.pin ? w.pin.slice(0, 12) : 'not pinned'}</td>
+      <td class="avail">${w.item != null ? html`<a href="${window.shell.itemHref(w.item)}">#${w.item}</a>` : 'none yet'}</td>
+      <td class="avail">${w.refreshed ? html`${when(w.refreshed)} · ${w.result}` : 'never'}</td></tr>`)
+      : html`<tr class="lane"><td colspan="4">${REPOS ? 'No repository is watched.' : REPO_FAILED ? `Not read: ${REPO_FAILED}` : 'Not read yet.'}</td></tr>`}`);
+    window.shell.view?.count('watched', REPOS ? rows.length : null);
   }
   const markRepos = () => repoRows.querySelectorAll('tr[data-id]').forEach(tr => tr.setAttribute('aria-selected', String(tr.dataset.id === selected)));
   function showRepo(id) {
@@ -570,7 +584,7 @@ const shq = window.shell.shq; // every value in a line the operator copies is si
     const tr = e.target.closest('tr[data-id]'); if (tr) select(tr.dataset.id, true);
   });
   const repoSpec = () => ({
-    source: '/api/skills/intake/repos', what: 'the tracked repositories', slot: 'state-intake', active: () => VIEW === 'intake',
+    source: '/api/skills/intake/repos', what: 'the tracked repositories', slot: 'state-intake', active: () => VIEW === 'intake' || VIEW === 'watched',
     adopt: adoptRepos, draw: drawRepos,
     clear: err => { REPOS = null; REPO_FAILED = err.message; },
     current: () => selected,
@@ -584,7 +598,8 @@ const shq = window.shell.shq; // every value in a line the operator copies is si
   function onView(id) {
     VIEW = id;
     if (input.value) sayAs();
-    if (VIEW === 'intake') {
+    if (VIEW === 'watched') { if (!repoReader) { repoReader = window.shell.read(repoSpec()); repoReader.load(); } }
+    else if (VIEW === 'intake') {
       if (!repoReader) { repoReader = window.shell.read(repoSpec()); repoReader.load(); }
       else if (REPOS && !/^(repo|source):|^track$/.test(selected || '')) { const f = repoSpec().first(); if (f) select(f, false); }
     } else if (DOC && !(byName[selected] || KEEP(selected))) { const f = visible()[0]?.name; if (f) select(f, false); }

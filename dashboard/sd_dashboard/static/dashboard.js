@@ -110,7 +110,7 @@
       window.location.assign(action === "/api/contributions/acknowledge" ? window.location.pathname + window.location.search :
         result.item && typeof result.item === "object" ?
         "/item/" + encodeURIComponent(result.item.id) :
-        action.startsWith("/api/skills/") ? "/skills" :
+        action.startsWith("/api/skills/") ? "/intake" :
         window.location.pathname + window.location.search);
     } catch (problem) {
       output.textContent = "The response was interrupted. Reload to check whether it saved before trying again.";
