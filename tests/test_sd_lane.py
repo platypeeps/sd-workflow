@@ -12829,6 +12829,44 @@ class HostedParallel(Lane):
         self.assertGreater(starts[0][1], 3500, "b got the tick's budget, not what a wait left")
         self.assertIn("deferred", next(row for row in rows if row["path"] == "c"))
 
+    def test_a_runner_that_fails_after_its_tick_ended_is_reported_by_the_next_tick(self) -> None:
+        """Review of build/sd-3508: a detached runner's answer went to a file only its tick read, so a
+        failure after that tick ended reached no report. The next tick reports it, once."""
+        late = ("import json, sys, time; time.sleep(1); "
+                "print(json.dumps({'ok': False, 'error': 'late failure'})); sys.exit(3)")
+        children: list[subprocess.Popen[bytes]] = []
+
+        def start(checkout: pathlib.Path, budget: float) -> sd_lane.StartedLane:
+            if checkout == self.repo and not children:
+                lane = sd_lane.child_lane(checkout, budget, argv=[sys.executable, "-c", late])
+                assert lane.process is not None
+                children.append(lane.process)
+                self.addCleanup(lane.process.kill)
+                return lane
+            return sd_lane.StartedLane(lambda: {"ran": []})
+        with mock.patch.dict(os.environ, self.environ):
+            first = sd_lane.run_hosted(self.environ, self.ship, start=start)
+            self.assertIn({"path": str(self.repo), "detached": children[0].pid}, first["lanes"])
+            children[0].wait(60)
+            second = sd_lane.run_hosted(self.environ, self.ship, start=start)
+            third = sd_lane.run_hosted(self.environ, self.ship, start=start)
+        reported = {"path": str(self.repo), "runner": children[0].pid, "error": "late failure"}
+        self.assertIn(reported, second["lanes"])
+        self.assertNotIn(reported, third["lanes"])
+
+    def test_an_answer_pair_with_no_pid_is_read_only_past_the_job_limit(self) -> None:
+        """A tick that died between the start and the rename left `new-` files: read once no runner can
+        still write them, and a living runner's pair is left."""
+        folder = sd_lane.lane_dir(self.repo, self.environ) / sd_lane.RUNNER_ANSWERS
+        folder.mkdir(parents=True, exist_ok=True)
+        stale, fresh, living = folder / "new-aaaa.out", folder / "new-bbbb.out", folder / f"{os.getpid()}-cccc.out"
+        for path in (stale, fresh, living):
+            path.write_text('{"ok": true, "ran": []}', encoding="utf-8")
+        past = time.time() - sd_lane.JOB_SECONDS - 60
+        os.utime(stale, (past, past))
+        self.assertEqual(sd_lane.earlier_answers(self.repo, self.environ), [{"runner": None, "ran": []}])
+        self.assertEqual(sorted(path.name for path in folder.iterdir()), sorted([fresh.name, living.name]))
+
     def test_a_lane_run_terms_itself_at_the_job_limit(self) -> None:
         """sd:13467. The job's TERM at its limit no longer reaches a runner in its own session, so a
         plain `lane run` sets that limit itself, as SIGTERM to itself, and clears it when it ends."""

@@ -7323,6 +7323,8 @@ def run_hosted(environ: dict[str, str], ship: Ship = default_ship, gate: Gate = 
     # its wait and flake reports below; its own `lane run -C` job refuses on a machine that does not host it.
     lanes += skip_rows(hosted, others, skipped)
     order = longest_waiting_first([lane for lane in hosted if lane[1].resolve() not in skipped], environ)
+    for path, checkout in order:  # before any start: a runner this run starts is never read here
+        lanes += [{"path": path, **row} for row in earlier_answers(checkout, environ)]
     lanes += run_parallel(order, start or inline, deadline, functools.partial(lane_room, environ),
                           functools.partial(new_work, environ), cap=lane_parallel(environ),
                           held=functools.partial(held_lanes, [checkout for _, checkout in order], environ))
@@ -7436,6 +7438,11 @@ def inline_lane(run: Callable[[], dict[str, Any]]) -> StartedLane:
     return StartedLane(lambda: row)
 
 
+#: A detached runner's answer folder, under its lane folder: the tick that started it reads its answer
+#: if the runner ends first, else a later tick does (`earlier_answers`, sd:13467).
+RUNNER_ANSWERS = "runners"
+
+
 def child_lane(checkout: pathlib.Path, budget: float, argv: list[str] | None = None) -> StartedLane:
     """`sd-ship -C <checkout> lane run --budget <seconds>` as a detached child (sd:5774, sd:13467).
 
@@ -7445,34 +7452,96 @@ def child_lane(checkout: pathlib.Path, budget: float, argv: list[str] | None = N
     job's end or TERM never reaches it: the run waited for its slowest lane,
     and launchd started no next tick while it lived (sd:13467). The runner
     TERMs itself at `JOB_SECONDS` instead (`term_at_job_limit`). Its answer
-    goes to a file, which no pipe limit blocks, read while the run lasts.
+    goes to `<pid>-<token>.out` and `.err` in `RUNNER_ANSWERS`, which no
+    pipe limit blocks and which outlive this run; it names them `new-` until
+    the pid is known, and a later tick reads a `new-` pair once it is older
+    than `JOB_SECONDS`.
     """
-    out, err = tempfile.TemporaryFile("w+"), tempfile.TemporaryFile("w+")
+    folder = lane_dir(checkout, dict(os.environ)) / RUNNER_ANSWERS
+    folder.mkdir(parents=True, exist_ok=True)
+    token = secrets.token_hex(4)
+    started = [folder / f"new-{token}.out", folder / f"new-{token}.err"]
     argv = argv or [sys.executable, str(BIN / "sd-ship"), "-C", str(checkout), "lane", "run",
                     "--budget", str(max(0, int(budget)))]
-    process = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=out, stderr=err, env=dict(os.environ),
-                               start_new_session=True)
-    return StartedLane(functools.partial(child_answer, process, out, err), process=process, detached=True)
+    with open(started[0], "w", encoding="utf-8") as out, open(started[1], "w", encoding="utf-8") as err:
+        process = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=out, stderr=err, env=dict(os.environ),
+                                   start_new_session=True)
+    named = [folder / f"{process.pid}-{token}{path.suffix}" for path in started]
+    for before, after in zip(started, named, strict=True):
+        before.rename(after)
+    return StartedLane(functools.partial(child_answer, process, *named), process=process, detached=True)
 
 
-def child_answer(process: subprocess.Popen[bytes], out: Any, err: Any) -> dict[str, Any] | None:
-    """A lane child's row once it exited, else None; an exit without a JSON answer is an error row."""
+def child_answer(process: subprocess.Popen[bytes], out: pathlib.Path, err: pathlib.Path) -> dict[str, Any] | None:
+    """A lane child's row once it exited, else None; its answer files go once read."""
     code = process.poll()
     if code is None:
         return None
-    with out, err:
-        out.seek(0)
-        err.seek(0)
-        said, errors = out.read(), err.read()
+    return taken_answer(out, err, code)
+
+
+def taken_answer(out: pathlib.Path, err: pathlib.Path, code: int | None) -> dict[str, Any]:
+    """A runner's row from its answer files, which go once read: an exit without a JSON answer is an
+    error row. `code` is None for a runner a later tick reads, whose exit no one saw."""
+    try:
+        said = out.read_text(encoding="utf-8", errors="replace")
+        errors = err.read_text(encoding="utf-8", errors="replace") if err.exists() else ""
+    except OSError as error:
+        return {"error": f"cannot read the lane runner's answer {out.name}: {error}"}
+    out.unlink(missing_ok=True)
+    err.unlink(missing_ok=True)
     try:
         answer = json.loads(said)
     except ValueError:
         answer = None
-    if not isinstance(answer, dict) or code not in (0, 3):
-        return {"error": f"the lane child exited {code} without an answer: {(errors or said).strip()[-600:]}"}
+    if not isinstance(answer, dict) or code not in (0, 3, None):
+        exited = "ended" if code is None else f"exited {code}"
+        return {"error": f"the lane child {exited} without an answer: {(errors or said).strip()[-600:]}"}
     answer.pop("ok", None)
     return answer
 
+
+def earlier_answers(checkout: pathlib.Path, environ: dict[str, str]) -> list[dict[str, Any]]:
+    """The rows of this lane's detached runners that ended after the tick that started them (sd:13467).
+
+    A runner whose pid still lives is left; a `new-` pair, whose pid its tick
+    never wrote, waits `JOB_SECONDS`, past which no runner still writes it.
+    Each pair read goes, so a row is reported once.
+    """
+    try:
+        folder = lane_dir(checkout, environ) / RUNNER_ANSWERS
+        outs = sorted(folder.glob("*.out")) if folder.is_dir() else []
+    except (sd_lib.ConfigError, OSError) as error:
+        return [{"error": f"cannot read the lane's runner answers: {error}"}]
+    rows: list[dict[str, Any]] = []
+    for out in outs:
+        prefix = out.stem.split("-", 1)[0]
+        if prefix.isdigit():
+            if pid_alive(int(prefix)):
+                continue
+            runner: int | None = int(prefix)
+        elif prefix == "new":
+            try:
+                if time.time() - out.stat().st_mtime < JOB_SECONDS:
+                    continue
+            except OSError:
+                continue
+            runner = None
+        else:
+            continue
+        rows.append({"runner": runner, **taken_answer(out, out.with_suffix(".err"), None)})
+    return rows
+
+
+def pid_alive(pid: int) -> bool:
+    """Whether a process `pid` exists; one this user may not signal exists too."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
 
 def lane_room(environ: dict[str, str]) -> str | None:
     """Why a second lane may not start now, or None: fewer lane gates than slots, and load under the limit.
