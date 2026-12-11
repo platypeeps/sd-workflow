@@ -2829,9 +2829,8 @@ roles:
                 self.assertEqual((check["status"], check.get("skipped")), ("pass", provider))
                 self.assertIn("the local gate is skipped", stderr.getvalue())
                 # sd-ship's own gate runs (a docs-only tier, a carry, an adjudicated review) skip it the same way.
-                review = sys.modules["sd_ship_review"]
-                with patch.object(review.sd_lib, "run_group", side_effect=AssertionError("a gate ran")):
-                    check = review.adjudicated_check(self.root, _git(self.root, "rev-parse", "HEAD"), None, None, 60)
+                with patch.object(sys.modules["sd_ship_review"], "adjudicated_check", side_effect=AssertionError("a gate ran")):
+                    check = self.operation().own_gate(_git(self.root, "rev-parse", "HEAD"))
                 self.assertEqual(check.get("skipped"), provider)
 
     def test_a_row_set_with_repo_ci_github_is_remote(self):
@@ -2842,6 +2841,25 @@ roles:
         self.assertIsNone(lib.remote_ci(self.root))
         set_ci(self.connection, str(self.operator), "github")
         self.assertEqual(lib.remote_ci(self.root), "github")
+
+    def test_the_remote_ci_read_uses_the_database_the_caller_selected(self):
+        """Review of sd:13214: `remote_ci` read the default database when the caller named another, so a row
+        the selected store sets `local` skipped its gate on the default store's word. Both sd-ship and
+        sd-review hand it their `--database`."""
+        lib = sys.modules["sd_ship_review"].sd_lib
+        other = self.directory / "other.sqlite3"
+        with contextlib.closing(sqlite3.connect(self.database)) as source, contextlib.closing(sqlite3.connect(other)) as copy:
+            source.backup(copy)
+        with contextlib.closing(connect(other)) as connection:
+            set_ci(connection, str(self.operator), "local")
+        self.assertEqual(lib.remote_ci(self.root, self.database), "github")
+        self.assertIsNone(lib.remote_ci(self.root, other))
+        self.assertIsNone(lib.remote_ci(self.root, self.directory / "absent.sqlite3"))
+        operation = self.operation()
+        operation.database = other  # the gate sd-ship runs itself asks with its own database
+        with patch.object(sys.modules["sd_ship_review"], "adjudicated_check", return_value={"status": "pass"}) as gate:
+            self.assertEqual(operation.own_gate("a" * 40), {"status": "pass"})
+        self.assertEqual(gate.call_count, 1)
 
     def test_an_explicit_gate_request_runs_under_a_declared_remote_ci(self):
         """Review of sd:13214: the skip read the policy alone, so `--gate-check`, which sd-ship passes as the
@@ -3878,8 +3896,8 @@ roles:
             return {"status": "success", "exit_code": 0, "head": head, "report": {}, "stderr": ""}
         with (patch("sd_gate_run.check_in_worktree", gate),
               patch.dict(os.environ, {"SD_LANE_ROOT": str(self.root.parent / "lanes")})):
-            ship.adjudicated_check(self.root, "a" * 40, "main", self.database, 60)
-            ship.adjudicated_check(self.root, "a" * 40, None, None, 60)
+            sys.modules["sd_ship_review"].adjudicated_check(self.root, "a" * 40, "main", self.database, 60)
+            sys.modules["sd_ship_review"].adjudicated_check(self.root, "a" * 40, None, None, 60)
         self.assertEqual(seen, [self.root.parent / "lanes" / self.root.name / "lane" / "gate-handover", None])
 
     def test_merge_takes_no_runner_lease(self):
@@ -9892,7 +9910,9 @@ roles:
                 return sd_review.Completed(0, json.dumps(payload), "")
             report = sd_review.review(root, args, logical_runner, self.environment)
             return subprocess.CompletedProcess(argv, sd_review.STATUS_EXIT.get(report["status"], 0), json.dumps(report), "")
-        with patch.object(ship, "review_process", side_effect=child):
+        # A gate that runs: the fixture's row names no ci, which reads github, whose prepare skips it (sd:13214).
+        with patch.object(ship, "review_process", side_effect=child), \
+                patch.object(sd_review.sd_lib, "remote_ci", return_value=None):
             self.operation().review(_git(self.root, "rev-parse", "HEAD"))
         state = self.operation().state
         # sd:2611: the execution watchdog also counts the gate-slot phase.
@@ -11784,12 +11804,10 @@ class DeclaredGapCase(unittest.TestCase):
 
     def merge_gate_fails(self, failing: str) -> None:
         """Commit a check that passes in the operator's clone, where `.git` is a
-        directory, and fails in a worktree, where it is a file. Prepare's branch
-        review also checks in a worktree (sd:2077), so a marker outside both
-        lets that first worktree run pass and every later one run `failing`."""
-        marker = pathlib.Path(tempfile.mkdtemp()) / "prepared"
-        self.addCleanup(shutil.rmtree, marker.parent, True)
-        self.commit({"Makefile": f"check:\n\t@test -d .git || if [ -e {marker} ]; then {failing}; else touch {marker}; fi\n"})
+        directory, and runs `failing` in a worktree, where it is a file. Prepare runs
+        before the row turns `local`, under a remote ci that skips its gate (sd:13214),
+        so the merge gate's worktree run is the first."""
+        self.commit({"Makefile": f"check:\n\t@test -d .git || {{ {failing}; }}\n"})
 
     def test_ci_local_with_a_failing_check_posts_failure_and_refuses(self):
         """The merge gate's check fails in its worktree: the real run, and proof

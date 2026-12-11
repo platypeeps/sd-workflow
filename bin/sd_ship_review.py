@@ -866,10 +866,7 @@ class SharedReview:
         """Round 4 of sd:12719, sd:12765. A carry covers the review only, hot or plain: the gate runs at `head`
         before the carry is saved, and the carry records that check. A failed gate refuses and saves nothing, so
         no carry names `head` and the next prepare runs the gate again."""
-        base = self.gate_check_base()
-        check = adjudicated_check(self.root, head, base, self.database if base else None,
-                                  getattr(self.args, "review_timeout", None) or sd_lib.gate_check_seconds(),
-                                  slot_timeout=getattr(self.args, "slot_timeout", None) or sd_lib.GATE_SLOT_SECONDS)
+        check = self.own_gate(head)
         if check["status"] != "pass":
             said = "\n".join(failing_check_tails(check.get("checks"))) or check.get("detail") or "no check output"
             raise Refusal(f"the repository gate failed at {head[:12]}, the carry's head; no review pass was "
@@ -965,10 +962,7 @@ class SharedReview:
                           code="gate_not_run", boundary="review", state="retryable_failure",
                           next_action="Run the review or prepare again with the same identity; it reuses the "
                                       "adjudicated review and runs the gate at this head before clearance.")
-        base = self.gate_check_base()
-        check = adjudicated_check(self.root, head, base, self.database if base else None,
-                                  getattr(self.args, "review_timeout", None) or sd_lib.gate_check_seconds(),
-                                  slot_timeout=getattr(self.args, "slot_timeout", None) or sd_lib.GATE_SLOT_SECONDS)
+        check = self.own_gate(head)
         self.save(adjudicated_gate={**check, "head": head, "recorded_at": self.runtime.clock()})
         if check["status"] != "pass":
             said = "\n".join(failing_check_tails(check.get("checks"))) or check.get("detail") or "no check output"
@@ -990,10 +984,7 @@ class SharedReview:
         catch-up of the pass's head (sd:3474); it is saved with the pass in
         one write, so a gate that fails or a killed run leaves no carry.
         """
-        base = self.gate_check_base()
-        check = adjudicated_check(self.root, head, base, self.database if base else None,
-                                  getattr(self.args, "review_timeout", None) or sd_lib.gate_check_seconds(),
-                                  slot_timeout=getattr(self.args, "slot_timeout", None) or sd_lib.GATE_SLOT_SECONDS)
+        check = self.own_gate(head)
         passes = self.history.native(self.state)
         flake = self.gate_flake(check, head) if check["status"] != "pass" else None
         if flake is not None:
@@ -1446,6 +1437,21 @@ class SharedReview:
         if self.state.get("base") and sd_lib.repo_ci(self.connection, self.root) == "local":
             return self.state["base"]
         return None
+
+    def own_gate(self, head: str) -> dict:
+        """The gate sd-ship runs itself at `head` (a docs-only tier, a carry, an adjudicated review).
+
+        sd:13214: a repository whose ci is remote, read from this command's own database, skips it and says
+        so; `gate_check_base` asks for the local gate's own run, which never skips.
+        """
+        base = self.gate_check_base()
+        if not base and (provider := sd_lib.remote_ci(self.root, self.database)):
+            check = sd_lib.skipped_gate(provider)
+            print(f"sd-ship: {check['summary']}", file=sys.stderr)
+            return check
+        return adjudicated_check(self.root, head, base, self.database if base else None,
+                                 getattr(self.args, "review_timeout", None) or sd_lib.gate_check_seconds(),
+                                 slot_timeout=getattr(self.args, "slot_timeout", None) or sd_lib.GATE_SLOT_SECONDS)
 
     def request_verifies_fix(self, passes: list[dict], head: str) -> bool:
         """sd:2147. Whether a post-cap request reviews the diff since the last reviewed head.
@@ -2205,11 +2211,6 @@ def adjudicated_check(root: pathlib.Path, head: str, base: str | None, database:
     """
     import sd_gate_run  # noqa: PLC0415 -- only a prepare that clears adjudicated findings runs a gate here
 
-    if not base and (provider := sd_lib.remote_ci(root)):  # sd:13214: the pull request's checks gate this head;
-        # a `base` asks for the local gate's own run, as `--gate-check` does in sd-review
-        check = sd_lib.skipped_gate(provider)
-        print(f"sd-ship: {check['summary']}", file=sys.stderr)
-        return check
     try:
         gate = sd_gate_run.check_in_worktree(root, head, timeout=timeout, base=sd_gate_run.base_ref(base),
                                              database=database, slot_timeout=slot_timeout,

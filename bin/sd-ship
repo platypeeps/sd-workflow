@@ -65,7 +65,6 @@ from sd_ship_review import (
     ReviewRuntime,
     ReviewTimeout,
     SharedReview,
-    adjudicated_check,
     carry_forward,
     commit_absent,
     dropped_catch_up,
@@ -2181,10 +2180,7 @@ class Ship(SharedReview):
             return False
         if getattr(self.args, "defer_gate", False):  # sd:13236: the train's tip gate stands in for this one
             return self.defer_gate(head, tiered)
-        base = self.gate_check_base()
-        check = adjudicated_check(self.root, head, base, self.database if base else None,
-                                  getattr(self.args, "review_timeout", None) or sd_lib.gate_check_seconds(),
-                                  slot_timeout=getattr(self.args, "slot_timeout", None) or sd_lib.GATE_SLOT_SECONDS)
+        check = self.own_gate(head)
         passed = check["status"] == "pass"
         self.save(review_skipped={**tiered, "head": head, "check": check, "recorded_at": self.runtime.clock()},
                   reviewed_head=head if passed else None)

@@ -1156,8 +1156,15 @@ class DispositionTests(unittest.TestCase):
             operation.save()
         return head
 
+    def gate_runs_here(self):
+        """The fixture's row names no ci, which reads github, whose prepare skips the gate (sd:13214): run it."""
+        pin = patch.object(sd_ship_review.sd_lib, "remote_ci", return_value=None)
+        pin.start()
+        self.addCleanup(pin.stop)
+
     def gate_spy(self, **mock):
         """A patch of the one gate run a carry makes: passed through, or answered as `mock` says."""
+        self.gate_runs_here()
         return patch.object(sd_ship_review, "adjudicated_check",
                             **(mock or {"wraps": sd_ship_review.adjudicated_check}))
 
@@ -1795,6 +1802,7 @@ class TheAdjudicatedGate(unittest.TestCase):
 
     def gate_runs(self):
         """A spy on the one gate run this path makes, passing each call through."""
+        DispositionTests.gate_runs_here(self)
         spy = patch.object(sd_ship_review, "adjudicated_check", wraps=sd_ship_review.adjudicated_check)
         self.addCleanup(spy.stop)
         return spy.start()
@@ -1831,6 +1839,7 @@ class TheAdjudicatedGate(unittest.TestCase):
                 self.assertEqual(runs.call_count, 0)
 
     def test_a_gate_that_fails_after_adjudication_refuses_and_keeps_the_pass(self):
+        DispositionTests.gate_runs_here(self)
         (self.root / "Makefile").write_text("check:\n\t@echo adjudicated-gate-broke; exit 2\n")
         fixture._git(self.root, "commit", "-qam", "break the gate\n\nAuthored-with: human")
         self.blocked()

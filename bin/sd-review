@@ -2937,7 +2937,7 @@ def review(
         result["check"] = {"status": NOT_RUN_CHECK, "exit_code": None, "reason": "a lead's branch review; the lane's gate runs it (sd:5800)"}
         return result
     if (getattr(args, "remote_ci", False) and not gate_branch and not getattr(args, "precheck_only", False)
-            and (provider := sd_lib.remote_ci(root, env))):
+            and (provider := sd_lib.remote_ci(root, getattr(args, "database", None)))):
         # sd:13214: sd-ship prepare's gate, for a repository whose pull request checks are its CI.
         result["check"] = sd_lib.skipped_gate(provider)
         print(f"sd-review: {result['check']['summary']}", file=sys.stderr)
