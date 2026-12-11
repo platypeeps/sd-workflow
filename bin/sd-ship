@@ -71,6 +71,7 @@ from sd_ship_review import (
     dropped_catch_up,
     failing_check_tails,
     gate_code,
+    gate_failed_words,
     is_ancestor,
     lead_review,
     named_commits,
@@ -2170,7 +2171,7 @@ class Ship(SharedReview):
                   reviewed_head=head if passed else None)
         if not passed:
             said = "\n".join(failing_check_tails(check.get("checks"))) or check.get("detail") or "no check output"
-            raise Refusal(f"review skipped: {tiered['tier']}; the repository gate failed at {head[:12]}: {said}",
+            raise Refusal(f"review skipped: {tiered['tier']}; {gate_failed_words(check)} at {head[:12]}: {said}",
                           code=gate_code(check), boundary="runtime", state="retryable_failure",
                           next_action="Fix the gate, or rerun prepare when the machine is less loaded "
                                       "(--review-timeout raises the limit); no review pass was spent.")

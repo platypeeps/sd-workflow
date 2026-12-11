@@ -640,6 +640,23 @@ class ASlotWaitThatRanOut(unittest.TestCase):
         self.assertEqual(process.call_count, 0)
         self.assertEqual(gate.call_args.kwargs["slot_timeout"], ship.sd_lib.GATE_SLOT_SECONDS)
 
+    def test_a_slot_wait_says_no_gate_ran_not_that_the_gate_failed(self):
+        """sd:13239: 41 slot waits read 'the repository gate failed' though no check ran."""
+        review, _process = self.context(report_changes=SLOT_RAN_OUT)
+        said = self.refused(review)
+        self.assertIn("no gate slot came free, so the repository gate did not run", said)
+        self.assertNotIn("the repository gate failed", said)
+        review, _process = self.context(state=AClearedReviewOutlivesItsGate.kept(self))
+        with unittest.mock.patch.object(sd_ship_review, "adjudicated_check", return_value=SLOT_CHECK):
+            said = self.refused(review)
+        self.assertIn("no gate slot came free, so the repository gate did not run again", said)
+
+    def test_gate_failed_words_names_each_kind_of_gate_refusal(self):
+        self.assertEqual(sd_ship_review.gate_failed_words(SLOT_CHECK),
+                         "no gate slot came free, so the repository gate did not run")
+        for check in ({**SLOT_CHECK, "slot_ran_out": False}, {"status": "fail"}, {"slot_ran_out": "yes"}):
+            self.assertEqual(sd_ship_review.gate_failed_words(check), "the repository gate failed")
+
     def test_a_gate_that_failed_its_checks_keeps_the_gate_failed_code(self):
         review, _process = self.context(state=AClearedReviewOutlivesItsGate.kept(self))
         failed = {**SLOT_CHECK, "slot_ran_out": False, "detail": "a test failed"}
