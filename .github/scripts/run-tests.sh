@@ -301,7 +301,12 @@ fi
 # costs time and never a test: the renamed module still runs, whole.
 # sd:9925: tests.test_sd_lane and tests.sd_db.test_build_run each set the tail
 # of a pack gate run whole, as tests.test_sd_ship did.
-SPLIT_MODULES="tests.test_sd_ship tests.test_sd_ship_dispositions tests.test_sd_ship_disposition_guards"
+#
+# sd:13238: `name:N` caps a part at N test ids, so the module takes more parts
+# than workers when it needs them; the queue starts each as a worker frees up.
+# tests.test_sd_ship runs about 8 s a test under gate load: five parts ran
+# 936-1176 s each (2026-12-10), and 24 ids keeps a part near 200 s.
+SPLIT_MODULES="tests.test_sd_ship:24 tests.test_sd_ship_dispositions tests.test_sd_ship_disposition_guards"
 SPLIT_MODULES="$SPLIT_MODULES tests.test_sd_lane tests.sd_db.test_build_run"
 
 # The ids a module holds, one per line, loaded the way `python -m unittest
@@ -351,8 +356,17 @@ split_shards=()
 whole_shards=()
 for name in "${modules[@]}"; do
   split=0
-  case " $SPLIT_MODULES " in
-    *" $name "*)
+  listed=0
+  part_cap=0
+  for entry in $SPLIT_MODULES; do
+    case "$entry" in
+      "$name") listed=1 ;;
+      "$name":*) listed=1; part_cap="${entry#*:}" ;;
+    esac
+  done
+  case "$part_cap" in '' | *[!0-9]*) part_cap=0 ;; esac
+  case "$listed" in
+    1)
       fixtures_file="$work_dir/$name.fixtures"
       ids="$(module_test_ids "$name" 2>"$fixtures_file")"
       list_status=$?
@@ -380,6 +394,10 @@ for name in "${modules[@]}"; do
   fi
   count="$(printf '%s\n' "$ids" | wc -l | tr -d ' ')"
   parts="$TEST_WORKERS"
+  if [ "$part_cap" -gt 0 ]; then
+    needed=$(((count + part_cap - 1) / part_cap))
+    [ "$needed" -le "$parts" ] || parts="$needed"
+  fi
   [ "$parts" -le "$count" ] || parts="$count"
   part=1
   while [ "$part" -le "$parts" ]; do

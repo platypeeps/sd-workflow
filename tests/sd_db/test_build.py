@@ -18,7 +18,17 @@ from pathlib import Path
 from typing import Any
 from unittest import mock
 
-from sd_db import build, draft, operations, recovery, remote, runner, today, workflow
+from sd_db import (
+    build,
+    draft,
+    operations,
+    recovery,
+    remote,
+    runner,
+    ship,
+    today,
+    workflow,
+)
 from sd_db.database import connect
 from sd_db.errors import BackupError, SdDbError
 from sd_db.migrate import initialise
@@ -5052,6 +5062,166 @@ class StaleClaims(Case):
         idea = self.item(kind="idea", status="in_progress")
         self.assertEqual(self.release(), [])
         self.assertEqual(self.statuses([loose, idea]), ["in_progress", "in_progress"])
+
+
+class OpenPullBundle(Case):
+    """sd:12895: a repository held two open pull requests, yet two builds each opened a new branch and pull
+    request: the one-bundle check saw live runs only, and the earlier bundles' runs had ended."""
+
+    PULL = "https://github.com/example/repo/pull/7"
+
+    def setUp(self):
+        super().setUp()
+        upsert_repo(self.db, A, remote="git@github.com:Example/Repo.git", managed=1)
+        self.pulled = self.item(status="in_progress", fields={"contribution": {"pull_url": self.PULL}})
+        self.receipt(self.pulled)
+        self.observed("open")
+
+    HEAD = "a" * 40
+
+    def receipt(self, item, url=None, repository="example/repo", phase="ready_to_send", branch="build/sd-1",
+                field="pull_request"):
+        """The ship receipt `sd-ship prepare` writes for the operator's own pull request: the bundle's identity."""
+        body = {"protocol": 1, "repository": repository, "branch": branch, "item": item, "phase": phase,
+                field: {"url": url or self.PULL, "number": 7}}
+        with self.db:
+            self.db.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
+                            (ship.receipt_key(repository, branch, item), build.clock(), json.dumps(body)))
+
+    def observed(self, state, url=None):
+        with self.db:
+            self.db.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
+                            (f"contribution:github:{url or self.PULL}", build.clock(),
+                             json.dumps({"observation": {"state": state, "observed_at": build.clock()}})))
+
+    def lane(self, status):
+        body = {"id": status, "item": self.pulled, "closes": [self.pulled], "status": status,
+                "branch": "build/sd-1", "repository": "example/repo", "expected_head": self.HEAD}
+        with self.db:
+            self.db.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
+                            (f"lane:v1:example/repo:{status}", build.clock(), json.dumps(body)))
+
+    def rows(self, *items):
+        return [{"id": 900 + n, "item": item, "repo": A, "fields": None} for n, item in enumerate(items)]
+
+    def test_an_open_pull_request_holds_its_repository_with_no_live_run(self):
+        waiting, other = self.item(), self.item(repo=B)
+        build.queue(self.db, [waiting], who="operator")
+        build.queue(self.db, [other], who="operator")
+        self.assertEqual(self.claim()["repo"], B, "B has no open pull request")
+        self.assertIsNone(self.claim(), "A's open pull request is its open bundle")
+        waits = [row["body"] for row in self.db.execute(
+            "SELECT body FROM note WHERE item = ? AND body LIKE 'Build waits on open%'", (waiting,))]
+        self.assertEqual(waits, [f"Build waits on open pull request {self.PULL} of sd:{self.pulled}: one open "
+                                 "bundle branch per repository; it builds after that one merges or closes "
+                                 "(sd:12895)"])
+        self.observed("merged")
+        self.assertEqual(self.claim()["repo"], A, "a merged pull request holds nothing")
+
+    def test_pickup_queues_nothing_beside_an_open_pull_request(self):
+        ready = self.item()
+        build.set_pickup(self.db, True)
+        self.assertEqual(build.pickup(self.db, build.room(self.db, **IDLE)), [])
+        self.observed("closed")
+        self.assertEqual(build.pickup(self.db, build.room(self.db, **IDLE)), [ready])
+
+    def test_only_a_pull_request_moving_through_the_lane_frees_the_repository(self):
+        fresh = self.item()
+        for status, held in (("pending", False), ("running", False), ("prepared", True), ("failed", True)):
+            with self.subTest(status=status):
+                self.lane(status)
+                with mock.patch.object(build, "changed_paths", return_value=set()):  # its head reads
+                    self.assertEqual(bool(build.lane_holds(self.db, self.rows(fresh))), held)
+
+    def test_only_this_repositorys_pull_request_in_a_managed_repository_holds(self):
+        """Review of build/sd-3388, class "a pull request counted as a repository's bundle without proving it
+        is that repository's": another GitHub repository's pull request, an unmanaged repository's draft (its
+        owners merge it, pack sd:7868) and a link that does not read each hold nothing."""
+        fresh = self.item()
+        self.observed("closed")
+        other = "https://github.com/example/upstream/pull/3"
+        self.receipt(self.item(status="in_progress"), other)
+        self.observed("open", other)
+        self.assertEqual(build.lane_holds(self.db, self.rows(fresh)), {}, "another repository's pull request")
+        self.receipt(self.item(status="in_progress"), "not a pull request")
+        self.assertEqual(build.lane_holds(self.db, self.rows(fresh)), {}, "a receipt url that does not read")
+        self.observed("open")
+        self.assertEqual(list(build.lane_holds(self.db, self.rows(fresh))), [900], "the control")
+        upsert_repo(self.db, A, remote="git@github.com:Example/Repo.git", managed=0)
+        self.assertEqual(build.lane_holds(self.db, self.rows(fresh)), {}, "an unmanaged repository's draft")
+
+    def test_only_the_operators_shipped_pull_request_is_the_bundle(self):
+        """Lane review of build/sd-3388 at 40fbcf7a2: a coworker's pull request linked to a review task for
+        contribution tracking is no bundle of ours, so it holds nothing; the ship receipt names the bundle,
+        one the contribution sync has yet to link too."""
+        fresh = self.item()
+        self.observed("closed")
+        coworker = "https://github.com/example/repo/pull/9"
+        self.item(status="in_progress", fields={"contribution": {"pull_url": coworker}})
+        self.observed("open", coworker)
+        self.assertEqual(build.lane_holds(self.db, self.rows(fresh)), {}, "a tracked coworker pull request")
+        shipped = "https://github.com/example/repo/pull/11"
+        unlinked = self.item(status="in_progress")
+        self.receipt(unlinked, shipped, branch="build/sd-2")
+        self.assertIn(f"{shipped} of sd:{unlinked}", build.lane_holds(self.db, self.rows(fresh)).get(900, ""),
+                      "a shipped pull request not yet linked, unread, holds")
+        self.receipt(unlinked, shipped, branch="build/sd-2", phase="merged")
+        self.assertEqual(build.lane_holds(self.db, self.rows(fresh)), {}, "its newest receipt merged")
+
+    def test_a_lane_entry_holds_what_its_branch_changes_with_no_runner_run(self):
+        """Lane review of build/sd-3388 at 40fbcf7a2: after `sd-ship lane retry` or a hand enqueue no
+        enqueued runner_run covers the entry, so a pending or running entry must hold by itself."""
+        touching = create_item(self.db, kind="task", title="Fix it", repo=A, status="ready",
+                               body={"text": "Edit bin/sd_lane.py:12."})
+        apart = self.item()
+        changed = {self.HEAD: {"bin/sd_lane.py"}}
+        for status in ("pending", "running"):
+            with self.subTest(status=status):
+                self.lane(status)
+                with mock.patch.object(build, "changed_paths",
+                                       side_effect=lambda repo, branch, base: changed.get(branch)):
+                    held = build.lane_holds(self.db, self.rows(touching, apart))
+                self.assertEqual(list(held), [900], "the item naming a path that branch changes")
+                self.assertIn("Build waits on bundle build/sd-1 in the lane", held[900])
+        with self.db:
+            self.db.execute("UPDATE item SET fields = json_set(fields, '$.area', 'lane') WHERE id = ?",
+                            (self.pulled,))
+        shared = {"id": 901, "item": apart, "repo": A, "fields": json.dumps({"area": "lane"})}
+        with mock.patch.object(build, "changed_paths", return_value=set()):
+            self.assertIn("it shares area lane", build.lane_holds(self.db, [shared]).get(901, ""))
+
+    def test_a_lane_entry_whose_queued_head_does_not_read_holds_the_repository(self):
+        """Lead review of build/sd-3388 at 26c307d2d: a forwarded entry may exist only as origin/<branch> on
+        this host, so the entry's queued head is diffed, and a head git cannot read holds: unanswerable is
+        held, not "changes nothing"."""
+        self.lane("pending")
+        fresh, other = self.item(), self.item()
+        with mock.patch.object(build, "changed_paths", return_value=None):
+            held = build.lane_holds(self.db, self.rows(fresh, other))
+        self.assertEqual(sorted(held), [900, 901])
+        self.assertIn(f"git cannot read its queued head {self.HEAD[:12]}", held[900])
+
+    def test_a_pull_request_opened_before_its_review_request_failed_holds(self):
+        """Lead review of build/sd-3388 at 26c307d2d: a first prepare whose Copilot request fails saved the
+        pull request as `opened_pull_request` only (bin/sd-ship), yet it is open on GitHub."""
+        fresh = self.item()
+        self.observed("closed")
+        opened = "https://github.com/example/repo/pull/12"
+        first = self.item(status="in_progress")
+        self.receipt(first, opened, branch="build/sd-3", phase="push_dispatch", field="opened_pull_request")
+        self.assertIn(f"{opened} of sd:{first}", build.lane_holds(self.db, self.rows(fresh)).get(900, ""))
+
+    def test_a_design_draft_is_not_held_by_an_open_pull_request(self):
+        """Lead review of build/sd-3388 at 26c307d2d: a design draft run is read-only and opens no bundle pull
+        request, so pickup takes it beside an open one, as before the hold."""
+        design = self.item(fields={"work_kind": "design"})
+        self.assertEqual(build.lane_holds(self.db, self.rows(design)), {})
+
+    def test_its_own_item_and_an_urgent_one_are_not_held(self):
+        urgent = self.item(fields={"urgent": True}, priority=1)
+        row = {**self.rows(urgent)[0], "lead_fields": json.dumps({"urgent": True})}
+        same = self.item(fields={"contribution": {"pull_url": self.PULL}})
+        self.assertEqual(build.lane_holds(self.db, [*self.rows(self.pulled, same), row]), {})
 
 
 class Pickup(Case):

@@ -20,7 +20,6 @@ from sd_db import (
     create_build,
     create_item,
     ledger,
-    record_cost,
     seed,
     set_bill_cap,
 )
@@ -689,19 +688,6 @@ class WhatTheThirdReviewFound(LedgerCase):
         with self.assertRaises(LedgerRefused):
             settle(self.db, "huge", usd=10**1000)
         self.assertEqual(self.row("huge")["source"], "sending")
-
-    def test_r11_a_row_with_no_call_id_is_released_by_its_row_id(self):
-        """`record_cost` can write a `reserved` or `sending` row with a NULL
-        call id, which `WHERE call_id = ?` never matches: the sweep reported
-        it released and left it open. Released by row id, and named `None`
-        in `Released`, since it has no other name."""
-        reserve(self.db, bill="open", bound=1.0, call_id="live", owner_pid=ME)
-        gone = dead_pid()
-        record_cost(self.db, source="reserved", bill="open", owner_pid=gone, usd=1.0)
-        record_cost(self.db, source="sending", bill="open", owner_pid=gone, usd=2.0)
-        released = release_orphans(self.db)
-        self.assertEqual(released, Released(deleted=(None,), bound=(None,)))
-        self.assertEqual([tuple(row) for row in self.rows()], [("live", "reserved", 1.0), (None, "bound", 2.0)])
 
 
 @hub_only

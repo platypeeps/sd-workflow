@@ -10,9 +10,7 @@ import hashlib
 import json
 import os
 import pathlib
-import posixpath
 import re
-import subprocess
 import sys
 from datetime import datetime, timezone
 from typing import Any
@@ -604,13 +602,12 @@ def last_rebuttals(operation: Any) -> tuple[str, list[dict]] | None:
 def context_unchanged(operation: Any, old: str, head: str, rebutted: list[dict]) -> bool:
     """Whether nothing a rebuttal of `old` rests on moved by `head`, as far as git can show (sd:11974 review).
 
-    The cited file alone is not enough: a caller of it can change while it stays the same. So the
-    branch's own change, fork..head against origin/<base>, keeps one patch-id; the base's new commits
-    stay out of the branch's files (`base_near_branch`); nothing between the heads changes a file the
-    blockers cite, by `path` or `instances`; and no changed file names one (`names_any`). The fence is
-    the cited file, not its directory (sd:13159: the operator reversing sd:1485's directory fence for a
-    ruling, which lost every rejection in a repository whose code sits in one directory; a fence on the
-    cited function was tried and dropped, as what a function can depend on in its file is open-ended).
+    The branch's own change, fork..head against origin/<base>, keeps one patch-id; the base's new
+    commits stay out of the branch's files (`base_near_branch`); and nothing between the heads changes
+    a file the blockers cite, by `path` or `instances`. The fence is the cited file alone: sd:13159
+    lifted sd:1485's directory fence, and sd:13323 dropped the caller check by name, which read nearly
+    every merge in the pack as a caller (a core module's stem is everywhere). A caller main brings had
+    its own review on its own PR (the operator, 2026-12-10).
     The ruled findings in `rebutted` cite too: a fresh finding matches one whatever its `instances`, so
     a file only the ruled one cited is still the rebuttal's ground (sd:12836).
     An unread base, diff or citation is a change.
@@ -631,7 +628,7 @@ def context_unchanged(operation: Any, old: str, head: str, rebutted: list[dict])
     if not cited or ruled is None or changed is None:
         return False
     cited = sorted({*cited, *ruled})
-    return not changed & set(cited) and not names_any(root, (old, head), changed, cited)
+    return not changed & set(cited)
 
 
 def ruled_files(rows: list[dict]) -> list[str] | None:
@@ -657,53 +654,6 @@ def kept_citations(operation: Any) -> list[dict]:
     kept = [row.get("cited", []) for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
     return [{"path": path if isinstance(path, str) else "", "disposition": "blocking"}
             for paths in kept for path in (paths if isinstance(paths, list) else [""])]
-
-
-#: Files a language reaches through their directory, not their own name (`names_any`).
-ENTRY_FILES = frozenset({"__init__.py", "__main__.py", "mod.rs", "lib.rs", "main.rs",
-                         "index.js", "index.mjs", "index.cjs", "index.jsx", "index.ts", "index.tsx"})
-
-
-def reached_by_directory(paths: set[str], cited: list[str]) -> bool:
-    """Whether a changed file in `paths` reaches a cited file through a directory, naming neither it nor its stem
-    (sd:13159 lane and lead reviews). A module's entry file is named by its directory, and a sibling reaches it
-    as `from . import x`, `use super::x` or `import x from '.'`: any file under it is a caller. A Go package is
-    its directory, so a file beside a cited .go file is one; a root-level Go package is imported by the module
-    path, which no name gives, so any Go change is one."""
-    packages = {posixpath.dirname(path) for path in cited if posixpath.basename(path) in ENTRY_FILES}
-    shared = {posixpath.dirname(path) for path in cited if path.endswith(".go")}
-    return any(not package or path.startswith(f"{package}/") for package in packages for path in paths) \
-        or any(posixpath.dirname(path) in shared for path in paths) \
-        or ("" in shared and any(path.endswith(".go") for path in paths))
-
-
-def names_any(root: pathlib.Path, commits: tuple[str, ...], paths: set[str], cited: list[str]) -> bool:
-    """Whether a file in `paths`, at any of `commits`, names a cited file by its stem (sd:11974 review).
-
-    A directory is no fence: a caller elsewhere imports or runs the cited file by name, and adding,
-    editing or removing it can make a rebutted finding true. Unanswerable reads as named.
-
-    ponytail: a text match on the stem; a short stem names more than its callers, which only costs a review.
-    """
-    stems = {posixpath.basename(posixpath.dirname(path)) if posixpath.basename(path) in ENTRY_FILES
-             else posixpath.splitext(posixpath.basename(path))[0] for path in cited}
-    # A Go caller elsewhere imports the package, its directory, never the file (sd:13159 lane review).
-    stems = (stems | {posixpath.basename(posixpath.dirname(path)) for path in cited if path.endswith(".go")}) - {""}
-    if not paths:
-        return False
-    if reached_by_directory(paths, cited):
-        return True
-    if not stems:
-        return True
-    patterns = [arg for stem in sorted(stems) for arg in ("-e", stem)]
-    try:  # fixed argv, no shell; exit 1 is "none", so not sd_lib.git_output
-        done = subprocess.run(["git", "grep", "-q", "-I", "-F", *patterns, *commits, "--", *sorted(paths)],
-                              cwd=str(root), capture_output=True, text=True,
-                              timeout=sd_lib.GIT_TIMEOUT_SECONDS, check=False,
-                              env={**sd_lib.without_fsmonitor(os.environ), "GIT_TERMINAL_PROMPT": "0"})
-    except (OSError, subprocess.SubprocessError, ValueError):
-        return True
-    return done.returncode != 1
 
 
 def carried_row(root: pathlib.Path, old: str, new: str, row: dict, rebutted: list[dict]) -> dict | None:
