@@ -871,8 +871,14 @@ def edit_item(
     with transaction(connection):
         state = _checked_state(connection, item, expected_revision)
         row = state["item"]
-        reclassify = (isinstance(changes, dict) and "kind" in changes
-                      and set(changes) <= {"kind", "repo"} and changes.get("repo") is None)
+        # A promote (sd:11219) makes an idea a task with its repository and its description, acceptance check
+        # included, in one edit, so the task is build-ready and no half of it lands alone. Its Undo, a move back
+        # with the repository cleared, may put the description back in the same edit.
+        promote = (isinstance(changes, dict) and row["kind"] == "idea" and changes.get("kind") == "task"
+                   and set(changes) <= {"kind", "repo", "body"})
+        reclassify = promote or (isinstance(changes, dict) and "kind" in changes
+                                 and set(changes) <= {"kind", "repo", "body"} and changes.get("repo") is None
+                                 and ("body" not in changes or row["kind"] in ("task", "followup")))
         # A park or an unpark alone touches no detail, so any kind takes it.
         park_only = isinstance(changes, dict) and set(changes) == PARK_FIELDS
         # An idea moves repository (sd:5142) or, a hand idea only, area (sd:11217).
@@ -894,7 +900,7 @@ def edit_item(
         values, kind_moved = _work_kind(connection, item, row, values)
         values, urgent_moved = _urgent(item, row, values)
         values, hotfix_line = _hotfix(item, row, values, who=who, bundle=bundle)
-        if "body" in values and row["kind"] not in ("task", "followup"):
+        if "body" in values and row["kind"] not in ("task", "followup") and not promote:
             raise WorkflowError("body text can only be edited here for task and followup items")
         if "repo" in values and row["kind"] == "work" and values["repo"] != row["repo"]:
             raise WorkflowError("a work item's repository is part of its source identity and cannot be reassigned here")

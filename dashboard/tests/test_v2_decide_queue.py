@@ -39,7 +39,7 @@ class TheQueues(ScreenCase):
         self.late = create_item(self.connection, kind="followup", title="Reply about the date", status="planning",
                                 due="2000-01-01")
         self.theirs = create_item(self.connection, kind="followup", title="Waiting on the quote", status="planning",
-                                  fields={"owed_by": "others"})
+                                  fields={"owed_by": "others", "area": "personal"})
         self.task = create_item(self.connection, kind="task", title="A plain task", status="planning")
         self.connection.commit()
         self.doc = tasks_screen.document(self.connection, now=NOW)
@@ -135,12 +135,16 @@ await window.decideQueue.load(); await flush(); await flush(); R.read = OUT.gets
         self.assertEqual(out["R"]["read"], ["/api/tasks", f"/api/tasks/{self.old}"])
 
     def test_promote_and_park_post_the_edit_route_and_undo_reverses_each(self):
-        out = self.run_page(f"""shellRun(cmd('idea.promote'), C.get('idea:{self.old}')); await flush();
+        out = self.run_page(f"""FIELD_VALUES = {{ repo: '/repos/example', check: 'make test passes' }};
+shellRun(cmd('idea.promote'), C.get('idea:{self.old}')); await flush();
 await OUT.toasts[OUT.toasts.length - 1].undo(); await flush(); await flush();
 shellRun(cmd('idea.park'), C.get('idea:{self.new}')); await flush();
 await OUT.toasts[OUT.toasts.length - 1].undo(); await flush();""")
         bodies = [(path, {k: v for k, v in body.items() if k != "revision"}) for path, body, _ in out["posts"]]
-        self.assertEqual(bodies[:2], [(f"/api/items/{self.old}", {"kind": "task"}), (f"/api/items/{self.old}", {"kind": "idea"})])
+        self.assertEqual(bodies[:2], [
+            (f"/api/items/{self.old}", {"kind": "task", "repo": "/repos/example",
+                                        "body": "Write the whole idea down.\n\nAcceptance criteria:\n- make test passes"}),
+            (f"/api/items/{self.old}", {"kind": "idea", "repo": None, "body": "Write the whole idea down."})])
         self.assertEqual(bodies[2][0], f"/api/items/{self.new}")
         # The edit route parks by status (sd:11275): it takes `parked`, true or false, and no `parked_at`.
         self.assertEqual(bodies[2:4], [(f"/api/items/{self.new}", {"parked": True}),
@@ -159,7 +163,7 @@ await OUT.toasts[OUT.toasts.length - 1].undo(); await flush();""")
         plain = self.run_page(f"const o = C.get('idea:{self.old}'); R.off = [C.offWhy(cmd('idea.promote'), o), C.offWhy(cmd('idea.promote-linked'), o)];")
         self.assertEqual(plain["R"]["off"], ["", "it has no repository: Promote moves it"])
         self.doc = tasks_screen.document(self.connection, now=NOW)
-        out = self.run_page(f"""const o = C.get('idea:{self.old}');
+        out = self.run_page(f"""const o = C.get('idea:{self.old}'); FIELD_VALUES = {{ check: 'make test passes' }};
 R.off = [C.offWhy(cmd('idea.promote'), o), C.offWhy(cmd('idea.promote-linked'), o)];
 R.said = cmd('idea.promote-linked').consequence(o); R.undo = typeof cmd('idea.promote-linked').undo;
 R.keys = [cmd('idea.promote').key, cmd('idea.promote-linked').key];
@@ -170,7 +174,10 @@ shellRun(cmd('idea.promote-linked'), o); await flush(); await flush();""")
         self.assertEqual(r["undo"], "undefined")
         self.assertIn("no Undo", r["said"])
         self.assertEqual(out["confirms"], ["idea.promote-linked"])
-        self.assertEqual([{k: v for k, v in body.items() if k != "revision"} for _, body, _ in out["posts"]], [{"kind": "task"}])
+        # The idea's own repository is typed in already (sd:11219).
+        self.assertEqual([{k: v for k, v in body.items() if k != "revision"} for _, body, _ in out["posts"]],
+                         [{"kind": "task", "repo": checkout,
+                           "body": "Write the whole idea down.\n\nAcceptance criteria:\n- make test passes"}])
         self.assertEqual(out["toasts"][-1], [f"Promoted to a task · #{self.old} The oldest idea", False])
         # The library's rule this follows: no single edit makes the task an idea with its repository.
         workflow.edit_item(self.connection, self.old, {"kind": "task"}, who="test")
@@ -180,7 +187,8 @@ shellRun(cmd('idea.promote-linked'), o); await flush(); await flush();""")
 
     def test_every_act_on_the_queues_is_one_write(self):
         """The class, held: each run and each Undo on Ideas and Followups posts once, so none can stop half done."""
-        out = self.run_page(f"""const acts = [['idea.promote', 'idea:{self.old}'], ['idea.park', 'idea:{self.new}'],
+        out = self.run_page(f"""FIELD_VALUES = {{ repo: '/repos/example', check: 'make test passes' }};
+const acts = [['idea.promote', 'idea:{self.old}'], ['idea.park', 'idea:{self.new}'],
   ['idea.decline', 'idea:{self.new}'], ['followup.done', 'followup:{self.mine}'], ['followup.snooze', 'followup:{self.late}']];
 R.counts = [];
 for (const [id, key] of acts) {{
@@ -189,6 +197,96 @@ for (const [id, key] of acts) {{
 }}""")
         self.assertEqual([c for c in out["R"]["counts"] if c[2] != 1], [])
         self.assertEqual(len(out["R"]["counts"]), 10)
+
+    def test_promote_asks_the_repository_and_acceptance_check_and_makes_a_build_ready_task(self):
+        """sd:11219: Promote asks which repository and what acceptance check inline; OK stays off until both are given,
+        and one edit makes the idea a task in that repository whose description ends in its acceptance criteria, as
+        the build brief reads them. The library takes that edit whole, and its Undo, also one edit, puts the idea back."""
+        checkout = self.repo("/repos/example")
+        self.connection.commit()
+        out = self.run_page(f"""window.shell.repos = () => Promise.resolve([{{ path: '{checkout}', name: 'example' }}]);
+await window.decideQueue.load(); await flush();
+const o = C.get('idea:{self.old}'), fs = cmd('idea.promote').fields(o);
+R.fields = fs.map(f => [f.name, !!f.required, (f.options || []).map(x => x.value)]);
+FIELD_VALUES = {{ repo: '{checkout}', check: '' }}; shellRun(cmd('idea.promote'), o); await flush();
+R.refused = OUT.toasts.map(t => t.msg); R.posted = OUT.posts.length;
+FIELD_VALUES = {{ repo: '{checkout}', check: 'make test passes with 0 failures' }};
+R.cli = cmd('idea.promote').cli(o, FIELD_VALUES);
+shellRun(cmd('idea.promote'), o); await flush(); await flush();""")
+        r = out["R"]
+        self.assertEqual(r["fields"], [["repo", True, ["", checkout]], ["check", True, []]])
+        self.assertEqual(r["posted"], 0, "an empty acceptance check runs nothing")
+        self.assertIn("Acceptance check", r["refused"][0])
+        self.assertIn(f"--kind task --belongs-to '{checkout}' --body", r["cli"])
+        [(path, body, _)] = out["posts"]
+        self.assertEqual(path, f"/api/items/{self.old}")
+        state = workflow.edit_item(self.connection, self.old, {k: v for k, v in body.items() if k != "revision"},
+                                   who="operator", expected_revision=body["revision"])
+        self.assertEqual((state["item"]["kind"], state["item"]["repo"]), ("task", checkout))
+        self.assertEqual(json.loads(state["item"]["body"])["text"],
+                         "Write the whole idea down.\n\nAcceptance criteria:\n- make test passes with 0 failures")
+        back = workflow.edit_item(self.connection, self.old, {"kind": "idea", "repo": None, "body": "Write the whole idea down."},
+                                  who="operator")
+        self.assertEqual((back["item"]["kind"], back["item"]["repo"], json.loads(back["item"]["body"])["text"]),
+                         ("idea", None, "Write the whole idea down."))
+
+    def test_promote_waits_on_the_cards_description(self):
+        """sd:11219: Promote writes the card's description with the check appended, so it is off until that is read."""
+        del self.details[str(self.old)]
+        out = self.run_page(f"R.off = C.offWhy(cmd('idea.promote'), C.get('idea:{self.old}'));")
+        self.assertEqual(out["R"]["off"], f"#{self.old}'s description is still being read")
+
+    def age(self, item, stamp):
+        self.connection.execute("UPDATE item SET created_at = ?, updated_at = ? WHERE id = ?", (stamp, stamp, item))
+        self.connection.execute("UPDATE note SET timestamp = ? WHERE item = ?", (stamp, item))
+
+    def test_an_idea_untouched_90_days_waits_in_stale_ideas_and_revive_brings_it_back(self):
+        """sd:11220: an idea whose row and notes are all 90 days old leaves the queue for Stale ideas, read at the
+        document's time, so no job writes a park; the tab's count leaves it out. Revive is one note write with the
+        row's revision, and the idea joins the queue. A note inside 90 days, or a task, is never stale."""
+        from datetime import datetime, timedelta
+
+        now = datetime.fromisoformat(NOW.replace("Z", "+00:00"))
+        stale = (now - timedelta(days=91)).isoformat(timespec="seconds")
+        edge = (now - timedelta(days=89)).isoformat(timespec="seconds")
+        self.age(self.old, stale)
+        self.age(self.new, stale)
+        workflow.add_item_note(self.connection, self.new, body="Still thinking", kind="comment", who="operator")
+        self.connection.execute("UPDATE note SET timestamp = ? WHERE item = ? AND body = 'Still thinking'",
+                                (edge, self.new))
+        self.age(self.task, stale)
+        self.connection.commit()
+        self.doc = tasks_screen.document(self.connection, now=NOW)
+        self.assertEqual([self.doc_row(i)["stale"] for i in (self.old, self.new, self.task)], [True, False, False])
+        self.assertEqual(self.doc["decide"]["ideas"], 1)
+        revived = json.loads(json.dumps(self.doc))
+        next(r for r in revived["rows"] if r["id"] == self.old)["stale"] = False
+        out = self.run_page(f"""R.card = ELS['idea-card'].html; R.stale = ELS['stale-list'].html; R.hidden = ELS['ideas-stale'].hidden;
+R.tally = ELS['stale-tally'].html; R.count = OUT.counts.ideas;
+shellRun(cmd('idea.revive'), C.get('stale-idea:{self.old}')); await flush(); await flush();
+R.after = ELS['stale-list'].html; R.hiddenAfter = ELS['ideas-stale'].hidden; R.cardAfter = ELS['idea-card'].html;""",
+                            after_post=revived)
+        r = out["R"]
+        self.assertIn("A newer idea", r["card"])
+        self.assertIn(f"#{self.old}</span> The oldest idea", r["stale"])
+        self.assertIn("1 idea untouched 90 days", r["tally"])
+        self.assertFalse(r["hidden"])
+        self.assertEqual(r["count"], 1)
+        [(path, body, _)] = out["posts"]
+        self.assertEqual((path, body["kind"], body["revision"]),
+                         (f"/api/items/{self.old}/notes", "comment", self.doc_row(self.old)["revision"]))
+        self.assertTrue(r["hiddenAfter"])
+        self.assertIn("The oldest idea", r["cardAfter"])
+        self.assertEqual(out["toasts"][-1], [f"Revived · #{self.old} The oldest idea", False])
+        workflow.add_item_note(self.connection, self.old, who="operator", expected_revision=body["revision"],
+                               **{k: v for k, v in body.items() if k != "revision"})
+        self.assertFalse(self.doc_row_of(tasks_screen.document(self.connection, now=NOW), self.old)["stale"])
+
+    def test_an_unreadable_stamp_keeps_an_idea_in_the_queue(self):
+        """sd:11220: a stamp that does not read is no proof of 90 days untouched, so the idea stays in the queue."""
+        self.age(self.old, "not a time")
+        self.connection.commit()
+        self.assertFalse(self.doc_row_of(tasks_screen.document(self.connection, now=NOW), self.old)["stale"])
 
     def test_a_vault_row_offers_none_of_the_three(self):
         row = next(r for r in self.doc["rows"] if r["id"] == self.old)
@@ -221,6 +319,28 @@ R.said = (cmd('followup.nudge').consequence || (() => ''))(C.get('followup:{self
         # Class pass of sd:11216: the nudge sends the item to Claude and writes to Gmail, so it asks first.
         self.assertEqual(out["confirms"], ["followup.nudge"])
         self.assertIn("Nothing is sent", out["R"]["said"])
+
+    def test_a_nudge_is_off_for_a_followup_with_no_area_of_its_own(self):
+        """Round 3 of build/sd-3311 (sd:11218): the draft goes to the account of the followup's own area, and the
+        route refuses one with none, so the row says why instead of offering a press that fails."""
+        bare = create_item(self.connection, kind="followup", title="Waiting, no area", status="planning",
+                           fields={"owed_by": "others"})
+        self.connection.commit()
+        self.doc = tasks_screen.document(self.connection, now=NOW)
+        out = self.run_page(f"""R.off = [C.offWhy(cmd('followup.nudge'), C.get('followup:{bare}')), C.offWhy(cmd('followup.nudge'), C.get('followup:{self.theirs}'))];
+shellRun(cmd('followup.nudge'), C.get('followup:{bare}')); await flush();""")
+        self.assertEqual(out["R"]["off"], ["it has no area of its own: set Area on its page, so the draft goes to that account", ""])
+        self.assertEqual(out["posts"], [])
+
+    def test_a_nudge_is_on_for_a_sweep_wait_with_no_area(self):
+        """Review of build/sd-3481 (sd:11218): the Work sweep files its wait with no area when Tasks name no work realm,
+        and the draft route reads the account from its `work-sweep:` ref, so the row offers the nudge."""
+        swept = create_item(self.connection, kind="followup", title="Waiting on the review", status="planning",
+                            source="task-ref", external_id="work-sweep:gmail-m4", fields={"owed_by": "others"})
+        self.connection.commit()
+        self.doc = tasks_screen.document(self.connection, now=NOW)
+        out = self.run_page(f"R.off = C.offWhy(cmd('followup.nudge'), C.get('followup:{swept}'));")
+        self.assertEqual(out["R"]["off"], "")
 
     def test_done_and_snooze_take_undo(self):
         import datetime
@@ -319,12 +439,38 @@ R.card = ELS['idea-card'].html; R.chips = ELS['ideas-chips'].html;""")
         Decide's script), and they drifted: a parked idea was on no page. The scripts ask one copy, shell.onDecide,
         and this holds it to tasks_screen.on_decide over every kind, status, park and schedule."""
         base = self.doc_row(self.task)
-        rows = [{**base, "kind": kind, "status": status, "parked": parked, "scheduled": scheduled}
+        rows = [{**base, "kind": kind, "status": status, "parked": parked, "scheduled": scheduled, "machine": machine}
                 for kind in ("task", "work", "idea", "followup", "report") for status in ("planning", "ready", "done")
-                for parked in (False, True) for scheduled in (None, "2026-12-01")]
+                for parked in (False, True) for scheduled in (None, "2026-12-01") for machine in (False, True)]
         out = self.run_page(f"R.tabs = {json.dumps(rows)}.map(t => window.shell.onDecide(t, new Set({json.dumps(self.doc['ideas'])})));")
         self.assertEqual(out["R"]["tabs"], [tasks_screen.on_decide(row) for row in rows])
         self.assertEqual({tab for tab in out["R"]["tabs"]}, {None, "ideas", "followups"})
+
+    def test_a_followup_a_run_filed_stays_on_tasks_off_the_followups_tab(self):
+        """sd:11218: a followup a session or job run filed (its ref's source is a run's, such as open-threads or hub)
+        is work for a session, not one the operator owes: Tasks keeps it, and Followups, its count and Today's line
+        leave it out. The source part matches exactly, so a look-alike or an operator ref stays on the tab."""
+        filed = {}
+        for ref in ("open-threads:2026-12-06:lane-cancel", "hub:example-request", "advisory:2026-12-05:a",
+                    "operator:a-thing", "open-threadsx:2026-12-06:b", "personal-sweep:gmail-m1"):
+            filed[ref] = create_item(self.connection, kind="followup", title=f"Filed under {ref}", status="planning",
+                                     due="2000-01-01", source="task-ref", external_id=ref)
+        self.connection.commit()
+        self.doc = tasks_screen.document(self.connection, now=NOW)
+        tabs = {ref: tasks_screen.on_decide(self.doc_row(item)) for ref, item in filed.items()}
+        self.assertEqual(tabs, {"open-threads:2026-12-06:lane-cancel": None, "hub:example-request": None,
+                                "advisory:2026-12-05:a": None, "operator:a-thing": "followups",
+                                "open-threadsx:2026-12-06:b": "followups", "personal-sweep:gmail-m1": "followups"})
+        self.assertEqual(self.doc["decide"]["followups"], 6)
+        out = self.run_page("R.owe = ELS['owe-list'].html; R.tabs = OUT.counts;")
+        self.assertNotIn("lane-cancel", out["R"]["owe"])
+        self.assertIn("Filed under operator:a-thing", out["R"]["owe"])
+        self.assertEqual(out["counts"]["followups"], 6)
+        work = now_screen.work_rows(self.connection, NOW)
+        [line] = [row for row in now_screen.needs([], work=work, live=set(), today=NOW[:10], lanes=[], briefs=[])
+                  if row["id"] == "followups"]
+        # The late one the test sets up, and the three late ones not a run's.
+        self.assertEqual(line["links"][0]["n"], 4)
 
     def test_a_repeating_followups_done_asks_first_and_offers_no_undo(self):
         """Class pass of sd:11216: Done on a repeating followup opens its next occurrence and moves the rule to it, so
@@ -367,6 +513,10 @@ R.seen = seen;""")
     def doc_row(self, item):
         return next(r for r in self.doc["rows"] if r["id"] == item)
 
+    @staticmethod
+    def doc_row_of(doc, item):
+        return next(r for r in doc["rows"] if r["id"] == item)
+
 
 class TheTodayLine(ScreenCase):
     def test_today_counts_the_overdue_followups_i_owe_and_links_the_tab(self):
@@ -386,3 +536,29 @@ class TheTodayLine(ScreenCase):
         [line] = [row for row in listed if row["id"] == "followups"]
         self.assertEqual(line["links"], [{"label": "I owe, overdue", "n": 2, "href": "/decide#view=followups"}])
         self.assertEqual(line["what"], "2 followups you owe are overdue")
+
+    def test_today_asks_five_ideas_a_day_and_counts_as_the_ideas_tab_does(self):
+        """sd:11222: Today's "to decide" line asks up to five ideas and links Decide's Ideas; its count is the tab's
+        (open, unparked, not stale), so the two agree. Fewer waiting asks that many; none waiting raises no line."""
+        self.assertEqual(now_screen.decide_rows(self.connection, NOW), [])
+        ideas = [create_item(self.connection, kind="idea", title=f"Idea {n}", status="planning") for n in range(8)]
+        workflow.edit_item(self.connection, ideas[0], {"parked": True}, who="operator")
+        stamp = "2026-01-01T00:00:00+00:00"
+        self.connection.execute("UPDATE item SET created_at = ?, updated_at = ? WHERE id = ?", (stamp, stamp, ideas[1]))
+        self.connection.execute("UPDATE note SET timestamp = ? WHERE item = ?", (stamp, ideas[1]))
+        workflow.change_status(self.connection, ideas[2], "done", who="operator")
+        self.connection.commit()
+        doc = tasks_screen.document(self.connection, now=NOW)
+        [line] = now_screen.decide_rows(self.connection, NOW)
+        self.assertEqual(doc["decide"]["ideas"], 5)
+        self.assertEqual(line["what"], "5 to decide today")
+        self.assertEqual(line["links"], [{"label": "Ideas", "n": 5, "href": "/decide#view=ideas"}])
+        for item in ideas[3:6]:
+            workflow.change_status(self.connection, item, "done", who="operator")
+        self.connection.commit()
+        [line] = now_screen.decide_rows(self.connection, NOW)
+        self.assertEqual((line["what"], line["detail"]), ("2 to decide today", "2 of 2 ideas wait on Decide"))
+        work = now_screen.work_rows(self.connection, NOW)
+        listed = now_screen.needs(now_screen.decide_rows(self.connection, NOW), work=work, live=set(), today=NOW[:10],
+                                  lanes=[], briefs=[])
+        self.assertEqual([row["id"] for row in listed if row["id"] == "decide-ideas"], ["decide-ideas"])

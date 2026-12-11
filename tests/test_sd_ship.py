@@ -2475,7 +2475,102 @@ roles:
         self.assertEqual(caught.exception.workflow["blocker"]["code"], "bot_review_pending")
         self.assertNotEqual(self.remote.pull(1).state, "MERGED")
         self.double.review_payload["reviews"].append(
-            {**review, "user": {"login": "linter[bot]", "type": "Bot"}, "commit_id": head})
+            {**review, "user": {"login": "linter[bot]", "type": "Bot"}, "commit_id": head,
+             "submitted_at": "2026-09-19T20:01:00Z"})
+        # sd:12420: scanner reviewed before linter, out of turn, so the merge waits on scanner again. A retry
+        # alone never asks for that review, so the hold is the operator's, and names the re-request.
+        with patch.object(ship.time, "sleep"), self.assertRaisesRegex(
+                ship.Refusal, r"scanner\[bot\] reviewed .* before linter\[bot\]") as caught:
+            self.merge()
+        workflow = caught.exception.workflow
+        self.assertEqual((workflow["blocker"]["code"], workflow["state"]), ("bot_review_out_of_turn", "operator_decision"))
+        self.assertIn("Re-request scanner[bot]", caught.exception.workflow["next_action"])
+        self.assertNotEqual(self.remote.pull(1).state, "MERGED")
+        self.double.review_payload["reviews"].append(
+            {**review, "user": {"login": "scanner[bot]", "type": "Bot"}, "commit_id": head,
+             "submitted_at": "2026-09-19T20:02:00Z"})
+        with patch.object(ship.time, "sleep"):
+            self.assertEqual(self.merge()["phase"], "merged")
+
+    def test_an_out_of_turn_copilot_review_is_requested_again(self):
+        """sd:12420 review. With Copilot in review.bot_order, a Copilot review of the head given before the
+        bot it follows is no turn: an explicit prepare asks Copilot again, once, instead of recording it as
+        done; once Copilot reviews in turn, a prepare asks nothing more."""
+        copilot = "copilot-pull-request-reviewer[bot]"
+        set_declaration(self.connection, str(self.operator), "policy",
+                        {"review": {"bot_order": ["linter[bot]", copilot]}})
+        self.prepare("--copilot-review", "request")
+        self.assertEqual(len(self.double.copilot_requests), 1)
+        head = _git(self.root, "rev-parse", "HEAD")
+        review = {"state": "COMMENTED", "body": "", "commit_id": head}
+        self.double.review_payload["reviews"] = [
+            {**review, "user": {"login": copilot, "type": "Bot"}, "submitted_at": "2026-09-19T19:00:00Z"},
+            {**review, "user": {"login": "linter[bot]", "type": "Bot"}, "submitted_at": "2026-09-19T20:00:00Z"}]
+        self.double.copilot_pending.clear()  # GitHub drops the request once Copilot reviewed
+        again = self.prepare("--copilot-review", "request")
+        self.assertEqual(again["copilot_review"]["decision"], "recovered")
+        self.assertEqual(len(self.double.copilot_requests), 2)
+        # The replacement is requested and not yet given: a retried prepare, under either login GitHub may
+        # name Copilot by, buys no third review, and the merge waits, retryable, instead of asking the
+        # operator to request once more.
+        for login in (copilot, "Copilot"):
+            with self.subTest(login=login):
+                self.double.copilot_requested_login = login
+                retried = self.prepare("--copilot-review", "request")
+                self.assertEqual(retried["copilot_review"]["decision"], "already_recorded")
+                self.assertEqual(retried["copilot_review"]["status"], "pending")
+                self.assertEqual(len(self.double.copilot_requests), 2)
+                with patch.object(ship.time, "sleep"), self.assertRaises(ship.Refusal) as caught:
+                    self.merge()
+                workflow = caught.exception.workflow
+                self.assertEqual((workflow["blocker"]["code"], workflow["state"]),
+                                 ("bot_review_pending", "retryable_failure"))
+        self.double.copilot_pending.clear()
+        self.double.review_payload["reviews"].append(
+            {**review, "user": {"login": copilot, "type": "Bot"}, "submitted_at": "2026-09-19T21:00:00Z"})
+        self.assertEqual(self.prepare("--copilot-review", "request")["copilot_review"]["decision"],
+                         "already_recorded")
+        self.assertEqual(len(self.double.copilot_requests), 2)
+        with patch.object(ship.time, "sleep"):
+            self.assertEqual(self.merge()["phase"], "merged")
+
+    def test_an_out_of_turn_bot_with_a_review_requested_waits(self):
+        """sd:12420 review. A bot that reviewed out of turn and is a requested reviewer of the pull has its
+        replacement asked for: the hold waits, retryable. One GitHub names no request for, or a pull of an
+        odd shape, stays the operator's re-request; a login matches whole and case-folded."""
+        policy = ship.sd_lib.sibling("sd_repo_policy", "sd_repo_policy.py")
+        head, order = "a" * 40, ["linter[bot]", "scanner[bot]"]
+        reviews = [{"user": {"login": login}, "state": "COMMENTED", "commit_id": head, "submitted_at": when}
+                   for login, when in (("scanner[bot]", "2026-09-19T19:00:00Z"),
+                                       ("linter[bot]", "2026-09-19T20:00:00Z"))]
+        for pull, code in (({"requested_reviewers": [{"login": "Scanner[bot]"}]}, "bot_review_pending"),
+                           ({"requested_reviewers": [None, "junk", {"login": 7}, {"login": "scanner"}]},
+                            "bot_review_out_of_turn"),
+                           ({"requested_reviewers": "scanner[bot]"}, "bot_review_out_of_turn"),
+                           ({}, "bot_review_out_of_turn")):
+            with self.subTest(pull=pull), self.assertRaises(ship.Refusal) as caught:
+                ship.bot_order_hold(policy, order, reviews, head, lambda pull=pull: pull)
+            self.assertEqual(caught.exception.workflow["blocker"]["code"], code)
+
+    def test_a_human_approval_before_the_last_bot_holds_the_merge(self):
+        """sd:12420. Under review.bot_order, review.human counts only approvals submitted after the last
+        bot's review of the head: one given before the bots reviewed holds the merge."""
+        set_declaration(self.connection, str(self.operator), "policy",
+                        {"review": {"bot_order": ["linter[bot]"], "human": 1}})
+        self.prepare()
+        head = _git(self.root, "rev-parse", "HEAD")
+        review = {"state": "APPROVED", "body": "", "commit_id": head}
+        self.double.review_payload["reviews"] = [
+            {**review, "user": {"login": "reviewer-a", "type": "User"}, "submitted_at": "2026-09-19T19:00:00Z"},
+            {**review, "state": "COMMENTED", "user": {"login": "linter[bot]", "type": "Bot"},
+             "submitted_at": "2026-09-19T20:00:00Z"}]
+        with patch.object(ship.time, "sleep"), self.assertRaisesRegex(
+                ship.Refusal, r"0 approve it after linter\[bot\]") as caught:
+            self.merge()
+        self.assertEqual(caught.exception.workflow["blocker"]["code"], "approval_required")
+        self.assertNotEqual(self.remote.pull(1).state, "MERGED")
+        self.double.review_payload["reviews"].append(
+            {**review, "user": {"login": "reviewer-a", "type": "User"}, "submitted_at": "2026-09-19T20:05:00Z"})
         with patch.object(ship.time, "sleep"):
             self.assertEqual(self.merge()["phase"], "merged")
 
@@ -4790,6 +4885,20 @@ roles:
         self.assertEqual(ship.parser().parse_args(["prepare", "--item", "4", "--deliver"]).closes, [])
         lane = ship.parser().parse_args(["lane", "enqueue", "--item", "4", "--item", "5", "--title", "t", "--body-file", "b"])
         self.assertEqual(lane.items, [4, 5])
+
+    def test_a_review_pass_records_the_closing_set_it_reviewed(self):
+        """sd:13131: the receipt keeps only its newest closing set, so each pass records its own, and
+        `reads.review_costs` charges a co-delivered item for the passes it received."""
+        self.task_item("task")
+        batched = self.closes_items()
+        body = self.directory / "body.md"
+        body.write_text("Three fixes in one change.\n")
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.unanswered("--deliver", "--title", "One change", "--body-file", str(body),
+                            *self.also(*batched)).prepare()
+        passes = self.operation().state["passes"]
+        self.assertTrue(passes)
+        self.assertEqual([each.get("closing") for each in passes], [list(batched)] * len(passes))
 
     def test_a_merge_closes_every_item_its_enqueue_named(self):
         """sd:3704, operator ruling 2026-10-13. A consumer repo's PR #366 and
@@ -7981,6 +8090,67 @@ roles:
             self.assertEqual(self.prepare()["review_skipped"], "lead-review")
         self.assertEqual(self.operation().state["review_skipped"]["recorded_at"], state["review_skipped"]["recorded_at"],
                          "the gate ran twice at one head")
+
+    def lens_review(self) -> str:
+        done = subprocess.run([sys.executable, str(ROOT / "bin/sd-review"), "--scope", "branch", "--json",
+                               "--lens", "research-brief"], cwd=self.root, capture_output=True, text=True,
+                              timeout=300, check=False, env=clean_environment(
+                                  HOME=os.environ["HOME"], XDG_CONFIG_HOME=os.environ["XDG_CONFIG_HOME"]))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return done.stderr
+
+    def test_a_lens_review_is_never_the_lane_s_review_and_names_the_plain_pass(self):
+        """sd:13072, after three review rounds: a lens reads a change as an argument, so its pass is no
+        code review for any reader of the lead record, markdown included (a guide or a spec steers agents).
+        It is not recorded; `sd-review` says so and names the plain pass the lane reuses."""
+        calls = self.tiered_branch({"brief.md": "A claim.\n"}, policy='{"docs_skip": []}')
+        for more in ({}, {"AGENTS.md": "Do this.\n", "src.py": "value = 2\n"}):
+            with self.subTest(more=sorted(more)):
+                for name, text in more.items():
+                    (self.root / name).write_text(text)
+                    _git(self.root, "add", name)
+                if more:
+                    _git(self.root, "commit", "-q", "-m", "more\n\nAuthored-with: human")
+                said = self.lens_review()
+                self.assertIsNone(self.lead_record(), "a lens pass was recorded as the lead's review")
+                self.assertIn("sd-review: the research-brief lens pass is not recorded for lane prepare", said)
+                self.assertIn("`sd-review --scope branch`", said)
+        calls.unlink()
+        self.assert_full_review(calls, "none recorded for tiered")
+
+    def test_a_plain_pass_after_a_lens_pass_is_what_the_lane_reuses(self):
+        """sd:13072: the research lead's second, plain pass saves the lane round the lens pass could not."""
+        calls = self.tiered_branch({"brief.md": "A claim.\n"}, policy='{"docs_skip": []}')
+        self.lens_review()
+        self.assertEqual(self.lead_review()["status"], "clean")
+        self.assertNotIn("lens", self.lead_record())
+        calls.unlink()
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            result = self.prepare()
+        self.assertEqual(result["review_skipped"], "lead-review", said.getvalue())
+        self.assertFalse(calls.exists(), "a reader was called for a head the lead's plain pass covers")
+
+    def test_a_lens_pass_covers_no_branch_and_no_chain_passes_through_one(self):
+        """Review of sd:13072: `covers_from` names no base for a lens pass, so a plain verify round after a
+        lensed report chains to nothing and is not recorded as a review of the whole branch."""
+        review = ship.sd_lib.sibling("sd_review_lead_record", "sd-review")
+        parse = review.build_parser().parse_args
+        lens, base, head = parse(["--scope", "branch", "--lens", "research-brief"]), "b" * 40, "h" * 40
+        verify = parse(["--scope", "branch", "--verify-report", "prior.json", "--base", head])
+        for paths in (("brief.md",), ("brief.md", "src.py"), ("AGENTS.md",), ()):
+            with self.subTest(paths=paths):
+                lensed = review.covers_from(review.Subject("branch", base, head, paths, 1, ""), lens, None, {})
+                self.assertIsNone(lensed)
+                prior = {"covers_from": lensed, "binding": {}, "lens": "research-brief"}
+                self.assertIsNone(review.covers_from(review.Subject("branch", head, "n" * 40, ("brief.md",), 1, ""),
+                                                     verify, prior, {}))
+        plain = {"covers_from": base, "binding": {}, "lens": None}  # the chain a build's rounds make stands
+        self.assertEqual(review.covers_from(review.Subject("branch", head, "n" * 40, ("brief.md",), 1, ""),
+                                            verify, plain, {}), base)
+        # A report that claims a base under a lens (an older tool's, a hand edit) is no link either.
+        forged = {"covers_from": base, "binding": {}, "lens": "research-brief"}
+        self.assertIsNone(review.covers_from(review.Subject("branch", head, "n" * 40, ("brief.md",), 1, ""),
+                                             verify, forged, {}))
 
     def test_a_clean_catch_up_merge_after_the_lead_review_is_carried(self):
         calls = self.lead_reviewed_branch()

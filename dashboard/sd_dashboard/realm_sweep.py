@@ -82,9 +82,9 @@ REPO = DASHBOARD.parent
 #: The sweep settings (sd:5109) and what each holds, as Settings lists them. `REQUIRED` must hold a value; a source left
 #: unset is skipped and named under the brief's Gaps.
 SETTINGS = {
-    "sweep.personal.mail_query": "The Personal sweep's Gmail search. Leave out the HOA aliases: the HOA sweep reads them.",
+    "sweep.personal.mail_query": "The Personal sweep's Gmail search. Leave out the HOA aliases (-to:, -from:): the HOA sweep reads them, and the sent-mail read keeps those exclusions.",
     "sweep.personal.drive_exclude": "Shared Drives the Personal sweep skips, comma-separated: the HOA Drives.",
-    "sweep.work.mail_query": "The Work sweep's Gmail search.",
+    "sweep.work.mail_query": "The Work sweep's Gmail search. The sent-mail read keeps the terms it leaves out (-term).",
     "sweep.work.drive_exclude": "Shared Drives the Work sweep skips, comma-separated.",
     "sweep.work.notion_scope": "The Notion teamspaces or pages the Work sweep searches. Unset skips Notion.",
     "sweep.work.jira_scope": "The Jira projects the Work sweep searches, as JQL such as project in (ABC). Unset skips Jira.",
@@ -182,6 +182,10 @@ Followups. For each action the operator owns, keep one sd item:
   whole asks (a Drive file, a Notion page, a Jira ticket assigned, a review request), add `@` and its modified time
   (`<file id>@2026-10-18T09:00:00Z`). A second action in that same message or comment adds `.2`, `.3`. A refusal
   that names an existing item means this one occurrence is filed already: leave it.
+- A reply the operator waits on from someone else, from the Mail step's sent mail (the operator asked, and the other
+  side has not answered), is a followup they owe the operator. File it the same way, the id the operator's message
+  that asked; Decide lists it under Others owe me (sd:11218):
+  `{wait} --priority 3 --ref {realm}-sweep:gmail-<id> "<title>"`
 
 Drafts. For each reply the operator owes, save one Gmail draft in {account} with draft_gmail_message, in the
 thread it answers. Search `in:drafts` first and skip a reply a draft already gives; a thread with a draft for
@@ -201,15 +205,72 @@ example `READ: mail, drive`); leave out every source you skipped or read only in
 or `RESULT: failed, <step>: <reason>` when a step could not finish. A source that could not be read is a gap in the
 brief, not a failure.
 """
+#: How far back each Mail step reads the operator's sent mail for a reply they wait on (review of build/sd-3311): a
+#: request older than this that nobody answered is not found; one filed already is refused by its ref.
+WAIT_DAYS = 14
+#: The sent-mail read both Mail steps share, so the wait rule has a source it reads (review of build/sd-3311).
+#: `<sent>` is `sent_query`'s search: the realm's exclusions, never its whole mail_query (round 4).
+SENT = ("Then search Gmail with `<sent>` and read each thread whose last message is the operator's\n"
+        "and asks someone else for something: the reply the operator waits on.\n")
+#: What the Mail step says when mail_query's exclusions did not read: no sent mail, named as a gap.
+NO_SENT = ("Read no sent mail this run: mail_query's exclusions did not read, so a sent search could reach mail this\n"
+           "sweep must leave out. Say so under Gaps.\n")
+
+
+def sent_query(mail_query: str | None) -> str | None:
+    """The Gmail search for the operator's sent mail of the last `WAIT_DAYS` days, or None when `mail_query` does not
+    split (rounds 3 and 4 of build/sd-3311).
+
+    It keeps every top-level term the query leaves out (`-term`, `NOT term`; a quoted or bracketed one whole), so the
+    Personal run still leaves the HOA aliases to the HOA sweep, and drops every other term: joined whole, a query that
+    says `in:inbox` met `in:sent` and matched nothing. An open quote or bracket, a line break or a backtick gives None:
+    the exclusions are not known, and the run reads no sent mail rather than too much.
+    """
+    base = f"in:sent newer_than:{WAIT_DAYS}d"
+    text = (mail_query or "").strip()
+    if any(mark in text for mark in "\n\r`"):
+        return None
+    terms, term, depth, quoted = [], "", 0, False
+    for char in text:
+        if char == '"':
+            quoted = not quoted
+        elif not quoted and char in "({":
+            depth += 1
+        elif not quoted and char in ")}":
+            depth -= 1
+            if depth < 0:
+                return None
+        if char.isspace() and not quoted and depth == 0:
+            if term:
+                terms.append(term)
+            term = ""
+        else:
+            term += char
+    if quoted or depth:
+        return None
+    if term:
+        terms.append(term)
+    left_out = []
+    for index, term in enumerate(terms):
+        after = terms[index + 1] if index + 1 < len(terms) else ""
+        if term == "NOT" and after and not after.startswith("-") and after != "NOT":
+            left_out.append(f"-{after}")
+        elif term.startswith("-") and len(term) > 1:
+            left_out.append(term)
+    return " ".join([base, *left_out])
+
+
 STEPS = {
     "personal": """Mail. Search Gmail with mail_query and `after:` its Since date. Read the threads that ask the
 operator for something, change a commitment, or carry a deadline.
+""" + SENT + """
 
 Drive. Search Drive for files in the account's My Drive modified after its Since time. Skip the shared Drives that
 drive_exclude names; the HOA sweep owns them.
 """,
     "work": """Mail. Search Gmail with mail_query and `after:` its Since date. Read the threads that ask the
 operator for something, change a commitment, or carry a deadline.
+""" + SENT + """
 
 Drive. Search Drive for files modified after its Since time, in My Drive and the shared Drives, except those
 drive_exclude names.
@@ -290,6 +351,20 @@ def adder(realm: str, followups: str) -> str:
     """The realm's `sd task add`. sd takes `--ref` on a task or followup only, so Personal files a followup with no
     repository, which is what puts a row in Personal; a `--kind personal` add refused every ref (sd:5096 review)."""
     return "sd task add --kind followup --no-repo" if realm == "personal" else f"sd task add --belongs-to {followups}"
+
+
+def waiter(realm: str, followups: str) -> str:
+    """The realm's add for a reply the operator waits on (sd:11218): a followup marked `--owed-by others`. Its prefix is
+    `adder`'s, so the allowlist's one add rule covers it. A nudge about it drafts in the account of the sweep its
+    `<realm>-sweep:` ref names (`email_draft._swept_by`), never one inferred from where it was filed. `--area` goes
+    only with a built-in area (`workflow.AREAS`): any other needs a `dashboard.realms` line the sweep does not require,
+    and `sd task add` refused the whole add without one (review of build/sd-3481)."""
+    from sd_db.workflow import AREAS
+
+    add = adder(realm, followups)
+    kind = "" if realm == "personal" else " --kind followup"
+    area = f" --area {realm}" if realm in AREAS else ""
+    return f"{add}{kind}{area} --owed-by others"
 
 
 def allowed_tools(realm: str, folder: Path, followups: str = "") -> list[str]:
@@ -513,8 +588,9 @@ def sweep(realm: str, state: Path, out, err, lock: int) -> int:
         # An unset drive_exclude excludes nothing: "not configured" would read as "skip Drive".
         filters="\n".join(f"- {name}: {value or ('none' if name == 'drive_exclude' else 'not configured')}"
                           for name, value in found.items() if name != "followups_repo"),
-        steps=STEPS[realm],
-        add=adder(realm, found.get("followups_repo") or ""))
+        steps=STEPS[realm].replace(SENT, SENT.replace("<sent>", sent) if (sent := sent_query(found.get("mail_query")))
+                                   else NO_SENT),
+        add=adder(realm, found.get("followups_repo") or ""), wait=waiter(realm, found.get("followups_repo") or ""))
     argv = claude_argv(claude_binary(), realm, prompt, os.environ.get("WORKSPACE_MCP_URL", "http://127.0.0.1:8083/mcp"),
                        allowed_tools(realm, folder, found.get("followups_repo") or ""))
     with log.open("a", encoding="utf-8") as logged:

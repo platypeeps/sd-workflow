@@ -3320,9 +3320,10 @@ class Supervisor:
                                (self.lead, CONFLICT_FIX + "%")).fetchone()[0]
         # Marked by the refusing enqueue child, not the head: a fix that leaves the head as it was is one more
         # attempt, and a head-keyed mark let it pass the bound forever (sd:12837). A replay of this enqueue holds
-        # the same child, so its note, already counted, does not count twice.
+        # the same child, so its note, already counted, does not count twice. A note whose answer was lost
+        # (`unknown`) passed the bound before it was sent: `once` asks the hub, as `precheck_fix` does (sd:13128).
         mark = f"conflict:{(self.last or {}).get('pid')}"
-        if mark not in self.marks and done >= build.CONFLICT_REBUILDS:
+        if mark not in self.marks and mark not in self.unknown and done >= build.CONFLICT_REBUILDS:
             return self.finish("blocked", f"sd-ship lane enqueue refused after {done} conflict fix rounds: {reason}")
         self.once(mark, lambda: add_note(
             self.db, self.lead, "comment",

@@ -745,6 +745,19 @@ class Claim(Case):
         self.assertIn("joined, low risk", self.notes(same[1])[0])
         self.assertIn("left out, it names lib/example/thing.py, already in the bundle of 3", self.notes(same[3])[0])
 
+    def test_a_low_item_keeps_apart_from_normal_work_on_its_file(self):
+        """sd:12799: only low items group on one file (sd:12703); a low item naming a file a normal member
+        changes stops the bundle, as before #2192. A normal item after a low one keeps the normal rule."""
+        body = {"Summary": "Change `lib/example/thing.py`."}
+        normal = create_item(self.db, kind="task", title="Build me", repo=A, status="ready", priority=2,
+                             fields={"risk": "normal"}, body=body)
+        low = create_item(self.db, kind="task", title="Build me", repo=A, status="ready", priority=2,
+                          fields={"risk": "low"}, body=body)
+        plan = build.bundle_plan(self.db, [normal, low])
+        self.assertEqual([joined for _, joined, _ in plan], [True, False], "normal then low on one file")
+        self.assertIn("lib/example/thing.py", plan[1][2])
+        self.assertEqual(build.bundled(self.db, [low, normal]), 2, "normal items keep their rule")
+
     def test_an_area_with_high_blocking_history_caps_the_bundle_at_three(self):
         """sd:11326: an area that averaged over 0.5 blocking rounds per item caps its bundle at sd.bundle_max;
         an area at or below it bundles up to sd.bundle_max_low; an area with no history is no evidence."""
