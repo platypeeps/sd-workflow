@@ -829,16 +829,20 @@ class TheCheckpointRows(PruneCase):
         pending = self.receipt("ship:pending", days=60, **merged, item=open_, deliver=True, branch="b-pending")
         closes = self.receipt("ship:closes", days=60, **merged, item=done, deliver=True,
                               closing={"items": [done, open_]})
-        legacy = self.receipt("ship:legacy", days=60, **merged, item=done, deliver=True,
+        self.receipt("ship:legacy", days=60, **merged, item=done, deliver=True,
                               title=f"fix: two (sd:{done}, sd:{open_})")
         gone = self.receipt("ship:gone", days=60, **merged, item=done + 1000, deliver=True)
         self.receipt("ship:settled", days=60, **merged, item=done, deliver=True, closing={"items": [done]},
                      title=f"fix: one (sd:{done})")
         self.receipt("ship:undelivered", days=60, **merged, item=open_, deliver=False)
-        self.assertEqual(self.compact(), 2)
-        self.assertEqual([self.ids(key) for key in ("ship:pending", "ship:closes", "ship:legacy", "ship:gone")],
-                         [[pending], [closes], [legacy], [gone]])
-        self.assertEqual(self.ids("ship:settled") + self.ids("ship:undelivered"), [])
+        mid_publish = self.receipt("ship:mid", days=60, **merged, item=done, deliver=True,
+                                   pending={"closing": {"items": [open_]}})
+        # Clean break 2 (sd:12176): a title names no close, so a receipt with no closing set (migration 059
+        # gave each stored one an empty set) waits on its delivered item alone; a pending set still counts.
+        self.assertEqual(self.compact(), 3)
+        self.assertEqual([self.ids(key) for key in ("ship:pending", "ship:closes", "ship:gone", "ship:mid")],
+                         [[pending], [closes], [gone], [mid_publish]])
+        self.assertEqual(self.ids("ship:settled") + self.ids("ship:undelivered") + self.ids("ship:legacy"), [])
         self.assertEqual(ship.for_item(self.db, "example/repo", open_, "b-pending")[1], pending)
 
     def test_a_kept_key_and_a_lookalike_keep_every_row(self):

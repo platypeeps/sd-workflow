@@ -1663,11 +1663,9 @@ class Ship(SharedReview):
         passes and the repository's word is resolved once, from the latest
         pass that could read it (`copilot_repository_now`).
 
-        A pass from before the `repository` key reads as a repository that
-        did not say, capped by the verdict of its day
-        (`copilot_ceiling_before_the_repository_key`): it contributes its tier
-        only when that verdict was `True`, and it never speaks for the
-        repository, because it cannot.
+        A pass from before the `repository` key (sd:1328) contributes no tier
+        and never speaks for the repository, because it cannot (clean break 2,
+        sd:12176).
         """
         return Ship.copilot_tiers_selected(passes, Ship.copilot_repository_now(passes))
 
@@ -1694,16 +1692,15 @@ class Ship(SharedReview):
         """The tier and reviewer count a retained pass is evidence of.
 
         `None` when it is evidence of nothing: a report with no usable route,
-        or one written before the `repository` key whose verdict of the day
-        was not a grant.
+        or one written before the `repository` key (sd:1328), which cannot say
+        what the repository's file said (clean break 2, sd:12176).
         """
         route = (review_pass.get("report") or {}).get("route") or {}
         tier, depth = route.get("tier"), route.get("depth")
         if not isinstance(tier, str) or type(depth) is not int:
             return None
         copilot = Ship.copilot_record(review_pass)
-        if ("repository" not in copilot
-                and not Ship.copilot_ceiling_before_the_repository_key(copilot)):
+        if "repository" not in copilot:
             return None
         return tier, depth
 
@@ -1730,23 +1727,6 @@ class Ship(SharedReview):
                 raise Refusal("retained review report carries a malformed Copilot policy")
             said = repository
         return said
-
-    @staticmethod
-    def copilot_ceiling_before_the_repository_key(copilot: dict) -> bool:
-        """Compatibility floor for reports written before
-        `remote_reviews.copilot` carried `repository` (sd:1328).
-
-        Such a report cannot say what the repository's file said, and its
-        `automatic` verdict folded that in: a recorded `false` may be a
-        repository that opted out of paid review. So the verdict of its day
-        is a ceiling the current policy may only subtract from -- `false`
-        stays `false` under any setting, `true` still yields to `never`, and
-        a missing verdict grants nothing, because a grant a missing field can
-        produce is not a grant. Delete this, and the `repository not in`
-        branch of `copilot_pass_tier`, once no retained report predates the
-        key.
-        """
-        return copilot.get("automatic") is True
 
     def persist_copilot_direction(self) -> None:
         """Record the operator's explicit direction before any step that can fail.
@@ -3055,19 +3035,14 @@ class Ship(SharedReview):
         return sd_ship_body.items_closed(named, self.args.item, deliver)
 
     def co_delivered(self) -> tuple[int, ...]:
-        """The closing set prepare stored with its head (sd:3704).
+        """The closing set prepare stored with its head (sd:3704); none without one.
 
-        A receipt prepared before sd:3704 has none and keeps the title's ids,
-        the rule it was sent under (sd:3014); `check_closing` lets it merge only
-        from `merge_dispatch`. Its body `Closes:` items are not read: every such
-        body had merged when the line went (sd:3704).
+        A title names no close: a receipt with no set closes nothing, and
+        `check_closing` refuses its merge (clean break 2, sd:12176).
         """
         if self.args.no_item:
             return ()
-        stored = self.claimed("closing")
-        if stored is not None:
-            return tuple(stored["items"])
-        return self.closing(sd_ship_body.title_ids(self.state.get("title") or ""), bool(self.claimed("deliver")))
+        return tuple((self.claimed("closing") or {}).get("items") or ())
 
     def check_closes(self, named: tuple[int, ...], deliver: bool) -> None:
         """Refuse a co-delivered item the merge could not close, before anything is published (`sd_ship_body.refuse_unclosable`)."""
@@ -3097,23 +3072,18 @@ class Ship(SharedReview):
     def check_closing(self, head: str) -> None:
         """Refuse a merge whose stored closing set was not read at `head` (sd:3704).
 
-        A receipt with no set was prepared before sd:3704; it merges only from
-        `merge_dispatch`, which prepare routes to reconcile and cannot
-        refresh. Either way the items are checked again, as prepare did.
+        A receipt with no set refuses too, at any phase: migration 059 gave
+        each stored one an empty set read at no head (clean break 2, sd:12176).
+        The items are checked again, as prepare did.
         """
         if self.args.no_item:
             return
         stored = self.state.get("closing")
-        if (stored is None and self.state.get("phase") != "merge_dispatch") or (
-                stored is not None and stored.get("head") != head):
+        if stored is None or stored.get("head") != head:
             raise Refusal(f"the closing set this receipt holds was not read at {head}; prepare again to read it",
                           code="closing_set_stale", boundary="input", state="retryable_failure",
                           next_action="Run sd-ship prepare again at this head, then merge.")
-        deliver = bool(self.state.get("deliver"))
-        # Under the old rule an associate-only title named context only (sd:3365).
-        named = (tuple(stored["items"]) if stored is not None
-                 else sd_ship_body.title_ids(self.state.get("title") or "") if deliver else ())
-        self.check_closes(named, deliver)
+        self.check_closes(tuple(stored["items"]), bool(self.state.get("deliver")))
 
     def refuse_unbound_closing(self, head: str, commit: str) -> None:
         """Refuse to deliver or close at `commit` when the published closing set was read at another head.

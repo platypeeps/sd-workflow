@@ -821,6 +821,20 @@ class ReviewCosts(unittest.TestCase):
         found = reads.review_costs(self.db, [item])[item]
         self.assertEqual((found["lane"], found["lane_blocking"], found["rounds"]), (5, 2, 5))
 
+    def test_lane_rounds_count_for_the_receipts_own_item_alone(self):
+        """Review of sd:12987: a receipt keeps its newest closing sets and a pass records none, so no set says
+        which passes an item beside the first received. A member a later prepare added is charged nothing for
+        the blocking passes before it joined, whichever set names it."""
+        lead, other = (create_item(self.db, kind="task", title=title, repo="/example/repo", status="done")
+                       for title in ("Lead", "Joined later"))
+        record_state(self.db, "checkpoint", key="ship:bundle", body={
+            "item": lead, "branch": "build/sd-1", "protocol": 1,
+            "passes": [{"head": "a", "report": {"status": "blocking"}}] * 2 + [{"head": "b"}],
+            "closing": {"head": "b", "items": [other]}, "pending": {"closing": {"head": "b", "items": [other]}}})
+        found = reads.review_costs(self.db, [lead, other])
+        self.assertNotIn(other, found)
+        self.assertEqual((found[lead]["lane"], found[lead]["lane_blocking"]), (3, 2))
+
 
 class TheReviewGeneration(unittest.TestCase):
     """The queue page's review generation lives in `reads`, not `ship`:

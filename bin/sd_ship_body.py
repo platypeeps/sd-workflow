@@ -575,9 +575,8 @@ def title_ids(title: str) -> tuple[int, ...]:
 def items_closed(named, item: int, deliver: bool) -> tuple[int, ...]:
     """The items a merge closes beside `item`: each of `named`, in order, without repeats.
 
-    `named` is each item prepare's later `--item` names (sd:3704); a receipt
-    prepared before that passes its title's ids, the rule it was sent under
-    (sd:3014). An associate-only claim closes nothing (sd:3365).
+    `named` is each item prepare's later `--item` names (sd:3704). An
+    associate-only claim closes nothing (sd:3365).
     """
     if not deliver:
         return ()
@@ -585,7 +584,8 @@ def items_closed(named, item: int, deliver: bool) -> tuple[int, ...]:
 
 
 def refuse_teammate_held(connection, items) -> None:
-    """Refuse delivering any of `items` while an open teammate run holds it (pack sd:7221).
+    """Refuse delivering any of `items` while an open teammate run holds it (pack sd:7221), or while the
+    delivery leaves out an open design one's teammate run took as a ride (`teammate.design_left`).
 
     A lead's in-session builder may still write its branch, and it beats
     only at commits and reports, so no silence proves it stopped: the lead's
@@ -602,6 +602,10 @@ def refuse_teammate_held(connection, items) -> None:
                           code="teammate_held", boundary="input", state="operator_decision",
                           next_action=f"Once its builder stops, end the run with `sd builds beat {number} "
                                       "--end`, then deliver.")
+    left = teammate.design_left(connection, items)
+    if left:  # a design its run took as a ride ships with the code (review of build/sd-3449)
+        raise Refusal(left, code="teammate_design_left", boundary="input", state="operator_decision",
+                      next_action="Deliver the design with the code, or rule on it, then deliver.")
 
 
 def refuse_other_branch(item: int, recorded: str | None, branch: str) -> None:

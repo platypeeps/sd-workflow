@@ -3093,8 +3093,8 @@ def bundle_plan(connection, items: list[int], riders: Collection[int] = ()) -> l
     """Which of `items`, in order, one bundle takes, and why: `(item, joined, why)` up to and with the first item
     left out (sd:11326). The bundle takes `bundle_max` slots, a mechanical item half of one (sd:8992), and
     `bundle_max_low` while every member reads low risk (`risk`). Low items whose named files (`named_files`)
-    overlap group into one bundle of at most `SAME_FILE_MAX` members; a low item's overlap past that, or on a
-    `MIGRATIONS` file, stops it (sd:12703). An item naming `STATE_CODE`
+    overlap group into one bundle of at most `SAME_FILE_MAX` members; a low item's overlap past that, on a
+    `MIGRATIONS` file, or with a normal member's files, stops it (sd:12703, sd:12799). An item naming `STATE_CODE`
     builds alone (sd:12662). `riders`, the design rides that join it whatever its size, take no slot but
     are members all the same: one that reads normal keeps the bundle at `bundle_max` (review of sd:11326).
 
@@ -3106,6 +3106,7 @@ def bundle_plan(connection, items: list[int], riders: Collection[int] = ()) -> l
     spent, all_low = 0.0, True
     plan: list[tuple[int, bool, str]] = []
     files: set[str] = set()
+    normal_files: set[str] = set()  # a normal member's files: no low item shares them (sd:12799)
     capped = ""  # why a member keeps the bundle at `bundle_max`
     grouped: list[str] = []  # the files two low members share: the bundle stays at `SAME_FILE_MAX` (sd:12703)
     alone = ""  # why the bundle's first item takes no other: it is state code (sd:12662)
@@ -3132,6 +3133,10 @@ def bundle_plan(connection, items: list[int], riders: Collection[int] = ()) -> l
             return plan
         if own:
             alone = f"sd:{item} names {', '.join(own[:3])}, state code that builds alone"
+        if plan and low and (overlap := _shared(named, normal_files)):
+            plan.append((item, False, f"it names {', '.join(overlap[:3])}, which normal-risk work in the "
+                         "bundle changes"))
+            return plan
         if plan and low and shared and (len(plan) >= SAME_FILE_MAX or state_code(set(shared), MIGRATIONS)):
             plan.append((item, False, f"it names {', '.join(shared[:3])}, already in the bundle"
                          + ("" if len(plan) < SAME_FILE_MAX else f" of {len(plan)}")))
@@ -3150,6 +3155,8 @@ def bundle_plan(connection, items: list[int], riders: Collection[int] = ()) -> l
         if not low and all_low and why:
             capped = f"sd:{item} reads normal risk, {why}"
         files |= named
+        if not low:
+            normal_files |= named
         all_low = all_low and low
         plan.append((item, True, f"{'low' if low else 'normal'} risk" + (f": {why}" if why else "")))
     return plan
@@ -3498,6 +3505,41 @@ def names_path(text: str, path: str) -> bool:
     return re.search(rf"(?:(?<![\w./-])|(?<=(?<![\w.])\./)){re.escape(path)}(?![\w/-]|\.\w)", text) is not None
 
 
+#: Pending entries a repository's lane may hold before its fresh builds wait (sd:13237): a build that starts
+#: behind a longer queue goes stale there before its turn.
+LANE_PENDING_CAP = 6
+
+
+def crowded_lane(connection, repo: str) -> str:
+    """Why `repo`'s fresh builds wait for its lane to drain, or "": its lane holds more than `LANE_PENDING_CAP`
+    pending entries (sd:13237). A repository whose remote names no GitHub repository has no lane.
+
+    The reason names no count, so `note_once` writes it once, not once a tick as the count moves.
+    """
+    from .protection import github_slug  # noqa: PLC0415 -- protection imports more than a claim needs
+
+    probe = paths.keys(repo)  # the row is stored by its `~/` key; a caller may pass the expanded path
+    row = connection.execute(f"SELECT remote FROM repo WHERE path IN ({paths.placeholders(probe)})", probe).fetchone()
+    slug = github_slug(row["remote"] if row else None)
+    if slug is None:
+        return ""
+    repository = "/".join(slug).lower()
+    prefix = f"{reads.LANE_KEYS[0]}{repository}:"
+    pending = 0
+    for (body,) in connection.execute(
+            "SELECT body FROM state WHERE id IN (SELECT MAX(id) FROM state WHERE kind = 'checkpoint' "
+            "AND key >= ? AND key < ? GROUP BY key)", (prefix, prefix[:-1] + ";")):
+        try:
+            entry = json.loads(body)
+        except (TypeError, ValueError):
+            continue
+        pending += isinstance(entry, dict) and entry.get("status") == "pending"
+    if pending <= LANE_PENDING_CAP:
+        return ""
+    return (f"Build waits: the lane of {repository} has more than {LANE_PENDING_CAP} pending entries; it starts "
+            f"once the lane drains to {LANE_PENDING_CAP} (sd:13237)")
+
+
 def lane_holds(connection, rows: list) -> dict[int, str]:
     """Which fresh queued `rows` wait for a bundle of their repository in the lane, each with why (sd:11408).
 
@@ -3507,6 +3549,9 @@ def lane_holds(connection, rows: list) -> dict[int, str]:
     `policy.base` or main, sd:12894), or its area
     is a member's. A branch git cannot read holds nothing: a merged and deleted branch reads so too, and a
     wrong hold stalls the repository, where a missed one costs one conflict rebuild.
+
+    A non-urgent row also waits while its repository's lane holds more than `LANE_PENDING_CAP` pending
+    entries (`crowded_lane`, sd:13237).
 
     Only a run at `enqueued` holds: an unmanaged repository's draft pull request sits there too
     (`DRAFT_PULL` in `detail`) but never lands in our main, and a run at `checking` or `cleaning` has merged.
@@ -3521,10 +3566,16 @@ def lane_holds(connection, rows: list) -> dict[int, str]:
     lanes: dict[str, list] = {}
     pulls: dict[str, list[tuple[int, str]]] = {}
     entries = None
+    crowds: dict[str, str] = {}
     for row in rows:
         if "lead_fields" in row.keys() and _leads_beside(row):
             continue  # an urgent item never waits, the machine cap aside (sd:9700)
         repo = row["repo"]
+        if repo not in crowds:
+            crowds[repo] = crowded_lane(connection, repo)
+        if crowds[repo]:
+            held[row["id"]] = crowds[repo]
+            continue
         if repo not in pulls:
             entries = reads.lane_entries_by_item(connection) if entries is None else entries
             pulls[repo] = open_pulls(connection, repo, entries)

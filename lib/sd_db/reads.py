@@ -2117,6 +2117,8 @@ def review_costs(connection: sqlite3.Connection, items: Iterable[int] | None = N
             receipt = json.loads(body)
         except (TypeError, ValueError, RecursionError):
             continue
+        # The receipt's own item alone: it keeps its newest closing sets and a pass records none, so no set
+        # says which passes an item beside the first received (review of sd:12987). sd:13131 records one per pass.
         owner = receipt.get("item") if isinstance(receipt, dict) else None
         if type(owner) is not int or (wanted is not None and owner not in wanted):
             continue
