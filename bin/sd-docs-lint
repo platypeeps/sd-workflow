@@ -428,6 +428,40 @@ def check_body_lines(body: str, report: Report) -> None:
         report.fail("pull request body", f"line {at} is {length} characters (limit {sd_ship_body.LINE_LIMIT})")
 
 
+def check_enqueue_rules(root: pathlib.Path, title: str, body: str, report: Report) -> None:
+    """sd:12839: what `lane enqueue` would refuse in the title, the body and the branch commits.
+
+    The supervisor's own check (`sd_operations.enqueue_refusals`), against
+    the base the supervisor reads (`Supervisor.base`): `policy.base`, else
+    `origin/HEAD`, else `origin/main`. The lane's line, Conventional title
+    and attribution checks, then the leak guard. An unread policy fails:
+    unchecked is no pass.
+    """
+    import sd_operations
+    try:
+        declared = sd_lib.policy_base(root)
+    except sd_lib.ConfigError as error:
+        report.fail("enqueue", f"not checked: {error}")
+        return
+    base = (f"origin/{declared}" if declared else
+            sd_lib.git_output(["symbolic-ref", "--short", "refs/remotes/origin/HEAD"], root) or "origin/main")
+    for refusal in sd_operations.enqueue_refusals(root, base, "HEAD", title, body):
+        report.fail("enqueue", refusal)
+
+
+def check_pr_title_file(root: pathlib.Path, path: pathlib.Path, body: str, report: Report) -> bool:
+    """`check_enqueue_rules` with the title `--pr-title` names; False, said on stderr, when it does not read."""
+    try:
+        title = path.read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeDecodeError) as error:
+        print(f"error: cannot read --pr-title: {error}", file=sys.stderr)
+        return False
+    if "\n" in title:  # the supervisor blocks it (`Supervisor` title check), and a squash subject is one line
+        report.fail("enqueue", "the title holds more than one line; write it on one line")
+    check_enqueue_rules(root, title, body, report)
+    return True
+
+
 def check_pr_privacy(body: str | None, report: Report, repo: pathlib.Path | None = None,
                      measure: bool = True) -> None:
     """The body rule (sd:2999): a public pull request body matches no privacy pattern.
@@ -902,6 +936,12 @@ def main(argv: list[str] | None = None) -> int:
         help="PR body file; checked against the privacy-pattern file, since the body is public",
     )
     parser.add_argument(
+        "--pr-title",
+        type=pathlib.Path,
+        help="PR title file; with it, the title, the body and the branch commits "
+        "get the lane enqueue's own checks before a builder reports",
+    )
+    parser.add_argument(
         "--body-only",
         action="store_true",
         help="run the privacy rule, the one that reads --pr-body, and no tree rule; "
@@ -952,6 +992,8 @@ def main(argv: list[str] | None = None) -> int:
 
     report = run(root, args.work_dir, args.spec_dir, args.decisions_dir, body, args.body_only,
                  work_dir_named, history=not args.no_history)
+    if args.pr_title is not None and not check_pr_title_file(root, args.pr_title, body or "", report):
+        return 2
     if not args.body_only:
         check_prose(root, report)
     for note in report.notes:
