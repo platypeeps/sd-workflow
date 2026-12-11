@@ -3,7 +3,7 @@
 // A done, parked or scheduled idea or followup is Tasks' again (tasks_screen.on_decide), where Unpark reaches it.
 // Ideas: one card at a time, the oldest first, every idea kind (a vault plugin row by its base), a chip per sub-kind.
 // The card is the item formatted to read (item-view.js, the item page's renderer), from /api/tasks/<id>, and its age.
-// Keys p Promote (kind task, the edit route), k Park (parked, the edit route) and d Decline (status done, the status
+// Keys p Promote (kind task with a repository and an acceptance check, asked inline: sd:11219), k Park (parked, the edit route) and d Decline (status done, the status
 // route), each with Undo; a vault row moves by its stage, so its card offers none of the three: its page does. s Skip
 // moves past any card, writing nothing, so no idea hides the ones behind it.
 // An idea with a repository takes Promote → task instead (p too): it asks first and has no Undo, as no one edit undoes it.
@@ -25,7 +25,9 @@ addEventListener('DOMContentLoaded', () => {
   const vault = t => !!t.base;
   const byCreated = (a, b) => String(a.created || '').localeCompare(String(b.created || '')) || a.id - b.id;
   // Which tab lists a row is shell.onDecide, the one copy Tasks asks too.
-  const ideas = () => (ROWS || []).filter(t => S.onDecide(t, IDEAS) === 'ideas').sort(byCreated);
+  // An idea untouched 90 days (`stale`, tasks_screen.stale_idea) waits in Stale ideas, out of the queue (sd:11220).
+  const ideas = () => (ROWS || []).filter(t => S.onDecide(t, IDEAS) === 'ideas' && !t.stale).sort(byCreated);
+  const staleIdeas = () => (ROWS || []).filter(t => S.onDecide(t, IDEAS) === 'ideas' && t.stale && !t.gone).sort(byCreated);
   const shown = () => ideas().filter(t => !PICK || subKind(t) === PICK).sort((a, b) => (SKIPPED.get(a.id) || 0) - (SKIPPED.get(b.id) || 0));
   const followups = () => (ROWS || []).filter(t => S.onDecide(t, IDEAS) === 'followups');
   const overdue = t => !!t.due && dayOf(t.due) < today();
@@ -58,20 +60,37 @@ addEventListener('DOMContentLoaded', () => {
   const repeats = t => !!t.recurrence;
   const linked = t => !!t.repo_path;
   const closeOn = t => (t.allowed || []).includes('done') || 'its status cannot move to done';
+  // Promote asks the repository and the acceptance check inline (sd:11219), so the task it makes is build-ready: one edit
+  // writes kind task, the repository and the description with an "Acceptance criteria:" line, as the build brief's spec
+  // reads them (build_run.DRAFT). The description is the card's, read at the row's revision, so Promote waits on it.
+  let REPOS = null;
+  const cardBody = t => CARD && CARD.id === t.id && CARD.revision === t.revision && CARD.doc ? window.itemView.bodyText(CARD.doc.item.body) : undefined;
+  const bodyWhy = t => cardBody(t) === undefined ? `#${t.id}'s description is still being read` : cardBody(t) === null ? 'its description does not parse: open its page' : true;
+  const promoted = (text, check) => `${text ? `${text.replace(/\s+$/, '')}\n\n` : ''}Acceptance criteria:\n- ${check}`;
+  const promoteFields = o => {
+    const own = o.row.repo_path, list = [...(REPOS || [])];
+    if (own && !list.some(r => r.path === own)) list.push({ path: own, name: o.row.repo || own });
+    return [{ name: 'repo', label: 'Repository', required: true, value: own || '', help: 'The checkout the task is built in.',
+      options: [{ value: '', label: 'Pick a repository' }, ...list.map(r => ({ value: r.path, label: r.name || r.path }))] },
+    { name: 'check', label: 'Acceptance check', required: true, placeholder: 'a check and its result, such as make test passes',
+      help: 'One check whose result says the task is done; it joins the description.' }];
+  };
+  const promoteCli = (o, v) => `sd task edit ${o.row.id} --kind task --belongs-to ${S.shq(v.repo || '<repo>')} --body ${S.shq(promoted(cardBody(o.row) || '', v.check || '<check>'))}`;
+  const promoteRun = (o, v) => { const was = cardBody(o.row) || '';
+    return edit(o.row, { kind: 'task', repo: v.repo, body: promoted(was, v.check) }).then(leave(o.row, `Promoted to a task · ${o.label}`)).then(text => ({ text, was })); };
   C.register(
     // Every act here is one write, so none stops half done (last class pass of sd:11216). An idea may carry a repository
     // (sd:5142), and a move back to kind idea must clear it in the same edit (workflow.REPO_LESS_KINDS): no one edit
     // undoes that idea's Promote, so it takes Promote → task, which asks first and offers no Undo.
-    { id: 'idea.promote', on: 'idea', label: 'Promote', does: 'Makes the idea a task; Undo makes it an idea again.', key: 'p', risk: 'undo',
-      when: o => pieceWhy(o.row) !== true ? pieceWhy(o.row) : linked(o.row) ? 'it has a repository: Promote → task moves it' : true,
-      cli: o => `sd task edit ${o.row.id} --kind task`,
-      run: o => edit(o.row, { kind: 'task' }).then(leave(o.row, `Promoted to a task · ${o.label}`)),
-      undo: o => edit(o.row, { kind: 'idea' }).then(back(o.row)) },
-    { id: 'idea.promote-linked', on: 'idea', label: 'Promote → task', does: 'Makes this idea, which has a repository, a task in it.', key: 'p', risk: 'confirm', executes: true,
-      when: o => pieceWhy(o.row) !== true ? pieceWhy(o.row) : linked(o.row) || 'it has no repository: Promote moves it',
-      cli: o => `sd task edit ${o.row.id} --kind task`,
-      consequence: o => `Makes ${o.label} a task in ${o.row.repo || o.row.repo_path}. A task goes back to an idea only without its repository, so there is no Undo: the Kind field on its page moves it back and clears the repository.`,
-      run: o => edit(o.row, { kind: 'task' }).then(leave(o.row, `Promoted to a task · ${o.label}`)) },
+    { id: 'idea.promote', on: 'idea', label: 'Promote', does: 'Makes the idea a task with a repository and acceptance check; Undo reverts it.', key: 'p', risk: 'undo',
+      when: o => pieceWhy(o.row) !== true ? pieceWhy(o.row) : linked(o.row) ? 'it has a repository: Promote → task moves it' : bodyWhy(o.row),
+      fields: promoteFields, cli: promoteCli, run: promoteRun,
+      undo: (o, v) => edit(o.row, { kind: 'idea', repo: null, body: (v && v.was) || '' }).then(back(o.row)) },
+    { id: 'idea.promote-linked', on: 'idea', label: 'Promote → task', does: 'Makes this idea, which has a repository, a task with its acceptance check.', key: 'p', risk: 'confirm', executes: true,
+      when: o => pieceWhy(o.row) !== true ? pieceWhy(o.row) : !linked(o.row) ? 'it has no repository: Promote moves it' : bodyWhy(o.row),
+      fields: promoteFields, cli: promoteCli,
+      consequence: (o, v) => `Makes ${o.label} a task in ${(v && v.repo) || o.row.repo || o.row.repo_path}. A task goes back to an idea only without its repository, so there is no Undo: the Kind field on its page moves it back and clears the repository.`,
+      run: promoteRun },
     { id: 'idea.park', on: 'idea', label: 'Park', does: 'Parks the idea; Undo unparks it.', key: 'k', risk: 'undo',
       when: o => pieceWhy(o.row), cli: o => `sd task edit ${o.row.id} --park`,
       run: o => edit(o.row, { parked: true }).then(leave(o.row, `Parked · ${o.label}`)),
@@ -84,6 +103,13 @@ addEventListener('DOMContentLoaded', () => {
     // The card shows the oldest idea, and a vault row takes none of the three: Skip moves past any card, writing nothing.
     { id: 'idea.skip', on: 'idea', label: 'Skip', does: 'Shows the next idea; this one waits at the back of the queue.', key: 's', risk: 'safe', executes: true,
       cli: () => 'no sd verb: the page changes which idea it shows', run: o => { SKIPPED.set(o.row.id, ++turn); drawIdeas(); return `Skipped · ${o.label}`; } });
+
+  // Revive (sd:11220): a note is the touch, so the idea is fresh again and joins the queue; one write. A second press
+  // sends the revision the first one moved, and the refusal reads the queue again.
+  C.register({ id: 'idea.revive', on: 'stale-idea', label: 'Revive', does: 'Brings the idea back into the queue; a note on it records the revive.', key: 'v', risk: 'safe', icon: 'rotate-ccw',
+    primary: () => true, cli: o => `sd task note ${o.row.id} ${S.shq('Revived from Stale ideas')} --kind comment`,
+    run: o => write(o.row, `/api/items/${o.row.id}/notes`, { body: 'Revived from Stale ideas', kind: 'comment' })
+      .then(() => { o.row.stale = false; draw(); return `Revived · ${o.label}`; }) });
 
   // A vault idea's words are its base body (`tasks_screen.details`), not the item body (lead review of sd:11216).
   const cardText = doc => window.itemView.bodyText(doc.item.body) || (doc.base && doc.base.body) || '';
@@ -121,6 +147,16 @@ addEventListener('DOMContentLoaded', () => {
     </article>`);
   }
 
+  function drawStale() {
+    const rows = ROWS ? staleIdeas() : [];
+    const el = $('ideas-stale'); el.hidden = !rows.length;
+    put($('stale-tally'), html`<span>${plural(rows.length, 'idea')} untouched 90 days</span>`);
+    put($('stale-list'), rows.length ? html`<table class="ledger decisions stale" aria-labelledby="stale-h"><tbody>${rows.map(t => {
+      const o = objOf(t, 'stale-idea'); C.put(o);
+      return html`<tr data-id="${o.id}"><td class="what"><a href="${S.itemHref(t.id)}"><span class="id">#${t.id}</span> ${t.title}</a></td>
+        <td>${subKind(t)}</td><td class="act">${C.rowActions(o.id)}</td></tr>`; })}</tbody></table>` : html``);
+  }
+
   // ---------- Followups ----------
   const SNOOZE_DAYS = 7;
   const iso = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -150,7 +186,10 @@ addEventListener('DOMContentLoaded', () => {
       askFirst: true, executes: true, sends: o => `POST /api/items/${o.row.id}/draft-email {revision}`,
       consequence: o => `Claude writes an email from #${o.row.id}'s title and notes and saves it as a Gmail draft with no recipient. Nothing is sent. A note on the item names the draft.`,
       primary: o => o.row.owed_by === 'others',
-      when: o => o.row.owed_by === 'others' || 'only a followup someone else owes takes a nudge', cli: o => `POST /api/items/${o.row.id}/draft-email`,
+      // The draft goes to the account of the followup's own area, or of the sweep that filed it (`swept`, review of
+      // build/sd-3481), and the route refuses one with neither (round 3 of sd:11218).
+      when: o => o.row.owed_by !== 'others' ? 'only a followup someone else owes takes a nudge'
+        : o.row.area_set || o.row.swept || 'it has no area of its own: set Area on its page, so the draft goes to that account', cli: o => `POST /api/items/${o.row.id}/draft-email`,
       run: o => write(o.row, `/api/items/${o.row.id}/draft-email`, {}).then(() => `Nudge drafted, not sent · ${o.label}`) });
 
   const row = (t, mine) => {
@@ -173,11 +212,13 @@ addEventListener('DOMContentLoaded', () => {
     put($('owed-list'), table('owed-h', theirs, false, 'Nobody owes you a followup.'));
   }
 
-  function draw() { drawIdeas(); drawFollowups(); }
+  function draw() { drawIdeas(); drawStale(); drawFollowups(); }
   async function load() {
     try {
       const doc = await S.getJSON('/api/tasks');
       ROWS = doc.rows || []; IDEAS = new Set(doc.ideas || []); FAILED = '';
+      // Promote's repository choice (sd:11219); a failed read leaves the idea's own repository the only choice.
+      if (!REPOS && S.repos) S.repos().then(list => { REPOS = list; }, () => {});
     } catch (e) { FAILED = (e && e.message) || String(e); if (!ROWS) ROWS = null; }
     draw();
     return !FAILED;

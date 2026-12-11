@@ -13,7 +13,7 @@
   On Scoring, Suggest labels asks the `fallback` provider role (`sd providers configure`) to pick an option for each selected row, up to 25 a press; it shows the pick and a reason under the provider's name and never labels: its digit or a click on it labels as before.
 - [Briefs](/briefs): the routine briefs, new first; Mark read, or Mark all read; Home and HOA show the same read state. Today lists the new ones of the day in one line; the rail counts the new ones. Read opens a brief on its item page.
 - [Messages](/messages): Slack messages the watchers flagged, to read and mark read.
-- [Tasks](/tasks): every item but ideas and followups, with its notes, status and controls.
+- [Tasks](/tasks): every item but ideas and your followups, with its notes, status and controls.
 - [GitHub](/github): your pull requests, open and recently merged.
 - [Issues](/issues): your GitHub issues and the issue intake.
 - [Writing](/writing): each writing piece and its stage; a gate row's refresh runs research, fact-check or the review.
@@ -38,8 +38,8 @@
 
 - `task`: a scoped piece of work in a repository. Open now: {count:task}.
 - `work`: a change planned under `docs/work/`, with one `design.md`. Open now: {count:work}.
-- `idea`: an idea with an area (`sd task add --kind idea --area work`), or a writing piece. Decide's Ideas shows one at a time: p promotes, k parks, d declines, s skips to the next. Open now: {count:idea}.
-- `followup`: something to come back to, filed as its own item. Decide's Followups splits I owe from Others owe me; Done on a repeating one asks first and opens the next occurrence; Today counts the overdue ones you owe. Open now: {count:followup}.
+- `idea`: an idea with an area (`sd task add --kind idea --area work`), or a writing piece. Today asks up to five a day ("5 to decide today"), linking Decide's Ideas, which shows one at a time: p promotes it to a task, asking its repository and acceptance check, k parks, d declines, s skips to the next; an idea untouched 90 days waits under Stale ideas, where Revive puts it back. Open now: {count:idea}.
+- `followup`: something to come back to, filed as its own item. Decide's Followups splits I owe from Others owe me (the realm sweep marks a reply you wait on with `--owed-by others` and its `<realm>-sweep:` ref, whose mail account a Draft nudge saves in); one a session's run filed (a ref such as `open-threads:` or `hub:`) stays on Tasks; Done on a repeating one asks first and opens the next occurrence; Today counts the overdue ones you owe. Open now: {count:followup}.
   A step only the operator can do (a login, a password, a TTY) is a followup: no build takes one,
   and the Ready queue leaves it out (`sd task edit N --kind followup`).
 - `report`: a run report a scheduled job wrote. Open now: {count:report}.
@@ -98,6 +98,7 @@ Resolve the one that holds it on the Reports page; `--resolve-actions` closes ev
 - An item blocked with the reason `rides draft #N (sd:M)` rides M's pull request: it folds under M's row, which counts its riders and opens to list them. A rider keeps its own row while its lead has none, or only an open, suggested, parked or advisory row, or is on another pull request than #N; a rider's link opens the rider. Only a rider's open or suggested row folds: one with a build, lane entry, pull request, parked or advisory row of its own keeps it, with its controls.
 - The states, in order: queued, building, reviewing, fixing round N, blocked (round cap: the lead rules each blocker), lane pending, running, then merged or failed.
 - A lane item takes about 25 to 35 minutes. It takes longer while the load is above the limit below.
+- No new build starts for a repository while its lane holds more than 6 pending entries; an urgent item still starts. The item's note says so.
 
 ## Why an item went back
 

@@ -288,6 +288,106 @@ class TheRefusals(DraftCase):
         self.assertEqual(self.journalled(), [(f"Draft email · sd:{item}", 1)])  # sd:5541
         self.assertFalse((self.double / "argv").exists())
 
+    def test_a_draft_goes_to_the_account_of_the_items_realm(self):
+        """Review of build/sd-3311 (sd:11218). Class: a draft about an item saved in an account outside the item's
+        realm. Draft email and Decide's Draft nudge both reach this route, and the realm sweep now marks work replies
+        owed by others, so a work followup's nudge wrote work correspondence into the personal account. A Work item,
+        by its repository or its own area, drafts in `google.accounts.work.email`; with that unset, or a realm this
+        route has no account for, nothing runs. A Personal item keeps the notify account."""
+        from sd_db import writes
+
+        writes.set_setting(self.connection, "dashboard.realms", "realm|work|Work|/repos/example-work/*\n"
+                                                                "realm|lab|Lab|/repos/example-lab/*")
+        repo = self.repo("/repos/example-work/a")
+        by_repo = self.task("Send the quote", kind="followup", repo=repo)
+        by_area = self.task("Waiting on the invoice", kind="followup", fields={"area": "work", "owed_by": "others"})
+        lab = self.task("A lab task", repo=self.repo("/repos/example-lab/b"))
+        self.connection.commit()
+        for item in (by_repo, by_area, lab):
+            with self.subTest(item=item):
+                status, _, answer = self.draft(item)
+                self.assertEqual(status, 409, answer)
+                self.assertIn("Nothing was drafted", answer["error"])
+        self.assertFalse((self.double / "argv").exists(), "the model never saw a refused item")
+        self.assertEqual(self.tools(), [])
+        writes.set_setting(self.connection, "google.accounts.work.email", "operator@work.example.test")
+        self.connection.commit()
+        for item in (by_repo, by_area):
+            self.assertEqual(self.draft(item)[0], 200)
+        self.assertEqual(self.draft(self.task("Answer Pat", kind="followup"))[0], 200)
+        self.assertEqual([args["user_google_email"] for _, args in self.tools()],
+                         ["operator@work.example.test", "operator@work.example.test", "operator@example.test"])
+
+    def test_a_followup_others_owe_drafts_only_by_its_own_area(self):
+        """Round 3 of build/sd-3311 (sd:11218). Class: the wait path drops a realm boundary the sweep holds. A
+        followup others owe is correspondence with someone, and its realm inferred from its repository falls back to
+        Personal when no realm glob matches, so a work one could still draft in the personal account. It drafts only
+        by the area written on it: with none, nothing runs, whatever its repository says."""
+        from sd_db import writes
+
+        writes.set_setting(self.connection, "dashboard.realms", "realm|work|Work|/repos/example-work/*")
+        writes.set_setting(self.connection, "google.accounts.work.email", "operator@work.example.test")
+        unmatched = self.task("Waiting, repo no glob matches", kind="followup", repo=self.repo("/repos/elsewhere/a"),
+                              fields={"owed_by": "others"})
+        matched = self.task("Waiting, a work repo", kind="followup", repo=self.repo("/repos/example-work/a"),
+                            fields={"owed_by": "others"})
+        bare = self.task("Waiting, no repo", kind="followup", fields={"owed_by": "others"})
+        self.connection.commit()
+        for item in (unmatched, matched, bare):
+            with self.subTest(item=item):
+                status, _, answer = self.draft(item)
+                self.assertEqual(status, 409, answer)
+                self.assertIn("has no area of its own", answer["error"])
+        self.assertFalse((self.double / "argv").exists(), "the model never saw a refused item")
+        self.assertEqual(self.tools(), [])
+        work = self.task("Waiting, marked work", kind="followup", repo=self.repo("/repos/elsewhere/b"),
+                         fields={"area": "work", "owed_by": "others"})
+        mine = self.task("Waiting, marked personal", kind="followup", fields={"area": "personal", "owed_by": "others"})
+        self.connection.commit()
+        self.assertEqual((self.draft(work)[0], self.draft(mine)[0]), (200, 200))
+        self.assertEqual([args["user_google_email"] for _, args in self.tools()],
+                         ["operator@work.example.test", "operator@example.test"])
+
+    def test_a_sweep_filed_item_drafts_in_the_account_its_sweep_read(self):
+        """Lane review of build/sd-3311 (sd:11218). Class: a draft saved in another Gmail account than the one that
+        holds the item's source thread. A followup a realm sweep filed (`--ref <realm>-sweep:...`) came from that
+        realm's `google.accounts.<realm>.email`; its draft goes there, whatever its area says, and with that account
+        unset nothing is drafted. Personal used the notify account, which may be another address. A hand-filed
+        Personal item keeps the notify account."""
+        from sd_db import writes
+
+        writes.set_setting(self.connection, "google.accounts.personal.email", "operator@personal.example.test")
+        writes.set_setting(self.connection, "google.accounts.work.email", "operator@work.example.test")
+        waits = self.task("Waiting on the plumber", kind="followup", source="task-ref",
+                          external_id="personal-sweep:gmail-m1", fields={"area": "personal", "owed_by": "others"})
+        owes = self.task("Answer the plumber", kind="followup", source="task-ref",
+                         external_id="personal-sweep:gmail-m2")
+        moved = self.task("A work thread marked personal", kind="followup", source="task-ref",
+                          external_id="work-sweep:gmail-m3", fields={"area": "personal"})
+        hand = self.task("Answer Pat", kind="followup")
+        self.connection.commit()
+        for item in (waits, owes, moved, hand):
+            self.assertEqual(self.draft(item)[0], 200)
+        self.assertEqual([args["user_google_email"] for _, args in self.tools()],
+                         ["operator@personal.example.test", "operator@personal.example.test",
+                          "operator@work.example.test", "operator@example.test"])
+        writes.set_setting(self.connection, "google.accounts.personal.email", None)
+        self.connection.commit()
+        status, _, answer = self.draft(self.task("Waiting again", kind="followup", source="task-ref",
+                                                 external_id="personal-sweep:gmail-m4",
+                                                 fields={"area": "personal", "owed_by": "others"}))
+        self.assertEqual(status, 409, answer)
+        self.assertEqual(len(self.tools()), 4, "nothing was drafted with the sweep's account unset")
+
+    def test_a_home_task_drafts_in_the_notify_account(self):
+        """Lane review of build/sd-3311 (sd:11218). A task tagged with the built-in Home area drafted from the notify
+        account before the realm check, and that check refused it with 409: Home keeps the notify route."""
+        item = self.task("Flush the water heater", fields={"area": "home"})
+        self.connection.commit()
+        status, _, answer = self.draft(item)
+        self.assertEqual(status, 200, answer)
+        self.assertEqual([args["user_google_email"] for _, args in self.tools()], ["operator@example.test"])
+
     def test_a_second_click_from_the_same_page_is_stale_and_drafts_nothing(self):
         item = self.task()
         revision = self.revision(item)
