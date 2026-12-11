@@ -333,6 +333,33 @@ class StatusGuards(WorkflowCase):
                 history = [n for n in reopened["notes"] if n["kind"] == "status_change"]
                 self.assertIn("done -> planning by operator", history[-1]["body"])
 
+    def test_reopening_a_migrated_work_row_keeps_its_delivery_receipt(self):
+        # Migration 060 made completed work rows tasks and kept their
+        # delivered receipts; a reopen drops only a cancel receipt (lead
+        # review of sd:11977 at e3a96f8c3).
+        item = create_item(self.db, kind="task", title="A converted work row")
+        change_status(self.db, item, "done", who="operator")
+        delivered = {"outcome": "delivered", "item": item, "repo": None, "commit": "a" * 40}
+        with transaction(self.db):
+            set_item_fields(self.db, item, fields={"completion": delivered})
+        change_status(self.db, item, "planning", who="operator")
+        row = item_by_id(self.db, item)
+        assert row is not None
+        fields = json.loads(row["fields"] or "{}")
+        self.assertEqual(fields.get("completion"), delivered)
+
+    def test_reopening_a_cancelled_task_drops_its_cancel_receipt(self):
+        item = create_item(self.db, kind="task", title="A cancelled task")
+        change_status(self.db, item, "done", who="operator")
+        cancelled = {"outcome": "cancelled", "item": item, "repo": None, "reason": "not needed"}
+        with transaction(self.db):
+            set_item_fields(self.db, item, fields={"completion": cancelled})
+        change_status(self.db, item, "planning", who="operator")
+        row = item_by_id(self.db, item)
+        assert row is not None
+        fields = json.loads(row["fields"] or "{}")
+        self.assertNotIn("completion", fields)
+
     def test_a_stale_revision_on_a_followup_item_leaves_its_status(self):
         for kind in ("followup",):
             item = create_item(self.db, kind=kind, title=f"A {kind} item")

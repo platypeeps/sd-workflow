@@ -1516,15 +1516,21 @@ def change_status(
         if row["status"] == "done":
             # A cancel receipt (sd:1005) belongs to the `done` it was written
             # with; a reopened task drops it, so a later plain `done` is not
-            # read as cancelled. Unreadable fields are left for their repair.
+            # read as cancelled. A delivered receipt, which migration 060 kept
+            # on a former work row, records a landed change: it stays
+            # (sd:11977). Unreadable fields are left for their repair.
             try:
                 held = json.loads(row["fields"]) if row["fields"] else {}
             except ValueError:
                 held = None
-            if isinstance(held, dict) and {"completion", KEPT_FOLLOWUPS} & held.keys():
-                held.pop("completion", None)
-                held.pop(KEPT_FOLLOWUPS, None)
-                set_item_fields(connection, item, fields=held)
+            if isinstance(held, dict):
+                receipt = held.get("completion")
+                cancel = isinstance(receipt, dict) and receipt.get("outcome") == "cancelled"
+                if cancel or KEPT_FOLLOWUPS in held:
+                    if cancel:
+                        held.pop("completion")
+                    held.pop(KEPT_FOLLOWUPS, None)
+                    set_item_fields(connection, item, fields=held)
         if target == "done":
             # sd:3505: what a done item still owed is no longer owed; the brief
             # and Today read only open notes, so close them with the move, the
