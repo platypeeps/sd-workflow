@@ -3093,8 +3093,8 @@ def bundle_plan(connection, items: list[int], riders: Collection[int] = ()) -> l
     """Which of `items`, in order, one bundle takes, and why: `(item, joined, why)` up to and with the first item
     left out (sd:11326). The bundle takes `bundle_max` slots, a mechanical item half of one (sd:8992), and
     `bundle_max_low` while every member reads low risk (`risk`). Low items whose named files (`named_files`)
-    overlap group into one bundle of at most `SAME_FILE_MAX` members; a low item's overlap past that, or on a
-    `MIGRATIONS` file, stops it (sd:12703). An item naming `STATE_CODE`
+    overlap group into one bundle of at most `SAME_FILE_MAX` members; a low item's overlap past that, on a
+    `MIGRATIONS` file, or with a normal member's files, stops it (sd:12703, sd:12799). An item naming `STATE_CODE`
     builds alone (sd:12662). `riders`, the design rides that join it whatever its size, take no slot but
     are members all the same: one that reads normal keeps the bundle at `bundle_max` (review of sd:11326).
 
@@ -3106,6 +3106,7 @@ def bundle_plan(connection, items: list[int], riders: Collection[int] = ()) -> l
     spent, all_low = 0.0, True
     plan: list[tuple[int, bool, str]] = []
     files: set[str] = set()
+    normal_files: set[str] = set()  # a normal member's files: no low item shares them (sd:12799)
     capped = ""  # why a member keeps the bundle at `bundle_max`
     grouped: list[str] = []  # the files two low members share: the bundle stays at `SAME_FILE_MAX` (sd:12703)
     alone = ""  # why the bundle's first item takes no other: it is state code (sd:12662)
@@ -3132,6 +3133,10 @@ def bundle_plan(connection, items: list[int], riders: Collection[int] = ()) -> l
             return plan
         if own:
             alone = f"sd:{item} names {', '.join(own[:3])}, state code that builds alone"
+        if plan and low and (overlap := _shared(named, normal_files)):
+            plan.append((item, False, f"it names {', '.join(overlap[:3])}, which normal-risk work in the "
+                         "bundle changes"))
+            return plan
         if plan and low and shared and (len(plan) >= SAME_FILE_MAX or state_code(set(shared), MIGRATIONS)):
             plan.append((item, False, f"it names {', '.join(shared[:3])}, already in the bundle"
                          + ("" if len(plan) < SAME_FILE_MAX else f" of {len(plan)}")))
@@ -3150,6 +3155,8 @@ def bundle_plan(connection, items: list[int], riders: Collection[int] = ()) -> l
         if not low and all_low and why:
             capped = f"sd:{item} reads normal risk, {why}"
         files |= named
+        if not low:
+            normal_files |= named
         all_low = all_low and low
         plan.append((item, True, f"{'low' if low else 'normal'} risk" + (f": {why}" if why else "")))
     return plan
