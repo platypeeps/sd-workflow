@@ -1186,6 +1186,16 @@ document.dispatchEvent(new CustomEvent('tasks:view', { detail: 'list' })); await
                 self.assertIn('<a href="/decide#view=followups">Followups 1</a>', out["R"]["link"])
         self.assertEqual(out["counts"]["personal"], 2, "the seeded task and work row; its followup is Decide's")
 
+    def test_a_followup_a_run_filed_stays_on_the_tasks_board(self):
+        """Lane review of build/sd-3311 (sd:11218): TD.shape dropped the row's `machine` flag, so the page's onDecide
+        sent a run-filed followup to Decide's Followups, which leaves it out: it sat on no page."""
+        self.doc = self.read()
+        row = self.doc["rows"][0]
+        self.doc["rows"] = [*self.doc["rows"], {**row, "id": 908, "title": "A run filed this", "kind": "followup",
+                                                "machine": True}]
+        out = self.run_page("R.board = ELS['view-board'].html;")
+        self.assertIn("A run filed this", out["R"]["board"])
+
     def test_a_parked_or_done_idea_or_followup_is_tasks_again(self):
         """Class pass of sd:11216: Park on Decide's Ideas left the idea on no page, since Tasks dropped every idea.
         Tasks lists a parked idea under Parked, where Unpark is, and a done followup under Open and done."""

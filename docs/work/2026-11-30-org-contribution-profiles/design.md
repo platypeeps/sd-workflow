@@ -112,6 +112,12 @@ behaviour silently).
 | Enqueue check: trailers | none before push | Ref or DCO line missing | refused, names the template | test_a_trailer_template_is_required_in_the_trailer_block |
 | Enqueue check: attribution | none before push | Co-Authored-By under none | refused, names the line | test_attribution_none_refuses_a_co_author_or_generated_line |
 | Merge: bot order | none | a bot never reviews the head | holds, names the bot | test_bot_order_waits_in_order |
+| Merge: bot turn (sd:12420) | none | a bot reviews before the one it follows | holds, names it | test_bot_order_waits_in_order |
+| Merge: out-of-turn bot (sd:12420) | none | a retry never asks for the new review | operator hold names the re-request | test_bot_order_waits_in_order |
+| Prepare: out-of-turn Copilot (sd:12420) | Copilot receipt | its review counted as done | reads absent; explicit prepare asks again | test_an_out_of_turn_copilot_review_is_requested_again |
+| Prepare: replacement pending (sd:12420) | none | a retry sends another Copilot request | reads pending; sends nothing | test_an_out_of_turn_copilot_review_is_requested_again |
+| Merge: replacement pending (sd:12420) | none | hold asks the operator to request again | waits, retryable | test_an_out_of_turn_bot_with_a_review_requested_waits |
+| Merge: human after bots (sd:12420) | none | approval before the last bot | not counted; holds | test_a_human_approval_before_the_last_bot_holds_the_merge |
 | Prepare: fork remote | none | no remote, or several, names a pushable fork | refused before review and push | test_via_fork_pushes_to_the_fork_and_opens_the_pull_request_across |
 | Prepare: fork push | fork branch | create lost after push | rerun finds the PR by fork:branch | test_via_fork_pushes_to_the_fork_and_opens_the_pull_request_across |
 | Enqueue: fork | none | via: fork, the lane pushes to origin | refused before push | test_a_contribution_policy_refuses_before_the_lane_pushes |

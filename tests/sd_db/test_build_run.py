@@ -5986,6 +5986,30 @@ class Supervise(Case):
         self.assertIn(f"after {build.CONFLICT_REBUILDS} conflict fix rounds", ended["blocked"])
         self.assertEqual(len(self.calls("claude")), 1 + build.CONFLICT_REBUILDS)
 
+    def test_a_lost_answer_on_the_last_conflict_fix_note_still_runs_that_fix(self):
+        """sd:13128: the note of the last allowed conflict fix committed, its answer lost; the replay counts
+        that note, and must not read it as a fix already spent and end the run."""
+        real, faults = add_note, list[str]()
+
+        def note(connection, item, kind, body, *args, **kwargs):
+            real(connection, item, kind, body, *args, **kwargs)
+            last = f" {build.CONFLICT_REBUILDS} of {build.CONFLICT_REBUILDS} "
+            if body.startswith(build_run.CONFLICT_FIX) and last in body and not faults:
+                faults.append(body)
+                raise remote.UnknownOutcome("r" * 26, "lost")
+
+        self.press()
+        self.write_pr()
+        tries = build.CONFLICT_REBUILDS
+        self.plan(claude=["pass", *["fix1"] * tries], sd_review=["clean"] * (tries + 1),
+                  sd_ship=["default", "conflict", "default"] * tries)
+        supervisor = self.supervisor()
+        supervisor.db.outcome = mock.Mock(return_value="recorded")
+        with mock.patch.object(build_run, "add_note", note):
+            ended = supervisor.run()
+        self.assertEqual((len(faults), ended.get("step")), (1, "enqueued"), ended)
+        self.assertEqual(len(self.calls("claude")), 1 + tries, "the last allowed fix ran")
+
     def test_an_unread_lane_at_enqueuing_writes_nothing(self):
         """An unknown `lane list` is no answer: the supervisor stops unwritten, and the reap retries it."""
         self.press()

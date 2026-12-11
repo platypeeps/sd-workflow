@@ -118,6 +118,30 @@ class OpenFollowups(unittest.TestCase):
             self.assertEqual(reads.open_followups(connection), [])
 
 
+class NoteTimes(unittest.TestCase):
+    def test_each_item_gets_its_own_note_times_and_none_gets_an_empty_list(self):
+        # sd:11218: Decide's stale-idea count read note times with its own SQL; the library holds it now.
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "sd.db"
+            initialise(path)
+            connection = connect(path)
+            self.addCleanup(connection.close)
+            noted = create_item(connection, kind="task", title="Noted", status="planning")
+            bare = create_item(connection, kind="task", title="Bare", status="planning")
+            other = create_item(connection, kind="task", title="Other", status="planning")
+            add_note(connection, noted, "comment", "one")
+            add_note(connection, other, "comment", "not asked for")
+            before = len(reads.note_times(connection, [noted])[noted])
+            add_note(connection, noted, "comment", "two")
+            # `create_item` writes the item's own "opened" note; an id with no note maps to [].
+            times = reads.note_times(connection, [noted, bare, 999999])
+            self.assertEqual(set(times), {noted, bare, 999999})
+            self.assertEqual(len(times[noted]), before + 1)
+            self.assertEqual(len(times[bare]), 1)
+            self.assertEqual(times[999999], [])
+            self.assertEqual(reads.note_times(connection, []), {})
+
+
 class ParkedWritingReads(unittest.TestCase):
     def test_due_date_does_not_put_parked_writing_back_in_today(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -835,6 +859,24 @@ class ReviewCosts(unittest.TestCase):
         self.assertNotIn(other, found)
         self.assertEqual((found[lead]["lane"], found[lead]["lane_blocking"]), (3, 2))
 
+
+    def test_a_pass_charges_each_item_its_own_closing_set_names(self):
+        """sd:13131: a pass records the closing set it reviewed, so a co-delivered item pays for the passes it
+        received and no other; a set's bad entries, the owner named again, and a pass without one charge no one
+        else."""
+        lead, other, later = (create_item(self.db, kind="task", title=title, repo="/example/repo", status="done")
+                              for title in ("Lead", "Co-delivered", "Joined later"))
+        cost = {"report": {"status": "blocking", "outcomes": [{"cost": {"usd": 1.0}}]}}
+        record_state(self.db, "checkpoint", key="ship:bundle", body={
+            "item": lead, "branch": "build/sd-1", "protocol": 1,
+            "passes": [{"head": "a"}, {"head": "b", "closing": [other, lead, "x", True], **cost},
+                       {"head": "c", "closing": [other, later]}],
+            "superseded_reviews": [{"passes": [{"head": "z", "closing": "not a list"}]}]})
+        found = reads.review_costs(self.db, [lead, other, later])
+        self.assertEqual((found[lead]["lane"], found[lead]["lane_blocking"], found[lead]["usd"]), (4, 1, 1.0))
+        self.assertEqual((found[other]["lane"], found[other]["lane_blocking"], found[other]["usd"]), (2, 1, 1.0))
+        self.assertEqual((found[later]["lane"], found[later]["rounds"]), (1, 1))
+        self.assertNotIn(later, reads.review_costs(self.db, [other]))
 
 class TheReviewGeneration(unittest.TestCase):
     """The queue page's review generation lives in `reads`, not `ship`:

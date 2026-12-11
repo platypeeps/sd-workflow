@@ -1051,6 +1051,23 @@ class KindEditing(WorkflowCase):
                 self.assertEqual(edited["notes"][-1]["body"],
                                  f"Changed kind task -> {kind} by alex\nUpdated repo by alex")
 
+    def test_a_promote_makes_an_idea_a_task_with_its_repository_and_check_in_one_edit(self):
+        """sd:11219: Decide's Promote asks the repository and the acceptance check and writes both with the kind, so
+        no half lands alone; its Undo puts the idea and its description back in one edit. Another kind change keeps
+        its rule: a move to an idea with a repository, or a body on a kind that has none, is refused."""
+        upsert_repo(self.db, "/repos/one")
+        item = create_item(self.db, kind="idea", title="An idea", body={"text": "The idea."})
+        self.db.commit()
+        body = "The idea.\n\nAcceptance criteria:\n- make test passes"
+        done = edit_item(self.db, item, {"kind": "task", "repo": "/repos/one", "body": body}, who="operator")
+        self.assertEqual((done["item"]["kind"], done["item"]["repo"], json.loads(done["item"]["body"])["text"]),
+                         ("task", "/repos/one", body))
+        back = edit_item(self.db, item, {"kind": "idea", "repo": None, "body": "The idea."}, who="operator")
+        self.assertEqual((back["item"]["kind"], back["item"]["repo"], json.loads(back["item"]["body"])["text"]),
+                         ("idea", None, "The idea."))
+        self.refused(item, {"kind": "task", "repo": "/repos/nowhere", "body": body}, "not registered")
+        self.refused(item, {"kind": "followup", "body": body}, "own editing workflow")
+
     def test_the_repository_less_kind_is_the_idea(self):
         """sd:809. `followup` left the set; a followup is about one repository.
         `personal` left with its kind (sd:7004)."""
