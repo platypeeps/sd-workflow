@@ -3624,6 +3624,52 @@ class ReapThree(Case):
             build.queue_again(self.db, [ahead], who="operator")
         self.assertEqual(self._blocked(row), ["blocked"] * 3, "the refused press wrote")
 
+class ReapFive(Case):
+    """A five-item bundle that ended blocked after a run, its lead waiting on its last member (review round 3 of
+    build/sd-3418). Class: a part a moved member narrowed reads as the same press reads without that member."""
+
+    def setUp(self):
+        super().setUp()
+        from sd_db.workflow import edit_item
+        folder = self.root / "config" / "sd-ai-command-pack"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "config.json").write_text(json.dumps({"config": {"sd": {"bundle_max": "5"}}}))
+        self.items = [self.item() for _ in range(5)]
+        build.queue(self.db, self.items, who="operator")
+        self.bundle = self.claim()
+        build.write(self.db, self.bundle["id"], step="building")  # it ends blocked after a run, as ReapThree's
+        row = build.run(self.db, build.reap(self.db, now=later(self.bundle["created_at"],
+                                                               build.STALE_SECONDS + 1))[0]["retry"])
+        build.reap(self.db, now=later(row["created_at"], build.STALE_SECONDS + 1))
+        edit_item(self.db, self.items[0], {"blocked_by": [self.items[4]]}, who="operator")
+
+    def refusal(self, items):
+        """Why the press of `items` refuses; it wrote nothing."""
+        before = self.db.execute("SELECT id, status, result FROM build ORDER BY id").fetchall()
+        with self.assertRaises(build.BuildRefused) as refused:
+            build.queue_again(self.db, items, who="operator")
+        self.assertEqual(self.db.execute("SELECT id, status, result FROM build ORDER BY id").fetchall(), before)
+        return str(refused.exception)
+
+    def test_a_part_without_its_lead_refuses_the_same_with_a_moved_member_named(self):
+        """Two members and a moved one, the lead unnamed. The moved member narrowed the part, and the lead's
+        wait made it the whole bundle's Retry, which queued the unnamed member the lead waits on and left both
+        named members ended. It refuses as the press of the two members does: a part names its lead."""
+        _lead, one, two, moved, _ahead = self.items
+        plain = self.refusal([one, two])
+        self.assertIn("names its lead", plain)
+        self.db.execute("UPDATE item SET repo = ? WHERE id = ?", (B, moved))
+        self.assertEqual(self.refusal([one, two, moved]), plain)
+
+    def test_a_part_with_its_lead_refuses_the_same_with_a_moved_member_named(self):
+        """The lead, a member and a moved one, the lead waiting on an unnamed member: as the press of the lead
+        and the member, whatever that reads, not the whole bundle's Retry."""
+        lead, one, _two, moved, _ahead = self.items
+        plain = self.refusal([lead, one])
+        self.db.execute("UPDATE item SET repo = ? WHERE id = ?", (B, moved))
+        self.assertEqual(self.refusal([lead, one, moved]), plain)
+
+
 class Park(Case):
     """pack sd:6132 (operator ruling #32107): a build run that ends blocked parks its items once its lease is
     released, as the nightly prune parks an idle item (sd:6008); a run that ends done or retried parks nothing."""

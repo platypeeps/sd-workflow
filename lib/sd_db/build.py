@@ -2004,14 +2004,14 @@ def _part(connection, lead: int, status: str, selected: Collection[int],
     head = connection.execute("SELECT item FROM build WHERE id = ?", (lead,)).fetchone()
     if len(named) < 2 or head is None:
         return None
-    if kept != named:
-        # Narrowed by a moved member, the part stands only as a part the press could have named itself: one
-        # kept member that is not the lead reads as that member's press, its whole bundle's Retry (review of
-        # build/sd-3336), and so does a part without a member the lead waits on, whose whole Retry frees that
-        # member while the part's would refuse the lead (review of build/sd-3418).
+    if kept != named and len(kept) < 2:
+        # A moved member left one named item, or none. Two or more read above as the press names them without
+        # it, the lead among them or not (review round 3 of build/sd-3418). One that is not the lead is that
+        # member's press, its whole bundle's Retry (review of build/sd-3336). The lead alone is the part, no
+        # unnamed member riding along (sd:13101), unless it waits on a member: then the whole Retry, which frees
+        # that member, where the part's would refuse the lead (review of build/sd-3418).
         current = [member for member in _open_members(connection, lead, status) if _current(connection, member)]
-        ahead = _inside(connection, head["item"], current)[0]
-        if (len(kept) < 2 and head["item"] not in kept) or any(member["item"] not in kept for member in ahead):
+        if kept != {head["item"]} or _inside(connection, head["item"], current)[0]:
             return None
     return {item for item in kept if not _undesigned(connection, item)}
 
