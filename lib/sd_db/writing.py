@@ -77,7 +77,7 @@ def _canonical(connection: sqlite3.Connection, repo: str) -> str:
 def pieces_owner(connection: sqlite3.Connection, repo: str) -> str:
     """`row` for a registered repository, else a refusal naming the problem.
 
-    Rows own every piece's state since the file cutover; migration 057
+    Rows own every piece's state since the file cutover; migration 061
     dropped the column that said so (sd:11977).
     """
     from .repos import row_for
@@ -1512,7 +1512,7 @@ def unrowed_pieces(connection: sqlite3.Connection) -> list[str]:
 
     A restored snapshot from before a piece's row -- before the file cutover,
     or before a promote -- holds none for a file the checkout has, and the
-    store alone cannot see that: migration 057 reads rows only
+    store alone cannot see that: migration 061 reads rows only
     (sd:11977). A checkout absent from this machine is skipped.
     """
     found = []

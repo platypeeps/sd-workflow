@@ -206,7 +206,7 @@ issues are optional external references, with their last successful sync shown
 separately from local progress.
 
 A planning folder names its task row with `item: sd:<id>` in its
-`design.md`; the `work` kind is gone (migration 056 made each row a task).
+`design.md`; the `work` kind is gone (migration 060 made each row a task).
 `sd work deliver ID SHA --associated --reason TEXT` closes a task or
 followup whose merge carried `Item:` without `Delivers:`; `sd work cancel`
 cancels a writing piece. Neither writes a status file or opens a

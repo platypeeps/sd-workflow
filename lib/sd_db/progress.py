@@ -70,7 +70,7 @@ def _work(connection: sqlite3.Connection, item: int, expected_revision: str | No
 
 #: The `item.source` of a row a `prd.md` folder landed: `docs/work`, and
 #: `register` (`sources/register.py`). Every row either wrote was `work` until
-#: migration 056 (sd:11977).
+#: migration 060 (sd:11977).
 FOLDER_SOURCES = ('docs/work', 'register')
 
 
@@ -86,7 +86,7 @@ def item_for_artifact(connection: sqlite3.Connection, repo: str, path: str) -> s
     """Resolve exact current links first, retaining original import identity.
 
     A folder's row is one its source landed (`FOLDER_SOURCES`), whatever its
-    kind: the `work` rows these were became `task` rows in migration 056
+    kind: the `work` rows these were became `task` rows in migration 060
     (sd:11977), and ruling #40102 keeps this reader keyed on the source.
 
     An archive move with the same slug may still be found through its original
@@ -163,7 +163,7 @@ def completion_record(row) -> dict | None:
     This checks the persisted evidence shape, not a second live delivery.
     Only cancel_work creates one now: a task or followup, or a writing piece
     (sd:11392), and a task may have no repository (sd:1005). A `delivered`
-    receipt is the retired `work` kind's (sd:11977): migration 056 made those
+    receipt is the retired `work` kind's (sd:11977): migration 060 made those
     rows tasks, and a task with a repository still reads one, so a delivered
     folder raises no `unmarked` finding in `sd-status`. The receipt's
     repository is compared in the row's keyed form, so a receipt written

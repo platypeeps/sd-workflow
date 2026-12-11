@@ -253,7 +253,7 @@ class TheItemPageUnderASecondHome(ScreenCase):
         patcher.start()
         self.addCleanup(patcher.stop)
         self.repo("~/repos/one")
-        # A row a `docs/work` folder landed, a `work` row before migration 056 (sd:11977).
+        # A row a `docs/work` folder landed, a `work` row before migration 060 (sd:11977).
         self.id = self.item("an item from the other home", repo="~/repos/one", source="docs/work",
                             path="docs/work/2026-09-24-x/prd.md", body="the row's own body")
 
