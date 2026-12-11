@@ -1867,7 +1867,7 @@ class LifecycleTests(PluginFixture):
         self.assertEqual(self.config()["plugins"], [])
 
     def test_a_later_registration_of_a_kept_prefix_never_deletes_the_earlier_one_s_settings(self) -> None:
-        """Lane review of sd:12211, 15:01 MST: alpha (aa) was removed with its settings kept; a different
+        """Lane review of sd:12211: alpha (aa) was removed with its settings kept; a different
         checkout whose manifest also says aa registered, and its remove with `y` deleted alpha's kept
         value. A setting belongs to the registration that wrote it, not to whoever holds its prefix now."""
         self.registered()

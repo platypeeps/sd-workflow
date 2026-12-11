@@ -861,7 +861,7 @@ PREFIXES_KEY = "plugin_prefixes"
 
 
 #: Prefix -> key -> the root of the registration that wrote that `config.<prefix>` key, or "" for one no
-#: registration on record wrote (lane review of sd:12211, 15:01 MST). A key no entry names was written while
+#: registration on record wrote (lane review of sd:12211). A key no entry names was written while
 #: the prefix's current registration held it: `add` names every key it finds, so a key outlives no
 #: registration unnamed. `remove` deletes only the keys its own root wrote.
 OWNERS_KEY = "plugin_setting_owners"
