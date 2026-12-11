@@ -1939,6 +1939,51 @@ class Writes(Case):
                                  "dashboard/sd_dashboard/health_screen.py, which that branch changes; it joins "
                                  "the next bundle after that merges (sd:11408)"], "one note, not one a tick")
 
+    def lane_pending(self, count, repository="example/repo", status="pending"):
+        """`count` lane entries of `repository`, each `status`, none delivering a queued item."""
+        for number in range(count):
+            body = {"id": f"crowd-{status}-{number}", "item": 90000 + number, "closes": [], "status": status,
+                    "repository": repository}
+            self.db.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
+                            (f"lane:v1:{repository}:crowd-{status}-{number}", build.clock(), json.dumps(body)))
+
+    def test_no_new_build_while_the_repositorys_lane_has_more_than_six_pending(self):
+        """sd:13237: builds kept starting while the lane held a long queue; their bundles went stale there."""
+        upsert_repo(self.db, A, remote="git@github.com:Example/Repo.git", managed=1)
+        self.lane_pending(build.LANE_PENDING_CAP)
+        self.lane_pending(3, status="failed")
+        self.lane_pending(4, repository="example/other")
+        fresh = self.item()
+        build.queue(self.db, [fresh], who="operator")
+        row = {"id": 0, "item": fresh, "repo": A, "fields": None}
+        with mock.patch.object(build, "changed_paths", return_value=set()):
+            self.assertEqual(build.lane_holds(self.db, [row]), {}, "six pending is the cap, not over it")
+            self.lane_pending(build.LANE_PENDING_CAP + 1)  # one more: the first six keys are written again
+            held = build.lane_holds(self.db, [row])
+            self.assertEqual(held, {0: "Build waits: the lane of example/repo has more than 6 pending entries; "
+                                       "it starts once the lane drains to 6 (sd:13237)"})
+            self.assertIsNone(self.claim(), "the claim starts no new build")
+            self.assertIsNone(self.claim(), "a second tick writes no second note")
+        notes = self.count("SELECT COUNT(*) FROM note WHERE item = ? AND body LIKE 'Build waits: the lane%'", fresh)
+        self.assertEqual(notes, 1)
+        urgent = {"id": 1, "item": fresh, "repo": A, "fields": None, "lead_fields": json.dumps({"urgent": True})}
+        with mock.patch.object(build, "changed_paths", return_value=set()):
+            self.assertEqual(build.lane_holds(self.db, [urgent]), {}, "an urgent item never waits (sd:9700)")
+            self.assertEqual(build.lane_holds(self.db, [{**row, "repo": B}]), {}, "B's remote names no lane")
+
+    def test_the_lane_cap_finds_a_home_repository_by_its_absolute_path(self):
+        """Review of sd:13237: the repo row is stored by its `~/` key, so a raw `path = ?` probe with the
+        expanded path found no row and held nothing (`paths.keys`)."""
+        home = self.root / "home"
+        repo = home / "repos" / "example"
+        repo.mkdir(parents=True)
+        with mock.patch.dict("os.environ", {"HOME": str(home)}):
+            upsert_repo(self.db, "~/repos/example", remote="git@github.com:example/repo.git", managed=1)
+            self.assertEqual(self.count("SELECT COUNT(*) FROM repo WHERE path = ?", "~/repos/example"), 1)
+            self.lane_pending(build.LANE_PENDING_CAP + 1)
+            self.assertIn("more than 6 pending", build.crowded_lane(self.db, str(repo)))
+            self.assertIn("more than 6 pending", build.crowded_lane(self.db, "~/repos/example"))
+
     def test_a_lane_hold_reads_the_bundle_against_the_declared_base(self):
         """sd:12894: a bundle's changed paths are measured from `origin/<policy.base>`; from main, a nightly
         bundle would list every path nightly has changed and hold unrelated builds."""

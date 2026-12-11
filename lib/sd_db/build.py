@@ -3498,6 +3498,41 @@ def names_path(text: str, path: str) -> bool:
     return re.search(rf"(?:(?<![\w./-])|(?<=(?<![\w.])\./)){re.escape(path)}(?![\w/-]|\.\w)", text) is not None
 
 
+#: Pending entries a repository's lane may hold before its fresh builds wait (sd:13237): a build that starts
+#: behind a longer queue goes stale there before its turn.
+LANE_PENDING_CAP = 6
+
+
+def crowded_lane(connection, repo: str) -> str:
+    """Why `repo`'s fresh builds wait for its lane to drain, or "": its lane holds more than `LANE_PENDING_CAP`
+    pending entries (sd:13237). A repository whose remote names no GitHub repository has no lane.
+
+    The reason names no count, so `note_once` writes it once, not once a tick as the count moves.
+    """
+    from .protection import github_slug  # noqa: PLC0415 -- protection imports more than a claim needs
+
+    probe = paths.keys(repo)  # the row is stored by its `~/` key; a caller may pass the expanded path
+    row = connection.execute(f"SELECT remote FROM repo WHERE path IN ({paths.placeholders(probe)})", probe).fetchone()
+    slug = github_slug(row["remote"] if row else None)
+    if slug is None:
+        return ""
+    repository = "/".join(slug).lower()
+    prefix = f"{reads.LANE_KEYS[0]}{repository}:"
+    pending = 0
+    for (body,) in connection.execute(
+            "SELECT body FROM state WHERE id IN (SELECT MAX(id) FROM state WHERE kind = 'checkpoint' "
+            "AND key >= ? AND key < ? GROUP BY key)", (prefix, prefix[:-1] + ";")):
+        try:
+            entry = json.loads(body)
+        except (TypeError, ValueError):
+            continue
+        pending += isinstance(entry, dict) and entry.get("status") == "pending"
+    if pending <= LANE_PENDING_CAP:
+        return ""
+    return (f"Build waits: the lane of {repository} has more than {LANE_PENDING_CAP} pending entries; it starts "
+            f"once the lane drains to {LANE_PENDING_CAP} (sd:13237)")
+
+
 def lane_holds(connection, rows: list) -> dict[int, str]:
     """Which fresh queued `rows` wait for a bundle of their repository in the lane, each with why (sd:11408).
 
@@ -3507,6 +3542,9 @@ def lane_holds(connection, rows: list) -> dict[int, str]:
     `policy.base` or main, sd:12894), or its area
     is a member's. A branch git cannot read holds nothing: a merged and deleted branch reads so too, and a
     wrong hold stalls the repository, where a missed one costs one conflict rebuild.
+
+    A non-urgent row also waits while its repository's lane holds more than `LANE_PENDING_CAP` pending
+    entries (`crowded_lane`, sd:13237).
 
     Only a run at `enqueued` holds: an unmanaged repository's draft pull request sits there too
     (`DRAFT_PULL` in `detail`) but never lands in our main, and a run at `checking` or `cleaning` has merged.
@@ -3521,10 +3559,16 @@ def lane_holds(connection, rows: list) -> dict[int, str]:
     lanes: dict[str, list] = {}
     pulls: dict[str, list[tuple[int, str]]] = {}
     entries = None
+    crowds: dict[str, str] = {}
     for row in rows:
         if "lead_fields" in row.keys() and _leads_beside(row):
             continue  # an urgent item never waits, the machine cap aside (sd:9700)
         repo = row["repo"]
+        if repo not in crowds:
+            crowds[repo] = crowded_lane(connection, repo)
+        if crowds[repo]:
+            held[row["id"]] = crowds[repo]
+            continue
         if repo not in pulls:
             entries = reads.lane_entries_by_item(connection) if entries is None else entries
             pulls[repo] = open_pulls(connection, repo, entries)
