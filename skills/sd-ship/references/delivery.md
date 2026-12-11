@@ -51,7 +51,7 @@ An umbrella closes on a merge that names it, never on another item's merge alone
 - Slices carried `Item: sd:N`: run `sd work deliver N <last slice SHA> --associated --reason TEXT`.
 - Another item's pull request meets its close condition: its enqueue names it with `--item N`.
 - Noticed after that merge: the next `--deliver` enqueue in the repository names it with `--item N`.
-- Delivered in a repository the workflow database does not register: `sd work cancel N --reason TEXT`, naming where it landed.
+- Delivered in a repository the workflow database does not register: `sd task cancel N --reason TEXT`, naming where it landed.
 
 ## Verified row completion
 
