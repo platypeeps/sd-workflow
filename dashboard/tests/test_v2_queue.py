@@ -554,6 +554,14 @@ class TheRows(Lane, ScreenCase):
             prs = self.doc()["prs"]
         self.assertEqual(prs, {"rows": [], "error": "pull-request waits were not read: OperationalError: database is locked"})
 
+    def test_a_riders_read_that_failed_says_so_and_folds_nothing(self):
+        # sd:12922 failure table: a failed riders read is no error page and no fold; it says why.
+        from sd_db import today
+
+        with mock.patch.object(today, "riders", side_effect=sqlite3.OperationalError("database is locked")):
+            riders = self.doc()["riders"]
+        self.assertEqual(riders, {"rows": {}, "error": "riders were not read: OperationalError: database is locked"})
+
     def test_building_reads_the_builder_gate_logs(self):
         running, done = self.doc()["lanes"][0]["rows"][3:5]
         self.assertEqual((running["gate"], running["summary"]), ("running", None))
@@ -3410,6 +3418,182 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         self.assertNotIn("parked", out["R"]["kids"])
         self.assertIn(" 0 parked", self.repo_detail(out["R"]["html"], "system")[1])
         self.assertIn(f'data-pr="{made}"', out["R"]["review"])
+
+    def test_riders_fold_under_their_pr_row_and_an_item_with_no_pr_keeps_its_row(self):
+        """sd:12922 (operator 2026-12-07): the Queue drew a PR's lead and each item riding it as rows of their own,
+        and read as one PR per row. One PR row names its riders; an item that rides no PR keeps its own row."""
+        from sd_dashboard import tasks_screen
+        from sd_db.writes import transition
+        repo = str(self.checkout)
+        while self.item("Filler, no repo") < 100:  # past the lane fixture's item numbers, which its entries take
+            pass
+        lead = self.item("Lead of the PR", kind="task", priority=2, repo=repo, status="in_progress")
+        riders = [self.item(f"Rider {n}", kind="task", priority=2, repo=repo, status="in_progress") for n in range(3)]
+        for rider in riders:
+            transition(self.connection, rider, "blocked", who="operator", reason=f"rides draft #60 (sd:{lead}); fixed")
+        alone = self.item("Blocked on its own", kind="task", priority=2, repo=repo, status="in_progress")
+        transition(self.connection, alone, "blocked", who="operator", reason="Waits on the vendor")
+        lanes = queue_screen.document(self.connection, now=NOW)
+        lanes["prs"] = {"error": "", "rows": [
+            {"item": lead, "title": "Lead of the PR", "repo": repo, "url": "https://github.com/example/system/pull/60",
+             "lane": "awaiting_them", "on": "reviewers", "since": NOW, "waited": 60}]}
+        view = "open('system'); R.html = ELS.queue.html; R.filters = ELS['queue-filters'].html;"
+        out = self.run_view(view, search="?show=open", answers={
+            "/api/queue": [200, lanes], "/api/tasks": [200, tasks_screen.document(self.connection, now=NOW)]})
+        # All items counts the one item no other row holds: the riders fold, as the lead's PR row takes the lead.
+        self.assertIn('All items <span class="n">1</span>', out["R"]["filters"])
+        rows = out["R"]["html"].split('<tr class="child"')[1:]
+        mine = [tr for tr in rows if any(f"#{n} " in tr for n in (lead, *riders))]
+        self.assertEqual(len(mine), 1, mine)
+        self.assertIn(f'data-pr="{lead}"', mine[0])
+        self.assertIn("3 riders on #60", mine[0])
+        for rider in riders:
+            self.assertIn(f"#{rider} Rider", mine[0])
+        self.assertEqual(len([tr for tr in rows if f"#{alone} Blocked on its own" in tr]), 1)
+        # A rider whose lead has no row (its PR merged, the lead done) keeps its own row.
+        from sd_db import workflow
+        workflow.change_status(self.connection, lead, "done", who="test", reason="merged")
+        lanes["prs"] = {"error": "", "rows": []}
+        out = self.run_view(view, search="?show=open", answers={
+            "/api/queue": [200, lanes], "/api/tasks": [200, tasks_screen.document(self.connection, now=NOW)]})
+        rows = out["R"]["html"].split('<tr class="child"')[1:]
+        for rider in riders:
+            self.assertEqual(len([tr for tr in rows if f'data-item="{rider}"' in tr]), 1, rider)
+
+    # sd:12922 review, class: the fold follows how the lead's row is drawn (a filter, a hidden box, its click), not
+    # the rider's own state. Instances: the All items count with the filter off, a lead whose only row a filter or
+    # box hides, and a click on a rider's link in the lead's row.
+    def rider_answers(self, lead_status="in_progress", pr=True):
+        from sd_dashboard import tasks_screen
+        from sd_db.writes import transition
+        repo = str(self.checkout)
+        while self.item("Filler, no repo") < 100:  # past the lane fixture's item numbers, which its entries take
+            pass
+        lead = self.item("Lead of the PR", kind="task", priority=2, repo=repo, status="in_progress")
+        if lead_status == "parked":
+            self.connection.execute("UPDATE item SET status = 'parked', fields = json_set(COALESCE(fields, '{}'), "
+                                    "'$.park', json_object('from', status, 'at', ?)) WHERE id = ?", (NOW, lead))
+        riders = [self.item(f"Rider {n}", kind="task", priority=2, repo=repo, status="in_progress") for n in range(2)]
+        for rider in riders:
+            transition(self.connection, rider, "blocked", who="operator", reason=f"rides draft #60 (sd:{lead})")
+        lanes = queue_screen.document(self.connection, now=NOW)
+        lanes["prs"] = {"error": "", "rows": [
+            {"item": lead, "title": "Lead of the PR", "repo": repo, "url": "https://github.com/example/system/pull/60",
+             "lane": "awaiting_them", "on": "reviewers", "since": NOW, "waited": 60}] if pr else []}
+        return lead, riders, {"/api/queue": [200, lanes],
+                              "/api/tasks": [200, tasks_screen.document(self.connection, now=NOW)]}
+
+    def test_the_all_items_count_leaves_out_folded_riders_with_the_filter_off_too(self):
+        """sd:12922 review: with All items off no rider row was drawn, so none folded and the count held them; on, it
+        did not. A filter must not move a count (pack sd:8127)."""
+        _, _, answers = self.rider_answers()
+        view = "R.filters = ELS['queue-filters'].html;"
+        for search in ("?show=", "?show=open"):
+            with self.subTest(search=search):
+                out = self.run_view(view, search=search, answers=answers)
+                self.assertIn('All items <span class="n">0</span>', out["R"]["filters"])
+
+    def test_a_rider_keeps_its_row_when_its_leads_only_row_is_filtered_or_boxed(self):
+        """sd:12922 review: a lead whose one row is an open, suggested, parked or advisory row, which a filter or a
+        box hides, folded its riders out of sight. Such a lead folds nothing; its riders keep their own rows."""
+        for status in ("in_progress", "parked"):
+            with self.subTest(lead=status):
+                self.setUp()
+                lead, riders, answers = self.rider_answers(lead_status=status, pr=False)
+                out = self.run_view(self.TILE + " open('system'); tile('system', 'parked'); R.parked = ELS.queue.html;"
+                                    " tile('system', 'parked'); R.html = ELS.queue.html;", search="?show=open",
+                                    answers=answers)
+                rows = out["R"]["html"].split('<tr class="child"')[1:]
+                for rider in riders:
+                    self.assertEqual(len([tr for tr in rows if f'data-item="{rider}"' in tr]), 1, (status, rider))
+                self.assertNotIn("riders on #60", out["R"]["html"] + out["R"]["parked"])
+
+    def test_a_riders_read_that_failed_keeps_each_riders_row_and_is_said(self):
+        """sd:12922 failure table: with no riders read, nothing folds, each rider keeps its row, and the note
+        under the Queue says the read failed."""
+        lead, riders, answers = self.rider_answers()
+        answers["/api/queue"][1]["riders"] = {"rows": {}, "error": "riders were not read: OperationalError: locked"}
+        out = self.run_view("open('system'); R.html = ELS.queue.html; R.note = ELS['queue-note'].textContent;",
+                            search="?show=open", answers=answers)
+        rows = out["R"]["html"].split('<tr class="child"')[1:]
+        for rider in riders:
+            self.assertEqual(len([tr for tr in rows if f'data-item="{rider}"' in tr]), 1, rider)
+        self.assertNotIn("riders on #60", out["R"]["html"])
+        self.assertIn("riders were not read: OperationalError: locked", out["R"]["note"])
+
+    def test_a_lead_that_rides_another_pr_folds_none_of_its_riders(self):
+        """sd:12922 failure table: a lead that itself rides another item's PR is no lead: were it folded away
+        too, its riders would leave sight with it. Its riders keep their own rows."""
+        from sd_db.writes import transition
+        other = self.item("Other lead", kind="task", priority=2, repo=str(self.checkout), status="in_progress")
+        lead, riders, answers = self.rider_answers()
+        transition(self.connection, lead, "blocked", who="operator", reason=f"rides draft #61 (sd:{other})")
+        answers["/api/queue"][1]["riders"] = queue_screen.rider_rows(self.connection)
+        out = self.run_view("open('system'); R.html = ELS.queue.html;", search="?show=open", answers=answers)
+        rows = out["R"]["html"].split('<tr class="child"')[1:]
+        for rider in riders:
+            self.assertEqual(len([tr for tr in rows if f'data-item="{rider}"' in tr]), 1, rider)
+        self.assertNotIn("riders on #60", out["R"]["html"])
+
+    # sd:12922 review round 3, class: the fold decided by item id alone, not by what the rider's own row is (a state
+    # row with its status and controls) nor by which pull request the lead's row is on.
+    def test_a_rider_with_a_state_row_of_its_own_keeps_that_row_and_its_controls(self):
+        """A rider that waits on a pull request of its own is that PR row, with its Open PR link: only a rider's
+        open or suggested row folds. The other rider still folds."""
+        lead, riders, answers = self.rider_answers()
+        mine = "https://github.com/example/system/pull/77"
+        answers["/api/queue"][1]["prs"]["rows"].append(
+            {"item": riders[0], "title": "Rider 0", "repo": str(self.checkout), "url": mine,
+             "lane": "awaiting_you", "on": "you", "since": NOW, "waited": 60})
+        out = self.run_view("open('system'); R.html = ELS.queue.html;", search="?show=open", answers=answers)
+        rows = out["R"]["html"].split('<tr class="child"')[1:]
+        own = [tr for tr in rows if f'data-pr="{riders[0]}"' in tr]
+        self.assertEqual(len(own), 1, rows)
+        self.assertIn(f'href="{mine}"', own[0])
+        self.assertEqual([tr for tr in rows if f'data-item="{riders[1]}"' in tr], [])
+
+    def test_riders_of_another_pull_request_than_the_leads_row_keep_their_rows(self):
+        """A rider names its draft by number. A lead whose row is on another pull request (the draft was replaced),
+        one whose number only starts the same, or on none that is known, folds nothing and lists no rider."""
+        for url in ("https://github.com/example/system/pull/61", "https://github.com/example/system/pull/600", None):
+            with self.subTest(url=url):
+                self.setUp()
+                lead, riders, answers = self.rider_answers()
+                answers["/api/queue"][1]["prs"]["rows"][0]["url"] = url
+                out = self.run_view("open('system'); R.html = ELS.queue.html;", search="?show=open", answers=answers)
+                rows = out["R"]["html"].split('<tr class="child"')[1:]
+                for rider in riders:
+                    self.assertEqual(len([tr for tr in rows if f'data-item="{rider}"' in tr]), 1, (url, rider))
+                self.assertNotIn("riders on #60", out["R"]["html"])
+
+    def test_a_leads_pr_wait_outranks_a_run_that_still_names_the_old_draft(self):
+        """sd:12922 round 4: a lead that waits on replacement PR #61 can still have a run in the lane whose receipt
+        names draft #60. The lead's row links #61, so #60's riders keep their rows and are not listed beside it."""
+        lead, riders, answers = self.rider_answers()
+        answers["/api/queue"][1]["prs"]["rows"][0]["url"] = "https://github.com/example/system/pull/61"
+        run = {**self.BUILDS["runs"][0], "step": "enqueued", "state": "merging", "why": "waits on review",
+               "repo": str(self.checkout), "pull": "https://github.com/example/system/pull/60",
+               "items": [{"item": lead, "build": 7, "status": "running", "title": "Lead of the PR"}]}
+        answers["/api/queue/builds?show=all"] = [200, {**self.BUILDS, "runs": [run]}]
+        out = self.run_view("open('system'); R.html = ELS.queue.html;", search="?show=open", answers=answers)
+        rows = out["R"]["html"].split('<tr class="child"')[1:]
+        for rider in riders:
+            self.assertEqual(len([tr for tr in rows if f'data-item="{rider}"' in tr]), 1, rider)
+        self.assertNotIn("riders on #60", out["R"]["html"])
+
+    def test_a_click_on_a_folded_riders_link_opens_the_rider_not_the_leads_details(self):
+        """sd:12922 review: the lead's row is selectable, and its click handler cancelled a plain click on any link in
+        it, so a rider's link selected the lead. A rider's link is left to the browser, which opens the rider."""
+        lead, riders, answers = self.rider_answers()
+        click = ("const hit = (id, inRiders) => { const e = { prevented: false, preventDefault() { this.prevented = true; },"
+                 " target: { closest: s => s === 'a' ? { target: '' } : s === '.riders' ? (inRiders ? {} : null)"
+                 " : s === 'tr[data-id]' ? { dataset: { id } } : null } };"
+                 " ELS.queue.listeners.click[0](e); return [e.prevented, new URLSearchParams(location.search).get('row')]; };")
+        self.doc["builders"] = {"rows": [self.BUILDS["runs"][0]], "error": ""}  # Today lists the run, so its row selects
+        out = self.run_view(click + " open('system'); R.before = new URLSearchParams(location.search).get('row');"
+                            " R.rider = hit('run:r1', true); R.own = hit('run:r1', false);", answers=answers)
+        self.assertEqual(out["R"]["rider"], [False, out["R"]["before"]], "a rider's link opens the rider, selects nothing")
+        self.assertEqual(out["R"]["own"], [True, "run:r1"], "the row's own link still selects it")
 
     def test_a_parked_items_blocked_rows_keep_their_controls_beside_its_pr_wait(self):
         """sd:12787 review: a parked item's blocked build or failed lane entry moved aside to its Parked row, and its
