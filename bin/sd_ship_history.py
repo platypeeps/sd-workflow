@@ -163,21 +163,10 @@ def verification_link(previous: dict, report: dict) -> bool:
             and report.get("verification_report_digest") == digest(previous.get("report") or {}))
 
 
-def legacy(aggregate: dict) -> dict:
-    """`aggregate` as `review_history` wrote it before each pass said whether it completed (sd:10008), so a
-    receipt stored then still matches; anything else is returned as it is."""
-    def _old(source):
-        return {key: value for key, value in source.items() if key != "completed"} if isinstance(source, dict) else source
-    if not isinstance(aggregate, dict) or not isinstance(aggregate.get("history"), list):
-        return aggregate
-    return dict(aggregate, history=[_old(row) for row in aggregate["history"]],
-                findings=[dict(row, prior_review=_old(row["prior_review"])) if isinstance(row, dict) and "prior_review" in row
-                          else row for row in aggregate.get("findings") or []])
-
-
 def carries(stored, prior: dict) -> bool:
-    """`stored` is the digest of `prior`, in today's shape or the one before sd:10008."""
-    return stored in (digest(prior), digest(legacy(prior)))
+    """`stored` is the digest of `prior`. A digest of the shape before sd:10008 no longer matches:
+    such a receipt is prepared again (clean break 2, sd:12176)."""
+    return stored == digest(prior)
 
 
 def full_branch_coverage(report: dict, prior: dict) -> None:

@@ -195,6 +195,9 @@ MERGE_CONFLICT = "merge_conflict"
 #: How the lead's note for one such fix round starts: the count of them is that fix's own bound,
 #: `build.CONFLICT_REBUILDS`, as the lane's conflict rebuild had; it spends no review round.
 CONFLICT_FIX = "Enqueue conflict fix: "
+#: How the lead's note for one fix round of an enqueue check starts, the run's id next: no review ran, so it
+#: spends no review round, which the failure-table rule counts (sd:12987); its notes bound it per run.
+PRECHECK_FIX = "Enqueue check fix: run "
 #: How often a run asks `sd-ship lane enqueue` when each refusal is `HUB_UNAVAILABLE` (sd:11504): a hub drop
 #: ended two MWS runs blocked at enqueuing with their work done.
 ENQUEUE_TRIES = 3
@@ -250,7 +253,8 @@ Rules:
   the enqueue's line check and the leak guard after you, and sends each failure back to fix.
 - Name a pinned or cited source by its role (the memory service pin <sha>), not as `<org>/<repo>`: the
   body lint's privacy patterns refuse a private repository's name (sd:11664). Run the supervisor's body
-  lint before your report, and fix each FAIL it prints: {lint}
+  lint, with enqueue's title, body and commit checks, before your report, and fix each FAIL it prints
+  (sd:12839): {lint}
 - Leave the worktree clean, with your commits on the branch.
 - End only a process you started, by its pid: never `pkill` or `killall`, which end other sessions'
   gates too (sd:6815).
@@ -2265,7 +2269,7 @@ class Supervisor:
         # What enqueue would refuse goes back to the builder before a review is spent (pack sd:6926).
         refused = self.prechecked(head)
         if refused:
-            return self.blocked_round([{"path": "enqueue check", "line": "-", "summary": text} for text in refused], head)
+            return self.precheck_fix(refused, head)
         # A check the last round failed runs again first: one that still fails spends no review (sd:10914).
         # ponytail: the whole check, not only its failing tests; a narrower rerun if the gate's cost bites.
         rerun = self.own_checks(head) if self.known_failure() else None
@@ -3177,8 +3181,12 @@ class Supervisor:
         delivered, asked, outside, _ = build.delivery_hold(self.db, self.row["build"], members, cited,
                                                            self.row["asked_since"])
         kept = {*members, *asked, *outside}
-        others = [item for item in sorted(cited) if item not in kept and self.db.execute(
-            "SELECT 1 FROM item WHERE id = ? AND status NOT IN ('done', 'cancelled')", (item,)).fetchone()]
+        # The lane's own reader of what the merge closes (`sd_lane.cited_closes`): this repository's open,
+        # closable items, less a `Refs:` line's and a member left out on its own (sd:12987).
+        first = delivered[0] if delivered else self.lead
+        row = self.db.execute("SELECT repo FROM item WHERE id = ?", (first,)).fetchone()
+        others = _ship_body().open_cited(self.db, first, row["repo"], tuple(sorted(set(cited) - kept)),
+                                         tuple(delivered[1:]), body, self.row["branch"]) if row else ()
         return [*delivered, *others]
 
     def unplanned(self, head: str, body: str) -> list[str]:
@@ -3325,6 +3333,38 @@ class Supervisor:
         part.write_text(json.dumps(self.blockers))
         os.replace(part, self.conflict_file)
         return self.fix()
+
+    def precheck_fix(self, refused: list[str], head: str) -> str | dict:
+        """One fix round for what an enqueue check refused at `head`, or the blocked end past its bound.
+
+        No review ran, so no review round counts (sd:12987): two of them asked a failure table before any review.
+        Its own notes on the lead bound it, `REVIEW_ROUNDS` + 1 per run, as many fixes as review rounds allow.
+        It keeps its blockers where a conflict fix keeps its own (`conflict_file`), so a resumed fix reads them.
+        """
+        prefix = f"{PRECHECK_FIX}{self.ident} "
+        done = self.precheck_fixes()
+        bound = REVIEW_ROUNDS + 1
+        reason = "; ".join(refused)
+        # Marked by the builder child whose head was refused: a replay of this check holds the same child. A
+        # note whose answer was lost (`unknown`) passed the bound before it was sent, and the count may hold it
+        # now: `once` asks the hub about it, the bound does not count it against its own fix (review of sd:12987).
+        mark = f"precheck:{(self.last or {}).get('pid')}"
+        if mark not in self.marks and mark not in self.unknown and done >= bound:
+            return self.finish("blocked", f"the enqueue checks still refused after {done} fix rounds: {reason}")
+        self.once(mark, lambda: add_note(self.db, self.lead, "comment",
+                                         f"{prefix}{min(done + 1, bound)} of {bound} at {head[:12]}: "
+                                         f"{reason}"[:build.FINDING_MAX]))
+        self.blockers = [{"path": "enqueue check", "line": "-", "summary": text} for text in refused]
+        part = self.conflict_file.with_name(f".{self.conflict_file.name}.{os.getpid()}.part")
+        part.write_text(json.dumps(self.blockers))
+        os.replace(part, self.conflict_file)
+        return self.fix()
+
+    def precheck_fixes(self) -> int:
+        """How many fix rounds an enqueue check gave this run (`precheck_fix`), from its notes on the lead."""
+        prefix = f"{PRECHECK_FIX}{self.ident} "
+        return self.db.execute("SELECT COUNT(*) FROM note WHERE item = ? AND substr(body, 1, ?) = ?",
+                               (self.lead, len(prefix), prefix)).fetchone()[0]
 
     def conflict_blockers(self) -> list[dict]:
         """The enqueue conflict a fix is working on, as `conflict_fix` kept it; [] for none or an unreadable file."""
@@ -3545,7 +3585,7 @@ class Supervisor:
         if isinstance(answer, dict) and answer.get("code") == UNTABLED:
             # The lane read an item the precheck did not (`delivering`): the builder adds the table, as for a
             # precheck refusal, and the head is reviewed again; nothing was queued (class pass of sd:12832).
-            return self.blocked_round([{"path": "enqueue check", "line": "-", "summary": str(reason)}], head)
+            return self.precheck_fix([str(reason)], head)
 
         if isinstance(answer, dict) and answer.get("code") == MERGE_CONFLICT:
             # Before the probe the lane met this conflict and `build.lane_failed` queued a rebuild; the builder
@@ -3806,6 +3846,12 @@ class Supervisor:
         only = ["--body-only"] if build.unmanaged(self.db, self.row["repo"]) else []
         return [*self.tools.lint, "--pr-body", str(self.body), *only]
 
+    def builder_report_lint(self) -> list[str]:
+        """The lint the brief has the builder run before its report: the body lint, and with the title enqueue's
+        own check of the title, body and commits (sd:12839); a foreign repository reaches no lane, so no title."""
+        lint = self.lint()
+        return lint if "--body-only" in lint else [*lint, "--pr-title", str(self.title)]
+
     def brief(self) -> dict:
         items = [self.lead, *self.others]
         titles = {row["id"]: row["title"] for row in self.db.execute(
@@ -3813,7 +3859,7 @@ class Supervisor:
         return {"worktree": self.work, "branch": self.row["branch"], "title": self.title, "body": self.body,
                 "title_max": TITLE_MAX, "items": "\n".join(f"- sd:{item} {titles.get(item, '')}" for item in items),
                 "findings": self.started() + self.findings(items) + self.designs(items), "checklist": self.checklist(),
-                "denied": self.denied(), "lint": shlex.join(self.lint())}
+                "denied": self.denied(), "lint": shlex.join(self.builder_report_lint())}
 
     def started(self) -> str:
         """The brief's line for a branch started from a failed lane entry (`start_point`, sd:10379); "" otherwise."""

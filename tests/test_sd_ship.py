@@ -1679,9 +1679,9 @@ roles:
 
     def test_a_report_from_before_the_key_keeps_its_recorded_opt_out(self):
         """A report written before `repository` travelled in it cannot say
-        whether its `automatic: false` was the repository opting out, so that
-        verdict is a ceiling: the machine default does not turn it into a
-        request, and a report with no verdict at all grants nothing."""
+        whether its `automatic: false` was the repository opting out, so it is
+        evidence of no tier (sd:12176): the machine default does not turn it
+        into a request, and a report with no verdict at all grants nothing."""
         self.route_deep_saying_nothing_about_copilot()
         self.machine_copilot("never")
         head = _git(self.root, "rev-parse", "HEAD")
@@ -1698,8 +1698,8 @@ roles:
         self.assertFalse(ship.Ship.copilot_selected(bare))
 
     def test_a_report_from_before_the_key_still_yields_to_never(self):
-        """The verdict of its day is a ceiling and not a grant: `never` set
-        since subtracts from a recorded `true`."""
+        """A recorded `true` from before the key is no grant (sd:12176):
+        under `never` set since, nothing is requested."""
         self.route_deep_saying_nothing_about_copilot()
         self.machine_copilot(None)
         head = _git(self.root, "rev-parse", "HEAD")
@@ -1777,6 +1777,9 @@ roles:
         self.assertIsNone(ship.Ship.copilot_repository_now([recorded(False), recorded(None)]))
         self.assertIs(ship.Ship.copilot_repository_now([recorded(False), legacy]), False)
         self.assertIsNone(ship.Ship.copilot_repository_now([legacy]))
+        # Clean break 2 (sd:12176): a pass from before the key is evidence of no tier, grant or not.
+        self.assertIsNone(ship.Ship.copilot_pass_tier(legacy))
+        self.assertEqual(ship.Ship.copilot_pass_tier(recorded(None)), ("deep", 1))
         self.machine_copilot("always")
         self.assertFalse(ship.Ship.copilot_selected([recorded(None), recorded(False)]))
         self.assertTrue(ship.Ship.copilot_selected([recorded(False), recorded(None)]))
@@ -1877,6 +1880,17 @@ roles:
         set_freeze(self.connection, repository, None)
         with patch.object(ship.time, "sleep"):
             self.assertEqual(self.merge()["phase"], "merged")
+
+    def test_merge_with_two_items_reads_the_receipt_prepare_wrote(self):
+        """sd:12893. Prepare keys its receipt by the first --item; merge with the same two flags reads it."""
+        other = create_item(self.connection, kind="work", title="other", status="in_progress",
+                            repo=str(self.operator), branch="topic")
+        acceptance = self.directory / "acceptance.json"
+        acceptance.write_text(json.dumps({"item": self.item, "complete": True, "criteria": [
+            {"criterion": "actual scope", "passed": True, "evidence": "fixture-check-pass"}]}))
+        self.prepare("--deliver", "--acceptance-file", str(acceptance), "--item", str(other))
+        with patch.object(ship.time, "sleep"):
+            self.assertEqual(self.merge("--item", str(other))["phase"], "merged")
 
     def delivering(self):
         """`prepare --deliver` with the acceptance file a delivery needs."""
@@ -5010,36 +5024,23 @@ roles:
         self.assertIn("prepare", caught.exception.workflow["next_action"])
         self.assertIsNone(getattr(self.remote.pull(number), "merged_head", None))
 
-    def test_an_older_receipt_at_merge_dispatch_closes_what_its_title_named(self):
-        """Failure table, row 5: prepare routes `merge_dispatch` to reconcile, so it
-        cannot add the field. That receipt keeps the title rule it was sent under."""
+    def test_an_older_receipt_at_merge_dispatch_without_a_closing_set_refuses_the_merge(self):
+        """Clean break 2 (sd:12176): a receipt with no closing set no longer closes its title's
+        ids, even at `merge_dispatch`; migration 059 gave every stored one an empty set, and a
+        receipt still without one refuses until a prepare reads the set at its head."""
         self.task_item("task")
         batched = self.closes_items()[:1]
-        self.unanswered("--deliver", "--title", f"A change (sd:{batched[0]})").prepare()
+        number = self.unanswered("--deliver", "--title", f"A change (sd:{batched[0]})").prepare()[
+            "pull_request"]["number"]
         operation = self.operation()
         del operation.state["closing"]
         operation.state["phase"] = "merge_dispatch"
         operation.save()
-        with patch.object(ship.time, "sleep"):
-            result = self.merge()
-        self.assert_closed_by_merge(result)
-        self.assertEqual(result.get("closed_items"), [f"sd:{batched[0]}"])
-
-    def test_an_older_associate_only_receipt_at_merge_dispatch_still_closes_nothing(self):
-        """Codex review of sd:3704: under the old rule an associate-only title named
-        context only (sd:3365), so its ids are no delivery claim to refuse."""
-        self.task_item("task")
-        other = self.closes_items()[0]
-        self.unanswered("--associate-only", "--title", f"A slice (sd:{other})").prepare()
-        operation = self.operation()
-        del operation.state["closing"]
-        operation.state["phase"] = "merge_dispatch"
-        operation.save()
-        with patch.object(ship.time, "sleep"):
-            result = self.merge()
-        self.assertEqual(result["phase"], "merged")
-        self.assertFalse(result.get("closed_items"))
-        self.assertEqual(self.status_of(other), "planning")
+        with patch.object(ship.time, "sleep"), self.assertRaises(ship.Refusal) as caught:
+            self.merge()
+        self.assertEqual(caught.exception.workflow["blocker"]["code"], "closing_set_stale")
+        self.assertIsNone(getattr(self.remote.pull(number), "merged_head", None))
+        self.assertEqual(self.status_of(batched[0]), "planning")
 
     def test_a_lost_merge_response_still_closes_the_named_items(self):
         """Failure table: the `PUT` lands and its answer is lost; reconcile closes the stored set."""
@@ -11956,9 +11957,9 @@ class DeclaredGapCase(unittest.TestCase):
         self.commit({".github/workflows/tests.yml": self.TESTS, ".github/workflows/sd-review-route.yml": self.ROUTE})
         rules = self.gating_rules()
         rules[1]["parameters"]["allowed_merge_methods"] = ["merge", "rebase"]
+        self.green()  # prepared before the ruleset changed: prepare refuses it itself (sd:12997)
         self.double.rules = rules
         self.double.rulesets = {42: {"id": 42, "name": "main", "enforcement": "active", "bypass_actors": []}}
-        self.green()
         with self.assertRaisesRegex(ship.Refusal, r"allows only merge, rebase .*squash"):
             self.merge()
         self.assertEqual(self.puts(), 0)
@@ -11966,6 +11967,67 @@ class DeclaredGapCase(unittest.TestCase):
         result = self.merge()
         self.assertEqual(self.puts(), 1)
         self.assertEqual(result["protection"]["allowed_merge_methods"], ["rebase", "squash"])
+
+    def test_prepare_refuses_a_rebase_only_base_before_it_pushes(self):
+        """sd:12997. The base's ruleset allows only rebase and requires linear history; the policy squashes
+        and the branch holds a merge commit. Prepare refuses before its review or push, names the allowed
+        methods and the merge commit, and gives no rebase step."""
+        rules = self.gating_rules() + [{"type": "required_linear_history", "ruleset_id": 42}]
+        rules[1]["parameters"]["allowed_merge_methods"] = ["rebase"]
+        self.double.rules = rules
+        self.double.rulesets = {42: {"id": 42, "name": "main", "enforcement": "active", "bypass_actors": []}}
+        merge = _git(self.root, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-p", "origin/main", "-m", "Merge main")
+        _git(self.root, "reset", "-q", "--hard", merge)
+        with self.assertRaises(ship.Refusal) as refused:
+            self.prepare()
+        self.assertEqual(refused.exception.workflow["blocker"]["code"], "policy_merge_method")
+        self.assertIn("allows only rebase", str(refused.exception))
+        self.assertIn("1 merge commit", str(refused.exception))
+        # Lead review: no shell recipe; one committed whatever the caller had staged.
+        self.assertNotIn("git reset", refused.exception.workflow["next_action"])
+        # Lane review of sd:12177: one commit alone is no way out while the policy squashes.
+        self.assertNotIn("or make the branch one commit", refused.exception.workflow["next_action"])
+        # Lane review of sd:12177: a rebase drops a merge commit's own edits; prepare's tree check
+        # protects only its own replay, so the refusal names the merge commit and gives no rebase step.
+        self.assertNotIn("rebase", refused.exception.workflow["next_action"].replace("\"rebase\"", ""))
+        # Lead review: `sd-db repo declare <path> policy` with no JSON only prints the policy.
+        self.assertIn("\"merge_method\": \"rebase\"", refused.exception.workflow["next_action"])
+        self.assertIn("policy '<that JSON>'", refused.exception.workflow["next_action"])
+        self.assertEqual(self.remote.pull_requests, {})
+
+    def test_a_rules_read_that_never_answers_leaves_the_early_check_to_merge(self):
+        """Lead review of sd:12177: the early read is advice. A request that fails before GitHub answers
+        (no status line, a timeout, bad JSON) raised out of prepare; it is now an unread answer, named on
+        stderr, and merge's own read decides."""
+        self.rebase_only(["rebase"])
+        merge = _git(self.root, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-p", "origin/main", "-m", "Merge main")
+        _git(self.root, "reset", "-q", "--hard", merge)
+        remote = sys.modules["sd_ship_remote"]
+        err = io.StringIO()
+        with patch.object(remote.GitHub, "rulesets_observed",
+                          side_effect=remote.Refusal("gh api returned no HTTP status line")), \
+                contextlib.redirect_stderr(err):
+            try:
+                self.prepare()
+            except ship.Refusal as refused:
+                self.assertNotIn("no HTTP status line", str(refused))
+        self.assertIn("rulesets were not read before the push: gh api returned no HTTP status line", err.getvalue())
+
+    def rebase_only(self, methods, linear=True) -> None:
+        rules = self.gating_rules() + ([{"type": "required_linear_history", "ruleset_id": 42}] if linear else [])
+        rules[1]["parameters"]["allowed_merge_methods"] = methods
+        self.double.rules = rules
+        self.double.rulesets = {42: {"id": 42, "name": "main", "enforcement": "active", "bypass_actors": []}}
+
+    def test_linear_history_refuses_a_merge_policy_whatever_the_methods_allow(self):
+        """sd:12997 review. A list naming merge does not lift required linear history."""
+        set_declaration(self.connection, str(self.operator), "policy", {"merge_method": "merge"})
+        self.rebase_only(["merge", "squash"])
+        with self.assertRaises(ship.Refusal) as refused:
+            self.prepare()
+        self.assertEqual(refused.exception.workflow["blocker"]["code"], "policy_merge_method")
+        self.assertIn("requires linear history", str(refused.exception))
+        self.assertEqual(self.remote.pull_requests, {})
 
     @staticmethod
     def gating_rules() -> list:

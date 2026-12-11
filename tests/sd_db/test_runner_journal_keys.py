@@ -163,6 +163,23 @@ class BackupCheck(unittest.TestCase):
         with self.assertRaisesRegex(BackupError, "conflicts with live evidence"):
             backup._compatible_runner_records({name: envelope({**old, "detail": "other"})}, {name: envelope(self.row)})
 
+    def test_a_restore_reads_a_pre_refresh_saved_journal_naming_the_absolute_path(self):
+        """sd:12177 lead review: a snapshot taken before `refresh_released` keyed
+        the live journal holds the absolute path; it is the same repository."""
+        def envelope(record: dict) -> bytes:
+            body = json.dumps(record, sort_keys=True, separators=(",", ":")).encode()
+            return json.dumps({"record": record, "sha256": hashlib.sha256(body).hexdigest()}).encode()
+        name = f"{self.ident}.json"
+        live = {**self.row, "repo": "~/repos/x"}
+        for version in (live["journal_version"], live["journal_version"] + 1):
+            with self.subTest(version=version):
+                old = {**self.row, "repo": str(self.home / "repos" / "x")}
+                backup._compatible_runner_records(
+                    {name: envelope(old)}, {name: envelope({**live, "journal_version": version})})
+        other = {**self.row, "repo": str(self.home / "repos" / "other")}
+        with self.assertRaisesRegex(BackupError, "conflicts with live evidence"):
+            backup._compatible_runner_records({name: envelope(other)}, {name: envelope(live)})
+
     def test_a_journal_written_before_042_still_matches_its_row(self):
         """pack sd:6093: 042 added the build columns, NULL on a runner run; the nightly check still passes."""
         old = {name: value for name, value in self.row.items() if name not in runner_journal.LATER_COLUMNS[1:]}
@@ -171,6 +188,23 @@ class BackupCheck(unittest.TestCase):
         with self.assertRaisesRegex(BackupError, "differs from the backup journal"):
             write_raw(self.database, {**old, "detail": "other"})
             backup._check_runner_records(self.db, self.database.parent)
+
+    def test_a_retained_backup_restores_after_the_prune_rewrote_the_live_journal(self):
+        """Lane review of build/sd-3366: a backup taken before the nightly prune holds a journal from
+        before 018 or 042; the prune rewrote the live file in today's shape at the same version. The
+        restore, its check and a recovery still read the saved copy, so the 018/042 fill stays until
+        no retained backup holds such a file (sd:12177)."""
+        def envelope(record: dict) -> bytes:
+            body = json.dumps(record, sort_keys=True, separators=(",", ":")).encode()
+            return json.dumps({"record": record, "sha256": hashlib.sha256(body).hexdigest()}).encode()
+        name = f"{self.ident}.json"
+        for missing in ("detached_from", "step"):
+            with self.subTest(missing=missing):
+                old = {key: value for key, value in self.row.items() if key != missing}
+                backup._compatible_runner_records({name: envelope(old)}, {name: envelope(self.row)})
+                write_raw(self.database, old)
+                backup._check_runner_records(self.db, self.database.parent)
+                self.assertEqual(runner_journal.canonical(old), self.row)
 
     def test_the_prune_rewrites_a_released_runs_old_journal_in_todays_shape(self):
         """sd:12283 (ruling on sd:12175): a file from before 014, 018 or 042 is rewritten as the reader

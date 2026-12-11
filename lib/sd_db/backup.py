@@ -59,7 +59,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
-from . import pack, paths
+from . import pack
 from .database import (
     BUSY_TIMEOUT,
     connect,
@@ -477,13 +477,12 @@ def _compatible_runner_records(saved: dict[str, bytes], live: dict[str, bytes]) 
     from .runner_journal import current as current_record
     for name in set(saved) & set(live):
         # Either copy may predate a column rename (pack sd:11274): both read under today's names.
-        old, current = (current_record(json.loads(data)["record"]) for data in (saved[name], live[name]))
-        # A journal written before migration 014 names the repository by its
-        # absolute path and one written after by its `~/` key (sd:1439).
+        # A snapshot taken before `refresh_released` keyed the live file names
+        # the repository by its absolute path: both sides keyed (sd:12177).
         # One written before migration 018 has no `detached_from` (sd:2581).
-        if (any(old[key] != current[key] for key in ("id", "build", "run", "branch", "work_path", "retained_path"))
-                or not (old["repo"] == current["repo"] or paths.same(old["repo"], current["repo"]))
-                or old["journal_version"] == current["journal_version"] and canonical(old) != canonical(current)):
+        old, current = (canonical(current_record(json.loads(data)["record"])) for data in (saved[name], live[name]))
+        if (any(old[key] != current[key] for key in ("id", "build", "run", "repo", "branch", "work_path", "retained_path"))
+                or old["journal_version"] == current["journal_version"] and old != current):
             raise BackupError(f"runner journal conflicts with live evidence: {name}; preserve both copies")
 
 
@@ -1304,7 +1303,10 @@ def _checkpoint(directory: Path) -> tuple[datetime, bool]:
 
 
 def _checkpoint_time(body: str) -> tuple[datetime, bool]:
-    """A backup run's checkpoint body: `{"at": ...}` (True), or the bare timestamp a build before sd:3578 wrote."""
+    """A backup run's checkpoint body: `{"at": ...}` (True), or the bare timestamp a build before sd:3578 wrote.
+
+    Migration 059 rewrites the live store only; a snapshot file on disk keeps its body until prune
+    ages it out, so this reader stays while one may exist (sd:12177 review)."""
     try:
         return datetime.fromisoformat(json.loads(body)["at"]), True
     except json.JSONDecodeError:

@@ -90,6 +90,36 @@ class Start(Case):
         self.assertEqual(run["due"], later(row["created_at"], 90 * 60))
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM runner_lease").fetchone()[0], 0)
 
+    def test_a_written_design_in_the_same_start_holds_its_code_no_more(self):
+        """sd:12794: a code item that waits on a written design started with it, as the press reads the pair
+        (`_pressed_rides`); an unwritten design, or one left out of the start, still holds it."""
+        design = self.item(status="ready")
+        self.db.execute("UPDATE item SET fields = ? WHERE id = ?", (json.dumps({"work_kind": "design"}), design))
+        [run] = build.queue(self.db, [design], who="operator")
+        self.db.execute("UPDATE build SET status = 'done' WHERE id = ?", (run["id"],))
+        self.db.execute("UPDATE item SET status = 'ready' WHERE id = ?", (design,))
+        code = self.item()
+        workflow.edit_item(self.db, code, {"blocked_by": [design]}, who="operator")
+        with self.assertRaisesRegex(teammate.TeammateRefused, f"waits on sd:{design}"):
+            self.start([code, design])  # no design written yet
+        with self.assertRaisesRegex(teammate.TeammateRefused, f"waits on sd:{design}"):
+            self.start([code])
+        writes.add_note(self.db, design, "comment", "Design:\n\nProblem: x", session="draft:fixture")
+        with self.assertRaisesRegex(teammate.TeammateRefused, f"waits on sd:{design}"):
+            self.start([code])
+        run = self.start([code, design])
+        self.assertEqual([member["item"] for member in run["members"]], [code, design])
+        # Review of build/sd-3449: the ride lets the code ship only with its design, at every delivery check.
+        teammate.end(self.db, code)
+        sd_ship_body = import_module("sd_ship_body")
+        with self.assertRaises(sd_ship_body.Refusal) as refused:
+            sd_ship_body.refuse_teammate_held(self.db, [code])
+        self.assertIn(f"sd:{code} waits on design sd:{design}", str(refused.exception))
+        self.assertEqual(refused.exception.workflow["blocker"]["code"], "teammate_design_left")
+        sd_ship_body.refuse_teammate_held(self.db, [code, design])
+        self.db.execute("UPDATE item SET status = 'done' WHERE id = ?", (design,))
+        sd_ship_body.refuse_teammate_held(self.db, [code])
+
     def test_a_start_refuses_and_writes_nothing(self):
         held, done, other = self.item(), self.item(status="done"), self.item(repo=B)
         self.start([held])

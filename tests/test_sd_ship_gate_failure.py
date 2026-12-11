@@ -319,10 +319,22 @@ class AClearedReviewOutlivesItsGate(unittest.TestCase):
                 unittest.mock.patch.object(type(review), "hot", return_value=True), \
                 contextlib.redirect_stderr(io.StringIO()) as said:
             review.review(head)
-        self.assertEqual(carry.call_args.kwargs, {"hot": True})
+        self.assertEqual(carry.call_args.kwargs, {"hot": True, "ruled": False})
         self.assertIn("sd-ship: lead review reused across a clean merge of main: ", said.getvalue())
         self.assertEqual((process.call_count, gate.call_args.args[1]), (0, head))
         self.assertEqual(review.state["review_carry_forward"]["hotfix"], True)
+
+    def test_a_kept_pass_on_a_ruling_keeps_the_branch_file_fence(self):
+        """sd:13395 review: a kept pass reruns the gate alone at the carry's head, no rebuttal test, so a
+        ruling it rests on does not lift the base's nearness to the branch's files."""
+        head = "d" * 40
+        review, _process = self.context(state={**self.kept(), "base": "main"}, head=head)
+        ruled = [{"path": "src.py", "line": 1, "summary": "x", "disposition": "blocking"}]
+        with unittest.mock.patch.object(sd_ship_review, "carry_forward", return_value=None) as carry, \
+                unittest.mock.patch.object(type(review), "ruled_rows", return_value=ruled), \
+                unittest.mock.patch.object(type(review), "hot", return_value=False):
+            self.assertFalse(review.carried_review(head))
+        self.assertEqual(carry.call_args.kwargs, {"hot": False, "ruled": False})
 
     def test_a_kept_passs_hot_carry_after_off_reviews_the_head_and_does_not_refuse(self):
         """Review of sd:12719 round 2, save path `rerun_gate`: the gate rerun saved `reviewed_head` and a hotfix carry
@@ -360,7 +372,7 @@ class AClearedReviewOutlivesItsGate(unittest.TestCase):
                 unittest.mock.patch.object(type(review), "hot", return_value=True), \
                 unittest.mock.patch.object(type(review), "carriable", return_value=True):
             self.assertFalse(review.carried_review(head))
-        self.assertEqual(carry.call_args.kwargs, {"hot": True})
+        self.assertEqual(carry.call_args.kwargs, {"hot": True, "ruled": False})
 
     def test_a_hotfix_mark_that_does_not_read_is_no_mark(self):
         """A failed or empty read of the item, or no item, is no hotfix: the narrow carry or a full review runs."""

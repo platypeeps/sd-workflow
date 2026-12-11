@@ -30,7 +30,6 @@ from sd_ship_history import (
     AUTOMATIC_CODE_REVIEW_PASSES,
     completed_depth,
     digest,
-    legacy,
     reservation,
     verified_index,
 )
@@ -263,7 +262,8 @@ def base_near_branch(root: pathlib.Path, reviewed: str, head: str, base_ref: str
     return bool(brought & own)
 
 
-def carry_forward(root: pathlib.Path, reviewed: str, head: str, base_ref: str, *, hot: bool = False) -> dict | None:
+def carry_forward(root: pathlib.Path, reviewed: str, head: str, base_ref: str, *, hot: bool = False,
+                  ruled: bool = False) -> dict | None:
     """sd:1485. Why a review of `reviewed` still covers `head`, or None.
 
     A catch-up merge moves the head, and a review of the old head used to
@@ -278,13 +278,17 @@ def carry_forward(root: pathlib.Path, reviewed: str, head: str, base_ref: str, *
     patch-id conditions: `clean_merges` alone decides, so every commit
     since is a conflict-free merge of the base whose tree is git's own
     three-way merge, and adds nothing. Such a carry says `hotfix`.
+
+    `ruled`, a pass that rests on rulings whose tests run again at `head`, drops the nearness
+    condition: its caller fences the carry by the files the rulings cite instead (sd:13395, the
+    operator's "cited file only").
     """
     if reviewed == head or not is_ancestor(root, reviewed, head):
         return None
     merges = clean_merges(root, reviewed, head, base_ref)
     if merges is None:
         return None
-    if not base_near_branch(root, reviewed, head, base_ref):
+    if ruled or not base_near_branch(root, reviewed, head, base_ref):
         before = own_patch_id(root, reviewed, base_ref)
         if before is not None and before == own_patch_id(root, head, base_ref):
             return {"from": reviewed, "to": head, "patch_id": before, "merges": merges}
@@ -789,8 +793,7 @@ class SharedReview:
 
         A clean or advisory receipt, or a blocking one its recorded
         dispositions cleared (pack sd:10999) when the merge-in leaves every
-        file its blockers cite alone (`cited_files`) and brings no caller of
-        one (`caller_brought`, sd:13159): the rebuttal
+        file its blockers cite alone (`cited_files`, sd:13323): the rebuttal
         then answers the same finding at the same lines. Its clearance is read
         again at the new head, each row's test run there. `carry_forward`
         decides; the receipt records what it found, and the output names it.
@@ -824,44 +827,39 @@ class SharedReview:
     def carry_of(self, reviewed: str, head: str, report: dict, blocked: bool) -> tuple[dict | None, list[str]]:
         """The carry from `reviewed` to `head`, and the files a ruled pass's blockers cite, or None.
 
-        A ruled pass keeps its narrow carry behind the cited files and a caller check (`names_any`,
-        sd:12672); sd:13159 lifted the directory fence. A clean or advisory pass that rests on a ruling
-        (`ruled_rows`) is held the same way. A hotfix widens it too (sd:12869): it drops the patch-id and
-        the base's nearness to the branch's files (`carry_forward`), so the merge must still leave
-        every cited file alone and no file it changes may name one (`names_any`): such a caller can make
-        a rebutted blocker reachable. The rulings' tests still run at `head` (`carried_clearance`), and
-        Off lapses the carry (`drop_lapsed_hotfix_carry`)."""
-        hot = self.hot()
-        carried = carry_forward(self.root, reviewed, head, f"refs/remotes/origin/{self.state['base']}", hot=hot)
-        if carried is None:
-            return None, []
+        A ruled pass carries while the merge leaves every cited file alone (sd:13323 dropped the caller
+        check by name; sd:13159 the directory fence). A clean or advisory pass that rests on a ruling
+        (`ruled_rows`) is held the same way. A hot item's carry drops the patch-id and the base's
+        nearness to the branch's files (`carry_forward`, sd:12869), and the cited files still hold it.
+        A blocking pass cleared by rulings skips the base's nearness to the branch's files: the cited
+        files alone fence it, and `carried_clearance` runs the rulings' tests at `head` (sd:13395). A clean,
+        advisory or kept pass runs no such test there, so it keeps the nearness fence. A ruling with no cited file to hold does not carry. The rulings' tests still run at `head`
+        (`carried_clearance`), and Off lapses a hotfix carry (`drop_lapsed_hotfix_carry`)."""
         # sd:13044: a carried row keeps the files the finding first ruled cited, which this report may drop.
         ruled = {**report, "findings": [*(report.get("findings") or []), *sd_ship_dispositions.kept_citations(self)]} \
             if blocked else {"findings": self.ruled_rows(report)}
+        carried = carry_forward(self.root, reviewed, head, f"refs/remotes/origin/{self.state['base']}",
+                                hot=self.hot(), ruled=blocked and bool(ruled.get("findings")))
+        if carried is None:
+            return None, []
         if not ruled.get("findings"):
             return carried, []
-        # sd:12672, sd:13159: a caller of a cited file, anywhere, is read by name.
         cited = untouched_citations(self.root, ruled, carried["from"], head)
-        if cited is not None and not self.caller_brought(carried["from"], head, cited):
-            return carried, cited
-        if not hot or cited is None or self.caller_brought(carried["from"], head, cited):
-            return None, []
-        return {**carried, "patch_id": None, "hotfix": True}, cited
+        return (carried, cited) if cited else (None, [])
 
     def ruled_rows(self, report: dict) -> list[dict]:
         """sd:12672. The findings a clean or advisory pass rests on a ruling for, as blockers: each one
         `sd-review` held back as a rebutted repeat (`held_back`), and each row the last accepted
-        rebuttal of an earlier pass answered, as `carried` drops such a prior blocker unseen."""
+        rebuttal of an earlier pass answered, as `carried` drops such a prior blocker unseen. A carried row
+        keeps in `cited` the files the finding first ruled cited, which its `raw_finding` may drop (sd:13044,
+        sd:13323); each is a blocker too, and an entry or a list of another type reads as unmatched."""
         last = sd_ship_dispositions.last_rebuttals(self)
-        answered = [row["raw_finding"] for row in (last[1] if last else []) if isinstance(row.get("raw_finding"), dict)]
-        return [dict(row, disposition="blocking") for row in (*held_back(report), *answered)]
-
-    def caller_brought(self, reviewed: str, head: str, cited: list[str]) -> bool:
-        """Whether a file `reviewed..head` changes names a cited file, at either head (`names_any`); a diff
-        that does not read is a caller. No cited file is a caller too: a ruling with nothing to fence
-        judged code no check can name."""
-        changed = paths_between(self.root, reviewed, head)
-        return not cited or changed is None or sd_ship_dispositions.names_any(self.root, (reviewed, head), changed, cited)
+        rows = last[1] if last else []
+        answered = [row["raw_finding"] for row in rows if isinstance(row.get("raw_finding"), dict)]
+        cited = [row.get("cited", []) for row in rows]
+        kept = [{"path": path if isinstance(path, str) else ""}
+                for paths in cited for path in (paths if isinstance(paths, list) else [""])]
+        return [dict(row, disposition="blocking") for row in (*held_back(report), *answered, *kept)]
 
     def carry_gate(self, head: str, carried: dict) -> dict:
         """Round 4 of sd:12719, sd:12765. A carry covers the review only, hot or plain: the gate runs at `head`
@@ -1258,7 +1256,7 @@ class SharedReview:
                 candidates = [self.history.prior(earlier)]
                 try:
                     aggregate = self.history.aggregate(earlier)
-                    candidates += [aggregate, legacy(aggregate)]  # a request stored before sd:10008 binds the old shape
+                    candidates.append(aggregate)
                 except Refusal:
                     pass
                 prior = next((row for row in candidates if digest(row) == wanted), None)
