@@ -990,6 +990,33 @@ R.err = ELS['ad-err'].textContent;""")
         out = self.run_page(self.WATCHED_VIEW + " R.rows = ELS['watched-rows'].html;", answer=answer)
         self.assertIn("Not read: The tracked repositories were not read: database is locked", out["R"]["rows"])
 
+    # Review of sd:13303: a mobile row lays its cells out by grid area, so two cells of one row in one area overlap.
+    def test_no_two_cells_of_a_drawn_row_share_a_mobile_grid_area(self):
+        css = (V2 / "static" / "intake.css").read_text(encoding="utf-8")
+        mobile = css[css.index("@media (max-width: 699px)"):]
+        mobile = mobile[:mobile.index("\n}\n")]
+        area = dict(re.findall(r"\.ledger \.([a-z]+) \{ grid-area: ([a-z]+);", mobile))
+        stacked = "td.avail ~ td.avail { grid-area: auto; grid-column: 2 / -1; }" in mobile
+        out = self.run_page(self.WATCHED_VIEW + " R.watched = ELS['watched-rows'].html; R.sources = ELS['intake-rows'].html;", answer=self.views())
+        for table in ("watched", "sources"):
+            with self.subTest(table=table):
+                found = re.search(r"<tr[^>]*>(.*?)</tr>", out["R"][table], re.S)
+                assert found is not None, f"{table} drew no row"
+                row = found.group(1)
+                cells = re.findall(r'<td class="([a-z]+)', row)
+                areas = [area.get(c, c) for i, c in enumerate(cells) if not (stacked and c == "avail" and "avail" in cells[:i])]
+                self.assertEqual(len(areas), len(set(areas)), f"{table} cells {cells} share a mobile grid area")
+
+    # Review of sd:13303: a CLI refresh changes the list; Read again and a second showing of Watched read it again.
+    def test_read_again_and_a_second_showing_of_watched_read_the_tracked_list_again(self):
+        reads = "R.reads.push(OUT.gets.filter(p => p === '/api/skills/intake/repos').length);"
+        again = "await window.PAGE_AGAIN.run(); await flush();"
+        show = "document.dispatchEvent(new CustomEvent('shell:view', { detail: { id: '%s', first: false, api: '/api/skills/intake/repos' } })); await flush();"
+        out = self.run_page(f"R.reads = []; {again} {reads} {self.WATCHED_VIEW} {reads} {again} {reads} {show % 'catalog'} {show % 'watched'} {reads}",
+                            answer=self.views())
+        # Read again leaves a list never shown alone; once shown, Read again and each showing of Watched read it again.
+        self.assertEqual(out["R"]["reads"], [0, 1, 2, 3])
+
     def test_a_view_the_shell_showed_before_the_page_listened_still_reads_its_list(self):
         # The shell listens for DOMContentLoaded on document and the page on window, so its first shell:view came first and
         # the view stayed unread in the browser check: the page asks shell.view at start.

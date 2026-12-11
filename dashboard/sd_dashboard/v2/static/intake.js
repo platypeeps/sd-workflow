@@ -598,7 +598,8 @@ const shq = window.shell.shq; // every value in a line the operator copies is si
   function onView(id) {
     VIEW = id;
     if (input.value) sayAs();
-    if (VIEW === 'watched') { if (!repoReader) { repoReader = window.shell.read(repoSpec()); repoReader.load(); } }
+    // A CLI refresh or track changes the list with no write here, so each showing of Watched reads it again.
+    if (VIEW === 'watched') { if (!repoReader) { repoReader = window.shell.read(repoSpec()); repoReader.load(); } else repoReader.load(); }
     else if (VIEW === 'intake') {
       if (!repoReader) { repoReader = window.shell.read(repoSpec()); repoReader.load(); }
       else if (REPOS && !/^(repo|source):|^track$/.test(selected || '')) { const f = repoSpec().first(); if (f) select(f, false); }
@@ -734,8 +735,9 @@ const shq = window.shell.shq; // every value in a line the operator copies is si
     unselect: nothing,
   });
   const load = () => reading.load(), reread = () => reading.reread();
-  // Read again (sd:5638): the shell's head button reads the skills again, and Usage once shown (sd:5964).
-  window.PAGE_AGAIN = { title: 'Read the skills and the tracked repositories again', run: () => Promise.all([load(), window.skillsUsage?.again()]) };
+  // Read again (sd:5638): the shell's head button reads the skills again, Usage once shown (sd:5964), and the tracked list
+  // once Sources or Watched read it (review of sd:13303: a CLI refresh left it stale).
+  window.PAGE_AGAIN = { title: 'Read the skills and the tracked repositories again', run: () => Promise.all([load(), window.skillsUsage?.again(), repoReader?.load()]) };
   registerCommands();
   if (window.shell.view?.current()) onView(window.shell.view.current());
   load();
