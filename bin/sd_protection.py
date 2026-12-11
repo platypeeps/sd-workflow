@@ -495,6 +495,16 @@ def _reviews(parameter_sets: list[dict[str, Any]]) -> dict[str, Any] | None:
     }
 
 
+def landing_rules(rules: list, rulesets: dict[int, dict]) -> tuple[list[str] | None, bool]:
+    """The merge methods the active rulesets allow (None: any), and whether one requires linear history.
+
+    Prepare reads these before it pushes, so a branch the base cannot land refuses early (sd:12997).
+    """
+    active = active_rules(rules, rulesets)
+    methods = _merge_methods([_parameters(rule) for rule in active if rule.get("type") == "pull_request"])
+    return methods, any(rule.get("type") == "required_linear_history" for rule in active)
+
+
 def _merge_methods(parameter_sets: list[dict[str, Any]]) -> list[str] | None:
     """The merge methods every `pull_request` rule that names any allows (sd:1379).
 
