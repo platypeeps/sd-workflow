@@ -2650,7 +2650,7 @@ def review(
 
     preflight = bool(getattr(args, "preflight", False))
     if preflight and (not args.provider or args.scope not in ("worktree", "branch") or any(
-            getattr(args, name, None) for name in ("base", "verify_report", "resume_report", "item", "draft", "challenge", "lens", "dry_run", "expected_timing", "reuse_check", "gate_check", "precheck_only"))):
+            getattr(args, name, None) for name in ("base", "verify_report", "resume_report", "item", "draft", "challenge", "lens", "dry_run", "expected_timing", "reuse_check", "gate_check", "precheck_only", "remote_ci"))):
         raise UsageError("--preflight requires --provider and cannot combine with review modifiers; use --explain for zero calls")
     policy, source = load_policy(root)
     item = getattr(args, "item", None)
@@ -2782,7 +2782,7 @@ def review(
     chosen = sorted(chosen, key=unready)  # an unready reader falls back (sd:10231)
     depth = sd_route.reader_depth(asked, ready := sum(not unready(provider) for provider in chosen))  # cut to the ready readers (#43332, sd:12530)
     providers = [provider.name for provider in chosen[:depth]]
-    phase, check_seconds, gated = phase_seconds(args), gate_seconds(args, env), not (args.scope == "branch" and not any(getattr(args, name, None) for name in ("gate_check", "challenge", "precheck_only", *UNRECORDED_OPTIONS)))  # sd:11422, sd:11530: a lead's plain branch review runs and plans no gate; sd-ship passes --challenge
+    phase, check_seconds, gated = phase_seconds(args), gate_seconds(args, env), not (args.scope == "branch" and not any(getattr(args, name, None) for name in ("gate_check", "challenge", "precheck_only", "remote_ci", *UNRECORDED_OPTIONS)))  # sd:11422, sd:11530: a lead's plain branch review runs and plans no gate; sd-ship passes --challenge
     timing: dict[str, Any] = {"setup_seconds": SETUP_TIMEOUT_SECONDS, "phase_seconds": phase,
               "check_seconds": check_seconds if gated else 0, "slot_seconds": sd_lib.gate_slot_bound(args) if gated else 0,
               "candidates": [{"name": provider.name, "recipient": str(sd_registry.recipient(provider))}
@@ -2936,7 +2936,8 @@ def review(
     if not gated:
         result["check"] = {"status": NOT_RUN_CHECK, "exit_code": None, "reason": "a lead's branch review; the lane's gate runs it (sd:5800)"}
         return result
-    if args.challenge and not gate_branch and not getattr(args, "precheck_only", False) and (provider := sd_lib.remote_ci(root, env)):
+    if (getattr(args, "remote_ci", False) and not gate_branch and not getattr(args, "precheck_only", False)
+            and (provider := sd_lib.remote_ci(root, env))):
         # sd:13214: sd-ship prepare's gate, for a repository whose pull request checks are its CI.
         result["check"] = sd_lib.skipped_gate(provider)
         print(f"sd-review: {result['check']['summary']}", file=sys.stderr)
@@ -3316,6 +3317,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--resume-report", metavar="FILE", help="incomplete prior review JSON to resume")
     parser.add_argument("--base", metavar="SHA", help="exact ancestor for one fix verification")
     parser.add_argument("--challenge", action="store_true", help="add the design-challenge stance")
+    parser.add_argument("--remote-ci", action="store_true",
+                        help="sd-ship prepare: skip the gate when the repo's ci is github or jenkins (sd:13214)")
     parser.add_argument("--lens", choices=sorted(sd_lib.REVIEW_LENSES), metavar="LENS",
                         help=f"{', '.join(sorted(sd_lib.REVIEW_LENSES))}: a non-code subject")
     parser.add_argument("--provider", default=None, metavar="NAME", help="review with this one registry entry")

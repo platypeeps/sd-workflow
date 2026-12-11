@@ -1604,29 +1604,39 @@ def repo_declaration(root: pathlib.Path | str, kind: str, environ: Mapping[str, 
     return held.get(kind)
 
 
-#: The `policy.ci.provider` values whose pull request checks gate a head, so `sd-ship prepare` runs no local gate.
+#: The ci values (`sd-db repo list`) whose pull request checks gate a head, so `sd-ship prepare` runs no local gate.
 REMOTE_CI = ("github", "jenkins")
 
 
 def remote_ci(root: pathlib.Path | str, environ: Mapping[str, str] | None = None) -> str | None:
-    """The CI the row `root` is a checkout of declares outright, `github` or `jenkins`, else None (sd:13214).
+    """The CI the row `root` is a checkout of names, `github` or `jenkins`, else None (sd:13214).
 
     `sd-ship prepare` skips the local gate for it: the pull request's checks gate the head, and a repository
-    whose `make check` needs what this machine lacks failed there every time. No declaration, `local`, or a
-    read that fails answers None, and the gate runs: `repo_ci` reads all three as `github`, so a misread
-    must not waive a check."""
+    whose `make check` needs what this machine lacks failed there every time. It reads the ci `sd-db repo
+    list` shows, so a row set with `sd-db repo ci PATH github` is remote. `local`, no row, and a read that
+    fails answer None, and the gate runs: a misread must not waive a check."""
     try:
-        policy = repo_declaration(root, "policy", environ)
+        connection = fleet_connection(environ)
     except (DatabaseUnreadable, ConfigError):
         return None
-    ci = policy.get("ci") if isinstance(policy, dict) else None
-    provider = ci.get("provider") if isinstance(ci, dict) else None
+    if connection is None:
+        return None
+    try:
+        from sd_db import repos, writes  # noqa: PLC0415 - fleet_connection imported the library
+
+        path = registered_base(pathlib.Path(root).resolve(), import_sd_db().module, connection)
+        held = repos.declarations(connection, path)  # None for no row; raises on a column that does not read
+        provider = None if held is None else writes.policy_ci(held)
+    except Exception:  # noqa: BLE001 - every fault runs the gate; see the docstring
+        return None
+    finally:
+        connection.close()
     return provider if provider in REMOTE_CI else None
 
 
 def skipped_gate(provider: str) -> dict[str, Any]:
     """The gate check `remote_ci` stands for: a pass that names its skip, so no reader takes it for a run."""
-    summary = f"the local gate is skipped: policy.ci.provider is {provider}, whose pull request checks gate this head"
+    summary = f"the local gate is skipped: repo ci is {provider}, whose pull request checks gate this head"
     return {"status": "pass", "exit_code": None, "detail": "", "checks": None, "summary": summary,
             "skipped": provider}
 

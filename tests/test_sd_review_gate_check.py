@@ -67,6 +67,22 @@ class GateBound(ReviewFixture):
         self.assertEqual(timing["execution_seconds"], timing["setup_seconds"] + timing["slot_seconds"]
                          + timing["check_seconds"] + timing["phase_seconds"] * len(timing["candidates"]))
 
+    def test_only_prepares_remote_ci_flag_skips_the_gate(self) -> None:
+        """Lane review of sd:13214: `--challenge` alone skipped the gate under a declared GitHub CI, so a
+        standalone pre-push challenge pass on an unpushed head passed with make check failing. Only sd-ship
+        prepare's `--remote-ci` asks for the skip; `--challenge` keeps the review stance alone."""
+        root = self.make_repo()
+        (root / "src.py").write_text("x = 1\n", encoding="utf-8")
+        failing = {"sd-check": sd_review.Completed(1, '{"checks": []}', "")}
+        with mock.patch.object(sd_review.sd_lib, "remote_ci", return_value="github"):
+            report = sd_review.review(root, namespace(challenge=True), FakeRunner(failing), self.environment(),
+                                      self.chatgpt_home())
+            self.assertEqual((report["status"], report["check"]["status"]), ("gate_failed", "fail"))
+            with contextlib.redirect_stderr(io.StringIO()):
+                report = sd_review.review(root, namespace(challenge=True, remote_ci=True), FakeRunner(failing),
+                                          self.environment(), self.chatgpt_home())
+            self.assertEqual(report["check"].get("skipped"), "github")
+
     def test_the_default_check_is_handed_the_gates_bound(self) -> None:
         root = self.make_repo()
         (root / "src.py").write_text("x = 1\n", encoding="utf-8")

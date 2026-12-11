@@ -31,7 +31,7 @@ from urllib.parse import parse_qs, urlsplit
 import sd_db
 from sd_db import connect, create_build, create_item, initialise, upsert_repo
 from sd_db import ship as receipts
-from sd_db.repos import set_declaration, set_runner_merge
+from sd_db.repos import set_ci, set_declaration, set_runner_merge
 from sd_db.testing.github import GitHubDouble
 from sd_db.testing.remote import FixtureRemote, RemoteRefusal, _git
 from sd_db.writes import set_setting
@@ -2806,10 +2806,10 @@ roles:
 
     def test_a_declared_remote_ci_skips_the_local_gate_at_prepare(self):
         """sd:13214. A repository whose policy names GitHub or Jenkins as its CI ran the local gate at prepare
-        too, and one whose `make check` cannot run on this machine failed there every time. A declared remote CI
-        skips it and says so; a row that declares no CI still runs it, as a misread must not waive a check."""
+        too, and one whose `make check` cannot run on this machine failed there every time. A remote CI, the
+        `github` a row with no ci reads too, as `repo list` shows it, skips it and says so; `local` runs it."""
         jenkins = {"provider": "jenkins", "url": "http://127.0.0.1:9", "job": "team/repo/PR-{pr}"}
-        for policy in ({"ci": {"provider": "github"}}, {"ci": jenkins}, {}):
+        for policy in ({"ci": {"provider": "github"}}, {"ci": jenkins}, {}, {"ci": {"provider": "local"}}):
             with self.subTest(policy=policy):
                 self.doCleanups()
                 self.setUp()
@@ -2817,7 +2817,8 @@ roles:
                 _git(self.root, "fetch", "-q", "origin", "topic")
                 _git(self.root, "reset", "-q", "--hard", "FETCH_HEAD")
                 set_declaration(self.connection, str(self.operator), "policy", policy)
-                if not policy:
+                provider = policy.get("ci", {}).get("provider", "github")
+                if provider == "local":
                     with self.assertRaisesRegex(ship.Refusal, "the repository gate failed"):
                         self.prepare()
                     continue
@@ -2825,13 +2826,22 @@ roles:
                 with contextlib.redirect_stderr(stderr):
                     self.assertEqual(self.prepare()["phase"], "ready_to_send")
                 check = self.operation().state["passes"][-1]["report"]["check"]
-                self.assertEqual((check["status"], check.get("skipped")), ("pass", policy["ci"]["provider"]))
+                self.assertEqual((check["status"], check.get("skipped")), ("pass", provider))
                 self.assertIn("the local gate is skipped", stderr.getvalue())
                 # sd-ship's own gate runs (a docs-only tier, a carry, an adjudicated review) skip it the same way.
                 review = sys.modules["sd_ship_review"]
                 with patch.object(review.sd_lib, "run_group", side_effect=AssertionError("a gate ran")):
                     check = review.adjudicated_check(self.root, _git(self.root, "rev-parse", "HEAD"), None, None, 60)
-                self.assertEqual(check.get("skipped"), policy["ci"]["provider"])
+                self.assertEqual(check.get("skipped"), provider)
+
+    def test_a_row_set_with_repo_ci_github_is_remote(self):
+        """Lane review of sd:13214: `remote_ci` read only `policy.ci.provider`, but `sd-db repo ci PATH github`
+        strips that key, so the skip never fired for a row set that way. It reads the ci `repo list` shows."""
+        lib = sys.modules["sd_ship_review"].sd_lib
+        set_ci(self.connection, str(self.operator), "local")
+        self.assertIsNone(lib.remote_ci(self.root))
+        set_ci(self.connection, str(self.operator), "github")
+        self.assertEqual(lib.remote_ci(self.root), "github")
 
     def test_an_explicit_gate_request_runs_under_a_declared_remote_ci(self):
         """Review of sd:13214: the skip read the policy alone, so `--gate-check`, which sd-ship passes as the
@@ -7888,6 +7898,8 @@ roles:
             "print(json.dumps({'type':'result','subtype':'success','structured_output':{'findings':[],'verdicts':" + FIXED_SCRIPT + "}}))\n")
         if policy:
             self.declare_review(json.loads(policy))
+        if check != "true":  # a gate that must run: a row with no ci reads github, whose prepare skips it (sd:13214)
+            self.enterContext(patch.object(sys.modules["sd_ship_review"].sd_lib, "remote_ci", return_value=None))
         self.remote.commit_on("main", "gate\n\nAuthored-with: human", files={"Makefile": f"check:\n\t@{check}\n"})
         _git(self.root, "fetch", "-q", "origin")
         _git(self.root, "checkout", "-q", "-b", "tiered", "origin/main")
