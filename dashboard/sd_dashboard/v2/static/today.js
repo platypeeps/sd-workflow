@@ -621,11 +621,13 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     <td class="detail">${type === 'parked' ? 'parked · ' : ''}${String(t.status).replace(/_/g, ' ')}${t.p ? ` · P${t.p}` : ''}${runNote(t.id)}${waits.map(w => ` · ${w.text}`).join('')}</td><td class="num">${t.since ? age(t.since) : ''}</td><td class="act">${waits.map(w => w.ctl)}${shell.commands.rowActions(t.key)}</td></tr>`];
   // pack sd:7699: an idea kind (/api/tasks' `ideas`, reads.IDEA_KINDS) is no Queue row; ideas live on Writing.
   // pack sd:8127: `all` gives them while All items is off too, so its tile counts them; its rows stay hidden.
+  // Lead review of sd:12211: an open advisory is its advisory row alone (advItems holds every one), so All items
+  // neither draws nor counts it, whatever the Advisories filter says.
   function openItems(all) {
     TASKS = new Map((QV.tasks ? QV.tasks.rows.map(TD.shape) : []).map(t => [t.key, t]));
     const ideas = new Set((QV.tasks && QV.tasks.ideas) || []);
     return new Map([...TASKS].filter(([k, t]) => (all || qShow.has('open')) && t.status !== 'done' && !t.parked && t.repo_path && !ideas.has(t.kind)
-      && !advTask(t) && !(qShow.has('suggested') && SUGG.has(k))));
+      && !advTask(t) && !t.advisory && !(qShow.has('suggested') && SUGG.has(k))));
   }
   // sd:10915: parkedAll is every parked task, hidden advisories too: it is the set whose blocked rows fold into Parked, so
   // a hidden one stays parked and its blocked rows stay out of Blocked. parkedTasks is the ones drawn and counted.
@@ -725,8 +727,7 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     // openItems already leaves out a suggested item while Suggested shows, so the open rows come before suggested takes.
     // The All items count leaves out these same items (sd:12787 review).
     QV.taken = new Set(took);
-    // Lead review of sd:12211: an open advisory is its advisory row alone, so All items beside Advisories draws it once.
-    OPENI.forEach(t => { if (untaken(t.id) && !ADVI.has(t.key)) add(t.repo_path, openRow(t), [t.id]); });
+    OPENI.forEach(t => { if (untaken(t.id)) add(t.repo_path, openRow(t), [t.id]); });
     SUGG.forEach(r => { if (untaken(r.id)) { own([r.id]); add(r.repo, suggestRow(r), [r.id]); } });
     // sd:11198: each open advisory task no other box holds is one advisory row, hidden or shown by the filter, so the
     // Adv box counts the rows its press opens; hidden until then, as a parked row is.

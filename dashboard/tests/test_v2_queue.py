@@ -2519,6 +2519,9 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         answers["/api/tasks"] = [200, tasks_screen.document(self.connection, now=NOW)]
         out = self.run_view("open('system'); R.html = ELS.queue.html;", search="?show=open,advisory", answers=answers)
         self.assertEqual(out["R"]["html"].count("Lane-free advisory"), 1, out["R"]["html"])
+        # The All items count leaves it out too: the open advisory is no All items row (lead review, round 2).
+        out = self.run_view("R.filters = ELS['queue-filters'].html;", search="?show=open,advisory", answers=answers)
+        self.assertRegex(out["R"]["filters"], r'data-v="open"[^>]*>[^<]*<span class="n">0</span>')
 
     def test_a_failed_tasks_read_leaves_the_adv_box_unknown_not_zero(self):
         self.doc["advisories"]["show"] = True
