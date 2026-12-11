@@ -725,7 +725,8 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     // openItems already leaves out a suggested item while Suggested shows, so the open rows come before suggested takes.
     // The All items count leaves out these same items (sd:12787 review).
     QV.taken = new Set(took);
-    OPENI.forEach(t => { if (untaken(t.id)) add(t.repo_path, openRow(t), [t.id]); });
+    // Lead review of sd:12211: an open advisory is its advisory row alone, so All items beside Advisories draws it once.
+    OPENI.forEach(t => { if (untaken(t.id) && !ADVI.has(t.key)) add(t.repo_path, openRow(t), [t.id]); });
     SUGG.forEach(r => { if (untaken(r.id)) { own([r.id]); add(r.repo, suggestRow(r), [r.id]); } });
     // sd:11198: each open advisory task no other box holds is one advisory row, hidden or shown by the filter, so the
     // Adv box counts the rows its press opens; hidden until then, as a parked row is.

@@ -2510,6 +2510,16 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
                 self.assertEqual(out["R"]["kids"], ["advisory"])
                 self.assertIn("Lane-free advisory", out["R"]["tiled"])
 
+    def test_all_items_and_advisories_on_draw_an_open_advisory_once(self):
+        """Lead review of sd:12211 at bd33a3913: with All items and Advisories both on, an open advisory task
+        with no lane or build row was drawn as an open row and as an advisory row, the same id twice."""
+        answers = self.advisory_answers()
+        self.connection.execute("UPDATE item SET status = 'in_progress' WHERE title = 'Lane-free advisory'")
+        from sd_dashboard import tasks_screen
+        answers["/api/tasks"] = [200, tasks_screen.document(self.connection, now=NOW)]
+        out = self.run_view("open('system'); R.html = ELS.queue.html;", search="?show=open,advisory", answers=answers)
+        self.assertEqual(out["R"]["html"].count("Lane-free advisory"), 1, out["R"]["html"])
+
     def test_a_failed_tasks_read_leaves_the_adv_box_unknown_not_zero(self):
         self.doc["advisories"]["show"] = True
         out = self.run_view("R.html = ELS.queue.html;", answers={"/api/tasks": [502, {"error": "down"}]})
