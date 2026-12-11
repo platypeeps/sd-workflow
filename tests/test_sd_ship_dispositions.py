@@ -1682,6 +1682,26 @@ class DispositionTests(unittest.TestCase):
             self.prepare("--catch-up")
         self.assertEqual(len(self.operation().state["passes"]), 2, "the catch-up head is reviewed again")
 
+    def test_a_clean_pass_on_a_rebuttal_keeps_the_branch_file_fence(self):
+        """sd:13395 review: a clean pass that rests on a rebuttal carries by `save` and `check_review`,
+        which run no rebuttal test at the new head. Main's edit of a branch file can break that test,
+        so this pass keeps the nearness fence and the catch-up head is reviewed again."""
+        self.branch_shares_a_file_with_main()
+        self.blocked()
+        script = "import pathlib, sys; sys.exit('J' in pathlib.Path('help.md').read_text())"
+        self.accepted(self.with_test([sys.executable, "-c", script]))
+        self.assertEqual(self.prepare()["phase"], "ready_to_send")
+        (self.root / "notes.txt").write_text("more\n")
+        fixture._git(self.root, "add", "notes.txt")
+        fixture._git(self.root, "commit", "-q", "-m", "notes\n\nAuthored-with: human")
+        self.findings_reviewed()
+        self.assertEqual(self.prepare()["phase"], "ready_to_send")
+        passes = len(self.operation().state["passes"])
+        self.main_edits_help()
+        with contextlib.suppress(ship.Refusal):  # the fresh review's verdict is the fixture's
+            self.prepare("--catch-up")
+        self.assertEqual(len(self.operation().state["passes"]), passes + 1, "the catch-up head is reviewed again")
+
     def test_a_clean_pass_with_no_ruling_keeps_the_branch_file_fence(self):
         """sd:13395 bound: a clean pass that rests on no ruling cites nothing, so main's edit of a
         branch file still reviews the head again (sd:1485)."""
