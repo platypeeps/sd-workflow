@@ -12767,6 +12767,7 @@ class HostedParallel(Lane):
         """sd:13467. The tick waited for its slowest lane, so launchd started no next tick and an entry
         enqueued in an idle lane waited up to 157 min. A lane child now runs in its own session; the tick
         ends once each lane started, and the next tick starts the idle lane's new entry."""
+        self.enterContext(mock.patch.dict(os.environ, self.environ))  # `child_lane` reads os.environ's lane root
         sleepers: list[subprocess.Popen[bytes]] = []
 
         def start(checkout: pathlib.Path, budget: float) -> sd_lane.StartedLane:
@@ -12844,15 +12845,39 @@ class HostedParallel(Lane):
                 self.addCleanup(lane.process.kill)
                 return lane
             return sd_lane.StartedLane(lambda: {"ran": []})
-        with mock.patch.dict(os.environ, self.environ):
-            first = sd_lane.run_hosted(self.environ, self.ship, start=start)
-            self.assertIn({"path": str(self.repo), "detached": children[0].pid}, first["lanes"])
-            children[0].wait(60)
-            second = sd_lane.run_hosted(self.environ, self.ship, start=start)
-            third = sd_lane.run_hosted(self.environ, self.ship, start=start)
+        first = self.tick_printed(start)
+        self.assertIn({"path": str(self.repo), "detached": children[0].pid}, first["lanes"])
+        children[0].wait(60)
+        second, third = self.tick_printed(start), self.tick_printed(start)
         reported = {"path": str(self.repo), "runner": children[0].pid, "error": "late failure"}
         self.assertIn(reported, second["lanes"])
         self.assertNotIn(reported, third["lanes"])
+
+    def tick_printed(self, start: Callable[..., sd_lane.StartedLane]) -> dict:
+        """One hosted tick as the CLI runs it: run, then publish; its printed answer."""
+        with mock.patch.dict(os.environ, self.environ), mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+            self.assertEqual(sd_lane.publish_hosted(sd_lane.run_hosted(self.environ, self.ship, start=start)), 0)
+        return json.loads(out.getvalue())
+
+    def test_a_tick_that_fails_after_reading_a_runner_answer_leaves_it_for_the_next(self) -> None:
+        """Lead review of build 3508: a tick unlinked a runner's answer when it read it, so an OSError
+        later in that tick (a lane folder it could not make) lost the report. It now goes once printed."""
+        ended = subprocess.Popen([sys.executable, "-c", "pass"])
+        ended.wait(60)
+        folder = sd_lane.lane_dir(self.repo, self.environ) / sd_lane.RUNNER_ANSWERS
+        folder.mkdir(parents=True, exist_ok=True)
+        answer = folder / f"{ended.pid}-dddd.out"
+        answer.write_text(json.dumps({"ok": False, "error": "late failure"}), encoding="utf-8")
+
+        def unmakeable(checkout: pathlib.Path, budget: float) -> sd_lane.StartedLane:
+            raise OSError("cannot make the lane folder")
+        with mock.patch.dict(os.environ, self.environ), self.assertRaises(OSError):
+            sd_lane.run_hosted(self.environ, self.ship, start=unmakeable)
+        self.assertTrue(answer.exists(), "the failed tick lost the runner's answer")
+        reported = {"path": str(self.repo), "runner": ended.pid, "error": "late failure"}
+        self.assertIn(reported, self.tick_printed(lambda checkout, budget: sd_lane.StartedLane(lambda: {"ran": []}))
+                      ["lanes"])
+        self.assertFalse(answer.exists())
 
     def test_an_answer_pair_with_no_pid_is_read_only_past_the_job_limit(self) -> None:
         """A tick that died between the start and the rename left `new-` files: read once no runner can
@@ -12864,7 +12889,10 @@ class HostedParallel(Lane):
             path.write_text('{"ok": true, "ran": []}', encoding="utf-8")
         past = time.time() - sd_lane.JOB_SECONDS - 60
         os.utime(stale, (past, past))
-        self.assertEqual(sd_lane.earlier_answers(self.repo, self.environ), [{"runner": None, "ran": []}])
+        rows = sd_lane.earlier_answers(self.repo, self.environ)
+        self.assertEqual(rows, [{"runner": None, "ran": [], sd_lane.TAKEN: [stale, stale.with_suffix(".err")]}])
+        with mock.patch("sys.stdout", new_callable=io.StringIO):
+            sd_lane.publish_hosted({"lanes": rows})
         self.assertEqual(sorted(path.name for path in folder.iterdir()), sorted([fresh.name, living.name]))
 
     def test_a_lane_run_terms_itself_at_the_job_limit(self) -> None:

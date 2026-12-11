@@ -7473,32 +7473,46 @@ def child_lane(checkout: pathlib.Path, budget: float, argv: list[str] | None = N
 
 
 def child_answer(process: subprocess.Popen[bytes], out: pathlib.Path, err: pathlib.Path) -> dict[str, Any] | None:
-    """A lane child's row once it exited, else None; its answer files go once read."""
+    """A lane child's row once it exited, else None; its answer files go once its tick printed it."""
     code = process.poll()
     if code is None:
         return None
     return taken_answer(out, err, code)
 
 
+#: A row's answer files, which `publish_hosted` removes once it printed the row.
+TAKEN = "_taken"
+
+
 def taken_answer(out: pathlib.Path, err: pathlib.Path, code: int | None) -> dict[str, Any]:
-    """A runner's row from its answer files, which go once read: an exit without a JSON answer is an
-    error row. `code` is None for a runner a later tick reads, whose exit no one saw."""
+    """A runner's row from its answer files: an exit without a JSON answer is an error row. `code` is
+    None for a runner a later tick reads, whose exit no one saw. The files stay until the tick printed
+    the row (`TAKEN`), so a tick that fails first leaves them to the next."""
     try:
         said = out.read_text(encoding="utf-8", errors="replace")
         errors = err.read_text(encoding="utf-8", errors="replace") if err.exists() else ""
     except OSError as error:
         return {"error": f"cannot read the lane runner's answer {out.name}: {error}"}
-    out.unlink(missing_ok=True)
-    err.unlink(missing_ok=True)
     try:
         answer = json.loads(said)
     except ValueError:
         answer = None
     if not isinstance(answer, dict) or code not in (0, 3, None):
         exited = "ended" if code is None else f"exited {code}"
-        return {"error": f"the lane child {exited} without an answer: {(errors or said).strip()[-600:]}"}
+        answer = {"error": f"the lane child {exited} without an answer: {(errors or said).strip()[-600:]}"}
     answer.pop("ok", None)
-    return answer
+    return {**answer, TAKEN: [out, err]}
+
+
+def publish_hosted(result: dict[str, Any]) -> int:
+    """Print a hosted tick's answer, then remove the runner answer files it read (sd:13467).
+
+    Removed on read, a tick that failed after the read lost the report."""
+    taken = [path for row in result.get("lanes", []) for path in row.pop(TAKEN, [])]
+    code = succeed(result)
+    for path in taken:
+        path.unlink(missing_ok=True)
+    return code
 
 
 def earlier_answers(checkout: pathlib.Path, environ: dict[str, str]) -> list[dict[str, Any]]:
@@ -7506,7 +7520,8 @@ def earlier_answers(checkout: pathlib.Path, environ: dict[str, str]) -> list[dic
 
     A runner whose pid still lives is left; a `new-` pair, whose pid its tick
     never wrote, waits `JOB_SECONDS`, past which no runner still writes it.
-    Each pair read goes, so a row is reported once.
+    Each pair read goes once its tick printed the row (`publish_hosted`), so a
+    row is reported once.
     """
     try:
         folder = lane_dir(checkout, environ) / RUNNER_ANSWERS
@@ -8287,7 +8302,7 @@ def lane_main(args: Any) -> int:
         if gate_watch(args):
             return watch(lane_root(environ), once=args.once)
         if args.lane_command == "run" and args.hosted:  # from any folder: it reads the repo table, not the cwd
-            return succeed(run_hosted(environ, start=child_lane, skip=args.skip))
+            return publish_hosted(run_hosted(environ, start=child_lane, skip=args.skip))
         root = sd_lib.repo_root(None)  # a git that gave no answer says why, as a ConfigError (sd:2986)
         if root is None:
             raise LaneError("cwd is not inside a Git repository")
