@@ -95,14 +95,12 @@ class LedgerRefused(SdDbError):
 class Released:
     """What one sweep did: the call ids it deleted, and the ones it bound.
 
-    A `None` in either tuple is a legacy row `record_cost` wrote with no
-    call id (`cost.call_id` is nullable; `reserve` refuses one): the sweep
-    releases it by its row id and reports it as `None`, since it has no
-    other name.
+    Every open row has a call id: `reserve` refuses none, and migration 059
+    named the older rows that had none `row-<id>`.
     """
 
-    deleted: tuple[str | None, ...] = ()
-    bound: tuple[str | None, ...] = ()
+    deleted: tuple[str, ...] = ()
+    bound: tuple[str, ...] = ()
 
 
 def alive(pid: int) -> bool:
@@ -270,9 +268,6 @@ def release_orphans(
             "SELECT id, call_id, owner_pid, source FROM cost "
             "WHERE source IN ('reserved', 'sending') AND owner_pid IS NOT NULL"
         ).fetchall()
-        # By row id and not by call id: a legacy row with a NULL call id
-        # matches `call_id = ?` never (NULL equals nothing), and was
-        # reported released while left open (sd:965, R11).
         for row in rows:
             if is_alive(int(row["owner_pid"])):
                 continue
