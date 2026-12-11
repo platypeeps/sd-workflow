@@ -262,7 +262,8 @@ def base_near_branch(root: pathlib.Path, reviewed: str, head: str, base_ref: str
     return bool(brought & own)
 
 
-def carry_forward(root: pathlib.Path, reviewed: str, head: str, base_ref: str, *, hot: bool = False) -> dict | None:
+def carry_forward(root: pathlib.Path, reviewed: str, head: str, base_ref: str, *, hot: bool = False,
+                  ruled: bool = False) -> dict | None:
     """sd:1485. Why a review of `reviewed` still covers `head`, or None.
 
     A catch-up merge moves the head, and a review of the old head used to
@@ -277,13 +278,17 @@ def carry_forward(root: pathlib.Path, reviewed: str, head: str, base_ref: str, *
     patch-id conditions: `clean_merges` alone decides, so every commit
     since is a conflict-free merge of the base whose tree is git's own
     three-way merge, and adds nothing. Such a carry says `hotfix`.
+
+    `ruled`, a pass that rests on rulings whose tests run again at `head`, drops the nearness
+    condition: its caller fences the carry by the files the rulings cite instead (sd:13395, the
+    operator's "cited file only").
     """
     if reviewed == head or not is_ancestor(root, reviewed, head):
         return None
     merges = clean_merges(root, reviewed, head, base_ref)
     if merges is None:
         return None
-    if not base_near_branch(root, reviewed, head, base_ref):
+    if ruled or not base_near_branch(root, reviewed, head, base_ref):
         before = own_patch_id(root, reviewed, base_ref)
         if before is not None and before == own_patch_id(root, head, base_ref):
             return {"from": reviewed, "to": head, "patch_id": before, "merges": merges}
@@ -826,15 +831,17 @@ class SharedReview:
         check by name; sd:13159 the directory fence). A clean or advisory pass that rests on a ruling
         (`ruled_rows`) is held the same way. A hot item's carry drops the patch-id and the base's
         nearness to the branch's files (`carry_forward`, sd:12869), and the cited files still hold it.
-        A ruling with no cited file to hold does not carry. The rulings' tests still run at `head`
+        A blocking pass cleared by rulings skips the base's nearness to the branch's files: the cited
+        files alone fence it, and `carried_clearance` runs the rulings' tests at `head` (sd:13395). A clean,
+        advisory or kept pass runs no such test there, so it keeps the nearness fence. A ruling with no cited file to hold does not carry. The rulings' tests still run at `head`
         (`carried_clearance`), and Off lapses a hotfix carry (`drop_lapsed_hotfix_carry`)."""
-        hot = self.hot()
-        carried = carry_forward(self.root, reviewed, head, f"refs/remotes/origin/{self.state['base']}", hot=hot)
-        if carried is None:
-            return None, []
         # sd:13044: a carried row keeps the files the finding first ruled cited, which this report may drop.
         ruled = {**report, "findings": [*(report.get("findings") or []), *sd_ship_dispositions.kept_citations(self)]} \
             if blocked else {"findings": self.ruled_rows(report)}
+        carried = carry_forward(self.root, reviewed, head, f"refs/remotes/origin/{self.state['base']}",
+                                hot=self.hot(), ruled=blocked and bool(ruled.get("findings")))
+        if carried is None:
+            return None, []
         if not ruled.get("findings"):
             return carried, []
         cited = untouched_citations(self.root, ruled, carried["from"], head)

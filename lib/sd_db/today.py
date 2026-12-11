@@ -819,6 +819,23 @@ def blocked(connection: sqlite3.Connection, *, repos: Iterable[str | None] | Non
     return found
 
 
+
+#: A blocked item that rides another's pull request says so on its move to blocked: `rides draft #60 (sd:12510)`,
+#: the PR's number and its lead item (sd:12922). Exact at the start, so a reason that only mentions one is none.
+_RIDES = re.compile(r"rides (?:draft )?(?:PR )?#(\d+) \(sd:(\d+)\b")
+
+
+def riders(connection: sqlite3.Connection, *, repos: Iterable[str | None] | None = None) -> dict[int, list[dict]]:
+    """Each lead item and the `blocked` items that ride its pull request, `{lead: [{id, title, pr}]}` (sd:12922):
+    the Queue folds the riders under the lead's row. An item that names itself rides nothing."""
+    found: dict[int, list[dict]] = {}
+    for row in blocked(connection, repos=repos):
+        match = _RIDES.match(row["why"] or "")
+        if match and int(match.group(2)) != row["id"]:
+            found.setdefault(int(match.group(2)), []).append(
+                {"id": row["id"], "title": row["title"], "pr": int(match.group(1))})
+    return found
+
 def work(connection: sqlite3.Connection, *, repos: Iterable[str | None] | None = None,
          now: str | None = None) -> list[dict]:
     """`today_items` as dicts, in its order: every item column, and `status_since`. A blocked one a live lane
