@@ -449,13 +449,16 @@ Under *The second reader* it prints the pass for both cases, and the fallback.
 a repository guide, and do not name a provider there either: the registry
 chooses.
 
-Three things to get right:
+Four things to get right:
 
 - **Pick the scope that matches the commit state.** `--scope worktree` reviews
   the uncommitted change; `--scope branch` reviews what is committed on the
   branch.
 - **Keep the lens.** Without `--lens research-brief` the lane's framing is a
   code review, and a change of only Markdown is routed to no reviewer at all.
+- **The lens pass is not the lane's review.** The lane reads the branch as
+  code and reuses only a plain `sd-review --scope branch` pass, so run that
+  one too before enqueue; the checklist says so.
 - **The registry-independent fallback is for a lane that cannot run** — not
   installed, or a usage or configuration error. A reviewer that fails is not
   that case: the chain has already moved on. The checklist says what to do
