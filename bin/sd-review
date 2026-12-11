@@ -2540,7 +2540,7 @@ def covers_from(subject: Subject, args: argparse.Namespace, previous: dict[str, 
     if binding is not None and subject.scope == "branch" and not any(getattr(args, name, None) for name in UNRECORDED_OPTIONS[2:]):  # an unread binding is none
         if not getattr(args, "base", None):
             return subject.base
-        chained = (previous or {}).get("covers_from") if sd_lib.same_review_binding((previous or {}).get("binding"), binding) else None
+        chained = (previous or {}).get("covers_from") if sd_lib.same_review_binding((previous or {}).get("binding"), binding) and not (previous or {}).get("lens") else None  # no chain through a lens pass (sd:13072)
         if subject.delta:  # past a catch-up, from its fork, when the chain covered the reviewed head's own (sd:11510)
             return subject.delta["fork"] if chained == subject.delta["from"] else None
         return chained
@@ -3429,6 +3429,11 @@ def record_lead_review(root: pathlib.Path, args: argparse.Namespace, result: dic
     """
     status = result.get("status")
     verified = bool(getattr(args, "verify_report", None) and getattr(args, "base", None))
+    if args.scope == "branch" and getattr(args, "lens", None) and status in ("clean", "advisory"):
+        # sd:13072: a lens reads the change as an argument, so no reader of the lead record may take it as a code review.
+        print(f"sd-review: the {args.lens} lens pass is not recorded for lane prepare, which reviews the branch "
+              "as code; run a plain `sd-review --scope branch` before enqueue for the pass the lane reuses",
+              file=sys.stderr)
     if (args.scope != "branch" or status not in ("clean", "advisory", "blocking") or any(
             getattr(args, name, None) for name in UNRECORDED_OPTIONS if not (verified and name in ("base", "verify_report")))):
         return

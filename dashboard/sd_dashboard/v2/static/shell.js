@@ -61,7 +61,7 @@
   // Tasks and Decide both ask this one copy, and tests/test_v2_decide_queue.py holds it to the server's over every
   // kind, status, park and schedule: three copies of the rule let a parked idea fall between pages.
   const onDecide = (t, ideas) => t.status === 'done' || t.parked || t.scheduled ? null
-    : ideas.has(t.kind) ? 'ideas' : t.kind === 'followup' ? 'followups' : null;
+    : ideas.has(t.kind) ? 'ideas' : t.kind === 'followup' && !t.machine ? 'followups' : null;
   // item:end
   const GROUPS = [
     // sd:11203: Designs sits in Knowledge, after Studio (operator 2026-11-30).
