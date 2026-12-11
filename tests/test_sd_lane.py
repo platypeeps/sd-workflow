@@ -12879,6 +12879,40 @@ class HostedParallel(Lane):
                       ["lanes"])
         self.assertFalse(answer.exists())
 
+    def test_a_report_that_cannot_be_flushed_keeps_the_runner_answers(self) -> None:
+        """Review of build/sd-3508: the tick removed the answer files while its report sat in the stdout
+        buffer, so a flush that failed at exit lost the report. The files go once the report is flushed."""
+        folder = sd_lane.lane_dir(self.repo, self.environ) / sd_lane.RUNNER_ANSWERS
+        folder.mkdir(parents=True, exist_ok=True)
+        out, err = folder / "1-ffff.out", folder / "1-ffff.err"
+        for path in (out, err):
+            path.write_text("{}", encoding="utf-8")
+
+        class Unflushable(io.StringIO):
+            def flush(self) -> None:
+                raise OSError("disk full")
+        with mock.patch("sys.stdout", new_callable=Unflushable), self.assertRaises(OSError):
+            sd_lane.publish_hosted({"lanes": [{"runner": 1, sd_lane.TAKEN: [out, err]}]})
+        self.assertTrue(out.exists() and err.exists(), "the answers went before the report was flushed")
+
+    def test_a_pair_half_renamed_keeps_its_stderr(self) -> None:
+        """Review of build/sd-3508: a tick stopped between the two renames left `<pid>-<token>.out` beside
+        `new-<token>.err`; the later read looked for `<pid>-<token>.err`, so the runner's stderr was lost
+        and its file stayed for good. The read finds the err by its token."""
+        ended = subprocess.Popen([sys.executable, "-c", "pass"])
+        ended.wait(60)
+        folder = sd_lane.lane_dir(self.repo, self.environ) / sd_lane.RUNNER_ANSWERS
+        folder.mkdir(parents=True, exist_ok=True)
+        out, err = folder / f"{ended.pid}-eeee.out", folder / "new-eeee.err"
+        out.write_text("half", encoding="utf-8")
+        err.write_text("Traceback: boom", encoding="utf-8")
+        rows = sd_lane.earlier_answers(self.repo, self.environ)
+        self.assertEqual(len(rows), 1, rows)
+        self.assertIn("boom", rows[0]["error"])
+        with mock.patch("sys.stdout", new_callable=io.StringIO):
+            sd_lane.publish_hosted({"lanes": rows})
+        self.assertEqual(list(folder.iterdir()), [])
+
     def test_an_answer_pair_with_no_pid_is_read_only_past_the_job_limit(self) -> None:
         """A tick that died between the start and the rename left `new-` files: read once no runner can
         still write them, and a living runner's pair is left."""

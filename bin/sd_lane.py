@@ -7467,7 +7467,7 @@ def child_lane(checkout: pathlib.Path, budget: float, argv: list[str] | None = N
         process = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=out, stderr=err, env=dict(os.environ),
                                    start_new_session=True)
     named = [folder / f"{process.pid}-{token}{path.suffix}" for path in started]
-    for before, after in zip(started, named, strict=True):
+    for before, after in zip(started, named, strict=True):  # `.out` first: `paired_err` reads a half-renamed pair
         before.rename(after)
     return StartedLane(functools.partial(child_answer, process, *named), process=process, detached=True)
 
@@ -7510,6 +7510,7 @@ def publish_hosted(result: dict[str, Any]) -> int:
     Removed on read, a tick that failed after the read lost the report."""
     taken = [path for row in result.get("lanes", []) for path in row.pop(TAKEN, [])]
     code = succeed(result)
+    sys.stdout.flush()  # a report still buffered is not yet printed: a failed flush keeps the files
     for path in taken:
         path.unlink(missing_ok=True)
     return code
@@ -7544,8 +7545,16 @@ def earlier_answers(checkout: pathlib.Path, environ: dict[str, str]) -> list[dic
             runner = None
         else:
             continue
-        rows.append({"runner": runner, **taken_answer(out, out.with_suffix(".err"), None)})
+        rows.append({"runner": runner, **taken_answer(out, paired_err(out), None)})
     return rows
+
+
+def paired_err(out: pathlib.Path) -> pathlib.Path:
+    """`out`'s `.err` by its token: a tick stopped between `child_lane`'s two renames left
+    `<pid>-<token>.out` beside `new-<token>.err`, whose stderr the name alone never found."""
+    same = out.with_suffix(".err")
+    half = out.with_name(f"new-{out.stem.split('-', 1)[-1]}.err")
+    return half if not same.exists() and half.exists() else same
 
 
 def pid_alive(pid: int) -> bool:
