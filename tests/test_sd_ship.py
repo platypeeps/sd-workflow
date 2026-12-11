@@ -1883,7 +1883,7 @@ roles:
 
     def test_merge_with_two_items_reads_the_receipt_prepare_wrote(self):
         """sd:12893. Prepare keys its receipt by the first --item; merge with the same two flags reads it."""
-        other = create_item(self.connection, kind="work", title="other", status="in_progress",
+        other = create_item(self.connection, kind="task", title="other", status="in_progress",
                             repo=str(self.operator), branch="topic")
         acceptance = self.directory / "acceptance.json"
         acceptance.write_text(json.dumps({"item": self.item, "complete": True, "criteria": [
