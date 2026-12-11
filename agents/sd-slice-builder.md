@@ -79,7 +79,10 @@ Effort is `high` on purpose: multi-file code, tests and evidence. You hold no Ag
    No line starts with `Closes:`, `Item:` or `Delivers:`: enqueue takes items by `--item` and refuses
    a body trailer; name the primary item in the report instead.
    A `Work:` line is allowed: `sd-ship prepare` strips one that matches what it writes.
-   Check it with `sd-docs-lint --pr-body <file>`.
+   Write the pull-request title, the Conventional Commit enqueue takes as `--title`, alone to the title file
+   your brief names, else to `<file>.title` beside the body.
+   Check both with `sd-docs-lint --pr-body <file> --pr-title <title file>`: it runs enqueue's own title, body
+   and commit checks and the leak guard. Fix every FAIL it prints before you report.
 8. Note each item before you report, one per item: `sd task note N '<head> <fail-first line>; <result lines>'`.
    Keep it short: the head commit, the fail-first line and the result lines; the evidence is in the pull-request body.
    Report, then freeze: no further commits. The lead reviews and tests the head and enqueues it; the lane gates, prepares and pushes.
@@ -127,7 +130,7 @@ Check each class your change touches before you commit.
 ## Report
 
 Return: branch, head SHA, whether the worktree is clean, each item's outcome (built, already fixed, or skipped and why),
-the origin/main commit merged, fail-first lines, focused test lines, the format check's pass line, any page shots, the body file path and the primary item, each item as `<repo> sd:N`.
+the origin/main commit merged, fail-first lines, focused test lines, the format check's pass line, any page shots, the body and title file paths, the lint's clean line, and the primary item, each item as `<repo> sd:N`.
 A partial pass is not a pass; "not verified" is a valid report.
 The `sd-builder-guard` hook blocks a final report that quotes no test runner's result line, such as `Ran 12 tests` and `OK`.
 After a code edit it also wants the fail-first line; `not verified: <reason>` ends the turn without either.

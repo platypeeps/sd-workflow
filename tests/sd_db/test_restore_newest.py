@@ -799,6 +799,18 @@ class TheNewest(Case):
                                    "named 2026-10-10 to 2026-10-11")
         self.assertIn(f"refused {bad}: ", lines[1])
 
+    def test_the_newest_pre_json_snapshot_restores_over_an_older_copy(self):
+        # sd:12177 review: migration 059 rewrites the live store, never a snapshot file on disk;
+        # refusing its bare body restored the older copy and lost the newer one's data.
+        self.mirror(self.snapshot(datetime(2026, 10, 1, 9, 0, tzinfo=UTC), title="first"))
+        newest = self.pre_json(self.mirror(self.snapshot(datetime(2026, 10, 2, 9, 0, tzinfo=UTC), title="second")))
+        home = self.fresh_home()
+
+        result = backup.restore_newest([self.nas], home=home)
+
+        self.assertEqual((result.snapshot, result.refused), (newest, []))
+        self.assertEqual(self.items(home), ["first", "second"])
+
     def test_a_pre_json_snapshot_restores(self):
         old = self.pre_json(self.mirror(self.snapshot(datetime(2026, 10, 1, 9, 0, tzinfo=UTC), title="first")))
         home = self.fresh_home()

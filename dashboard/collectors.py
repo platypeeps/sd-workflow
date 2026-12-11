@@ -1425,13 +1425,8 @@ def parse_ports(txt):
         # `  BUSY    port 5434 held by postgres — local-postgres cannot bind it`
         conflict = re.match(r"^\s+(CLASH|BUSY)\s+port\s+(\d+)\s+(.*)$", line)
         if conflict:
-            kind, port, rest = conflict.groups()
+            kind, port, _ = conflict.groups()
             flagged.setdefault(port, set()).add(kind)
-            if kind == "BUSY" and port not in listeners:
-                owner = re.match(r"held by (\S+) \(pid ([1-9][0-9]*)\)(?: —|$)", rest)
-                if owner:
-                    listeners[port] = {"state": "listening", "source": "lsof-legacy",
-                                       "holder": owner[1], "pid": int(owner[2])}
             continue
         m = re.match(r"^\s+(\S)\s+(local-\S+)\s+(.*?)\s\s+(\S.*)$", line)
         if not m:

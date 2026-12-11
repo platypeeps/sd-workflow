@@ -1055,17 +1055,39 @@ def _writes() -> Any:
     return writes
 
 
+#: What a tracked entry is (sd:13232): a `skill` source installs through a refresh; a `watch` repository installs
+#: nothing, and its refresh digests what changed since its `pin`. Its `item` holds its notes.
+KINDS = ("skill", "watch")
+SHA_RE = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+
+
+def _shaped(row: Any) -> bool:
+    if not isinstance(row, dict) or not isinstance(row.get("url"), str):
+        return False
+    kind = row.get("kind", "skill")
+    if kind == "skill":
+        return row.get("scope") in ("pack", "user")
+    pin, item = row.get("pin"), row.get("item")
+    return (kind == "watch" and row.get("scope") is None
+            and (pin is None or (isinstance(pin, str) and SHA_RE.fullmatch(pin) is not None))
+            and (item is None or (type(item) is int and item > 0)))
+
+
 def _entries(raw: str) -> list[dict[str, Any]]:
     try:
         rows = json.loads(raw)
     except ValueError:
         rows = None
-    if not isinstance(rows, list) or not all(
-            isinstance(row, dict) and isinstance(row.get("url"), str) and row.get("scope") in ("pack", "user")
-            for row in rows):
+    if not isinstance(rows, list) or not all(_shaped(row) for row in rows):
         raise IntakeError(f"the {TRACKED_KEY} setting row does not read; set it again with --track")
-    return [{"url": repo_url(row["url"]), "scope": row["scope"], "refreshed": row.get("refreshed"),
-             "result": row.get("result")} for row in rows]
+    out = []
+    for row in rows:
+        entry = {"url": repo_url(row["url"]), "kind": row.get("kind", "skill"), "scope": row["scope"],
+                 "refreshed": row.get("refreshed"), "result": row.get("result")}
+        if entry["kind"] == "watch":
+            entry.update(pin=row.get("pin"), item=row.get("item"))
+        out.append(entry)
+    return out
 
 
 def read_tracked(connection: Any, root: pathlib.Path, home: pathlib.Path) -> tuple[str | None, list[dict[str, Any]], bool]:
@@ -1074,7 +1096,8 @@ def read_tracked(connection: Any, root: pathlib.Path, home: pathlib.Path) -> tup
     held = _writes().read_settings(connection, [TRACKED_KEY])
     if TRACKED_KEY in held:
         return held[TRACKED_KEY], [] if held[TRACKED_KEY] is None else _entries(held[TRACKED_KEY]), False
-    seed = [{"url": value["url"], "scope": "user" if all(s["scope"] == "user" for s in value["skills"]) else "pack",
+    seed = [{"url": value["url"], "kind": "skill",
+             "scope": "user" if all(s["scope"] == "user" for s in value["skills"]) else "pack",
              "refreshed": None, "result": None} for _key, value in sorted(installed_from(root, home).items())]
     return None, seed, True
 
@@ -1090,29 +1113,93 @@ def write_tracked(connection: Any, entries: list[dict[str, Any]], before: str | 
 
 
 def tracked(connection: Any, root: pathlib.Path, home: pathlib.Path) -> dict[str, Any]:
-    """Each tracked repository with the installed skills adopted from it, then the adopted ones not tracked."""
+    """Each tracked skill source with the installed skills adopted from it, then the adopted ones not tracked.
+
+    `repos` holds skill sources only: its readers, the Skills page among
+    them, review, refresh and re-track each row as one. A watch entry is
+    listed apart, in `watched` (review of sd:13232).
+    """
 
     _raw, entries, seeded = read_tracked(connection, root, home)
     found = installed_from(root, home)
     keys = {entry["url"].lower() for entry in entries}
     return {"key": TRACKED_KEY, "seeded": seeded,
-            "repos": [{**entry, "skills": found.get(entry["url"].lower(), {}).get("skills", [])} for entry in entries],
+            "repos": [{**entry, "skills": found.get(entry["url"].lower(), {}).get("skills", [])}
+                      for entry in entries if entry["kind"] == "skill"],
+            "watched": [entry for entry in entries if entry["kind"] == "watch"],
             "untracked": [value for key, value in sorted(found.items()) if key not in keys]}
 
 
-def track(connection: Any, url: str, scope: str | None, root: pathlib.Path, home: pathlib.Path) -> dict[str, Any]:
-    """Add a repository to the list; one already there is left as it is."""
+def track(connection: Any, url: str, scope: str | None, root: pathlib.Path, home: pathlib.Path,
+          kind: str = "skill") -> dict[str, Any]:
+    """Add a repository to the list; one already there is left as it is, but a seeded list is written (sd:13232).
+
+    A `watch` entry gets an item to hold its notes (`watch_item`), found
+    again by its source on a rerun, so a run stopped between the two
+    writes makes no second item. A repository tracked as the other kind
+    is refused: untrack it first.
+    """
 
     repo = repo_url(url)
-    raw, entries, _seeded = read_tracked(connection, root, home)
-    if repo.lower() not in {entry["url"].lower() for entry in entries}:
+    if kind not in KINDS:
+        raise IntakeError(f"no kind {kind!r}; the kinds are {', '.join(KINDS)}")
+    if kind == "watch" and scope:
+        raise IntakeError("a watched repository installs nothing, so it takes no --scope")
+    raw, entries, seeded = read_tracked(connection, root, home)
+    entry = next((each for each in entries if each["url"].lower() == repo.lower()), None)
+    if entry is not None and entry["kind"] != kind:
+        raise IntakeError(f"{repo} is tracked as {entry['kind']}; untrack it first to track it as {kind}")
+    if entry is None:
         if len(entries) >= MAX_TRACKED:
             raise IntakeError(f"{MAX_TRACKED} repositories are tracked already; untrack one first")
-        skills = installed_from(root, home).get(repo.lower(), {}).get("skills", [])
-        default = "user" if skills and all(s["scope"] == "user" for s in skills) else "pack"
-        entries.append({"url": repo, "scope": scope or default, "refreshed": None, "result": None})
-        write_tracked(connection, entries, raw)
+        if kind == "watch":
+            entry = {"url": repo, "kind": kind, "scope": None, "refreshed": None, "result": None,
+                     "pin": None, "item": None}
+        else:
+            skills = installed_from(root, home).get(repo.lower(), {}).get("skills", [])
+            default = "user" if skills and all(s["scope"] == "user" for s in skills) else "pack"
+            entry = {"url": repo, "kind": kind, "scope": scope or default, "refreshed": None, "result": None}
+        entries.append(entry)
+    elif not seeded and (kind == "skill" or entry["item"] is not None):
+        return {**tracked(connection, root, home), "url": repo}
+    if kind == "watch" and entry["item"] is None:
+        entry["item"] = watch_item(connection, repo, root)
+    write_tracked(connection, entries, raw)
     return {**tracked(connection, root, home), "url": repo}
+
+
+#: The source of the item a watched repository's notes go on; its `external_id` is the repository URL, lower-cased.
+WATCH_SOURCE = "skill-intake-watch"
+
+
+def watch_item(connection: Any, repo: str, root: pathlib.Path) -> int:
+    """The open item for `repo`'s watch notes, made once: a rerun finds the one an earlier run made.
+
+    One item may hold a source and `external_id`. The first is the URL;
+    once the operator closed that one, the next is `<URL>#<the done
+    item>`, so a done item is not read as no item (review of sd:13232).
+    A URL holds no `#`, and the prefix is compared whole, so a longer
+    repository name is never this one's.
+    """
+
+    key = repo.lower()
+    rows = connection.execute(
+        "SELECT id, status FROM item WHERE source = ? AND (external_id = ? OR substr(external_id, 1, ?) = ?) "
+        "ORDER BY id DESC", (WATCH_SOURCE, key, len(key) + 1, key + "#")).fetchall()
+    live = next((int(row[0]) for row in rows if row[1] != "done"), None)
+    if live is not None:
+        return live
+    external = f"{key}#{int(rows[0][0])}" if rows else key
+    name, sd_db = repo[len(GITHUB):], sd_lib.import_sd_db().module
+    home_repo = sd_lib.registered_base(root, sd_db, connection)
+    if sd_db.repos.row_for(connection, home_repo) is None:
+        raise IntakeError(f"{root} is no registered repository, so the watch has no item to hold its notes; "
+                          "run it from a registered checkout")
+    return int(_writes().create_item(
+        connection, kind="task", title=f"Watch {name}: adopt, watch or untrack its changes", repo=home_repo,
+        source=WATCH_SOURCE, external_id=external,
+        body={"text": f"Holds the weekly digest notes of the watched repository {repo} "
+                      "(`sd skill intake --refresh`, sd:13232)."}))
 
 
 def untrack(connection: Any, url: str, root: pathlib.Path, home: pathlib.Path) -> dict[str, Any]:
@@ -1250,15 +1337,87 @@ def survey(entry: dict[str, Any], root: pathlib.Path, home: pathlib.Path, today:
             "recovered": recovered}
 
 
+#: A watch digest lists at most this many commits, tags and changed documents each; the counts are whole.
+DIGEST_ROWS = 50
+#: What a watch digest calls a document: prose a reader can adopt ideas from.
+DOC_SUFFIXES = (".md", ".mdx", ".rst", ".txt", ".adoc")
+
+
+def _doc(path: str) -> bool:
+    lowered = path.lower()
+    return lowered.endswith(DOC_SUFFIXES) or lowered.startswith("docs/") or "/docs/" in lowered
+
+
+def _tags(work: pathlib.Path, remote: str) -> dict[str, str]:
+    """Each tag of `remote` to the commit it names, peeled; a line of another shape is skipped."""
+
+    found: dict[str, str] = {}
+    for line in _git(work, "ls-remote", "--tags", remote).splitlines():
+        sha, _tab, ref = line.partition("\t")
+        if not SHA_RE.fullmatch(sha) or not ref.startswith("refs/tags/"):
+            continue
+        name = ref[len("refs/tags/"):]
+        if name.endswith("^{}"):
+            found[name[:-3]] = sha  # the peeled commit wins over the tag object
+        else:
+            found.setdefault(name, sha)
+    return found
+
+
+def watch_digest(entry: dict[str, Any]) -> dict[str, Any]:
+    """What `entry`'s repository did on its default branch since its pin: commits, tags and changed documents.
+
+    Nothing installs and nothing runs: the fetch reads commits and trees,
+    no file content. An entry with no pin gets its first one, the fetched
+    head, and an empty digest. A pin the branch no longer holds (a force
+    push) is reported as lost, not as an empty digest. Every name and
+    subject is upstream text: `_printable` escapes it on output.
+    """
+
+    remote, pin = entry["url"] + ".git", entry.get("pin")
+    with tempfile.TemporaryDirectory(prefix="sd-skill-watch-") as scratch:
+        work = pathlib.Path(scratch) / "fetch"
+        _git(pathlib.Path(scratch), "init", "-q", "--template=", str(work))
+        branch = _default_branch(work, remote)
+        depth = ["--depth", "1"] if pin is None else ["--filter=blob:none"]
+        _git(work, "fetch", "-q", *depth, "--no-tags", "--no-recurse-submodules", remote, branch)
+        head = _git(work, "rev-parse", "FETCH_HEAD^{commit}").strip()
+        base = {"url": entry["url"], "kind": "watch", "branch": branch, "commit": head, "pin": pin,
+                "commits": [], "commit_count": 0, "tags": [], "docs": [], "doc_count": 0,
+                # Every field a skill refresh's report holds, empty: a reader of any refresh report, the Skills
+                # page's among them, reads these without asking the kind (review of sd:13232).
+                "skills": [], "counts": {}, "recovered": []}
+        if pin is None:
+            return {**base, "pin": head, "result": f"pinned at {head[:12]}: nothing to compare yet"}
+        if pin == head:
+            return {**base, "result": f"no change since {pin[:12]}"}
+        try:
+            _git(work, "merge-base", "--is-ancestor", pin, head)
+        except IntakeError:
+            return {**base, "lost": True, "result": f"the pin {pin[:12]} is not on {branch} any more"}
+        listed = _git(work, "log", "--format=%H%x00%s", f"{pin}..{head}").splitlines()
+        commits = [dict(zip(("commit", "subject"), line.split("\0", 1), strict=True)) for line in listed if "\0" in line]
+        since = {each["commit"] for each in commits}
+        tags = sorted(name for name, sha in _tags(work, remote).items() if sha in since)
+        changed = [path for path in _git(work, "diff", "--name-only", "--no-renames", "-z", pin, head).split("\0")
+                   if path and _doc(path)]
+    result = (f"{len(commits)} commit{'s' * (len(commits) != 1)}, {len(tags)} tag{'s' * (len(tags) != 1)}, "
+              f"{len(changed)} changed doc{'s' * (len(changed) != 1)} since {pin[:12]}")
+    return {**base, "commits": commits[:DIGEST_ROWS], "commit_count": len(commits), "tags": tags[:DIGEST_ROWS],
+            "docs": changed[:DIGEST_ROWS], "doc_count": len(changed), "result": result}
+
+
 def _now() -> str:
     return datetime.datetime.now(datetime.UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
-def record_refresh(connection: Any, repo: str, at: str, result: str, root: pathlib.Path, home: pathlib.Path) -> str:
+def record_refresh(connection: Any, repo: str, at: str, result: str, root: pathlib.Path, home: pathlib.Path,
+                   pin: str | None = None) -> str:
     """Write the refresh's time and result on its entry, read again first; "" when written, else why not.
 
     An entry untracked while the fetch ran stays untracked: the result is dropped, not the removal. So is the
-    result of a refresh that started before the one recorded: the newer reading stays.
+    result of a refresh that started before the one recorded: the newer reading stays. `pin` is a watch
+    entry's first pin; one already pinned keeps its own, which only the weekly review moves (sd:13232).
     """
 
     for _attempt in range(2):
@@ -1270,6 +1429,8 @@ def record_refresh(connection: Any, repo: str, at: str, result: str, root: pathl
             if entry["refreshed"] and entry["refreshed"] > at:
                 return f"a newer refresh, started {entry['refreshed']}, is recorded"
             entry.update(refreshed=at, result=result[:RESULT_LENGTH])
+            if pin is not None and entry["kind"] == "watch" and entry["pin"] is None:
+                entry["pin"] = pin
             write_tracked(connection, entries, raw)
             return ""
         except IntakeError as error:
@@ -1346,8 +1507,14 @@ def refresh(connection: Any, url: str, root: pathlib.Path, home: pathlib.Path, t
     entry = next((each for each in entries if each["url"].lower() == repo.lower()), None)
     if entry is None:
         raise IntakeError(f"{repo} is not tracked; track it first with --track")
+    if apply and entry["kind"] == "watch":
+        raise IntakeError(f"{repo} is watched: its refresh installs nothing, so it takes no --apply")
     at = _now()
     try:
+        if entry["kind"] == "watch":
+            report = watch_digest(entry)
+            why = record_refresh(connection, entry["url"], at, report["result"], root, home, report["pin"])
+            return {**report, "refreshed": at, "recorded": not why, "unrecorded": why}
         report = survey(entry, root, home, today)
     except (IntakeError, OSError) as error:
         record_refresh(connection, entry["url"], at, f"failed: {_printable(str(error))}", root, home)
@@ -1361,17 +1528,38 @@ def refresh(connection: Any, url: str, root: pathlib.Path, home: pathlib.Path, t
 
 
 def tracked_text(view: dict[str, Any]) -> str:
+    count = len(view["repos"]) + len(view["watched"])
     out = [f"tracked{' (seeded from the installed skills, not yet written)' if view['seeded'] else ''}: "
-           f"{len(view['repos'])} repositor{'y' if len(view['repos']) == 1 else 'ies'}"]
-    for repo in view["repos"]:
+           f"{count} repositor{'y' if count == 1 else 'ies'}"]
+    for repo in view["repos"] + view["watched"]:
         last = f"refreshed {repo['refreshed']}: {repo['result']}" if repo["refreshed"] else "never refreshed"
+        if repo["kind"] == "watch":
+            pin = f"pinned at {repo['pin'][:12]}" if repo["pin"] else "not pinned"
+            out.append(f"  {repo['url']} (watch, sd:{repo['item']}) · {pin} · {last}")
+            continue
         out.append(f"  {repo['url']} ({repo['scope']}) · {len(repo['skills'])} adopted · {last}")
     for repo in view["untracked"]:
         out.append(f"untracked: {repo['url']} · {len(repo['skills'])} adopted · sd skill intake --track {repo['url']}")
     return _printable("\n".join(out))
 
 
+def digest_text(report: dict[str, Any]) -> str:
+    out = [f"watched: {report['url']} at {report['branch']} {report['commit']}", f"result: {report['result']}"]
+    if not report["recorded"]:
+        out.append(f"not recorded: {report['unrecorded']}")
+    more = report["commit_count"] - len(report["commits"])
+    out += [f"  commit {each['commit'][:12]} {each['subject'][:200]}" for each in report["commits"]]
+    out += [f"  … {more} more commits"] * (more > 0)
+    out += [f"  tag {name[:200]}" for name in report["tags"]]
+    out += [f"  doc {path[:200]}" for path in report["docs"]]
+    more = report["doc_count"] - len(report["docs"])
+    out += [f"  … {more} more changed docs"] * (more > 0)
+    return _printable("\n".join(out))
+
+
 def refresh_text(report: dict[str, Any]) -> str:
+    if report.get("kind") == "watch":
+        return digest_text(report)
     out = [f"refreshed: {report['url']} at {report['branch']} {report['commit']}", f"result: {report['result']}"]
     out += [f"recovered: {line}" for line in report["recovered"]]
     if not report["recorded"]:
@@ -1401,7 +1589,7 @@ def run_tracking(args: argparse.Namespace, connection: Any, root: pathlib.Path, 
         print(json.dumps(report, ensure_ascii=False) if args.json else refresh_text(report))
         return 0
     if args.track:
-        view = track(connection, args.track, args.scope, root, home)
+        view = track(connection, args.track, args.scope, root, home, getattr(args, "kind", None) or "skill")
     elif args.untrack:
         view = untrack(connection, args.untrack, root, home)
     else:

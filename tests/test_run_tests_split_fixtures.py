@@ -342,6 +342,26 @@ class SplitModuleFixtures(unittest.TestCase):
                          {f"tests.{name}.part{part}of2" for name in SPLIT_NAMES for part in (1, 2)})
         self.assertEqual([status for _, _, status in summaries], ["0"] * 6)
 
+    def test_a_capped_module_splits_past_the_worker_count(self) -> None:
+        """sd:13238. Five parts of tests.test_sd_ship ran 936-1176 s each, one per worker.
+
+        `name:N` in SPLIT_MODULES caps a part at N test ids, so the module takes as many
+        parts as that needs, more than the workers; the queue runs them as workers free up.
+        """
+        script = HARNESS.read_text()
+        cap = int(re.search(r"tests\.test_sd_ship:(\d+)\b", script).group(1))
+        self.assertLessEqual(cap, 36, "about 8 s a test: a cap over 36 lets a part pass 300 s")
+        tests = "".join(f"\n    def test_extra_{index}(self):\n        pass\n" for index in range(2 * cap + 1))
+        result = self.run_harness(workers="1", test_sd_ship=PLAIN + tests)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        counts = dict(re.findall(r"(?m)^shard tests\.test_sd_ship\.(part\d+of\d+): start\n.*?^Ran (\d+) tests?",
+                                 result.stdout, re.DOTALL))
+        self.assertEqual(sorted(counts), ["part1of3", "part2of3", "part3of3"], result.stdout)
+        self.assertEqual(sum(map(int, counts.values())), 2 * cap + 3)
+        self.assertTrue(all(int(count) <= cap for count in counts.values()), counts)
+        # An uncapped module keeps one part per worker.
+        self.assertRegex(result.stdout, r"(?m)^shard tests\.test_sd_ship_dispositions\.part1of1: \d+s exit=0$")
+
     def test_the_run_ends_with_its_ten_slowest_shards(self) -> None:
         """sd:3487. The gate's own log says which shards dominate, slowest first,
         indented so no `^shard` parse reads them as a shard's own end line.

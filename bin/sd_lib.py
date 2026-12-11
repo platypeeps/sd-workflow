@@ -252,7 +252,7 @@ CORE_CONFIG = {
                                      "back below it. It grants nothing."},
     "lane_train": {"pattern": "[1-9]",
                    "description": "How many queued entries of one repository one lane run gates at once as a "
-                                  "stack, 1 to 9; 1 gates each entry alone. Unset reads 3 (sd:9899). It grants "
+                                  "stack, 1 to 9; 1 gates each entry alone. Unset reads 6 (sd:13236). It grants "
                                   "nothing."},
     "review_slots": {"pattern": "[0-9]+",
                      "description": "How many reviews may run their reviewers at once on this machine; 0 is no cap. "
@@ -1933,8 +1933,9 @@ def import_sd_db() -> Imported:
 
 #: What `import_sd_db` sets `sd_db.hub.on_mismatch` to (sd:4748). `bin/sd`
 #: sets it to follow the hub's pins and run the command again on a satellite
-#: whose build the hub refuses. `None` in every other entrypoint: a ship, a
-#: review or a lane runner may not be run again from its start, and a
+#: whose build the hub refuses, as `sd-ship reconcile` does (sd:13206).
+#: `None` in every other entrypoint: a ship verb that moves state, a review
+#: or a lane runner may not be run again from its start, and a
 #: build-dispatch tick sets it back to `None` (pack sd:8685).
 on_mismatch: Callable[[Any], None] | None = None
 

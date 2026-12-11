@@ -32,6 +32,7 @@ import sd_gate_receipts
 import sd_lane
 import sd_lib
 import sd_local_gate
+import sd_protection
 import sd_ship_body
 import sd_ship_dispositions as sd_ship_dispositions
 import sd_ship_hold
@@ -59,6 +60,7 @@ from sd_ship_remote import (
     unchecked,
 )
 from sd_ship_review import (
+    DEFERRED,
     HOTFIX_REUSED,
     RAW_CAPTURE_ENV,
     UNRULED_BLOCKERS,
@@ -2199,11 +2201,11 @@ class Ship(SharedReview):
         head, so publication and merge need nothing else. A failed gate spends
         no pass and the next prepare runs it again.
         """
+        skipped = self.dropped_deferral()
         if any(getattr(self.args, name, None) for name in REVIEW_REQUEST_FLAGS):
             return False
         if self.history.native(self.state) and not self.lead_supersedes(head):
             return False
-        skipped = self.state.get("review_skipped") or {}
         if skipped.get("head") == head and (skipped.get("check") or {}).get("status") == "pass":
             if self.lead_skip_holds(skipped, head):  # a lead pass is read again (review of sd:11501)
                 return True
@@ -2214,6 +2216,8 @@ class Ship(SharedReview):
         tiered = self.review_tier(head)
         if tiered["tier"] == "code" and not (tiered := self.lead_reviewed(head, tiered)):
             return False
+        if getattr(self.args, "defer_gate", False):  # sd:13236: the train's tip gate stands in for this one
+            return self.defer_gate(head, tiered)
         base = self.gate_check_base()
         check = adjudicated_check(self.root, head, base, self.database if base else None,
                                   getattr(self.args, "review_timeout", None) or sd_lib.gate_check_seconds(),
@@ -2229,6 +2233,22 @@ class Ship(SharedReview):
                                       "(--review-timeout raises the limit); no review pass was spent.")
         print(f"sd-ship: review skipped: {tiered['tier']} ({tiered['reason']}); the gate passed at {head[:12]}, "
               "no provider called", file=sys.stderr)
+        return True
+
+    def dropped_deferral(self) -> dict:
+        """The receipt's `review_skipped`, emptied first when it is a deferral: one is good for one train only."""
+        skipped = self.state.get("review_skipped") or {}
+        if (skipped.get("check") or {}).get("status") == DEFERRED:
+            self.save(review_skipped=None, reviewed_head=None)
+            return {}
+        return skipped
+
+    def defer_gate(self, head: str, tiered: dict) -> bool:
+        """Record `head`'s gate as deferred to its train's tip (`--defer-gate`, sd:13236); only a join accepts it."""
+        self.save(review_skipped={**tiered, "head": head, "check": {"status": DEFERRED},
+                                  "recorded_at": self.runtime.clock()}, reviewed_head=head)
+        print(f"sd-ship: review skipped: {tiered['tier']} ({tiered['reason']}); the gate at {head[:12]} is "
+              "deferred to the train's tip, so only a train join accepts it", file=sys.stderr)
         return True
 
     def lead_supersedes(self, head: str) -> bool:
@@ -2523,7 +2543,8 @@ class Ship(SharedReview):
         base = self.base_branch(metadata)
         if not base or self.branch in (base, metadata.get("default_branch")):
             raise Refusal("prepare requires a feature branch distinct from the remote default and the base")
-        if self.merges_here():  # before review, not at merge, and before a catch-up commits (sd:12251)
+        merges_here = self.merges_here()
+        if merges_here:  # before review, not at merge, and before a catch-up commits (sd:12251)
             method_disabled(metadata, self.merge_method())
         # A fetch updates only this clone's remote refs; never merge or rebase
         # an operator's checkout implicitly to make a check pass.
@@ -2534,6 +2555,8 @@ class Ship(SharedReview):
         if default and default != base:
             git(self.root, "fetch", "--no-tags", "origin", f"refs/heads/{default}:refs/remotes/origin/{default}")
         git(self.root, "symbolic-ref", "refs/remotes/origin/HEAD", f"refs/remotes/origin/{default or base}")
+        if merges_here:
+            self.refuse_unlandable(base, head)
         # Under rebase each commit lands as it is: `rebase_branch` below
         # catches up by rebasing, never by a merge commit (sd:6790).
         rebase = self.merge_method() == "rebase"
@@ -3815,6 +3838,41 @@ class Ship(SharedReview):
                           next_action=f"Fetch {where}, bring its commits in, then run prepare again.")
         return [f"--force-with-lease=refs/heads/{self.branch}:{remote}"]
 
+    def refuse_unlandable(self, base: str, head: str) -> None:
+        """Refuse before review or push when the base's rulesets cannot land this policy's method (sd:12997).
+
+        Merge reads the same rules again (`merge_rules`); this is the early answer. A rules read that
+        fails is named on stderr and leaves the answer to merge, whose gate refuses an unread one.
+        """
+        try:
+            read = self.api.rulesets_observed(base)
+        except Refusal as refused:  # a request that never answered (no status line, timeout, bad JSON) is unread too
+            read = {"error": str(refused)}
+        if read["error"]:
+            print(f"sd-ship: {base}'s rulesets were not read before the push: {read['error']}; "
+                  "merge reads them again", file=sys.stderr)
+            return
+        methods, linear = sd_protection.landing_rules(read["rules"], read["rulesets"])
+        method = self.merge_method()
+        if linear:  # linear history refuses a merge commit on the base, whatever the methods list names
+            methods = [name for name in (methods or ["merge", "rebase", "squash"]) if name != "merge"]
+        if methods is None or method in methods:
+            return
+        merges = git(self.root, "rev-list", "--merges", f"refs/remotes/origin/{base}..{head}").split()
+        held = (f"; {self.branch} holds {len(merges)} merge commit{'s' if len(merges) != 1 else ''}, "
+                f"which a rebase merge cannot land" if merges and "rebase" in methods else "")
+        # No rebase step: one ran against the caller's index (lead review), and a rebase drops a merge
+        # commit's own edits (lane review of sd:12177); the message names the merge commits instead.
+        raise Refusal(f"the {base} ruleset allows only {', '.join(methods) or 'no'} merge methods"
+                      f"{' and requires linear history' if linear else ''}, and this repository's policy merges "
+                      f"by {method}{held}; nothing was pushed",
+                      code="policy_merge_method", boundary="policy", state="operator_decision",
+                      # The verb takes the policy JSON; with none it only prints the policy (lead review).
+                      next_action=f"Declare a merge_method the ruleset allows: put \"merge_method\": "
+                                  f"\"{(methods or ['rebase'])[0]}\" in the repository's policy JSON and run "
+                                  f"`sd-db repo declare <path> policy '<that JSON>'`, then prepare again.",
+                      details={"method": method, "allowed": methods, "linear": linear, "merge_commits": merges})
+
     def merge_rules(self, base: str, number: int, head: str, protection: dict) -> None:
         """The base ruleset's merge methods, the repository's policy (sd:6715), then its Jenkins job (sd:6880)."""
         merge_allowed(base, protection, self.merge_method())
@@ -3978,7 +4036,7 @@ class Ship(SharedReview):
         prepare's later `--item`s or the closing set it stored: the set lane enqueue reads (sd:11436 review)."""
         if self.args.no_item or not self.args.item:
             items: tuple[int, ...] = ()
-        elif hasattr(self.args, "closes"):  # prepare: its later `--item`s, as the lane passes the entry's closes
+        elif self.args.command == "prepare":  # its later `--item`s, as the lane passes the entry's closes
             items = (self.args.item, *self.args.closes)
         else:  # merge: the closing set prepare stored
             items = (self.args.item, *((self.state.get("closing") or {}).get("items") or []))
@@ -4504,6 +4562,9 @@ def publication_flags(action) -> None:
     action.add_argument("--catch-up", action="store_true",
                         help="merge origin/<base> into a branch that is behind it (no rebase, no force push), "
                              "then review the new head's own diff")
+    action.add_argument("--defer-gate", action="store_true",
+                        help="for a head that needs the gate alone: record it deferred, which only a train "
+                             "join accepts; the train gates its tip once (sd:13236)")
 
 
 def review_timeout_flag(action) -> None:
@@ -4565,7 +4626,9 @@ def squash_title(pull: dict, prepared: str) -> str:
 
 
 class ItemList(argparse.Action):
-    """`prepare --item`: the first claims the item; each later one is an item the merge closes (sd:3704)."""
+    """`prepare --item`: the first claims the item; each later one is an item the merge closes (sd:3704).
+
+    `merge` takes the same list, so its receipt key is the first item's, as prepare wrote it (sd:12893)."""
 
     def __call__(self, parser, namespace, value, option_string=None):
         if namespace.item is None:
@@ -4680,7 +4743,7 @@ def parser():
     pinning.set_defaults(json=True)  # it answers in JSON alone
     for name in ("prepare", "merge", "reconcile", "observe"):
         action = commands.add_parser(name)
-        identity_flags(action, closes=name == "prepare")
+        identity_flags(action, closes=name in ("prepare", "merge"))
         if name in ("prepare", "merge"):
             lock_wait_flag(action)
         if name == "prepare":
@@ -5164,8 +5227,58 @@ def done(phase: str, next_action: str) -> dict:
     return {"schema_version": 1, "phase": phase, "state": "success", "blocker": None, "next_action": next_action}
 
 
+#: Verbs that may run again from their start after a follow of the hub's pins (sd:13206):
+#: reconcile sends no merge and settles what a lost run left. A verb that moves state keeps the refusal,
+#: as `sd_db.follow` says.
+FOLLOWING_VERBS = frozenset({"reconcile"})
+
+
+def hub_follower(origin: str):
+    """A `hub.on_mismatch` that follows the hub's pins once and runs this command again from `origin`.
+
+    It disarms itself first, so a refusal that stands is not followed again
+    by the next hub open in the same process.
+
+    The re-run starts in the directory the command started in, so a relative
+    `-C` or script path resolves as it did the first time.
+    """
+    def handler(mismatch) -> None:
+        sd_lib.on_mismatch = None  # once per process: a later hub open after a refusal stood keeps it
+        sd_lib.import_sd_db()  # the gateway first, as for every sd_db import here
+        from sd_db import follow, hub  # noqa: PLC0415 - the copy main imported
+        hub.on_mismatch = None
+        try:
+            plugins = sd_lib.machine_config().get("plugins")
+        except sd_lib.ConfigError:  # unread: no root, so `attempt` names the refusal
+            plugins = None
+        roots = plugins if isinstance(plugins, list) and all(isinstance(p, str) for p in plugins) else []
+
+        def rerun(argv, env):
+            os.chdir(origin)
+            follow._exec(argv, env)
+        follow.attempt(mismatch, roots, rerun=rerun)
+    return handler
+
+
+def mismatch_handler(command: str, *, from_line: bool):
+    """`hub_follower` for a following verb run from the command line, else `None`.
+
+    Only a run from the command line re-runs `sys.argv`. A lane's own child
+    keeps the refusal: the lane's hub probe puts its entry back and follow
+    runs after.
+    """
+    if not from_line or command not in FOLLOWING_VERBS or os.environ.get(sd_lane.LANE_CHILD):
+        return None
+    try:
+        return hub_follower(os.getcwd())
+    except OSError:  # a removed cwd: a re-run could not start where this one did
+        return None
+
+
 def main(argv=None) -> int:
     args = parser().parse_args(argv)
+    # Set before the import that installs it.
+    sd_lib.on_mismatch = mismatch_handler(args.command, from_line=argv is None)
     try:
         sd_lib.enter_directory(args.chdir, error=Refusal)
     except Refusal as error:
