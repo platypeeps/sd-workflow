@@ -4791,6 +4791,20 @@ roles:
         lane = ship.parser().parse_args(["lane", "enqueue", "--item", "4", "--item", "5", "--title", "t", "--body-file", "b"])
         self.assertEqual(lane.items, [4, 5])
 
+    def test_a_review_pass_records_the_closing_set_it_reviewed(self):
+        """sd:13131: the receipt keeps only its newest closing set, so each pass records its own, and
+        `reads.review_costs` charges a co-delivered item for the passes it received."""
+        self.task_item("task")
+        batched = self.closes_items()
+        body = self.directory / "body.md"
+        body.write_text("Three fixes in one change.\n")
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.unanswered("--deliver", "--title", "One change", "--body-file", str(body),
+                            *self.also(*batched)).prepare()
+        passes = self.operation().state["passes"]
+        self.assertTrue(passes)
+        self.assertEqual([each.get("closing") for each in passes], [list(batched)] * len(passes))
+
     def test_a_merge_closes_every_item_its_enqueue_named(self):
         """sd:3704, operator ruling 2026-10-13. A consumer repo's PR #366 and
         ship-fixes 48e4ccfd5 each left delivered items open: neither the title nor
