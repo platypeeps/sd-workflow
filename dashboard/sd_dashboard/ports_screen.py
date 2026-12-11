@@ -48,7 +48,7 @@ def port_rows(snapshot):
             state = observed.get("state", "unknown") if port else "unconfigured"
             if state not in ("listening", "not_listening", "unknown", "unconfigured"):
                 state = "unknown"
-            if state in ("listening", "not_listening") and observed.get("source") not in ("lsof", "lsof-legacy"):
+            if state in ("listening", "not_listening") and observed.get("source") != "lsof":
                 state = "unknown"
             holder = observed.get("holder") if state == "listening" else None
             pid = observed.get("pid") if state == "listening" else None
@@ -64,7 +64,7 @@ def port_rows(snapshot):
                 "port": port, "listener": state, "process": process,
                 "container": container, "clash": "CLASH" in conflicts,
                 "busy": "BUSY" in conflicts,
-                "observed": observed.get("source") in ("lsof", "lsof-legacy") and state in ("listening", "not_listening")})
+                "observed": observed.get("source") == "lsof" and state in ("listening", "not_listening")})
     # One row per port, even when several candidate services want it. Docker
     # identity stays separate from the processes lsof actually observed.
     grouped = {}
