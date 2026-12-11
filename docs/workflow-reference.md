@@ -710,7 +710,7 @@ The reserved `sd` namespace declares these settings:
   `--model` takes it (`opus`, `sonnet`, `fable` or a model id). Absence runs opus, and sonnet for an
   all-mechanical bundle. It grants nothing.
 - `sd.lane_parallel`: how many lanes run at once on this machine, 1 to 8, counting runners an earlier hosted
-  run started (sd:13467). Absence reads 5; the gate's slots and load limit still hold lanes back below it. It grants nothing.
+  run started, since a runner outlives the run that started it. Absence reads 5; the gate's slots and load limit still hold lanes back below it. It grants nothing.
 - `sd.lane_train`: how many queued entries of one repository one lane run gates at once as a stack, and
   lands as one train pull request, 1 to 9; 1 gates and lands each entry alone. Absence reads 6. It grants nothing.
 - `sd.machine_cap`: how many code-writing builders, drafts and interactive builders may run at once on this
