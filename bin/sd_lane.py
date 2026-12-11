@@ -211,9 +211,11 @@ pending at its place, with `moved_off`, and the run stops; a merge that
 answers `lane_elsewhere` counts as the same move. Such a put-back moves
 `expected_head` only to a catch-up merge or a rebase prepare pushed
 (`pushed_catch_up`, sd:10223). The same scheduled job runs on every machine: `lane
-run --hosted` runs each lane this machine hosts, side by side, and
+run --hosted` starts each lane this machine hosts, side by side, and
 skips one whose runner is busy; a lane that gets work while the run lasts
-starts then (sd:5809). For every other checkout here it reclaims dead
+starts then (sd:5809). Each lane runs in its own session, so the run
+ends once every lane started, and the next tick starts a lane that got
+work since, whatever the slowest lane does (sd:13467). For every other checkout here it reclaims dead
 holders. The lane host gates and merges on its own
 machine; the entry's commits reach it through `origin`.
 
@@ -300,8 +302,9 @@ MERGE_WAIT_SECONDS = 2100
 #: The pauses before each in-place retry of a merge GitHub failed transiently (sd:12215):
 #: a merge sent to the queue's back for an HTTP 500 waited hours behind eight entries.
 MERGE_RETRY_PAUSES = (30, 90, 180)
-#: The lane-run cron job's JOB_TIMEOUT, at which it TERMs the runner (sd:3287); 180m since the gate's
-#: bound became a setting up to `sd_lib.GATE_CHECK_MAX` (sd:12683).
+#: A runner's limit, at which it TERMs itself (`term_at_job_limit`), as the lane-run cron job's JOB_TIMEOUT
+#: did before its runners left its session (sd:3287, sd:13467); 180m since the gate's bound became a
+#: setting up to `sd_lib.GATE_CHECK_MAX` (sd:12683).
 JOB_SECONDS = 180 * 60
 #: How long a stopped run waits for its cancelled speculative gate, once after
 #: SIGTERM and once after SIGKILL (sd:3361).
@@ -7250,8 +7253,7 @@ def settle_others(others: list[tuple[str, pathlib.Path]], environ: dict[str, str
 
 
 def run_hosted(environ: dict[str, str], ship: Ship = default_ship, gate: Gate = default_gate,
-               note: Note | None = None, start: Start | None = None,
-               skip: Iterable[pathlib.Path] = ()) -> dict[str, Any]:
+               note: Note | None = None, start: Start | None = None) -> dict[str, Any]:
     """`lane run --hosted`: `run_lane` for each repository this machine hosts (sd:3003), side by side (sd:5774).
 
     The same job runs on every machine. Its lanes are the managed `repo` rows,
@@ -7263,21 +7265,19 @@ def run_hosted(environ: dict[str, str], ship: Ship = default_ship, gate: Gate = 
     under its runner lock (sd:3282). The lanes share
     one run budget, `run_budget_seconds()` from the start (sd:3287), and the
     lane that waited longest runs first (`longest_waiting_first`, sd:3481).
-    `start` starts each lane (`run_parallel`): the CLI passes `child_lane`; by
+    `start` starts each lane (`run_parallel`): the CLI passes `child_lane`, a
+    runner in its own session that this run does not wait for (sd:13467); by
     default a lane runs here, to its end, before the next starts. While the
     run lasts, a lane whose worker ended and that got new work starts again
-    (`new_work`, sd:5809), rather than wait for a later scheduled run.
+    (`new_work`, sd:5809), rather than wait for a later scheduled run. A
+    runner an earlier run started counts against the cap (`held_lanes`).
     Once the lanes ended, each hosted lane whose median wait passed 30 min
     files the parallel-lanes question (`ask_wait`, pack sd:6006), and each same-head gate flake files its
     suite as a defect (`file_flakes`, pack sd:6739).
     A build refusal on the repo-table read (`BUILD_FAULTS`) skips the run
     with exit 0: the satellite's follow fixes it, not a retry (sd:6425).
-    A `skip` checkout is left to its own job (`lane run -C`): one long lane
-    kept this run alive past its budget, and launchd starts no tick of a
-    job while a run lives, so every other lane waited (pack sd:9668).
     """
     deadline = clock() + run_budget_seconds(environ)
-    skipped = {pathlib.Path(path).expanduser().resolve() for path in skip}
     imported = sd_lib.import_sd_db()
     if imported.module is None:
         raise LaneError(f"lane run --hosted reads the repo table: {imported.problem}")
@@ -7315,12 +7315,10 @@ def run_hosted(environ: dict[str, str], ship: Ship = default_ship, gate: Gate = 
     lanes += settle_others(others, environ)
     def inline(checkout: pathlib.Path, budget: float) -> StartedLane:
         return inline_lane(lambda: run_lane(checkout, environ, ship, gate, note, clock() + budget))
-    # A skipped lane is skipped only where it is hosted: elsewhere it is settled as before, and it keeps
-    # its wait and flake reports below; its own `lane run -C` job refuses on a machine that does not host it.
-    lanes += skip_rows(hosted, others, skipped)
-    order = longest_waiting_first([lane for lane in hosted if lane[1].resolve() not in skipped], environ)
+    order = longest_waiting_first(hosted, environ)
     lanes += run_parallel(order, start or inline, deadline, functools.partial(lane_room, environ),
-                          functools.partial(new_work, environ), cap=lane_parallel(environ))
+                          functools.partial(new_work, environ), cap=lane_parallel(environ),
+                          held=functools.partial(held_lanes, [checkout for _, checkout in order], environ))
     for path, checkout in hosted:  # after the lanes ran: a slow read never holds a lane back (pack sd:6006)
         for asked in (ask_wait(checkout, path, environ), file_flakes(checkout, path, environ)):
             if asked:
@@ -7328,17 +7326,22 @@ def run_hosted(environ: dict[str, str], ship: Ship = default_ship, gate: Gate = 
     return {"lanes": lanes}
 
 
-def skip_rows(hosted: list[tuple[str, pathlib.Path]], others: list[tuple[str, pathlib.Path]],
-              skipped: set[pathlib.Path]) -> list[dict[str, Any]]:
-    """A row per hosted lane `--skip` names, and per `--skip` that names no managed checkout.
-
-    A typo once said nothing, so the lane it meant ran here and in its own job (pack sd:9669).
-    """
-    known = {checkout.resolve() for _, checkout in hosted + others}
-    return ([{"path": path, "skipped": "its own job runs this lane (--skip)"}
-             for path, checkout in hosted if checkout.resolve() in skipped]
-            + [{"path": str(path), "skipped": "--skip names no managed checkout", "code": "skip_unknown"}
-               for path in sorted(skipped - known)])
+def held_lanes(checkouts: list[pathlib.Path], environ: dict[str, str],
+               running: set[pathlib.Path]) -> set[pathlib.Path]:
+    """Each of `checkouts` not in `running` whose runner lock another process holds: a runner an earlier
+    hosted run started, which outlives that run (sd:13467). A lane of `running` is not tried, so this
+    run never takes the lock its own child is about to take; a lane whose queue cannot be read is left out."""
+    held: set[pathlib.Path] = set()
+    for checkout in checkouts:
+        if checkout in running:
+            continue
+        try:
+            with runner_lock(queue_for(checkout, environ)) as locked:
+                if not locked:
+                    held.add(checkout)
+        except (LaneError, sd_lib.ConfigError, OSError):
+            continue
+    return held
 
 
 def new_work(environ: dict[str, str],
@@ -7385,8 +7388,6 @@ Start = Callable[[pathlib.Path, float], "StartedLane"]
 MAX_PARALLEL_LANES = 5
 #: How often a hosted run looks again for a finished lane or for room to start the next.
 START_POLL_SECONDS = 5.0
-#: How long a TERMed hosted run waits for each lane child it TERMs before it kills it.
-CHILD_STOP_SECONDS = 30
 #: How often a hosted run reads its idle lanes' queues for new work while a lane runs (sd:5809); one hub read each.
 RESCAN_SECONDS = 30.0
 #: Lane to its runnable entry ids, to the lanes with new work among them (`new_work`).
@@ -7395,11 +7396,15 @@ Pending = Callable[[dict[pathlib.Path, frozenset[str]]], dict[pathlib.Path, froz
 
 @dataclasses.dataclass
 class StartedLane:
-    """A started lane: `answer()` is its row once it ended, else None; `end()` ends it early (sd:5774)."""
+    """A started lane: `answer()` is its row once it ended, else None; `end()` ends it early (sd:5774).
+
+    A `detached` lane runs in its own session: the hosted run neither waits for it nor ends it (sd:13467).
+    """
 
     answer: Callable[[], dict[str, Any] | None]
     end: Callable[[], None] = lambda: None
     process: subprocess.Popen[bytes] | None = None
+    detached: bool = False
 
 
 def inline_lane(run: Callable[[], dict[str, Any]]) -> StartedLane:
@@ -7412,19 +7417,22 @@ def inline_lane(run: Callable[[], dict[str, Any]]) -> StartedLane:
 
 
 def child_lane(checkout: pathlib.Path, budget: float, argv: list[str] | None = None) -> StartedLane:
-    """`sd-ship -C <checkout> lane run --budget <seconds>` as a child (sd:5774).
+    """`sd-ship -C <checkout> lane run --budget <seconds>` as a detached child (sd:5774, sd:13467).
 
     A child, not a thread: `run_lane` ends its `sd-ship` groups on SIGTERM
     through `sd_lib.term_ends_group`, and only a main thread can install that
-    handler. The child stays in this process's group, so a kill of the job's
-    group reaches it; its answer goes to a file, which no pipe limit blocks.
+    handler. It leads its own session, so it outlives the hosted run and the
+    job's end or TERM never reaches it: the run waited for its slowest lane,
+    and launchd started no next tick while it lived (sd:13467). The runner
+    TERMs itself at `JOB_SECONDS` instead (`term_at_job_limit`). Its answer
+    goes to a file, which no pipe limit blocks, read while the run lasts.
     """
     out, err = tempfile.TemporaryFile("w+"), tempfile.TemporaryFile("w+")
     argv = argv or [sys.executable, str(BIN / "sd-ship"), "-C", str(checkout), "lane", "run",
                     "--budget", str(max(0, int(budget)))]
-    process = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=out, stderr=err, env=dict(os.environ))
-    return StartedLane(functools.partial(child_answer, process, out, err), functools.partial(end_child, process, out, err),
-                       process)
+    process = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=out, stderr=err, env=dict(os.environ),
+                               start_new_session=True)
+    return StartedLane(functools.partial(child_answer, process, out, err), process=process, detached=True)
 
 
 def child_answer(process: subprocess.Popen[bytes], out: Any, err: Any) -> dict[str, Any] | None:
@@ -7445,32 +7453,6 @@ def child_answer(process: subprocess.Popen[bytes], out: Any, err: Any) -> dict[s
     answer.pop("ok", None)
     return answer
 
-
-def end_child(process: subprocess.Popen[bytes], out: Any, err: Any) -> None:
-    """TERM a lane child still running, then KILL it after `CHILD_STOP_SECONDS`; its answer is not read.
-
-    The KILL reaches each session below the child too, read before the TERM
-    and again before the KILL, while the child is unreaped (pack sd:9392):
-    its `sd-ship` and gate groups ran on with ppid 1. A child that ended on
-    the TERM still has the witnessed sessions read before it killed; its
-    reaped pid roots no new walk. The KILL step runs whatever interrupts.
-    """
-    with out, err:
-        if process.poll() is not None:
-            return
-        def kill_child(earlier: sd_lib.Table | None) -> None:
-            table, interrupted = sd_lib.read_after()
-            sd_lib.kill_below(process.pid, earlier, table, process=True)
-            if process.returncode is None:  # unreaped: the pid is still the child
-                process.kill()
-                process.wait()
-            if interrupted is not None:
-                raise interrupted
-
-        def child_grace() -> None:
-            with contextlib.suppress(subprocess.TimeoutExpired):
-                process.wait(CHILD_STOP_SECONDS)
-        sd_lib.escalate(sd_lib.process_table, process.terminate, child_grace, kill_child)
 
 def lane_room(environ: dict[str, str]) -> str | None:
     """Why a second lane may not start now, or None: fewer lane gates than slots, and load under the limit.
@@ -7510,7 +7492,9 @@ def lane_parallel(environ: dict[str, str] | None = None) -> int:
 
 def run_parallel(order: list[tuple[str, pathlib.Path]], start: Start, deadline: float,
                  room: Callable[[], str | None], pending: Pending = lambda seen: {},
-                 cap: int = MAX_PARALLEL_LANES) -> list[dict[str, Any]]:
+                 cap: int = MAX_PARALLEL_LANES,
+                 held: Callable[[set[pathlib.Path]], set[pathlib.Path]] = lambda running: set()
+                 ) -> list[dict[str, Any]]:
     """Start each lane of `order` in turn, as room allows; each lane run's row, in `order` (sd:5774).
 
     A lane starts at once while no lane runs, as one after another did, or
@@ -7530,13 +7514,20 @@ def run_parallel(order: list[tuple[str, pathlib.Path]], start: Start, deadline: 
     first: its entry was enqueued after that lane's turn came (sd:11984).
     An entry a worker left pending starts none, so the run ends once a scan
     read after the last lane ended finds no new work.
+
+    A `detached` lane is not waited for: the run ends once every lane started
+    and each lane it waits for ended, and a detached lane still running is
+    its row `detached` with its pid (sd:13467). `held` names the lanes whose
+    runner an earlier run started; each counts against `cap` and as running.
     """
     rows: list[list[dict[str, Any]]] = [[] for _ in order]
     running: dict[int, StartedLane] = {}
     seen: dict[int, frozenset[str]] = {}
 
     def lane_fits(ids: frozenset[str]) -> bool:
-        return len(running) < cap and (not ids or not running or clock() >= deadline or room() is None)
+        ours = {order[index][1] for index in running}
+        busy = ours | held(ours)
+        return len(busy) < cap and (not ids or not busy or clock() >= deadline or room() is None)
 
     def begin_lane(index: int, ids: frozenset[str]) -> None:
         seen[index] = ids
@@ -7583,7 +7574,7 @@ def run_parallel(order: list[tuple[str, pathlib.Path]], start: Start, deadline: 
                 begin_in_turn(index)
             while True:
                 collect_ended(running, rows)
-                idle, started = not running, False
+                idle, started = all(lane.detached for lane in running.values()), False
                 if idle and clock() < deadline:
                     scanned = -math.inf  # once no lane runs, scan at once
                 if rescan_due():
@@ -7594,6 +7585,8 @@ def run_parallel(order: list[tuple[str, pathlib.Path]], start: Start, deadline: 
         finally:
             for lane in running.values():
                 lane.end()
+    for index, lane in running.items():
+        rows[index].append({"detached": lane.process.pid if lane.process else None})
     return [{"path": path, **row} for (path, _), runs in zip(order, rows, strict=True) for row in (runs or [{}])]
 
 
@@ -8163,11 +8156,9 @@ def add_lane_verbs(commands: Any) -> None:
                                                         "this revision, checked in the write's transaction")
     runner = verbs.add_parser("run", help="drain the queue in order; exits at once if another runner holds the lane")
     runner.add_argument("--hosted", action="store_true",
-                        help="run the lane of each repository this machine hosts (sd:3003), each in its own child, "
-                             "several at once while the gate has a free slot and load is under its limit (sd:5774)")
-    runner.add_argument("--skip", type=pathlib.Path, action="append", default=[], metavar="CHECKOUT",
-                        help="with --hosted: leave this checkout's lane to its own `lane run -C` job; repeat it "
-                             "(pack sd:9668)")
+                        help="start the lane of each repository this machine hosts (sd:3003), each a runner in "
+                             "its own session, several at once while the gate has a free slot and load is under its "
+                             "limit (sd:5774); it ends once each started, not when each drained (sd:13467)")
     runner.add_argument("--budget", type=float, metavar="SECONDS",
                         help="claim no entry after this many seconds; a hosted run passes what is left of its own")
     pruner = verbs.add_parser("prune", help="delete each local branch no worktree holds whose changes are on origin's "
@@ -8196,7 +8187,7 @@ def lane_main(args: Any) -> int:
         if gate_watch(args):
             return watch(lane_root(environ), once=args.once)
         if args.lane_command == "run" and args.hosted:  # from any folder: it reads the repo table, not the cwd
-            return succeed(run_hosted(environ, start=child_lane, skip=args.skip))
+            return succeed(run_hosted(environ, start=child_lane))
         root = sd_lib.repo_root(None)  # a git that gave no answer says why, as a ConfigError (sd:2986)
         if root is None:
             raise LaneError("cwd is not inside a Git repository")
@@ -8231,7 +8222,8 @@ def lane_main(args: Any) -> int:
             result = set_hold(root, args.item, environ, held=args.lane_command == "hold",
                               expected_revision=args.expected_revision)
         else:
-            result = run_lane(root, environ, deadline=run_deadline(args))
+            with term_at_job_limit():
+                result = run_lane(root, environ, deadline=None if args.budget is None else clock() + args.budget)
     except (LaneError, sd_lib.ConfigError, OSError) as error:
         print(json.dumps({"ok": False, **refusal(error)}, indent=2, sort_keys=True))
         return 3
@@ -8258,11 +8250,22 @@ def enqueue_arguments(root: pathlib.Path, args: Any, environ: dict[str, str]) ->
     return found["worktree"]
 
 
-def run_deadline(args: Any) -> float | None:
-    """A plain `lane run`'s claim deadline; it refuses `--skip`, which only `--hosted` reads (pack sd:9668)."""
-    if args.skip:
-        raise LaneError("--skip needs --hosted: a `lane run -C` job runs one lane and skips none")
-    return None if args.budget is None else clock() + args.budget
+def term_self(_number: int, _frame: Any) -> None:
+    """SIGALRM's handler in a runner: SIGTERM to itself, which `run_lane` ends its groups on (sd:13467)."""
+    os.kill(os.getpid(), signal.SIGTERM)
+
+
+@contextlib.contextmanager
+def term_at_job_limit() -> Iterator[None]:
+    """For the block, SIGTERM this process at `JOB_SECONDS`: the job's own limit, which no longer reaches
+    a runner the hosted run started in its own session (sd:13467). The alarm and handler go when it ends."""
+    previous = signal.signal(signal.SIGALRM, term_self)
+    signal.alarm(JOB_SECONDS)
+    try:
+        yield
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, previous)
 
 
 def lane_prune(root: pathlib.Path, environ: dict[str, str], *, dry_run: bool, as_json: bool) -> int:

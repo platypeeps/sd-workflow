@@ -12318,79 +12318,13 @@ class HostedOrder(Lane):
             sd_lane.run_hosted(self.environ, self.ship)
         self.assertEqual(order, [later, self.repo])
 
-    def test_a_skipped_lane_never_runs_in_the_hosted_run(self) -> None:
-        """pack sd:9668. One long lane kept the shared run alive past its budget, so launchd started no tick
-        and every other lane waited. That lane gets its own job; the hosted run leaves it to that job."""
-        later = self.tmp / "zeta"
-        later.mkdir()
-        git(later, "init", "-q", "-b", "main")
-        git(later, "remote", "add", "origin", "https://github.com/example/zeta.git")
-        import sd_db
-        connection = sd_db.connect(home=self.tmp)
-        try:
-            for path, remote in ((self.repo, "pack"), (later, "zeta")):
-                sd_db.upsert_repo(connection, str(path), remote=f"https://github.com/example/{remote}.git", managed=1)
-        finally:
-            connection.close()
-        for checkout, item in ((self.repo, 1), (later, 2)):
-            sd_lane.add_entry(sd_lane.queue_for(checkout, self.environ),
-                              {"id": f"e{item}", "item": item, "status": "pending",
-                               "enqueued_at": "2026-11-20T01:00:00Z"})
-        order: list[pathlib.Path] = []
-
-        def recorded(checkout: pathlib.Path, *args: Any) -> dict:
-            order.append(checkout)
-            return {"ran": []}
-        with mock.patch.object(sd_lane, "run_lane", recorded):
-            answer = sd_lane.run_hosted(self.environ, self.ship, skip=[self.repo])
-        self.assertEqual(order, [later])
-        self.assertIn({"path": str(self.repo), "skipped": "its own job runs this lane (--skip)"}, answer["lanes"])
-
-    def test_a_skip_that_names_no_managed_checkout_gets_a_row(self) -> None:
-        """pack sd:9669. A mistyped --skip matched no lane and the run said nothing, so the lane it
-        meant ran here as well as in its own job."""
-        import sd_db
-        connection = sd_db.connect(home=self.tmp)
-        try:
-            sd_db.upsert_repo(connection, str(self.repo), remote="https://github.com/example/pack.git", managed=1)
-        finally:
-            connection.close()
-        typo = self.tmp / "no-such-checkout"
-        with mock.patch.object(sd_lane, "run_lane", return_value={"ran": []}):
-            answer = sd_lane.run_hosted(self.environ, self.ship, skip=[typo])
-        self.assertIn({"path": str(typo.resolve()), "skipped": "--skip names no managed checkout",
-                       "code": "skip_unknown"}, answer["lanes"])
-
-    def test_a_skipped_lane_another_machine_hosts_is_still_settled_here(self) -> None:
-        """pack sd:9668 review. The skip ran before the host check, so a machine that does not host the
-        lane stopped importing its file queue and reclaiming its dead holders; its own job refuses there."""
-        import sd_db
-        connection = sd_db.connect(home=self.tmp)
-        try:
-            sd_db.upsert_repo(connection, str(self.repo), remote="https://github.com/example/pack.git", managed=1)
-        finally:
-            connection.close()
-        settled: list[pathlib.Path] = []
-
-        def recorded(others: list, environ: dict) -> list:
-            settled.extend(checkout for _, checkout in others)
-            return []
-        with mock.patch.object(sd_lane.sd_lib, "hosts_lane", return_value=False), \
-                mock.patch.object(sd_lane, "settle_others", recorded):
-            sd_lane.run_hosted(self.environ, self.ship, skip=[self.repo])
-        self.assertEqual([path.resolve() for path in settled], [self.repo.resolve()])
-
-    def test_skip_without_hosted_runs_no_lane(self) -> None:
-        """pack sd:9668 review: `lane run -C X --skip Y` ran as if the flag were absent."""
+    def test_skip_is_gone_with_the_job_it_served(self) -> None:
+        """sd:13467: a hosted run no longer waits for a long lane, so no lane needs its own job (pack sd:9668)."""
         import argparse  # noqa: PLC0415
         parser = argparse.ArgumentParser()
         sd_lane.add_lane_verbs(parser.add_subparsers(dest="command"))
-        with contextlib.chdir(self.repo), mock.patch.dict(os.environ, self.environ), \
-                mock.patch.object(sd_lane, "run_lane", side_effect=AssertionError("ran a lane")), \
-                contextlib.redirect_stdout(io.StringIO()) as said, contextlib.redirect_stderr(said):
-            code = sd_lane.lane_main(parser.parse_args(["lane", "run", "--skip", str(self.repo)]))
-        self.assertNotEqual(code, 0)
-        self.assertIn("--skip needs --hosted", said.getvalue())
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+            parser.parse_args(["lane", "run", "--hosted", "--skip", str(self.repo)])
 
     def test_a_build_mismatch_skips_the_tick_and_exits_0(self) -> None:
         """sd:6425. Between a hub refresh and the satellite's follow, the repo-table read met a
@@ -12400,7 +12334,7 @@ class HostedOrder(Lane):
 
         def refused(*args: Any, **kwargs: Any) -> Any:
             raise remote.BuildMismatch("build", "0000aaaa", "1111bbbb")
-        args = mock.Mock(lane_command="run", hosted=True, skip=[])
+        args = mock.Mock(lane_command="run", hosted=True)
         with mock.patch.object(sd_db.database, "connect", refused), \
                 mock.patch("sys.stdout", new_callable=io.StringIO) as out:
             code = sd_lane.lane_main(args)
@@ -12749,7 +12683,7 @@ class HostedParallel(Lane):
         self.assertEqual(ran.call_args.kwargs["cap"], 2)
 
     def test_a_termed_parent_ends_its_children(self) -> None:
-        """An interruption while lanes run stops every lane still running; a child gets TERM, then KILL."""
+        """An interruption while lanes run stops every lane it waits for; a detached child runs on (sd:13467)."""
         stopped: list[pathlib.Path] = []
 
         def hanging(checkout: pathlib.Path, budget: float) -> sd_lane.StartedLane:
@@ -12762,9 +12696,75 @@ class HostedParallel(Lane):
         with self.assertRaises(KeyboardInterrupt):
             sd_lane.run_parallel(order, hanging, sd_lane.clock() + 60, lambda: None)
         self.assertEqual(stopped, [self.repo, self.zeta])
-        child = sd_lane.child_lane(self.repo, 60, argv=[sys.executable, "-c", "import time; time.sleep(60)"])
-        child.end()
-        self.assertIsNotNone(child.process.returncode)
+
+    def test_a_tick_ends_while_a_long_lane_runs_and_the_next_tick_starts_a_new_entry(self) -> None:
+        """sd:13467. The tick waited for its slowest lane, so launchd started no next tick and an entry
+        enqueued in an idle lane waited up to 157 min. A lane child now runs in its own session; the tick
+        ends once each lane started, and the next tick starts the idle lane's new entry."""
+        sleepers: list[subprocess.Popen[bytes]] = []
+
+        def start(checkout: pathlib.Path, budget: float) -> sd_lane.StartedLane:
+            if checkout == self.repo:  # the long lane: a child that runs on past the tick
+                lane = sd_lane.child_lane(checkout, budget, argv=[sys.executable, "-c", "import time; time.sleep(60)"])
+                assert lane.process is not None
+                sleepers.append(lane.process)
+                self.addCleanup(lane.process.wait)
+                self.addCleanup(lane.process.kill)
+                return lane
+            return self.threaded(self.ship)(checkout, budget)
+
+        def tick() -> dict:
+            answer: list[dict] = []
+            thread = threading.Thread(target=lambda: answer.append(sd_lane.run_hosted(self.environ, self.ship,
+                                                                                      start=start)), daemon=True)
+            thread.start()
+            thread.join(20)  # bounds a hang, not a speed: before the fix it waited out the long lane
+            self.assertFalse(thread.is_alive(), "the tick waited for the long lane")
+            return answer[0]
+        first = tick()
+        self.assertIsNone(sleepers[0].poll(), "the tick ended its long lane")
+        self.assertNotEqual(os.getsid(sleepers[0].pid), os.getsid(0))
+        self.assertIn({"path": str(self.repo), "detached": sleepers[0].pid}, first["lanes"])
+        self.assertEqual(self.statuses(), ["pending", "merged"])
+        sd_lane.enqueue_entry(self.zeta_feature, 3, "fix: three", self.body, self.environ, manual=True,
+                              claim="deliver")
+        tick()
+        entries = sd_lane.read_queue(sd_lane.queue_for(self.zeta, self.environ))
+        self.assertEqual([row["status"] for row in entries if row["item"] == 3], ["merged"])
+
+    def test_a_runner_an_earlier_tick_started_counts_against_the_cap(self) -> None:
+        """sd:13467. A detached runner outlives its tick, so the next tick counts each lane whose runner
+        lock another process holds; with the cap full, a lane with work does not start."""
+        a, b = self.tmp / "a", self.tmp / "b"
+        released, starts = threading.Event(), []
+
+        def start(checkout: pathlib.Path, budget: float) -> sd_lane.StartedLane:
+            starts.append((checkout.name, released.is_set()))
+            return sd_lane.StartedLane(lambda: {"ran": []})
+        timer = threading.Timer(0.3, released.set)  # a's runner ends
+        timer.start()
+        self.addCleanup(timer.cancel)
+        sd_lane.run_parallel([("b", b)], start, sd_lane.clock() + 60, lambda: None,
+                             lambda seen: {b: frozenset({"x"})} if not seen.get(b) else {},
+                             cap=1, held=lambda running: set() if released.is_set() else {a})
+        self.assertEqual(starts, [("b", True)], "b started while a's runner held the one place")
+
+    def test_a_lane_run_terms_itself_at_the_job_limit(self) -> None:
+        """sd:13467. The job's TERM at its limit no longer reaches a runner in its own session, so a
+        plain `lane run` sets that limit itself, as SIGTERM to itself, and clears it when it ends."""
+        args = mock.Mock(lane_command="run", hosted=False, budget=None)
+        alarms: list[int] = []
+        with contextlib.chdir(self.repo), mock.patch.dict(os.environ, self.environ), \
+                mock.patch.object(sd_lane.signal, "alarm", alarms.append), \
+                mock.patch.object(sd_lane, "run_lane", return_value={"ran": []}), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(sd_lane.lane_main(args), 0)
+        self.assertEqual(alarms, [sd_lane.JOB_SECONDS, 0])
+        with mock.patch.object(sd_lane.os, "kill") as kill:
+            handler = sd_lane.signal.getsignal(sd_lane.signal.SIGALRM)
+            sd_lane.term_self(sd_lane.signal.SIGALRM, None)
+        kill.assert_called_once_with(os.getpid(), sd_lane.signal.SIGTERM)
+        self.assertIsNot(handler, sd_lane.term_self, "the handler outlived the run")
 
     def test_a_worker_child_runs_the_lane_and_answers_its_row(self) -> None:
         """The CLI's lane: `sd-ship -C <checkout> lane run --budget`, whose answer is the row; no answer is an error."""
@@ -12901,15 +12901,6 @@ class Bounds(unittest.TestCase):
             gate.signal_gate(signal.SIGKILL)
         kill.assert_called_once_with(4242, read, mock.ANY)
 
-    def test_a_lane_child_that_ends_on_term_still_has_what_it_left_killed(self) -> None:
-        """Class pass, rule 1: the lane child ended on the TERM, so `end_child` returned after `wait` and
-        never killed the session read below it before the TERM."""
-        argv, mark = self.deaf_child(QUITTER_CHILD)
-        lane = sd_lane.child_lane(pathlib.Path.cwd(), 0, argv)
-        below = self.below_of(mark)
-        lane.end()
-        self.assert_gone(below, "the session below a lane child that ended on TERM")
-
     def late_gate(self, argv: list[str], until: Any) -> tuple[Any, list[Any]]:
         """A gate cancelled before its group registers, which it does once `until` returns; its answers."""
         go, answers = threading.Event(), []
@@ -12991,19 +12982,6 @@ class Bounds(unittest.TestCase):
                     gate.cancel_gate()
                 self.assert_gone(child, "the TERM-deaf gate child after an interrupted cancel")
 
-    def test_an_interrupted_lane_child_end_still_kills(self) -> None:
-        """Round 5, R2, `end_child`: a KeyboardInterrupt in the read before the TERM left the child TERMed
-        and never KILLed."""
-        argv, mark = self.deaf_child()
-        lane = sd_lane.child_lane(pathlib.Path.cwd(), 0, argv)
-        self.below_of(mark)
-        with mock.patch.object(sd_lane.sd_lib, "process_table", side_effect=KeyboardInterrupt), \
-                self.assertRaises(KeyboardInterrupt):
-            lane.end()
-        with contextlib.suppress(subprocess.TimeoutExpired):
-            lane.process.wait(5)
-        self.assertEqual(lane.process.returncode, -signal.SIGKILL)
-
     def below_of(self, mark: pathlib.Path) -> int:
         below = pathlib.Path(f"{mark}.below")
         for _ in range(400):  # bounded: a child that never writes fails on the read
@@ -13033,17 +13011,6 @@ class Bounds(unittest.TestCase):
         with mock.patch.object(sd_lane, "CANCEL_SECONDS", 1):
             self.assertTrue(gate.cancel_gate())
         self.assert_gone(below, "the session below the gate's group")
-
-    def test_a_killed_lane_child_leaves_no_session_below(self) -> None:
-        """pack sd:9392, failure table row 5: `end_child` KILLed the lane child alone after
-        `CHILD_STOP_SECONDS`; the ship session it led ran on and held its gate slot."""
-        argv, mark = self.deaf_child()
-        lane = sd_lane.child_lane(pathlib.Path.cwd(), 0, argv)
-        below = self.below_of(mark)
-        with mock.patch.object(sd_lane, "CHILD_STOP_SECONDS", 0.5):
-            lane.end()
-        self.assertIsNotNone(lane.process.poll())
-        self.assert_gone(below, "the session below the lane child")
 
     def test_a_drained_run_waits_for_its_speculative_gate_only_until_its_deadline(self) -> None:
         """pack sd:7412, failure table row 4: a run that ran out of entries joined its speculative gate with no
