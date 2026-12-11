@@ -1322,6 +1322,9 @@ class Supervise(Case):
         prompt = argv[argv.index("-p") + 1]
         self.assertIn("by its role", prompt)
         self.assertIn(shlex.join([*supervisor.tools.lint, "--pr-body", str(supervisor.body)]), prompt)
+        # sd:12839: the line carries the title, so the builder runs enqueue's own check before it reports.
+        self.assertIn(shlex.join([*supervisor.tools.lint, "--pr-body", str(supervisor.body),
+                                  "--pr-title", str(supervisor.title)]), prompt)
 
     def test_a_builders_child_runs_its_tests_on_capped_threads(self):
         """sd:10393: a builder's cargo, pytest and Unity runs took every core; its child now starts with the cap,

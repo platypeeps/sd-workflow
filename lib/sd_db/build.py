@@ -2593,13 +2593,19 @@ def _pull_waits(connection, item: int) -> bool | None:
     would open a second one. Its contribution observation, else its newest PR lane note, says the state; an unread
     pull request or metadata that does not read holds. Note text names no pull request: an unrelated PR a decision
     cites, which no observer reads, would hold the claim for ever (lane review of sd:11521). None: no linked PR."""
-    from . import build_run, contributions  # noqa: PLC0415 -- both import this module
     try:
         url = _pull_url(connection, item)
     except SdDbError:
         return True
     if url is None:
         return None
+    return _url_waits(connection, item, url)
+
+
+def _url_waits(connection, item: int, url: str) -> bool:
+    """Whether pull request `url` of `item` is not yet merged or closed: the observer's state, else the item's
+    newest lane note for it; unread counts as open."""
+    from . import build_run, contributions  # noqa: PLC0415 -- both import this module
     state = build_run.pull_state(connection, url)
     if state is None:
         lanes = contributions.lane_notes(connection, item, url)
@@ -3502,16 +3508,39 @@ def lane_holds(connection, rows: list) -> dict[int, str]:
     is a member's. A branch git cannot read holds nothing: a merged and deleted branch reads so too, and a
     wrong hold stalls the repository, where a missed one costs one conflict rebuild.
 
-    Only a lane entry at `enqueued` holds: an unmanaged repository's draft pull request sits there too
+    Only a run at `enqueued` holds: an unmanaged repository's draft pull request sits there too
     (`DRAFT_PULL` in `detail`) but never lands in our main, and a run at `checking` or `cleaning` has merged.
+    A pending or running lane entry of the repository holds by itself (`_lane_branches`): after `sd-ship lane
+    retry` or a hand enqueue no enqueued run covers it (lane review of build/sd-3388).
+
+    Another item's open pull request that is not moving through the lane holds every row of its repository
+    (`open_pulls`, sd:12895): it is the repository's open bundle though no run is live, as a hand merge waits.
     """
     from .draft import item_text  # noqa: PLC0415 -- draft imports this module
     held: dict[int, str] = {}
     lanes: dict[str, list] = {}
+    pulls: dict[str, list[tuple[int, str]]] = {}
+    entries = None
     for row in rows:
         if "lead_fields" in row.keys() and _leads_beside(row):
             continue  # an urgent item never waits, the machine cap aside (sd:9700)
         repo = row["repo"]
+        if repo not in pulls:
+            entries = reads.lane_entries_by_item(connection) if entries is None else entries
+            pulls[repo] = open_pulls(connection, repo, entries)
+        try:
+            own = _pull_url(connection, row["item"])
+        except SdDbError:
+            own = None
+        # The row's own pull request, linked on it or on another item, is its branch, not another bundle. A
+        # design draft run is read-only and opens no bundle pull request, so none holds it (lead review of
+        # build/sd-3388); a written design rides a code bundle, which waits itself.
+        pull = None if work_kind(connection, row["item"]) == DESIGN_KIND else next(
+            ((item, url) for item, url in pulls[repo] if item != row["item"] and url != own), None)
+        if pull is not None:
+            held[row["id"]] = (f"Build waits on open pull request {pull[1]} of sd:{pull[0]}: one open bundle "
+                               f"branch per repository; it builds after that one merges or closes (sd:12895)")
+            continue
         if repo not in lanes:
             lanes[repo] = []
             from .repos import declarations  # noqa: PLC0415 -- lazy, as `item_text` above
@@ -3527,13 +3556,32 @@ def lane_holds(connection, rows: list) -> dict[int, str]:
                     "SELECT item.id, item.fields FROM build JOIN item ON item.id = build.item "
                     "WHERE (build.id = ? OR build.parent = ?) AND build.status != 'cancelled'",
                     (run_row["build"], run_row["build"])) if (area := item_area(member))}
-                lanes[repo].append((run_row["branch"], changed_paths(repo, run_row["branch"], base) or set(), areas))
+                lanes[repo].append((run_row["branch"], changed_paths(repo, run_row["branch"], base) or set(), areas,
+                                    ""))
+            entries = reads.lane_entries_by_item(connection) if entries is None else entries
+            listed = {b for b, _c, _a, _h in lanes[repo]}
+            for branch_name, head, members in _lane_branches(connection, repo, entries, listed):
+                areas = {(member["id"], area) for member in connection.execute(
+                    f"SELECT id, fields FROM item WHERE id IN ({', '.join('?' for _ in members)})", members)
+                    if (area := item_area(member))}
+                # Its queued head, not the bare branch: a forwarded entry may exist only as origin/<branch>
+                # here. A head git cannot read holds every row: `None`, unanswerable (lead review of sd-3388).
+                # Each member is listed with no area, so its own entry never holds it.
+                lanes[repo].append((branch_name, changed_paths(repo, head, base) if head else None,
+                                    areas | {(member, "") for member in members}, head or "none recorded"))
         if not lanes[repo]:
             continue
         title, body = item_text(connection, row["item"])
         text = f"{title}\n{body}"
         area = item_area(row)
-        for branch_name, changed, areas in lanes[repo]:
+        for branch_name, changed, areas, head in lanes[repo]:
+            if changed is None:
+                if all(m != row["item"] for m, _a in areas):  # its own entry's item is not held by it
+                    held[row["id"]] = (f"Build waits on bundle {branch_name} in the lane: git cannot read its "
+                                       f"queued head {head[:12]}, so what it changes is unknown; it joins the "
+                                       f"next bundle after that merges (sd:11408)")
+                    break
+                continue
             named = sorted(path for path in changed if names_path(text, path))
             # An item's own skipped build in that bundle holds nothing (review of sd:11408).
             if named or (area is not None and any(a == area and m != row["item"] for m, a in areas)):
@@ -3542,6 +3590,93 @@ def lane_holds(connection, rows: list) -> dict[int, str]:
                                    f"bundle after that merges (sd:11408)")
                 break
     return held
+
+
+def _lane_branches(connection, repo: str, lanes: dict, listed: set) -> list[tuple[str, str, list[int]]]:
+    """Each branch of `repo` a pending or running lane entry carries, not in `listed`, with its newest entry's
+    queued head (`expected_head`, "" when it names no commit id) and the items it delivers, in enqueue order.
+    The entry names the repository by its GitHub `owner/name`; a repository with no GitHub remote has no lane
+    entry to read. `lanes`, `reads.lane_entries_by_item` read once."""
+    probe = paths.keys(repo)
+    home = connection.execute(f"SELECT remote FROM repo WHERE path IN ({paths.placeholders(probe)})",
+                              probe).fetchone()
+    name = github_repository(home["remote"]).lower() if home is not None else ""
+    if not name:
+        return []
+    found: dict[str, tuple[int, dict]] = {}
+    for entries in lanes.values():
+        for key, first, entry in entries:
+            found.setdefault(key, (first, entry))
+    branches: dict[str, tuple[str, list[int]]] = {}
+    for _first, entry in sorted(found.values(), key=lambda each: each[0]):
+        branch_name = entry.get("branch")
+        if (entry.get("status") in ("pending", "running") and isinstance(branch_name, str) and branch_name
+                and str(entry.get("repository") or "").lower() == name and branch_name not in listed):
+            head = entry.get("expected_head")
+            head = head if isinstance(head, str) and re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", head) else ""
+            members = branches.get(branch_name, ("", []))[1]
+            members.extend(item for item in reads.lane_delivered(entry) if item is not None and item not in members)
+            branches[branch_name] = (head, members)
+    return [(branch_name, head, members) for branch_name, (head, members) in branches.items()]
+
+
+def open_pulls(connection, repo: str, lanes: dict) -> list[tuple[int, str]]:
+    """Each open item of `repo` whose newest ship receipt names a pull request not yet merged or closed, with its
+    url, oldest item first (sd:12895). `lanes`, `reads.lane_entries_by_item` read once.
+
+    The receipt `sd-ship prepare` writes is the bundle's identity: a contribution `pull_url` also tracks a
+    coworker's pull request linked to a review task, which is no bundle of ours (lane review of build/sd-3388),
+    and a shipped pull request the contribution sync has yet to link is one. The newest receipt per item counts,
+    as `contributions.link_shipped` reads it; one at `merged` holds nothing. Its `pull_request` names the pull
+    request, else its `opened_pull_request`: a first prepare whose review request failed saves only that. The pull request's state is the
+    observer's, else the item's lane notes; an unread one counts as open (`_url_waits`). An item whose newest
+    standing lane entry is pending or running is in the lane: `lane_holds` holds by that entry's branch instead.
+
+    Only a pull request proved this repository's counts (review of build/sd-3388): the repository is managed
+    (an unmanaged one's builds end in drafts its owners merge, pack sd:7868), the item's repository is matched
+    by `paths.keys`, and the receipt and its pull request name the repository's own GitHub remote; a receipt
+    that does not read names no repository, so it holds nothing here."""
+    from .contributions import PULL, _url  # noqa: PLC0415 -- contributions imports this module
+    probe = paths.keys(repo)
+    marks = paths.placeholders(probe)
+    home = connection.execute(f"SELECT managed, remote FROM repo WHERE path IN ({marks})", probe).fetchone()
+    name = github_repository(home["remote"]).lower() if home is not None and home["managed"] else ""
+    if not name:
+        return []
+    newest: dict[int, tuple[int, dict]] = {}
+    for row in connection.execute(
+            "SELECT id, body FROM state WHERE id IN (SELECT MAX(id) FROM state WHERE kind = 'checkpoint' "
+            "AND key >= 'ship:' AND key < 'ship;' GROUP BY key) AND json_valid(body) "
+            "AND lower(json_extract(body, '$.repository')) = ?", (name,)):
+        try:
+            receipt = json.loads(row["body"])
+        except (TypeError, ValueError):
+            continue
+        item = receipt.get("item") if isinstance(receipt, dict) and receipt.get("protocol") == 1 else None
+        if type(item) is int and (item not in newest or row["id"] > newest[item][0]):
+            newest[item] = (row["id"], receipt)
+    open_items = {row["id"] for row in connection.execute(
+        f"SELECT id FROM item WHERE repo IN ({marks}) AND status NOT IN ('done', 'cancelled')", probe)}
+    found = []
+    for item in sorted(newest.keys() & open_items):
+        receipt = newest[item][1]
+        if receipt.get("phase") == "merged":
+            continue
+        standing = [entry for _key, _first, entry in lanes.get(item, []) if entry.get("status") != "cancelled"]
+        if standing and standing[-1].get("status") in ("pending", "running"):
+            continue
+        # A first prepare whose review request failed recorded its open pull request apart (bin/sd-ship).
+        pull = receipt.get("pull_request") or receipt.get("opened_pull_request")
+        try:
+            url = _url(pull.get("url") if isinstance(pull, dict) else None)
+        except SdDbError:
+            continue
+        match = PULL.fullmatch(url)
+        if match is None or f"{match[1]}/{match[2]}" != name:
+            continue
+        if _url_waits(connection, item, url):
+            found.append((item, url))
+    return found
 
 
 def note_once(connection, item: int, body: str) -> None:

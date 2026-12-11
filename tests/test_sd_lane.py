@@ -2863,9 +2863,64 @@ class Train(Trees):
 
 
 
+#: Gate answers as `sd_gate_run.check_reading` shapes them. Only the first proves the tree red (sd:13236 review).
+RED_GATE = {"status": "failure", "exit_code": 1,
+            "report": {"status": "fail", "checks": [{"name": "test", "status": "fail", "exit_code": 2}]}}
+TIMED_OUT_GATE = {"status": "failure", "exit_code": 1, "summary": "timed out",
+                  "report": {"status": "fail", "checks": [{"name": "test", "status": "fail", "exit_code": None,
+                                                           "reason": "timed out after 3600s"}]}}
+SLOT_GATE = {"status": "failure", "exit_code": 1, "summary": "no slot",
+             "report": {"status": "fail", "gate_slot": {"timed_out": True},
+                        "checks": [{"name": "test", "status": "fail", "exit_code": 1}]}}
+FAULT_GATE = {"status": "failure", "exit_code": 2, "summary": "configuration fault", "report": None}
+#: A precheck (lint) that ran and failed: `sd-check` then fails every planned check unrun, with no exit code.
+BLOCKED = {"name": "test", "status": "fail", "exit_code": None, "reason": "precheck failed, so this did not run"}
+PRECHECK_GATE = {"status": "failure", "exit_code": 1, "summary": "precheck fail",
+                 "report": {"status": "fail", "precheck": {"name": "precheck", "status": "fail", "exit_code": 2},
+                            "checks": [BLOCKED]}}
+
+
 class TrainChecks(unittest.TestCase):
     """sd:12222 build review: under protection no read names, the train's tip must pass every check, and in a
     `repo.ci = local` repository that is the `sd/local-gate` status, never GitHub Actions runs it never gets."""
+
+    def test_only_a_check_that_ran_and_failed_proves_a_gate_red(self) -> None:
+        """Review of sd:13236: every non-pass is `failure`, so a timeout blamed a member and started a bisection."""
+        self.assertTrue(sd_lane.gate_red(RED_GATE))
+        self.assertTrue(sd_lane.gate_red(PRECHECK_GATE), "a lint failure is the tree's: it bisects")
+        hung = {**PRECHECK_GATE, "report": {**PRECHECK_GATE["report"], "precheck": {"status": "fail", "exit_code": None}}}
+        refused = {**PRECHECK_GATE, "report": {"status": "fail", "checks": [BLOCKED]}}  # a service or env refusal
+        passed = {**PRECHECK_GATE, "report": {"status": "fail", "precheck": {"status": "pass", "exit_code": 0},
+                                              "checks": [BLOCKED]}}
+        for unproven in (hung, refused, passed):
+            self.assertFalse(sd_lane.gate_red(unproven), unproven)
+        killed = {**RED_GATE, "report": {"status": "fail", "checks": [{"status": "fail", "exit_code": -15}]}}
+        for unproven in (TIMED_OUT_GATE, SLOT_GATE, FAULT_GATE, killed, {"status": "failure", "exit_code": None},
+                         {"status": "failure", "exit_code": 1, "report": {"status": "fail", "checks": []}},
+                         {"status": "failure", "exit_code": 1, "report": {"status": "fail", "checks": "x"}},
+                         {"status": "success", "exit_code": 0}, {}):
+            self.assertFalse(sd_lane.gate_red(unproven), unproven)
+
+    def test_a_tip_gate_that_timed_out_is_not_red(self) -> None:
+        import sd_local_gate
+        import sd_ship_remote
+
+        with tempfile.TemporaryDirectory() as folder:
+            database = pathlib.Path(folder) / "sd.db"
+            from sd_db.database import connect
+
+            connect(database, create=True).close()
+            for gate, red in ((TIMED_OUT_GATE, False), (RED_GATE, True)):
+                with (mock.patch.object(sd_lane, "scratch_git", return_value=""),
+                      mock.patch.object(sd_lane, "lane_git", return_value="https://github.com/example/repo.git"),
+                      mock.patch.object(sd_ship_remote, "GitHub", lambda root, slug: mock.Mock()),
+                      mock.patch.object(sd_local_gate, "local_gate", return_value=gate)):
+                    outcome = sd_lane.land_train(pathlib.Path(folder), "a" * 40, "main", [1, 2], database=database)
+                self.assertEqual((outcome["status"], outcome.get("red", False)), ("failed", red), outcome)
+
+    def test_an_unset_train_is_six_long(self) -> None:
+        """sd:13236: one tip gate per train makes a longer train cheap, so the default went from 3 to 6."""
+        self.assertEqual(sd_lane.TRAIN, 6)
 
     def test_the_train_checks_its_tip_as_the_repositorys_ci_says(self) -> None:
         import sd_local_gate
@@ -2988,12 +3043,15 @@ class TrainLanding(Trees):
         self.on_join: dict[int, Callable[[], None]] = {}
         self.during_gate: Callable[[], None] = lambda: None
         self.after_ready: Callable[[], None] = lambda: None
+        self.red: set[str] = set()  # tips whose gate fails, as `train_gate` and `land` answer them
+        self.gated: list[str] = []  # each tip a bisection gated, in order
         patcher = mock.patch.object(sd_lane, "land_train", self.land)
         patcher.start()
         self.addCleanup(patcher.stop)
         self.train_states: list[str] = []  # what GitHub shows of a sent train's pull request, read by read
         self.deleted: list[str] = []
-        for name, fake in (("train_state", self.train_state), ("scratch_git", self.scratch_git)):
+        for name, fake in (("train_state", self.train_state), ("scratch_git", self.scratch_git),
+                           ("train_api", lambda root, database: object()), ("train_gate", self.train_gate)):
             patcher = mock.patch.object(sd_lane, name, fake, create=True)
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -3001,9 +3059,15 @@ class TrainLanding(Trees):
     def train_state(self, root: pathlib.Path, branch: str) -> str:
         return self.train_states.pop(0) if self.train_states else "closed"
 
+    def train_gate(self, api: object, root: pathlib.Path, tip: str, base: str) -> dict:
+        self.gated.append(tip)
+        return {**(RED_GATE if tip in self.red else {"status": "success"}), "summary": "sd-check", "head": tip}
+
     def scratch_git(self, tree: pathlib.Path, *args: str) -> str | None:
         if args[:4] == ("push", "--quiet", "origin", "--delete") and args[4].startswith("sd-train/"):
             self.deleted.append(args[4])
+        if args[:3] == ("push", "--quiet", "origin") and ":refs/heads/sd-train/" in args[3]:
+            return ""  # a bisection's push of a joined commit the recorder made up
         return real_scratch_git(tree, *args)
 
     def gate(self, root: pathlib.Path, head: str, base: str) -> dict:
@@ -3021,13 +3085,16 @@ class TrainLanding(Trees):
 
     def land(self, root: pathlib.Path, tip: str, base: str, items: list[int],
              ready: Callable[[], str | None] = lambda: None, checks: Callable[[], str | None] = lambda: None,
-                 *, database: pathlib.Path) -> dict:
+             *, database: pathlib.Path, gated: dict | None = None) -> dict:
         """The recorder's landing; once merged, a member's next prepare reconciles, as `sd-ship` does.
 
         `during_gate` runs where the train gate runs; `checks`, then `ready`, are read after it, as `land_train`
         reads them.
         """
         self.landed.append((root, tip, base, items))
+        if gated is None and tip in self.red:  # the tip's gate failed: `land_joined` bisects
+            return {"status": "failed", "reason": f"the train gate at {tip} did not pass",
+                    **({"red": True} if sd_lane.gate_red(RED_GATE) else {})}
         self.during_gate()
         why = checks() or ready()
         if why is not None:
@@ -3260,6 +3327,60 @@ class TrainLanding(Trees):
         self.assertEqual(entries[0]["train_landing"]["status"], "failed")
         self.assertEqual(entries[1]["train"]["status"], "failed")
         self.assertEqual([entry["status"] for entry in entries], ["merged"] * 3)
+
+    def test_each_member_after_the_claimed_entry_defers_its_gate_to_the_tip(self) -> None:
+        """sd:13236: the train's tip gate is the members' one gate; the claimed entry's prepare still gates."""
+        self.queue_three()
+        sd_lane.run_lane(self.repo, self.environ, self.ship, self.gate)
+        deferred = {int(argv[argv.index("--item") + 1]): "--defer-gate" in argv
+                    for argv in self.calls if argv[2] == "prepare"}
+        self.assertEqual(deferred, {1: False, 2: True, 3: True})
+
+    def test_a_red_tip_lands_its_green_prefix_and_the_rest_ride_on(self) -> None:
+        """sd:13236: a red train tip is bisected; the green prefix lands from the gate it already passed."""
+        self.red = {"3" * 40}
+        self.queue_three()
+        sd_lane.run_lane(self.repo, self.environ, self.ship, self.gate)
+        self.assertEqual(self.gated, ["2" * 40])  # one gate past the tip's: log2 of the train
+        self.assertEqual([(tip, items) for _root, tip, _base, items in self.landed[:2]],
+                         [("3" * 40, [1, 2, 3]), ("2" * 40, [1, 2])])
+        entries = self.entries()
+        self.assertEqual(entries[0]["train_landing"]["red_item"], 3)
+        self.assertEqual(entries[1]["train"]["status"], "landed")
+        self.assertEqual(entries[2]["train"]["status"], "red")
+        self.assertEqual(self.reconciles()[:2], [2, 1])  # sd:3 was not landed with them
+
+    def test_a_tip_red_at_its_precheck_is_bisected_too(self) -> None:
+        """Round 4 of sd:13236: a lint failure left every check unrun, and the lane read that as no proof."""
+        self.red = {"3" * 40}
+        self.queue_three()
+        with mock.patch.dict(RED_GATE, PRECHECK_GATE):
+            sd_lane.run_lane(self.repo, self.environ, self.ship, self.gate)
+        self.assertEqual(self.gated, ["2" * 40])
+        self.assertEqual(self.entries()[0]["train_landing"]["red_item"], 3)
+
+    def test_a_red_second_member_lands_the_claimed_entry_alone(self) -> None:
+        self.red = {"2" * 40, "3" * 40}
+        self.queue_three()
+        sd_lane.run_lane(self.repo, self.environ, self.ship, self.gate)
+        self.assertEqual(self.gated[0], "2" * 40)
+        self.assertEqual(len([items for *_, items in self.landed if items[0] == 1]), 1, "a prefix of one landed")
+        self.assertEqual(self.entries()[1]["train"]["status"], "red")  # sd:3's record is its next train's
+        self.assertEqual(self.merges()[0], 1)  # the claimed entry merges alone on its own gate
+
+    def test_a_bisection_gate_that_errs_blames_no_member(self) -> None:
+        """A gate fails for a timeout, a slot it never got or a fault too: none of those is the member's."""
+        for unproven in ({"status": "error", "summary": "slot"}, TIMED_OUT_GATE, SLOT_GATE, FAULT_GATE):
+            with self.subTest(gate=unproven.get("summary")):
+                self.setUp()
+                self.red = {"3" * 40}
+                self.queue_three()
+                with mock.patch.object(sd_lane, "train_gate", lambda *args, answer=unproven: answer):
+                    sd_lane.run_lane(self.repo, self.environ, self.ship, self.gate)
+                entries = self.entries()
+                self.assertIn("its bisection stopped", entries[0]["train_landing"]["reason"])
+                self.assertEqual(entries[1]["train"]["status"], "failed")
+                self.doCleanups()
 
     def test_a_landing_that_raises_leaves_the_claimed_entry_to_merge_alone(self) -> None:
         def broken(*args: object) -> dict:
@@ -11566,6 +11687,35 @@ class CancelMerged(SharedQueue):
             cancelled = sd_lane.cancel(self.repo, 1, self.environ)
         self.assertEqual((cancelled["status"], [row["status"] for row in self.entries()]), ("cancelled", ["cancelled"]))
         self.assertIn("pull request #7 from topic-1 closed unmerged", cancelled["reason"])
+
+    def test_a_closed_entry_is_cancelled_beside_a_live_one_that_stays(self) -> None:
+        """sd:12793: a build's pull request #7 closed unmerged, and the item went on from another branch
+        whose pull request is open. The closed entry goes; the live one stays prepared, as before."""
+        head = self.prepared()
+        tree, [live] = self.committed("topic-2", "redo")
+        sd_lane.enqueue_entry(tree, 1, "fix: one", self.body, self.environ, claim="deliver")
+        sd_lane.run_lane(self.repo, self.environ, self.ship)
+        self.assertEqual([row["status"] for row in self.entries()], ["prepared", "prepared"])
+        open_pull = {**self.pull(live, 9, state="open"), "head": {"ref": "topic-2", "sha": live}}
+        with self.github([self.pull(head, 7), open_pull]):
+            cancelled = sd_lane.cancel(self.repo, 1, self.environ)
+        self.assertEqual([(row["branch"], row["status"]) for row in self.entries()],
+                         [("topic-1", "cancelled"), ("topic-2", "prepared")])
+        self.assertIn("pull request #7 from topic-1 closed unmerged", cancelled["reason"])
+        self.refused([open_pull])  # the live entry alone has no proof
+
+    def test_a_closed_entry_newer_than_a_live_one_is_refused(self) -> None:
+        """sd:12793 review: an older entry's pull request is open and the newer one's closed. Cancelling
+        the newer would leave a cancelled entry as the item's newest, so retry would read it and Landing hide
+        the live one; the cancel refuses and nothing changes."""
+        head = self.prepared()
+        tree, [newer] = self.committed("topic-2", "redo")
+        sd_lane.enqueue_entry(tree, 1, "fix: one", self.body, self.environ, claim="deliver")
+        sd_lane.run_lane(self.repo, self.environ, self.ship)
+        closed_pull = {**self.pull(newer, 9), "head": {"ref": "topic-2", "sha": newer}}
+        self.refused([self.pull(head, 7, state="open"), closed_pull])
+        self.assertEqual([(row["branch"], row["status"]) for row in self.entries()],
+                         [("topic-1", "prepared"), ("topic-2", "prepared")])
 
     def test_a_closed_pull_request_at_a_head_that_holds_the_entrys_is_proof(self) -> None:
         """sd:12634: the branch moved on past the queued head (a catch-up), then its pull request closed."""

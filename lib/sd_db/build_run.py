@@ -253,7 +253,8 @@ Rules:
   the enqueue's line check and the leak guard after you, and sends each failure back to fix.
 - Name a pinned or cited source by its role (the memory service pin <sha>), not as `<org>/<repo>`: the
   body lint's privacy patterns refuse a private repository's name (sd:11664). Run the supervisor's body
-  lint before your report, and fix each FAIL it prints: {lint}
+  lint, with enqueue's title, body and commit checks, before your report, and fix each FAIL it prints
+  (sd:12839): {lint}
 - Leave the worktree clean, with your commits on the branch.
 - End only a process you started, by its pid: never `pkill` or `killall`, which end other sessions'
   gates too (sd:6815).
@@ -3845,6 +3846,12 @@ class Supervisor:
         only = ["--body-only"] if build.unmanaged(self.db, self.row["repo"]) else []
         return [*self.tools.lint, "--pr-body", str(self.body), *only]
 
+    def builder_report_lint(self) -> list[str]:
+        """The lint the brief has the builder run before its report: the body lint, and with the title enqueue's
+        own check of the title, body and commits (sd:12839); a foreign repository reaches no lane, so no title."""
+        lint = self.lint()
+        return lint if "--body-only" in lint else [*lint, "--pr-title", str(self.title)]
+
     def brief(self) -> dict:
         items = [self.lead, *self.others]
         titles = {row["id"]: row["title"] for row in self.db.execute(
@@ -3852,7 +3859,7 @@ class Supervisor:
         return {"worktree": self.work, "branch": self.row["branch"], "title": self.title, "body": self.body,
                 "title_max": TITLE_MAX, "items": "\n".join(f"- sd:{item} {titles.get(item, '')}" for item in items),
                 "findings": self.started() + self.findings(items) + self.designs(items), "checklist": self.checklist(),
-                "denied": self.denied(), "lint": shlex.join(self.lint())}
+                "denied": self.denied(), "lint": shlex.join(self.builder_report_lint())}
 
     def started(self) -> str:
         """The brief's line for a branch started from a failed lane entry (`start_point`, sd:10379); "" otherwise."""
