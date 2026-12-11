@@ -632,6 +632,9 @@ _stale: set[str] = set()
 class ProxyRefused(OSError):
     """The SOCKS5 proxy `ALL_PROXY` names refused or broke the connect."""
 
+    #: True when the proxy's reply was "connection refused": the target host answered.
+    refused = False
+
 
 def socks_proxy(host: str) -> tuple[str, int, bool] | None:
     """`(proxy host, port, send the name)` when `ALL_PROXY` routes `host` through SOCKS5 (sd:10533).
@@ -726,7 +729,9 @@ def _socks_connect(proxy_host: str, proxy_port: int, address: bytes, where: str,
         sock.sendall(b"\x05\x01\x00" + address)
         version, reply, _, kind = _read_exactly(sock, 4)
         if version != 5 or reply != 0:
-            raise ProxyRefused(f"{where}: {_SOCKS_REPLIES.get(reply, f'reply {reply}')}")
+            refusal = ProxyRefused(f"{where}: {_SOCKS_REPLIES.get(reply, f'reply {reply}')}")
+            refusal.refused = version == 5 and reply == 5  # the hub's host answered and refused (sd:13183)
+            raise refusal
         if kind not in (1, 3, 4):
             raise ProxyRefused(f"{where}: reply address type {kind}")
         size = {1: 4, 4: 16}.get(kind) or _read_exactly(sock, 1)[0]
@@ -755,11 +760,13 @@ def dial(host: str, port: int, timeout: float | None,
     resolves to, as `create_connection` tries them, and the last refusal
     is raised. Every failure is an `OSError` whose text names the proxy.
 
-    An `address` that refuses or times out is dialled past by `host`, once
-    (sd:10994): after a promote moves the name to the standby, `hub.json`
-    still names the dead hub's IP until the satellite stage runs again.
-    The stale address is reported once on stderr, and this process dials
-    by name from then on. When the name fails too, both reasons are named.
+    An `address` that fails is dialled past by `host` (sd:10994): after a
+    promote moves the name to the standby, `hub.json` still names the dead
+    hub's IP until the satellite stage runs again. Only a refused connect
+    calls it stale (sd:13183): that is reported once on stderr, and this
+    process dials by name from then on. A timeout or an unreachable host
+    says nothing of a move, so the next dial tries the address again.
+    When the name fails too, both reasons are named.
     """
     if not address or address == host:
         return _dial(host, port, timeout)
@@ -773,6 +780,8 @@ def dial(host: str, port: int, timeout: float | None,
         except OSError as error:
             raise OSError(f"at {address}: {first.strerror or first}; by the name {host}: "
                           f"{error.strerror or error}") from error
+        if not (isinstance(first, ConnectionRefusedError) or getattr(first, "refused", False)):
+            return found
         _stale.add(address)
         print(f"sd: hub.json's address {address} is stale ({first.strerror or first});"
               f" reached the hub as {host}. Run the machine-setup satellite stage to rewrite it.",

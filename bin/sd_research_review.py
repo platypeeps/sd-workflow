@@ -891,6 +891,10 @@ The half no script can do — work it before publishing, per document:
 
        `--scope worktree` reviews the uncommitted change; `--scope branch`
        reviews what is committed.
+       The lens pass attacks the argument; it is not the lane's review, and
+       the lane does not reuse it. Before enqueue, also run a plain
+       `sd-review --scope branch`: the lane reuses that pass at the same
+       head, and a blocker it raises costs no lane round.
        Add `--explain` to see which readers the chain would pick, and why,
        without running one. It runs the repository's own check first, as for
        any change. Exit 0 is clean and 1 is findings; any other exit means no
