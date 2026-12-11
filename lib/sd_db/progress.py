@@ -221,6 +221,12 @@ def cancel_work(
             if isinstance(previous, dict) and previous.get("outcome") == "cancelled":
                 return state
             raise WorkflowError(f"completed {row['kind']} cannot be reclassified as cancelled")
+        held = fields.get("completion")
+        if isinstance(held, dict) and held.get("outcome") == "delivered":
+            # A former work row (migration 060) keeps the receipt of what it
+            # landed through a reopen; a cancel must not overwrite it (sd:11977).
+            raise WorkflowError(f"item {item} holds a delivery receipt ({held.get('commit') or 'no commit'}): "
+                                "move it to done, or file the new work as its own item")
         fields["completion"] = {
             "outcome": "cancelled", "item": item, "repo": row["repo"],
             "at": current_time(), "who": who, "reason": reason,

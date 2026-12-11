@@ -348,6 +348,23 @@ class StatusGuards(WorkflowCase):
         fields = json.loads(row["fields"] or "{}")
         self.assertEqual(fields.get("completion"), delivered)
 
+    def test_cancelling_a_reopened_former_work_row_keeps_its_delivery_receipt(self):
+        # The receipt a reopen keeps is not overwritten by a cancel either
+        # (lead review of sd:11977 at 6c1f76064).
+        from sd_db.progress import cancel_work, task_guard
+        item = create_item(self.db, kind="task", title="A converted work row")
+        change_status(self.db, item, "done", who="operator")
+        delivered = {"outcome": "delivered", "item": item, "repo": None, "commit": "a" * 40}
+        with transaction(self.db):
+            set_item_fields(self.db, item, fields={"completion": delivered})
+        change_status(self.db, item, "planning", who="operator")
+        with self.assertRaisesRegex(WorkflowError, "delivery receipt"):
+            cancel_work(self.db, item, reason="stop it", who="operator", guard=task_guard)
+        row = item_by_id(self.db, item)
+        assert row is not None
+        self.assertEqual(json.loads(row["fields"] or "{}").get("completion"), delivered)
+        self.assertEqual(row["status"], "planning")
+
     def test_reopening_a_cancelled_task_drops_its_cancel_receipt(self):
         item = create_item(self.db, kind="task", title="A cancelled task")
         change_status(self.db, item, "done", who="operator")
