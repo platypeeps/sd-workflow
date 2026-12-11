@@ -698,6 +698,54 @@ class ContributionSync(SyncCase):
         self.assertEqual(result["completed_keys"], ["github:" + URL])
         self.assertEqual(core.snapshot(self.db, "github:" + URL)["observation"]["state"], "merged")
 
+    def test_an_open_pull_github_updated_since_its_read_is_read_ahead(self):
+        # sd:13434: a draft read awaiting_you; it turned ready and gained a
+        # reviewer, and still read awaiting_you hours later: the rotation
+        # read the backlog ahead of it.
+        self.api.detail.update(draft=True)
+        self.assertTrue(self.run_sync([URL]).ok)
+        read = core.snapshot(self.db, "github:" + URL)["observation"]["observed_at"]
+        self.assertEqual(core.projection(self.db)[0]["lane"], "awaiting_you")
+        self.backlog(range(8, 20))
+        later = (self.now + timedelta(minutes=30)).isoformat()
+        self.db.execute("UPDATE shadow SET updated_at = ? WHERE url = ?", (later, URL))
+        self.db.commit()
+        self.api.detail.update(draft=False, updated_at=later,
+                               requested_reviewers=[{"id": 2, "login": "maintainer"}])
+        self.now += timedelta(hours=1)
+        client = self.api.client(requests=1 + adapter.PULL_REQUESTS)
+        result = adapter.refresh(self.db, adapter.plan(self.db), [], client=client,
+                                 observed_at=self.now.isoformat())
+        self.assertEqual(result["completed_keys"], ["github:" + URL])
+        observed = core.snapshot(self.db, "github:" + URL)["observation"]["observed_at"]
+        self.assertGreater(core._moment(observed), core._moment(read))
+        self.assertEqual(core.projection(self.db)[0]["lane"], "awaiting_them")
+
+    def test_changed_reads_the_later_update_of_search_and_store(self):
+        # sd:13434: the store is written after the refresh, so this run's
+        # search row says first that the pull moved.
+        key = "github:" + URL
+        snapshots = {key: {"observation": {"state": "open", "observed_at": "2026-12-11T17:33:00Z"}}}
+        found = [{"kind": "pull", "url": URL, "updated_at": "2026-12-11T19:30:00Z"}]
+        self.assertEqual(adapter._changed(found, {}, snapshots, [key]), {key})
+        later = {URL: {"updated_at": "2026-12-11T19:30:00+00:00"}}
+        self.assertEqual(adapter._changed([], later, snapshots, [key]), {key})
+        earlier = {URL: {"updated_at": "2026-12-11T17:00:00+00:00"}}
+        self.assertEqual(adapter._changed([], earlier, snapshots, [key]), set())
+        # A time that does not read, or no read time, is no change.
+        for bad in ("", None, 7, "yesterday", "2026-12-11T19:30:00"):
+            self.assertEqual(adapter._changed([{"kind": "pull", "url": URL, "updated_at": bad}], {}, snapshots,
+                                              [key]), set(), bad)
+        self.assertEqual(adapter._changed(found, {}, {key: {"observation": {}}}, [key]), set())
+
+    def test_changed_rows_follow_the_ended_ones_capped(self):
+        pending = [{"key": f"github:k{n}", "explicit": False} for n in range(12)]
+        ended = {"github:k11"}
+        changed = {row["key"] for row in pending[3:11]}
+        keys = [row["key"] for row in adapter._order(pending, ended=ended, changed=changed)]
+        self.assertEqual(keys[:6], ["github:k11", *(f"github:k{n}" for n in range(3, 8))])
+        self.assertEqual(sorted(keys), sorted(row["key"] for row in pending))
+
     def test_a_never_read_backlog_takes_a_few_slots_and_observed_work_keeps_its_turn(self):
         # Review of sd:7840: every never-read key went ahead of the rotation,
         # the ~4,900 backlog included, so explicit work past the first three
