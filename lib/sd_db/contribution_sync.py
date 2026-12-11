@@ -82,10 +82,14 @@ FRESH_SLOTS = 5
 #: ahead of the rest, held ones too (sd:8456). Capped so a pull whose read
 #: keeps failing cannot take the whole budget every run.
 ENDED_SLOTS = 5
+#: Rows last read open whose pull GitHub updated since that read, read after
+#: the ended ones (sd:13434): a pull marked ready, given a reviewer or
+#: answered read awaiting_you for hours. Capped as ENDED_SLOTS is.
+CHANGED_SLOTS = 5
 
 
 def _order(pending, fresh=frozenset(), unread=frozenset(), *, snapshots=None, observed_at=None, held=frozenset(),
-           ended=frozenset()):
+           ended=frozenset(), changed=frozenset()):
     # Explicit local work gets priority, while ordinary authored work has two
     # guaranteed slots before the rest follow in queue order. The budget, not a
     # count, decides how far down the list a run gets; rotation in `refresh`
@@ -112,6 +116,8 @@ def _order(pending, fresh=frozenset(), unread=frozenset(), *, snapshots=None, ob
     # `ended` keys, last read open but merged or closed in the shadow store,
     # lead after the explicit head, held or not (sd:8456): a held merged
     # pull rotated behind thousands of keys and read open for days.
+    # `changed` keys, last read open before GitHub last updated them, follow
+    # (sd:13434): the rotation reached them hours after a review request.
     from . import contributions as core
 
     snapshots = snapshots or {}
@@ -129,6 +135,7 @@ def _order(pending, fresh=frozenset(), unread=frozenset(), *, snapshots=None, ob
     explicit = [row for row in pending if row.get("explicit")]
     head = explicit[:3]
     head += [row for row in pending if row["key"] in ended and row not in head][:ENDED_SLOTS]
+    head += [row for row in pending if row["key"] in changed and row not in head][:CHANGED_SLOTS]
     taken = {row["key"] for row in head}
     first = [row for row in reversed(pending) if row["key"] not in taken and not row.get("explicit")
              and row["key"] in unread][:UNREAD_SLOTS]
@@ -174,6 +181,39 @@ def _unread_open(connection, issues, fresh):
     urls |= {row["url"] for row in connection.execute(
         "SELECT url FROM shadow WHERE tracker='github' AND kind='pull' AND state='open'")}
     return {"github:" + github.canonical_url(url) for url in urls if github.PULL.fullmatch(url)} & set(fresh)
+
+
+def _when(value):
+    """`value` as an aware datetime, or None when it does not read as one."""
+    from . import contributions as core
+
+    try:
+        return core._moment(value)
+    except WorkflowError:
+        return None
+
+
+def _changed(issues, facts, snapshots, opened):
+    """The `opened` keys whose pull GitHub updated after their last read (sd:13434).
+
+    The update time is the later of this run's search row and the shadow
+    store's: the store is written after this refresh, so it holds the last
+    run's search. A time that does not read is no change.
+    """
+    updated: dict[str, list] = {}
+    for row in issues:
+        url = row.get("url")
+        if row.get("kind") == "pull" and isinstance(url, str) and github.PULL.fullmatch(url):
+            updated.setdefault(github.canonical_url(url), []).append(row.get("updated_at"))
+    changed = set()
+    for key in opened:
+        url = key.split(":", 1)[1]
+        read = _when(((snapshots.get(key) or {}).get("observation") or {}).get("observed_at"))
+        times = [_when(value) for value in [*updated.get(url, []), (facts.get(url) or {}).get("updated_at")]]
+        times = [moment for moment in times if moment is not None]
+        if read is not None and times and max(times) > read:
+            changed.add(key)
+    return changed
 
 
 def _cost(entry):
@@ -331,8 +371,10 @@ def refresh(connection, planned, issues, *, client, observed_at, search_complete
     facts = core._shadow_facts(connection, [key.split(":", 1)[1] for key in opened])
     ended = {key for key in opened if any((facts.get(key.split(":", 1)[1]) or {}).get(name)
                                           for name in ("merged_at", "closed_at"))}
+    changed = _changed(issues, facts, snapshots, [key for key in opened if key not in ended])
     ordered = _order(pending, fresh, _unread_open(connection, issues, fresh), snapshots=snapshots,
-                     observed_at=observed_at, held={key for key in opened if _held(connection, key)}, ended=ended)
+                     observed_at=observed_at, held={key for key in opened if _held(connection, key)}, ended=ended,
+                     changed=changed)
     completed, incomplete, attempted, terminal = [], [], [], set()
     operator, identified, automation = None, False, frozenset()
     # Pagination is not priced, so the client itself stops at the reserve: an

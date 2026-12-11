@@ -1456,8 +1456,8 @@ def _projection_row(heartbeats, row, metadata, sources) -> dict:
 def _shadow_facts(connection, urls) -> dict[str, dict]:
     """What the shadow collector read of each GitHub row in `urls`, by canonical url (sd:5303, sd:5315).
 
-    `merged_at`, `closed_at`, `branch`, `linked_issues` (a list or None) and
-    `title`. A store before 38 lacks these columns and so holds none of them:
+    `merged_at`, `closed_at`, `branch`, `linked_issues` (a list or None),
+    `title` and `updated_at`. A store before 38 lacks these columns and so holds none of them:
     `{}`, a known answer and not a failed read. One statement reads only the
     rows `urls` name (sd:5339): the canonical form is the stored url lowered,
     less a trailing slash, so `json_each` matches it; one OR term per url
@@ -1468,7 +1468,7 @@ def _shadow_facts(connection, urls) -> dict[str, dict]:
         return {}
     try:
         rows = connection.execute(
-            "SELECT url, title, merged_at, closed_at, branch, linked_issues FROM shadow WHERE tracker = 'github' "
+            "SELECT url, title, merged_at, closed_at, branch, linked_issues, updated_at FROM shadow WHERE tracker = 'github' "
             "AND lower(rtrim(url, '/')) IN (SELECT value FROM json_each(?)) ORDER BY last_seen, id",
             (json.dumps(wanted),)).fetchall()
     except sqlite3.OperationalError as error:
@@ -1485,6 +1485,7 @@ def _shadow_facts(connection, urls) -> dict[str, dict]:
             try:
                 found[canonical(row["url"])] = {"merged_at": row["merged_at"], "closed_at": row["closed_at"],
                                                 "branch": row["branch"], "title": row["title"],
+                                                "updated_at": row["updated_at"],
                                                 "linked_issues": linked if isinstance(linked, list) else None}
                 break
             except WorkflowError:
