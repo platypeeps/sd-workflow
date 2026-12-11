@@ -84,7 +84,7 @@ class TheScript(BrowserSession):
     def run_page(self, doc, click=False):
         script = (STAND_IN + MARKUP_JS + f"\nconst DOC = {json.dumps(doc)}; const CLICK = {json.dumps(click)};\n" + r"""
 window.shell = { read: spec => ({ load: async () => { try { spec.adopt(JSON.parse(JSON.stringify(DOC))); spec.draw(); } catch (e) { OUT.error = String(e) + ' ' + e.stack; } }, reread() {} }),
-  post: async (p, b) => { OUT.posts.push([p, b]); return {}; }, toast: m => OUT.toasts.push(m) };
+  post: async (p, b) => { OUT.posts.push([p, b]); return {}; }, briefHref: n => '/items/' + n, toast: m => OUT.toasts.push(m) };
 """ + MESSAGES_JS + """
 var R = {};
 (async () => { try { (WIN_LISTENERS.DOMContentLoaded || []).forEach(f => f()); for (let i = 0; i < 50; i++) await null;
@@ -198,10 +198,10 @@ function run() { OUT.R = R; return JSON.stringify(OUT); }
         doc = messages.read(self.connection)
         out = self.run_page({**doc, "digest": {"item": 42, "date": "2026-11-29", "new": True}})
         self.assertFalse(out["digestHidden"])
-        self.assertIn('<a href="/item/42">Slack digest 2026-11-29</a>', out["digest"])
+        self.assertIn('<a href="/items/42">Slack digest 2026-11-29</a>', out["digest"])
         self.assertIn('class="count"', out["digest"])
         out = self.run_page({**doc, "digest": {"item": 42, "date": "2026-11-29", "new": False}})
         self.assertNotIn('class="count"', out["digest"])
         out = self.run_page({**doc, "digest": None})
         self.assertTrue(out["digestHidden"])
-        self.assertNotIn("/item/", out["digest"] or "")
+        self.assertNotIn("/items/", out["digest"] or "")

@@ -6,7 +6,7 @@ setting row `dashboard.message_watchers`, one name per line, on Settings.
 
 A line under the heading links the newest Slack Daily Digest brief
 (sd:13441), the routine brief `<YYYY-MM-DD> - Slack Daily Digest`, at
-`/item/<id>`, marked new while unread. With none filed, no line shows.
+`/items/<id>`, marked new while unread. With none filed, no line shows.
 The read gives it as `digest`: `{item, date, new}`, or null.
 
 `GET /api/messages` (`sd_db.messages.read`) gives each group its summary,

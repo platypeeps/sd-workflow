@@ -51,7 +51,7 @@ addEventListener('DOMContentLoaded', () => {
     // sd:13441: the newest Slack Daily Digest brief, one line under the heading; none filed, no line.
     const G = D.digest;
     $('digest').hidden = !G;
-    put($('digest'), G ? html`<a href="/item/${G.item}">Slack digest ${G.date}</a>${G.new ? html` <span class="count">new</span>` : ''}` : html``);
+    put($('digest'), G ? html`<a href="${S().briefHref(G.item)}">Slack digest ${G.date}</a>${G.new ? html` <span class="count">new</span>` : ''}` : html``);
     put($('tools'), M.names ? html`<button class="chip" type="button" data-mine="1" aria-pressed="${String(mine)}">Mentions me</button>${
       M.problems.length ? html` <span class="why">The mention list has lines it skips: ${M.problems.join('; ')}.</span>` : ''}`
       : html`<p class="why">To show only messages that mention you, list your Slack handle, user id or name on <a href="/settings#f-${M.list}">Settings</a>.</p>`);
