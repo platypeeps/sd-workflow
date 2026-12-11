@@ -12318,13 +12318,79 @@ class HostedOrder(Lane):
             sd_lane.run_hosted(self.environ, self.ship)
         self.assertEqual(order, [later, self.repo])
 
-    def test_skip_is_gone_with_the_job_it_served(self) -> None:
-        """sd:13467: a hosted run no longer waits for a long lane, so no lane needs its own job (pack sd:9668)."""
+    def test_a_skipped_lane_never_runs_in_the_hosted_run(self) -> None:
+        """pack sd:9668. One long lane kept the shared run alive past its budget, so launchd started no tick
+        and every other lane waited. That lane gets its own job; the hosted run leaves it to that job."""
+        later = self.tmp / "zeta"
+        later.mkdir()
+        git(later, "init", "-q", "-b", "main")
+        git(later, "remote", "add", "origin", "https://github.com/example/zeta.git")
+        import sd_db
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            for path, remote in ((self.repo, "pack"), (later, "zeta")):
+                sd_db.upsert_repo(connection, str(path), remote=f"https://github.com/example/{remote}.git", managed=1)
+        finally:
+            connection.close()
+        for checkout, item in ((self.repo, 1), (later, 2)):
+            sd_lane.add_entry(sd_lane.queue_for(checkout, self.environ),
+                              {"id": f"e{item}", "item": item, "status": "pending",
+                               "enqueued_at": "2026-11-20T01:00:00Z"})
+        order: list[pathlib.Path] = []
+
+        def recorded(checkout: pathlib.Path, *args: Any) -> dict:
+            order.append(checkout)
+            return {"ran": []}
+        with mock.patch.object(sd_lane, "run_lane", recorded):
+            answer = sd_lane.run_hosted(self.environ, self.ship, skip=[self.repo])
+        self.assertEqual(order, [later])
+        self.assertIn({"path": str(self.repo), "skipped": "its own job runs this lane (--skip)"}, answer["lanes"])
+
+    def test_a_skip_that_names_no_managed_checkout_gets_a_row(self) -> None:
+        """pack sd:9669. A mistyped --skip matched no lane and the run said nothing, so the lane it
+        meant ran here as well as in its own job."""
+        import sd_db
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            sd_db.upsert_repo(connection, str(self.repo), remote="https://github.com/example/pack.git", managed=1)
+        finally:
+            connection.close()
+        typo = self.tmp / "no-such-checkout"
+        with mock.patch.object(sd_lane, "run_lane", return_value={"ran": []}):
+            answer = sd_lane.run_hosted(self.environ, self.ship, skip=[typo])
+        self.assertIn({"path": str(typo.resolve()), "skipped": "--skip names no managed checkout",
+                       "code": "skip_unknown"}, answer["lanes"])
+
+    def test_a_skipped_lane_another_machine_hosts_is_still_settled_here(self) -> None:
+        """pack sd:9668 review. The skip ran before the host check, so a machine that does not host the
+        lane stopped importing its file queue and reclaiming its dead holders; its own job refuses there."""
+        import sd_db
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            sd_db.upsert_repo(connection, str(self.repo), remote="https://github.com/example/pack.git", managed=1)
+        finally:
+            connection.close()
+        settled: list[pathlib.Path] = []
+
+        def recorded(others: list, environ: dict) -> list:
+            settled.extend(checkout for _, checkout in others)
+            return []
+        with mock.patch.object(sd_lane.sd_lib, "hosts_lane", return_value=False), \
+                mock.patch.object(sd_lane, "settle_others", recorded):
+            sd_lane.run_hosted(self.environ, self.ship, skip=[self.repo])
+        self.assertEqual([path.resolve() for path in settled], [self.repo.resolve()])
+
+    def test_skip_without_hosted_runs_no_lane(self) -> None:
+        """pack sd:9668 review: `lane run -C X --skip Y` ran as if the flag were absent."""
         import argparse  # noqa: PLC0415
         parser = argparse.ArgumentParser()
         sd_lane.add_lane_verbs(parser.add_subparsers(dest="command"))
-        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
-            parser.parse_args(["lane", "run", "--hosted", "--skip", str(self.repo)])
+        with contextlib.chdir(self.repo), mock.patch.dict(os.environ, self.environ), \
+                mock.patch.object(sd_lane, "run_lane", side_effect=AssertionError("ran a lane")), \
+                contextlib.redirect_stdout(io.StringIO()) as said, contextlib.redirect_stderr(said):
+            code = sd_lane.lane_main(parser.parse_args(["lane", "run", "--skip", str(self.repo)]))
+        self.assertNotEqual(code, 0)
+        self.assertIn("--skip needs --hosted", said.getvalue())
 
     def test_a_build_mismatch_skips_the_tick_and_exits_0(self) -> None:
         """sd:6425. Between a hub refresh and the satellite's follow, the repo-table read met a
@@ -12334,7 +12400,7 @@ class HostedOrder(Lane):
 
         def refused(*args: Any, **kwargs: Any) -> Any:
             raise remote.BuildMismatch("build", "0000aaaa", "1111bbbb")
-        args = mock.Mock(lane_command="run", hosted=True)
+        args = mock.Mock(lane_command="run", hosted=True, skip=[])
         with mock.patch.object(sd_db.database, "connect", refused), \
                 mock.patch("sys.stdout", new_callable=io.StringIO) as out:
             code = sd_lane.lane_main(args)
@@ -12752,7 +12818,7 @@ class HostedParallel(Lane):
     def test_a_lane_run_terms_itself_at_the_job_limit(self) -> None:
         """sd:13467. The job's TERM at its limit no longer reaches a runner in its own session, so a
         plain `lane run` sets that limit itself, as SIGTERM to itself, and clears it when it ends."""
-        args = mock.Mock(lane_command="run", hosted=False, budget=None)
+        args = mock.Mock(lane_command="run", hosted=False, budget=None, skip=[])
         alarms: list[int] = []
         with contextlib.chdir(self.repo), mock.patch.dict(os.environ, self.environ), \
                 mock.patch.object(sd_lane.signal, "alarm", alarms.append), \

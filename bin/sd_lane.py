@@ -7253,7 +7253,8 @@ def settle_others(others: list[tuple[str, pathlib.Path]], environ: dict[str, str
 
 
 def run_hosted(environ: dict[str, str], ship: Ship = default_ship, gate: Gate = default_gate,
-               note: Note | None = None, start: Start | None = None) -> dict[str, Any]:
+               note: Note | None = None, start: Start | None = None,
+               skip: Iterable[pathlib.Path] = ()) -> dict[str, Any]:
     """`lane run --hosted`: `run_lane` for each repository this machine hosts (sd:3003), side by side (sd:5774).
 
     The same job runs on every machine. Its lanes are the managed `repo` rows,
@@ -7276,8 +7277,11 @@ def run_hosted(environ: dict[str, str], ship: Ship = default_ship, gate: Gate = 
     suite as a defect (`file_flakes`, pack sd:6739).
     A build refusal on the repo-table read (`BUILD_FAULTS`) skips the run
     with exit 0: the satellite's follow fixes it, not a retry (sd:6425).
+    A `skip` checkout is left to its own job (`lane run -C`), which a
+    machine's job still names (pack sd:9668).
     """
     deadline = clock() + run_budget_seconds(environ)
+    skipped = {pathlib.Path(path).expanduser().resolve() for path in skip}
     imported = sd_lib.import_sd_db()
     if imported.module is None:
         raise LaneError(f"lane run --hosted reads the repo table: {imported.problem}")
@@ -7315,7 +7319,10 @@ def run_hosted(environ: dict[str, str], ship: Ship = default_ship, gate: Gate = 
     lanes += settle_others(others, environ)
     def inline(checkout: pathlib.Path, budget: float) -> StartedLane:
         return inline_lane(lambda: run_lane(checkout, environ, ship, gate, note, clock() + budget))
-    order = longest_waiting_first(hosted, environ)
+    # A skipped lane is skipped only where it is hosted: elsewhere it is settled as before, and it keeps
+    # its wait and flake reports below; its own `lane run -C` job refuses on a machine that does not host it.
+    lanes += skip_rows(hosted, others, skipped)
+    order = longest_waiting_first([lane for lane in hosted if lane[1].resolve() not in skipped], environ)
     lanes += run_parallel(order, start or inline, deadline, functools.partial(lane_room, environ),
                           functools.partial(new_work, environ), cap=lane_parallel(environ),
                           held=functools.partial(held_lanes, [checkout for _, checkout in order], environ))
@@ -7324,6 +7331,19 @@ def run_hosted(environ: dict[str, str], ship: Ship = default_ship, gate: Gate = 
             if asked:
                 lanes.append(asked)
     return {"lanes": lanes}
+
+
+def skip_rows(hosted: list[tuple[str, pathlib.Path]], others: list[tuple[str, pathlib.Path]],
+              skipped: set[pathlib.Path]) -> list[dict[str, Any]]:
+    """A row per hosted lane `--skip` names, and per `--skip` that names no managed checkout.
+
+    A typo once said nothing, so the lane it meant ran here and in its own job (pack sd:9669).
+    """
+    known = {checkout.resolve() for _, checkout in hosted + others}
+    return ([{"path": path, "skipped": "its own job runs this lane (--skip)"}
+             for path, checkout in hosted if checkout.resolve() in skipped]
+            + [{"path": str(path), "skipped": "--skip names no managed checkout", "code": "skip_unknown"}
+               for path in sorted(skipped - known)])
 
 
 def held_lanes(checkouts: list[pathlib.Path], environ: dict[str, str],
@@ -8159,6 +8179,9 @@ def add_lane_verbs(commands: Any) -> None:
                         help="start the lane of each repository this machine hosts (sd:3003), each a runner in "
                              "its own session, several at once while the gate has a free slot and load is under its "
                              "limit (sd:5774); it ends once each started, not when each drained (sd:13467)")
+    runner.add_argument("--skip", type=pathlib.Path, action="append", default=[], metavar="CHECKOUT",
+                        help="with --hosted: leave this checkout's lane to its own `lane run -C` job; repeat it "
+                             "(pack sd:9668)")
     runner.add_argument("--budget", type=float, metavar="SECONDS",
                         help="claim no entry after this many seconds; a hosted run passes what is left of its own")
     pruner = verbs.add_parser("prune", help="delete each local branch no worktree holds whose changes are on origin's "
@@ -8187,7 +8210,7 @@ def lane_main(args: Any) -> int:
         if gate_watch(args):
             return watch(lane_root(environ), once=args.once)
         if args.lane_command == "run" and args.hosted:  # from any folder: it reads the repo table, not the cwd
-            return succeed(run_hosted(environ, start=child_lane))
+            return succeed(run_hosted(environ, start=child_lane, skip=args.skip))
         root = sd_lib.repo_root(None)  # a git that gave no answer says why, as a ConfigError (sd:2986)
         if root is None:
             raise LaneError("cwd is not inside a Git repository")
@@ -8223,7 +8246,7 @@ def lane_main(args: Any) -> int:
                               expected_revision=args.expected_revision)
         else:
             with term_at_job_limit():
-                result = run_lane(root, environ, deadline=None if args.budget is None else clock() + args.budget)
+                result = run_lane(root, environ, deadline=run_deadline(args))
     except (LaneError, sd_lib.ConfigError, OSError) as error:
         print(json.dumps({"ok": False, **refusal(error)}, indent=2, sort_keys=True))
         return 3
@@ -8248,6 +8271,13 @@ def enqueue_arguments(root: pathlib.Path, args: Any, environ: dict[str, str]) ->
     args.items, args.title, args.body_file = found["items"], found["title"], found["body_file"]
     args.expected_head, args.claim = found["expected_head"], "deliver"
     return found["worktree"]
+
+
+def run_deadline(args: Any) -> float | None:
+    """A plain `lane run`'s claim deadline; it refuses `--skip`, which only `--hosted` reads (pack sd:9668)."""
+    if args.skip:
+        raise LaneError("--skip needs --hosted: a `lane run -C` job runs one lane and skips none")
+    return None if args.budget is None else clock() + args.budget
 
 
 def term_self(_number: int, _frame: Any) -> None:
