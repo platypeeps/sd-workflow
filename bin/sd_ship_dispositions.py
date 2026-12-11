@@ -602,9 +602,9 @@ def last_rebuttals(operation: Any) -> tuple[str, list[dict]] | None:
 def context_unchanged(operation: Any, old: str, head: str, rebutted: list[dict]) -> bool:
     """Whether nothing a rebuttal of `old` rests on moved by `head`, as far as git can show (sd:11974 review).
 
-    The branch's own change, fork..head against origin/<base>, keeps one patch-id; the base's new
-    commits stay out of the branch's files (`base_near_branch`); and nothing between the heads changes
-    a file the blockers cite, by `path` or `instances`. The fence is the cited file alone: sd:13159
+    The branch's own change, fork..head against origin/<base>, keeps one patch-id; and nothing between
+    the heads changes a file the blockers cite, by `path` or `instances`. The base may edit a branch file
+    no ruling cites (sd:13395 dropped `base_near_branch` here). The fence is the cited file alone: sd:13159
     lifted sd:1485's directory fence, and sd:13323 dropped the caller check by name, which read nearly
     every merge in the pack as a caller (a core module's stem is everywhere). A caller main brings had
     its own review on its own PR (the operator, 2026-12-10).
@@ -619,8 +619,7 @@ def context_unchanged(operation: Any, old: str, head: str, rebutted: list[dict])
         return False
     ref = f"refs/remotes/origin/{base}"
     before = sd_ship_review.own_patch_id(root, old, ref)
-    if before is None or before != sd_ship_review.own_patch_id(root, head, ref) \
-            or sd_ship_review.base_near_branch(root, old, head, ref):
+    if before is None or before != sd_ship_review.own_patch_id(root, head, ref):
         return False
     ruled = ruled_files(rebutted)
     cited = sd_ship_review.cited_files(operation.review_inputs(head))
