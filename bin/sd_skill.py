@@ -97,6 +97,8 @@ def skill_intake(args: argparse.Namespace) -> int:
         raise SkillRefusal("--apply goes with --refresh URL")
     if listing and args.scope and not args.track:
         raise SkillRefusal("--scope goes with a source or --track")
+    if args.kind and not args.track:
+        raise SkillRefusal("--kind goes with --track")
     try:
         if not listing:
             return sd_skill_intake.run_intake(args, checkout(), pathlib.Path.home())
@@ -145,6 +147,9 @@ def register_extra(verbs: Any) -> None:
                              "with --approve REVISION it writes")
     intake.add_argument("--apply", action="store_true",
                         help="with --refresh: install the new revision of each installed skill whose verdict is install")
+    intake.add_argument("--kind", choices=("skill", "watch"),
+                        help="with --track: skill (the default) installs through --refresh; watch installs "
+                             "nothing, and its --refresh digests commits, tags and changed docs since its pin")
     intake.add_argument("--json", action="store_true")
     intake.set_defaults(handler=skill_intake)
     for parser in (review, applying):
