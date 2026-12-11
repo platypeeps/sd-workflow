@@ -63,6 +63,7 @@ Resolve the one that holds it on the Reports page; `--resolve-actions` closes ev
 - The lead reviews the branch with `sd-review`. The builder fixes each blocker, test first.
 - On a clean pass the lead enqueues the item. The lane merges main, runs the local gate (`sd/local-gate`), then pushes and merges.
 - The lane lands one item at a time per repository. Watch it on [Today](/today) and [Activity](/activity).
+- Up to six queued items of one repository land as one train: one gate at its tip, one pull request (`sd.lane_train`). A red tip is split in halves until the first failing item is found; the items before it land, and it is gated alone on its own turn.
 - A fix to the lane itself can jump the queue. Set Hotfix to Hot on the item's Details, or on its bundle's row in the Queue, or run `sd task edit N --hotfix hot`. The mark is for pack and system items only. Its entry then goes first, behind earlier hot entries. A retry that only merges main again keeps the review that passed, and the gate still runs. Super also pins the hub to the fix before it merges: in the item's worktree, run `sd-ship hotfix pin --item N`. It needs a passing `sd-review --scope branch` at the head and a passing gate there, refuses a change to `lib/sd_db`, and marks the item Super once the hub moved. The hub goes back to main when the entry merges or is cancelled, or after 24 h.
 - After a merge, `sd builds prune`, run in the merged repository's checkout, removes its merged worktrees, as Health's Remove merged does, and names each one it keeps and why.
 

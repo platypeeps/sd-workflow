@@ -1878,6 +1878,17 @@ roles:
         with patch.object(ship.time, "sleep"):
             self.assertEqual(self.merge()["phase"], "merged")
 
+    def test_merge_with_two_items_reads_the_receipt_prepare_wrote(self):
+        """sd:12893. Prepare keys its receipt by the first --item; merge with the same two flags reads it."""
+        other = create_item(self.connection, kind="work", title="other", status="in_progress",
+                            repo=str(self.operator), branch="topic")
+        acceptance = self.directory / "acceptance.json"
+        acceptance.write_text(json.dumps({"item": self.item, "complete": True, "criteria": [
+            {"criterion": "actual scope", "passed": True, "evidence": "fixture-check-pass"}]}))
+        self.prepare("--deliver", "--acceptance-file", str(acceptance), "--item", str(other))
+        with patch.object(ship.time, "sleep"):
+            self.assertEqual(self.merge("--item", str(other))["phase"], "merged")
+
     def delivering(self):
         """`prepare --deliver` with the acceptance file a delivery needs."""
         acceptance = self.directory / "acceptance.json"
@@ -7998,6 +8009,25 @@ roles:
         with self.assertRaisesRegex(ship.Refusal, "no completed local review receipt"):
             self.operation().check_review(_git(self.root, "rev-parse", "HEAD"))
 
+    def test_a_deferred_gate_runs_no_check_and_only_a_train_join_accepts_it(self):
+        """sd:13236: a train member's prepare leaves its gate to the train's tip. The record holds for a
+        `--train-onto` join; a lone merge refuses, and the next prepare without the flag gates again."""
+        calls = self.tiered_branch({"README.md": "words\n"}, check="exit 1")  # a gate that ran would fail
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            result = self.prepare("--defer-gate")
+        self.assertEqual((result["phase"], result["review_skipped"]), ("ready_to_send", "docs-only"))
+        self.assertIn("deferred to the train's tip", said.getvalue())
+        self.assertFalse(calls.exists())
+        state, head = self.operation().state, _git(self.root, "rev-parse", "HEAD")
+        self.assertEqual(state["review_skipped"]["check"], {"status": "deferred"})
+        with self.assertRaisesRegex(ship.Refusal, "no completed local review receipt"):
+            self.operation("merge", "--manual", "--expected-head", head).check_review(head)
+        joining = self.operation("merge", "--manual", "--expected-head", head, "--train-onto", head)
+        self.assertIsNone(joining.check_review(head))
+        with self.assertRaisesRegex(ship.Refusal, "review skipped: docs-only; the repository gate failed"):
+            self.prepare()
+        self.assertEqual(self.operation().state["review_skipped"]["check"]["status"], "fail")
+
     def test_a_pack_pin_bump_skips_the_model_review(self):
         calls = self.tiered_branch({".sd-pack-rev": "0" * 40 + "\n"})
         with contextlib.redirect_stderr(io.StringIO()) as said:
@@ -11977,9 +12007,9 @@ class DeclaredGapCase(unittest.TestCase):
         self.commit({".github/workflows/tests.yml": self.TESTS, ".github/workflows/sd-review-route.yml": self.ROUTE})
         rules = self.gating_rules()
         rules[1]["parameters"]["allowed_merge_methods"] = ["merge", "rebase"]
+        self.green()  # prepared before the ruleset changed: prepare refuses it itself (sd:12997)
         self.double.rules = rules
         self.double.rulesets = {42: {"id": 42, "name": "main", "enforcement": "active", "bypass_actors": []}}
-        self.green()
         with self.assertRaisesRegex(ship.Refusal, r"allows only merge, rebase .*squash"):
             self.merge()
         self.assertEqual(self.puts(), 0)
@@ -11987,6 +12017,67 @@ class DeclaredGapCase(unittest.TestCase):
         result = self.merge()
         self.assertEqual(self.puts(), 1)
         self.assertEqual(result["protection"]["allowed_merge_methods"], ["rebase", "squash"])
+
+    def test_prepare_refuses_a_rebase_only_base_before_it_pushes(self):
+        """sd:12997. The base's ruleset allows only rebase and requires linear history; the policy squashes
+        and the branch holds a merge commit. Prepare refuses before its review or push, names the allowed
+        methods and the merge commit, and gives no rebase step."""
+        rules = self.gating_rules() + [{"type": "required_linear_history", "ruleset_id": 42}]
+        rules[1]["parameters"]["allowed_merge_methods"] = ["rebase"]
+        self.double.rules = rules
+        self.double.rulesets = {42: {"id": 42, "name": "main", "enforcement": "active", "bypass_actors": []}}
+        merge = _git(self.root, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-p", "origin/main", "-m", "Merge main")
+        _git(self.root, "reset", "-q", "--hard", merge)
+        with self.assertRaises(ship.Refusal) as refused:
+            self.prepare()
+        self.assertEqual(refused.exception.workflow["blocker"]["code"], "policy_merge_method")
+        self.assertIn("allows only rebase", str(refused.exception))
+        self.assertIn("1 merge commit", str(refused.exception))
+        # Lead review: no shell recipe; one committed whatever the caller had staged.
+        self.assertNotIn("git reset", refused.exception.workflow["next_action"])
+        # Lane review of sd:12177: one commit alone is no way out while the policy squashes.
+        self.assertNotIn("or make the branch one commit", refused.exception.workflow["next_action"])
+        # Lane review of sd:12177: a rebase drops a merge commit's own edits; prepare's tree check
+        # protects only its own replay, so the refusal names the merge commit and gives no rebase step.
+        self.assertNotIn("rebase", refused.exception.workflow["next_action"].replace("\"rebase\"", ""))
+        # Lead review: `sd-db repo declare <path> policy` with no JSON only prints the policy.
+        self.assertIn("\"merge_method\": \"rebase\"", refused.exception.workflow["next_action"])
+        self.assertIn("policy '<that JSON>'", refused.exception.workflow["next_action"])
+        self.assertEqual(self.remote.pull_requests, {})
+
+    def test_a_rules_read_that_never_answers_leaves_the_early_check_to_merge(self):
+        """Lead review of sd:12177: the early read is advice. A request that fails before GitHub answers
+        (no status line, a timeout, bad JSON) raised out of prepare; it is now an unread answer, named on
+        stderr, and merge's own read decides."""
+        self.rebase_only(["rebase"])
+        merge = _git(self.root, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-p", "origin/main", "-m", "Merge main")
+        _git(self.root, "reset", "-q", "--hard", merge)
+        remote = sys.modules["sd_ship_remote"]
+        err = io.StringIO()
+        with patch.object(remote.GitHub, "rulesets_observed",
+                          side_effect=remote.Refusal("gh api returned no HTTP status line")), \
+                contextlib.redirect_stderr(err):
+            try:
+                self.prepare()
+            except ship.Refusal as refused:
+                self.assertNotIn("no HTTP status line", str(refused))
+        self.assertIn("rulesets were not read before the push: gh api returned no HTTP status line", err.getvalue())
+
+    def rebase_only(self, methods, linear=True) -> None:
+        rules = self.gating_rules() + ([{"type": "required_linear_history", "ruleset_id": 42}] if linear else [])
+        rules[1]["parameters"]["allowed_merge_methods"] = methods
+        self.double.rules = rules
+        self.double.rulesets = {42: {"id": 42, "name": "main", "enforcement": "active", "bypass_actors": []}}
+
+    def test_linear_history_refuses_a_merge_policy_whatever_the_methods_allow(self):
+        """sd:12997 review. A list naming merge does not lift required linear history."""
+        set_declaration(self.connection, str(self.operator), "policy", {"merge_method": "merge"})
+        self.rebase_only(["merge", "squash"])
+        with self.assertRaises(ship.Refusal) as refused:
+            self.prepare()
+        self.assertEqual(refused.exception.workflow["blocker"]["code"], "policy_merge_method")
+        self.assertIn("requires linear history", str(refused.exception))
+        self.assertEqual(self.remote.pull_requests, {})
 
     @staticmethod
     def gating_rules() -> list:
