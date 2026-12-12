@@ -701,6 +701,43 @@ class CorePolicyReadTests(Fixture):
             self.assertFalse(sd_lib.same_review_binding({**policy, "tools": start, "local": "y"},
                                                         {**policy, "tools": start}))
 
+    def test_the_lead_review_binding_covers_the_helpers_in_lib_sd_pack(self):
+        """sd:11310: the review code moved from bin/ to lib/sd_pack/, so `tools` names both trees. A change to
+        a verdict file there moves it; another helper does not; a binding from before the move, one tree,
+        does not compare and re-reviews."""
+        pack = self.tmp / "pack"
+        (pack / "bin").mkdir(parents=True)
+        (pack / "lib" / "sd_pack").mkdir(parents=True)
+        self.git(pack, "init", "-q")
+        (pack / "bin" / "sd-review").write_text("one\n")
+        for name in ("sd_lib.py", "sd_fleet.py"):
+            (pack / "lib" / "sd_pack" / name).write_text("one\n")
+
+        from tests.clean_env import clean_environment
+
+        def tools() -> str:
+            self.git(pack, "add", "-A")
+            self.git(pack, "-c", "user.name=t", "-c", "user.email=t@example.test", "commit", "-qm", "x",
+                     "--allow-empty")
+            with unittest.mock.patch.object(sd_lib, "__file__", str(pack / "lib" / "sd_pack" / "sd_lib.py")), \
+                    unittest.mock.patch.object(sd_lib, "repo_declaration", lambda *_: None):
+                binding = sd_lib.lead_review_binding(pack)
+            self.assertIsNotNone(binding)
+            return binding["tools"]
+
+        start = tools()
+        self.assertEqual(len(start.split()), 2, start)
+        bin_tree = subprocess.run(["git", "rev-parse", "HEAD:bin"], cwd=pack, check=True, capture_output=True,
+                                  text=True, env=clean_environment()).stdout.strip()
+        self.assertEqual(start.split()[0], bin_tree)
+        (pack / "lib" / "sd_pack" / "sd_fleet.py").write_text("two\n")
+        other = tools()
+        (pack / "lib" / "sd_pack" / "sd_lib.py").write_text("two\n")
+        review = tools()
+        self.assertEqual(sd_lib.review_code_moved(start, other, pack), [])
+        self.assertEqual(sd_lib.review_code_moved(start, review, pack), ["sd_lib.py"])
+        self.assertIsNone(sd_lib.review_code_moved(bin_tree, review, pack))
+
     def test_review_tool_changes_strict_says_the_request_replay_still_keeps_a_review(self):
         """Review of build/sd-2285: strict is the reading before sd:10928, where the sd:1397 replay keeps a
         review whose reviewers would be asked the same; the description must not promise more."""

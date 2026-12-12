@@ -146,15 +146,24 @@ def pack_file(name: str, bin_root: pathlib.Path | None = None) -> pathlib.Path:
 
 def review_code_moved(before: str, after: str, root: pathlib.Path | None = None) -> list[str] | None:
     """The review code (`sd_ship_bindings.VERDICT_FILES`: sd-review, its prompts, sd_lib) that differs
-    between two `HEAD:bin` trees, or None when git cannot compare them (sd:11252)."""
+    between two `tools` bindings, or None when git cannot compare them (sd:11252).
+
+    A binding names the `HEAD:bin` tree, then the `HEAD:lib/sd_pack` tree (sd:11310); one from before
+    that move names one tree and compares with none."""
     if before == after:
         return []
-    changed = git_output(["diff", "--name-only", "--no-renames", before, after], root or BIN_ROOT)
-    if changed is None:
+    olds, news = before.split(), after.split()
+    if len(olds) != len(news):
         return None
+    names: list[str] = []
+    for old, new in zip(olds, news, strict=True):
+        changed = git_output(["diff", "--name-only", "--no-renames", old, new], root or BIN_ROOT) if old != new else ""
+        if changed is None:
+            return None
+        names += changed.splitlines()
     import sd_ship_bindings  # it imports this module
 
-    return sorted(name for name in changed.splitlines() if name in sd_ship_bindings.VERDICT_FILES)
+    return sorted(name for name in names if name in sd_ship_bindings.VERDICT_FILES)
 
 
 def review_binding_moved(reviewed: dict, current: dict | None) -> list[str]:
@@ -189,11 +198,13 @@ def same_review_binding(stored: object, current: object) -> bool:
 def lead_review_binding(root: pathlib.Path) -> dict | None:
     """What a recorded lead review is bound to, or None when a part does not read (sd:5988).
 
-    This pack's committed `bin/` tree and `root`'s review policy. Lane prepare
+    This pack's committed `bin/` and `lib/sd_pack/` trees, where the review
+    code lives since sd:11310, and `root`'s review policy. Lane prepare
     reviews in full when its own differs, so any committed change to the
     tools counts: the conservative reading.
     """
-    tools = git_output(["rev-parse", "HEAD:bin"], pathlib.Path(__file__).resolve().parent)
+    trees = git_output(["rev-parse", "HEAD:bin", "HEAD:lib/sd_pack"], pathlib.Path(__file__).resolve().parent)
+    tools = " ".join(trees.split()) if trees else None
     try:
         declaration = repo_declaration(root, "review")
     except DatabaseUnreadable:

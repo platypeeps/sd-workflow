@@ -848,7 +848,7 @@ class Claim(Case):
         docs = [self.low(f"Edit docs/page{n}.md") for n in range(2)]
         for text in ("Fix home.js", "Edit build_run.py", "Edit build.py", "Fix static/home.js",
                      "Fix v2/static/home.js", "Edit sd_db/build_run.py", "Edit sd_db/retention.py",
-                     "Edit sd_lane.py"):
+                     "Edit sd_lane.py", "Edit bin/sd_lane.py", "Edit lib/sd_pack/sd_lane_watch.py"):
             with self.subTest(text=text):
                 self.assertEqual(build.bundled(self.db, [self.low(text), *docs]), 1)
         for text in ("Edit lib/other/build.py", "Edit other/home.js", "Edit rebuild.py", "Edit static/home.css"):
