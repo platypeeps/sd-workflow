@@ -1442,7 +1442,8 @@ def check_contribution(tree: pathlib.Path, queue: Queue, item: int, body: str, h
 
 
 def check_convention(worktree: pathlib.Path, title: str, base: str, head: str, environ: dict[str, str],
-                     skip: Collection[str], *, queue: Queue | None = None, items: tuple[int, ...] = ()) -> None:
+                     skip: Collection[str], *, queue: Queue | None = None, items: tuple[int, ...] = (),
+                     quote: bool = True) -> None:
     """Refuse a title or branch commit the repository's declared `commit_convention` refuses (sd:6715).
 
     The title is the squash subject: an alias type in it passes, since
@@ -1453,6 +1454,8 @@ def check_convention(worktree: pathlib.Path, title: str, base: str, head: str, e
     the author's, so it is exempt. No declaration checks nothing here.
     A required `{jira}` trailer names one of `items`' Jira keys, else their
     project, and `{author}` the commit's own git author (sd:11436).
+    `quote=False` names each commit by its sha and the rule it broke, no text of it (sd:13357): the
+    build preflight's answer is stored and sent to the builder.
     """
     try:
         declared = sd_lib.repo_declaration(worktree, "policy", environ)
@@ -1472,7 +1475,7 @@ def check_convention(worktree: pathlib.Path, title: str, base: str, head: str, e
         jira = on_hub(queue, lambda connection: policy.trailer_placeholders(connection, items, [])["jira"], write=False)
     broke = []
     try:
-        policy.check_message(title, {**convention, "body": "optional", "footer": None, "trailers": []})
+        policy.check_message(title, {**convention, "body": "optional", "footer": None, "trailers": []}, quote=quote)
     except policy.ConventionRefused as error:
         broke.append(f"the title: {error}")
     for sha, message in branch_commits(worktree, base, head, skip):
@@ -1483,12 +1486,14 @@ def check_convention(worktree: pathlib.Path, title: str, base: str, head: str, e
             raise LaneError(f"Cannot read the author of {sha[:12]}, which a sign-off must name; nothing was "
                             "queued or pushed.", code=PUBLISH_UNKNOWN)
         try:
-            subject = policy.check_message(message, convention, {"jira": jira, "author": [author]}).split("\n", 1)[0]
+            subject = policy.check_message(message, convention, {"jira": jira, "author": [author]},
+                                           quote=quote).split("\n", 1)[0]
         except policy.ConventionRefused as error:
             broke.append(f"commit {sha[:12]}: {error}")
             continue
         if subject != message.split("\n", 1)[0]:
-            broke.append(f"commit {sha[:12]}: reword its subject to {subject!r}")
+            broke.append(f"commit {sha[:12]}: reword its subject to {subject!r}" if quote else
+                         f"commit {sha[:12]}: reword its subject's type to {subject.split(':')[0].split('(')[0]}")
     if broke:
         raise LaneError("the repository's commit convention refuses " + "; ".join(broke) + "; nothing was queued",
                         code="commit_convention")

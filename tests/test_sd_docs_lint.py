@@ -766,6 +766,23 @@ class PullRequestPrivacyTests(LintFixture):
             self.assertIn("exit 0", said)
             self.assertNotIn("enqueue", said)
 
+    def test_red_a_convention_refusal_names_no_commit_text(self) -> None:
+        """Review of sd:13357: the preflight's answer goes to the workflow database and the builder prompt,
+        so a convention refusal quoted a commit's subject, its reworded subject and its author. Each
+        commit is named by its sha and the rule it broke, never by its text."""
+        signed = {"commit_convention": {"types": ["fix"], "trailers": ["Signed-off-by: {author}"]}}
+        alias = {"commit_convention": {"types": ["fix", "doc"], "aliases": {"docs": "doc"}}}
+        for policy, commit in ((alias, "not conventional secret-token-1"), (alias, "docs: words secret-token-1"),
+                               (signed, "fix: work\n\nWhy secret-token-1.\n\nSigned-off-by: x <x@example.test>")):
+            with self.subTest(commit=commit.split("\n")[0]):
+                self.setUp()
+                with mock.patch.object(lint.sd_lib, "repo_declaration", return_value=policy):
+                    said = self.enqueue_lint("fix: work\n", commit=commit)
+                self.assertIn("exit 1", said)
+                self.assertRegex(said, r"commit [0-9a-f]{12}: ")
+                self.assertNotIn("secret-token-1", said)
+                self.assertNotIn("operator@example.test", said)
+
     def test_red_an_unreadable_title_file_is_an_argument_error(self) -> None:
         with in_directory(self.repo), contextlib.redirect_stderr(io.StringIO()) as said:
             self.assertEqual(lint.main(["--body-only", "--pr-body", str(self.repo / "none.md"),

@@ -497,7 +497,8 @@ def cla_passed(runs: list, statuses: list, head: str) -> bool:
     return any(entry.get("state") == "success" and entry.get("sha", head) == head for entry in newest.values())
 
 
-def _body_problems(lines: list[str], convention: dict, values: dict | None = None) -> list[str]:
+def _body_problems(lines: list[str], convention: dict, values: dict | None = None, *,
+                   quote: bool = True) -> list[str]:
     """Each body line over `line_max` outside a fence or a bare URL, the footer and the required body."""
     broke, fenced = [], False
     for number, line in enumerate(lines[1:], 2):
@@ -513,7 +514,7 @@ def _body_problems(lines: list[str], convention: dict, values: dict | None = Non
     if footer and not any(line is not None and re.search(footer, line) for line in last):
         broke.append(f"no footer line matches {footer}")
     trailers = git_trailers(lines)
-    broke += _trailer_and_attribution_problems(lines, trailers, convention, values)
+    broke += _trailer_and_attribution_problems(lines, trailers, convention, values, quote=quote)
     block = (bool(trailers) and bool(convention.get("trailers"))) or any(
         line is not None and footer and re.search(footer, line) for line in last)
     if convention["body"] == "required" and not (paragraphs[:-1] if block else paragraphs):
@@ -562,12 +563,12 @@ def unfold(lines: list) -> list[tuple]:
 
 
 def _trailer_and_attribution_problems(lines: list[str], trailers: list[str], convention: dict,
-                                      values: dict | None = None) -> list[str]:
-    """Each `trailers` template the trailer block lacks, `values` filled in, and each attribution line
-    `attribution: none` refuses."""
+                                      values: dict | None = None, *, quote: bool = True) -> list[str]:
+    """Each `trailers` template the trailer block lacks, `values` filled in unless `quote` is False, and each
+    attribution line `attribution: none` refuses."""
     def wanted(template: str) -> str:
         named = [f"{name}: {', '.join((values or {})[name])}"
-                 for name in re.findall(r"\{([a-z]+)\}", template) if (values or {}).get(name)]
+                 for name in re.findall(r"\{([a-z]+)\}", template) if quote and (values or {}).get(name)]
         return template + (f" ({'; '.join(named)})" if named else "")
     broke = [f"no trailer matches {wanted(template)} in the trailer block" for template in convention.get("trailers") or []
              if not any(re.match(_trailer_pattern(template, values), line) for line in trailers)]
@@ -670,19 +671,21 @@ def footer_last(body: str, convention: dict) -> str:
     return "\n\n".join([*kept, "\n".join(block + moved)]) + "\n"
 
 
-def check_message(message: str, convention: dict | None, values: dict | None = None) -> str:
+def check_message(message: str, convention: dict | None, values: dict | None = None, *, quote: bool = True) -> str:
     """`message` as the commit step commits it, or `ConventionRefused` naming every rule it broke.
 
     An alias type is rewritten first (`docs:` to `doc:`), then the whole message is checked, so a rewrite that
     still breaks a rule refuses before `git commit` runs and nothing is left to undo (design § Failure table).
     `values` names what a required trailer's placeholders must say (`trailer_placeholders`, sd:11436).
+    `quote=False` names no text from the message or `values`, for an answer stored or sent on (sd:13357).
     """
     convention = {**DEFAULTS["commit_convention"], **(convention or {})}
     lines = message.rstrip("\n").split("\n")
     subject = SUBJECT.match(lines[0]) if lines else None
     broke = []
     if subject is None:
-        broke.append(f"the subject {lines[0]!r} is not a Conventional Commit, type: text")
+        broke.append(f"the subject {lines[0]!r} is not a Conventional Commit, type: text" if quote else
+                     "the subject is not a Conventional Commit, type: text")
     else:
         kind = convention.get("aliases", {}).get(subject["type"], subject["type"])
         lines[0] = kind + subject["rest"]
@@ -690,7 +693,7 @@ def check_message(message: str, convention: dict | None, values: dict | None = N
             broke.append(f"type {kind!r} is not one of {', '.join(convention['types'])}")
     if len(lines[0]) > convention["title_max"]:
         broke.append(f"the subject is {len(lines[0])} characters, over {convention['title_max']}")
-    broke += _body_problems(lines, convention, values)
+    broke += _body_problems(lines, convention, values, quote=quote)
     if broke:
         raise ConventionRefused("; ".join(broke))
     return "\n".join(lines) + "\n"

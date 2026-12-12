@@ -597,11 +597,12 @@ def enqueue_refusals(worktree: Path, base: str, head: str, title: str, body: str
         found.append(str(error))
     else:
         # The line checks, then the repository's declared commit convention, each as enqueue applies it
-        # (sd:13357); one refusal hides neither.
+        # (sd:13357); one refusal hides neither. The answer is stored and sent to the builder, so the
+        # convention names no commit text (review of sd:13357).
         # ponytail: no item is known here, so a `{jira}` trailer is checked by its shape, not the item's key.
         for check in (lambda: sd_lane.check_lines(worktree, title, body, branch, head, skip),
                       lambda: sd_lane.check_convention(worktree, title, branch, head, environ or dict(os.environ),
-                                                       skip)):
+                                                       skip, quote=False)):
             try:
                 check()
             except sd_lane.LaneError as error:
