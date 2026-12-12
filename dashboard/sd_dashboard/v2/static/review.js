@@ -438,7 +438,7 @@
     return window.shell.fileCapture({ kind, title, item, priority, repo });
   };
 
-  // The batch's labels as the JSONL sd-db review export writes, saved by the browser; the key never leaves its file.
+  // The batch's labels as the JSONL sd db review export writes, saved by the browser; the key never leaves its file.
   async function download(item) {
     try {
       const out = await window.shell.getJSON(`/api/review/${item}/export`);

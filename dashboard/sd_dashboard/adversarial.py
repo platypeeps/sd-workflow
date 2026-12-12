@@ -349,7 +349,7 @@ def _resolve_repo(connection, target) -> dict:
         raise ValueError("A repo review names a registered repository by its key or path.")
     checkout = _registered(connection, target)
     if checkout is None:
-        raise workflow.WorkflowError(f"{target} is not a registered repository (see sd-db repo list)")
+        raise workflow.WorkflowError(f"{target} is not a registered repository (see sd db repo list)")
     if not checkout.is_dir():
         raise workflow.WorkflowError(f"{target} is not a directory on this machine")
     return {"checkout": checkout, "repo": checkout, "label": checkout.name, "item": None, "input": None,
@@ -371,7 +371,7 @@ def _resolve_change(connection, target, base, item, body) -> dict:
     main = Path(common).parent if Path(common).name == ".git" else None
     repo = _registered(connection, main) if main else None
     if repo is None:
-        raise workflow.WorkflowError(f"{target} is not a checkout of a registered repository (see sd-db repo list)")
+        raise workflow.WorkflowError(f"{target} is not a checkout of a registered repository (see sd db repo list)")
     if base is not None and (not isinstance(base, str) or not REF.fullmatch(base) or base.startswith("-")):
         raise ValueError("A base is a git ref: letters, digits and . _ / -.")
     head = _git(Path(checkout), "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
@@ -490,7 +490,7 @@ def _resolve_source(connection, target, source) -> dict:
     checkout = Path(found["checkout"])
     repo = _registered(connection, checkout)
     if repo is None:
-        raise workflow.WorkflowError(f"{target} is not a registered repository (see sd-db repo list), and a brief is "
+        raise workflow.WorkflowError(f"{target} is not a registered repository (see sd db repo list), and a brief is "
                                      f"filed in one")
     mapped = found.get("claims")
     citing = [claim for claim in (mapped or {}).get("rows", []) if source in claim.get("keys", [])]

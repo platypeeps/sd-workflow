@@ -217,7 +217,7 @@ class Counts(unittest.TestCase):
 
     def test_status_prints_each_shape_for_a_store_named_by_path_and_writes_nothing(self):
         before = self.path.read_bytes()
-        result = subprocess.run([sys.executable, str(support.PACK / "bin" / "sd-db"), "status", str(self.path)],
+        result = subprocess.run([sys.executable, str(support.PACK / "bin" / "sd"), "db", "status", str(self.path)],
                                 capture_output=True, text=True, timeout=120,
                                 env={**os.environ, "HOME": str(self.home / "elsewhere")})
         self.assertEqual(result.returncode, 0, result.stderr)

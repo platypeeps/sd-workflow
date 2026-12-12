@@ -639,7 +639,7 @@ def own_checks(worktree: Path) -> list[list[str]]:
 def push_failures(connection: Any, environ: dict[str, str] | None = None) -> list[str]:
     """Push each lane entry or build run that failed or blocked, once, on ntfy (pack sd:6946); the keys sent.
 
-    The send goes through `SD_NOTIFY` or `notify` on PATH, as `sd-db
+    The send goes through `SD_NOTIFY` or `notify` on PATH, as `sd db
     backup` reports a failure. A key is recorded only once its send
     landed, so a failed send is tried again next tick. Success pushes
     nothing. Only the hub pushes, every host's failures: a satellite's tick

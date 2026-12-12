@@ -276,7 +276,7 @@ class TheSweepSettings(BrowserSession):
 
 class TheOwnerPresets(BrowserSession):
     """sd:11412, ruling note #98662: Settings lists each owner preset row as a Dashboard field, and an edit writes it
-    through the policy reader's own check, as `sd-db repo declare owner:LOGIN policy` does."""
+    through the policy reader's own check, as `sd db repo declare owner:LOGIN policy` does."""
 
     KEY = "policy.owner.example_org"
     PRESET = '{"commit_convention": {"types": ["feat", "fix", "doc"]}}'

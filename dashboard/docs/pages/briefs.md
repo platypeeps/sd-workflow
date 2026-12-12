@@ -30,7 +30,7 @@ the hub's brief routines rewrite both, and a topic without one says so. A topic 
 Add topic (`topic.add`, sd:6703) files a candidate row with `sd store add sdw.topic`; Remove (`topic.remove`) moves
 a topic to retired, which the brief routines skip (they read `--status active`), and keeps its Memory and Sources;
 Restore (`topic.restore`) moves a retired topic back to candidate; Delete (`topic.delete`) removes its row through
-`sd-db item remove`.
+`sd db item remove`.
 Last signal and the days in range come from each brief's `signal_topics`, which pack sd:5798 copies into its
 record. Until then no brief records them, and the view says signal is not recorded, never quiet; a range with any
 brief that records none counts no topic as quiet. A failed brief read shows signal as not read, and a failed topic

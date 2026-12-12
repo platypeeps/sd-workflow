@@ -107,7 +107,7 @@ Every change to `main` requires a pull request.
 Branch protection on `main` requires a pull request, the strict `sd/local-gate` check, and enforce_admins.
 It requires no approving review, because the sole maintainer cannot approve their own pull request.
 The pack's `status` declaration on its repo row records that accepted `reviews` gap, its reason, and the condition that ends it.
-Read it with `sd-db repo declare <checkout> status`.
+Read it with `sd db repo declare <checkout> status`.
 Run `bin/sd-status` to inspect live protection.
 
 Use the pack's ship workflow for publication, review and merge.

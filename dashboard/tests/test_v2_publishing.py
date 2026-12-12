@@ -970,7 +970,7 @@ esac
         self.assertFalse([tool for tool in allowed if not tool.startswith(("Bash(", "Edit("))
                           and any(word in tool for word in ("delete", "move", "share", "permission", "trash"))])
         self.assertEqual([tool for tool in allowed if tool.startswith("Bash(")],
-                         [f"Bash({publish_drain_bin('sd-db')} repo channels *)", f"Bash({publish_drain_kit()} delivered *)"])
+                         [f"Bash({publish_drain_bin('sd')} db repo channels *)", f"Bash({publish_drain_kit()} delivered *)"])
         prompt = (self.base / "prompt").read_text(encoding="utf-8")
         self.assertIn("publication-contract.md", prompt)
         self.assertIn(str(self.queue / "lab.plan.notion.json"), prompt)

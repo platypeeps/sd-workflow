@@ -127,7 +127,7 @@ class OpenPrSweep(unittest.TestCase):
         keyed = [command for command in prescribed_commands(self.text())
                  if re.search(r"(build|retry|note|show) N\b|--item\b", command)]
         self.assertEqual(keyed, [])
-        self.assertEqual(self.kinds(), {"lane list"})
+        self.assertEqual(self.kinds(), {"lane list", "db repo list"})
 
     def test_sweep_derives_no_item_from_a_proxy(self):
         text = self.text()
@@ -191,7 +191,7 @@ class KissAudit(unittest.TestCase):
     def test_the_audit_reads_managed_repos_and_changes_nothing_else(self):
         text = reference("sd-next", "kiss-audit.md")
         self.assertTrue(text.startswith("# "))
-        self.assertIn("sd-db repo list", text)
+        self.assertIn("sd db repo list", text)
         self.assertIn("Change nothing else", text)
         self.assertIn("10 question notes", text)
         self.assertNotRegex(text, r"~/|/(Users|Volumes)/|sd-workflow|repos/system")
@@ -216,7 +216,7 @@ class KissAuditFriction(unittest.TestCase):
     """sd:12856: the weekly audit reads the window's review friction, read-only, hub only."""
 
     READS = ("sd store items ", "sd note list ", "sd task show ", "sd builds list ", "sd today",
-             "sd-ship -C <checkout> lane list")
+             "sd-ship -C <checkout> lane list", "sd db fence")
 
     def section(self) -> str:
         text = reference("sd-next", "kiss-audit.md")
@@ -260,7 +260,7 @@ class KissAuditFriction(unittest.TestCase):
 
     def test_it_runs_on_the_hub_and_reads_the_audits_window(self):
         section = self.section()
-        self.assertIn("where `sd-db fence` exits 0", section)
+        self.assertIn("where `sd db fence` exits 0", section)
         self.assertEqual([c for c in prescribed_commands(section) if "--since" in c], [])
         self.assertIn("Keep only the notes dated inside the window", section)
         self.assertIn("skip steps 1, 3, 3a and 4", reference("sd-next", "kiss-audit.md"))
@@ -286,7 +286,7 @@ class KissAuditRuns(unittest.TestCase):
         scratch = tempfile.TemporaryDirectory()
         self.addCleanup(scratch.cleanup)
         self.home = Path(scratch.name)
-        self.assertEqual(self.tool("sd-db", "init").returncode, 0)
+        self.assertEqual(self.tool("sd", "db", "init").returncode, 0)
 
     def tool(self, *words: str) -> subprocess.CompletedProcess:
         return subprocess.run([sys.executable, str(ROOT / "bin" / words[0]), *words[1:]], capture_output=True,
@@ -528,7 +528,7 @@ class KissAuditRuns(unittest.TestCase):
         self.assertIn("The walk closes no grill without the mark, so an unfinished one stays open", opening)
         # Lane review of sd:11199: a run that stopped after the mark left an answered grill open.
         self.assertIn("when no question note on it is open, close it as step 5's last line says", opening)
-        # Lane review of sd:11199: `sd-db repo list` prints `~/`-relative paths, and a quoted `~` is literal.
+        # Lane review of sd:11199: `sd db repo list` prints `~/`-relative paths, and a quoted `~` is literal.
         self.assertIn("with a leading tilde written out as the home folder's absolute path", text)
         self.assertIn("When that item is not done and holds no `grill seeded` note, seed it as step 5 says", opening)
         seed = text.split("## 5. Seed the questions", 1)[1]
@@ -1105,6 +1105,12 @@ class PrescribedCommandsMatchTheCli(unittest.TestCase):
                     seen += 1
                     answer = self.help(tool, verbs)
                     self.assertEqual(answer.returncode, 0, answer.stderr[-300:])
+                    if [tool, *verbs[:1]] == ["sd", "db"]:
+                        # `sd db VERB --help` prints the verbs' own usage, which names each verb
+                        # but no verb's flags (sd:11278).
+                        self.assertIn("Usage: sd db <verb>", answer.stderr)
+                        self.assertRegex(answer.stderr, rf"(?<![\w-]){re.escape(verbs[1])}(?![\w-])")
+                        continue
                     self.assertIn(" ".join([tool, *verbs]), answer.stdout.split("\n\n")[0].replace("\n", " "))
                     for flag in flags:
                         self.assertRegex(answer.stdout, rf"(?<![\w-]){re.escape(flag)}(?![\w-])")
@@ -1185,7 +1191,7 @@ class LastRunLookup(unittest.TestCase):
         scratch = tempfile.TemporaryDirectory()
         cls.addClassCleanup(scratch.cleanup)
         cls.home = Path(scratch.name)
-        cls.run_tool("sd-db", "init")
+        cls.run_tool("sd", "db", "init")
 
     @classmethod
     def run_tool(cls, tool: str, *words: str) -> subprocess.CompletedProcess:

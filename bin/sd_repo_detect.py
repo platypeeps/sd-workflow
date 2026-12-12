@@ -2,7 +2,7 @@
 
 Design: docs/work/2026-11-30-org-contribution-profiles/design.md, Approach 3. It reads the commitlint config,
 `Jenkinsfile`, the DCO config, the PR template, `CODEOWNERS` and `CONTRIBUTING.md`, and writes nothing: the
-operator applies a proposal with `sd-db repo declare PATH policy JSON`. A file it cannot read, or one it reads
+operator applies a proposal with `sd db repo declare PATH policy JSON`. A file it cannot read, or one it reads
 but cannot place, is named in a note and proposes nothing (design § Failure table, row Detect).
 """
 

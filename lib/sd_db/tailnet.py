@@ -1,7 +1,7 @@
 """This Tailscale node and its TCP peers, as the local daemon names them.
 
 Step 7 of `docs/work/2026-09-22-run-the-framework-from-a-second-machine/`.
-Two listeners admit a tailnet peer: `sd-db serve` without `--loopback`,
+Two listeners admit a tailnet peer: `sd db serve` without `--loopback`,
 and the dashboard's direct listener on 8768. Both read the rules here, so a
 change to one is a change to both:
 
@@ -40,7 +40,7 @@ TIMEOUT = 10.0
 #: but reads this node offline. A control-plane blip of a few seconds
 #: failed a lane merge, a prepare and an hourly backup that passed minutes
 #: later (pack sd:7281). Five seconds in all, well under the 120 s bound
-#: machine-setup gives `sd-db fence`; a node still offline then raises.
+#: machine-setup gives `sd db fence`; a node still offline then raises.
 ONLINE_PAUSES = (0.5, 1.0, 1.5, 2.0)
 
 

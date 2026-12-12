@@ -464,7 +464,7 @@ def _months(today) -> list[str]:
 
 
 def _spend_months(connection, now, months):
-    """Dollars by bill for each month, one `usage.read` a month, as `sd-db usage --month` reads it.
+    """Dollars by bill for each month, one `usage.read` a month, as `sd db usage --month` reads it.
 
     `unbilled` and `spent` are the read's own: the dollars on rows naming no listed bill, and every bill's with them
     (pack sd:7219). `rows` is whether the month has a run or bound row: a bill's burn point or `unbilled`, both the

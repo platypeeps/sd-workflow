@@ -281,7 +281,7 @@ class TheRealLibrary(unittest.TestCase):
         self.assertEqual(sd_db("init").returncode, 0)
         listed = sd_db("repo", "list")
         self.assertEqual((listed.returncode, listed.stdout),
-                         (1, "sd-db: the `repo` table is empty; run `bin/sd-db repo seed`\n"))
+                         (1, "sd-db: the `repo` table is empty; run `bin/sd db repo seed`\n"))
         shimmed = sd_db("repo", "list", entry=(SHIM,))
         self.assertEqual((shimmed.returncode, shimmed.stdout, shimmed.stderr),
                          (listed.returncode, listed.stdout, listed.stderr))

@@ -243,7 +243,7 @@
       run: o => window.commands.runAction(o, 'watch.restore', { item: o.item }).then(said => reader.reread().then(() => said)) },
     { id: 'watch.delete', on: 'watch', label: 'Delete', does: 'Deletes the watch\'s row for good, with its profile and Sources.', key: 'x', risk: 'confirm', executes: true,
       consequence: o => `This deletes ${o.title} (#${o.item}) for good: its profile, its Sources and its notes are lost. A backup and a removal record are made first. Remove keeps them.`,
-      cli: o => `sd-db item remove ${o.item} --who dashboard --reason ${shq(`Deleted on the dashboard: sdw.market ${o.title}`)}`, sends: o => `POST /api/actions/run {action: watch.delete, item: ${o.item}}`,
+      cli: o => `sd db item remove ${o.item} --who dashboard --reason ${shq(`Deleted on the dashboard: sdw.market ${o.title}`)}`, sends: o => `POST /api/actions/run {action: watch.delete, item: ${o.item}}`,
       // sd:11372: on the profile a deleted row is gone, so the page goes back to the list rather than reread it. A
       // refused Delete (exit not 0) keeps the row: the page stays and rereads, its output in Details.
       run: o => window.commands.runAction(o, 'watch.delete', { item: o.item }).then(said => {

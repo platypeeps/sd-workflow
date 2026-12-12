@@ -68,7 +68,7 @@ from sd_db.writes import (
 from . import support
 
 PACKAGE_ROOT = support.LIB
-ENTRYPOINT = support.SD_DB
+ENTRYPOINT = support.SD
 
 NOW = datetime(2026, 9, 12, 2, 10, tzinfo=UTC)
 
@@ -307,7 +307,7 @@ class TheRefusal(PruneCase):
         environment = stubs.environment(base=dict(os.environ))
         environment.update({"HOME": str(self.home), "PYTHON": sys.executable})
         environment.pop("SD_NOTIFY", None)
-        completed = subprocess.run([sys.executable, str(ENTRYPOINT), "backup"], capture_output=True, text=True,
+        completed = subprocess.run([sys.executable, str(ENTRYPOINT), "db", "backup"], capture_output=True, text=True,
                                    input="", env=environment, check=False)
         self.assertEqual(completed.returncode, 1, completed.stdout + completed.stderr)
         self.assertNotIn("pruned:", completed.stdout + completed.stderr)
@@ -321,7 +321,7 @@ class TheJob(PruneCase):
         shutil.copy2(stubs.bin / "local-notify", stubs.bin / "notify")
         environment = stubs.environment(base=dict(os.environ))
         environment.update({"HOME": str(self.home), "PYTHON": sys.executable})
-        completed = subprocess.run([sys.executable, str(ENTRYPOINT), "backup"], capture_output=True, text=True,
+        completed = subprocess.run([sys.executable, str(ENTRYPOINT), "db", "backup"], capture_output=True, text=True,
                                    input="", env=environment, check=False)
         self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
         self.assertIn("pruned: 0 exec output(s) expired, 2 stale heartbeat row(s) removed, "
@@ -574,7 +574,7 @@ class AnUnreadableReport(PruneCase):
         snapshot = self.backup()
         pruned = prune(self.db, snapshot, now=NOW)
         row = self.db.execute("SELECT * FROM item WHERE id=?", (pruned.report,)).fetchone()
-        text = (f"sd-db prune after backup {snapshot.directory.name} ({snapshot.run_id}): 0 exec output(s) expired, "
+        text = (f"sd db prune after backup {snapshot.directory.name} ({snapshot.run_id}): 0 exec output(s) expired, "
                 f"0 stale heartbeat row(s) removed, 0 superseded checkpoint row(s) removed, 1 clean report(s) settled, 0 untouched item(s) parked, 0 old build log file(s) removed, 0 old runner journal file(s) rewritten; "
                 f"cost rows and exec notes are never pruned.\n")
         stamp = NOW.isoformat(timespec="seconds")

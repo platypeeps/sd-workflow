@@ -1,7 +1,7 @@
 """`sd db`: the workflow database's verbs, run from this checkout's `lib/` (sd:3285, sd:11278).
 
 The pack owns `sd_db` (sd:3278), so its verbs run from here, with the
-arguments and exit codes the old `bin/sd-db` took. That entrypoint is now a
+arguments and exit codes its old entrypoint took. That entrypoint is now a
 shim that runs `sd db` until every caller moves (sd:11278).
 
 Every verb takes its library from `sd_lib.import_sd_db`, which reads `lib/`

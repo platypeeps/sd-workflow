@@ -864,7 +864,7 @@ class TheHubRequests(TodayCase):
         self.request()
         self.state = "elsewhere"
         self.assertEqual(self.listed(), [])
-        # `sd-db fence`'s first answer: a home with `hub.json` is a satellite, whatever the setting says.
+        # `sd db fence`'s first answer: a home with `hub.json` is a satellite, whatever the setting says.
         self.state = "holder"
         with mock.patch.object(hub, "read", return_value=hub.Hub("hub.example.test", 8765, Path("hub.json"))):
             self.assertEqual(self.listed(), [])

@@ -134,7 +134,7 @@ def document(connection: sqlite3.Connection) -> dict:
     except sqlite3.OperationalError as failure:
         reason = str(failure) or "the issues could not be read"
         if "no such column: reason" in reason:
-            reason += "; run sd-db migrate"
+            reason += "; run sd db migrate"
         return {"issues": [], "issues_error": reason}
     except (SdDbError, sqlite3.Error) as failure:
         return {"issues": [], "issues_error": str(failure) or "the issues could not be read"}

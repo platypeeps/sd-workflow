@@ -252,7 +252,7 @@ class TheLaneHost(StubCase):
 
 
 class TheServer(StubCase):
-    """`sd-db serve` without `--loopback` at start; `--loopback` leaves the machine for nobody."""
+    """`sd db serve` without `--loopback` at start; `--loopback` leaves the machine for nobody."""
 
     def run_serve(self, *arguments) -> subprocess.CompletedProcess:
         home = self.root / "home"
@@ -670,7 +670,7 @@ class TheLiveServer(StubCase):
 
 
 class TheVerb(StubCase):
-    """`sd-db fence`: what shell callers outside the library read (hub-pin, the NAS copy)."""
+    """`sd db fence`: what shell callers outside the library read (hub-pin, the NAS copy)."""
 
     def fence(self) -> subprocess.CompletedProcess:
         home = self.root / "home"
@@ -786,7 +786,7 @@ class TheBlip(unittest.TestCase):
         self.assertEqual(len(reads.argv), len(tailnet.ONLINE_PAUSES) + 1)
 
     def test_the_window_stays_well_under_the_fence_callers_bound(self):
-        """machine-setup bounds `sd-db fence` at 120 s; each read may take `TIMEOUT` too."""
+        """machine-setup bounds `sd db fence` at 120 s; each read may take `TIMEOUT` too."""
         pauses = tailnet.ONLINE_PAUSES
         self.assertTrue(pauses and all(pause > 0 for pause in pauses), pauses)
         self.assertLessEqual(sum(pauses), 5.0)

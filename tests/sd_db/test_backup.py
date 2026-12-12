@@ -50,7 +50,7 @@ from sd_db.writes import record_state, unresolved_state
 from . import support
 
 PACKAGE_ROOT = support.LIB
-ENTRYPOINT = support.SD_DB
+ENTRYPOINT = support.SD
 
 #: The module, not `sd_db.backup` the re-exported function: two tests patch
 #: names inside it.
@@ -1027,7 +1027,7 @@ class TheDatabaseWaitingForMigrate(BackupCase):
     def test_the_job_reports_the_read_only_copy_and_exits_zero_without_a_prune(self):
         self.older()
         environment = dict(os.environ, HOME=str(self.home), PYTHON=sys.executable)
-        completed = subprocess.run([sys.executable, str(ENTRYPOINT), "backup"], capture_output=True, text=True,
+        completed = subprocess.run([sys.executable, str(ENTRYPOINT), "db", "backup"], capture_output=True, text=True,
                                    input="", env=environment, check=False)
         self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
         self.assertIn("taken read-only before `migrate`", completed.stdout)
@@ -1042,7 +1042,7 @@ class TheDatabaseWaitingForMigrate(BackupCase):
         older = [run(home=self.home, when=first + timedelta(days=day)) for day in range(3)]
         self.older()
         environment = dict(os.environ, HOME=str(self.home), PYTHON=sys.executable)
-        completed = subprocess.run([sys.executable, str(ENTRYPOINT), "backup", "--keep", "1"], capture_output=True,
+        completed = subprocess.run([sys.executable, str(ENTRYPOINT), "db", "backup", "--keep", "1"], capture_output=True,
                                    text=True, input="", env=environment, check=False)
         self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
         self.assertEqual([snapshot.directory.exists() for snapshot in older], [False, False, True])
@@ -1050,14 +1050,14 @@ class TheDatabaseWaitingForMigrate(BackupCase):
 
 
 class MigrateNeedsABackupOfThisStore(BackupCase):
-    """sd:3507: `sd-db migrate` refuses unless the newest snapshot under the
+    """sd:3507: `sd db migrate` refuses unless the newest snapshot under the
     backup root verifies and is this store: its schema version and its row
     counts. A database waiting for `migrate` refuses every library write, so
     equal counts mean the snapshot holds every row the migration rewrites."""
 
     def migrate(self, expect):
         environment = dict(os.environ, HOME=str(self.home), PYTHON=sys.executable)
-        completed = subprocess.run([sys.executable, str(ENTRYPOINT), "migrate"], capture_output=True, text=True,
+        completed = subprocess.run([sys.executable, str(ENTRYPOINT), "db", "migrate"], capture_output=True, text=True,
                                    input="", env=environment, check=False)
         self.assertEqual(completed.returncode, expect, completed.stdout + completed.stderr)
         return completed
@@ -1073,7 +1073,7 @@ class MigrateNeedsABackupOfThisStore(BackupCase):
         one_migration_back(self.database)
         completed = self.migrate(1)
         self.assertIn(f"no backup under {backup_root(self.home)}", completed.stderr)
-        self.assertIn("bin/sd-db backup", completed.stderr)
+        self.assertIn("bin/sd db backup", completed.stderr)
         self.assertIn("SD_DB_BACKUP_ROOT", completed.stderr)
         self.assertEqual(self.version(), SCHEMA_VERSION - 1)
 
@@ -1342,7 +1342,7 @@ class JobRun(BackupCase):
         if notify is not None:
             environment["SD_NOTIFY"] = str(notify)
         completed = subprocess.run(
-            [sys.executable, str(ENTRYPOINT), "backup", *argv], capture_output=True, text=True,
+            [sys.executable, str(ENTRYPOINT), "db", "backup", *argv], capture_output=True, text=True,
             input="", env=environment, check=False
         )
         self.assertEqual(completed.returncode, expect, completed.stdout + completed.stderr)

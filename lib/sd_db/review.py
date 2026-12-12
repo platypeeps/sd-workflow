@@ -828,7 +828,7 @@ def from_kev(text: str, *, batch: str, mode: str, source: str) -> dict:
     context = {"purpose": f"Label each line of {source[:200]} as its own instructions ask.",
                "rubric": ["Pick the option whose description fits the document.",
                           f"{DROP}: the line cannot be labelled as asked."],
-               "feeds": "Kev's reviews.jsonl: `sd-db review export N --format reviews` writes each labelled line "
+               "feeds": "Kev's reviews.jsonl: `sd db review export N --format reviews` writes each labelled line "
                         "as accept, relabel or drop."}
     found = {"schema": SCHEMA, "queue": KEV_QUEUE, "batch": _name(batch, "batch"), "title": f"Label: {batch}",
              "source": source, "mode": mode, "context": context, "questions": questions}

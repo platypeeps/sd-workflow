@@ -2237,7 +2237,7 @@ def set_paused(connection, repo: str, paused: bool, *, by: str, before: Any = UN
         found = connection.execute(f"SELECT path FROM repo WHERE path IN ({paths.placeholders(paths.keys(repo))})",
                                    paths.keys(repo)).fetchone()
         if found is None:
-            raise BuildRefused(f"{repo} is not a registered repository; `sd-db repo list` names them")
+            raise BuildRefused(f"{repo} is not a registered repository; `sd db repo list` names them")
         state = paused_repos(connection)
         held = {key: entry for key, entry in state["paused"].items() if not paths.same(key, found["path"])}
         if paused:

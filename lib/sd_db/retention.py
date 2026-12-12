@@ -1,6 +1,6 @@
 """The nightly row prune: what ages out of the database, after a backup passed.
 
-One retention table, read by one prune that `sd-db backup` runs after
+One retention table, read by one prune that `sd db backup` runs after
 its snapshot restored and compared, and never before. What the table says:
 
     cost rows        never.  The ledger: a build's budget is admitted
@@ -859,7 +859,7 @@ def prune(connection, backup: Snapshot, *, now: datetime | None = None,
     journals = runner_journal.refresh_released(Path(connection.execute("PRAGMA database_list").fetchone()[2]))
     result = Pruned(exec_outputs=exec_outputs, heartbeats=heartbeats, clean_reports=clean_reports, report=0,
                     parked=len(parked), checkpoints=checkpoints, build_logs=build_logs, journals=journals)
-    text = (f"sd-db prune after backup {backup.directory.name} ({backup.run_id}): {result}; "
+    text = (f"sd db prune after backup {backup.directory.name} ({backup.run_id}): {result}; "
             f"cost rows and exec notes are never pruned.\n")
     if parked:
         named = item_refs(connection, parked)

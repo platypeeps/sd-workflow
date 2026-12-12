@@ -67,7 +67,7 @@ SOURCE = "register"
 WHO = "register migration"
 
 #: Where the register lives, relative to the checkout root, unless
-#: `SD_REGISTER` names it in the environment or in `<config>/sd-db/.env`.
+#: `SD_REGISTER` names it in the environment or in `<config>/sd db/.env`.
 REGISTER_RELATIVE = Path("research/register/open-questions.md")
 
 #: The header sentence that says which entries are open work rather than
@@ -260,7 +260,7 @@ class Reader:
         if row_for(connection, self.repo) is None:
             raise MigrationRefused(
                 f"{self.repo} is not in the `repo` table, so its register's rows "
-                f"cannot reference it. Run `bin/sd-db repo add {self.repo}` first; "
+                f"cannot reference it. Run `bin/sd db repo add {self.repo}` first; "
                 f"criterion 6 enumerates `docs/work` from the same table."
             )
         counts = Counts()

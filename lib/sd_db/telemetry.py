@@ -3,7 +3,7 @@
 `run_spans` turns each ended build run into its steps: a root for the run,
 then its claim, build, each review round, enqueue, lane and merge, as far as
 the run's row, its notes and its cost rows record them. Nothing leaves the
-store: the genai-traces collector is the one trace sink, and sd-db sends no
+store: the genai-traces collector is the one trace sink, and sd db sends no
 traces of its own (pack sd:7365).
 
 `month_report` reads those steps into a monthly Markdown draft for the
@@ -170,7 +170,7 @@ def month_report(connection, month: str) -> str:
     prior = Counter(failure_class(row["outcome"], row["detail"]) for row in runs
                     if row["released_at"].startswith(before))
     lines = [f"# Lane report, {month}", "",
-             "Draft from `sd-db telemetry report`: metadata only, times in UTC. "
+             "Draft from `sd db telemetry report`: metadata only, times in UTC. "
              "Not for publication as is.", "",
              f"Build runs ended: {len(this)} ({sum(prior.values())} in {before}).", "",
              "## Merged pull requests", "", "| Repo | PR | Items | Cost (USD) | Lead time (h) | Review rounds |",

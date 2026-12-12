@@ -83,7 +83,7 @@ class TheDocument(ScreenCase):
     def test_a_database_without_the_reason_column_is_said_with_its_remedy(self):
         with stub(side_effect=sqlite3.OperationalError("no such column: reason")):
             document = issues.document(self.connection)
-        self.assertEqual(document, {"issues": [], "issues_error": "no such column: reason; run sd-db migrate"})
+        self.assertEqual(document, {"issues": [], "issues_error": "no such column: reason; run sd db migrate"})
 
     def test_another_failed_read_is_said_not_empty(self):
         with stub(side_effect=sqlite3.OperationalError("database is locked")):

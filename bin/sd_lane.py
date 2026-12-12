@@ -6807,7 +6807,7 @@ def load_stop(environ: dict[str, str]) -> str | None:
 def freeze_stop(queue: Queue) -> str | None:
     """Why the runner claims no entry inside the repository's freeze window, or None (sd:6879).
 
-    The window is a `freeze` state row, set by `sd-db repo freeze`. Every
+    The window is a `freeze` state row, set by `sd db repo freeze`. Every
     entry stays pending, in order, and the first run after the window takes
     them; a hub that does not answer raises, as a claim would.
     """

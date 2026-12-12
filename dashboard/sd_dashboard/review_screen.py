@@ -1,7 +1,7 @@
 """Review (sd:3709): the labelling queue's page, one row per question (design docs/work/2026-10-12-review-queue).
 
-A batch is a task filed under `review:<queue>:<batch>` by `sd-db review file`; its questions are question notes and a
-label is the Decisions ruling. Every read and write here is `sd_db.review`'s, the code `sd-db review` runs, so the page
+A batch is a task filed under `review:<queue>:<batch>` by `sd db review file`; its questions are question notes and a
+label is the Decisions ruling. Every read and write here is `sd_db.review`'s, the code `sd db review` runs, so the page
 and the CLI verb share one path (operator ruling Q3); the page adds no store and no second writer.
 
 - `document` is `/api/review`: each open batch, nightly suggestions first and then by age, with the revision read
@@ -22,7 +22,7 @@ and the CLI verb share one path (operator ruling Q3); the page adds no store and
 - `sweeps` is `/api/review`'s `sweeps` (sd:9505): the weekly advisory sweep, one row per week, newest first: the
   RESULT line and the cap's `sampled N of M` from the job's log, and its filed items (`advisory:<date>:<repo>`
   refs titled `Open review advisories` or ending in the item's repository name, sd:11812) done and not done, each keyed on its week's ending Sunday, the day the job runs. A week with no RESULT keeps None, never zero; a log that does not read keeps the items.
-- `export` is `/api/review/<item>/export`: `review.export` without a key, the lines `sd-db review export` writes.
+- `export` is `/api/review/<item>/export`: `review.export` without a key, the lines `sd db review export` writes.
   A blind or sealed batch exports only once no question is open, so the page never shows a subject while labelling.
 """
 
@@ -39,7 +39,7 @@ from sd_db import reads, workflow
 __all__ = ["BLIND", "NIGHTLY", "SWEEP_JOB", "document", "export", "recommendations", "rule_request", "sweeps",
            "withdraw_request"]
 
-#: The queue the nightly review job files (`sd-db review apply nightly`); its suggestions come first.
+#: The queue the nightly review job files (`sd db review apply nightly`); its suggestions come first.
 NIGHTLY = "nightly"
 #: Modes whose questions show text and options only.
 BLIND = ("blind", "sealed")

@@ -181,7 +181,7 @@ def start(connection, source: str):
     if problems:
         raise ValueError(problems[0])
     if place is None:
-        raise ValueError("No repo named hoa is registered, so there is nothing to download into (sd-db repo add).")
+        raise ValueError("No repo named hoa is registered, so there is nothing to download into (sd db repo add).")
     gap = _gap(place, source)
     if gap:
         raise ValueError(f"{gap}; pull its main first.")

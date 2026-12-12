@@ -1,4 +1,4 @@
-"""`bin/sd-db`: the library's verbs through the entrypoint (system's `sd-db.sh` until sd:3285)."""
+"""`bin/sd db`: the library's verbs through the entrypoint (system's `sd-db.sh` until sd:3285)."""
 
 import os
 import re
@@ -17,7 +17,7 @@ from sd_db.testing.wire import hub_only
 from . import support
 
 PACKAGE_ROOT = support.LIB
-ENTRYPOINT = support.SD_DB
+ENTRYPOINT = support.SD
 
 REGISTRY = """\
 bills:
@@ -53,7 +53,7 @@ class CliCase(unittest.TestCase):
         # installed this morning.
         environment.pop("XDG_STATE_HOME", None)
         completed = subprocess.run(
-            [sys.executable, str(ENTRYPOINT), *args], capture_output=True, text=True, input="",
+            [sys.executable, str(ENTRYPOINT), "db", *args], capture_output=True, text=True, input="",
             env={**environment, "PYTHONPATH": str(PACKAGE_ROOT), **extra},
         )
         self.assertEqual(completed.returncode, expect, completed.stdout + completed.stderr)
@@ -110,7 +110,7 @@ class TheVerbs(CliCase):
 
     def test_status_before_init_says_what_to_run(self):
         completed = self.sd_db("status", expect=1)
-        self.assertIn("bin/sd-db init", completed.stdout)
+        self.assertIn("bin/sd db init", completed.stdout)
 
     def test_status_names_both_versions(self):
         self.sd_db("init")
@@ -319,7 +319,7 @@ class TheMigrationVerbs(MigrationVerbCase):
         self.assertEqual(row[-5:], ["no", "github", "off", "hub", "manual"])
         self.assertNotIn("file", row)
         completed = self.sd_db("retire", "docs-work", expect=1)
-        self.assertIn("Usage: sd-db <verb>", completed.stderr)
+        self.assertIn("Usage: sd db <verb>", completed.stderr)
         self.assertNotIn("retire S", completed.stderr)
         completed = self.sd_db("import", "docs-work", expect=1)
         self.assertIn("the sources are index, issues, register", completed.stderr)
@@ -656,7 +656,7 @@ class TheMigrationVerbs(MigrationVerbCase):
     def test_work_register_is_gone(self):
         """No verb files a `work` row (pack sd:7064); `sd task add` files a task."""
         completed = self.sd_db("work", "register", "docs/work/x/prd.md", expect=1)
-        self.assertIn("Usage: sd-db", completed.stdout + completed.stderr)
+        self.assertIn("Usage: sd db", completed.stdout + completed.stderr)
 
     def test_an_unknown_source_names_the_sources(self):
         completed = self.sd_db("import", "nowhere", expect=1)
@@ -816,7 +816,7 @@ class RemoveCase(CliCase):
         for name in ("PYTHONPATH", "XDG_STATE_HOME", *cleared):
             environment.pop(name, None)
         completed = subprocess.run(
-            [sys.executable, str(ENTRYPOINT), *args], capture_output=True, text=True, input="",
+            [sys.executable, str(ENTRYPOINT), "db", *args], capture_output=True, text=True, input="",
             env={**environment, "PYTHONPATH": str(PACKAGE_ROOT), **extra},
         )
         self.assertEqual(completed.returncode, expect, completed.stdout + completed.stderr)
@@ -929,9 +929,9 @@ class TheRemoveVerbs(RemoveCase):
         self.assertEqual(lines[left + 1], f"sd-db:   file {self.leftover}")
         self.assertEqual(self.counts()["runner_run"], 2)
         parts = shlex.split(lines[-1])
-        self.assertEqual(parts[:4], ["bin/sd-db", "repo", "remove", self.source])
+        self.assertEqual(parts[:5], ["bin/sd", "db", "repo", "remove", self.source])
         self.assertEqual(parts[-2:], ["--if-fingerprint", fingerprint])
-        applied = self.sd_db(*parts[1:])
+        applied = self.sd_db(*parts[2:])
         self.assertIn("record item", applied.stdout)
         self.assertEqual(self.counts()["runner_run"], 0)
         self.assertIsNone(self.db.execute("SELECT 1 FROM item WHERE id=?", (self.probe,)).fetchone())
@@ -939,7 +939,7 @@ class TheRemoveVerbs(RemoveCase):
         self.assertEqual(json.loads(record["fields"])["record"], "repo-remove")
         actor = json.loads(record["fields"])["report"]["actor"]
         self.assertEqual((actor["who"], actor["reason"], actor["program"]),
-                         ("alex", "the probe is finished", "bin/sd-db repo remove"))
+                         ("alex", "the probe is finished", "bin/sd db repo remove"))
         self.assertEqual(actor["principal"], os.environ.get("USER") or actor["principal"])
         self.assertIn(f"backup: {self.snapshots()[0]}", json.loads(record["body"])["text"].split("\n"))
         for path in self.pairs[0] + self.pairs[1]:
@@ -1009,7 +1009,7 @@ class TheRemoveVerbs(RemoveCase):
         self.assertIsNotNone(self.fingerprint_of(completed.stdout))
         self.assertIn(f"item {other} was imported from register as O27; the next import can bring it back",
                       completed.stdout)
-        self.assertNotIn("Usage: sd-db", completed.stderr)
+        self.assertNotIn("Usage: sd db", completed.stderr)
 
     def test_the_backup_verb_passes_on_a_store_that_holds_a_record(self):
         """Step 7: `backup` exits 0 after an apply and reports no `BROKEN:` clause."""

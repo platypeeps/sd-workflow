@@ -8,10 +8,10 @@ vacuously is worse than one that fails, because it reports a green.
 
 So the table is populated two ways, and only two:
 
-* **By hand**, `sd-db repo add <path>`. One repository, deliberately, with
+* **By hand**, `sd db repo add <path>`. One repository, deliberately, with
   its remote read from the checkout rather than typed.
 * **From repo-sync's `repos.common.conf` and `repos.<profile>.conf`**,
-  `sd-db repo seed`. That pair lives in `<config>/repo-sync/` (see
+  `sd db repo seed`. That pair lives in `<config>/repo-sync/` (see
   `config.py`) and is what `repo-sync` clones on this machine's profile,
   one `<subdir> <owner/repo>` per line, and it is maintained because
   the sync breaks when it is wrong. Deriving from it beats a second list that
@@ -147,7 +147,7 @@ def missing_conf(path: Path) -> ConfMissing:
     return ConfMissing(
         f"{path.name} is not set. Copy local-repo-sync/{path.name}.example "
         f"(or another profile's example) to {path} and fill it in, or name a "
-        f"conf: `bin/sd-db repo seed <conf>`."
+        f"conf: `bin/sd db repo seed <conf>`."
     )
 
 
@@ -713,7 +713,7 @@ def _set_row_setting(connection: sqlite3.Connection, path: Path | str, **setting
             probe).fetchone()
         if row is None:
             raise RepoRefusal(
-                f"{given} is not a registered repository; run `bin/sd-db repo add {given}`")
+                f"{given} is not a registered repository; run `bin/sd db repo add {given}`")
         before = (policy_merge if "runner_merge" in setting else policy_ci)(row["declarations"])
         try:
             upsert_repo(connection, row["path"], **setting)
@@ -921,7 +921,7 @@ def set_managed(
         probe).fetchone()
     if row is None:
         raise RepoRefusal(
-            f"{given} is not a registered repository; run `bin/sd-db repo add {given}`")
+            f"{given} is not a registered repository; run `bin/sd db repo add {given}`")
     target = row["path"]
     before = "yes" if row["managed"] else "no"
     if before == "no" and value == "yes" and not bypass_standard:
@@ -978,7 +978,7 @@ def set_clones(connection: sqlite3.Connection, path: Path | str, words: str) -> 
             probe).fetchone()
         if row is None:
             raise RepoRefusal(
-                f"{given} is not a registered repository; run `bin/sd-db repo add {given}`")
+                f"{given} is not a registered repository; run `bin/sd db repo add {given}`")
         value = clone_profiles(words, row["clone_profiles"])
         connection.execute("UPDATE repo SET clone_profiles = ?, updated_at = ? WHERE path = ?",
                            (value, now(), row["path"]))
@@ -1035,7 +1035,7 @@ def clone_lines(
         raise RepoRefusal(
             f"{len(refused)} row(s) cloned on {profile} are not a `<subdir> <owner/repo>` line under {base}: "
             f"{'; '.join(refused)}. Each must sit one or two folders below it, named as its GitHub "
-            f"repository; fix the row or clear it with `bin/sd-db repo clones PATH -{profile}`")
+            f"repository; fix the row or clear it with `bin/sd db repo clones PATH -{profile}`")
     return lines
 
 
@@ -1056,7 +1056,7 @@ def set_dependabot(connection: sqlite3.Connection, path: Path | str, value: str)
             probe).fetchone()
         if row is None:
             raise RepoRefusal(
-                f"{given} is not a registered repository; run `bin/sd-db repo add {given}`")
+                f"{given} is not a registered repository; run `bin/sd db repo add {given}`")
         connection.execute("UPDATE repo SET dependabot = ?, updated_at = ? WHERE path = ?",
                            (MANAGED_VALUES[value], now(), row["path"]))
     return row["path"], "yes" if row["dependabot"] else "no"
@@ -1096,7 +1096,7 @@ def _set_policy_word(connection: sqlite3.Connection, path: Path | str, key: str,
             probe).fetchone()
         if row is None:
             raise RepoRefusal(
-                f"{given} is not a registered repository; run `bin/sd-db repo add {given}`")
+                f"{given} is not a registered repository; run `bin/sd db repo add {given}`")
         held = _declarations(row["declarations"], row["path"])
         policy = dict(held.get("policy") or {})
         inherited = owner_preset(connection, row["path"]).get(key, words[0])
@@ -1171,7 +1171,7 @@ def set_jira_project(connection: sqlite3.Connection, path: Path | str, value: st
             probe).fetchone()
         if row is None:
             raise RepoRefusal(
-                f"{given} is not a registered repository; run `bin/sd-db repo add {given}`")
+                f"{given} is not a registered repository; run `bin/sd db repo add {given}`")
         connection.execute("UPDATE repo SET jira_project = ?, updated_at = ? WHERE path = ?",
                            (None if value == JIRA_OFF else value, now(), row["path"]))
     return row["path"], row["jira_project"] or JIRA_OFF
@@ -1226,7 +1226,7 @@ def experiment_problems(value: Any) -> list[str]:
     """Why `value` is not an `experiment` declaration; empty when it is one (sd:5302).
 
     `set_declaration` refuses a value with any problem, so a row holds only
-    this shape whoever writes it: `bin/sd-db repo declare` or the dashboard.
+    this shape whoever writes it: `bin/sd db repo declare` or the dashboard.
     """
     where = "the experiment declaration"
     if not isinstance(value, dict):
@@ -1292,7 +1292,7 @@ def set_declaration(connection: sqlite3.Connection, path: Path | str, kind: str,
 
     The one writer of `repo.declarations` (sd:5109). It checks the shape only:
     a known kind, a JSON object, the whole column within `DECLARATION_BYTES`.
-    What a kind's object may say is its reader's rule, which `bin/sd-db` runs
+    What a kind's object may say is its reader's rule, which `bin/sd db` runs
     before calling this; `experiment`, which the dashboard writes directly,
     is checked here too (`experiment_problems`). Same path refusal as `set_runner_merge`. Writing the
     value a kind already holds changes nothing but `updated_at`.
@@ -1312,7 +1312,7 @@ def set_declaration(connection: sqlite3.Connection, path: Path | str, kind: str,
             f"SELECT path, declarations FROM repo WHERE path IN ({paths.placeholders(probe)})",
             probe).fetchone()
         if row is None:
-            raise RepoRefusal(f"{given} is not a registered repository; run `bin/sd-db repo add {given}`")
+            raise RepoRefusal(f"{given} is not a registered repository; run `bin/sd db repo add {given}`")
         held = _declarations(row["declarations"], row["path"])
         before = held.get(kind)
         if kind == "policy":
@@ -1358,7 +1358,7 @@ def _carried(before: Any, value: dict[str, Any] | None, where: str) -> dict[str,
     if (out.get("merge") == "auto" and "merge" not in (value or {})
             and out.get("mode") is not None and out.get("mode") != "managed"):
         raise RepoRefusal(f"{where} merges auto, which a {out['mode']} policy refuses (note #34749); "
-                          f'add "merge": "ask" to the policy, or run `sd-db repo runner-merge {where} manual` first')
+                          f'add "merge": "ask" to the policy, or run `sd db repo runner-merge {where} manual` first')
     return out if value is not None else (out or None)
 
 
@@ -1380,7 +1380,7 @@ def declarations(connection: sqlite3.Connection, path: Path | str) -> dict[str, 
 
     A store before 37 has no column and so holds no declaration: `{}` for a
     row, a known answer and not a failed read, so code ahead of the hub's
-    `sd-db migrate` reads what the store holds (sd:5109). A column that does
+    `sd db migrate` reads what the store holds (sd:5109). A column that does
     not read raises `SdDbError`, never `{}`.
     """
     probe = paths.keys(str(Path(path).expanduser().resolve()))
@@ -1522,7 +1522,7 @@ def set_channels(
             probe).fetchone()
         if row is None:
             raise RepoRefusal(
-                f"{given} is not a registered repository; run `bin/sd-db repo add {given}`")
+                f"{given} is not a registered repository; run `bin/sd db repo add {given}`")
         if value and "github" in value and row["managed"]:
             raise RepoRefusal(f"{row['path']} is managed, and managed repositories use no GitHub issues; "
                               f"name github only on a repository outside the managed list")
@@ -1568,7 +1568,7 @@ def repo_channels(connection: sqlite3.Connection, path: Path | str) -> dict | No
     if unresolved_state(connection, "restore"):
         raise channels.ChannelRefusal(
             "a restore is unresolved, so the repo row may be older than its channels setting; set it "
-            "again with `bin/sd-db repo channels PATH notion=... drive=...`, then resolve "
+            "again with `bin/sd db repo channels PATH notion=... drive=...`, then resolve "
             "the restore")
     given = str(Path(path).expanduser().resolve())
     probe = paths.keys(given)
@@ -1587,7 +1587,7 @@ def repo_channels(connection: sqlite3.Connection, path: Path | str) -> dict | No
     except (ValueError, channels.ChannelRefusal) as error:
         raise channels.ChannelRefusal(
             f"the channels setting of {row['path']} cannot be used ({error}); set it again with "
-            f"`bin/sd-db repo channels {row['path']} notion=... drive=...`") from error
+            f"`bin/sd db repo channels {row['path']} notion=... drive=...`") from error
 
 
 #: The word that names the hub for `repo.lane_host`; the column holds NULL for it.
@@ -1649,7 +1649,7 @@ def set_lane_host(
             probe).fetchone()
         if row is None:
             raise RepoRefusal(
-                f"{given} is not a registered repository; run `bin/sd-db repo add {given}`")
+                f"{given} is not a registered repository; run `bin/sd db repo add {given}`")
         was = row["lane_host"] or LANE_HUB
         if before is not None and was != before:
             raise StaleItem(f"lane_host for {row['path']} is {was} now, not {before}; read the page again")
@@ -1665,7 +1665,7 @@ def set_lane_host(
         if repository is not None:
             # No GitHub remote, no ship: nothing can hold a lock for it.
             held.enter_context(ship.repository_flock(
-                database, repository, holder={"command": f"bin/sd-db repo lane-host {row['path']} {value}"}))
+                database, repository, holder={"command": f"bin/sd db repo lane-host {row['path']} {value}"}))
         paths_of = [clone["path"] for clone in clones]
         connection.execute(
             f"UPDATE repo SET lane_host = ?, updated_at = ? WHERE path IN ({paths.placeholders(paths_of)})",

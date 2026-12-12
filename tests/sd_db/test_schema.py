@@ -341,7 +341,7 @@ class TheVersionRefusals(SchemaCase):
         with self.assertRaises(SchemaTooOld) as raised:
             connect(self.path)
         # sd:3370: the pack's entrypoint, not the retired local-sd-db.
-        self.assertIn("`bin/sd-db migrate` from the command pack", str(raised.exception))
+        self.assertIn("`bin/sd db migrate` from the command pack", str(raised.exception))
         # sd:2974: the hub's tailnet listener runs against the database too.
         self.assertIn("sd-serve", str(raised.exception))
 
@@ -1110,7 +1110,7 @@ class TheConnection(SchemaCase):
     def test_a_missing_database_is_not_created_silently(self):
         with self.assertRaises(FileNotFoundError) as raised:
             connect(self.home / ".local/share/sd/absent.db")
-        self.assertIn("`bin/sd-db init` from the command pack", str(raised.exception))
+        self.assertIn("`bin/sd db init` from the command pack", str(raised.exception))
 class TheMessageTable(SchemaCase):
     """Migration 52 (sd:11382): `message` arrives empty, one row per (source, source_id), and the hand-run reverse
     returns the file to 51."""

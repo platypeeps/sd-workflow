@@ -608,7 +608,7 @@ def action_route(path, payload, *, principal, operations_backend=None, services_
                 raise ValueError("Provide the repository path, the new channels object or null, and the value the page showed.")
             return lambda connection: set_repo(connection, "channels", values["path"], values["value"], values["before"])
 
-        # The sd-db repo verbs Management runs (sd:2118); `before` is what the page showed, refused when stale.
+        # The sd db repo verbs Management runs (sd:2118); `before` is what the page showed, refused when stale.
         # A lane host is `hub` or a typed host name (sd:3075): `repos.set_lane_host` refuses a bad one by its rule.
         def word(value) -> bool:
             if match[1] in ("lane-host", "jira-project"):

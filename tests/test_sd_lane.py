@@ -5583,7 +5583,7 @@ class EnqueuePrechecks(SharedQueue):
         refused = self.refused(tree)
         self.assertEqual(refused.code, "docs_lint_failed")
         self.assertIn("write one ERE per line to this file", str(refused))
-        self.assertNotIn("sd-db init", str(refused))
+        self.assertNotIn("sd db init", str(refused))
         self.assertIsNone(self.remote_tip("topic"))
 
     def test_a_lint_that_cannot_run_is_unknown_and_queues_nothing(self) -> None:

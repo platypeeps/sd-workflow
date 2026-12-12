@@ -3,7 +3,7 @@
 The standard is what the managed fleet holds today, read from its rows and
 from GitHub (design: system `docs/work/2026-10-21-manage-standard/design.md`):
 
-  * the sd-db row: `managed` yes, `runner_merge` auto, `ci` local, and the
+  * the database row: `managed` yes, `runner_merge` auto, `ci` local, and the
     review declaration's `copilot_review.automatic_deep` false. `ci` is
     kept where the checkout tracks a Jenkinsfile or the policy declares
     jenkins checks; protection, Actions and the stamp's workflows are then
@@ -399,7 +399,7 @@ def row_ci_step(connection: Any, row: Any, *, jenkins: bool) -> Step:
     kept, ci = ci_kept(row, jenkins), repos.policy_ci(row["declarations"])
     if kept:
         return Step("D3", "row", "ci", "skip", kept if ci == "jenkins" else
-                    f"{kept}; `sd-db repo ci PATH local` moves it to the local gate")
+                    f"{kept}; `sd db repo ci PATH local` moves it to the local gate")
     return Step("D3", "row", "ci", "ok" if ci == "local" else "change", "local", ci, "local",
                 None if ci == "local" else lambda: repos.set_ci(connection, row["path"], "local"))
 
@@ -443,7 +443,7 @@ def row_steps(connection: Any, row: Any, *, jenkins: bool = False) -> list[Step]
     merge, kept = repos.policy_merge(row["declarations"]), ci_kept(row, jenkins)
     if kept and merge != "auto":  # G1 sets up no protection here, so every lane merge would refuse (sd:11975 review)
         steps.append(Step("D2", "row", "runner_merge", "skip", f"{kept}; once main is protected, "
-                          "`sd-db repo runner-merge PATH auto` turns it on"))
+                          "`sd db repo runner-merge PATH auto` turns it on"))
         return steps
     steps.append(Step("D2", "row", "runner_merge", "ok" if merge == "auto" else "change", "auto", merge, "auto",
                       None if merge == "auto" else lambda: repos.set_runner_merge(connection, path, "auto")))
@@ -474,7 +474,7 @@ def build_plan(root: pathlib.Path, sources: Sources) -> Plan:
     target = repos.registered_for(sources.connection, str(root.resolve()), origin)
     row = sd_lib.repo_row(sources.connection, target)
     if row is None:
-        raise StandardRefusal(f"{target} is not a registered repository; run `bin/sd-db repo add {target}`")
+        raise StandardRefusal(f"{target} is not a registered repository; run `bin/sd db repo add {target}`")
     status, repo = sources.call("GET", PREFIX, None)
     if status != 200 or not isinstance(repo, dict) or not repo.get("default_branch"):
         raise StandardRefusal(f"the repository could not be read: {_said(status, repo)}")
@@ -636,7 +636,7 @@ def run_standard(args: argparse.Namespace) -> int:
 def register_standard(verbs: Any) -> None:
     standard_parser = verbs.add_parser(
         "standard",
-        help="bring this repository to the managed-repo standard: sd-db row, GitHub settings, fleet files; "
+        help="bring this repository to the managed-repo standard: sd db row, GitHub settings, fleet files; "
              "dry run by default")
     standard_parser.add_argument("--apply", action="store_true", help="make the changes; without it nothing is written")
     standard_parser.add_argument("--digest", metavar="SHA256",
