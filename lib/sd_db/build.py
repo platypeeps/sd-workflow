@@ -1409,7 +1409,7 @@ def drop_plan(connection, item: int) -> dict:
             "done": sorted(one for one in set(built) - {member["item"] for member in kept}
                            if one in states and states[one]["status"] == "done"),
             "revision": current["revision"], "repo": str(repo), "work": str(work), "branch": last["branch"],
-            "lane_entry": entry}
+            "lane_entry": entry, "asked": sorted(asked)}
 
 
 def _failed_entry(connection, last: dict) -> tuple[str, dict]:
@@ -1501,8 +1501,12 @@ def drop_writes(connection, plan: dict, *, who: str, note: str, left: str) -> li
         # The dropped item too: it parks, not queued alone past its question (sd:13170).
         questions = _asked(connection, [{"item": one} for one in plan["aside"]],
                            run(connection, plan["run"])["asked_since"])
-        for row in connection.execute(f"SELECT id, status FROM item WHERE id IN ({marks}) "
-                                      "AND branch = ? AND status != 'done'", (*plan["aside"], plan["branch"])).fetchall():
+        # A member this drop set aside on its question (`asked`) leaves whatever its branch field says: one
+        # whose branch the operator cleared or renamed kept its row as the old bundle's, unparked (sd:13170).
+        took = ", ".join("?" for _ in plan["asked"])
+        for row in connection.execute(
+                f"SELECT id, status, branch FROM item WHERE id IN ({marks}) AND (branch = ? OR id IN ({took})) "
+                "AND status != 'done'", (*plan["aside"], plan["branch"], *plan["asked"])).fetchall():
             # One a lane entry on another branch holds is that entry's: left as it is (lead review of
             # build/sd-3059), as one a newer build or a live teammate owns.
             if row["id"] != plan["item"] and (not _ours(connection, row["id"], plan["lead"])
@@ -1529,7 +1533,8 @@ def drop_writes(connection, plan: dict, *, who: str, note: str, left: str) -> li
                                f"AND (id = ? OR parent = ?) AND scope = ? AND COALESCE(result, '') NOT LIKE '{ALONE}%'",
                                (stamp, f"{ALONE}{who}: {DROPPED}{plan['run']}", row["id"], plan["lead"],
                                 plan["lead"], SCOPE))
-            set_item_fields(connection, row["id"], branch=None)
+            if row["branch"] == plan["branch"]:  # a branch the operator named since is theirs
+                set_item_fields(connection, row["id"], branch=None)
         # A done lead leaves its bundle and nothing more: there is nothing left to build (pack sd:9863).
         if _done(items, plan["item"]):
             return queued

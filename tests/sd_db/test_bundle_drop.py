@@ -1901,6 +1901,21 @@ class DropMemberReads(LaneFailedRepo):
         self.assertIn("press Build", runner.requeue_refusal(build.queue_state(self.db, run["build"])))
         self.builds_fresh(run, items[0])
 
+    def test_a_lead_set_aside_on_its_question_leaves_whatever_its_branch_field(self):
+        """Ruling round of sd:13170: the set-aside loop took only an item still on the bundle's branch, so a
+        lead whose branch field the operator cleared was set aside on its question, not parked, its row still
+        the old bundle's lead, and Build retried the old branch with the kept items' commits."""
+        items, run = self.cancelled_bundle()
+        add_note(self.db, items[0], "question", "Which?\nOption: A (Recommended)\nOption: B")
+        with self.db:
+            self.db.execute("UPDATE item SET branch = NULL WHERE id = ?", (items[0],))
+        new = self.drop(run, items[1])
+        self.assertEqual(self.files(new), ["README", "c.txt"])
+        self.assertEqual(self.park_from(items[0]), ("parked", "ready"))
+        self.assertTrue(self.db.execute("SELECT result FROM build WHERE id = ?",
+                                        (run["build"],)).fetchone()[0].startswith(build.ALONE))
+        self.builds_fresh(run, items[0])
+
     def test_a_blocked_member_set_aside_leaves_no_blocked_build_row(self):
         """sd:12977: the drop set the blocked member aside (ready, branch cleared) and left its blocked build
         row, so a stale blocked build showed in today.builds. Its row is cancelled out of the bundle."""
