@@ -24,7 +24,7 @@ from unittest import mock
 #: Each facade's sibling modules, by module name. A split adds its new
 #: modules here; `patch_family` imports them at the patch.
 FAMILIES: dict[str, tuple[str, ...]] = {
-    "sd_db.build": ("sd_db.build_base", "sd_db.build_queue", "sd_db.build_lane"),
+    "sd_db.build": ("sd_db.build_base", "sd_db.build_queue", "sd_db.build_lane", "sd_db.build_claim"),
     "sd_db.build_run": (),
 }
 
