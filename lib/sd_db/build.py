@@ -1340,8 +1340,13 @@ def drop_plan(connection, item: int) -> dict:
     # and skip the cherry-picked one (round 2). Dropping the lead itself is the way out.
     if row["id"] != lead and _done(items, current["item"]):
         raise BuildRefused(f"Drop refused: its lead sd:{current['item']} is done")
+    # A kept member whose question since the run's claim still waits on the operator is set aside, parked, as
+    # Retry leaves it out (`_asked`, sd:10819): kept, it queued fresh past its question (sd:13170).
+    asked = _asked(connection, kept, run(connection, last["id"])["asked_since"]) if last else {}
+    kept = [member for member in kept if member["item"] not in asked]
     if not kept:
-        raise BuildRefused(f"Drop refused: sd:{item} is the only open item of build {lead}; Retry or cancel it")
+        raise BuildRefused(f"Drop refused: sd:{item} is the only open item of build {lead} that waits on no "
+                           f"question; Retry or cancel it")
     # A design ships with code (`design_only_delivery`): one dropped builds alone, and a kept bundle of designs
     # alone leads one; either run blocks at delivery (review of sd:10096). A done design builds no more,
     # and dropping a done lead is the way to the kept commits once main delivers it (`done` below).
@@ -1483,12 +1488,13 @@ def drop_writes(connection, plan: dict, *, who: str, note: str, left: str) -> li
         # it on its own: dropped members sat in_progress on the old branch for days (pack sd:10167). One whose
         # branch names another build is that build's; a done one keeps its record. So is one a newer build or a
         # live teammate owns (`_ours`), whatever its branch field says (review of build/sd-1654).
-        marks = ", ".join("?" for _ in plan["aside"])
+        marks, held = ", ".join("?" for _ in plan["aside"]), set()
         # A member set aside whose question since the run's claim still waits on the operator parks, as Retry
         # parks one (`_asked`, sd:10819): set ready and unparked, auto-pickup built it before the answer, as the
         # enqueue had blocked it for that question (class pass of pack sd:12143).
-        questions = _asked(connection, [{"item": one} for one in plan["aside"] if one != plan["item"]],
-                       run(connection, plan["run"])["asked_since"])
+        # The dropped item too: it parks, not queued alone past its question (sd:13170).
+        questions = _asked(connection, [{"item": one} for one in plan["aside"]],
+                           run(connection, plan["run"])["asked_since"])
         for row in connection.execute(f"SELECT id, status FROM item WHERE id IN ({marks}) "
                                       "AND branch = ? AND status != 'done'", (*plan["aside"], plan["branch"])).fetchall():
             # One a lane entry on another branch holds is that entry's: left as it is (lead review of
@@ -1504,6 +1510,7 @@ def drop_writes(connection, plan: dict, *, who: str, note: str, left: str) -> li
             if status in ("in_progress", "blocked"):
                 transition(connection, row["id"], "ready", who=who, reason=how)
             if row["id"] in questions:
+                held.add(row["id"])
                 park(connection, row["id"], ("ready",), stamp,
                      f"Left its bundle in a {how}: its question note #{questions[row['id']]} waits on the operator; "
                      "item parked; Unpark it, then Build it")
@@ -1518,6 +1525,9 @@ def drop_writes(connection, plan: dict, *, who: str, note: str, left: str) -> li
             set_item_fields(connection, row["id"], branch=None)
         # A done lead leaves its bundle and nothing more: there is nothing left to build (pack sd:9863).
         if _done(items, plan["item"]):
+            return queued
+        if plan["item"] in held:  # parked above with its question's note: no build until it is answered
+            add_note(connection, plan["item"], "comment", left)
             return queued
         unpark(connection, plan["item"])
         if connection.execute("SELECT status FROM item WHERE id = ?", (plan["item"],)).fetchone()[0] == "blocked":

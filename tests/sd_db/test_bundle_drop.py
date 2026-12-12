@@ -1830,6 +1830,28 @@ class DropMemberReads(LaneFailedRepo):
         self.drop(run, items[1])
         self.assertEqual(self.park_from(items[2]), ("parked", "ready"))
 
+    def test_a_kept_member_whose_question_waits_is_set_aside_parked(self):
+        """sd:13170: a member asked a question while its bundle waited on Fix stayed in_progress, so the drop
+        kept it and queued it fresh, past its open question. It is set aside parked, as Retry leaves it."""
+        items, run = self.lane_failed_bundle()
+        add_note(self.db, items[2], "question", "Which?\nOption: A (Recommended)\nOption: B")
+        new = self.drop(run, items[1])
+        self.assertEqual(self.files(new), ["README", "a.txt"])
+        self.assertNotIn(f"sd:{items[2]}", self.closes(new))
+        self.assertEqual(self.park_from(items[2]), ("parked", "ready"))
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM build WHERE item = ? AND status = 'queued'",
+                                         (items[2],)).fetchone()[0], 0)
+
+    def test_a_dropped_item_whose_question_waits_parks_and_does_not_queue(self):
+        """sd:13170: the dropped item itself queued alone past its open question; it parks instead."""
+        items, run = self.lane_failed_bundle()
+        add_note(self.db, items[1], "question", "Which?\nOption: A (Recommended)\nOption: B")
+        new = self.drop(run, items[1])
+        self.assertEqual(self.files(new), ["README", "a.txt", "c.txt"])
+        self.assertEqual(self.park_from(items[1]), ("parked", "ready"))
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM build WHERE item = ? AND status = 'queued'",
+                                         (items[1],)).fetchone()[0], 0)
+
     def test_a_blocked_member_set_aside_leaves_no_blocked_build_row(self):
         """sd:12977: the drop set the blocked member aside (ready, branch cleared) and left its blocked build
         row, so a stale blocked build showed in today.builds. Its row is cancelled out of the bundle."""
