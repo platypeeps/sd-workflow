@@ -12337,6 +12337,17 @@ class Watch(Lane):
         self.assertEqual((code, lines), (0, [f"pack sd:{one} merged at merged-{one}",
                                              f"pack sd:{two} merged at merged-{two}"]))
 
+    def test_watch_item_follows_a_pending_entry_over_a_build_cancelled_after_it(self) -> None:
+        """sd:13179: the lead enqueued a hand branch, then cancelled the item's queued build. The watch ended
+        at once on "build cancelled" while the entry stayed pending; it follows the entry to its merge."""
+        [item] = self.register_items(1)
+        sd_lane.enqueue_entry(self.feature, item, "fix: it", self.body, self.environ, manual=True,
+                              claim="deliver")
+        self.build(item, "cancelled", "", "2999-01-01T00:00:00+00:00")
+        with mock.patch.object(sd_lane, "watch_pause", lambda: sd_lane.run_lane(self.repo, self.environ, self.ship)):
+            code, lines = self.watch_items(self.repo, item)
+        self.assertEqual((code, lines), (0, [f"pack sd:{item} merged at merged-{item}"]))
+
     def test_watch_item_names_a_build_blocked_after_a_partial_merge(self) -> None:
         """Review of sd:10908: an associate-only merge is an earlier pull request, not the item's end."""
         one, two = self.register_items(2)

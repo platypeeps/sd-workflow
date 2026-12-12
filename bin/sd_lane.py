@@ -7867,12 +7867,17 @@ def build_ended_last(build: dict[str, Any] | None, entry: dict[str, Any] | None)
     read leaves the entry to speak, as before builds were read. Stamps
     hold whole seconds, so a build that ended in the second of the
     enqueue speaks: the watch ends, not waits (review of sd:10908).
+    A cancelled build does not speak over an entry still pending or
+    running: that entry lands the item, as a hand branch the lead
+    enqueued before cancelling the queued build does (sd:13179).
     """
     if build is None or build["status"] in (*BUILDING, "done"):
         return False
     if entry is None:
         return True
     if entry.get("status") == "merged" and entry.get("claim") == "deliver":
+        return False
+    if build["status"] == "cancelled" and entry.get("status") in ("pending", "running"):
         return False
     ended, enqueued = stamp_seconds(build["ended"]), stamp_seconds(entry.get("enqueued_at"))
     return ended is not None and enqueued is not None and ended >= enqueued
