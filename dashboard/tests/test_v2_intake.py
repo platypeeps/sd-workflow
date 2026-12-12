@@ -1050,6 +1050,17 @@ R.err = ELS['ad-err'].textContent;""")
                 self.assertEqual(out["gets"].count(path), 2, f"{view} did not read its list again")
                 self.assertIn(shown, out["R"]["details"])
 
+    # Lane review of sd:13303 at 4be90b19f: Watched read the list again with the selected repository gone, and the
+    # return to Sources kept that repository in Details. Sources checks its selection against the list it now holds.
+    def test_sources_drops_a_selected_repository_a_watched_read_removed(self):
+        show = "document.dispatchEvent(new CustomEvent('shell:view', { detail: { id: '%s', first: false, api: '' } })); await flush();"
+        gone = ("(() => {{ let n = 0; const ok = {views}; return (path, body) => path === '/api/skills/intake/repos' && n++ > 0"
+                " ? [200, {{ repos: [], untracked: [] }}] : ok(path, body); }})()")
+        out = self.run_page(f"{show % 'intake'} R.d0 = ELS.details.html; {self.WATCHED_VIEW} {show % 'intake'}"
+                            " R.d1 = ELS.details.html;", answer=gone.format(views=self.views()))
+        self.assertIn(REPO, out["R"]["d0"], "Sources did not select its repository first")
+        self.assertNotIn(REPO, out["R"]["d1"], "Details kept a repository the list no longer holds")
+
     # Review of sd:13303: a CLI refresh changes the list; Read again and a second showing of Watched read it again.
     def test_read_again_and_a_second_showing_of_watched_read_the_tracked_list_again(self):
         reads = "R.reads.push(OUT.gets.filter(p => p === '/api/skills/intake/repos').length);"

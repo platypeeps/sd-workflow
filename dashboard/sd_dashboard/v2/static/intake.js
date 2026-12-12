@@ -604,7 +604,12 @@ const shq = window.shell.shq; // every value in a line the operator copies is si
       // A read that failed on Watched, where this reader selects nothing, is read again here (review of sd:13303).
       if (!repoReader) { repoReader = window.shell.read(repoSpec()); repoReader.load(); }
       else if (REPO_FAILED) repoReader.load();
-      else if (REPOS && !/^(repo|source):|^track$/.test(selected || '')) { const f = repoSpec().first(); if (f) select(f, false); }
+      // Watched may have read the list again with the selected repository gone (lane review of sd:13303): a selection
+      // this list no longer holds goes to the first row, or Details says nothing is selected.
+      else if (REPOS && !(selected === 'track' || REPOS.repos.some(r => selected === `repo:${r.url}`)
+                          || REPOS.untracked.some(r => selected === `source:${r.url}`))) {
+        const f = repoSpec().first(); if (f) select(f, false); else repoSpec().unselect();
+      }
     } else if (!DOC && FAILED) load(); // the same for the catalog's
     else if (DOC && !(byName[selected] || KEEP(selected))) { const f = visible()[0]?.name; if (f) select(f, false); }
   }
