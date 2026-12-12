@@ -44,6 +44,26 @@ class Refusal(Exception):
         super().__init__(message)
 
 
+#: A word that names a credential: a flag before its value, or the key of a `key=value` word (sd:13329).
+SECRET_WORD = re.compile(r"token|key|secret|passw|auth|header|cookie", re.IGNORECASE)
+
+
+def command_name(argv: list[str]) -> str:
+    """`argv[:3]`, one line, with each credential's value shown as `***`: what a failure names (sd:13329)."""
+    words: list[str] = []
+    hide = False
+    for word in argv[:3]:
+        key, equals, _ = word.partition("=")
+        if hide:
+            words.append("***")
+        elif equals and SECRET_WORD.search(key):
+            words.append(f"{key}=***")
+        else:
+            words.append(word[:200])
+        hide = word.startswith("-") and not equals and bool(SECRET_WORD.search(word))
+    return " ".join(" ".join(word.split()) for word in words)
+
+
 def completed_process(root: Path, argv: list[str], *, input: str | None = None, timeout: int = 60,
                       answers: frozenset[int] = frozenset({0})) -> subprocess.CompletedProcess:
     """`argv` in `root`; a retryable runtime refusal for any exit outside `answers`.
@@ -58,7 +78,8 @@ def completed_process(root: Path, argv: list[str], *, input: str | None = None, 
         raise Refusal(f"{argv[0]} could not finish: {error}", code="command_unavailable", boundary="runtime",
                       state="retryable_failure", next_action="Restore command access, then retry this command.") from None
     if result.returncode not in answers:
-        raise Refusal((result.stderr or result.stdout or f"{argv[0]} failed").strip()[:2000],
+        said = (result.stderr or result.stdout or "failed").strip()[:2000]
+        raise Refusal(f"{command_name(argv)}: {said}",  # sd:13329: which child said it
                       code="command_failed", boundary="runtime", state="retryable_failure",
                       next_action="Inspect the command error, resolve its cause, then retry.")
     return result
@@ -208,7 +229,7 @@ class GitHub:
         try:
             return json.loads(run(self.root, argv, input=json.dumps(body) if body is not None else None))
         except ValueError:
-            raise Refusal("GitHub returned unreadable JSON") from None
+            raise Refusal(f"GitHub returned unreadable JSON for {path}") from None
 
     def api_status(self, path: str, *, method: str = "GET", body: dict | None = None) -> tuple[int, Any]:
         """`(HTTP status, body)` for a call whose non-2xx answer is still an answer.
@@ -237,13 +258,14 @@ class GitHub:
         head, _, answer = result.stdout.partition("\n\n")
         match = re.match(r"HTTP/[\d.]+ (\d{3})", head)
         if not match:
-            raise Refusal((result.stderr or "gh api returned no HTTP status line").strip()[:2000],
+            said = (result.stderr or "no HTTP status line").strip()[:2000]
+            raise Refusal(f"gh api {path}: {said}",  # sd:13329: which call said it
                           code="command_failed", boundary="runtime", state="retryable_failure",
                           next_action="Inspect the command error, resolve its cause, then retry.")
         try:
             return int(match[1]), json.loads(answer)
         except ValueError:
-            raise Refusal("GitHub returned unreadable JSON") from None
+            raise Refusal(f"GitHub returned unreadable JSON for {path}") from None
 
     def pages(self, path: str, field: str | None = None) -> list:
         result = []
