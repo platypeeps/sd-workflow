@@ -873,10 +873,6 @@ class ClassicAndRulesetCase(unittest.TestCase):
         self.assertEqual(remote.gate("main", HEAD), protection_document())
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class NamedCommandFailure(unittest.TestCase):
     """sd:13329: prepare failed with 'unexpected end of JSON input' and no word of which child printed it."""
 
@@ -903,3 +899,7 @@ class NamedCommandFailure(unittest.TestCase):
                 message = self.failure(argv)
                 self.assertNotIn("s3cr3t", message)
                 self.assertIn("unexpected end of JSON input", message)
+
+
+if __name__ == "__main__":
+    unittest.main()
