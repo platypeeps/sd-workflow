@@ -953,6 +953,17 @@ def read_services(connection: sqlite3.Connection, backend=None) -> dict:
 RUN_ONCE = {"startup": "Run-once", "scheduled": "Scheduled"}
 
 
+def _plugin_rows(loaded: list[dict], skipped: list[dict]) -> tuple[str, list[dict]]:
+    """sd:12087: the dashboard row's plugin heads as one fact, and a warning row per plugin whose pages were skipped."""
+    heads = ", ".join(f"{p['prefix']} at {str(p.get('head') or 'no commit')[:12]}" for p in loaded) or "none"
+    rows = [{"id": f"plugin:{p['prefix'] or p['root'] or 'list'}", "state": "warning", "type": "plugin",
+             "what": f"{p['prefix'] or p['root'] or 'Plugins'} · pages skipped", "detail": p["why"],
+             "kind": "Plugin pages · this dashboard", "facts": {"Prefix": p["prefix"] or "—", "Root": p["root"] or "—"},
+             "cli": "sd plugin list", "note": "Fix the plugin, then restart the dashboard: it reads plugins once, at its start."}
+            for p in skipped]
+    return heads, rows
+
+
 def _service_rows(inventory, *, served_commit=None, here: bool = True) -> list[dict]:
     """One row per long-running user LaunchAgent, and per run-once or scheduled one whose last run failed.
 
@@ -997,6 +1008,10 @@ def _service_rows(inventory, *, served_commit=None, here: bool = True) -> list[d
             row["type"], row["kind"] = "dashboard service", "Service · this dashboard"
             row["kickstart"] = f"launchctl kickstart -k gui/{os.getuid()}/{label}"
             facts["Served commit"] = served_commit or "unknown"
+            from .v2 import plugins
+
+            facts["Plugin heads"], skipped = _plugin_rows(plugins.LOADED, plugins.SKIPPED)
+            rows.extend(skipped)
             try:
                 behind = runtime.served_behind(served_commit)
             except runtime.RuntimeRefused as failure:

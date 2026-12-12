@@ -1,0 +1,227 @@
+"""Plugin pages (sd:12087): the dashboard builds a plugin's pages and routes from its manifest's `dashboard.pages`.
+
+Three fixture plugins are registered through the real `bin/sd` in a temporary config: `ex` serves `/ex` and
+`/api/ex/x` and one static file; `bad`'s module raises on import; `hoa`'s route collides with the core HOA page. The
+dashboard serves `ex`, skips the other two, and Health names each with its reason.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from unittest import mock
+
+from sd_dashboard import health_screen, pack_library, v2
+from sd_dashboard.v2 import plugins
+from test_workflow_actions import BrowserSession  # type: ignore[import-not-found]
+
+PAGE = '''from sd_dashboard.v2.pages import Api, Page
+
+
+def _x(read):
+    return {{"hello": "{prefix}"}}
+
+
+PAGE = Page(section="{section}", routes=("{route}",), html="{prefix}.html", item="sd:12087",
+            api=(Api("/api/{prefix}/x", _x),), more=(("/{prefix}/[0-9]+", "{more}"),))
+'''
+
+
+class ThePluginPages(BrowserSession):
+    def setUp(self):
+        super().setUp()
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.enterContext(mock.patch.dict(os.environ, {"HOME": str(tmp / "home"), "XDG_CONFIG_HOME": str(tmp / "config")}))
+        sd = pack_library().parent / "bin" / "sd"
+        for prefix, section, route, body in (("ex", "Example", "/ex", None), ("bad", "Bad", "/bad", "raise RuntimeError('boom')\n"),
+                                             ("hoa", "Plugin HOA", "/hoa", None)):
+            root = tmp / prefix
+            (root / "pages" / "static").mkdir(parents=True)
+            (root / "sd-plugin.json").write_text(json.dumps({"prefix": prefix, "dashboard": {"pages": "pages"}}), encoding="utf-8")
+            (root / "pages" / f"{prefix}.py").write_text(body or PAGE.format(prefix=prefix, section=section, route=route, more=f"{prefix}.html"),
+                                                         encoding="utf-8")
+            (root / "pages" / f"{prefix}.html").write_text(f"<!doctype html><title>{prefix}</title><script src=\"/ui/{prefix}/{prefix}.js\"></script>",
+                                                           encoding="utf-8")
+            (root / "pages" / "static" / f"{prefix}.js").write_text(f"window.{prefix} = 1;\n", encoding="utf-8")
+            added = subprocess.run([str(sd), "plugin", "add", str(root)], capture_output=True, text=True)
+            self.assertEqual(added.returncode, 0, added.stderr)
+        self.addCleanup(plugins.install, [])
+        plugins.install()
+
+    def test_a_plugin_page_and_its_api_serve_from_its_manifest(self):
+        status, _, body = self.request("/ex", headers={"Cookie": self.cookie})
+        self.assertEqual(status, 200)
+        self.assertIn("<title>ex</title>", body)
+        self.assertIn('/ui/ex/ex.js?v=', body, "its static file is linked with its digest")
+        status, _, body = self.request("/api/ex/x", headers={"Cookie": self.cookie})
+        self.assertEqual((status, json.loads(body)), (200, {"hello": "ex"}))
+        status, _, body = self.request("/ui/ex/ex.js")
+        self.assertEqual((status, body), (200, "window.ex = 1;\n"))
+        self.assertEqual(v2.SECTIONS["Example"], "/ex")
+
+    def test_loading_a_plugin_writes_no_bytecode_into_its_checkout(self):
+        """Lead review of build/sd-3014: importing a plugin page wrote `__pycache__` into its checkout, and
+        `sd plugin update` then refused the untracked files, so a loaded plugin could not be updated."""
+        folder = Path(plugins.LOADED[0]["root"]) / "pages"
+        with mock.patch.object(sys, "dont_write_bytecode", False):
+            plugins.install()
+        self.assertEqual(sorted(p.name for p in folder.rglob("__pycache__")), [])
+
+    def test_a_plugin_detail_route_reads_its_html_from_the_plugin_folder(self):
+        status, _, body = self.request("/ex/7", headers={"Cookie": self.cookie})
+        self.assertEqual(status, 200)
+        self.assertIn("<title>ex</title>", body)
+
+    def test_a_detail_route_whose_html_is_outside_the_folder_is_skipped(self):
+        folder = Path(plugins.LOADED[0]["root"]) / "pages"
+        (folder / "ex.py").write_text(PAGE.format(prefix="ex", section="Example", route="/ex", more="../../today.html"),
+                                      encoding="utf-8")
+        plugins.install()
+        self.assertEqual([p["why"] for p in plugins.SKIPPED if p["prefix"] == "ex"],
+                         [f"../../today.html is not a file inside {folder.resolve()}"])
+
+    def test_a_raising_module_and_a_core_route_are_skipped_and_named_on_health(self):
+        skipped = {p["prefix"]: p["why"] for p in plugins.SKIPPED}
+        self.assertEqual(sorted(skipped), ["bad", "hoa"])
+        self.assertIn("a page module did not import: RuntimeError: boom", skipped["bad"])
+        self.assertEqual(skipped["hoa"], "route /hoa collides with a core page")
+        self.assertNotEqual(v2.page("/hoa"), None, "the core HOA page keeps serving")
+        self.assertNotIn("Plugin HOA", v2.SECTIONS)
+        self.assertIsNone(v2.page("/bad"))
+        heads, rows = health_screen._plugin_rows(plugins.LOADED, plugins.SKIPPED)
+        self.assertEqual(heads, "ex at no commit")
+        self.assertEqual([(r["id"], r["state"], r["detail"]) for r in rows],
+                         [("plugin:bad", "warning", skipped["bad"]), ("plugin:hoa", "warning", skipped["hoa"])])
+
+    def test_a_route_or_api_outside_the_prefix_is_skipped(self):
+        folder = Path(plugins.LOADED[0]["root"]) / "pages"
+        (folder / "ex.py").write_text(PAGE.format(prefix="ex", section="Example", route="/tasks", more="ex.html"), encoding="utf-8")
+        plugins.install()
+        self.assertEqual([p["why"] for p in plugins.SKIPPED if p["prefix"] == "ex"], ["route /tasks is outside /ex"])
+        self.assertIsNone(v2.api("/api/ex/x"))
+
+    def test_a_check_that_raises_skips_that_plugin_alone(self):
+        """Review of sd:12087: a typo in a plugin's API regex raised re.error out of load, so the dashboard did not
+        start. Any check that raises on one plugin skips it, named on Health; core and the other plugins serve."""
+        folder = Path(plugins.LOADED[0]["root"]) / "pages"
+        (folder / "ex.py").write_text(PAGE.format(prefix="ex", section="Example", route="/ex", more="ex.html").replace(
+            'Api("/api/ex/x", _x)', 'Api(read=_x, pattern="/api/ex/[0-9", example="/api/ex/1")'), encoding="utf-8")
+        plugins.install()
+        why = [p["why"] for p in plugins.SKIPPED if p["prefix"] == "ex"]
+        self.assertEqual(len(why), 1, plugins.SKIPPED)
+        self.assertIn("did not check: PatternError: unterminated character set", why[0])
+        self.assertIsNone(v2.page("/ex"))
+        self.assertIsNotNone(v2.page("/tasks"))
+
+    def test_a_page_or_static_file_that_would_raise_at_start_is_skipped(self):
+        """Lane review of build/sd-3014: three plugin shapes passed every check and then raised out of install,
+        so the dashboard did not start: a page with no route (`routes[0]`), a dangling static symlink
+        (`read_bytes`) and a static alias whose target has a suffix the dashboard does not serve (`TYPES`).
+        Each skips its plugin alone, named on Health, and core keeps serving."""
+        folder = Path(plugins.LOADED[0]["root"]) / "pages"
+        source = PAGE.format(prefix="ex", section="Example", route="/ex", more="ex.html")
+        static = folder / "static"
+
+        def alias():
+            (static / "data.bin").write_bytes(b"x")
+            (static / "alias.js").symlink_to(static / "data.bin")
+
+        cases = (
+            ("routes=()", lambda: (folder / "ex.py").write_text(source.replace('routes=("/ex",)', "routes=()"),
+                                                                encoding="utf-8"),
+             "has no route"),
+            ("dangling", lambda: (static / "main.css").symlink_to(static / "gone.css"), "is not a file it serves"),
+            ("alias", alias, "is not a file it serves"),
+        )
+        for name, make, expected in cases:
+            with self.subTest(name):
+                (folder / "ex.py").write_text(source, encoding="utf-8")
+                for extra in ("main.css", "alias.js", "data.bin"):
+                    (static / extra).unlink(missing_ok=True)
+                make()
+                plugins.install()
+                why = [p["why"] for p in plugins.SKIPPED if p["prefix"] == "ex"]
+                self.assertEqual(len(why), 1, plugins.SKIPPED)
+                self.assertIn(expected, why[0])
+                self.assertIsNotNone(v2.page("/tasks"))
+
+    def test_a_static_directory_linked_outside_the_plugin_is_skipped(self):
+        """Lane review of sd:12211: a `static/` that links to a shared folder passed the check, which compared each
+        file with the link's own target, and served a private file from outside the plugin."""
+        folder = Path(plugins.LOADED[0]["root"]) / "pages"
+        (folder / "ex.py").write_text(PAGE.format(prefix="ex", section="Example", route="/ex", more="ex.html"),
+                                      encoding="utf-8")
+        with tempfile.TemporaryDirectory() as shared:
+            (Path(shared) / "private.js").write_text("secret", encoding="utf-8")
+            static = folder / "static"
+            moved = folder / "static.real"
+            static.rename(moved)
+            static.symlink_to(shared, target_is_directory=True)
+            try:
+                plugins.install()
+            finally:
+                static.unlink()
+                moved.rename(static)
+        why = [p["why"] for p in plugins.SKIPPED if p["prefix"] == "ex"]
+        self.assertEqual(len(why), 1, plugins.SKIPPED)
+        self.assertIn("resolves outside", why[0])
+
+    def test_an_unreadable_page_or_static_file_skips_that_plugin_alone(self):
+        """Lane review of build/sd-3014: an unreadable static file raised PermissionError out of install, so
+        the dashboard did not start; an unreadable page HTML passed the file-type check and failed per
+        request. Each skips its plugin alone at load, named on Health, and core keeps serving."""
+        folder = Path(plugins.LOADED[0]["root"]) / "pages"
+        for name in ("static/ex.js", "ex.html"):
+            with self.subTest(name):
+                path = folder / name
+                path.chmod(0)
+                try:
+                    plugins.install()
+                finally:
+                    path.chmod(0o644)
+                why = [p["why"] for p in plugins.SKIPPED if p["prefix"] == "ex"]
+                self.assertEqual(len(why), 1, plugins.SKIPPED)
+                self.assertIn("PermissionError", why[0])
+                self.assertIsNone(v2.page("/ex"))
+                self.assertIsNone(v2.asset("ex/ex.js"))
+                self.assertIsNotNone(v2.page("/tasks"))
+
+    def test_a_plugin_s_page_and_files_serve_as_they_were_at_load(self):
+        """Lane review of build/sd-3014: routes load once at start, but the HTML and static bytes were read
+        on each request, so a checkout moved under a running dashboard served a page calling routes the
+        process lacks. All three load together and change together on restart."""
+        folder = Path(plugins.LOADED[0]["root"]) / "pages"
+        (folder / "ex.html").write_text("<!doctype html><title>moved</title>", encoding="utf-8")
+        (folder / "static" / "ex.js").write_text("window.moved = 1;\n", encoding="utf-8")
+        status, _, body = self.request("/ex", headers={"Cookie": self.cookie})
+        self.assertEqual(status, 200)
+        self.assertIn("<title>ex</title>", body)
+        status, _, body = self.request("/ex/7", headers={"Cookie": self.cookie})
+        self.assertIn("<title>ex</title>", body)
+        status, _, body = self.request("/ui/ex/ex.js")
+        self.assertEqual((status, body), (200, "window.ex = 1;\n"))
+        plugins.install()
+        self.assertIn("<title>moved</title>", v2.page("/ex"))
+        self.assertEqual(v2.asset("ex/ex.js"), (b"window.moved = 1;\n", v2.TYPES[".js"]))
+
+    def test_a_detail_address_that_is_not_a_regex_is_skipped(self):
+        """Review of sd:12087: a `more` address is a regex `v2.page` matches on each request; a bad one loaded and
+        then raised on every address no core page answers. It is checked at load and skips the plugin."""
+        folder = Path(plugins.LOADED[0]["root"]) / "pages"
+        (folder / "ex.py").write_text(PAGE.format(prefix="ex", section="Example", route="/ex", more="ex.html").replace(
+            '"/ex/[0-9]+"', '"/ex/[0-9"'), encoding="utf-8")
+        plugins.install()
+        why = [p["why"] for p in plugins.SKIPPED if p["prefix"] == "ex"]
+        self.assertEqual(len(why), 1, plugins.SKIPPED)
+        self.assertIn("did not check: PatternError", why[0])
+        self.assertIsNone(v2.page("/nowhere"))
+
+    def test_a_list_that_was_not_read_is_one_skipped_row_and_core_serves(self):
+        with mock.patch.object(plugins, "listed", side_effect=ValueError("sd plugin list exited 1: no")):
+            plugins.install()
+        self.assertEqual(plugins.SKIPPED, [{"prefix": "", "root": "", "why": "sd plugin list exited 1: no"}])
+        self.assertIsNotNone(v2.page("/tasks"))
