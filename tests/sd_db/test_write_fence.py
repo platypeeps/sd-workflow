@@ -78,7 +78,7 @@ class TheWriteFence(FenceCase):
         self.node(OLD_HUB)
         connection = self.open()
         with self.assertRaises(hub.Fenced) as caught:
-            create_item(connection, kind="work", title="stale")
+            create_item(connection, kind="task", title="stale")
         self.assertEqual(caught.exception.state, "elsewhere", "pack sd:9543: a demotion lasts")
         text = str(caught.exception)
         self.assertIn(f"this machine is not the hub, so it writes nothing to {self.path}", text)
@@ -106,7 +106,7 @@ class TheWriteFence(FenceCase):
         self.node()
         connection = self.open()
         with self.assertRaises(hub.Fenced) as caught:
-            create_item(connection, kind="work", title="locked out")
+            create_item(connection, kind="task", title="locked out")
         text = str(caught.exception)
         self.assertIn(f"If this machine is the hub and sd.hub_name is mistyped, no sd command can fix it: "
                       f"run sqlite3 {self.path} \"", text)
@@ -117,13 +117,13 @@ class TheWriteFence(FenceCase):
         raw.commit()
         raw.close()
         self.later()
-        create_item(connection, kind="work", title="fixed")
+        create_item(connection, kind="task", title="fixed")
         self.assertEqual(self.items(), 1)
 
     def test_the_live_hub_writes_as_today(self):
         self.name_hub(HUB_NAME)
         self.node()
-        create_item(self.open(), kind="work", title="live")
+        create_item(self.open(), kind="task", title="live")
         self.assertEqual(self.items(), 1)
 
     def test_an_unknown_fence_writes_locally(self):
@@ -135,12 +135,12 @@ class TheWriteFence(FenceCase):
                 self.later()
                 self.node(**state)
                 self.assertEqual(hub.write_role(self.path).state, "unknown")
-                create_item(self.open(), kind="work", title="outage")
+                create_item(self.open(), kind="task", title="outage")
         self.assertEqual(self.items(), 3)
 
     def test_an_unset_hub_name_writes_and_asks_tailscale_nothing(self):
         self.node(OLD_HUB)
-        create_item(self.open(), kind="work", title="unfenced")
+        create_item(self.open(), kind="task", title="unfenced")
         self.assertEqual(self.items(), 1)
         self.assertEqual(self.asked(), [])
 
@@ -151,7 +151,7 @@ class TheWriteFence(FenceCase):
         connection = self.open()
         with self.assertRaises(hub.Fenced):
             with database.transaction(connection):
-                create_item(connection, kind="work", title="open across the rename")
+                create_item(connection, kind="task", title="open across the rename")
                 self.node(OLD_HUB)
                 self.later()
         self.assertFalse(connection.in_transaction)
@@ -172,7 +172,7 @@ class TheWriteFence(FenceCase):
                 self.node()
                 connection = self.open()
                 connection.execute("SAVEPOINT outer" if name == "RELEASE" else "BEGIN IMMEDIATE")
-                create_item(connection, kind="work", title=name)
+                create_item(connection, kind="task", title=name)
                 self.node(OLD_HUB)
                 self.later()
                 with self.assertRaises(hub.Fenced):
@@ -239,7 +239,7 @@ class TheWriteFence(FenceCase):
         self.addCleanup(connection.close)
         writes.set_setting(connection, hub.HUB_NAME, HUB_NAME)
         self.node(OLD_HUB)
-        create_item(connection, kind="work", title="not the record")
+        create_item(connection, kind="task", title="not the record")
         self.assertEqual(self.asked(), [])
 
     def test_writes_inside_a_transaction_share_one_probe_with_their_commit(self):
@@ -249,7 +249,7 @@ class TheWriteFence(FenceCase):
         connection = self.open()
         with database.transaction(connection):
             for title in ("one", "two", "three"):
-                create_item(connection, kind="work", title=title)
+                create_item(connection, kind="task", title=title)
         self.assertEqual(len(self.asked()), 1, "one for the opening, none for the writes or the commit")
         self.assertEqual(hub.FENCE_SECONDS, 5.0)
 
@@ -262,7 +262,7 @@ class TheWriteFence(FenceCase):
         config.parent.mkdir(parents=True)
         config.write_text('{"hub": "hub.example.test", "port": 8769}', encoding="utf-8")
         with self.assertRaises(hub.Fenced):
-            create_item(connection, kind="work", title="stale")
+            create_item(connection, kind="task", title="stale")
         with self.assertRaises(hub.HubConflict):
             database.connect()
 
@@ -319,7 +319,7 @@ class TheCommitBoundaries(FenceCase):
         connection = self.open()
         with self.assertRaises(hub.Fenced):
             with database.transaction(connection):
-                create_item(connection, kind="work", title="held across the rename")
+                create_item(connection, kind="task", title="held across the rename")
                 self.node(OLD_HUB)
                 self.later()
         self.assertEqual(self.items(), 0)
@@ -513,7 +513,7 @@ class TheCommitBoundaries(FenceCase):
         connection = self.open()
         connection.execute("BEGIN IMMEDIATE")
         for title in ("one", "two"):
-            create_item(connection, kind="work", title=title)
+            create_item(connection, kind="task", title=title)
         self.assertEqual(len(self.asked()), 1)
         self.later()
         connection.execute("COMMIT")
@@ -854,7 +854,7 @@ class TheLockHold(FenceCase):
         connection = self.open()
         before = len(self.asked())
         for title in ("one", "two", "three", "four", "five"):
-            create_item(connection, kind="work", title=title)
+            create_item(connection, kind="task", title=title)
         self.assertEqual(self.items(), 5)
         self.assertLessEqual(len(self.asked()) - before, 1, "a commit asked Tailscale again inside the window")
 
@@ -895,7 +895,7 @@ class TheLockHold(FenceCase):
         self.name_hub(HUB_NAME)
         self.node()
         calls = self.slow_tailscale(self.frozen())
-        create_item(self.open(), kind="work", title="slow")
+        create_item(self.open(), kind="task", title="slow")
         self.assertEqual(calls, ["free"], "a Tailscale call ran under the write lock")
         self.assertEqual(self.items(), 1)
 
@@ -905,7 +905,7 @@ class TheLockHold(FenceCase):
         self.node(backend="Stopped")
         calls = self.slow_tailscale(self.frozen())
         before = len(self.asked())
-        create_item(self.open(), kind="work", title="outage")
+        create_item(self.open(), kind="task", title="outage")
         self.assertEqual(calls[0], "free")
         self.assertEqual(len(self.asked()) - before, 1, "Tailscale was called again under the write lock")
         self.assertEqual(self.items(), 1)
@@ -1027,12 +1027,12 @@ class TheLockHold(FenceCase):
         self.node()
         clock = self.frozen()
         connection = self.open()
-        create_item(connection, kind="work", title="live")
+        create_item(connection, kind="task", title="live")
         self.node(OLD_HUB)
         clock["monotonic"] += hub.FENCE_SECONDS
         clock["time"] += hub.FENCE_SECONDS
         with self.assertRaises(hub.Fenced):
-            create_item(connection, kind="work", title="past the window")
+            create_item(connection, kind="task", title="past the window")
         self.assertEqual(self.items(), 1)
 
     def test_a_role_loss_inside_a_transaction_refuses_its_commit_past_the_window(self):
@@ -1043,7 +1043,7 @@ class TheLockHold(FenceCase):
         connection = self.open()
         with self.assertRaises(hub.Fenced):
             with database.transaction(connection):
-                create_item(connection, kind="work", title="open across the rename")
+                create_item(connection, kind="task", title="open across the rename")
                 self.node(OLD_HUB)
                 clock["monotonic"] += hub.FENCE_SECONDS
                 clock["time"] += hub.FENCE_SECONDS
@@ -1056,11 +1056,11 @@ class TheLockHold(FenceCase):
         self.node()
         clock = self.frozen()
         connection = self.open()
-        create_item(connection, kind="work", title="live")
+        create_item(connection, kind="task", title="live")
         self.node(OLD_HUB)
         clock["time"] += 3600
         with self.assertRaises(hub.Fenced):
-            create_item(connection, kind="work", title="after the sleep")
+            create_item(connection, kind="task", title="after the sleep")
         self.assertEqual(self.items(), 1)
 
 
@@ -1069,7 +1069,7 @@ class TheRestore(FenceCase):
         """Promote step 5 restores the old hub's record on a machine that does not hold its name yet."""
         self.name_hub(HUB_NAME)
         self.node()
-        create_item(self.open(), kind="work", title="kept")
+        create_item(self.open(), kind="task", title="kept")
         snapshot = backup(home=self.home)
         promoted = self.root / "promoted"
         self.node("satellite.example.test.")
@@ -1080,16 +1080,16 @@ class TheRestore(FenceCase):
             self.addCleanup(connection.close)
             self.assertEqual(connection.execute("SELECT count(*) FROM item").fetchone()[0], 1)
             with self.assertRaises(hub.Fenced):
-                create_item(connection, kind="work", title="before the rename")
+                create_item(connection, kind="task", title="before the rename")
             self.node()
             self.later()
-            create_item(connection, kind="work", title="after the rename")
+            create_item(connection, kind="task", title="after the rename")
 
 
 class TheCommand(FenceCase):
     def test_a_note_on_a_fenced_hub_exits_non_zero_naming_the_demotion(self):
         """The design's first acceptance line: `sd task note 1 x` on a test hub whose fence reads `elsewhere`."""
-        create_item(self.open(), kind="work", title="one")
+        create_item(self.open(), kind="task", title="one")
         self.name_hub(HUB_NAME)
         self.node(OLD_HUB)
         environment = {**os.environ, "PYTHONPATH": str(support.LIB), "HOME": str(self.home)}

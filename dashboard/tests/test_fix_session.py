@@ -502,9 +502,9 @@ class TheApplyReview(FixCase):
         folder = self.work / "content" / "2026" / "fixture"
         folder.mkdir(parents=True)
         (folder / "index.md").write_text("---\ntitle: Fixture piece\nstatus: review\n---\n\n## Draft\n\nAn argument.\n")
-        upsert_repo(self.connection, str(self.work), pieces_source="file")
+        upsert_repo(self.connection, str(self.work))
         state = writing.import_piece(self.connection, str(self.work), "2026/fixture", who="operator")
-        upsert_repo(self.connection, str(self.work), pieces_source="row")
+        upsert_repo(self.connection, str(self.work))
         stamp = f"<!-- reconciled-with-draft: {state['writing']['gates']['digest']} on 2026-09-20 gen=0 -->\n\n"
         if report == "layout":
             # sd:10719: the stamp names this draft, but index.md bytes other than the ones on disk.
@@ -576,9 +576,9 @@ class TheGrill(FixCase):
         folder = self.work / "content" / "2026" / "fixture"
         folder.mkdir(parents=True)
         (folder / "index.md").write_text("---\ntitle: Fixture piece\nstatus: review\n---\n\n## Draft\n\nAn argument.\n")
-        upsert_repo(self.connection, str(self.work), pieces_source="file")
+        upsert_repo(self.connection, str(self.work))
         item = writing.import_piece(self.connection, str(self.work), "2026/fixture", who="operator")["item"]["id"]
-        upsert_repo(self.connection, str(self.work), pieces_source="row")
+        upsert_repo(self.connection, str(self.work))
         return item
 
     def ask(self, item, body="Who is this for?\nOption: Engineers\nOption: Managers\nRecommendation: Engineers"):

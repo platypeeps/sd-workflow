@@ -114,8 +114,6 @@ VERBS = [
     ("the runner's executions directory", lambda c, t: runner_exec.prepare(
         c, 1, "command", {}, expected_revision=0, expected_catalog="", who="test")),
     ("the runner's executions directory", lambda c, t: runner_exec._validate(c, [1], "{}")),
-    ("the writing cutover",
-     lambda c, t: writing.cutover_pieces(c, str(t.root / "repo"), expected_fingerprint="", who="test")),
     ("the writing cutover journal", lambda c, t: writing._journal_path(c, str(t.root / "repo"))),
     # sd:3075 part 1: a move holds the lane host's ship flock, beside the hub's file.
     ("repo lane-host", lambda c, t: repos.set_lane_host(c, str(t.root / "repo"), "hub")),
@@ -126,7 +124,7 @@ def exec_note(path: Path) -> int:
     """An exec note whose log would sit in `executions/` beside `path`."""
     local = database.connect(path)
     try:
-        item = create_item(local, kind="work", title="exec")
+        item = create_item(local, kind="task", title="exec")
         local.execute(
             "INSERT INTO note (item, timestamp, kind, body, started, output_path) VALUES (?, ?, 'exec', '{}', ?, ?)",
             (item, "2026-10-04T00:00:00+00:00", "2026-10-04T00:00:00+00:00",

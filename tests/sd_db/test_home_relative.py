@@ -68,7 +68,7 @@ COLUMNS = {
     "provider": {"none": "name enabled reason author_rank reviewer_rank fallback_rank"},
     "publication_claim": {"history": "payload",
                           "none": "id item active_item state created_at updated_at"},
-    "repo": {"key": "path", "none": "remote mode runner_merge managed ci lane_host pieces_source created_at updated_at "
+    "repo": {"key": "path", "none": "remote mode runner_merge managed ci lane_host created_at updated_at "
                       "channels clone_profiles dependabot jira_project declarations"},
     "repo_protection": {"key": "repo", "history": "body reason",
                         "none": "observed_at status default_branch"},
@@ -271,7 +271,7 @@ class TwoHomes(HomeCase):
             repos.add(connection, checkout, home=self.home)
         # The row `work register` filed until pack sd:7064 retired it.
         key = repos.row_for(connection, str(checkout))["path"]
-        create_item(connection, kind="work", status="planning", title="an item", repo=str(checkout),
+        create_item(connection, kind="task", status="planning", title="an item", repo=str(checkout),
                     path="docs/work/2026-09-24-an-item/prd.md", source="docs/work",
                     external_id=f"{key}::docs/work/2026-09-24-an-item/prd.md")
         self.task = workflow.capture_task(connection, title="a task", repo=str(checkout), who="fixture")
@@ -325,8 +325,7 @@ EQUALITY_LOOKUPS = {
                  "wrote from that same item `repo` (sd:11408)"),
     "build_run.py": (1, "the brief's earlier-run probe binds the run row's own `repo`, as the claim wrote it "
                      "(sd:12643)"),
-    "progress.py": (5, "stored row values; `item.path` is repo-relative; `shadow.repo` is a slug"),
-    "recovery.py": (1, "`_pieces` takes the row path `reimport` found with `row_for`"),
+    "progress.py": (2, "stored row values; `item.path` is repo-relative; `shadow.repo` is a slug"),
     "repos.py": (9, "`set_channels`, `set_clones`, `set_dependabot`, `set_github_issues`, `set_jira_project` and "
                  "`set_declaration` "
                  "write the row path "

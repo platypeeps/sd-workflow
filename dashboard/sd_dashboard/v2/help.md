@@ -12,7 +12,7 @@
 - [Decide](/decide): the questions and rulings that wait on you, Scoring, and the Ideas and Followups queues.
   On Scoring, Suggest labels asks the `fallback` provider role (`sd providers configure`) to pick an option for each selected row, up to 25 a press; it shows the pick and a reason under the provider's name and never labels: its digit or a click on it labels as before.
 - [Briefs](/briefs): the routine briefs, new first; Mark read, or Mark all read; Home and HOA show the same read state. Today lists the new ones of the day in one line; the rail counts the new ones. Read opens a brief on its item page.
-- [Messages](/messages): Slack messages the watchers flagged, to read and mark read.
+- [Messages](/messages): Slack messages the watchers flagged, to read and mark read; the newest Slack digest links at its top.
 - [Tasks](/tasks): every item but ideas and your followups, with its notes, status and controls.
 - [GitHub](/github): your pull requests, open and recently merged.
 - [Issues](/issues): your GitHub issues and the issue intake.
@@ -36,8 +36,7 @@
 
 ## Item kinds
 
-- `task`: a scoped piece of work in a repository. Open now: {count:task}.
-- `work`: a change planned under `docs/work/`, with one `design.md`. Open now: {count:work}.
+- `task`: a scoped piece of work in a repository; a change planned under `docs/work/` names its task in `design.md`. Open now: {count:task}.
 - `idea`: an idea with an area (`sd task add --kind idea --area work`), or a writing piece. Today asks up to five a day ("5 to decide today"), linking Decide's Ideas, which shows one at a time: p promotes it to a task, asking its repository and acceptance check, k parks, d declines, s skips to the next; an idea untouched 90 days waits under Stale ideas, where Revive puts it back. Open now: {count:idea}.
 - `followup`: something to come back to, filed as its own item. Decide's Followups splits I owe from Others owe me (the realm sweep marks a reply you wait on with `--owed-by others` and its `<realm>-sweep:` ref, whose mail account a Draft nudge saves in); one a session's run filed (a ref such as `open-threads:` or `hub:`) stays on Tasks; Done on a repeating one asks first and opens the next occurrence; Today counts the overdue ones you owe. Open now: {count:followup}.
   A step only the operator can do (a login, a password, a TTY) is a followup: no build takes one,

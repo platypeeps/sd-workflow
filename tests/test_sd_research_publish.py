@@ -3069,6 +3069,8 @@ class PieceTests(Fixture):
             (self.folder / name).write_text(text, encoding="utf-8")
         self.writing = writing
         self.item = writing.import_piece(self.connection, self.key, self.PIECE, who="test")["item"]["id"]
+        # Registration drops the status and published lines: rows own the stage (sd:11977).
+        self.retired = (self.folder / "index.md").read_text(encoding="utf-8")
         self.stage("review")
         self.account = (self.WORK, "")
         patcher = unittest.mock.patch.object(PUBLISH, "piece_accounts",
@@ -3125,7 +3127,7 @@ class PieceTests(Fixture):
         self.assertEqual(self.queued(), sorted(self.name(stem) for stem in self.STEMS), reports)
         draft = self.request("draft")
         self.assertEqual((draft["content"], draft["item"], draft["source"], draft["rendered"], "markdown" in draft),
-                         (self.INDEX, self.item, "sd:%d/index.md" % self.item, "", False))
+                         (self.retired, self.item, "sd:%d/index.md" % self.item, "", False))
         self.assertEqual((draft["document"], draft["title"], draft["folder"], draft["account"], draft["file"]),
                          ("2026-a-piece-draft", "A piece · draft", "Writing/Drafts", self.WORK, ""))
         research = self.request("research")
@@ -3212,7 +3214,7 @@ class PieceTests(Fixture):
             PUBLISH.enqueue_pieces(self.connection)
         finally:
             self.writing._CHECKOUT.reset(token)
-        self.assertEqual(self.request("draft")["content"], self.INDEX)
+        self.assertEqual(self.request("draft")["content"], self.retired)
 
     def test_a_file_outside_the_repository_is_named_and_the_rest_queue(self) -> None:
         outside = self.root / "elsewhere.md"

@@ -1144,7 +1144,7 @@ def _remove_options(kind: str, argv: list[str]) -> dict:
     `--who` and `--reason` are required for the preview too: the fingerprint
     does not cover them, and the preview's last line is the exact apply
     command. Nothing falls back to `getpass.getuser()` for `who` (note 1846,
-    Q9). `--apply` needs `--if-fingerprint`, as `recovery.reimport` does.
+    Q9). `--apply` needs `--if-fingerprint`.
     """
     verb = f"bin/sd-db {kind} remove"
     options = {"--with-items": False, "--apply": False}

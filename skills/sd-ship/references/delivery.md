@@ -28,7 +28,7 @@ A forgotten `--deliver` leaves the row open with its code on the default branch.
 A branch of design records (`docs/work/`) and instruction files alone cannot `--deliver`; it associates.
 A task or followup takes `--deliver` without an acceptance file.
 Its verified merge moves it to done with the sentence `sd task status ID done --delivered-by SHA` records.
-For a work item, use `prepare --deliver --acceptance-file FILE` only when every item acceptance criterion has evidence.
+An item with acceptance criteria may add `--acceptance-file FILE`; every criterion then needs evidence.
 The JSON requires `item`, `complete: true`, and a nonempty `criteria` array.
 Each criterion contains `criterion`, `passed: true`, and concrete `evidence`.
 A criterion the owner waived takes `passed: false`, its `evidence`, and `waived: {"reason": TEXT, "decision": NOTE_ID}`; a passed row carries no `waived`.
@@ -51,34 +51,25 @@ An umbrella closes on a merge that names it, never on another item's merge alone
 - Slices carried `Item: sd:N`: run `sd work deliver N <last slice SHA> --associated --reason TEXT`.
 - Another item's pull request meets its close condition: its enqueue names it with `--item N`.
 - Noticed after that merge: the next `--deliver` enqueue in the repository names it with `--item N`.
-- Delivered in a repository the workflow database does not register: `sd work cancel N --reason TEXT`, naming where it landed.
+- Delivered in a repository the workflow database does not register: `sd task cancel N --reason TEXT`, naming where it landed.
 
 ## Verified row completion
 
 Record the row after the remote has confirmed the merge, not before.
-Run `sd work deliver <row-id> <full-merge-commit-sha>`.
-Its `sd_db.progress.deliver_work` operation checks the trailer and current remote default-branch ancestry before recording completion and `shipped_at`.
+`sd-ship merge` records it; a merge made by hand closes with `sd task status <row-id> done --delivered-by <full-merge-commit-sha>`.
+That check reads the trailer and current remote default-branch ancestry before the move to done.
 Unavailable or changing remote evidence leaves the row open.
 Retry the same operation when evidence becomes available.
-Do not set completion status or `shipped_at` separately.
 
-The shared transition writes a single `status_change` note and its completion receipt in the same transaction.
-On a second delivery to `done`, leave `shipped_at` where it was and add no further note.
-`shipped_at` records initial delivery, not the moment of a later merge.
+The move to done writes a single `status_change` note through the shared transition, in the same transaction.
 A slice merge writes no status; its item stays open and records the squash commit once.
 With no database, the row operation is a no-op; the manual workflow refuses no merge for a missing row.
 
-A database failure or active build can return `delivery_pending: true` with confirmed merge evidence.
-For runner delivery, the library prepares an ancestry proof in the mutable owned clone.
-The proof binds item revision, acceptance, commit, and run.
-After retention, release clears its build and applies that proof without network access.
-Changed scope, another build, or conflicting merge evidence rolls release back without losing the confirmed merge.
-The immutable witness has no arbitrary expiry.
+A database failure can return `delivery_pending: true` with confirmed merge evidence; `sd-ship reconcile` records it once resolved.
 
 ## Cancellation
 
-Use `sd work cancel <row-id> --reason TEXT`.
-For a task or followup, use `sd task cancel <row-id> --reason TEXT`.
+For a task or followup, use `sd task cancel <row-id> --reason TEXT`; for a writing piece, `sd work cancel <row-id> --reason TEXT`.
 The cancel writes `done` with a `cancelled` receipt and touches no file.
 A cancel opens no pull request and does not wait for another merge.
 A later merge associated with the cancelled item can carry `Closes: <item>` but no `Delivers:`.

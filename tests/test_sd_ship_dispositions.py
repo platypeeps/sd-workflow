@@ -1118,11 +1118,16 @@ class DispositionTests(unittest.TestCase):
         script = "import pathlib, sys; sys.exit(pathlib.Path('lib/other.txt').exists())"
         self.rebutted_outside_the_branch([sys.executable, "-c", script])
         self.remote.commit_on("main", "unrelated\n\nAuthored-with: human", files={"lib/other.txt": "main\n"})
-        with contextlib.suppress(ship.Refusal):  # the fresh review's verdict is the fixture's, not this test's
-            self.prepare("--catch-up")
+        checks, real = [], sd_ship_review.adjudicated_check
+        with contextlib.suppress(ship.Refusal), \
+                self.gate_spy(side_effect=lambda *a, **k: checks.append(real(*a, **k)) or checks[-1]):
+            self.prepare("--catch-up")  # the fresh review's verdict is the fixture's, not this test's
         state = self.operation().state
         self.assertIsNone(state.get("review_carry_forward"), "the failed rebuttal's carry is dropped")
         self.assertEqual(len(state["passes"]), 2, "the catch-up head is reviewed again")
+        # sd:13222: the fixture spaced gate starts 45 s apart, so the carry's gate and the review's each waited.
+        self.assertEqual([check["detail"] for check in checks if "gate slot" in (check.get("detail") or "")], [],
+                         "a fixture gate waited for a slot")
 
     def test_a_recorded_carry_whose_rebuttal_then_fails_is_reviewed_again(self):
         """The second instance of the :643 class: a carry recorded by an earlier prepare, read by the next one,

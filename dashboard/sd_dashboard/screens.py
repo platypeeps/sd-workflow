@@ -82,7 +82,9 @@ def artifact(row, *, document=None) -> Markup:
             document = _without_frontmatter(document)
         return (markdown(document) if document is not None else
                 tag("p", "The current draft could not be read. See the review checks above.", class_="artifact-missing"))
-    if row["kind"] in ("task", "followup", "report") or workflow.hand_idea(row):
+    # A row a `docs/work` folder landed was a `work` row until migration 060
+    # (sd:11977): its artifact is still the folder's file, read below.
+    if (row["kind"] in ("task", "followup", "report") and row["source"] != "docs/work") or workflow.hand_idea(row):
         # `followup` is here since sd:816. `workflow._fields` stores a followup's
         # body as `{"text": ...}` exactly as it stores a task's, and every
         # followup in the store carries that shape, but this decode named three
@@ -236,10 +238,8 @@ def item(connection, item_id: int, *, now: str, parameters) -> str | None:
         "Tasks",
         *[
             command_reference(f"sd store item {item_id}"),
-            completion_summary(row),
             controls.writing_controls(connection, row, state=writing_state),
             controls.item_controls(connection, item_id),
-            controls.progress_controls(connection, item_id),
             join(build_cancel(connection, one["id"]) for one in builds),
             review_controls(connection, row, revision),
             report_controls(connection, row, revision),
@@ -259,22 +259,6 @@ def item(connection, item_id: int, *, now: str, parameters) -> str | None:
              "opens here. Every control, record and note for the item is on the left.",
         screen="item",
     )
-
-
-def completion_summary(row):
-    from sd_db import progress
-
-    if row["kind"] != "work" or row["status"] != "done":
-        return Markup("")
-    receipt = progress.completion_record(row)
-    if not receipt:
-        return tag("p", "Completed; no delivery or cancellation receipt is recorded here.", class_="hint")
-    if receipt["outcome"] == "cancelled":
-        return tag("section", tag("h2", "Cancelled"), tag("p", receipt["reason"]),
-                   readable_time(receipt["at"]), class_="control-panel")
-    return tag("section", tag("h2", "Delivered"),
-               tag("p", "Delivery is recorded against a verified commit."),
-               readable_time(receipt["at"]), class_="control-panel")
 
 
 def external_context(connection, row, shadow, *, now):

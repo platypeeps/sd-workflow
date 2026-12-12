@@ -29,7 +29,6 @@ import importlib.util
 import io
 import os
 import pathlib
-import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -100,11 +99,6 @@ class WithoutTheLibrary(unittest.TestCase):
         self.assertIn("sd_db is not installed", message)
         self.assertIn("pack's bin/ from its checkout", message)
 
-    def test_reimport_refuses_the_same_way(self) -> None:
-        with self.assertRaises(sd_restore.RestoreRefusal) as raised:
-            sd_restore.reimport(argparse.Namespace(repository="/repos/one"))
-        self.assertIn("sd_db is not installed", str(raised.exception))
-
     def test_a_provisioned_copy_that_will_not_import_is_not_sent_to_the_installer(self) -> None:
         """sd:746. The installer has run; telling its owner to run it again is wrong.
 
@@ -125,24 +119,15 @@ class WithoutTheLibrary(unittest.TestCase):
 
 
 class TheCommandLine(unittest.TestCase):
-    def test_the_group_is_registered_with_both_verbs(self) -> None:
+    def test_the_group_is_registered_with_resume_alone(self) -> None:
+        """sd:11977. No repository's source authority is left to reimport."""
         completed = subprocess.run(
             [str(REPO_ROOT / "bin" / "sd"), "restore", "--help"],
             capture_output=True, text=True, input="",
         )
         self.assertEqual(completed.returncode, 0, completed.stderr)
-        self.assertIn("reimport", completed.stdout)
+        self.assertNotIn("reimport", completed.stdout)
         self.assertIn("resume", completed.stdout)
-
-    def test_reimport_help_names_preview_default_and_required_apply_fingerprint(self) -> None:
-        completed = subprocess.run(
-            [str(REPO_ROOT / "bin" / "sd"), "restore", "reimport", "--help"],
-            capture_output=True, text=True, input="",
-        )
-        self.assertEqual(completed.returncode, 0, completed.stderr)
-        help_text = " ".join(completed.stdout.split())
-        self.assertIn("the default", help_text)
-        self.assertIn("required to apply", help_text)
 
     def test_a_refusal_exits_one_and_says_why(self) -> None:
         with tempfile.TemporaryDirectory() as fixture_home:
@@ -222,7 +207,7 @@ class AgainstADatabase(unittest.TestCase):
 
     def test_resume_names_what_is_blocked_and_what_is_frozen(self) -> None:
         self.sd_db.upsert_repo(self.connection, "/repos/one")
-        item = self.sd_db.create_item(self.connection, kind="work", title="A thing")
+        item = self.sd_db.create_item(self.connection, kind="task", title="A thing")
         build = self.sd_db.create_build(
             self.connection, role="reviewer", status="queued", item=item)
         self.sd_db.update_build(self.connection, build, status="blocked")
@@ -242,22 +227,44 @@ class AgainstADatabase(unittest.TestCase):
         self.assertEqual(self.sd_db.unresolved_state(self.connection, "restore"), [])
         del row
 
-    def test_resume_refuses_while_a_repository_is_still_retiring(self) -> None:
-        self.sd_db.upsert_repo(self.connection, "/repos/one", pieces_source="retiring")
+    def test_resume_names_a_register_command_that_parses_for_each_piece(self) -> None:
+        """The remedy is a command the operator can run as printed: `--piece`, and
+        `--path` for a parked piece, whose default path would be content/."""
+        repo = self.home / "writing"
+        for tree, slug in (("content", "a-piece"), ("content-parked", "b-piece")):
+            index = repo / f"{tree}/2026/{slug}/index.md"
+            index.parent.mkdir(parents=True)
+            index.write_text("---\ntitle: A piece\n---\nText.\n", encoding="utf-8")
+        self.sd_db.upsert_repo(self.connection, self.sd_db.paths.key(str(repo)))
         self.open_restore()
         with self.assertRaises(sd_restore.RestoreRefusal) as raised:
             sd_restore.resume(argparse.Namespace())
-        message = str(raised.exception)
-        self.assertIn("/repos/one (pieces_source)", message)
-        self.assertIn("sd restore reimport", message)
-        self.assertEqual(len(self.sd_db.unresolved_state(self.connection, "restore")), 1)
+        said = str(raised.exception)
+        self.assertIn("sd writing register --piece 2026/a-piece`", said)
+        self.assertIn("sd writing register --piece 2026/b-piece --path content-parked/2026/b-piece/index.md`", said)
 
-    def test_old_verified_row_does_not_clear_a_still_retiring_authority(self) -> None:
-        self.sd_db.upsert_repo(self.connection, "/repos/one", pieces_source="retiring")
-        self.sd_db.record_state(self.connection, "verified", key="/repos/one:pieces_source", body="old hash")
+    def test_resume_refuses_while_a_piece_file_has_no_row(self) -> None:
+        """sd:11977: a snapshot from before a piece's row (before the
+        cutover, or before a promote) holds no row for a file the checkout
+        has. Resume names it; once registered, resume clears the hold."""
+        repo = self.home / "writing"
+        index = repo / "content/2026/a-piece/index.md"
+        index.parent.mkdir(parents=True)
+        index.write_text("---\ntitle: A piece\n---\nText.\n", encoding="utf-8")
+        key = self.sd_db.paths.key(str(repo))
+        self.sd_db.upsert_repo(self.connection, key)
         self.open_restore()
-        with self.assertRaisesRegex(sd_restore.RestoreRefusal, "still retiring"):
+        with self.assertRaises(sd_restore.RestoreRefusal) as raised:
             sd_restore.resume(argparse.Namespace())
+        self.assertIn(f"{key}: 2026/a-piece", str(raised.exception))
+        self.assertIn("sd writing register", str(raised.exception))
+        self.assertEqual(len(self.sd_db.unresolved_state(self.connection, "restore")), 1)
+        index.write_text("---\ntitle: A piece\nstatus: idea\n---\nText.\n", encoding="utf-8")
+        from sd_db import writing
+        writing.import_piece(self.connection, key, "2026/a-piece", who="operator")
+        status, out, _err = run(sd_restore.resume)
+        self.assertEqual(status, 0)
+        self.assertIn("Dispatch resumes", out)
 
     def test_two_unresolved_restores_are_not_this_command_s_call(self) -> None:
         self.open_restore("2026-09-05")
@@ -265,53 +272,6 @@ class AgainstADatabase(unittest.TestCase):
         with self.assertRaises(sd_restore.RestoreRefusal) as raised:
             sd_restore.resume(argparse.Namespace())
         self.assertIn("2 unresolved restores", str(raised.exception))
-
-    def test_reimport_refuses_an_unregistered_repository(self) -> None:
-        self.open_restore()
-        with self.assertRaises(sd_restore.RestoreRefusal) as raised:
-            sd_restore.reimport(argparse.Namespace(repository="/repos/absent"))
-        self.assertIn("not a registered repository", str(raised.exception))
-
-    def test_reimport_refuses_a_repository_that_is_not_awaiting_one(self) -> None:
-        self.sd_db.upsert_repo(self.connection, "/repos/one")
-        self.open_restore()
-        with self.assertRaises(sd_restore.RestoreRefusal) as raised:
-            sd_restore.reimport(argparse.Namespace(repository="/repos/one"))
-        self.assertIn("not awaiting a reimport", str(raised.exception))
-
-    def test_reimport_refuses_unavailable_sources_without_a_traceback(self) -> None:
-        self.sd_db.upsert_repo(self.connection, "/repos/one", pieces_source="retiring")
-        self.open_restore()
-        with self.assertRaisesRegex(sd_restore.RestoreRefusal, "repository is unavailable"):
-            sd_restore.reimport(argparse.Namespace(repository="/repos/one"))
-
-    def test_unqualified_reimport_previews_and_only_a_fingerprint_requests_apply(self) -> None:
-        self.open_restore()
-        result = {"authorities": {"pieces_source": 1}, "fingerprint": "fixture-fingerprint",
-                  "dry_run": True, "warning": "Preview only."}
-        for arguments, preview in (({}, True), ({"if_fingerprint": "fixture-fingerprint"}, False),
-                                   ({"if_fingerprint": "fixture-fingerprint", "dry_run": True}, True)):
-            with self.subTest(arguments=arguments), patch("sd_db.recovery.reimport", return_value=result) as recover:
-                status, _, _ = run(sd_restore.reimport, repository="/repos/one", **arguments)
-                self.assertEqual(status, 0)
-                self.assertEqual(recover.call_args.kwargs["dry_run"], preview)
-                self.assertEqual(recover.call_args.kwargs["expected_fingerprint"], arguments.get("if_fingerprint"))
-
-
-class AgainstARepoTableWithoutStatusSource(unittest.TestCase):
-    """System sd:3231 dropped the column; the read works on a table without it."""
-
-    def test_the_unproven_read_names_no_column_the_table_lacks(self) -> None:
-        connection = sqlite3.connect(":memory:")
-        connection.row_factory = sqlite3.Row
-        self.addCleanup(connection.close)
-        connection.execute("CREATE TABLE repo (path TEXT PRIMARY KEY, pieces_source TEXT NOT NULL)")
-        connection.executemany(
-            "INSERT INTO repo (path, pieces_source) VALUES (?, ?)",
-            [("/repos/one", "retiring"), ("/repos/two", "row")],
-        )
-
-        self.assertEqual(sd_restore.unproven_repositories(connection, None), [("/repos/one", "pieces_source")])
 
 
 if __name__ == "__main__":

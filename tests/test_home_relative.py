@@ -72,7 +72,7 @@ class TheLookupUnderASecondHome(unittest.TestCase):
                 stored = sd_db.repos.add(connection, checkout, home=first)
                 # The row `work register` filed until pack sd:7064 retired it.
                 sd_db.writes.create_item(
-                    connection, kind="work", status="planning", title="A thing", repo=str(checkout),
+                    connection, kind="task", status="planning", title="A thing", repo=str(checkout),
                     path=f"docs/work/{ITEM}/prd.md", source="docs/work",
                     external_id=f"{stored}::docs/work/{ITEM}/prd.md")
                 cls.task = sd_db.writes.create_item(

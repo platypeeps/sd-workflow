@@ -5,11 +5,17 @@ from __future__ import annotations
 
 from . import Api, Page
 
+#: The routine brief Messages links at its top (sd:13441): system's slack-daily-digest job files it daily.
+DIGEST = "Slack Daily Digest"
+
 
 def _read(read):
-    from sd_db import messages
+    from sd_db import messages, routine_briefs
 
-    return messages.read(read.connection)
+    newest = routine_briefs.rows(read.connection, series=DIGEST, limit=1)
+    digest = ({"item": newest[0]["id"], "date": newest[0]["brief"].get("day"), "new": newest[0]["new"]}
+              if newest else None)
+    return {**messages.read(read.connection), "digest": digest}
 
 
 def _mark(payload, principal):
