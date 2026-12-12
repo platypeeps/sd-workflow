@@ -515,6 +515,37 @@ class PolicyBaseTests(GitFixture):
             reason = sd_work._delivery_reason({"id": 7, "repo": str(work)}, commit)
         self.assertEqual(reason, f"delivered at {commit} on origin/main")
 
+    def stale_base(self) -> pathlib.Path:
+        """`main_delivery`, then the declared `nightly` deleted on the remote: a stale declaration."""
+        work = self.main_delivery()
+        self.git(work, "push", "--quiet", "origin", "--delete", "nightly")
+        return work
+
+    def test_a_deleted_base_does_not_mask_a_delivery_on_the_default_branch(self) -> None:
+        """sd:13040 review, round 3: a base that fails to fetch ended the read before `main` was asked."""
+        work = self.stale_base()
+        with mock.patch.object(sd_lib, "policy_base", return_value="nightly"):
+            self.assertEqual(sd_lib.delivered(work, ITEM), "yes")
+            commit = self.git(work, "rev-parse", "origin/main")
+            self.assertEqual(sd_lib._receipt_gap(work, commit, ITEM), "")
+            self.assertEqual(sd_work._landing_ref(work, commit), "origin/main")
+
+    def test_a_deleted_base_with_no_delivery_answers_unknown_not_no(self) -> None:
+        work = self.stale_base()
+        with mock.patch.object(sd_lib, "policy_base", return_value="nightly"):
+            answer = sd_lib.delivered(work, OTHER)
+            self.assertEqual(answer, "unknown")
+            self.assertEqual(answer.repair, "git fetch origin nightly")
+            seed = self.git(work, "rev-parse", "origin/main~1")
+            self.git(work, "checkout", "--quiet", "-b", "side", seed)
+            (work / "side.txt").write_text("side\n", encoding="utf-8")
+            self.git(work, "add", "-A")
+            self.git(work, "commit", "--quiet", "-m", "feat: unlanded")
+            side = self.git(work, "rev-parse", "HEAD")
+            self.assertIn("git fetch origin nightly", sd_lib._receipt_gap(work, side, ITEM))
+            with self.assertRaisesRegex(sd_work.WorkRefusal, "could not fetch origin nightly"):
+                sd_work._landing_ref(work, side)
+
     def test_a_merge_on_the_declared_base_answers_yes(self) -> None:
         work = self.nightly_delivery()
         with mock.patch.object(sd_lib, "policy_base", return_value="nightly"):

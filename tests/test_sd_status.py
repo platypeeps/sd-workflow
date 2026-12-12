@@ -3479,6 +3479,18 @@ class RowWorkItemInventoryTests(InventoryFixture):
         self.assertEqual([argv[-1] for argv in walks], ["main", "origin/main"])
         self.assertEqual([row["key"] for row in self.by_check(rows, "branch-already-merged")], ["item-0"])
 
+    def test_a_closing_trailer_on_the_declared_base_contradicts_an_open_row(self) -> None:
+        """sd:13040 review, round 3: the closing scan read the default branch alone."""
+        self.git("branch", "nightly")
+        self.git("checkout", "-q", "nightly")
+        self.git("commit", "-q", "--allow-empty", "-m", "Delivered item\n\nCloses: item-0")
+        self.git("checkout", "-q", "main")
+        work = {"items": [{"path": "docs/work/item-0", "slug": "item-0", "status": "in_progress",
+                           "branch": "main", "archived": False}]}
+        with mock.patch.object(status.sd_lib, "policy_base", return_value="nightly"):
+            rows = status._work_rows(self.repo, work, self.TODAY)
+        self.assertEqual([row["key"] for row in self.by_check(rows, "branch-already-merged")], ["item-0"])
+
     def test_an_unread_policy_base_does_not_abort_the_work_rows(self) -> None:
         """sd:13040 review: `upstream` read `policy.base` and raised past `_work_rows` on an unread store."""
         work = {"items": [{"path": "docs/work/item-0", "slug": "item-0", "status": "in_progress",

@@ -2007,9 +2007,10 @@ def _work_rows(
     """
     closing_items: set[str] | None = None
     remote, local_default = sd_lib.upstream(root)
-    closing_refs: tuple[str, ...] = (local_default,)
-    if remote:
-        closing_refs += (f"{remote}/{local_default}",)
+    # The declared base too (sd:13040); an unread policy leaves the default branch, and the row stays authoritative.
+    closing_refs: tuple[str, ...] = ()
+    for name in sd_lib.landing_branches(root, local_default)[0]:
+        closing_refs += (name, f"{remote}/{name}") if remote else (name,)
     heads = _branch_names(root)
     # Once per run, not once per item: `touched` is one `git log` over the item
     # tree, and asking it per item would put a subprocess behind every row.

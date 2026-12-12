@@ -14,6 +14,7 @@ import shutil
 import sqlite3
 import subprocess
 import tempfile
+import types
 import unittest
 from unittest.mock import patch
 
@@ -1380,6 +1381,27 @@ class NoItemContracts(unittest.TestCase):
                 yield
 
         return patch.object(receipts, "repository_lock", racing)
+
+    def test_allocation_measures_the_branch_against_the_declared_base(self):
+        """sd:13040 review, round 3: a topic `main` holds and the declared `nightly` lacks still has a diff
+        against the branch its pull request targets."""
+        _git(self.remote.path, "update-ref", "refs/heads/nightly", self.base)
+        _git(self.remote.path, "update-ref", "refs/heads/main", self.head)
+        with patch.dict(os.environ, self.environment), \
+                patch.object(no_item.sd_lib, "policy_base", return_value="nightly"):
+            facts = no_item.committed_facts(self.root)
+        self.assertEqual(facts.base, self.base)
+        self.assertEqual(facts.commits, (self.head,))
+
+    def test_a_merged_record_reconciles_from_the_declared_base(self):
+        _git(self.remote.path, "update-ref", "refs/heads/nightly", self.base)
+        with patch.dict(os.environ, self.environment):
+            _git(self.root, "fetch", "-q", "origin")
+        _git(self.root, "checkout", "-q", "-b", "nightly", "origin/nightly")
+        args = types.SimpleNamespace(command="reconcile")
+        state = {"phase": "merged", "lifecycle": "active", "branch": "topic"}
+        with patch.object(no_item.sd_lib, "policy_base", return_value="nightly"):
+            self.assertEqual(no_item.reconciles_from_default(self.root, args, state), "nightly")
 
     def test_a_claim_landing_under_the_lock_refuses_creation_and_rebinding(self):
         """Creation and rebinding recheck inside the lock and orphan nothing.

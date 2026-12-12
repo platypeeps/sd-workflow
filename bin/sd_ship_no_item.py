@@ -309,6 +309,8 @@ def committed_facts(root: pathlib.Path, *, require_diff: bool = True) -> GitFact
     if git(root, "status", "--porcelain"):
         raise Refusal("this checkout has uncommitted changes; allocation requires a clean checkout")
     remote, default = sd_lib.upstream(root)
+    # The branch the pull request targets (sd:12894, sd:13040); an unread policy raises, as at prepare.
+    default = sd_lib.policy_base(root) or default
     git(root, "fetch", "--quiet", remote)
     head = git(root, "rev-parse", "HEAD")
     base = git(root, "merge-base", head, f"refs/remotes/{remote}/{default}")
@@ -683,8 +685,9 @@ def reconciles_from_default(root: pathlib.Path, args, state: dict) -> str | None
     if state.get("lifecycle") != "active":
         return None
     _remote, default = sd_lib.upstream(root)
+    landing, _unread = sd_lib.landing_branches(root, default)  # the declared base too (sd:13040)
     live = sd_lib.git_output(["symbolic-ref", "--quiet", "--short", "HEAD"], root)
-    return live if live == default != state.get("branch") else None
+    return live if live in landing and live != state.get("branch") else None
 
 
 def publication_review(root: pathlib.Path, connection, database: pathlib.Path, args, store, runtime) -> SharedReview:

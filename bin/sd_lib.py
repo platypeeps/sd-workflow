@@ -3304,12 +3304,16 @@ def delivered(root: pathlib.Path, item: "str | tuple[str, ...]") -> Answer:
     absent = Answer(UNKNOWN, "sd-db repo list") if unread else Answer(NO)
     if not remote:
         return Answer(YES) if any(_closed_by(root, r, item) for r in ("HEAD", *landing)) else absent
+    unfetched = ""
     for name in landing:
         fetched = _fetched(root, remote, name)
         if fetched is None:
-            return Answer(UNKNOWN, f"git fetch {remote} {name}")
-        if _closed_by(root, fetched, item):
+            # A stale base must not mask a yes on the next branch (sd:13040): it only keeps "no" from being said.
+            unfetched = unfetched or f"git fetch {remote} {name}"
+        elif _closed_by(root, fetched, item):
             return Answer(YES)
+    if unfetched:
+        return Answer(UNKNOWN, unfetched)
     branch = git_output(["rev-parse", "--abbrev-ref", "HEAD"], root) or ""
     if branch not in ("", "HEAD", *landing):
         fetched = _fetched(root, remote, branch)
@@ -3333,15 +3337,16 @@ def _receipt_gap(root: pathlib.Path, commit: str, identity: str) -> str:
     """
     remote, default = upstream(root)
     landing, unread = landing_branches(root, default)
+    unfetched = ""
     for name in landing:
         ref = _fetched(root, remote, name) if remote else name
         if ref is None:
-            return f"could not be checked: `git fetch {remote} {name}` failed"
-        if git_output(["merge-base", "--is-ancestor", commit, ref], root) is not None:
+            unfetched = unfetched or f"could not be checked: `git fetch {remote} {name}` failed"
+        elif git_output(["merge-base", "--is-ancestor", commit, ref], root) is not None:
             break
     else:
-        if unread:
-            return f"could not be checked: {unread}"
+        if unfetched or unread:
+            return unfetched or f"could not be checked: {unread}"
         return "is not reachable from " + " or ".join(f"{f'{remote}/' if remote else ''}{name}" for name in landing)
     block = trailer_block(git_output(["show", "-s", "--format=%B", commit], root) or "")
     named = {value.strip() for name, _, value in (line.partition(" ") for line in block.splitlines())

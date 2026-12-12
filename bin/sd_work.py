@@ -651,14 +651,18 @@ def _landing_ref(root: pathlib.Path, commit: str) -> str:
             raise WorkRefusal(f"{commit} is not reachable from {head}")
         return head
     landing, unread = sd_lib.landing_branches(root, default)
+    unverified = ""  # the first branch that gave no tip: it refuses only when no other branch reaches the commit
     for name in landing:
         if sd_lib.git_output(["fetch", "--no-tags", remote, name], root) is None:
-            raise WorkRefusal(f"could not fetch {remote} {name}; delivery cannot be verified")
+            unverified = unverified or f"could not fetch {remote} {name}; delivery cannot be verified"
+            continue
         tip = sd_lib.git_output(["rev-parse", "--verify", "FETCH_HEAD^{commit}"], root)
         if not tip:
-            raise WorkRefusal(f"{remote}/{name} yielded no tip to verify against")
-        if sd_lib.git_output(["merge-base", "--is-ancestor", commit, tip], root) is not None:
+            unverified = unverified or f"{remote}/{name} yielded no tip to verify against"
+        elif sd_lib.git_output(["merge-base", "--is-ancestor", commit, tip], root) is not None:
             return f"{remote}/{name}"
+    if unverified:
+        raise WorkRefusal(unverified)
     named = " or ".join(f"{remote}/{name}" for name in landing)
     raise WorkRefusal(f"{commit} is not reachable from {named}"
                       + (f"; policy.base was not read, so it is unchecked: {unread}" if unread else ""))
