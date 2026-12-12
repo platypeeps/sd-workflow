@@ -67,7 +67,7 @@ SOURCE = "register"
 WHO = "register migration"
 
 #: Where the register lives, relative to the checkout root, unless
-#: `SD_REGISTER` names it in the environment or in `<config>/sd db/.env`.
+#: `SD_REGISTER` names it in the environment or in `<config>/sd-db/.env`.
 REGISTER_RELATIVE = Path("research/register/open-questions.md")
 
 #: The header sentence that says which entries are open work rather than
