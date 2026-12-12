@@ -5434,6 +5434,14 @@ class Supervise(Case):
         self.assertIn("its item's `Closes: sd:N` trailer on it", build_run.FIX)
         self.assertIn("its item's `Closes: sd:N` trailer on it", build_run.CLASS_PASS)
 
+    def test_the_brief_runs_make_precheck_before_the_report(self):
+        """sd:12840: the lane failed on precheck tests and the mypy ratchet a builder never ran; the brief
+        has each builder run `make precheck`, which runs `make lint`, before its report."""
+        rule = build_run.BRIEF.index("`make precheck`")
+        self.assertIn("`make lint`", build_run.BRIEF[rule:rule + 300])
+        self.assertIn("mypy ratchet", build_run.BRIEF[rule:rule + 300])
+        self.assertLess(rule, build_run.BRIEF.index("Your final message is your report"))
+
     def test_the_brief_forbids_a_kill_by_pattern(self):
         """Pack sd:6815: build 268's `pkill -f "sd-check --json"` ended the vault job's queued gate."""
         self.assertIn("never `pkill` or `killall`", build_run.BRIEF)

@@ -234,6 +234,9 @@ Rules:
 - Run tests in the foreground, focused on the modules you touch, 10 minutes or less: give each Bash call
   `timeout: 600000` and never `run_in_background`. Past its timeout (120 s by default) a call moves to
   the background, and no exit wakes you (sd:9183). The lane runs the full gate.
+- Before your report, run `make precheck` in the worktree, the same way, when its Makefile has that
+  target, else `make lint`; precheck runs `make lint`, the mypy ratchet included. Fix each failure it
+  names: the review's gate runs it at your head and sends a failure back as a blocker (sd:12840).
 - End the commit that delivers a whole item with a `Closes: sd:N` trailer: an item no trailer names
   stays open and is not delivered. Add no attribution lines.
 - Give each later fix-up of a delivered item that item's `Closes: sd:N` trailer again: a bundle drop
