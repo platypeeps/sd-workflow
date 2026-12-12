@@ -325,7 +325,7 @@ EQUALITY_LOOKUPS = {
     "build_lane.py": (1, "`lane_holds` binds the queued row's item `repo` to `runner_run.repo`, which the "
                       "claim wrote from that same item `repo` (sd:11408)"),
     "build_queue.py": (1, "a bundle drop's lane host lookup binds the ended run row's `repo` (pack sd:9709)"),
-    "build_run.py": (1, "the brief's earlier-run probe binds the run row's own `repo`, as the claim wrote it "
+    "build_run_build.py": (1, "the brief's earlier-run probe binds the run row's own `repo`, as the claim wrote it "
                      "(sd:12643)"),
     "progress.py": (2, "stored row values; `item.path` is repo-relative; `shadow.repo` is a slug"),
     "repos.py": (9, "`set_channels`, `set_clones`, `set_dependabot`, `set_github_issues`, `set_jira_project` and "

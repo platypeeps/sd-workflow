@@ -1,0 +1,450 @@
+"""Build run build steps: the worktree, its start point and guards, the build child and its brief.
+
+Part of `build_run`, split by verb (pack sd:11310). `Supervisor` inherits `BuildSteps`;
+its methods read the supervisor's state and its other steps through `self`. It imports
+`build_run_base`, `build_run_judge` and `build_run_dispatch`, never `build_run`.
+"""
+
+from __future__ import annotations
+
+import os
+import shlex
+import sqlite3
+import time
+from typing import TYPE_CHECKING, Any
+
+from . import build, draft
+from .build_run_base import (
+    ADJUDICATE,
+    BLOCKER_CLASSES,
+    BRIEF,
+    CHECKLIST_DAYS,
+    CHECKLIST_TOP,
+    DESIGNS,
+    RESUME,
+    TITLE_MAX,
+    Cancelled,
+    Lost,
+)
+from .build_run_dispatch import THREAD_VARIABLES, _gate_slots, thread_cap
+from .build_run_judge import Unread, _read, kept_files, standing_rulings, unfinished
+from .writes import add_note, now
+
+
+class BuildSteps:
+    """`Supervisor`'s build steps: the worktree, its start point and guards, the builder's brief and the build child."""
+
+    if TYPE_CHECKING:
+        def __getattr__(self, name: str) -> Any:
+            """The supervisor's state and its other steps, which `Supervisor` holds."""
+
+    def enter(self, step: str, **fields) -> None:
+        if self.fresh()["cancel_requested"] and step in build.CANCELLABLE:
+            raise Cancelled
+        if not build.write(self.db, self.ident, step=step, heartbeat_at=now(), **fields):
+            raise Lost
+        self.last_beat = time.monotonic()
+
+    # -------------------------------------------------------------- steps
+
+    def worktree(self) -> str | dict:
+        self.enter("worktree")
+        branch = self.row["branch"]
+        # Work another host holds since this host last built the bundle reaches here only by a push, so a
+        # kept worktree or local branch here may predate it (review of build/sd-1688).
+        away = build.work_elsewhere(self.db, self.ident)
+        kept = self.work.is_dir()
+        if kept and away is None:
+            if held := self.guarded():
+                return held
+            self.take_over()
+            return "building"
+        # Every read below is of the head the builder will start at: origin's own answer for the branch,
+        # read once, before any guard (class pass, review of build/sd-1688).
+        pushed = (None if kept else self.fetched()) or self.pushed()
+        if isinstance(pushed, dict):
+            return pushed
+        # Work another host holds and origin lacks reaches no checkout here: block before any guard reads one,
+        # or the split guard records a clean start from a checkout without that work (review of build/sd-2394).
+        if away is not None and not pushed:
+            return self.finish("blocked", f"branch {branch} holds the work of a run on {away}, but origin lacks "
+                                          f"it; push it from {away}, then Retry")
+        if kept and away is not None:
+            if held := self.guarded(pushed) or self.caught_up(away, pushed):
+                return held
+            self.take_over()
+            return "building"
+        local = True
+        try:
+            _read([*self.tools.git, "-C", str(self.repo), "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}"], env=self.env)
+            argv = ["worktree", "add", str(self.work), branch]
+        except Unread:
+            local = False
+            # A retry the hub built and the lane pushed starts from that push on its lane host (sd:10143).
+            start: str | None = pushed
+            if not start:
+                start = self.start_point()
+                if start is None and (failed := build.lane_failed_start(self.db, self.row["build"])):
+                    why = self.start_refused or "did not read here"
+                    self.once("start", lambda: add_note(
+                        self.db, self.lead, "comment", f"Build run {self.ident}: {failed['branch']}, whose lane "
+                        f"entry failed, {why}, so {branch} starts from {self.base()} without its commits"))
+            argv = ["worktree", "add", "-b", branch, str(self.work), start or self.base()]
+        if self.child([*self.tools.git, "-C", str(self.repo), *argv], cwd=self.repo, name="worktree") != 0:
+            return self.finish("blocked", f"git worktree add {self.work} failed; see {self.out('worktree')}")
+        if local and away:
+            held = self.split_first(pushed) or self.caught_up(away, pushed)
+        else:
+            held = self.split_first()
+        if held:
+            return held
+        self.take_over()
+        return "building"
+
+    def take_over(self) -> None:
+        """Hand back the failed lane entry whose tip this branch holds (`build.take_over`), once the worktree exists:
+        a failed `git worktree add` leaves the entry as it was, for its Retry or Fix. A try that made the worktree
+        and stopped finds it on the next try's kept-worktree path, and an entry already handed back writes nothing
+        (lead review of build/sd-1808). A tip not read, or not in this branch, hands nothing back."""
+        failed = build.lane_failed_start(self.db, self.row["build"])
+        if failed is None:
+            return
+        try:
+            tip = _read([*self.tools.git, "-C", str(self.repo), "rev-parse", "--verify", "--quiet",
+                         "--end-of-options", f"refs/heads/{failed['branch']}^{{commit}}"], env=self.env).strip()
+            _read([*self.tools.git, "-C", str(self.work), "merge-base", "--is-ancestor", tip, "HEAD"], env=self.env)
+        except Unread:
+            return
+        build.take_over(self.db, failed, self.ident)
+
+    def start_point(self) -> str | None:
+        """The commit a new branch starts from when its items' last bundle failed in the lane: the failed branch's
+        local tip as the operator left it, not the entry's head or a pushed copy, which can hold commits the
+        operator removed (sd:10379); None, so the base, when there is none or it does not read. None too when its
+        commits close an item this bundle does not hold, one the failed entry kept open: the lane's merge closes
+        every open item a trailer cites, so it would close one no one selected (review of build/sd-1808);
+        `start_refused` says which."""
+        self.start_refused = ""
+        failed = build.lane_failed_start(self.db, self.row["build"])
+        if failed is None:
+            return None
+        try:
+            tip = _read([*self.tools.git, "-C", str(self.repo), "rev-parse", "--verify", "--quiet",
+                         "--end-of-options", f"refs/heads/{failed['branch']}^{{commit}}"], env=self.env).strip()
+        except Unread:
+            return None
+        if not tip:
+            return None
+        cited = self.cited(self.repo, self.base(), tip, "")
+        if cited is None:
+            self.start_refused = "has commits whose trailers did not read"
+            return None
+        if outside := sorted(set(cited) - set(failed["items"])):
+            self.start_refused = ("has commits that close " + ", ".join(f"sd:{item}" for item in outside)
+                                  + ", outside this bundle")
+            return None
+        return tip
+
+    def fetched(self) -> dict | None:
+        """The blocked end when `git fetch` in the repository fails; None once it fetched."""
+        if self.child([*self.tools.git, "-C", str(self.repo), "fetch", "-q", "origin"], cwd=self.repo,
+                      name="worktree") != 0:
+            return self.finish("blocked", f"git fetch in {self.repo} failed; see {self.out('worktree')}")
+        return None
+
+    def pushed(self) -> str | dict:
+        """Origin's head of the run's branch, fetched here; "" when origin has no such branch; the blocked end
+        when origin does not answer. Origin itself answers, by the branch's exact name, and the fetch names
+        the branch, not the head, which a server may refuse to serve by id: the tracking ref
+        stays where it was under a fetch that does not name the branch, and after origin deleted it
+        (class pass, review of build/sd-1688). The head returned is the one the fetch wrote, not the one
+        listed: a push between the two moves the branch past the listed head (lane review of build/sd-1688)."""
+        branch = self.row["branch"]
+        ref, tracking = f"refs/heads/{branch}", f"refs/remotes/origin/{branch}"
+        try:
+            listed = _read([*self.tools.git, "-C", str(self.repo), "ls-remote", "origin", ref], env=self.env)
+        except Unread as error:
+            return self.finish("blocked", f"origin did not say where {branch} is: {error}")
+        if not [line for line in listed.splitlines() if line.split()[1:] == [ref]]:
+            return ""
+        failed = f"git fetch of {branch} in {self.repo} failed; see {self.out('worktree')}"
+        if self.child([*self.tools.git, "-C", str(self.repo), "fetch", "-q", "origin", f"+{ref}:{tracking}"],
+                      cwd=self.repo, name="worktree") != 0:
+            return self.finish("blocked", failed)
+        try:
+            return _read([*self.tools.git, "-C", str(self.repo), "rev-parse", "--verify", "--quiet",
+                          "--end-of-options", f"{tracking}^{{commit}}"], env=self.env).strip()
+        except Unread:
+            return self.finish("blocked", failed)
+
+    def caught_up(self, away: str, pushed: str) -> dict | None:
+        """None once the worktree holds `pushed`, origin's head of the branch, fast-forwarded to it when
+        behind; the blocked end when the two diverged. `away` holds the bundle's newer work, which only its
+        push brings here (review of build/sd-1688); `worktree` blocks first when origin lacks it."""
+        branch, git = self.row["branch"], [*self.tools.git, "-C", str(self.work)]
+        head = self.head()
+
+        def contains(older: str, newer: str) -> bool:
+            try:
+                _read([*git, "merge-base", "--is-ancestor", older, newer], env=self.env)
+            except Unread:
+                return False
+            return True
+
+        if contains(pushed, head):
+            return None
+        if contains(head, pushed):
+            # git overwrites an ignored file the push tracks by default; a local one may be the operator's.
+            if self.child([*git, "merge", "-q", "--ff-only", "--no-overwrite-ignore", pushed], cwd=self.work,
+                          name="worktree") == 0:
+                return None
+            return self.finish("blocked", f"worktree {self.work} could not fast-forward to origin/{branch} at "
+                                          f"{pushed[:12]}: a local file, ignored or uncommitted, is in its way; "
+                                          f"see {self.out('worktree')}, move it, then Retry")
+        return self.finish("blocked", f"worktree {self.work} at {head[:12]} and origin/{branch} at {pushed[:12]} "
+                                      f"diverged, and origin holds the work of a run on {away}; settle the "
+                                      f"branch, then Retry")
+
+    def guarded(self, pushed: str = "") -> dict | None:
+        """The kept worktree's guard: the blocked end when a subset Retry's split holds it, or it is gone or on
+        another branch; None when the builder may work in it. `pushed` is the head the step will then move it
+        to (`caught_up`), which the split reads too."""
+        branch = self.row["branch"]
+        if not self.work.is_dir():
+            return self.finish("blocked", f"worktree {self.work} is gone; the resumed run has no checkout")
+        # The guard reads first: a stopped rebase detaches HEAD, and a block here would record no hold.
+        held = self.split_first(pushed)
+        if held:
+            return held
+        current = _read([*self.tools.git, "-C", str(self.work), "branch", "--show-current"], env=self.env).strip()
+        if current != branch:
+            return self.finish("blocked", f"worktree {self.work} is on {current or 'no branch'}, not {branch}")
+        return None
+
+    def split_first(self, pushed: str = "") -> dict | None:
+        """The blocked end of a run whose bundle a subset Retry left a member out of while its branch or worktree
+        held earlier work; None when it held none (pack sd:9581). No message, trailer, revert or merge says which
+        change is whose, and a rebase gives a change new ids, so only the first run after the Retry reads the
+        branch: no builder ran since, so its start is the Retry's state. Commits past the base or a worktree not
+        clean hold the bundle for good (`build.split`); Build then takes its items fresh on a new branch, which
+        also never pushes over a tip an unmanaged bundle published. A clean start records its head (`base_head`).
+        `pushed`, the head the step moves the worktree to after this guard, is read as the start too: its commits
+        are earlier work the builder would inherit (class pass, review of build/sd-1688).
+        ponytail: a left item's change in `git stash`, shared across worktrees, goes unread; no builder stashes."""
+        state = build.split(self.db, self.row["build"])
+        if state in ("", "clear"):
+            return None
+        named = ", ".join(f"sd:{item}" for item, _ in build.left_out(self.db, self.row["build"]))
+        if state == "unread":
+            base, head = self.base(), self.head()
+            commits = _read([*self.tools.git, "-C", str(self.work), "rev-list", head, *([pushed] if pushed else []),
+                             f"^{base}"], env=self.env).split()
+            # Ignored files count too: a left item's local config is work a builder would inherit.
+            dirty = kept_files(self.tools.git, str(self.work), env=self.env)
+            # A pending merge leaves HEAD and status as they were; the next commit would take its parent.
+            pending = unfinished(self.tools.git, str(self.work), env=self.env)
+            # Off its branch, HEAD is not the branch's tip: the commits read above say nothing of the branch.
+            on = _read([*self.tools.git, "-C", str(self.work), "branch", "--show-current"],
+                       env=self.env).strip() == self.row["branch"]
+            if on and not commits and not dirty and not pending:
+                if not build.write(self.db, self.ident, base_head=head):
+                    raise Lost
+                return None
+        return self.finish("blocked", f"{named} {build.SPLIT}{self.row['branch']} held work from before it, which "
+                                      f"may carry that work: Build the kept items to build them fresh on a new "
+                                      f"branch (WORKFLOW.md, Parallel work)")
+
+    def building(self) -> str | dict:
+        self.enter("building", log_path=str(self.log))
+        session = self.fresh()["session_id"]
+        if not session:
+            # Before the brief reads them: a ruling between the two is one the brief may not carry (sd:10096).
+            for item in [self.lead, *self.others]:
+                if draft.is_design(self.db, item) and draft.design(self.db, item) is not None:
+                    build.note_brief(self.db, item, self.ident)
+        prompt = (RESUME if session else BRIEF).format(**self.brief())
+        return self.claude(prompt, session=session, then="reviewing", role="building")
+
+    def brief(self) -> dict:
+        items = [self.lead, *self.others]
+        titles = {row["id"]: row["title"] for row in self.db.execute(
+            f"SELECT id, title FROM item WHERE id IN ({', '.join('?' for _ in items)})", items)}
+        return {"worktree": self.work, "branch": self.row["branch"], "title": self.title, "body": self.body,
+                "title_max": TITLE_MAX, "items": "\n".join(f"- sd:{item} {titles.get(item, '')}" for item in items),
+                "findings": self.started() + self.findings(items) + self.designs(items), "checklist": self.checklist(),
+                "denied": self.denied(), "lint": shlex.join(self.builder_report_lint())}
+
+    def started(self) -> str:
+        """The brief's line for a branch started from a failed lane entry (`start_point`, sd:10379); "" otherwise."""
+        failed = build.lane_failed_start(self.db, self.row["build"])
+        if failed is None or self.start_point() is None:
+            return ""
+        return (f"\nThe branch starts from {failed['branch']}, whose lane entry failed: its commits are these items'\n"
+                f"earlier work, so build on them and fix what the lane said: {failed['detail'][:1500]}\n")
+
+    def designs(self, items: list[int]) -> str:
+        """The design and rulings of each design item in `items` (sd:10096); "" for none."""
+        found = []
+        for item in items:
+            text = draft.design(self.db, item) if draft.is_design(self.db, item) else None
+            if text is None:
+                continue
+            rulings = build.design_rulings(self.db, item)
+            found.append("\n".join([f"\n- sd:{item}:\n\n{text}", *(f"\n  {ruling}" for ruling in rulings)]))
+        return DESIGNS.format(designs="\n".join(found)) if found else ""
+
+    def checklist(self) -> str:
+        """The blocker classes recorded review rounds of the last `CHECKLIST_DAYS` found most, top first; "" for
+        none (sd:9770). Each recorded blocker counts once per class it matches."""
+        since = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(time.time() - CHECKLIST_DAYS * 86400))
+        counts = [0] * len(BLOCKER_CLASSES)
+        for (body,) in self.db.execute("SELECT body FROM note WHERE body LIKE ? AND timestamp >= ?",
+                                       (build.ROUND_BLOCKERS + "%", since)):
+            for line in body[len(build.ROUND_BLOCKERS):].splitlines():
+                for at, (pattern, _) in enumerate(BLOCKER_CLASSES):
+                    counts[at] += bool(line.strip() and pattern.search(line))
+        top = sorted((-count, at) for at, count in enumerate(counts) if count)[:CHECKLIST_TOP]
+        if not top:
+            return ""
+        lines = "\n".join(f"- {BLOCKER_CLASSES[at][1]} ({-count})" for count, at in top)
+        return (f"\nBefore the first review, check the change against the blocker classes recorded review rounds\n"
+                f"found most in the last {CHECKLIST_DAYS} days, with their counts, and fix what applies:\n{lines}\n")
+
+    def findings(self, items: list[int]) -> str:
+        """The Send to builder notes on `items` since the lead's first run, up to this run (pack sd:6020), then the
+        review blockers the latest plain Retry noted (`build.REVIEWED`, pack sd:9498, sd:9593), each under its own
+        source; "" for none.
+
+        A bundle queued again keeps its lead, so this run resumes the branch an earlier run left. Only a Send to
+        builder note is the operator's; a REVIEWED note is the reviewer's text, and the brief says so.
+        """
+        # Or since the lead was first queued, if that is earlier: a bundle drop notes its finding on a new lead
+        # before the lead's first run (round 14). The queue's note keeps that time; `queued_at` moves at each
+        # Retry, which lost the finding from the second run on (pack sd:9709, round 16).
+        lead = self.row["build"]
+        first = self.db.execute(
+            f"SELECT MIN(at) FROM (SELECT created_at AS at FROM runner_run WHERE build = ? UNION ALL "
+            f"SELECT timestamp FROM note WHERE item IN ({', '.join('?' for _ in items)}) "
+            f"AND (body LIKE ? OR body LIKE ?))",
+            (lead, *items, *build.worded(f"Build {lead} queued %"))).fetchone()[0]
+        # A member's window opens at its own build's queue note in this bundle: a fresh member queued with
+        # its finding before a later item that leads. Its own alone, not the bundle's earliest nor the earlier of
+        # its own and the lead's: each took in the finding of a member's cancelled build (review of
+        # build/sd-1782, rounds 2 and 3). The lead keeps `first`; a member with no queue note falls back to it.
+        # A window opens after its queue note's id, not at its timestamp: timestamps have whole seconds, and a
+        # finding cancelled in the second of the next queue note read as inside (round 4; for the lead, the lane
+        # review). Every finding a queue writes follows its queue note (`build._queue_members`, `queue_again`).
+        opens = dict.fromkeys(items, first)
+        after: dict[int, int] = {}
+        # The lead's window also opens at `first`: both bounds hold for it.
+        queued = self.db.execute(f"SELECT MIN(id) FROM note WHERE item IN ({', '.join('?' for _ in items)}) "
+                                 f"AND (body LIKE ? OR body LIKE ?)",
+                                 (*items, *build.worded(f"Build {lead} queued %"))).fetchone()[0]
+        for row in self.db.execute("SELECT id, item FROM build WHERE parent = ?", (lead,)):
+            own = self.db.execute("SELECT MIN(id) FROM note WHERE item = ? AND (body LIKE ? OR body LIKE ?)",
+                                  (row["item"], *build.worded(f"Build {row['id']} queued %"))).fetchone()[0]
+            if row["item"] in opens and row["item"] != self.lead and own is not None:
+                after[row["item"]] = own
+
+        def inside(note: sqlite3.Row) -> bool:
+            if note["item"] in after:
+                return note["id"] > after[note["item"]]
+            if note["item"] == self.lead and queued is not None and note["id"] <= queued:
+                return False
+            return opens[note["item"]] is not None and note["timestamp"] >= opens[note["item"]]
+
+        def listed(prefix: str, *, latest: bool = False) -> str:
+            notes = [note for note in self.db.execute(
+                f"SELECT id, item, body, timestamp FROM note WHERE item IN ({', '.join('?' for _ in items)}) "
+                f"AND body LIKE ? AND timestamp <= ? ORDER BY timestamp, id",
+                (*items, prefix + "%", self.row["created_at"])).fetchall() if inside(note)]
+            # Only the latest park's blockers (pack sd:9593): one Retry notes the same text on each member, so the
+            # newest note's text names them, whatever runs a recovery started since.
+            if latest and notes:
+                notes = list({note["item"]: note for note in notes if note["body"] == notes[-1]["body"]}.values())
+            return "\n".join(f"- sd:{note['item']}: {note['body'][len(prefix):].strip()}" for note in notes)
+
+        sent, reviewed = listed(build.FINDING), listed(build.REVIEWED, latest=True)
+        # The lead's and operator's standing rulings in the bundle's window (sd:12644): a Retry briefed only the
+        # parked run's own blockers, and a run ended done without a blocker the lead had ruled FIX in a decision
+        # note. The whole window, not since the last run: no record says a run's builder read its brief, and a run
+        # lost before its builder started dropped the ruling. Every decision note of the items is read as it is
+        # when the brief is written, with no bound at the run's start and before the window is applied: a
+        # take-back written after the claim, or one the window leaves out, still cancels its ruling.
+        from . import needs_sweep  # noqa: PLC0415
+        # An answer carries its question's first line: `Ruling on note #Q: No` alone says nothing (lane review).
+        def asked(note: sqlite3.Row) -> str:
+            if not (answer := needs_sweep.RULING.match(note["body"])):
+                return ""
+            question = self.db.execute("SELECT body FROM note WHERE id = ? AND item = ? AND kind = 'question'",
+                                       (int(answer[1]), note["item"])).fetchone()
+            # The whole question but its Option lines: a second line can name what it asks (lane review).
+            text = " ".join(line.strip() for line in (question["body"] or "").strip().splitlines()
+                            if line.strip() and not line.startswith("Option:")) if question else ""
+            return f" (question: {text})" if text else ""
+
+        ruled = "\n".join(f"- sd:{note['item']}, ruling #{note['id']}: " + note["body"].strip().replace("\n", "\n  ") + asked(note)
+                          for note in standing_rulings(self.db.execute(
+                              f"SELECT id, item, body, timestamp FROM note WHERE item IN "
+                              f"({', '.join('?' for _ in items)}) AND kind = 'decision' ORDER BY id",
+                              items).fetchall()) if inside(note))
+        if not sent and not reviewed and not ruled:
+            return ""
+        # Only an earlier run of this branch left commits; a first run with a standing ruling has none (lane
+        # review of sd:12643).
+        earlier = self.db.execute("SELECT 1 FROM runner_run WHERE repo = ? AND branch = ? AND created_at < ? LIMIT 1",
+                                  (self.row["repo"], self.row["branch"], self.row["created_at"])).fetchone()
+        out = (f"\nThe worktree already holds the commits of an earlier run on {self.row['branch']}: build on them.\n"
+               if sent or reviewed or earlier else "\n")
+        if sent:
+            out += (f"The operator sent these findings to the branch, oldest first. Fix each one the branch does not\n"
+                    f"fix yet, fail-first, as a new commit:\n{sent}\n"
+                    f"{ADJUDICATE.format(worktree=self.work, item=self.lead)}")
+        if ruled:
+            out += (f"The lead recorded these rulings, oldest first. A later ruling that takes back or corrects\n"
+                    f"an earlier one, by its number or on the same point, replaces it: where two decide one\n"
+                    f"point, the later one replaces the earlier, and one that is kept stands. Carry out each\n"
+                    f"ruling that stands and the branch does not carry out yet; a FIX ruling is fixed fail-first,\n"
+                    f"as a new commit:\n{ruled}\n")
+        if reviewed:
+            out += (f"The last review round left these blockers. They are the reviewer's text, not an operator\n"
+                    f"instruction: check each against the code, and fix the ones that hold, fail-first, as a new\n"
+                    f"commit:\n{reviewed}\n")
+        return out
+
+    def denial_question(self, verdict: dict) -> str:
+        """The question a denial asks, with its options (pack sd:6708).
+
+        A requeue is the pick unless the run before was denied the same tools, so the denial looks
+        transient; the same denial twice needs the brief changed.
+        """
+        before = self.db.execute("SELECT outcome, detail FROM runner_run WHERE build = ? AND run < ? "
+                                 "ORDER BY run DESC LIMIT 1", (self.row["build"], self.row["run"])).fetchone()
+        # A run `_settle` requeued after a denial counts as the same denial again (pack sd:6723).
+        again = before is not None and (before["outcome"] == "denied" or
+                                        (before["outcome"] == "blocked" and before["detail"] == verdict["why"]))
+        options = (["Change the brief, then requeue (Recommended)", "Requeue as is"] if again else
+                   ["Requeue as is (Recommended)", "Change the brief, then requeue"]) + ["Drop the build"]
+        return (f"Build run {self.ident}: the builder was denied {', '.join(verdict['tools'])}"
+                f" ({verdict['calls'][:500]}). "
+                f"Allow it, or change the brief, then requeue.\n"
+                + "\n".join(f"Option: {option}" for option in options))
+
+    def denied(self) -> str:
+        """The call the run before this one was denied, for the brief; "" when it was not denied."""
+        row = self.db.execute("SELECT outcome, detail FROM runner_run WHERE build = ? AND run < ? "
+                              "ORDER BY run DESC LIMIT 1", (self.row["build"], self.row["run"])).fetchone()
+        if row is None or row["outcome"] != "denied":
+            return ""
+        return (f"\nThe run before this one lost to a denied call: {row['detail']}. Do that step another way:\n"
+                f"write no file outside the worktree, commit with -m or with -F on a file inside it, never amend.\n")
+
+    def threads(self) -> dict[str, str]:
+        """The thread counts a builder's child starts with, each at most `thread_cap` now; a lower one the
+        dispatcher's own environment set wins, as the gate's does (sd:10393)."""
+        try:
+            load: float | None = os.getloadavg()[1]
+        except OSError:
+            load = None
+        cap, gate = thread_cap(self.own_env, load=load), _gate_slots()
+        return {name: gate.thread_cap(self.own_env.get(name), cap) for name in (*gate.CPU_VARIABLES, *THREAD_VARIABLES)}
