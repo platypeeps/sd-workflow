@@ -4094,8 +4094,10 @@ class Ship(SharedReview):
         cutoff = datetime.now(timezone.utc) - retention.STALE_KEY_AGE
 
         def gone(pull: object) -> bool:
+            # Only an explicit null `merged_at` reads unmerged: a row missing the field may be a merge whose
+            # receipt is the only record of its review (lane review of sd:13020).
             if not isinstance(pull, dict) or pull.get("state") != "closed" or pull.get("merged") \
-                    or pull.get("merged_at") is not None:
+                    or "merged_at" not in pull or pull["merged_at"] is not None:
                 return False
             closed_at = pull.get("closed_at")
             try:

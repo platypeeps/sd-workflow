@@ -184,6 +184,8 @@ class ShipDouble(GitHubDouble):
         return {"number": pull.number, "title": pull.title, "body": pull.body, "user": {"login": pull.author},
                 "state": "closed" if pull.state == "MERGED" else pull.state.lower(),
                 "merged": pull.state == "MERGED", "draft": pull.draft, "closed_at": getattr(pull, "closed_at", None),
+                # GitHub's pull rows always carry merged_at: null until a merge (lane review of sd:13020).
+                "merged_at": (getattr(pull, "closed_at", None) or "2026-01-01T00:00:00Z") if pull.state == "MERGED" else None,
                 "html_url": f"https://github.com/{self.remote.slug}/pull/{pull.number}",
                 "head": {"ref": pull.head, "sha": head,
                          "repo": {"full_name": getattr(pull, "head_repo", self.remote.slug)}},
@@ -5858,6 +5860,28 @@ roles:
         self.assertFalse(self.class_kept(key), "every keep case holds")
         self.assertTrue(self.operation("reconcile").drop_closed(), "a pass with no pull request goes")
         self.assertEqual(self.connection.execute("SELECT COUNT(*) FROM state WHERE key = ?", (key,)).fetchone()[0], 0)
+
+    def test_a_closed_row_without_merge_fields_keeps_the_receipt(self):
+        """Lane review of sd:13020 at 306efd181: a GitHub row that reads closed but carries no `merged` or
+        `merged_at` field was taken for an unmerged closure, and reconcile deleted the receipt of what may be a
+        merged pull request. Only an explicit null `merged_at` reads unmerged."""
+        self.prepare()
+        key = self.operation("reconcile").key
+        revision, state = receipts.read(self.connection, key)
+        unsent = {name: value for name, value in state.items()
+                  if name not in ("pull_request", "opened_pull_request", "create_dispatched")}
+        receipts.save(self.connection, key, revision,
+                      {**unsent, "phase": "reviewed", "binding_manifest": {"schema": 1}})
+        self.connection.execute("UPDATE state SET timestamp = '2026-01-01T00:00:00+00:00' WHERE key = ?", (key,))
+        self.connection.execute("UPDATE item SET status = 'done' WHERE id = ?", (self.item,))
+        self.connection.commit()
+        count = "SELECT COUNT(*) FROM state WHERE key = ?"
+        held = self.connection.execute(count, (key,)).fetchone()[0]
+        operation = self.operation("reconcile")
+        partial = [{"state": "closed", "closed_at": "2020-01-01T00:00:00Z"}]
+        with patch.object(operation.api, "pages", return_value=partial):
+            self.assertFalse(operation.drop_closed(), "a row with no merge fields keeps it")
+        self.assertEqual(self.connection.execute(count, (key,)).fetchone()[0], held)
 
     def test_a_copilot_flag_does_not_keep_a_receipt_whose_pull_request_closed_long_ago(self):
         """Lane review of sd:13020: `copilot_review_suppressed` (a `--copilot-review skip` prepare) or
