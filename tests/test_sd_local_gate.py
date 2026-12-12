@@ -492,6 +492,22 @@ class Gate(Repository):
             sd_local_gate.local_gate(Recorder(), self.root, head)
         self.assertEqual(checked.call_args.kwargs["slot_timeout"], sd_lib.GATE_SLOT_SECONDS)
 
+    def test_a_helper_module_in_lib_sd_pack_moves_the_digest(self) -> None:
+        """sd:11310: the helper modules moved from bin/ to lib/sd_pack/; a pack upgrade that changes only one of
+        them must still rerun the check."""
+        head = self.commit("check:\n\t@echo ok\n")
+        with tempfile.TemporaryDirectory() as directory:
+            pack = pathlib.Path(directory)
+            (pack / "bin").mkdir()
+            (pack / "bin" / "sd-check").write_text("# the entrypoint\n")
+            (pack / "lib" / "sd_pack").mkdir(parents=True)
+            helper = pack / "lib" / "sd_pack" / "sd_helper.py"
+            helper.write_text("VALUE = 1\n")
+            with mock.patch.object(sd_gate_run, "BIN", pack / "bin"):
+                before = sd_local_gate.gate_inputs(self.root, head)
+                helper.write_text("VALUE = 2\n")
+                self.assertNotEqual(sd_local_gate.gate_inputs(self.root, head), before)
+
     def test_the_digest_follows_the_local_block(self) -> None:
         """The parsed block, not the file's bytes: notes outside it and comments in it move nothing (sd:2854)."""
         head = self.commit("check:\n\t@echo ok\n")

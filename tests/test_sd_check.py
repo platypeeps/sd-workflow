@@ -535,6 +535,7 @@ ORPHAN_CHECK = 'sleep 60 &\necho "$$ $!" > pids\nwait\n'
 SLOW_SPAWN = """import importlib.machinery, importlib.util, os, pathlib, subprocess, sys, time
 sys.path.insert(0, sys.argv[1])
 sys.path.insert(0, str(pathlib.Path(sys.argv[1]).parent / "lib"))
+sys.path.insert(1, str(pathlib.Path(sys.argv[1]).parent / "lib" / "sd_pack"))
 import sd_lib
 if sys.argv[2] == "review_process":
     loader = importlib.machinery.SourceFileLoader("sd_ship_slow", sys.argv[1] + "/sd-ship")

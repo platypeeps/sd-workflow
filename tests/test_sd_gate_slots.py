@@ -3,7 +3,7 @@
 On 2026-09-28 nine `sd-ship` gates across repositories ran at once, the load
 average reached 141 on 16 cores, and a repository's gate failed tests that
 assert nothing about time. `sd-check` is where every `repo.ci = local` gate
-passes, so it takes a slot from `bin/sd_gate_slots.py`, the one implementation
+passes, so it takes a slot from `lib/sd_pack/sd_gate_slots.py`, the one implementation
 `.github/scripts/run-tests.sh` uses too. These run the real executable.
 """
 
@@ -30,7 +30,7 @@ from tests.clean_env import clean_environment
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 SD_CHECK = REPO_ROOT / "bin" / "sd-check"
-SLOTS = REPO_ROOT / "bin" / "sd_gate_slots.py"
+SLOTS = REPO_ROOT / "lib" / "sd_pack" / "sd_gate_slots.py"
 if str(REPO_ROOT / "bin") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "bin"))
     sys.path.insert(1, str(REPO_ROOT / "lib" / "sd_pack"))
@@ -397,7 +397,7 @@ class OnePool(GateSlotFixture):
         self.assertEqual(count(CI="true"), "0")
         self.assertEqual(count(XDG_CONFIG_HOME=str(self.tmp / "none")), str(sd_gate_slots.default_slots()))
         makefile = (REPO_ROOT / "Makefile").read_text(encoding="utf-8")
-        self.assertIn('SD_GATE_SLOTS ?= $(shell "$(PYTHON)" bin/sd_gate_slots.py count', makefile)
+        self.assertIn('SD_GATE_SLOTS ?= $(shell "$(PYTHON)" lib/sd_pack/sd_gate_slots.py count', makefile)
 
 
 class SlotCount(unittest.TestCase):

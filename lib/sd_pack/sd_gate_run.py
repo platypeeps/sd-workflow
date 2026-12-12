@@ -55,7 +55,7 @@ import sd_gate_slots
 import sd_lib
 import sd_tmpdisk
 
-BIN = pathlib.Path(__file__).resolve().parent
+BIN = pathlib.Path(__file__).resolve().parents[2] / "bin"
 #: GitHub truncates nothing and refuses a description past 140 characters.
 DESCRIPTION_LIMIT = 140
 #: What a failed summary ends with before the local file holding the whole output; a posted status leaves it out.

@@ -11608,6 +11608,7 @@ ship.review_process(pathlib.Path.cwd(), sys.argv[2:], timeout=600)
 STOPPED_REVIEW = """
 import os, pathlib, sys
 sys.path.insert(0, sys.argv[1])
+sys.path.insert(1, sys.argv[1].rpartition("/")[0] + "/lib/sd_pack")
 import sd_lib
 pathlib.Path("review.pid").write_text(str(os.getpid()))
 sd_lib.run_group([sys.executable, sys.argv[2], "--json"], cwd=pathlib.Path.cwd(), env=dict(os.environ), timeout=600)

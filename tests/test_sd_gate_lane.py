@@ -64,6 +64,7 @@ with open(mark, "a") as handle:
 ENTERING = """
 import pathlib, sys
 sys.path.insert(0, sys.argv[2])
+sys.path.insert(1, sys.argv[2].rpartition("/")[0] + "/lib/sd_pack")
 import sd_gate_slots
 ticket = sd_gate_slots.Queue(pathlib.Path(sys.argv[1])).enter("together", "/")
 print(ticket.seq, flush=True)

@@ -482,9 +482,9 @@ RULES: tuple[Rule, ...] = (
                 "of running the check again, only at the receipt's head, or at "
                 "its tree where the repository's gate_reuse declaration names tree "
                 "keying, and only under the same binding",
-        checker="bin/sd_gate_receipts.py::from_receipts",
+        checker="lib/sd_pack/sd_gate_receipts.py::from_receipts",
         proof="replace the `examine` call in "
-              "`bin/sd_gate_receipts.py` with `(None, None)`; prepare then runs the "
+              "`lib/sd_pack/sd_gate_receipts.py` with `(None, None)`; prepare then runs the "
               "check again after a builder's pass at the same head and "
               "`test_prepare_reuses_the_builders_pass_at_the_same_head` goes red",
         scope="code",

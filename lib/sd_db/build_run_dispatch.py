@@ -522,9 +522,9 @@ THREAD_VARIABLES = ("PYTEST_XDIST_AUTO_NUM_WORKERS", "TEST_WORKERS")
 
 @functools.cache
 def _gate_slots():
-    """`bin/sd_gate_slots.py`, stdlib only, as the gate itself reads its thread caps."""
+    """`lib/sd_pack/sd_gate_slots.py`, stdlib only, as the gate itself reads its thread caps."""
     import importlib.util  # noqa: PLC0415 - only a builder's spawn needs it
-    spec = importlib.util.spec_from_file_location("sd_gate_slots", PACK / "bin" / "sd_gate_slots.py")
+    spec = importlib.util.spec_from_file_location("sd_gate_slots", PACK / "lib" / "sd_pack" / "sd_gate_slots.py")
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)

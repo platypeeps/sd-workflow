@@ -1477,8 +1477,8 @@ MUTATIONS: dict[str, Mutation] = {
         test="tests.test_sd_ship.ShipCase"
              ".test_an_unresolved_review_thread_refuses_the_merge_by_name",
     ),
-    "bin/sd_gate_receipts.py::from_receipts": Mutation(
-        path="bin/sd_gate_receipts.py",
+    "lib/sd_pack/sd_gate_receipts.py::from_receipts": Mutation(
+        path="lib/sd_pack/sd_gate_receipts.py",
         old="    found, miss = examine(database, key, identity) if reuse and database else (None, None)",
         new="    found, miss = (None, None)  # leg d: receipt reuse, defeated",
         test="tests.test_sd_review_gate_check.BuilderReceipt"

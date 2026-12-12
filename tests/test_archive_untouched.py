@@ -236,9 +236,9 @@ FROZEN_DELETION_SITES = frozenset({
     ("bin/sd_install.py", "Bounded by `rmdir` refusing a non-empty directory: the loop cannot escape"),
     ("bin/sd_install.py", "current.rmdir()"),
     ("bin/sd_install.py", "tracked file. Untrack it (git rm --cached) and re-run."),
-    ("bin/sd_gate_cache.py", "shutil.rmtree(folder, ignore_errors=True)"),
-    ("bin/sd_gate_cache.py", "shutil.rmtree(tree.parent, ignore_errors=True)  # and the check's `TMPDIR` beside it (sd:3032)"),
-    ("bin/sd_gate_cache.py", "shutil.rmtree(entry.path, ignore_errors=True)"),
+    ("lib/sd_pack/sd_gate_cache.py", "shutil.rmtree(folder, ignore_errors=True)"),
+    ("lib/sd_pack/sd_gate_cache.py", "shutil.rmtree(tree.parent, ignore_errors=True)  # and the check's `TMPDIR` beside it (sd:3032)"),
+    ("lib/sd_pack/sd_gate_cache.py", "shutil.rmtree(entry.path, ignore_errors=True)"),
     ("bin/sd_skill_intake.py", "shutil.rmtree(top)  # the intake's own staging folder, never a work item (sd:3560)"),
     ("bin/sd_lib.py", "shutil.rmtree(tree, onexc=unlock)"),
 })

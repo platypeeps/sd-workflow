@@ -919,8 +919,8 @@ class EveryCheckpointWriter(unittest.TestCase):
     WRITERS = {
         "bin/sd-review": ("review:",),
         "bin/sd-ship": ("ship:",),
-        "bin/sd_check_receipts.py": ("sd-check-receipt:",),
-        "bin/sd_gate_receipts.py": ("sd-gate-receipt:",),
+        "lib/sd_pack/sd_check_receipts.py": ("sd-check-receipt:",),
+        "lib/sd_pack/sd_gate_receipts.py": ("sd-gate-receipt:",),
         "lib/sd_pack/sd_ship_dispositions.py": ("ship-adjudication:", "ship-adjudication-no-item:"),
         "lib/sd_pack/sd_ship_no_item.py": ("ship:", "ship-review-no-item:", "ship-review-no-item-index:",
                                    "ship-adjudication-no-item:"),

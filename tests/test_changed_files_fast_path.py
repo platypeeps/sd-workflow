@@ -349,7 +349,7 @@ class TheSelection(TreeCase):
     def test_the_paths_the_full_suite_answers_for_select_it(self) -> None:
         (self.root / "tests/coverage_sitecustomize").mkdir()
         for path in ("Makefile", ".github/workflows/tests.yml", ".coveragerc", "bin/sd_install.py",
-                     "lib/sd_db/store.py", "bin/sd_lib.py", "bin/sd-check", "bin/sd_check_scope.py",
+                     "lib/sd_db/store.py", "bin/sd_lib.py", "bin/sd-check", "lib/sd_pack/sd_check_scope.py",
                      "tests/coverage_sitecustomize/sitecustomize.py", "bin", "/somewhere/else.py"):
             with self.subTest(path=path):
                 self.assertIsNone(self.select(path))

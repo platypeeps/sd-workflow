@@ -808,7 +808,7 @@ class LineBudgetTests(unittest.TestCase):
         # 3736 -> 4036 is sd:2041, `sd-review --gate-check`: `sd-ship
         # prepare` runs the review's deterministic gate as the merge gate
         # does, so a pass leaves a receipt the merge gate reuses instead of
-        # running the check a second time. `bin/sd_gate_run.py` joins the
+        # running the check a second time. `lib/sd_pack/sd_gate_run.py` joins the
         # lane at 229 lines: the clean worktree, the scrubbed environment and
         # the receipt lookup, split out of `sd_local_gate` so the lane imports
         # the run and not the status post. It is the local gate's code moved,
@@ -874,7 +874,7 @@ class LineBudgetTests(unittest.TestCase):
         # starts with the media marker is not summarized. sd:1560: `bin/sd-review`
         # +17 for `timed_out` in `classify_gate`, `gate_failure` for the runner's
         # own timeout line, and the `--timeout` sentence in `gate_failed_line`;
-        # `bin/sd_check_receipts.py` +8 for `EXAMPLE` and `declaration_needed`,
+        # `lib/sd_pack/sd_check_receipts.py` +8 for `EXAMPLE` and `declaration_needed`,
         # so a refusal names the declaration file. sd:2386: receipts +4, one
         # fixed `LOCALE` recorded in the binding. sd:1296: `bin/sd-review` +2,
         # the `--reuse-check` help says the pack never reuses. sd:1635:
@@ -883,7 +883,7 @@ class LineBudgetTests(unittest.TestCase):
         # spends it: `bin/sd_review_material.py` +11 for `RENAMED` and the
         # `--binary -M` fallback in `binary_material`, so a renamed and edited
         # non-media binary is sent as its rename delta, not a full literal.
-        # 4605 -> 4608 is sd:2076: `bin/sd_gate_run.py` grows +3 so the gate's
+        # 4605 -> 4608 is sd:2076: `lib/sd_pack/sd_gate_run.py` grows +3 so the gate's
         # child drops `FORCE_COLOR`, `CLICOLOR_FORCE` and `PY_COLORS` and gets
         # `NO_COLOR=1` and `PYTHON_COLORS=0`: the wrapped tuple and the
         # commented constant. A terminal's colour failed another repo's gate.
@@ -891,17 +891,17 @@ class LineBudgetTests(unittest.TestCase):
         # as `--baseline` and the routing time as `--baseline-ms`, retries once
         # without them when an older `jev` refuses the flag, and says why in the
         # module docstring (+19); `bin/sd-review` +5 times `sd_route.route`.
-        # 4682 -> 4683 is sd:1912: `bin/sd_gate_run.py` +1 asks
+        # 4682 -> 4683 is sd:1912: `lib/sd_pack/sd_gate_run.py` +1 asks
         # `sd_gate_receipts.tree_key` whether the head declares a tree key; the
         # key, binding and docstring for it live in `sd_gate_receipts`, outside
         # the lane.
-        # 4683 -> 4687 is sd:2493: `bin/sd_gate_run.py` +4 to run the check
+        # 4683 -> 4687 is sd:2493: `lib/sd_pack/sd_gate_run.py` +4 to run the check
         # inside `sd_gate_cache.cargo_environment` (+1), drop the operator's
         # `CARGO_TARGET_DIR` (+1 comment line), import the module (+1) and
         # say so in `gate_environment` (+1). The cache itself is
-        # `bin/sd_gate_cache.py`, gate code outside the lane as
+        # `lib/sd_pack/sd_gate_cache.py`, gate code outside the lane as
         # `sd_gate_receipts` is: `sd-review` does not import it.
-        # 4687 -> 4698 is sd:2608: `bin/sd_gate_run.py` +11 so a failed gate's
+        # 4687 -> 4698 is sd:2608: `lib/sd_pack/sd_gate_run.py` +11 so a failed gate's
         # one-line summary names the steps `sd-check` says failed (`summary_row`,
         # +6 with its blank lines) within the status bound (+1), then the file
         # with the whole output (+2) after `WHOLE_OUTPUT` (+2 with its comment),
@@ -953,7 +953,7 @@ class LineBudgetTests(unittest.TestCase):
         # review logic. `bin/sd-review` imports `sd_jev` only, so the cap no
         # longer counts them; `sd_jev.jev_triage` is the one delegate left.
         #
-        # 4770 -> 4777 is sd:2993 and sd:2978: `bin/sd_gate_run.py` +7 for the
+        # 4770 -> 4777 is sd:2993 and sd:2978: `lib/sd_pack/sd_gate_run.py` +7 for the
         # gate's `core.fsmonitor=false` and its `sd-check` process group. That
         # branch was cut before sd:3013 lowered the cap.
         #
@@ -965,7 +965,7 @@ class LineBudgetTests(unittest.TestCase):
         #
         # 4798 -> 4813 is sd:5109, under the operator's 4900 ceiling: the review
         # policy and the gate's reuse key read the repo row, and a row that does
-        # not read refuses (`bin/sd_gate_run.py` +4, `bin/sd_check_receipts.py` +6).
+        # not read refuses (`lib/sd_pack/sd_gate_run.py` +4, `lib/sd_pack/sd_check_receipts.py` +6).
         #
         # 4813 -> 4848 is sd:5988, under the operator's 4900 ceiling:
         # `record_lead_review` (+38 in `bin/sd-review`) writes a clean plain
@@ -1269,7 +1269,7 @@ class LineBudgetTests(unittest.TestCase):
         # compared in the stored form. Measured: `sd-review` is 3399.
         #
         # 5369 -> 5383 is sd:11147: `bin/sd-review` +4 for the hidden
-        # `--precheck-only` flag and its refusal, `bin/sd_gate_run.py` +10
+        # `--precheck-only` flag and its refusal, `lib/sd_pack/sd_gate_run.py` +10
         # so a builder's gate passes `--only`, refuses a base or a receipt
         # with it, and runs the running pack's `sd-check` (`check_argv`).
         # Measured: `sd-review` is 3403, `sd_gate_run.py` is 271.

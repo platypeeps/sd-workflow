@@ -31,7 +31,7 @@ BASE_ENV = ("PATH", "HOME", "LANG", "LC_ALL", "TMPDIR")
 #: An undeclared LANG or LC_ALL is set to this, so the locale cannot vary between runs; the binding records it (sd:2386).
 LOCALE = "C.UTF-8"
 SECRET = re.compile(r"KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL|COOKIE|AUTH", re.I)
-BIN = pathlib.Path(__file__).resolve().parent
+BIN = pathlib.Path(__file__).resolve().parents[2] / "bin"
 
 
 class Unavailable(ValueError):
@@ -263,7 +263,7 @@ def check_binding(root: pathlib.Path, env: Mapping[str, str]) -> dict[str, Any]:
     tools = sorted(set(value["tools"]) | {argv[0] for argv in detection.commands.values()})
     build_outputs(root, value)
     files = dependency_files(root, value["dependencies"], secret_name_exceptions(root, value))
-    files.update({"pack:" + name: file_digest(BIN / name) for name in ("sd-check", "sd_check_receipts.py", "sd_lib.py")})
+    files.update({"pack:" + name: file_digest(sd_lib.pack_file(name, BIN)) for name in ("sd-check", "sd_check_receipts.py", "sd_lib.py")})
     for name in ("CLAUDE.local.md", CONTRACT):
         path = sd_lib.local_block_path(root) if name == "CLAUDE.local.md" else root / name
         files["policy:" + name] = file_digest(path) if path.exists() else "absent"

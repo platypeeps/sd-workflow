@@ -6,7 +6,7 @@ checked twice 45 s apart. When load fell to 31, several waiters read the same
 quiet moment and started together, and load went back to about 125. Nothing
 made the read and the start one step, and nothing ordered the waiters.
 
-`bin/sd_gate_slots.py` now admits only the head of one queue, under one lock,
+`lib/sd_pack/sd_gate_slots.py` now admits only the head of one queue, under one lock,
 and only when the load rule holds. These tests run the real file.
 """
 
@@ -27,7 +27,7 @@ import unittest
 from unittest import mock
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
-SLOTS = REPO_ROOT / "bin" / "sd_gate_slots.py"
+SLOTS = REPO_ROOT / "lib" / "sd_pack" / "sd_gate_slots.py"
 SD = REPO_ROOT / "bin" / "sd"
 SD_CHECK = REPO_ROOT / "bin" / "sd-check"
 if str(REPO_ROOT / "bin") not in sys.path:

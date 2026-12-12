@@ -408,7 +408,7 @@ endif
 # arrives as 0 and `?=` keeps it, so the gate's own tests take no second slot.
 # sd:2522. Unset, the count is the machine's, read as `sd-check` reads it, so a
 # plain `make test` and every gate share one pool; a helper that cannot answer still caps.
-SD_GATE_SLOTS ?= $(shell "$(PYTHON)" bin/sd_gate_slots.py count 2>/dev/null || echo 1)
+SD_GATE_SLOTS ?= $(shell "$(PYTHON)" lib/sd_pack/sd_gate_slots.py count 2>/dev/null || echo 1)
 
 # sd:2523. A test review must not wait on this machine's real reviews for a review slot.
 test:
