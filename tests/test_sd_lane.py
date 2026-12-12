@@ -837,6 +837,32 @@ class Enqueue(Lane):
                 self.assertEqual(mine, [(c, None), (a, None), (b, None)])
                 sd_lane.update(queue, lambda entries: [row.update(status="cancelled") for row in entries])
 
+    def test_a_move_after_a_mark_drops_the_moved_entry_from_the_anchor_it_passes(self) -> None:
+        """sd:13120: queue A B C, mark B Hot, move A last, clear B. B's anchor still named A, so B went back
+        behind it: [C, A, B]. A moved past B's slot, so it leaves B's anchor: [B, C, A]."""
+        items = self.register_items(3)
+        a, b, c = items
+        queue = self.store()
+        for number, item in enumerate(items):
+            sd_lane.add_entry(queue, {"id": f"v{number}", "status": "pending", "item": item, "branch": f"b{item}"})
+        self.mark_hot(b)
+        sd_lane.move(self.repo, a, "3", self.environ)
+        self.mark_hot(b, mark="off")
+        self.assertEqual(self.pending(), [(b, None), (c, None), (a, None)])
+
+    def test_a_move_short_of_a_hot_slot_keeps_the_moved_entry_in_its_anchor(self) -> None:
+        """sd:13120, the other side: queue A C B D, mark B Hot, move A down one, past C but not B's slot
+        behind C; clear B: A still stands ahead of it: [C, A, B, D]."""
+        items = self.register_items(4)
+        a, c, b, d = items
+        queue = self.store()
+        for number, item in enumerate(items):
+            sd_lane.add_entry(queue, {"id": f"w{number}", "status": "pending", "item": item, "branch": f"b{item}"})
+        self.mark_hot(b)
+        sd_lane.move(self.repo, a, "down", self.environ)
+        self.mark_hot(b, mark="off")
+        self.assertEqual(self.pending(), [(c, None), (a, None), (b, None), (d, None)])
+
     def test_an_entry_marked_hot_while_running_leads_once_requeued(self) -> None:
         """sd:12767, the other way: Hot on a running entry is read when a requeue puts it back."""
         items = self.register_items(3)
@@ -12310,6 +12336,17 @@ class Watch(Lane):
             code, lines = self.watch_items(self.repo, one, two)
         self.assertEqual((code, lines), (0, [f"pack sd:{one} merged at merged-{one}",
                                              f"pack sd:{two} merged at merged-{two}"]))
+
+    def test_watch_item_follows_a_pending_entry_over_a_build_cancelled_after_it(self) -> None:
+        """sd:13179: the lead enqueued a hand branch, then cancelled the item's queued build. The watch ended
+        at once on "build cancelled" while the entry stayed pending; it follows the entry to its merge."""
+        [item] = self.register_items(1)
+        sd_lane.enqueue_entry(self.feature, item, "fix: it", self.body, self.environ, manual=True,
+                              claim="deliver")
+        self.build(item, "cancelled", "", "2999-01-01T00:00:00+00:00")
+        with mock.patch.object(sd_lane, "watch_pause", lambda: sd_lane.run_lane(self.repo, self.environ, self.ship)):
+            code, lines = self.watch_items(self.repo, item)
+        self.assertEqual((code, lines), (0, [f"pack sd:{item} merged at merged-{item}"]))
 
     def test_watch_item_names_a_build_blocked_after_a_partial_merge(self) -> None:
         """Review of sd:10908: an associate-only merge is an earlier pull request, not the item's end."""

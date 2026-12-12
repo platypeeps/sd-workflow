@@ -12329,6 +12329,23 @@ class DeclaredGapCase(unittest.TestCase):
         self.assertIn("requires linear history", str(refused.exception))
         self.assertEqual(self.remote.pull_requests, {})
 
+    def test_the_ruleset_refusal_names_a_method_github_enables(self):
+        """sd:13326. The ruleset allows rebase and squash; the repository settings disable rebase. The
+        refusal named the ruleset's first method, rebase, which GitHub would refuse too; it names squash."""
+        set_declaration(self.connection, str(self.operator), "policy", {"merge_method": "merge"})
+        self.rebase_only(["rebase", "squash"], linear=False)
+        route = self.double._route
+
+        def no_rebase(method, path, body):
+            code, value = route(method, path, body)
+            if method == "GET" and path == f"/repos/{self.remote.slug}":
+                value["allow_rebase_merge"] = False
+            return code, value
+        with patch.object(self.double, "_route", no_rebase), self.assertRaises(ship.Refusal) as refused:
+            self.prepare()
+        self.assertEqual(refused.exception.workflow["blocker"]["code"], "policy_merge_method")
+        self.assertIn("\"merge_method\": \"squash\"", refused.exception.workflow["next_action"])
+
     @staticmethod
     def gating_rules() -> list:
         return [
