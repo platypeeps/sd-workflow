@@ -1845,6 +1845,10 @@ def main(argv: list[str] | None = None, *, serve: bool = True) -> int:
     options["fleet_backend"] = Fleet()
     options["metrics_backend"] = _metrics_kept(arguments.database)
     options["usage_backend"] = _usage_kept(arguments.database)
+    # sd:12087: each registered plugin's pages, read once; a plugin that cannot serve is skipped and named on Health.
+    from .v2 import plugins
+
+    plugins.install()
     server = build(arguments.database, port=arguments.port, bind=serve, **options)
     if not serve:
         server.server_close()
