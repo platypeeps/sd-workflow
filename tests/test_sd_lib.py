@@ -3103,5 +3103,24 @@ class RemoveWorktree(unittest.TestCase):
         self.assertGreaterEqual(seen[0], 60)
 
 
+class PackFile(unittest.TestCase):
+    """sd:11310: a pack tool file by name, `bin/` first, then `lib/sd_pack/`."""
+
+    def test_bin_first_then_lib_sd_pack_then_bin_for_a_missing_name(self):
+        with tempfile.TemporaryDirectory() as directory:
+            pack = pathlib.Path(directory)
+            helpers = pack / "lib" / "sd_pack"
+            helpers.mkdir(parents=True)
+            (pack / "bin").mkdir()
+            (helpers / "sd_moved.py").write_text("")
+            (helpers / "sd_both.py").write_text("")
+            (pack / "bin" / "sd_both.py").write_text("")
+            self.assertEqual(sd_lib.pack_file("sd_moved.py", pack / "bin"), helpers / "sd_moved.py")
+            self.assertEqual(sd_lib.pack_file("sd_both.py", pack / "bin"), pack / "bin" / "sd_both.py")
+            self.assertEqual(sd_lib.pack_file("sd_gone.py", pack / "bin"), pack / "bin" / "sd_gone.py")
+            with unittest.mock.patch.object(sd_lib, "BIN_ROOT", pack / "bin"):
+                self.assertEqual(sd_lib.pack_file("sd_moved.py"), helpers / "sd_moved.py")
+
+
 if __name__ == "__main__":
     unittest.main()

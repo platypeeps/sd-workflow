@@ -67,15 +67,21 @@ def pack_bin(library_root=None) -> Path:
     return Path(library_root).parent.parent / "bin"
 
 
+def pack_folders(library_root=None) -> tuple[Path, Path]:
+    """`pack_bin()` and the `lib/sd_pack/` beside it, where the pack's helper modules moved (sd:11310)."""
+    folder = pack_bin(library_root)
+    return folder, folder.parent / "lib" / "sd_pack"
+
+
 def pack_module(name: str):
-    """One of `PACK_MODULES`, imported from `pack_bin()` (sd:4955): the read a pack command makes, without its process.
+    """One of `PACK_MODULES`, imported from `pack_folders()` (sd:4955): the read a pack command makes, without its process.
 
     The folder goes last on `sys.path`, so it shadows neither this package nor `sd_db`. `ImportError` when the folder
     or the module is missing, as in an installed copy outside a checkout; the caller runs the command instead.
     """
     if name not in PACK_MODULES:
         raise ImportError(f"{name} is not one of the pack modules the build digest covers")
-    folder = str(pack_bin())
-    if folder not in sys.path:
-        sys.path.append(folder)
+    for folder in map(str, pack_folders()):
+        if folder not in sys.path:
+            sys.path.append(folder)
     return importlib.import_module(name)

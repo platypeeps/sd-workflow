@@ -856,7 +856,7 @@ class NoItemContracts(unittest.TestCase):
         self.success("verify-review", "--review-id", review_id, "--expected-head", self.head)
         original = pathlib.Path.read_bytes
         for name in bindings.REVIEW_TOOL_FILES:
-            target = bindings.BIN / name
+            target = bindings.tool_path(name)
 
             def changed(path, target=target):
                 return original(path) + (b"changed" if path == target else b"")

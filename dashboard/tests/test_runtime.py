@@ -983,16 +983,42 @@ class BuildIdentity(unittest.TestCase):
                 path.unlink()
                 self.assertEqual(digests(), before)
 
+    def test_a_module_in_lib_sd_pack_changes_the_library_identity(self):
+        # sd:11310: the helper modules move from bin/ to lib/sd_pack/; a Queue module or any sibling it reaches there
+        # must still restart the server, and a folder a rollback left with bytecode only reads as none.
+        from sd_dashboard import PACK_MODULES
+
+        library = self.root / "pack" / "lib" / "sd_db"
+        library.mkdir(parents=True)
+        (library / "__init__.py").write_text("# package\n")
+        helpers = self.root / "pack" / "lib" / "sd_pack"
+        (helpers / "__pycache__").mkdir(parents=True)
+        (helpers / "__pycache__" / "sd_lane.cpython-313.pyc").write_bytes(b"stale")
+        def digests():
+            return runtime.build_digests(library_root=library, dashboard_root=self.dashboard, system_root=self.system)
+        before = digests()
+        for name in (*PACK_MODULES, "sd_sibling"):
+            with self.subTest(module=name):
+                path = helpers / f"{name}.py"
+                path.write_text("# v1\n")
+                added = digests()
+                self.assertNotEqual(added["library_digest"], before["library_digest"])
+                self.assertEqual(added["dashboard_digest"], before["dashboard_digest"])
+                path.write_text("# v2\n")
+                self.assertNotEqual(digests()["library_digest"], added["library_digest"])
+                path.unlink()
+                self.assertEqual(digests(), before)
+
     def test_the_pack_modules_name_every_bin_module_sd_lane_and_sd_research_publish_import(self):
         # A pin that gives `sd_lane`, `sd_registry` (Suggest labels' consent, sd:12212) or `sd_research_publish`
         # (sd:5102) another bin/ import fails here, before a server misses its change.
-        from sd_dashboard import PACK_MODULES, pack_bin
+        from sd_dashboard import PACK_MODULES, pack_folders
 
-        folder = pack_bin()
-        probe = ("import json, sys; sys.path[:0] = [sys.argv[2]]; sys.path.append(sys.argv[1]); import sd_lane, sd_registry, sd_research_publish; "
+        folder, helpers = pack_folders()
+        probe = ("import json, sys; sys.path[:0] = [sys.argv[2]]; sys.path += sys.argv[1::2]; import sd_lane, sd_registry, sd_research_publish; "
                  "print(json.dumps(sorted(name for name, module in sys.modules.items() "
-                 "if (getattr(module, '__file__', None) or '').startswith(sys.argv[1] + '/'))))")
-        done = subprocess.run([sys.executable, "-I", "-c", probe, str(folder), str(folder.parent / "lib")],
+                 "if (getattr(module, '__file__', None) or '').startswith((sys.argv[1] + '/', sys.argv[3] + '/')))))")
+        done = subprocess.run([sys.executable, "-I", "-c", probe, str(folder), str(folder.parent / "lib"), str(helpers)],
                               capture_output=True, text=True, check=True, cwd=self.root)
         self.assertEqual(json.loads(done.stdout), sorted(PACK_MODULES))
 

@@ -128,7 +128,8 @@ def tracked(*pathspecs: str, root: pathlib.Path = REPO_ROOT) -> list[pathlib.Pat
 
 @functools.cache
 def sources() -> tuple[pathlib.Path, ...]:
-    """Every Python file the checks govern: `bin/`.
+    """Every Python file the checks govern: `bin/` and the helper modules it
+    imports, in `lib/sd_pack/` since sd:11310.
 
     `dashboard/` was the corpus's other tree until sd:719 step 7 deleted it;
     the enumeration is the index, so nothing here had to be told.
@@ -148,7 +149,7 @@ def sources() -> tuple[pathlib.Path, ...]:
     """
 
     return tuple(
-        path for path in tracked("bin")
+        path for path in tracked("bin", "lib/sd_pack")
         if path.suffix == ".py" or _is_python_script(path)
         if not _is_migration_tool(path)
     )
@@ -737,7 +738,7 @@ class CodeHealth(unittest.TestCase):
         # set the corpus is checked against, and this test would fail for a
         # file that belongs. One predicate, one place.
         expected = {
-            path for path in tracked("bin")
+            path for path in tracked("bin", "lib/sd_pack")
             if not _is_migration_tool(path)
             if path.suffix == ".py" or _is_python_script(path)
         }
@@ -1481,7 +1482,8 @@ class LintPaths(unittest.TestCase):
 #: fixes errors is not failed for it. Groups run apart: `lib/` and
 #: `dashboard/` hold modules of one name, which one mypy run refuses.
 MYPY_RATCHETS = {
-    ("lib", "tests/sd_db"): 465,  # measured; lower it with the count
+    # `lib/sd_pack/` is out: plain mypy in `make lint` holds it clean, as bin/ (sd:11310).
+    ("lib/sd_db", "lib/_build.py", "tests/sd_db"): 465,  # measured; lower it with the count
     ("dashboard",): 1465,  # measured; lower it with the count
 }
 
@@ -1543,7 +1545,7 @@ class MypyRatchet(unittest.TestCase):
         self.assertIsNotNone(recipe, "Makefile has no lint recipe")
         self.assertIn("-m unittest tests.test_code_health.MypyRatchet", recipe[1])
         covered = {path for paths in MYPY_RATCHETS for path in paths}
-        self.assertLessEqual({"lib", "tests/sd_db", "dashboard"}, covered)
+        self.assertLessEqual({"lib/sd_db", "lib/_build.py", "tests/sd_db", "dashboard"}, covered)
 
     def test_a_count_needs_a_clean_summary_over_every_file(self):
         def run(code, stdout, stderr=""):

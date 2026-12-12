@@ -10,7 +10,8 @@ the fast path is an argument, and the full suite stays the default.
 Every doubt resolves to running more, never less:
 
 * A path the full suite must answer for selects `full`: the `Makefile`,
-  anything under `.github/` or `lib/`, `bin/sd_lib.py`, what decides the
+  anything under `.github/` or `lib/sd_db/`, `lib/_build.py`,
+  `lib/pyproject.toml`, `bin/sd_lib.py`, what decides the
   gate's scope (`bin/sd-check`, `bin/sd_check_scope.py`), the Python and
   dependency configuration, the
   installer (its coverage gate needs the whole suite), and anything under
@@ -94,8 +95,12 @@ FULL_RUN_NAMES = frozenset({
     "bin/sd_lib.py",
     "bin/sd-check",
     "bin/sd_check_scope.py",
+    # The library's build and package files; `lib/sd_pack/` is the helper
+    # modules, which select by name like `bin/` (sd:11310).
+    "lib/_build.py",
+    "lib/pyproject.toml",
 })
-FULL_RUN_PREFIXES = (".github/", "lib/")
+FULL_RUN_PREFIXES = (".github/", "lib/sd_db/")
 
 #: The module a documentation path selects, besides any that name it: the
 #: citation sweep reads every page, so it runs for a docs change and is not
@@ -104,12 +109,13 @@ FULL_RUN_PREFIXES = (".github/", "lib/")
 DOCS_MODULE = "tests.test_doc_citations"
 
 # Source trees whose Python modules import one another.
-IMPORTING_TREES = ("bin", "dashboard")
+IMPORTING_TREES = ("bin", "dashboard", "lib/sd_pack")
 
 #: The folders an absolute import is looked up in: the ones a script or a
-#: test runs with on its path (`bin/` beside the scripts, `PYTHONPATH`'s
-#: `lib`, `dashboard` and `dashboard/tests`), plus the importer's own folder.
-IMPORT_ROOTS = ("bin", "dashboard", "dashboard/tests", "lib")
+#: test runs with on its path (`bin/` and `lib/sd_pack/` beside the scripts,
+#: `PYTHONPATH`'s `lib`, `dashboard` and `dashboard/tests`), plus the
+#: importer's own folder.
+IMPORT_ROOTS = ("bin", "lib/sd_pack", "dashboard", "dashboard/tests", "lib")
 
 
 def token_pattern(name: str) -> re.Pattern[str]:

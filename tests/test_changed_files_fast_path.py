@@ -243,6 +243,18 @@ class TheSelection(TreeCase):
         self.assertEqual(self.select("bin/sd_beta.py"),
                          sorted(self.always | {"tests.test_beta", "tests.test_epsilon"}))
 
+    def test_a_helper_in_lib_sd_pack_selects_like_one_in_bin(self) -> None:
+        """sd:11310: the helper modules moved to `lib/sd_pack/`, a flat folder
+        `bin/` scripts import by bare name; the rest of `lib/` stays full."""
+        (self.root / "lib/sd_pack").mkdir(parents=True)
+        (self.root / "lib/sd_pack/sd_beta.py").write_text((self.root / "bin/sd_beta.py").read_text())
+        (self.root / "bin/sd_beta.py").unlink()
+        self.assertEqual(self.select("lib/sd_pack/sd_beta.py"),
+                         sorted(self.always | {"tests.test_beta", "tests.test_epsilon"}))
+        for path in ("lib/_build.py", "lib/pyproject.toml"):
+            with self.subTest(path=path):
+                self.assertIn("the full suite answers for", self.selector.select(self.root, [path])[1])
+
     def test_a_relative_import_is_an_import(self) -> None:
         """`dashboard/` imports its own modules as `from . import collect`."""
 

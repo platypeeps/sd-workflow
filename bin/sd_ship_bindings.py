@@ -11,7 +11,7 @@ import sd_lib
 from sd_ship_history import digest
 from sd_ship_remote import Refusal
 
-BIN = pathlib.Path(__file__).resolve().parent
+BIN = sd_lib.BIN_ROOT
 # Every file the review gate reads belongs to exactly one class (sd:1834,
 # `docs/work/archive/2026-09/2026-09-29-review-binding-semantics/design.md`).
 #
@@ -135,11 +135,16 @@ def normalized_hash(path: pathlib.Path) -> str:
     return known
 
 
+def tool_path(name: str) -> pathlib.Path:
+    """A bound file by its bare name: `bin/` first, then `lib/sd_pack/` (sd:11310)."""
+    return sd_lib.pack_file(name, BIN)
+
+
 def tool_manifest() -> dict:
     """Every class is read: a missing member reads `ABSENT`, an unreadable one refuses."""
-    return {"verdict": {name: normalized_hash(BIN / name) for name in VERDICT_FILES},
-            "gate": {name: file_hash(BIN / name) for name in GATE_FILES},
-            "check": {name: file_hash(BIN / name) for name in CHECK_FILES}}
+    return {"verdict": {name: normalized_hash(tool_path(name)) for name in VERDICT_FILES},
+            "gate": {name: file_hash(tool_path(name)) for name in GATE_FILES},
+            "check": {name: file_hash(tool_path(name)) for name in CHECK_FILES}}
 
 
 def tool_files() -> dict:

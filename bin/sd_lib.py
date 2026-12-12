@@ -131,6 +131,19 @@ def tool_changes_keep_reviews(environ: Mapping[str, str] | None = None) -> bool:
 BIN_ROOT = pathlib.Path(__file__).resolve().parent
 
 
+def pack_file(name: str, bin_root: pathlib.Path | None = None) -> pathlib.Path:
+    """A pack tool file by name: `bin/` first, then `lib/sd_pack/` (sd:11310).
+
+    The helper modules moved out of `bin/`; the executables stayed. A name in
+    neither folder reads as `bin/`, where a missing file reports itself.
+    """
+    root = BIN_ROOT if bin_root is None else bin_root
+    for folder in (root, root.parent / "lib" / "sd_pack"):
+        if (folder / name).exists():
+            return folder / name
+    return root / name
+
+
 def review_code_moved(before: str, after: str, root: pathlib.Path | None = None) -> list[str] | None:
     """The review code (`sd_ship_bindings.VERDICT_FILES`: sd-review, its prompts, sd_lib) that differs
     between two `HEAD:bin` trees, or None when git cannot compare them (sd:11252)."""
@@ -549,7 +562,7 @@ def sibling(module_name: str, filename: str):
     import importlib.machinery  # noqa: PLC0415 - only siblings need it
     import importlib.util  # noqa: PLC0415
 
-    path = str(pathlib.Path(__file__).resolve().parent / filename)
+    path = str(pack_file(filename))
     loader = importlib.machinery.SourceFileLoader(module_name, path)
     spec = importlib.util.spec_from_file_location(module_name, path, loader=loader)
     if spec is None:  # pragma: no cover - a bin/ layout this broken cannot run
