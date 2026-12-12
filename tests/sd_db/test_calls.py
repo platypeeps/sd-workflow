@@ -112,7 +112,7 @@ class CallCase(unittest.TestCase):
         self.addCleanup(self.db.close)
         self.parsed = parse(self.registry, "providers.yaml")
         seed(self.db, self.parsed)
-        self.item = create_item(self.db, kind="work", title="a called item")
+        self.item = create_item(self.db, kind="task", title="a called item")
 
     def entry(self, name):
         return self.parsed.providers[name]

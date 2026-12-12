@@ -177,7 +177,7 @@ class TheMeterRowIsNobodysCost(MeterCase):
         """Clause 15's cross-check: one `meter` row and two `run` rows against
         two builds inside one four-hour window; the per-item cost query
         gives each item its own sum and the `meter` row counts in neither."""
-        items = [create_item(self.db, kind="work", title=f"item {n}") for n in (1, 2)]
+        items = [create_item(self.db, kind="task", title=f"item {n}") for n in (1, 2)]
         rows = [
             create_build(self.db, role="author", status="queued", item=item,
                               provider="mini")

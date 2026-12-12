@@ -392,14 +392,14 @@ class TheLostCommit(OutcomeCase):
         relay = self.relay("drop-frame")
         first = self.connect(relay.port)
         with self.assertRaises(remote.TransactionLost) as raised:
-            create_item(first, kind="work", title="lost")
+            create_item(first, kind="task", title="lost")
         lost = raised.exception.rid
         self.assertIn(lost, str(raised.exception))
         self.assertIsInstance(raised.exception.__cause__, remote.UnknownOutcome)
         self.assertEqual(first.outcomes, [(lost, remote.ABSENT)])
         self.assertEqual((count(self.path, "item"), count(self.path, "note")), (0, 0))
         again = self.connect()
-        item = create_item(again, kind="work", title="run again")
+        item = create_item(again, kind="task", title="run again")
         self.assertEqual((count(self.path, "item"), count(self.path, "note")), (1, 1))
         raw = sqlite3.connect(self.path)
         self.addCleanup(raw.close)

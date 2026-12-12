@@ -53,7 +53,7 @@ Do not substitute an unrequested provider.
 Nine steps coordinate the executable operations below.
 First verify the actual scope and inspect its check output.
 A slice may ship with later item criteria open.
-Only `--deliver` claims the whole item; for a work item, every acceptance criterion then needs evidence.
+Only `--deliver` claims the whole item.
 The first prepare of an item names its claim: `--deliver` on the item's last PR, `--associate-only` on an earlier one.
 Without either flag, the first prepare refuses; a reprepare keeps the stored claim.
 Small changes need no placeholder work item.

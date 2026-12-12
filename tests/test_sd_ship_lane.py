@@ -62,7 +62,7 @@ class LaneCase(unittest.TestCase):
         return [call for call in self.remote.calls if call.method == "PUT"]
 
     def other_item(self, branch=None):
-        return create_item(self.connection, kind="work", title="another item", status="in_progress",
+        return create_item(self.connection, kind="task", title="another item", status="in_progress",
                            repo=str(self.operator), branch=branch)
 
     def hold_path(self):

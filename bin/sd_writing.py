@@ -21,12 +21,12 @@ from sd_notes import item_id
 from sd_work import WorkRefusal
 
 #: Verbs that write journals or publish, so they read only merged prose (sd:2024).
-REGISTERED_ONLY = frozenset({"import", "register", "cutover", "recover", "publication-render", "publication-recover",
+REGISTERED_ONLY = frozenset({"register", "recover", "publication-render", "publication-recover",
                              "publication-claim", "publication-status", "publication-dispatch",
                              "publication-receipt", "publication-reconcile", "publication-abandon"})
 
 #: Verbs that read the checkout's pieces, so a checkout with none is refused (sd:1660, sd:1803).
-CONTENT_ONLY = frozenset({"list", "import", "verify"})
+CONTENT_ONLY = frozenset({"list", "verify"})
 
 #: Review verbs that write only the piece's own report files, and the library function each needs (sd:3301).
 REVIEWS = {"adversarial": "adversarial_brief", "reconcile": "reconcile_companion"}
@@ -143,7 +143,7 @@ def adversarial(writing: Any, connection: Any, item: int, args: argparse.Namespa
         copy = Path(frozen) / "index.md"
         copy.write_bytes(data)
         copy.chmod(0o444)
-        # After cutover the headline is a row the draft file does not hold: the reviewer reads it here, and the
+        # The headline is a row the draft file does not hold: the reviewer reads it here, and the
         # report attests the hash of this headline, which a gate on another one refuses (sd:10719).
         prompt = (_render({**brief, "draft": str(copy)})
                   + f"\n\nThe headline readers see above this draft: {json.dumps(brief['title'], ensure_ascii=False)}\n")
@@ -205,9 +205,8 @@ def run(args: argparse.Namespace) -> int:
         raise WorkRefusal(f"{root} holds no content/ folder, so there is nothing to {action}; "
                           f"run sd writing {action} from the writing Git checkout")
     # `reconcile` holds a write transaction so no publication claim lands between its check and write (sd:11632).
-    write = action in {"cutover", "recover", "register", "promote", "stage", "metadata", "gate", "park", "reconcile",
-                       "publication-claim", "publication-dispatch", "publication-receipt", "publication-reconcile", "publication-abandon", "publication-recover"} or (
-        action == "import" and args.apply)
+    write = action in {"recover", "register", "promote", "stage", "metadata", "gate", "park", "reconcile",
+                       "publication-claim", "publication-dispatch", "publication-receipt", "publication-reconcile", "publication-abandon", "publication-recover"}
     connection = sd_handoff_rows.connect(sd_db, write=write)
     scope = contextlib.ExitStack()
     try:
@@ -221,14 +220,8 @@ def run(args: argparse.Namespace) -> int:
             result = writing.list_pieces(connection, repo, include_parked=args.all)
             if args.status:
                 result = [row for row in result if row["stage"] == args.status]
-        elif action == "import":
-            result = (writing.import_pieces(connection, repo, who=who) if args.apply
-                      else writing.cutover_preview(connection, repo))
         elif action == "verify":
             result = writing.verify_pieces(connection, repo)
-        elif action == "cutover":
-            result = writing.cutover_pieces(
-                connection, repo, expected_fingerprint=args.expected_digest, who=who)
         elif action == "recover":
             result = writing.recover_cutover(connection, repo, who=who)
         elif action == "register":
@@ -327,9 +320,9 @@ def run(args: argparse.Namespace) -> int:
 
 
 def register(groups: Any) -> None:
-    writing = groups.add_parser("writing", help="shared piece stages, evidence, and database cutover")
+    writing = groups.add_parser("writing", help="shared piece stages and evidence")
     verbs = writing.add_subparsers(dest="verb", required=True)
-    for action in ("list", "get", "readiness", "import", "verify", "cutover", "recover", "register", "promote",
+    for action in ("list", "get", "readiness", "verify", "recover", "register", "promote",
                    "stage", "metadata", "gate", "park", "adversarial", "reconcile", "publication-render", "publication-recover", "publication-claim", "publication-status",
                    "publication-dispatch", "publication-receipt", "publication-reconcile", "publication-abandon"):
         parser = verbs.add_parser(action)
@@ -365,10 +358,6 @@ def register(groups: Any) -> None:
         if action == "list":
             parser.add_argument("--all", action="store_true", help="include parked pieces")
             parser.add_argument("--status", help="filter by writing stage")
-        elif action == "import":
-            parser.add_argument("--apply", action="store_true", help="write import rows; default previews only")
-        elif action == "cutover":
-            parser.add_argument("--expected-digest", required=True, help="fingerprint from the preview")
         elif action == "register":
             parser.add_argument("--path", help="relative index.md path for a parked piece")
         elif action == "promote":

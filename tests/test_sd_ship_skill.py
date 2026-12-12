@@ -810,7 +810,7 @@ class TheRowTheMergeWrites(unittest.TestCase):
     def test_the_write_goes_through_the_verified_library_operation(
         self,
     ) -> None:
-        for token in ("sd work deliver", "sd_db.progress.deliver_work", "current remote"):
+        for token in ("--delivered-by", "current remote"):
             self.assertIn(token, self.step, f"step 8 never names {token}")
 
     def test_the_row_waits_for_the_remote_to_confirm_the_merge(self) -> None:
@@ -829,25 +829,6 @@ class TheRowTheMergeWrites(unittest.TestCase):
         self.assertTrue(
             any("transition" in line and "single" in line for line in carried),
             "the note is not tied to `transition` as the only status writer",
-        )
-
-    def test_shipped_at_does_not_move_on_a_second_merge(self) -> None:
-        """Clause 15.25. Anchored on the field name and on `done`, which a
-        rewrite has to keep, rather than on the sentence around them."""
-
-        carried = sentences_with(self.step, "second", "`done`", "no further note")
-        self.assertTrue(
-            carried, "step 8 does not say what a second delivering merge does"
-        )
-        self.assertTrue(
-            any("where it was" in line for line in carried),
-            "the second merge is not said to leave the field alone",
-        )
-
-    def test_shipped_at_is_defined_as_when_the_item_shipped(self) -> None:
-        self.assertTrue(
-            sentences_with(self.step, "shipped_at", "not the moment"),
-            "`shipped_at` is not distinguished from the last merge's time",
         )
 
     def test_a_slice_merge_writes_no_status_and_leaves_the_item_open(
@@ -996,9 +977,9 @@ class AKilledRunIsReconciledByTheNext(unittest.TestCase):
             "the source of the reconciled answer is unstated",
         )
 
-    def test_a_delivering_kill_reconciles_to_done_with_shipped_at(self) -> None:
+    def test_a_delivering_kill_reconciles_to_done_by_its_verified_commit(self) -> None:
         self.assertTrue(
-            sentences_with(self.reconcile, "`Delivers:`", "sd work deliver", "verify"),
+            sentences_with(self.reconcile, "`Delivers:`", "--delivered-by", "verify"),
             "the delivering case does not use the verified completion operation",
         )
 

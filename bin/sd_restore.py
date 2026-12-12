@@ -7,19 +7,10 @@ spend against a cap that has already been paid. So the restore lands as an
 unresolved `restore` row, and while it is unresolved the runner dispatches
 nothing and the palette runs nothing, with Today saying so first.
 
-Two verbs clear it:
-
-* **`sd restore reimport <repository>`** — for a repository whose source
-  authority the snapshot cannot prove. A repository migrates its statuses
-  from files to rows in a sitting, and the sitting writes a `verified` row
-  recording the hash it found equal before it snapshots. A nightly snapshot
-  taken *before* that sitting holds rehearsal rows, and the checkout's marker
-  proves only that the checkout migrated, not that this snapshot holds its
-  data. Such a repository stays `retiring`, every writer refuses, and
-  `reimport` is what puts it right.
-* **`sd restore resume`** — the operator's word that the reconciliation is
-  done. It names what was blocked and what was frozen, resolves the row, and
-  dispatch resumes.
+`sd restore resume` clears it: the operator's word that the reconciliation
+is done. It refuses while a checkout holds a piece file the restored store
+has no row for. It names what was blocked and what was frozen, resolves the
+row, and dispatch resumes.
 
 `sd_db` is imported inside the handlers, not at module import. The library is
 the pack checkout's own `lib/` (sd:3280). Where it will not import, `sd` must
@@ -30,18 +21,12 @@ from __future__ import annotations
 
 import argparse
 
-#: Why the two verbs cannot run yet, when they cannot.
+#: Why the verb cannot run yet, when it cannot.
 NOT_INSTALLED = (
     "sd_db is not installed in this virtualenv. `sd restore` reads the "
     "database directly; run the pack's bin/ from its checkout, whose lib/ "
     "holds sd_db, then run this again."
 )
-
-#: The column a repository's source authority is held in, and the word it
-#: carries while its sitting is incomplete.
-AUTHORITY = ("pieces_source",)
-RETIRING = "retiring"
-
 
 class RestoreRefusal(Exception):
     """Something the operator must settle before dispatch resumes."""
@@ -91,21 +76,6 @@ def open_restore(sd_db, connection):
     return rows[0]
 
 
-def unproven_repositories(connection, restore_row) -> list[tuple[str, str]]:
-    """Repositories the snapshot cannot prove it holds the rows for.
-
-    A still-retiring authority needs a successful replay. An old receipt alone
-    must not bypass it; reimport switches ownership in the receipt transaction.
-    """
-    unproven = [
-        (row["path"], column)
-        for row in connection.execute("SELECT * FROM repo")
-        for column in AUTHORITY if column in row.keys() and row[column] == RETIRING
-    ]
-    del restore_row
-    return unproven
-
-
 def frozen_bills(connection) -> list[str]:
     """Bills a cap or a plan freezes until this month's spend is entered.
 
@@ -134,35 +104,6 @@ def blocked_builds(connection) -> list[tuple[int, str]]:
     ]
 
 
-def reimport(args: argparse.Namespace) -> int:
-    """Rebuild one repository from verified historical source evidence."""
-    sd_db = _library()
-    connection = _open(sd_db)
-    try:
-        open_restore(sd_db, connection)
-        try:
-            from sd_db.recovery import reimport as recover_repository
-        except ImportError:
-            raise RestoreRefusal("sd_db recovery support is outdated; provision the current shared library") from None
-        try:
-            fingerprint = getattr(args, "if_fingerprint", None)
-            result = recover_repository(
-                connection, args.repository,
-                dry_run=getattr(args, "dry_run", False) or fingerprint is None,
-                expected_fingerprint=fingerprint,
-            )
-        except sd_db.SdDbError as error:
-            raise RestoreRefusal(str(error)) from None
-        detail = ", ".join(f"{name}: {count} row(s)" for name, count in result["authorities"].items())
-        verb = "would recover" if result.get("dry_run") else "recovered"
-        print(f"sd: {verb} {args.repository} ({detail}).")
-        print(f"sd: fingerprint {result['fingerprint']}")
-        print(f"sd: {result['warning']}")
-        return 0
-    finally:
-        connection.close()
-
-
 def resume(args: argparse.Namespace) -> int:
     """Mark the restore reconciled. Names what was held before it does."""
     del args
@@ -170,16 +111,24 @@ def resume(args: argparse.Namespace) -> int:
     connection = _open(sd_db)
     try:
         restore_row = open_restore(sd_db, connection)
-        unproven = unproven_repositories(connection, restore_row)
-        if unproven:
-            detail = ", ".join(f"{path} ({column})" for path, column in unproven)
+        from sd_db import writing
+        unrowed = writing.unrowed_pieces(connection)
+        if unrowed:
+            # sd:11977: the snapshot predates these pieces' rows; resolving
+            # would leave each file outside every writing list.
+            commands = []
+            for entry in unrowed:
+                repo, _, piece = entry.partition(": ")
+                parked = f"content-parked/{piece}/index.md"
+                where = f" --path {parked}" if (sd_db.paths.expand(repo) / parked).is_file() else ""
+                commands.append(f"in {repo}: `sd writing register --piece {piece}{where}`")
             raise RestoreRefusal(
-                f"{len(unproven)} repository authority/authorities are still "
-                f"{RETIRING}: {detail}. Run `sd restore reimport <repository>` "
-                f"for each, or rerun its sitting. Dispatch stays stopped until "
-                f"they are settled."
+                f"{len(unrowed)} piece file(s) have no row in the restored "
+                "store: " + ", ".join(unrowed) + ". Register each from its "
+                "checkout (a file with no `status:` line needs one first): "
+                + "; ".join(commands) + ". Or restore a newer snapshot, "
+                "then run this again."
             )
-
         blocked = blocked_builds(connection)
         frozen = frozen_bills(connection)
         print(f"sd: restore of {restore_row['key']}, restored at {restore_row['timestamp']}.")

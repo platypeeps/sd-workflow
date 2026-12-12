@@ -184,6 +184,10 @@ def item_hotfix(item: Any) -> str | None:
 #: not an index, which a second mark would make stale (sd:12771). An int, written before that, is an index
 #: that the next placement turns into an anchor (`_anchor_index_slots`).
 HOTFIX_SLOT = "hotfix_slot"
+#: The ids of the entries running when a hot entry was placed: a requeued one goes back behind it, as it would
+#: have stood had it been pending (sd:13215). One the entry was placed ahead of by hand is absent, so that move
+#: holds; a requeue drops its id, so a later move holds too.
+HOTFIX_PASSED = "hotfix_passed"
 #: The lane's entry keys, `sd_lane.KEY_PREFIX`: `lane:v1:<repository>:<entry id>`, one checkpoint row per change.
 LANE_PREFIX = "lane:v1:"
 
@@ -252,13 +256,28 @@ def place_requeued(connection: sqlite3.Connection, repository: str, entries: lis
     stays. A slot saved as an index is dropped: a neighbour cancelled while the entry ran left it stale, so one
     set Off goes back by enqueue order among the ordinary entries. An anchor is kept: it names ids, so a
     cancelled neighbour drops out of it, and an operator's move made before the mark holds (sd:13008).
-    A read that fails raises."""
+    An ordinary entry whose mark held goes behind each leading hot entry placed while it ran (`HOTFIX_PASSED`):
+    that one was placed among the pending ones, which it was not, so its old position put it ahead (sd:13215).
+    One it was moved ahead of by hand keeps the move. A read that fails raises."""
+    passed = [row for row in entries if type(row.get(HOTFIX_PASSED)) is list and entry.get("id") in row[HOTFIX_PASSED]]
     item = entry.get("item")
     row = connection.execute("SELECT fields FROM item WHERE id = ?", (item,)).fetchone() if type(item) is int else None
     if (item_hotfix(row) if row is not None else None) != entry.get(HOTFIX):
         if type(entry.get(HOTFIX_SLOT)) is not list:
             entry.pop(HOTFIX_SLOT, None)
         place_marked(connection, entries, entry, lane_enqueue_order(connection, repository))
+    elif not entry.get(HOTFIX):
+        rows = _pending_order(entries)
+        slots = [row.get("position") for row in rows]
+        at = rows.index(entry)
+        rows.remove(entry)
+        lead = next((index for index, row in enumerate(rows) if not row.get(HOTFIX)), len(rows))
+        rows.insert(max([at, *(index + 1 for index in range(lead) if any(rows[index] is row for row in passed))]),
+                    entry)
+        for row, slot in zip(rows, slots, strict=True):
+            row["position"] = slot
+    for row in passed:
+        row[HOTFIX_PASSED] = [held for held in row[HOTFIX_PASSED] if held != entry.get("id")]
 
 
 def place_unmarked(entries: list[dict[str, Any]], entry: dict[str, Any], order: dict[str, int]) -> None:
@@ -342,6 +361,9 @@ def place_hot(entries: list[dict[str, Any]], entry: dict[str, Any], order: dict[
     if type(entry.get(HOTFIX_SLOT)) not in (list, int):
         unmarked = _unmarked_order(rows, entry, order or {})
         entry[HOTFIX_SLOT] = [row.get("id") for row in unmarked[:unmarked.index(entry)]]
+    running = [row.get("id") for row in entries if row.get("status") == "running"]
+    held = passed if isinstance(passed := entry.get(HOTFIX_PASSED), list) else []
+    entry[HOTFIX_PASSED] = [*(row for row in held if row not in running), *running]
     rows.remove(entry)
     lead = next((index for index, row in enumerate(rows) if not row.get(HOTFIX)), len(rows))
     rows.insert(lead, entry)
@@ -381,8 +403,7 @@ def item_urgent(item: Any) -> bool:
 #: files (`ADD_KINDS`, `bin/sd_work.py`), for the reason that list gives. Each
 #: other kind in `item.kind`'s CHECK has a producer -- `report` the job that
 #: ran -- or is `idea`, which `writing.list_pieces` reads as a draft article
-#: only when it carries a `piece`, or is `work`, which is retiring and has
-#: none (pack sd:7064). A hand edit that made one would be a second way to
+#: only when it carries a `piece` (pack sd:7064). A hand edit that made one would be a second way to
 #: make that row,
 #: and a hand edit that unmade one would take a row away from its producer.
 #: `idea` joined when `work-idea` and `personal-idea` folded into it (sd:11217):
@@ -402,12 +423,11 @@ HAND_KINDS = ("task", "followup", "idea")
 REPO_LESS_KINDS = frozenset({"idea"})
 
 #: The kinds whose user fields `edit_item` edits: title, priority, due,
-#: repository and body, and `kind` beside them. A `work` row is further held to
-#: its file owner until cutover, and only a `task` or `followup` body is edited
-#: here. `followup` joined on 2026-09-14 (sd:809), so a followup can be moved
+#: repository and body, and `kind` beside them. Only a `task` or `followup`
+#: body is edited here. `followup` joined on 2026-09-14 (sd:809), so a followup can be moved
 #: to the repository it is about. Every other kind may have its `kind` edited
 #: alone, and its other fields keep their own editing workflow.
-DETAIL_KINDS = ("task", "followup", "work")
+DETAIL_KINDS = ("task", "followup")
 
 #: The `item.fields` keys a producer writes onto a hand kind, each read back
 #: by a reader that also keys on the row's kind. A row carrying one is a
@@ -432,8 +452,8 @@ TASK_STATUSES = ("planning", "ready", "in_progress", "blocked", "done")
 #: same five `TASK_STATUSES`. `followup` joined `task` on 2026-09-13 (sd:768):
 #: it is a hand-filed item worked in its own right, and before that the task
 #: controls offered it no status, so it could not be closed. `personal`
-#: joined then too and left with its kind (sd:7004). `work` has its own
-#: delivery rules, and `report` closes by acknowledgement. The ideas
+#: joined then too and left with its kind (sd:7004). `report` closes by
+#: acknowledgement. The ideas
 #: `hand_idea` names take `IDEA_STATUSES`; a writing piece and a vault
 #: row keep their own workflows and get no status choices here.
 TASK_STATUS_KINDS = ("task", "followup")
@@ -830,6 +850,12 @@ def capture_task(
         return item_state(connection, item)
 
 
+def folder_row(row) -> bool:
+    """A converted work row: its `docs/work` path is relative to its repository,
+    so the repository stays (sd:11977)."""
+    return row["source"] == "docs/work" and bool(row["path"])
+
+
 def edit_item(
     connection: sqlite3.Connection, item: int, changes: dict, *,
     who: str, expected_revision: str | None = None, park_reason: str | None = None,
@@ -849,7 +875,7 @@ def edit_item(
     row means. An `idea` may have `repo` edited alone (sd:5142): the row keeps
     its kind, so a base row stays in its base and page, which `records` lists
     by kind and never by repository. A writing piece keeps its repository,
-    which holds its file.
+    which holds its file, and a `docs/work` row the one its folder is in.
 
     `bundle` rides on a hotfix mark alone: the items of the bundle whose lead `item` is, which its note names,
     as the dashboard's bundle row sets the mark on its lead.
@@ -890,6 +916,9 @@ def edit_item(
             raise WorkflowError(f"item {item} is writing piece {row['piece']!r}; its repository holds its file, "
                                 f"so the repository stays")
         values = _fields(connection, changes, pinned=pinned)
+        if "repo" in values and values["repo"] != row["repo"] and folder_row(row):
+            raise WorkflowError(f"item {item} keeps the repository its docs/work folder is in: "
+                                f"its path {row['path']!r} is relative to it")
         if "parked" in values and row["piece"] is not None:
             raise WorkflowError("a writing piece parks and revives through its own park control, "
                                 "which moves its file")
@@ -902,8 +931,6 @@ def edit_item(
         values, hotfix_line = _hotfix(item, row, values, who=who, bundle=bundle)
         if "body" in values and row["kind"] not in ("task", "followup") and not promote:
             raise WorkflowError("body text can only be edited here for task and followup items")
-        if "repo" in values and row["kind"] == "work" and values["repo"] != row["repo"]:
-            raise WorkflowError("a work item's repository is part of its source identity and cannot be reassigned here")
         # Equal submissions should not manufacture activity or history.
         changed = {
             key: value for key, value in values.items()
@@ -1242,15 +1269,14 @@ def allowed_statuses(connection: sqlite3.Connection, item: int, *, state: dict |
     once (sd:2380); it must be this item's.
 
     A `TASK_STATUS_KINDS` item gets `TASK_STATUSES`; a `hand_idea` row gets
-    `IDEA_STATUSES`; work that is not done gets every status but `done`;
+    `IDEA_STATUSES`;
     every other kind, and any item with a queued or running build,
     gets none. A vault base row is an `idea` that is no `hand_idea`, so it
     gets none: it moves by stage only (sd:3972).
 
     The dashboard item screen offers exactly these choices, but only on the
     panels it renders: `task`, `TASK_STATUS_KINDS` and `hand_idea` items
-    always, a `work` item only while `progress.work_controls` gives no
-    reason, and no other kind. `edit_item` accepts a followup's details since sd:809, and since sd:816 the screen renders the matching
+    always, and no other kind. `edit_item` accepts a followup's details since sd:809, and since sd:816 the screen renders the matching
     form instead of a hint naming the CLI's `sd task edit`.
     """
     if state is not None and state["item"]["id"] != item:
@@ -1266,10 +1292,6 @@ def allowed_statuses(connection: sqlite3.Connection, item: int, *, state: dict |
         return list(TASK_STATUSES)
     if hand_idea(row):
         return list(IDEA_STATUSES)
-    if row["kind"] == "work":
-        if row["status"] == "done":
-            return []
-        return [status for status in STATUSES if status not in ("done", PARKED)]
     return []
 
 
@@ -1431,7 +1453,7 @@ def change_status(
     reason: str | None = None, expected_revision: str | None = None, session: str | None = None,
     followups: Collection[int] | None = None, resolve_actions: bool = False, restore: dict | None = None,
 ) -> dict:
-    """Move a task, followup, hand idea or active work item without bypassing delivery authority.
+    """Move a task, followup or hand idea without bypassing delivery authority.
 
     A move out of a park answers with it as `left_park`; the Undo of that move sends it back as `restore`, with the
     target `parked`, so Unpark returns the status the first park left (sd:11275).
@@ -1504,11 +1526,6 @@ def change_status(
                 named = "; ".join(f"#{note['id']}: {(note['body'].strip().splitlines() or [''])[0]}" for note in asked)
                 raise TransitionRefused(f"item {item} has {len(asked)} open draft "
                                         f"question{'s' if len(asked) > 1 else ''}; answer each first: {named}")
-        if row["kind"] == "work":
-            if row["status"] == "done":
-                raise TransitionRefused("completed work is terminal; its delivery or cancellation history cannot be reopened here")
-        if row["kind"] == "work" and target == "done":
-            raise TransitionRefused("work completion requires verified delivery or cancellation evidence")
         # `parked` is no menu choice (Park and Unpark are the control), but any row with a menu takes it (sd:11275).
         allowed = allowed_statuses(connection, item)
         if target not in allowed and not (target == PARKED and allowed):
@@ -1521,15 +1538,21 @@ def change_status(
         if row["status"] == "done":
             # A cancel receipt (sd:1005) belongs to the `done` it was written
             # with; a reopened task drops it, so a later plain `done` is not
-            # read as cancelled. Unreadable fields are left for their repair.
+            # read as cancelled. A delivered receipt, which migration 060 kept
+            # on a former work row, records a landed change: it stays
+            # (sd:11977). Unreadable fields are left for their repair.
             try:
                 held = json.loads(row["fields"]) if row["fields"] else {}
             except ValueError:
                 held = None
-            if isinstance(held, dict) and {"completion", KEPT_FOLLOWUPS} & held.keys():
-                held.pop("completion", None)
-                held.pop(KEPT_FOLLOWUPS, None)
-                set_item_fields(connection, item, fields=held)
+            if isinstance(held, dict):
+                receipt = held.get("completion")
+                cancel = isinstance(receipt, dict) and receipt.get("outcome") == "cancelled"
+                if cancel or KEPT_FOLLOWUPS in held:
+                    if cancel:
+                        held.pop("completion")
+                    held.pop(KEPT_FOLLOWUPS, None)
+                    set_item_fields(connection, item, fields=held)
         if target == "done":
             # sd:3505: what a done item still owed is no longer owed; the brief
             # and Today read only open notes, so close them with the move, the

@@ -40,7 +40,7 @@ class BriefCase(unittest.TestCase):
     def item(self, title: str, *, branch: str | None = None, status: str = "in_progress",
              repo: str = REPO) -> int:
         return create_item(
-            self.connection, kind="work", title=title, status=status, repo=repo, branch=branch,
+            self.connection, kind="task", title=title, status=status, repo=repo, branch=branch,
         )
 
     def note(self, item: int, body: str, *, kind: str = "action", at: str | None = None) -> int:
@@ -333,11 +333,11 @@ class BranchFromGit(unittest.TestCase):
         self.addCleanup(self.connection.close)
         upsert_repo(self.connection, str(self.repo))
         self.mine = create_item(
-            self.connection, kind="work", title="mine", status="in_progress",
+            self.connection, kind="task", title="mine", status="in_progress",
             repo=str(self.repo), branch="feat/mine",
         )
         self.other = create_item(
-            self.connection, kind="work", title="other", status="ready",
+            self.connection, kind="task", title="other", status="ready",
             repo=str(self.repo), branch="feat/other",
         )
         add_note(self.connection, self.mine, "action", "on mine")

@@ -1056,7 +1056,7 @@ class StatusFixture(ToolFixture):
             sd_db.upsert_item(
                 connection, source="docs/work",
                 external_id=f"{self.repo}::docs/work/{directory.name}/prd.md",
-                kind="work", title=directory.name, status=status, who="test",
+                kind="task", title=directory.name, status=status, who="test",
                 repo=str(self.repo), branch=branch,
             )
             with connection:

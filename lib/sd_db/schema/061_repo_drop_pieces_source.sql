@@ -1,0 +1,63 @@
+-- `repo.pieces_source` leaves the table (sd:11977, clean break step 4).
+-- It said who owned a repository's writing pieces: `file` before the
+-- cutover sitting, `retiring` while it ran, `row` after it. Both writing
+-- repositories finished the sitting, and the code that read `file` or
+-- `retiring` is gone, so every registered repository's pieces are rows.
+--
+-- No guard: a store from before or during the sitting drops the column
+-- too, so a restore can install it. In file mode a stage change wrote the
+-- row with the file, and `retiring` began after every row was imported,
+-- so the rows already hold each piece's stage. SQL cannot see the
+-- checkout, so a snapshot whose checkout holds piece files with no row
+-- passes here; `sd restore resume` holds the restored store until each is
+-- registered (`writing.unrowed_pieces`).
+--
+-- `DROP COLUMN` rewrites `repo` in place. The column's own CHECK goes with
+-- it; no index, view, trigger or foreign key names the column. A rerun on
+-- a store already past 61 never reaches this file.
+--
+-- The reverse, run by hand with the runner, the dashboard and the serve agent
+-- stopped, after `bin/sd-db backup`. `ADD COLUMN` would put the column last,
+-- and a restore compares column order, so it rebuilds `repo` in 060's shape,
+-- `row` for each repository that holds a piece. Foreign keys are off for the
+-- swap, as SQLite's table rebuild needs, and checked after it:
+--
+--   PRAGMA foreign_keys = OFF;
+--   BEGIN;
+--   CREATE TABLE repo_060 (
+--       path TEXT PRIMARY KEY, remote TEXT, mode TEXT,
+--       runner_merge TEXT NOT NULL DEFAULT 'manual'
+--           CHECK (runner_merge IN ('manual', 'auto')),
+--       pieces_source TEXT NOT NULL DEFAULT 'file'
+--           CHECK (pieces_source IN ('file', 'retiring', 'row')),
+--       created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+--       managed INTEGER NOT NULL DEFAULT 0 CHECK (managed IN (0, 1)),
+--       ci TEXT NOT NULL DEFAULT 'github' CHECK (ci IN ('github', 'local')),
+--       lane_host TEXT CHECK (lane_host IS NULL OR (lane_host <> ''
+--           AND lane_host NOT GLOB '*[^a-z0-9-]*')),
+--       channels TEXT CHECK (channels IS NULL OR json_valid(channels)),
+--       clone_profiles TEXT CHECK (clone_profiles IS NULL OR clone_profiles IN (
+--           'personal', 'work', 'terra', 'personal,work', 'personal,terra',
+--           'work,terra', 'personal,work,terra')),
+--       dependabot INTEGER NOT NULL DEFAULT 0 CHECK (dependabot IN (0, 1)),
+--       jira_project TEXT CHECK (jira_project IS NULL OR (typeof(jira_project) = 'text'
+--           AND length(jira_project) BETWEEN 2 AND 255
+--           AND jira_project GLOB '[A-Z]*'
+--           AND jira_project NOT GLOB '*[^A-Z0-9_]*')),
+--       declarations TEXT CHECK (declarations IS NULL OR (json_valid(declarations)
+--           AND json_type(declarations) = 'object')));
+--   INSERT INTO repo_060
+--   SELECT path, remote, mode, runner_merge,
+--          CASE WHEN path IN (SELECT repo FROM item WHERE piece IS NOT NULL)
+--               THEN 'row' ELSE 'file' END,
+--          created_at, updated_at, managed, ci, lane_host, channels,
+--          clone_profiles, dependabot, jira_project, declarations
+--     FROM repo;
+--   DROP TABLE repo;
+--   ALTER TABLE repo_060 RENAME TO repo;
+--   PRAGMA user_version = 60;
+--   COMMIT;
+--   PRAGMA foreign_keys = ON;
+--   PRAGMA foreign_key_check;
+
+ALTER TABLE repo DROP COLUMN pieces_source;

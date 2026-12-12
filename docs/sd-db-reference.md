@@ -169,7 +169,7 @@ The message names the verb and the hub.
 - runner controls and the runner's executions directory;
 - `repo remove` and `item remove`;
 - the retention and executions prunes;
-- the publication journal and the `sd writing` cutover;
+- the publication journal and the `sd writing` registration journal;
 - shadow sync;
 - `repo lane-host`, which holds the hub's ship lock while it moves a lane (sd:3075).
 

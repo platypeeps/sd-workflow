@@ -93,8 +93,8 @@ class Fixture(NoVault, Zoned, ScreenCase):
     def setUp(self):
         super().setUp()
         repo = self.repo()
-        port = self.item("Port the page", kind="work", repo=repo)
-        old = self.item("An old slice", kind="work", repo=repo)
+        port = self.item("Port the page", kind="task", repo=repo)
+        old = self.item("An old slice", kind="task", repo=repo)
         note_merge(self.connection, port, {"pull_request": {"url": "https://github.com/example-org/system/pull/41"},
                                            "merge_commit": "1acdcf6" + "0" * 33})
         note_merge(self.connection, old, {"pull_request": {"url": "https://github.com/example-org/system/pull/7"},

@@ -17,7 +17,7 @@ from unittest import mock
 
 from sd_db import connect, create_item, upsert_repo
 from sd_db.migrate import initialise
-from sd_db.progress import cancel_work, completion_record, deliver_work
+from sd_db.progress import cancel_work, completion_record, task_guard
 from sd_db.workflow import item_state
 
 KEY = "~/repos/x"
@@ -38,7 +38,7 @@ class CompletionRepoKeys(unittest.TestCase):
         self.db = connect(self.path)
         self.addCleanup(self.db.close)
         upsert_repo(self.db, KEY)
-        self.item = create_item(self.db, kind="work", title="Keyed work", repo=KEY,
+        self.item = create_item(self.db, kind="task", title="Keyed work", repo=KEY,
                                 path="docs/work/keyed/prd.md", source="docs/work",
                                 external_id=f"{KEY}::docs/work/keyed/prd.md")
 
@@ -60,11 +60,11 @@ class CompletionRepoKeys(unittest.TestCase):
         self.assertEqual(item_state(self.db, self.item)["item"]["repo"], KEY)
 
     def test_a_new_cancellation_receipt_carries_the_key(self):
-        cancel_work(self.db, self.item, reason="Dropped", who="operator")
+        cancel_work(self.db, self.item, reason="Dropped", who="operator", guard=task_guard)
         self.assertEqual(self.receipt()["repo"], KEY)
 
     def test_a_pre_014_cancellation_receipt_still_binds(self):
-        cancel_work(self.db, self.item, reason="Dropped", who="operator")
+        cancel_work(self.db, self.item, reason="Dropped", who="operator", guard=task_guard)
         absolute = str(self.repo)
         row = self.rewrite_receipt_repo(absolute)
         self.assertEqual(json.loads(row["fields"])["completion"]["repo"], absolute)
@@ -75,35 +75,22 @@ class CompletionRepoKeys(unittest.TestCase):
         # The caller that reads the receipt: a repeated cancel is idempotent,
         # not refused as a reclassification.
         before = item_state(self.db, self.item)
-        self.assertEqual(cancel_work(self.db, self.item, reason="Dropped", who="operator"), before)
+        self.assertEqual(cancel_work(self.db, self.item, reason="Dropped", who="operator", guard=task_guard), before)
         self.assertEqual(self.receipt()["repo"], absolute, "nothing is rewritten in place")
 
     def test_a_receipt_for_another_repository_stays_invalid(self):
-        cancel_work(self.db, self.item, reason="Dropped", who="operator")
+        cancel_work(self.db, self.item, reason="Dropped", who="operator", guard=task_guard)
         for other in (str(self.home / "repos" / "y"), "~/repos/y", "/srv/repos/x", str(self.repo) + "x"):
             with self.subTest(other=other):
                 self.assertIsNone(completion_record(self.rewrite_receipt_repo(other)))
 
     def test_without_home_a_pre_014_receipt_fails_closed(self):
-        cancel_work(self.db, self.item, reason="Dropped", who="operator")
+        cancel_work(self.db, self.item, reason="Dropped", who="operator", guard=task_guard)
         keyed = item_state(self.db, self.item)["item"]
         row = self.rewrite_receipt_repo(str(self.repo))
         with mock.patch.dict(os.environ, {"HOME": ""}):
             self.assertIsNone(completion_record(row))
             self.assertIsNotNone(completion_record(keyed), "a keyed receipt needs no conversion")
-
-    def test_a_delivery_receipt_carries_the_key_and_a_pre_014_one_binds(self):
-        self.git("init", "-b", "main")
-        self.git("config", "user.name", "Workflow test")
-        self.git("config", "user.email", "workflow@example.test")
-        self.git("commit", "--allow-empty", "-m", f"A slice\n\nDelivers: sd:{self.item}")
-        commit = self.git("rev-parse", "HEAD")
-        deliver_work(self.db, self.item, commit, who="operator")
-        self.assertEqual(self.receipt()["repo"], KEY)
-        row = self.rewrite_receipt_repo(str(self.repo))
-        self.assertEqual(completion_record(row)["outcome"], "delivered")
-        before = item_state(self.db, self.item)
-        self.assertEqual(deliver_work(self.db, self.item, commit, who="operator"), before)
 
 
 if __name__ == "__main__":

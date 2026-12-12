@@ -8,10 +8,10 @@ this page holds each rule once.
 `sd task` and the dashboard create and update ordinary tasks directly in the
 database, without a Git checkout, PRD or GitHub issue. `sd today` and `sd store
 items` use the same queries as Today and Backlog. Completion of an ordinary
-task is independent of code delivery. `sd work deliver` verifies delivery
-evidence; `sd work cancel --reason` records a cancellation without waiting for
-another merge, and `sd task cancel --reason` does the same for a task or
-followup. Artifact relinking preserves the item's identity and history.
+task is independent of code delivery. `sd task status done --delivered-by`
+verifies delivery evidence; `sd task cancel --reason` records a cancellation
+of a task or followup without waiting for another merge, and
+`sd work cancel --reason` does the same for a writing piece.
 
 Writing uses shared stage and review-evidence checks through `sd writing` and
 the Writing screen. After the verified one-time cutover, stages, parking and
@@ -288,20 +288,17 @@ Without `--body-file`, `prepare` reads the open pull request's live body; `body_
 `sd-ship body --item <item> [--body-file <file>] [--pr <n>]` prints the body `prepare` would publish
 and runs the body lint on it. A merge made without `sd-ship` writes `Item:` or `Delivers:` by hand.
 
-After the remote confirms the delivering merge, `sd work deliver <row-id>
-<full-commit-sha>` verifies the commit, default branch and delivery trailer. It
-records completion and the shipment time together. Repeating that operation
-preserves the original receipt. A missing trailer or unavailable remote leaves
-the claim unverified and reports the missing evidence; a bare merged branch or
-stale issue status cannot close the item.
+A delivering merge `sd-ship` did not record closes by hand with
+`sd task status <row-id> done --delivered-by <full-commit-sha>`, which
+verifies the commit, default branch and delivery trailer. A missing trailer
+or unavailable remote leaves the claim unverified and reports the missing
+evidence; a bare merged branch or stale issue status cannot close the item.
 
 A whole-item merge prepared without `--deliver` carries `Item:` and no
-`Delivers:`, so `sd work deliver` refuses it. `sd work deliver <row-id>
-<full-commit-sha> --associated --reason TEXT` closes that row. It runs the same
-reachability check, accepts the `Item:` trailer for the row instead, and records
-the trailer and the reason on the receipt. A task or followup has no receipt:
-its move to done records the delivery sentence and the reason. It refuses a
-missing reason, and `sd-ship prepare --deliver` on such a record names it.
+`Delivers:`. `sd work deliver <row-id> <full-commit-sha> --associated
+--reason TEXT` closes that task or followup. It runs the same reachability
+check, accepts the `Item:` trailer instead, and its move to done records the
+delivery sentence and the reason. It refuses a missing reason.
 
 A `--deliver` squash GitHub lands on a base its review did not cover is held:
 reconcile records the merge and not the delivery, and no git reader takes its
@@ -328,9 +325,8 @@ writes no receipt, so the row reads as finished work.
 The guard refuses a recurring task and a row with an active build.
 An `sd_db` older than the guard refuses the verb by name.
 
-The item directory stays in place. Use `sd work relink <row-id> <path>` when an
-artifact moves: it preserves the row, notes and original source identity. No
-command automatically deletes or archives a completed item directory.
+The item directory stays in place. No command automatically deletes or
+archives a completed item directory.
 
 ## Mutation checks
 
