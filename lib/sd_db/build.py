@@ -54,7 +54,7 @@ from .runner import (
 )
 from .schema import renames
 from .ship import this_host
-from .workflow import item_area, item_blocked_by, item_urgent
+from .workflow import item_area, item_blocked_by, item_hotfix, item_urgent
 from .writes import (
     UNBUILT,
     UNCHECKED,
@@ -3530,6 +3530,17 @@ def names_path(text: str, path: str) -> bool:
     return re.search(rf"(?:(?<![\w./-])|(?<=(?<![\w.])\./)){re.escape(path)}(?![\w/-]|\.\w)", text) is not None
 
 
+#: A body's `Files:` or `Check:` section, to its paragraph's end or the next `Label:` sentence: the only text
+#: `lane_holds` reads a path from. Prose elsewhere cites history or an example, and a hold by it kept a P1
+#: hotfix waiting four days (sd:13585, operator ruling note #124959).
+CITED = re.compile(r"(?<![\w-])(?:Files|Check):(.*?)(?=\n[ \t]*\n|(?<=[.;])[ \t]+[A-Z][\w-]*:[ \t]|\Z)", re.S)
+
+
+def cited_text(body: str) -> str:
+    """The text of `body`'s `Files:` and `Check:` sections (`CITED`), one per line; "" when it has none."""
+    return "\n".join(match.group(1) for match in CITED.finditer(body or ""))
+
+
 #: Pending entries a repository's lane may hold before its fresh builds wait (sd:13237): a build that starts
 #: behind a longer queue goes stale there before its turn.
 LANE_PENDING_CAP = 6
@@ -3569,13 +3580,12 @@ def lane_holds(connection, rows: list) -> dict[int, str]:
     """Which fresh queued `rows` wait for a bundle of their repository in the lane, each with why (sd:11408).
 
     A bundle in the lane frees the repository's slot (sd:8277), so the next bundle branches from a main
-    without it and conflicts at prepare when both touch one file. A row waits when its item's title or body
-    names a path that bundle's branch changes (`git diff --name-only origin/<base>...<branch>`, the row's
-    `policy.base` or main, sd:12894), or its area
-    is a member's. A branch git cannot read holds nothing: a merged and deleted branch reads so too, and a
+    without it and conflicts at prepare when both touch one file. A row waits when its item's body's `Files:`
+    or `Check:` section (`cited_text`, sd:13585) names a path that bundle's branch changes (`git diff
+    --name-only origin/<base>...<branch>`, the row's `policy.base` or main, sd:12894), or its area is a member's. A branch git cannot read holds nothing: a merged and deleted branch reads so too, and a
     wrong hold stalls the repository, where a missed one costs one conflict rebuild.
 
-    A non-urgent row also waits while its repository's lane holds more than `LANE_PENDING_CAP` pending
+    An urgent, P1 or hotfix item never waits (sd:9700, sd:13585). A non-urgent row also waits while its repository's lane holds more than `LANE_PENDING_CAP` pending
     entries (`crowded_lane`, sd:13237).
 
     Only a run at `enqueued` holds: an unmanaged repository's draft pull request sits there too
@@ -3595,6 +3605,9 @@ def lane_holds(connection, rows: list) -> dict[int, str]:
     for row in rows:
         if "lead_fields" in row.keys() and _leads_beside(row):
             continue  # an urgent item never waits, the machine cap aside (sd:9700)
+        lead = connection.execute("SELECT priority, fields FROM item WHERE id = ?", (row["item"],)).fetchone()
+        if lead is not None and (lead["priority"] == 1 or item_hotfix(lead)):
+            continue  # nor a P1 or hotfix item: the bypass read `urgent` only (sd:13585)
         repo = row["repo"]
         if repo not in crowds:
             crowds[repo] = crowded_lane(connection, repo)
@@ -3647,8 +3660,7 @@ def lane_holds(connection, rows: list) -> dict[int, str]:
                                     areas | {(member, "") for member in members}, head or "none recorded"))
         if not lanes[repo]:
             continue
-        title, body = item_text(connection, row["item"])
-        text = f"{title}\n{body}"
+        text = cited_text(item_text(connection, row["item"])[1])  # never the title or prose (sd:13585)
         area = item_area(row)
         for branch_name, changed, areas, head in lanes[repo]:
             if changed is None:
