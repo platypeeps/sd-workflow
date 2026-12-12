@@ -209,7 +209,8 @@ A lane this machine would run on its own database passes the fence too: `elsewhe
 The hub's lock file sits beside the database; a satellite host's sits under `$XDG_STATE_HOME/sd/ship-locks/`.
 
 The machine that hosts a repository gates and merges it, and no request crosses a machine.
-Schedule `sd-ship lane run --hosted` on every machine: it runs each lane the machine hosts.
+Schedule `sd-ship lane run --hosted` on every machine: it starts each lane the machine hosts,
+each runner in its own session, and ends once each started (sd:13467).
 
 A satellite whose raw load1 or load5 is over its cap claims no build.
 Its queued builds wait for it unless the hub sets `sd config set sd.overload_fallback 1` (sd:10823).
