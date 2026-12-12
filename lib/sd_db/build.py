@@ -3394,7 +3394,7 @@ def claim(connection, *, owner: str, load: float | None, load_cap: float | None,
                      and not _rides(connection, row)), None)
         if best is None:
             return None
-        repo = best["repo"]
+        repo, past = best["repo"], None
         others = [row for row in queued if row["repo"] == repo and row["id"] != best["id"]]
         if best["parent"] is None and not best["run_count"]:
             # A fresh urgent lead takes its own area's later items; an ordinary one leaves them and urgent items to
@@ -3406,12 +3406,9 @@ def claim(connection, *, owner: str, load: float | None, load_cap: float | None,
                              _riding(connection, repo))
             others = [row for row in others if _rides(connection, row) or (
                 row["id"] in slot and slot[row["id"]] == slot[best["id"]])]
-            if repo in passing and slot[best["id"]] is None:
-                # The ordinary bundle a P1 leads past a lane hold takes only its own rides (sd:13585).
-                code = [row for row in (best, *others) if not _rides(connection, row)]
-                others = [row for row in others if not _rides(connection, row)
-                          or takes_ride(connection, passing[repo][1], code, row)]
-        bundle, plan = _bundle(connection, [best, *others])
+            # The ordinary bundle a P1 leads past a lane hold takes only its own rides (sd:13585).
+            past = passing[repo][1] if repo in passing and slot[best["id"]] is None else None
+        bundle, plan = _bundle(connection, [best, *others], past)
         # A dependency reopened since the press holds the build: dispatch's start reads it too (pack sd:9570).
         # So does a design member whose ruling was taken back since its Retry: a bundle that ran before claims
         # whole (`_bundle`), so it holds as one a dependency holds (class pass of sd:10096).
@@ -3698,7 +3695,8 @@ def lane_holds(connection, rows: list, passing: dict | None = None) -> dict[int,
 def takes_ride(connection, lead, bundle: list, ride) -> bool:
     """Whether the bundle of code rows `bundle`, led past a lane hold by the P1 item row `lead`, takes the fresh
     design row `ride`: one of the P1's area, or one the bundle waits on (`_needed`), as a mechanism lead takes
-    its rides (`_bundle`). Every other ride joins the next bundle (last review of build/sd-3574)."""
+    its rides (`_bundle`). Every other ride joins the next bundle (last review of build/sd-3574). `bundle` is
+    the code rows the plan took, never one it left out, whose design would ride without it (ruling round)."""
     return kin(lead, ride) or ride["item"] in _needed(connection, [row["item"] for row in bundle])
 
 
@@ -3833,12 +3831,13 @@ def queued_fresh(connection, repo: str) -> list[dict]:
         (SCOPE, repo))]
 
 
-def _bundle(connection, rows: list) -> tuple[list, list[tuple[int, bool, str]]]:
+def _bundle(connection, rows: list, past=None) -> tuple[list, list[tuple[int, bool, str]]]:
     """The queued rows of one repository a claim takes, best first, and the plan that sized it (`bundle_plan`).
 
     A bundle that ran before claims alone, its old lead first, so its run
     gets the lead's branch and worktree back (pack sd:6020), with no plan;
-    fresh rows bundle with fresh rows only, as many as `bundled` takes.
+    fresh rows bundle with fresh rows only, as many as `bundled` takes. `past`, the P1 item row that leads a
+    fresh bundle past a lane hold, limits its rides (`takes_ride`).
     """
     best = rows[0]
     group = best["parent"] or (best["id"] if best["run_count"] else None)
@@ -3860,6 +3859,10 @@ def _bundle(connection, rows: list) -> tuple[list, list[tuple[int, bool, str]]]:
             # A mechanism lead builds alone (sd:11508): only the designs it waits on join it, directly or through
             # other open items, as every dependency reader follows them (`_needed`): a design of its design too.
             rides &= _needed(connection, [code[0]["item"]])
+        if past is not None:  # led past a lane hold by the P1 item row `past`: only its own rides (sd:13585)
+            joined = [row for row in code if row["id"] in taken]
+            rides = {row["item"] for row in fresh if row["item"] in rides
+                     and takes_ride(connection, past, joined, row)}
         return [row for row in fresh if row["id"] in taken or row["item"] in rides], plan
     return sorted((row for row in rows if group in (row["id"], row["parent"])),
                   key=lambda row: row["id"] != group), []

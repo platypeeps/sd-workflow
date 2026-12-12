@@ -5415,6 +5415,20 @@ class OpenPullBundle(Case):
         self.assertEqual(sorted(member["item"] for member in claimed["members"]), sorted([kin, needed, p1]))
         self.assertEqual(self.count("SELECT status FROM build WHERE item = ? ORDER BY id DESC", apart), "queued")
 
+    def test_a_ride_only_a_left_out_item_waits_on_stays_out_of_the_p1_bundle(self):
+        """Ruling round of build/sd-3574: the ride filter read the code rows before the plan sized the
+        bundle, so a design only a row the plan leaves out waits on (here by the state-code rule) joined."""
+        self.lane("pending")
+        design = self.ride(area="ui")
+        first, second = (create_item(self.db, kind="task", title=title, repo=A, status="ready", priority=1,
+                                     body={"text": "Files: bin/sd_lane.py"}, fields=fields)
+                         for title, fields in (("Change bin/sd_lane.py", {"area": "lane"}),
+                                               ("P1 too", {"area": "lane", "blocked_by": [design]})))
+        build.queue(self.db, [first, second], who="operator")
+        with mock.patch.object(build, "changed_paths", return_value={"bin/sd_lane.py"}):
+            claimed = self.claim()
+        self.assertEqual([member["item"] for member in claimed["members"]], [first])
+
     def test_a_p1_no_hold_met_takes_every_ride(self):
         """The control: with nothing in the lane the P1 passes no hold, and its bundle takes each ride."""
         self.observed("closed")
