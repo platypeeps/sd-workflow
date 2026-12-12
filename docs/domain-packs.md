@@ -24,7 +24,14 @@ present and malformed.
 ```bash
 sd plugin add ~/repos/<repo>      # the checkout, or its sd-plugin.json
 sd plugin list                    # what every registered root declares, read now
+sd plugin update [<prefix>]       # move its checkout to its upstream; validate, or go back
+sd plugin remove <prefix|root>    # drop it; asks before deleting this machine's settings
 ```
+
+Plugins in one checkout share its `HEAD`, so an update moves every one of them
+and validates each; a refusal puts the checkout back. `list --json` names each
+plugin's `checkout` and `head`. After any of the three verbs, restart the
+dashboard: it reads plugins once, at its start (sd:12087).
 
 `add` validates the whole manifest and appends the checkout to `plugins` in the
 machine config — `$XDG_CONFIG_HOME/sd-ai-command-pack/config.json`, else
@@ -38,8 +45,11 @@ Two consequences worth knowing before you go looking for a re-register verb:
   has gone bad since registration is reported as a row with an error, not
   dropped silently.
 - **A root already registered refuses** (`source:bin/sd::add`), as does a prefix
-  another root holds. There is no `remove`: a root leaves by editing the
-  machine config.
+  another root holds. A root leaves with `sd plugin remove`, which keeps a
+  setting the core reads and a prefix another root names. It deletes only
+  the settings of the prefix the root registered with, as `add` recorded it
+  in `plugin_prefixes`. It keeps the workflow database's rows too: another
+  machine may register the plugin.
 
 ## The manifest
 
@@ -61,7 +71,7 @@ run — `sd config get <prefix>.<key>`.
 | `store` | no | which driver holds those kinds, and where | `validate_store` |
 | `config` | no | the settings this plugin will accept, declared up front | `validate_config` |
 | `issues` | no | `repo`, as `owner/name`, so a reader of `sd plugin list` need not guess | `validate_issues` |
-| `dashboard` | no | a `tile` plus its `tabs`, and `actions` the dashboard may offer | `validate_dashboard`, `validate_actions` |
+| `dashboard` | no | `pages`, a folder of page modules, and `actions` the dashboard may offer | `validate_pages`, `validate_actions` |
 | `vendor` | no | upstream content this checkout carries a copy of, named and hashed | `validate_vendor` |
 | `workflow` | no | the kinds kept as rows, each ladder word mapped to a row status | `validate_workflow` |
 
@@ -148,8 +158,12 @@ one of the kind's `fields`. A plugin without the block imports nothing.
 - `issues.repo` is printed by `sd plugin list` and read by nothing else. That is
   the point: a reader of the listing should not have to guess where a plugin's
   issues live.
-- `dashboard.tile` declares the command and `dashboard.tabs` the names it is
-  invoked with, once per tab under its own budget; `dashboard.actions` are
+- `dashboard.pages` names a folder inside the plugin whose modules each define
+  `PAGE`, as the core pages in `dashboard/sd_dashboard/v2/pages/` do, beside
+  their HTML and a `static/` folder. Routes sit under `/<prefix>` and
+  `/api/<prefix>/`; static files serve at `/ui/<prefix>/`. A page that fails
+  to load is skipped and named on Health. `tile` and `tabs` refuse: nothing
+  reads them (sd:12087). `dashboard.actions` are
   `{id, label, run}` the dashboard may offer. `acmeops` declares four. **Check
   before declaring one:** the local dashboard finds document roots on disk and
   does not open plugin manifests, so on this machine an action is printed and

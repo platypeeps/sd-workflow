@@ -31,7 +31,8 @@
 - [Activity](/activity): merges, runner work and jobs of the last 24 hours.
 - [Reports](/reports): the job reports and alerts.
 - [Designs](/designs): the design pages the dashboard serves.
-- [Settings](/settings): the `sd.*` keys, the sweeps, and each GitHub owner's policy preset.
+- [Settings](/settings): the `sd.*` keys, each plugin's declared keys under Plugins, the sweeps, and each GitHub owner's policy preset.
+- Plugin pages: a plugin whose manifest names `dashboard.pages` adds its pages under `/<prefix>`. Health lists one it skipped, with why.
 - [Help](/help): this page.
 
 ## Item kinds
@@ -76,6 +77,13 @@ Resolve the one that holds it on the Reports page; `--resolve-actions` closes ev
 - Every satellite follows the hub-pin tag, below under Hub and satellites.
 
 ![The machines: the hub with the database, dashboard and lanes; the satellites around it](/ui/help/machines.svg)
+
+## Plugins
+
+- `sd plugin add <path>` registers a plugin; `sd plugin list` shows each one's checkout and commit.
+- `sd plugin update [<prefix>]` fast-forwards the plugin's checkout to its upstream; `--commit SHA` pins it, detached. Every plugin in that checkout moves with it; a bad manifest puts it back.
+- `sd plugin remove <prefix>` drops it and asks before it deletes this machine's settings for it; it keeps the shared database rows, which another machine may read, a key the core reads and a prefix another plugin names.
+- Restart the dashboard after each: it reads plugins at its start. Health shows the commit each plugin was read at.
 
 ## The system repo
 

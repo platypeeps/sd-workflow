@@ -10,6 +10,10 @@ may have committed before it was stopped, so its outcome is unknown: it answers 
 the value again. There is no stale-write check: two concurrent manual writes are outside the threat model, and the
 answer carries the value the set replaced, so the page can say when it differs from the one it showed.
 
+The Plugins section (sd:12087) is the same path for each registered plugin's declared keys: `sd plugin list --json`
+names the prefixes that declare `config`, `sd config list <prefix> --json` reads each, and a set runs
+`sd config set <prefix>.<key> <value>`, whose refusal (the manifest's `pattern`) answers 400 with sd's reason.
+
 The Sweeps section (sd:5109) holds the Work and Personal sweeps' settings, `realm_sweep.SETTINGS`, and the Dashboard
 section the adversarial review's model and effort (`adversarial.SETTINGS`), Home's Drive keys (`hoa_attach.HOME_SETTINGS`), the contribution automation logins
 (`contribution_github.AUTOMATION_SETTINGS`), the Deep review's model, effort, bound and
@@ -32,7 +36,7 @@ import re
 import sqlite3
 import subprocess
 
-__all__ = ["FLEET", "document", "request", "request_list", "request_row", "rows"]
+__all__ = ["FLEET", "document", "request", "request_list", "request_plugin", "request_row", "rows"]
 
 #: An `sd config` run's ceiling: one pack start and one small read or write.
 SD_SECONDS = 5.0
@@ -47,8 +51,12 @@ DEEP_NAMES = {"bound_minutes": "time limit", "agents": "most helper agents at on
 #: A pattern that is a list of words, which the page offers as a select.
 CHOICES = re.compile(r"[a-z]+(\|[a-z]+)+")
 
-#: What `sd config set` prints for a set: `sd.<key>: <was> -> <value>`, and ` (workflow database)` when it wrote the row.
-SET_LINE = re.compile(r"sd\.(\w+): (.*) -> (.*?)( \(workflow database\))?")
+#: What `sd config set` prints for a set: `<prefix>.<key>: <was> -> <value>`, and ` (workflow database)` when it wrote
+#: the row. The prefix is `sd` or a plugin's (sd:12087).
+SET_LINE = re.compile(r"([a-z]{2,5})\.([\w-]+): (.*) -> (.*?)( \(workflow database\))?")
+
+#: A plugin setting's name: a registered prefix, then a key the manifest declares (`bin/sd` FIELD_PATTERN).
+PLUGIN_KEY = re.compile(r"(?!sd\.)([a-z]{2,5})\.([A-Za-z0-9_-]+)")
 
 
 def _sd(*args: str) -> subprocess.CompletedProcess:
@@ -63,37 +71,74 @@ def _said(done: subprocess.CompletedProcess) -> str:
     return (done.stderr.strip().splitlines() or [""])[0]
 
 
-def _fleet() -> list[dict]:
+def _listed(*args: str, shape: type = dict):
+    """One `sd ... --json` read, its JSON of `shape`, or `ValueError` naming why not."""
+    what = f"sd {' '.join(args)}"
     try:
-        done = _sd("config", "list", "sd", "--json")
+        done = _sd(*args, "--json")
     except subprocess.TimeoutExpired:
-        raise ValueError(f"sd config list sd ran past its {SD_SECONDS:g} seconds") from None
+        raise ValueError(f"{what} ran past its {SD_SECONDS:g} seconds") from None
     if done.returncode:
-        raise ValueError(f"sd config list sd exited {done.returncode}" + (f": {_said(done)}" if _said(done) else ""))
+        raise ValueError(f"{what} exited {done.returncode}" + (f": {_said(done)}" if _said(done) else ""))
     try:
         listed = json.loads(done.stdout)
     except ValueError:
         listed = None
-    if not isinstance(listed, dict):
-        raise ValueError("sd config list sd --json printed no JSON object")
+    if not isinstance(listed, shape):
+        raise ValueError(f"{what} --json printed no JSON {'object' if shape is dict else 'list'}")
+    return listed
+
+
+def _row(key: str, spec: dict) -> dict:
+    pattern = spec["pattern"] if isinstance(spec.get("pattern"), str) else ""
+    return {"key": key, "value": spec.get("value") if isinstance(spec.get("value"), str) else None,
+            "source": spec["source"], "description": str(spec.get("description") or ""),
+            "choices": pattern.split("|") if CHOICES.fullmatch(pattern) else None}
+
+
+def _plugins() -> tuple[list[dict], str]:
+    """Each registered plugin's declared keys, by prefix then key, each named `<prefix>.<key>` (sd:12087), and why
+    any plugin's keys were not read: one plugin's unreadable list (a stored value its new manifest refuses) leaves
+    the others' controls, as a bad one blanked every plugin's (sd:12211 lead review)."""
+    rows, failed = [], []
+    entries = [e for e in _listed("plugin", "list", shape=list) if isinstance(e, dict)]
+    for prefix in sorted({e["prefix"] for e in entries if isinstance(e.get("prefix"), str) and e.get("config")}):
+        try:
+            listed = _listed("config", "list", prefix)
+            found = []
+            for key, spec in sorted(listed.items()):
+                if not isinstance(spec, dict) or spec.get("source") not in ("database", "file", "default"):
+                    raise ValueError(f"sd config list {prefix} --json gives no {prefix}.{key} with its source")
+                found.append({**_row(f"{prefix}.{key}", spec), "prefix": prefix})
+        except ValueError as error:
+            failed.append(f"{prefix}: {error}; fix it with `sd config set {prefix}.<key> <value>`")
+            continue
+        rows += found
+    return rows, "; ".join(failed)
+
+
+def _fleet() -> list[dict]:
+    listed = _listed("config", "list", "sd")
     rows = []
     for key in FLEET:
         spec = listed.get(key)
         if not isinstance(spec, dict) or spec.get("source") not in ("database", "file", "default"):
             raise ValueError(f"sd config list sd --json gives no sd.{key} with its source; the pack predates fleet settings")
-        pattern = spec.get("pattern") if isinstance(spec.get("pattern"), str) else ""
-        rows.append({"key": key, "value": spec.get("value") if isinstance(spec.get("value"), str) else None,
-                     "source": spec["source"], "description": str(spec.get("description") or ""),
-                     "choices": pattern.split("|") if CHOICES.fullmatch(pattern) else None})
+        rows.append(_row(key, spec))
     return rows
 
 
 def document(*, now: str) -> dict:
-    """The Fleet section: each fleet key's row, or None with the reason the list was not read."""
+    """The Fleet and Plugins sections: each key's row, or None with the reason its list was not read."""
     try:
-        return {"read": now, "fleet": _fleet(), "reason": ""}
+        doc: dict = {"read": now, "fleet": _fleet(), "reason": ""}
     except ValueError as failed:
-        return {"read": now, "fleet": None, "reason": str(failed)}
+        doc = {"read": now, "fleet": None, "reason": str(failed)}
+    try:
+        plugins, reason = _plugins()
+        return {**doc, "plugins": plugins, "plugins_reason": reason}
+    except ValueError as failed:
+        return {**doc, "plugins": None, "plugins_reason": str(failed)}
 
 
 def request(payload) -> object:
@@ -104,22 +149,37 @@ def request(payload) -> object:
     value = value.strip()
     if not value or value.startswith("-"):
         raise ValueError(f"sd.{key} takes a value; unset it with sd config unset sd.{key}.")
-    return lambda connection: _set(key, value)
+    return lambda connection: _set("sd", key, value)
 
 
-def _set(key: str, value: str):
+def request_plugin(payload) -> object:
+    """`POST /api/settings/plugin {key, value}`, the key `<prefix>.<key>`: `sd config set` checks that the prefix is
+    registered and the value fits the manifest's pattern, and its refusal answers 400. `ValueError` before sd runs."""
+    key, value = payload.get("key"), payload.get("value")
+    found = PLUGIN_KEY.fullmatch(key) if isinstance(key, str) else None
+    if set(payload) != {"key", "value"} or not found or not isinstance(value, str):
+        raise ValueError("Expected {key, value}, the key <prefix>.<key> of a registered plugin.")
+    value = value.strip()
+    if not value or value.startswith("-"):
+        raise ValueError(f"{key} takes a value; unset it with sd config unset {key}.")
+    return lambda connection: _set(found[1], found[2], value)
+
+
+def _set(prefix: str, key: str, value: str):
+    name = f"{prefix}.{key}"
     try:
-        done = _sd("config", "set", f"sd.{key}", value)
+        done = _sd("config", "set", name, value)
     except subprocess.TimeoutExpired:
-        return 504, {"error": f"sd config set ran past its {SD_SECONDS:g} seconds, so whether sd.{key} changed is unknown; "
+        return 504, {"error": f"sd config set ran past its {SD_SECONDS:g} seconds, so whether {name} changed is unknown; "
                               "read it again", "unknown": True}
     if done.returncode:
-        raise ValueError(f"sd config set sd.{key} refused" + (f": {_said(done)}" if _said(done) else f" (exit {done.returncode})"))
+        raise ValueError(f"sd config set {name} refused" + (f": {_said(done)}" if _said(done) else f" (exit {done.returncode})"))
     match = SET_LINE.fullmatch(done.stdout.strip())
-    if not match or match[1] != key:
+    if not match or (match[1], match[2]) != (prefix, key):
         return 502, {"error": f"sd config set printed {done.stdout.strip()[:200]!r}, so what it set is unknown; read it again",
                      "unknown": True}
-    return {"key": key, "value": match[3], "was": None if match[2] == "(unset)" else match[2], "database": bool(match[4])}
+    shown = key if prefix == "sd" else name
+    return {"key": shown, "value": match[4], "was": None if match[3] == "(unset)" else match[3], "database": bool(match[5])}
 
 
 def _scalars() -> dict:
