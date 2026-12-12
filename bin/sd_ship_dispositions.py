@@ -644,16 +644,16 @@ ENTRY_FILES = frozenset({"__init__.py", "__main__.py", "mod.rs", "lib.rs", "main
                          "index.js", "index.mjs", "index.cjs", "index.jsx", "index.ts", "index.tsx"})
 
 
-def reached_by_directory(paths: set[str], cited: list[str], packages: set[str] = frozenset()) -> bool:
+def reached_by_directory(paths: set[str], cited: list[str], packages: frozenset[str] = frozenset()) -> bool:
     """Whether a changed file in `paths` reaches a cited file through a directory, naming neither it nor its stem
     (sd:13159 lane and lead reviews). A module's entry file is named by its directory, and a sibling reaches it
     as `from . import x`, `use super::x` or `import x from '.'`: any file under it is a caller. So is any file
     under `packages`, the directories whose entry file may re-export a cited file (sd:13442 review). A Go package
     is its directory, so a file beside a cited .go file is one; a root-level Go package is imported by the module
     path, which no name gives, so any Go change is one."""
-    packages = {*packages, *(posixpath.dirname(path) for path in cited if posixpath.basename(path) in ENTRY_FILES)}
+    entered = {*packages, *(posixpath.dirname(path) for path in cited if posixpath.basename(path) in ENTRY_FILES)}
     shared = {posixpath.dirname(path) for path in cited if path.endswith(".go")}
-    return any(not package or path.startswith(f"{package}/") for package in packages for path in paths) \
+    return any(not package or path.startswith(f"{package}/") for package in entered for path in paths) \
         or any(posixpath.dirname(path) in shared for path in paths) \
         or ("" in shared and any(path.endswith(".go") for path in paths))
 
@@ -703,7 +703,7 @@ def names_any(root: pathlib.Path, commits: tuple[str, ...], paths: set[str], cit
     if packages[1] and any(path.endswith(".rs") for path in paths):
         return True
     stems = (stems | {posixpath.basename(package) for package in packages[0]}) - {""}
-    if reached_by_directory(paths, cited, packages[0]):
+    if reached_by_directory(paths, cited, frozenset(packages[0])):
         return True
     if not stems:
         return True
