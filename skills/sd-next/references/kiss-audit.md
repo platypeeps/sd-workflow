@@ -29,7 +29,7 @@ The audit's window is those 7 days, so every run this week reads the same commit
 
 ## 1. New mechanisms
 
-Run `sd-db repo list` and take the rows whose third field is `yes`: the managed repositories.
+Run `sd db repo list` and take the rows whose third field is `yes`: the managed repositories.
 `<path>` below is that row's path with a leading tilde written out as the home folder's absolute path: inside single quotes a tilde stays a literal character.
 For each, read `git -C '<path>' log origin/HEAD --since='<from> 00:00' --until='<YYYY-MM-DD> 00:00'` and its diffs.
 List each new command or subcommand, flag, config key, state store, gate or check, file kind and document, with its commit.
@@ -54,7 +54,7 @@ List each added `prd.md` as `<repo> starts new work in prd.md: <path>`.
 
 ## 3a. Review friction
 
-Run this step on the hub only, where `sd-db fence` exits 0: its database holds every lane's blocker and lane-failure notes.
+Run this step on the hub only, where `sd db fence` exits 0: its database holds every lane's blocker and lane-failure notes.
 Elsewhere skip it.
 Read only: each command here prints, and none writes.
 

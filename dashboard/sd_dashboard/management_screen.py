@@ -5,7 +5,7 @@ document, `/api/management`, built here from reads v1 already makes, each
 source guarded on its own so one that fails is a reason and not an empty list
 (`sources` holds the empty string for a source that was read):
 
-- `repos`: `repos.registered`, the sd-db repo table, with each row's review
+- `repos`: `repos.registered`, the sd db repo table, with each row's review
   declaration (`repos.declarations`, sd:5159) and the protection reading
   `protection.rows` gives the GitHub page (the nightly collector's; nothing
   here calls GitHub).
@@ -49,7 +49,7 @@ rule when it decides first (`denied`, `owner`), read from
 
 Every write the page makes goes through a route `server.action_route`
 answers: job retry and cancel, service start, stop
-and restart, and the sd-db repo verbs (`repos.set_runner_merge`,
+and restart, and the sd db repo verbs (`repos.set_runner_merge`,
 `repos.set_managed`, `repos.set_lane_host`, `repos.set_dependabot`, `repos.set_github_issues`, `repos.set_issues_scope`, `repos.set_jira_project`), which refuse a stale `before`
 and, on a satellite, refuse with `HubOnly` (sd:1629, sd:3075), and
 Refresh satellites (`refresh_satellites`), which writes a new request row, and
@@ -599,7 +599,7 @@ def _attention(jobs) -> dict:
     return {"state": "warning" if failed else "ok", "n": failed, "what": "scheduled jobs failed"}
 
 
-#: The sd-db repo verbs the page runs: the field, the library call, and how the row reads the value back.
+#: The sd db repo verbs the page runs: the field, the library call, and how the row reads the value back.
 SETTERS = {"runner-merge": (repos.set_runner_merge, "runner_merge"), "managed": (repos.set_managed, "managed"),
            "lane-host": (repos.set_lane_host, "lane_host"), "channels": (repos.set_channels, "channels"),
            "dependabot": (repos.set_dependabot, "dependabot"), "github-issues": (repos.set_github_issues, "github_issues"),
@@ -613,7 +613,7 @@ class StaleSetting(workflow.StaleItem):
 
 
 def set_repo(connection: sqlite3.Connection, field: str, path: str, value, before: str) -> dict:
-    """One sd-db repo verb, refused when the row moved since the page read it; returns the new setting.
+    """One sd db repo verb, refused when the row moved since the page read it; returns the new setting.
 
     The read, the check and the write hold one `BEGIN IMMEDIATE`: the server
     answers requests on threads, and two that read the same old value must

@@ -55,7 +55,7 @@ A repository whose check reads no commit history may key its receipts by tree
 instead of head, as the `gate_reuse` declaration on its repo row (sd:5109;
 `.github/sd-gate-reuse.json` held it before):
 
-    sd-db repo declare PATH gate_reuse \
+    sd db repo declare PATH gate_reuse \
         '{"schema_version": 1, "key": "tree", "reason": "the check reads no commit message, range or tag"}'
 
 Two heads with one tree -- an empty commit, a reworded message, a
@@ -149,7 +149,7 @@ def _content_digest(path: str | pathlib.Path) -> str:
 def reuse_problems(value: Any) -> list[str]:
     """Why `value` is not a tree-key declaration; empty when it is one (sd:5109).
 
-    `sd-db repo declare` refuses a value with any problem, so a row holds the
+    `sd db repo declare` refuses a value with any problem, so a row holds the
     exact shape `keyed_by_tree` accepts: the three fields, optionally `tool`.
     """
     if not isinstance(value, dict):

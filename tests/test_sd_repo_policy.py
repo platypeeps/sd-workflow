@@ -158,7 +158,7 @@ class Policy(unittest.TestCase):
         self.assertEqual(sd_repo_policy.with_preset(preset, None), preset)
         self.assertEqual([sd_repo_policy.owner_key(o) for o in ("Example-Org", "example", "1password", "")],
                          ["policy.owner.example_org", "policy.owner.example", None, None])
-        # sd:11412: the writer, `sd-db repo declare owner:LOGIN`, names the row this reader reads.
+        # sd:11412: the writer, `sd db repo declare owner:LOGIN`, names the row this reader reads.
         from sd_db.jobs.cli import owner_setting
 
         self.assertEqual([owner_setting(o) for o in ("Example-Org", "example")],
@@ -200,7 +200,7 @@ class Policy(unittest.TestCase):
 
     def test_the_session_start_line_names_what_an_agent_may_do(self):
         self.assertEqual(sd_repo_policy.summary(ORG),
-                         "Repository policy (sd-db repo declare . policy): mode=org, commit=ask, push=ask, pr=ask, "
+                         "Repository policy (sd db repo declare . policy): mode=org, commit=ask, push=ask, pr=ask, "
                          r"merge=squash, issues=read, review=human(1), types=feat|fix|doc|chore, aliases=docs->doc, "
                          r"body=required, footer=^Ref: LOG-\d+$, title<=63, lines<=72")
 
@@ -208,7 +208,7 @@ class Policy(unittest.TestCase):
         line = sd_repo_policy.summary({**ORG, "links": ["~/repos/system", "~/repos/example-org/sd-writing"]})
         self.assertTrue(line.endswith(", links=~/repos/system|~/repos/example-org/sd-writing"), line)
         self.assertEqual(sd_repo_policy.summary({"links": ["~/repos/system"]}),
-                         "Repository policy (sd-db repo declare . policy): mode=managed, commit=auto, push=auto, "
+                         "Repository policy (sd db repo declare . policy): mode=managed, commit=auto, push=auto, "
                          "pr=auto, merge=squash, issues=off, review=none, links=~/repos/system")
 
     def test_an_alias_is_rewritten_before_the_commit(self):

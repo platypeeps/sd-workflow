@@ -11,8 +11,8 @@ It sends every open of the default database to the hub, one TCP session per conn
 
 ### `serve` on the hub
 
-    bin/sd-db serve              # the tailnet listener, port 8769
-    bin/sd-db serve --loopback   # 127.0.0.1 behind a token: the suite over the wire
+    bin/sd db serve              # the tailnet listener, port 8769
+    bin/sd db serve --loopback   # 127.0.0.1 behind a token: the suite over the wire
 
 - `serve` opens the database on the hub's own disk, never through `hub.json`.
 - It never creates a database. A missing file exits 1 and names the path it looked for.
@@ -40,9 +40,9 @@ After a failover the old hub comes back with its own database and no `hub.json`,
 The fence stops it (sd:4044): a machine with its own database holds the hub role only while its tailnet name matches `sd.hub_name`.
 
     sd config set sd.hub_name hub.example.test   # the hub's MagicDNS name, or its bare machine name
-    bin/sd-db fence                             # sd-db: fence: holder: this node is hub.example.test, ...
+    bin/sd db fence                             # sd-db: fence: holder: this node is hub.example.test, ...
 
-| Answer | When | `serve` on the tailnet, a lane on this machine's database | A write to this machine's database | `bin/sd-db fence` |
+| Answer | When | `serve` on the tailnet, a lane on this machine's database | A write to this machine's database | `bin/sd db fence` |
 | --- | --- | --- | --- | --- |
 | `holder` | this node's MagicDNS name matches | go on | go on | exit 0 |
 | `off` | `sd.hub_name` is unset | go on, as before the fence | go on | exit 0 |
@@ -52,7 +52,7 @@ The fence stops it (sd:4044): a machine with its own database holds the hub role
 The setting is read first, so `off` asks Tailscale nothing. Each check reads the name again; a failed read refuses again for 30 seconds without asking.
 `sd config set sd.hub_name` refuses on a machine with no database: the fence reads the row alone.
 `serve --loopback` is not fenced: it leaves the machine for nobody.
-Scripts that write off the machine (the NAS copy, the `hub-pin` push) run `bin/sd-db fence` first.
+Scripts that write off the machine (the NAS copy, the `hub-pin` push) run `bin/sd db fence` first.
 
 Every library write to this machine's own database asks the fence too (system sd:5986): each write statement, and its commit.
 A commit more than 5 seconds after the console renames the node, or after a sleep, rolls back.
@@ -63,7 +63,7 @@ The transaction's opening asks again once that answer is older than half of it, 
 A write outside a transaction (`execute`, `executemany`, a cursor's) runs in its own `BEGIN IMMEDIATE` ... `COMMIT`, so its commit is one that asks; a batch commits whole or not at all.
 A script's write outside a transaction refuses (sqlite3 commits before a script, so nothing can hold it): put `BEGIN IMMEDIATE` ... `COMMIT` inside the script. A writable `blobopen` needs a transaction.
 Another file, such as a test fixture or a backup target, is not the record and is not fenced.
-`sd-db restore` writes past it: promote restores before the machine takes the hub's name.
+`sd db restore` writes past it: promote restores before the machine takes the hub's name.
 
 Demote a returning old hub in this order, the order the refusal names:
 
@@ -183,8 +183,8 @@ The `sd-ship` repository lock follows the lane host instead; see the next sectio
 The value is that machine's `hostname -s`, lower-cased.
 NULL, shown as `hub`, means the hub; every row starts there.
 
-    bin/sd-db repo lane-host PATH build-2   # move the lane; prints before and after
-    bin/sd-db repo lane-host PATH hub       # NULL again; refused while another machine hosts it
+    bin/sd db repo lane-host PATH build-2   # move the lane; prints before and after
+    bin/sd db repo lane-host PATH hub       # NULL again; refused while another machine hosts it
 
 The dashboard does the same: Management, the repository's page, `lane_host`, Move lane.
 Both refuse an unregistered path and a name outside `[a-z0-9-]+`.
@@ -226,10 +226,10 @@ A lane that gets work while the run lasts starts then, on the same terms, not at
 It is a JSON object; NULL, shown as `none`, means no setting, and every row starts there.
 The design is `docs/work/2026-10-13-channels/design.md`.
 
-    bin/sd-db repo channels PATH                          # print: canonical JSON or none; no row exits 1
-    bin/sd-db repo channels PATH notion=Example drive=    # set; prints before -> after
-    bin/sd-db repo channels PATH off                      # no channel: nothing leaves the machine
-    bin/sd-db repo channels PATH none                     # clear: the defaults
+    bin/sd db repo channels PATH                          # print: canonical JSON or none; no row exits 1
+    bin/sd db repo channels PATH notion=Example drive=    # set; prints before -> after
+    bin/sd db repo channels PATH off                      # no channel: nothing leaves the machine
+    bin/sd db repo channels PATH none                     # clear: the defaults
 
 The keys are `notion` and `drive`; `drive=` names the default folder, and a channel left out is off.
 `obsidian` is retired (sd:11255): the vault copy is gone and Documents serves the HTML, so a set naming it exits 1 by name.
@@ -239,7 +239,7 @@ A value stored before still reads, and publishes nothing to it: a setting that n
 The feed is inbound, not a channel: a setting naming only a feed publishes as no setting, and `channels.outbound` drops it for every publisher.
 `jira=KEY` and `github=OWNER/NAME` name the repo's issue sources (sd:3461), inbound like the feed: the `repo` value that tracker's `shadow` rows carry, a Jira project key or a GitHub `owner/name`.
 `repos.issue_sources` reads them for Today and Tasks; a managed repo refuses `github` and reads one set before as none, since managed repos use no GitHub issues.
-`email=LABEL,LABEL` names the mail aliases the repo owns (sd:4191), inbound too: one to eight labels of `alias|<label>|<address>` lines in `local-mail-intake`'s conf, lower-case names, stored sorted. The address stays in that file, so an `@` refuses. `repos.mail_aliases` reads them for Today. Before rolling the pack back past this key, or running `sd-db` from an older checkout, clear it from each repo that names it: a build from before it refuses the whole setting, and its next set replaces the whole setting, every other key with it. This build refuses such a set instead: over a stored value it cannot read, a set with no `before` exits 1, and `none` then a set is the way through. Design: `docs/work/2026-10-14-email-slack-channels/design.md`.
+`email=LABEL,LABEL` names the mail aliases the repo owns (sd:4191), inbound too: one to eight labels of `alias|<label>|<address>` lines in `local-mail-intake`'s conf, lower-case names, stored sorted. The address stays in that file, so an `@` refuses. `repos.mail_aliases` reads them for Today. Before rolling the pack back past this key, or running `sd db` from an older checkout, clear it from each repo that names it: a build from before it refuses the whole setting, and its next set replaces the whole setting, every other key with it. This build refuses such a set instead: over a stored value it cannot read, a set with no `before` exits 1, and `none` then a set is the way through. Design: `docs/work/2026-10-14-email-slack-channels/design.md`.
 `repos.mine_issues` reads each repo's open issues whose `shadow.reason` is `assigned` or `filed` (sd:4636); both collectors write the reason, `watched` rows stay synced and hidden, and a row synced before migration 34 reads unknown until a collect sees it again.
 A set naming any channel replaces the channels; one naming none keeps them, so the dashboard form never drops a source. Each inbound key (feed, jira, github, email) is set on its own: a set that leaves one out keeps it. `none` clears all of it; to drop one source, clear and set the rest again. The verb prints `before -> after`, as stored.
 A folder is a name, never an id or a URL: no leading `/`, no `.` or `..` segment, no control character.
@@ -260,11 +260,11 @@ A set has one spelling, its words in that order, so the column's CHECK is a clos
 `repo.dependabot` is 1 for a repository outside the owner rule whose Dependabot pull requests the daily sweep may take.
 The design is slice P2 of the system repository's config-to-DB design (sd:3983).
 
-    bin/sd-db repo clones PATH personal,work    # set; prints before -> after
-    bin/sd-db repo clones PATH +terra           # add one profile; -terra takes one away; none clears
-    bin/sd-db repo dependabot PATH yes          # or no; prints before -> after
-    bin/sd-db repo seed --clones personal       # add personal to each row repo-sync's lists give it
-    bin/sd-db repo list --clones personal       # `<subdir> <owner/repo>`, the lines repo-sync reads
+    bin/sd db repo clones PATH personal,work    # set; prints before -> after
+    bin/sd db repo clones PATH +terra           # add one profile; -terra takes one away; none clears
+    bin/sd db repo dependabot PATH yes          # or no; prints before -> after
+    bin/sd db repo seed --clones personal       # add personal to each row repo-sync's lists give it
+    bin/sd db repo list --clones personal       # `<subdir> <owner/repo>`, the lines repo-sync reads
 
 `repo clones` reads and writes in one transaction, so a `+P` beside a `-Q` on the same row loses neither.
 `seed --clones P` reads `repos.common.conf` and `repos.P.conf` in the `repo-sync` config folder; terra reads its own list alone.
@@ -289,7 +289,7 @@ No key reads `off`: agents use no GitHub issues there and file work as sd items.
 `ask`: also, it comments for the reporter and closes the issue when the item is done, each write approved by the operator in the harness prompt (`sd-issue-guard` asks); an unattended run drafts it as a `--kind question` note instead.
 There is no `auto` (note #34749).
 
-    bin/sd-db repo github-issues PATH ask       # or read, off; prints before -> after
+    bin/sd db repo github-issues PATH ask       # or read, off; prints before -> after
 
 `repo list` shows it between `ci` and `lane_host`; `runner_merge` stays the last field.
 `repos.issues_policy` reads it for code: no row and no key read `off`.
@@ -306,7 +306,7 @@ A pull request's row also keeps `branch` and `linked_issues`, the urls of the is
 `repos.intake_issues` reads, per `on` repository, its open issues whose author is not the operator (the author of the `filed` rows) that no item carries as `--ref github:<owner>/<repo>#N`, for Today's intake.
 The policy's `issues_scope` key says which of them intake lists (pack sd:7672): `all`, no key, lists them all; `mine` only those whose `shadow.reason` is `assigned`, `watched` (a mention or a review request) or `filed` (`repos.SCOPE_MINE`). The windowed buckets never see an issue last updated before their window, so `sd shadow sync` also searches each `mine` repository unwindowed, `assignee:@me` and `mentions:@me`, five repositories per search, and when both complete restates the reason of each of its stored open issues from them (`writes.restate_reasons`): one that no longer holds is taken back, and `filed` stays. A failed or capped search restates nothing and prints `intake sweep incomplete`. Until the first sync after the switch, an older issue reads no reason and stays out. The scope governs no write: `issues` alone does.
 
-    bin/sd-db repo issues-scope PATH mine      # or all; prints before -> after
+    bin/sd db repo issues-scope PATH mine      # or all; prints before -> after
 
 Agents close an issue with `mcp__github__issue_write` `update`. `bin/sd-issue-guard` lets that through when the call names a managed `on` repository; filing an issue there stays denied. A call aimed at a repository the operator does not manage gets `ask`, so the operator decides each one (sd:5721).
 
@@ -316,7 +316,7 @@ Agents close an issue with `mcp__github__issue_write` `update`. `bin/sd-issue-gu
 Every row starts NULL, off. It is a filing target: the system dashboard's File Jira issue action files a sanitized issue there after the operator confirms its preview.
 It is not the inbound issue source `repo channels PATH jira=KEY` names, and setting one leaves the other alone.
 
-    bin/sd-db repo jira-project PATH EXAMPLE    # or off; prints before -> after
+    bin/sd db repo jira-project PATH EXAMPLE    # or off; prints before -> after
 
 A key is `A-Z`, then 1 to 254 of `A-Z`, `0-9` or `_`; the column's CHECK holds the same spelling.
 `repo list` does not show it, so no reader that counts its fields moves.
@@ -336,10 +336,10 @@ Each key is a kind; each value is the object the old `.github/` file held, or fo
 | `experiment` | the system dashboard's research project link: `page` and `data_source`, Notion ids, and optional `url` and `title` (sd:5302) | none |
 | `policy` | the repository's rules for agents (`bin/sd_repo_policy.py`, sd:6715): `mode`, `commit`, `push`, `pr`, `merge_method`, `issues`, `issues_scope`, `review`, `commit_convention`, `base` (the branch pull requests open and merge against when not GitHub's default, such as `nightly`: `sd-ship`, the build and the lane all take it, sd:12894), `runtime_data` (globs of files code reads as data, by no name: a build's ruling round that changes one applies no reject or file ruling, sd:10906); an org or external repository never takes `auto`; no kind reads as today's managed defaults. `sd-ship merge` reads it at merge time: it merges by `merge_method` (sd:6790; under rebase, prepare folds `fixup!` commits, writes the trailers on the tip and force-pushes it with a lease), and `review.human` holds the merge until that many humans approve the head; `ci` `{provider: jenkins, url, job}` makes the merge wait for a green Jenkins build of the head (`{pr}` in `job` is the PR number), and an unreachable Jenkins holds it as `ci_unreachable`; `test` `{setup, env, teardown}` is the recipe `sd-check` runs around the checks: unset `env` names or a failed `setup` fail them unrun, and `teardown` runs after them; `release` `{deploy_repo, file, key, verify}` is the chain the lane runs after a merge (`bin/sd_release.py`, sd:6881, sd:7014): it pushes the next semver tag from `commit_convention.release_types` (default `feat`, `fix`; an empty list releases nothing) on origin's main; with `deploy_repo`, `file` and `key`, declared together, it opens a PR in the deploy repository setting `key` in `file` to the version, in the deployed value's form, and merges it with `gh pr merge --match-head-commit` once the deploy repository's own policy gates pass (green checks, `review.human`, a Jenkins `ci`), staying at merge until GitHub reads it `MERGED`; then it runs `verify` in a detached worktree at the merged deploy commit, or at the tagged commit when no deploy is declared, with `SD_RELEASE_TAG` and `SD_RELEASE_VERSION`; each act a policy holds at ask files one question on the item and waits for a ruling that starts with `go`, a freeze window holds the tag and the merge, and a failed `verify` reports and rolls nothing back | none |
 
-    bin/sd-db repo declare PATH                     # every kind, as JSON
-    bin/sd-db repo declare PATH review              # one kind
-    bin/sd-db repo declare PATH review '<json>'     # set; prints before -> after
-    bin/sd-db repo declare PATH review off          # remove
+    bin/sd db repo declare PATH                     # every kind, as JSON
+    bin/sd db repo declare PATH review              # one kind
+    bin/sd db repo declare PATH review '<json>'     # set; prints before -> after
+    bin/sd db repo declare PATH review off          # remove
 
 The verb checks a value with its reader's own validator first and drops `$schema`, so the row holds only what a reader accepts.
 The library refuses an unknown kind, a value that is not an object, more than 16384 bytes and an unregistered path.
@@ -348,23 +348,23 @@ It also checks `experiment` itself (`repos.experiment_problems`), since the dash
 No database on the machine, or a store before 37, reads as nothing declared; a failed read is unknown and each reader refuses or runs in full.
 The `.github/` files are no longer read.
 
-    bin/sd-db repo freeze PATH                      # the open window, or not frozen
-    bin/sd-db repo freeze PATH UNTIL 'reason'       # freeze until UNTIL, at most 31 days
-    bin/sd-db repo freeze PATH off                  # lift it
+    bin/sd db repo freeze PATH                      # the open window, or not frozen
+    bin/sd db repo freeze PATH UNTIL 'reason'       # freeze until UNTIL, at most 31 days
+    bin/sd db repo freeze PATH off                  # lift it
 
 A freeze window is a `freeze` state row keyed by the repository's GitHub `owner/name`, not a declaration: it is short-lived (sd:6879).
 Inside a window the lane claims no entry, so every entry stays pending in order, `sd-ship merge` refuses with `freeze_window`, and the release chain holds its tag and its deploy merge.
 
 ## `judgments`: what the judgment models cost, by stage
 
-`bin/sd-db judgments` compares the stages that route a decision through a judgment model.
+`bin/sd db judgments` compares the stages that route a decision through a judgment model.
 The system repository's `local-jev` writes a `judgment` row per call.
 The mechanism each caller used before writes one too, under the same stage key and in the same table.
 A fallback that cannot be counted against a judgment answers nothing.
 
-    bin/sd-db judgments                 # every stage, both arms
-    bin/sd-db judgments --since 2026-09 # a month; bounds are compared as text
-    bin/sd-db judgments --json          # the same read, for a screen
+    bin/sd db judgments                 # every stage, both arms
+    bin/sd db judgments --since 2026-09 # a month; bounds are compared as text
+    bin/sd db judgments --json          # the same read, for a screen
 
 ### What a row holds
 
@@ -455,8 +455,8 @@ A different label is refused unless `--replace` says to overwrite it.
 A `kev` or `haiku` comparison row is refused: a pair's label lives on its Jev row.
 A choice is labelled with a whole position from 1.
 
-    bin/sd-db judgments unlabelled --stage JEV_SD_REVIEW_TRIAGE --prefix sd-review-triage: --json
-    bin/sd-db judgments label --row 42 --override 3 --source outcome.example
+    bin/sd db judgments unlabelled --stage JEV_SD_REVIEW_TRIAGE --prefix sd-review-triage: --json
+    bin/sd db judgments label --row 42 --override 3 --source outcome.example
 
 No labeller writes this table yet.
 A label needs independent evidence of the right answer, never one derived from the prediction it scores (sd:2107).
@@ -469,7 +469,7 @@ It carries the latency the model reported in `server_ms`, and the distribution i
 The distribution is numbers in option order, never the keys.
 The report above reads only `jev` and `baseline`; this one reads the three model arms:
 
-    bin/sd-db judgments compare [--stage NAME] [--since STAMP] [--until STAMP] [--json]
+    bin/sd db judgments compare [--stage NAME] [--since STAMP] [--until STAMP] [--json]
 
 It reports per stage, and per arm and provider:
 
@@ -494,24 +494,24 @@ A stage with no such pair says `no paired samples with the old mechanism`.
 
 ## `telemetry report`: the monthly lane report
 
-`sd-db telemetry report [--month YYYY-MM] [--out FILE]` writes the monthly lane report draft for the writing pipeline (pack sd:6947), last month by default, to stdout or `FILE`.
+`sd db telemetry report [--month YYYY-MM] [--out FILE]` writes the monthly lane report draft for the writing pipeline (pack sd:6947), last month by default, to stdout or `FILE`.
 It reads every ended build run from the store: merged PRs with cost and lead time, failure classes against the month before (`telemetry.CLASSES`), review rounds and the repeat-blocker rate, denied tool calls, database-lock refusals, and the run id of the first run of each failure class and of the three costliest merges.
 It carries item ids, PR numbers, run ids, counts and cost, never a title, note body or `detail`.
-sd-db sends no traces: the genai-traces collector is the one sink (pack sd:7365).
+sd db sends no traces: the genai-traces collector is the one sink (pack sd:7365).
 A build's spawn env appends `sd.build_run` and `sd.items` to `OTEL_RESOURCE_ATTRIBUTES`, so Claude Code's own OTel names the run.
 
 ## `review`: one queue of small questions
 
-`bin/sd-db review` is the plumbing behind one review queue that any repository or experiment files into (sd:3635).
+`bin/sd db review` is the plumbing behind one review queue that any repository or experiment files into (sd:3635).
 A producer writes one batch file and files it; the operator answers each question with one option; the producer exports the labels.
 The design is the review-queue design in the system repository; `lib/sd_db/review.py` holds the note formats.
 
-    bin/sd-db review file batch.json                      # file a batch; the same file again is a no-op
-    bin/sd-db review export 4242 --out labels.jsonl       # labels with provenance, as JSONL
-    bin/sd-db review export 4242 --key key.csv --out labels.jsonl  # sealed: closes the batch, then joins the key
-    bin/sd-db review apply nightly                        # approvals to tasks; close or expire each batch
-    bin/sd-db review file --kev labels.jsonl --batch aura --blind   # a Kev label file as one blind batch
-    bin/sd-db review export 4242 --out reviews.jsonl --format reviews  # labels in Kev's reviews.jsonl shape
+    bin/sd db review file batch.json                      # file a batch; the same file again is a no-op
+    bin/sd db review export 4242 --out labels.jsonl       # labels with provenance, as JSONL
+    bin/sd db review export 4242 --key key.csv --out labels.jsonl  # sealed: closes the batch, then joins the key
+    bin/sd db review apply nightly                        # approvals to tasks; close or expire each batch
+    bin/sd db review file --kev labels.jsonl --batch aura --blind   # a Kev label file as one blind batch
+    bin/sd db review export 4242 --out reviews.jsonl --format reviews  # labels in Kev's reviews.jsonl shape
 
 A batch is one task under the ref `review:<queue>:<batch>`, so a second filing finds the first.
 Its first comment is the header; each question is a `question` note in the Decisions format, with one `Subject:` line.
@@ -665,9 +665,9 @@ The HOA page's Votes view reads them, open votes first; its Add vote and Edit wr
 
 There is no rename verb (sd:3172).
 A rename by hand changes the keyed rows and the runner journal together.
-Otherwise `bin/sd-db backup` stops with "runner row ... differs from the backup journal".
+Otherwise `bin/sd db backup` stops with "runner row ... differs from the backup journal".
 
-1. Stop the lanes, the dashboard and `sd-serve`, then run `bin/sd-db backup`.
+1. Stop the lanes, the dashboard and `sd-serve`, then run `bin/sd db backup`.
 2. In one transaction, change the old key (`~/repos/old`) to the new one in `repo.path` and every `repo` column:
    `item`, `cost`, `repo_protection`, `runner_lease`, `runner_run` (its `detached_from` too), `shadow` and `vote`.
    `SELECT m.name, p.name FROM sqlite_master m, pragma_table_info(m.name) p
@@ -684,11 +684,11 @@ Otherwise `bin/sd-db backup` stops with "runner row ... differs from the backup 
        envelope = {"record": record, "sha256": hashlib.sha256(compact(record)).hexdigest()}
        path.write_bytes(compact(envelope) + b"\n")
 
-4. Run `bin/sd-db backup` again; it passes when rows and journal agree.
+4. Run `bin/sd db backup` again; it passes when rows and journal agree.
 
 ## Retiring a repository
 
-`bin/sd-db repo remove PATH --with-items --who NAME --reason TEXT` previews; the preview's last line is the apply command.
+`bin/sd db repo remove PATH --with-items --who NAME --reason TEXT` previews; the preview's last line is the apply command.
 The cost rows of its removed builds go with them (pack sd:11926): the preview prints their count and dollars, and the record keeps each row.
 A cost row a bill's cap still reads keeps the I4 refusal: a `run` or `bound` row of the current month until the month ends, an open `reserved` or `sending` row until the ledger settles it; removing it would lower the spend the cap sees.
 A build on another item that waited on or was spawned by a removed build refuses the remove (I5), at any status; a chain between the repo's own items goes with them.

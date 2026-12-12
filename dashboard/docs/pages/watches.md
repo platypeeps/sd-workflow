@@ -31,7 +31,7 @@ watch) and Unpause (on a paused one) move the status through
 Undo moves it back, and a declined watch gets none (sd:6694). Remove
 (`watch.remove`, sd:6703) moves a row to declined, which market-watch
 skips; its profile and Sources stay. Restore (`watch.restore`) moves a
-declined row back to candidate. Delete (`watch.delete`) runs `sd-db item
+declined row back to candidate. Delete (`watch.delete`) runs `sd db item
 remove` on the row, preview then apply, which files a removal record and
 backs the store up first. All three ask first. The page reads
 through the shell's reader, `read.js`.

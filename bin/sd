@@ -83,6 +83,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import sd_ci  # noqa: E402
 import sd_codex  # noqa: E402
 import sd_controls  # noqa: E402
+import sd_db_verbs  # noqa: E402
 import sd_fleet  # noqa: E402
 import sd_gate_slots  # noqa: E402
 import sd_handoff_rows  # noqa: E402
@@ -743,7 +744,7 @@ def validate_store(manifest: dict[str, object], kinds: dict[str, object], *,
         raise Refusal(
             f"`store.driver` is {driver!r}, which was removed (sd:4627): rows are the source now. "
             f"Set `store.driver` to \"db\"; the plugin's notes must already be rows (an earlier "
-            f"pack's `sd-db import {driver}` makes them)")
+            f"pack's `sd db import {driver}` makes them)")
     if driver not in DRIVERS:
         raise Refusal(
             f"`store.driver` is {driver!r}; the driver(s) are {', '.join(sorted(DRIVERS))}")
@@ -3698,7 +3699,7 @@ def repo_detect(args: argparse.Namespace) -> int:
     """`sd repo detect` (sd:12017): the policy this repository's files propose, beside the effective one.
 
     The repository is the one cwd is in, as for every command; `sd -C DIR repo detect` reads another.
-    Prints one JSON object and writes nothing; `sd-db repo declare PATH policy JSON` applies a proposal.
+    Prints one JSON object and writes nothing; `sd db repo declare PATH policy JSON` applies a proposal.
     A row or owner preset that does not read refuses, as every policy reader does.
     """
     root = sd_lib.repo_root(None)
@@ -3916,7 +3917,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     shadow = groups.add_parser(
         "shadow",
-        help="the tracker's open work, mirrored as rows this machine can read")
+        help="the tracker's open work, mirrored as local rows")
     shadowing = shadow.add_subparsers(dest="verb", required=True)
     syncer = shadowing.add_parser(
         "sync", help="collect the tracker's open issues and write shadow rows",
@@ -4024,6 +4025,12 @@ def build_parser() -> argparse.ArgumentParser:
                                      "the effective one; writes nothing")
     detector.set_defaults(handler=repo_detect)
 
+    # `sd db` runs ahead of this parser (`main`), so the verbs keep the usage text,
+    # arguments and exit codes they had under their old entrypoint (sd:11278). Listed for `sd --help`.
+    db = groups.add_parser("db", add_help=False, help="the workflow database's verbs; `sd db help` lists them")
+    db.add_argument("argv", nargs=argparse.REMAINDER)
+    db.set_defaults(handler=lambda args: sd_db_verbs.dispatch_verb(args.argv))
+
     sd_work.register(groups, kept)
     sd_writing.register(groups)
     sd_operations.register(groups)
@@ -4060,12 +4067,29 @@ def leading_directory(argv: list[str]) -> tuple[str | None, list[str]]:
     return None, argv
 
 
+def database_verb(directory: str | None, argv: list[str]) -> int:
+    """`sd [-C DIR] db VERB ...`: the database verbs, ahead of the parser (sd:11278).
+
+    The verbs parse their own arguments, so `-h` after one prints their usage,
+    and no mismatch follow is armed: their old entrypoint armed none.
+    """
+    if directory is not None:
+        try:
+            sd_lib.enter_directory(directory, error=UsageError)
+        except UsageError as error:
+            print(f"sd: {error}", file=sys.stderr)
+            return 2
+    return sd_db_verbs.dispatch_verb(argv)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     from_line = argv is None
     if argv is None:
         argv = sys.argv[1:]
     directory, argv = leading_directory(argv)
+    if argv[:1] == ["db"]:
+        return database_verb(directory, argv[1:])
     try:
         # The shared command parser owns every option, including leading flags.
         args = parser.parse_args(argv)

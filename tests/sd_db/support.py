@@ -27,13 +27,13 @@ PACK = Path(__file__).resolve().parents[2]
 #: The folder that holds `sd_db`, `_build.py` and `pyproject.toml`: system's
 #: `local-sd-db` before the move (sd:3278).
 LIB = PACK / "lib"
-#: The entrypoint that replaced `local-sd-db/sd-db.sh` (sd:3285).
-SD_DB = PACK / "bin" / "sd-db"
+#: The entrypoint whose `db` group runs the database verbs (sd:3285, sd:11278).
+SD = PACK / "bin" / "sd"
 
 
 def sd_db_argv(*args: str) -> list[str]:
-    """`bin/sd-db` under this interpreter: its shebang's `python3` may be too old."""
-    return [sys.executable, str(SD_DB), *args]
+    """`bin/sd db` under this interpreter: its shebang's `python3` may be too old."""
+    return [sys.executable, str(SD), "db", *args]
 
 PRD = """\
 ---

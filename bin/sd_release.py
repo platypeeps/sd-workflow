@@ -14,7 +14,7 @@ resumes there:
              `deploy_repo` is declared, with SD_RELEASE_TAG and SD_RELEASE_VERSION; a failure reports, never
              rolls back
 
-A freeze window (`sd-db repo freeze`) holds every act: the tag on the source, the merge on both repositories.
+A freeze window (`sd db repo freeze`) holds every act: the tag on the source, the merge on both repositories.
 A step that fails or waits keeps its step; only `done` and `stopped` end a chain. An ask files one question on
 the item; a ruling on it that starts with `go` or `yes` runs the step, any other stops the chain.
 """

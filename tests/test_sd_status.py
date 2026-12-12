@@ -991,7 +991,7 @@ class AcknowledgementTests(unittest.TestCase):
         entries, problems = self.written(json.dumps({"accepted_gap": []}))
         self.assertEqual(entries, [])
         self.assertTrue(any("unknown key(s) accepted_gap" in problem for problem in problems))
-        # `sd-db repo declare` drops `$schema` before writing (sd:5109), so a row never carries it.
+        # `sd db repo declare` drops `$schema` before writing (sd:5109), so a row never carries it.
         self.assertTrue(any("known keys are accepted_gaps" in p for p in problems))
 
 

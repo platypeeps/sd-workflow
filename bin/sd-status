@@ -1251,7 +1251,7 @@ def backends_section(root: pathlib.Path) -> list[dict[str, str]]:
 
 
 #: What a missing database asks of the operator; on a satellite the file lives on the hub (sd:3496).
-NO_DATABASE_REMEDY = "run `sd-db init` on the hub"
+NO_DATABASE_REMEDY = "run `sd db init` on the hub"
 
 
 def _shared_connection(library: str, *modules: str) -> tuple[Any, str]:

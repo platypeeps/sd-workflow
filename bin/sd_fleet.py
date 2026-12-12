@@ -12,7 +12,7 @@ things the repository itself carries (sd:1326, decision D5 on sd:1334):
   * the `unprotected` entry in the repo row's `status` declaration, in the
     plain "no protection by decision" form, only where GitHub positively
     reports the default branch unprotected (see `branch_protection`). The
-    stamp writes no row: it prints the `sd-db repo declare` command (sd:5109);
+    stamp writes no row: it prints the `sd db repo declare` command (sd:5109);
   * the `CLAUDE.local.md` block, rendered by `bin/sd_install.py`, and
     `docs/dashboard/` ignored and present for generated HTML;
   * the Claude Code settings baseline, `SECRET_READ_DENY` (sd:1661), per
@@ -634,9 +634,9 @@ def declares_unprotected(gaps: list[dict[str, Any]]) -> bool:
 
 
 def status_command(root: pathlib.Path, gaps: list[dict[str, Any]]) -> str:
-    """The `sd-db repo declare` line that adds `UNPROTECTED_ENTRY` to the row's `gaps`, kept as written."""
+    """The `sd db repo declare` line that adds `UNPROTECTED_ENTRY` to the row's `gaps`, kept as written."""
     value = json.dumps({"accepted_gaps": [*gaps, dict(UNPROTECTED_ENTRY)]}, ensure_ascii=False)
-    return f"sd-db repo declare {shlex.quote(str(root))} status {shlex.quote(value)}"
+    return f"sd db repo declare {shlex.quote(str(root))} status {shlex.quote(value)}"
 
 
 def settings_text(current: str | None) -> str:

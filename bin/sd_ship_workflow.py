@@ -36,7 +36,7 @@ def transient_github(answer: dict) -> bool:
 #: `sd_db` faults of the hub's transport or build, by class name (sd:3239): a dropped session, a write
 #: the hub says did not commit, and the refusals a hub upgrade leaves until the satellite's self-install
 #: or the hub's restart. `UnknownOutcome` is not one: its write may have committed, so nothing reruns it.
-#: `SchemaTooOld` is the database a pack landing left behind its library until `sd-db migrate` runs; the
+#: `SchemaTooOld` is the database a pack landing left behind its library until `sd db migrate` runs; the
 #: entry is untouched, and the lane stops rather than fail every pending entry in turn (sd:3475).
 HUB_FAULTS = frozenset({"HubUnreachable", "TransactionLost", "BuildMismatch", "HubRestartNeeded", "SchemaTooNew",
                         "SchemaTooOld"})

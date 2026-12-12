@@ -226,7 +226,7 @@ blog's publishing gate.
 ### A repo's channels setting
 
 A repo may name the channels it uses, and a folder for each, on its `repo` row
-(`bin/sd-db repo channels`, `docs/sd-db-reference.md` § Channels). The setting says where,
+(`bin/sd db repo channels`, `docs/sd-db-reference.md` § Channels). The setting says where,
 never whether: an outward mirror still needs its key on the document.
 
 - **No setting, no change.** A NULL value, no row, or a machine with no
@@ -447,7 +447,7 @@ Draining is six steps per request, and the order matters:
    externally is not mirrored to a shared destination, and designating it did
    not lift that. Report it and leave the request in place. Then read the
    channels setting of the `repo` the request names, with
-   `bin/sd-db repo channels <repo>`. Read its `notion`, `drive`, `off`
+   `bin/sd db repo channels <repo>`. Read its `notion`, `drive`, `off`
    and `obsidian` keys. A setting naming none of them, such as one holding
    only a `feed`, is no setting. `off`, or `obsidian` with neither channel,
    turns every channel off. A setting that leaves out the request's

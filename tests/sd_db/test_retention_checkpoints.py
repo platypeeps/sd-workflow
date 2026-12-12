@@ -314,7 +314,7 @@ class TheJob(CheckpointCase):
         shutil.copy2(stubs.bin / "local-notify", stubs.bin / "notify")
         environment = stubs.environment(base=dict(os.environ))
         environment.update({"PYTHON": sys.executable, **self.env()})
-        completed = subprocess.run([sys.executable, str(support.SD_DB), "backup"], capture_output=True, text=True,
+        completed = subprocess.run([sys.executable, str(support.SD), "db", "backup"], capture_output=True, text=True,
                                    input="", env=environment, check=False)
         output = completed.stdout + completed.stderr
         self.assertEqual(completed.returncode, 0, output)

@@ -2989,7 +2989,7 @@ class RepoDeclarationTests(Fixture):
 
 
 class ExperimentDeclarationTests(unittest.TestCase):
-    """sd:5302. What `sd-db repo declare PATH experiment` accepts: a Notion page and its data source, a title."""
+    """sd:5302. What `sd db repo declare PATH experiment` accepts: a Notion page and its data source, a title."""
 
     PAGE = "0123456789abcdef0123456789abcdef"
     SOURCE = "01234567-89ab-cdef-0123-456789abcdef"
