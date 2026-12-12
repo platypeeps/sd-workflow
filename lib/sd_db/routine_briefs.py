@@ -235,7 +235,7 @@ def add(connection: sqlite3.Connection, stem: str, text: str, *, repo: str, who:
             _refuse_collision(connection, stem)
             owner = repos.row_for(connection, repo)
             if owner is None:
-                raise BriefRefused(f"{repo} is not a registered repository; register it with `sd db repo add`")
+                raise BriefRefused(f"{repo} is not a registered repository; register it first")
             stamp = at or now()
             item = create_item(connection, kind="report", title=stem, status="done", repo=owner["path"],
                                source=SOURCE, external_id=stem, created_at=stamp, session=who,

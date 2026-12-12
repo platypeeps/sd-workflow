@@ -3917,7 +3917,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     shadow = groups.add_parser(
         "shadow",
-        help="the tracker's open work, mirrored as rows this machine can read")
+        help="the tracker's open work, mirrored as local rows")
     shadowing = shadow.add_subparsers(dest="verb", required=True)
     syncer = shadowing.add_parser(
         "sync", help="collect the tracker's open issues and write shadow rows",
@@ -4027,8 +4027,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     # `sd db` runs ahead of this parser (`main`), so the verbs keep the usage text,
     # arguments and exit codes they had under their old entrypoint (sd:11278). Listed for `sd --help`.
-    db = groups.add_parser("db", add_help=False, help="the workflow database's verbs: init, migrate, status, "
-                           "fence, restore, repo, item, backup, serve, ...; `sd db help` lists them")
+    db = groups.add_parser("db", add_help=False, help="the workflow database's verbs; `sd db help` lists them")
     db.add_argument("argv", nargs=argparse.REMAINDER)
     db.set_defaults(handler=lambda args: sd_db_verbs.dispatch_verb(args.argv))
 
