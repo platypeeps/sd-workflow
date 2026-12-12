@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 import pathlib
+import posixpath
 import re
 import sys
 from datetime import datetime, timezone
@@ -602,7 +603,8 @@ def last_rebuttals(operation: Any) -> tuple[str, list[dict]] | None:
 def context_unchanged(operation: Any, old: str, head: str, rebutted: list[dict]) -> bool:
     """Whether nothing a rebuttal of `old` rests on moved by `head`, as far as git can show (sd:11974 review).
 
-    The branch's own change, fork..head against origin/<base>, keeps one patch-id; and nothing between
+    The branch's own change, fork..head against origin/<base>, keeps one patch-id, or `head` adds only
+    commits whose own changes (`own_moves`) name no cited file (`names_any`, sd:13442); and nothing between
     the heads changes a file the blockers cite, by `path` or `instances`. The base may edit a branch file
     no ruling cites (sd:13395 dropped `base_near_branch` here). The fence is the cited file alone: sd:13159
     lifted sd:1485's directory fence, and sd:13323 dropped the caller check by name, which read nearly
@@ -619,7 +621,13 @@ def context_unchanged(operation: Any, old: str, head: str, rebutted: list[dict])
         return False
     ref = f"refs/remotes/origin/{base}"
     before = sd_ship_review.own_patch_id(root, old, ref)
-    if before is None or before != sd_ship_review.own_patch_id(root, head, ref):
+    same = before is not None and before == sd_ship_review.own_patch_id(root, head, ref)
+    try:  # a git that cannot answer is a change, not a refusal of the whole prepare
+        moved = None if same or not sd_ship_review.is_ancestor(root, old, head) \
+            else sd_ship_review.own_moves(root, old, head, ref)
+    except Refusal:
+        return False
+    if not same and moved is None:
         return False
     ruled = ruled_files(rebutted)
     cited = sd_ship_review.cited_files(operation.review_inputs(head))
@@ -627,7 +635,84 @@ def context_unchanged(operation: Any, old: str, head: str, rebutted: list[dict])
     if not cited or ruled is None or changed is None:
         return False
     cited = sorted({*cited, *ruled})
-    return not changed & set(cited)
+    return not changed & set(cited) and not (moved and names_any(root, (old, head), moved, cited))
+
+
+#: Files a language reaches through their directory, not their own name (`names_any`).
+ENTRY_FILES = frozenset({"__init__.py", "__main__.py", "mod.rs", "lib.rs", "main.rs",
+                         "index.js", "index.mjs", "index.cjs", "index.jsx", "index.ts", "index.tsx"})
+
+
+def reached_by_directory(paths: set[str], cited: list[str], packages: frozenset[str] = frozenset()) -> bool:
+    """Whether a changed file in `paths` reaches a cited file through a directory, naming neither it nor its stem
+    (sd:13159 lane and lead reviews). A module's entry file is named by its directory, and a sibling reaches it
+    as `from . import x`, `use super::x` or `import x from '.'`: any file under it is a caller. So is any file
+    under `packages`, the directories whose entry file may re-export a cited file (sd:13442 review). A Go package
+    is its directory, so a file beside a cited .go file is one; a root-level Go package is imported by the module
+    path, which no name gives, so any Go change is one."""
+    entered = {*packages, *(posixpath.dirname(path) for path in cited if posixpath.basename(path) in ENTRY_FILES)}
+    shared = {posixpath.dirname(path) for path in cited if path.endswith(".go")}
+    return any(not package or path.startswith(f"{package}/") for package in entered for path in paths) \
+        or any(posixpath.dirname(path) in shared for path in paths) \
+        or ("" in shared and any(path.endswith(".go") for path in paths))
+
+
+def reexporting(root: pathlib.Path, commits: tuple[str, ...], cited: list[str]) -> tuple[set[str], bool] | None:
+    """The directories above a cited file that hold an entry file at any of `commits`, and whether one is a
+    Rust crate root (`lib.rs`, `main.rs`), or None when git cannot answer (sd:13442 review).
+
+    Such an entry file can re-export the cited file, and a caller then names the package, never the file:
+    `from lib.pkg import thing`, `import {x} from './widget'`, `use crate::net::Conn`. A crate root is
+    named by the crate, which no path gives."""
+    above = {""}  # the root too: a root index.js or lib.rs re-exports for the whole repository
+    for path in cited:
+        directory = posixpath.dirname(path)
+        while directory:
+            above.add(directory)
+            directory = posixpath.dirname(directory)
+    wanted = [posixpath.join(directory, entry) for directory in sorted(above) for entry in sorted(ENTRY_FILES)]
+    found: set[str] = set()
+    for commit in commits:
+        listed = sd_lib.git_output(["ls-tree", "-r", "--name-only", commit, "--", *wanted], root)
+        if listed is None:
+            return None
+        found |= set(listed.splitlines())
+    return ({posixpath.dirname(path) for path in found},
+            any(posixpath.basename(path) in ("lib.rs", "main.rs") for path in found))
+
+
+def names_any(root: pathlib.Path, commits: tuple[str, ...], paths: set[str], cited: list[str]) -> bool:
+    """Whether a file in `paths`, at any of `commits`, names a cited file by its stem, or a package that may
+    re-export it by the package's name (`reexporting`), or reaches it through a directory (sd:11974 review).
+
+    Since sd:13323 it reads only what the branch's own new commits change (sd:13442): a caller main
+    brings had its own review on its own PR, and the branch's had none. Unanswerable reads as named.
+
+    ponytail: a text match on the stem; a short stem names more than its callers, which only costs a review.
+    """
+    stems = {posixpath.basename(posixpath.dirname(path)) if posixpath.basename(path) in ENTRY_FILES
+             else posixpath.splitext(posixpath.basename(path))[0] for path in cited}
+    # A Go caller elsewhere imports the package, its directory, never the file (sd:13159 lane review).
+    stems = (stems | {posixpath.basename(posixpath.dirname(path)) for path in cited if path.endswith(".go")}) - {""}
+    if not paths:
+        return False
+    packages = reexporting(root, commits, cited)
+    if packages is None:
+        return True
+    if packages[1] and any(path.endswith(".rs") for path in paths):
+        return True
+    stems = (stems | {posixpath.basename(package) for package in packages[0]}) - {""}
+    if reached_by_directory(paths, cited, frozenset(packages[0])):
+        return True
+    if not stems:
+        return True
+    patterns = [arg for stem in sorted(stems) for arg in ("-e", stem)]
+    try:  # exit 1 is "none", so not sd_lib.git_output; the pack's own runner keeps one git policy
+        done = completed_process(root, ["git", "grep", "-q", "-I", "-F", *patterns, *commits, "--", *sorted(paths)],
+                                 timeout=sd_lib.GIT_TIMEOUT_SECONDS, answers=frozenset({0, 1}))
+    except (Refusal, ValueError):
+        return True
+    return done.returncode != 1
 
 
 def ruled_files(rows: list[dict]) -> list[str] | None:
