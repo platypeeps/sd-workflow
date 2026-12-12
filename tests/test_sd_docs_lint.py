@@ -753,6 +753,19 @@ class PullRequestPrivacyTests(LintFixture):
         self.assertIn("the title holds more than one line", said)
         self.assertRegex(said, r"commit [0-9a-f]{12} line 3 is 73 characters")
 
+    def test_red_a_commit_the_repository_convention_refuses_fails_as_enqueue_does(self) -> None:
+        """sd:13357: the preflight ran the generic enqueue checks only, so `fix: no body` under a policy
+        needing `Ref: LOG-N` passed it and failed at enqueue. The lint reads the same policy enqueue reads."""
+        policy = {"commit_convention": {"types": ["fix"], "body": "required", "footer": r"^Ref: LOG-\d+$"}}
+        with mock.patch.object(lint.sd_lib, "repo_declaration", return_value=policy):
+            said = self.enqueue_lint("fix: work\n", commit="fix: no body")
+            self.assertIn("exit 1", said)
+            self.assertIn("no footer line matches", said)
+            self.setUp()
+            said = self.enqueue_lint("fix: work\n", commit="fix: work\n\nWhy.\n\nRef: LOG-1")
+            self.assertIn("exit 0", said)
+            self.assertNotIn("enqueue", said)
+
     def test_red_an_unreadable_title_file_is_an_argument_error(self) -> None:
         with in_directory(self.repo), contextlib.redirect_stderr(io.StringIO()) as said:
             self.assertEqual(lint.main(["--body-only", "--pr-body", str(self.repo / "none.md"),
