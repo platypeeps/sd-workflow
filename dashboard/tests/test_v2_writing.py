@@ -52,7 +52,7 @@ class Pieces(BrowserSession):
             folder.mkdir(parents=True, exist_ok=True)
             (folder / "index.md").write_text(f"---\ntitle: {slug.capitalize()} piece\nstatus: {stage}\n---\n\n## Draft\n\n"
                                              "A carefully scoped fixture argument.\n\nA second paragraph here.\n")
-            upsert_repo(self.connection, str(self.root), pieces_source="file")
+            upsert_repo(self.connection, str(self.root))
             state = writing.import_piece(self.connection, str(self.root), f"2026/{slug}", who="operator")
             ids[slug] = state["item"]["id"]
             digest = state["writing"]["gates"]["digest"]
@@ -60,7 +60,7 @@ class Pieces(BrowserSession):
             (folder / "adversarial.md").write_text("Adversarial fixture report\n")
             if slug == "fixture":
                 (folder / "fact-check.md").write_text("Fact-check fixture report\n")
-        upsert_repo(self.connection, str(self.root), pieces_source="row")
+        upsert_repo(self.connection, str(self.root))
         state = writing.piece_state(self.connection, ids["parked"])
         writing.park_piece(self.connection, ids["parked"], expected_revision=state["revision"], who="operator")
         return ids
@@ -545,7 +545,7 @@ DOC = {"read": NOW, "stages": list(writing.STAGES), "pieces": [
                  "fact-check.md": None, "adversarial.md": {"bytes": 1024, "mtime": "2026-09-19T10:00:00Z"}}),
     piece(12, "Gated Review", "review", gates_ok=True, next=["ready"], corrections=["researching", "drafting"]),
     piece(13, "Parked Idea", "accepted", parked=True),
-    piece(14, "File Owned", "review", owner="file", next=["ready"], gates_ok=True),
+    piece(14, "Unregistered", "review", owner="", next=["ready"], gates_ok=True),
 ]}
 DOC["attention"] = writing_screen._attention(DOC["pieces"])
 #: pack sd:7244: the inbox ideas, highest score first, IDEAS of them beside the inbox count.
@@ -629,7 +629,7 @@ VIEW = 'brand'; document.dispatchEvent(new CustomEvent('shell:view', { detail: {
         self.assertEqual(r["views"], [["personal", "p"], ["brand", "r"], ["work", "w"], ["hoa", "h"]])
         self.assertEqual(out["hidden"], {"brand": False, "work": True, "hoa": True})  # Personal never hides (sd:5642)
         def has(board):
-            return ["Three Budgets" in board, "Gated Review" in board, "File Owned" in board]
+            return ["Three Budgets" in board, "Gated Review" in board, "Unregistered" in board]
         self.assertEqual((has(r["personal"]), has(r["brand"])), ([True, False, True], [False, True, False]))
         # Each realm reads again, so the reader's objects are the pieces the view shows.
         self.assertEqual(out["gets"], ["/api/writing"] * 2)
@@ -646,9 +646,9 @@ for (const v of R.views) { VIEW = v; document.dispatchEvent(new CustomEvent('she
         r = out["R"]
         self.assertNotIn("all", r["views"])
         where = {title: [v for v, board in r["board"].items() if title in board]
-                 for title in ("Three Budgets", "Gated Review", "Parked Idea", "File Owned")}
+                 for title in ("Three Budgets", "Gated Review", "Parked Idea", "Unregistered")}
         self.assertEqual(where, {"Three Budgets": ["personal"], "Gated Review": ["brand"], "Parked Idea": ["personal"],
-                                 "File Owned": ["personal"]})
+                                 "Unregistered": ["personal"]})
         self.assertEqual(out["hidden"], {"brand": False, "work": True, "hoa": True})
         self.assertEqual(out["replaced"], "#view=personal", "an old #view=all link did not land on Personal")
 
@@ -898,12 +898,12 @@ R.icon = btn.html;""")
         out = self.run_page("const w = (id, key) => cmd(id).when(C.get(key));"
                             " R.off = [w('piece.stage', '13'), w('piece.stage', '14'), w('piece.park', '14'), w('piece.revive', '12'), w('piece.correct', '13'), w('piece.stage', '11')];")
         self.assertEqual(out["R"]["off"], ["Parked. Revive it first; a parked piece keeps its stage.",
-                                           "The piece files own this piece; the dashboard moves it after the writing cutover.",
-                                           "the piece files own this piece; the dashboard moves it after the writing cutover",
+                                           "The piece's repository is missing or not registered.",
+                                           "the piece's repository is missing or not registered",
                                            "not parked", "parked; revive first", True])
 
     def test_a_piece_with_no_registered_repository_says_so(self):
-        """pack sd:9380: owner '' means the repository is missing or not registered, not the writing cutover."""
+        """pack sd:9380: owner '' means the repository is missing or not registered."""
         out = self.run_page("R.off = cmd('piece.stage').when(C.get('14'));", prelude="DOC.pieces.find(p => p.id === 14).owner = '';\n")
         self.assertEqual(out["R"]["off"], "The piece's repository is missing or not registered.")
 

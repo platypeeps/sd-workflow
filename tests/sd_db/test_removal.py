@@ -454,7 +454,7 @@ class ItemRefusals(Store):
         checkout = self.root / "checkouts" / "source"
         prd = checkout / "docs/work/an-item/prd.md"
         repo = self.repo()
-        item = self.item(repo=repo, kind="work", status="planning", path="docs/work/an-item/prd.md",
+        item = self.item(repo=repo, kind="task", status="planning", path="docs/work/an-item/prd.md",
                          source="docs/work", external_id=f"{repo}::docs/work/an-item/prd.md")
         self.assertEqual(self.refused(self.plan(item), "I8"), [])
         prd.parent.mkdir(parents=True); prd.write_text("---\n")
@@ -686,11 +686,6 @@ class RepoRefusals(Store):
         plan = self.plan_repo(str(self.root / "nowhere"))
         self.assertEqual([r["code"] for r in plan["refusals"]], ["P1"])
         self.assertEqual(plan["rows"], [])
-
-    def test_p2_a_retiring_source(self):
-        self.db.execute("UPDATE repo SET pieces_source='retiring'")
-        self.assertEqual([r["message"] for r in self.refused(self.plan_repo(self.source), "P2")],
-                         [f"repo {self.source} has pieces_source retiring"])
 
     def test_p3_an_item_without_with_items(self):
         item = self.item(repo=self.source)
@@ -1377,25 +1372,22 @@ class QuotedTextIsCapped(Store):
                 self.assertIn(retained_path[:200] + "...", refusal["message"])
 
     @hub_only
-    def test_a_100_001_character_repo_path_gives_short_p1_p2_and_p3_refusals(self):
+    def test_a_100_001_character_repo_path_gives_short_p1_and_p3_refusals(self):
         # `repo.path` is unconstrained TEXT (sd:956, 3). `key` keeps the full
         # path, as `key` does for every refusal; the message quotes 200.
         path = "/" + "r" * 100_000
         self.assertEqual(len(path), 100_001)
-        upsert_repo(self.db, path, pieces_source="retiring")
+        upsert_repo(self.db, path)
         item = self.item(repo=path)
         self.newer()
-        plans = {"P1": self.plan_repo(path + "/absent"), "P2": self.plan_repo(path),
-                 "P3": self.plan_repo(path, with_items=False)}
+        plans = {"P1": self.plan_repo(path + "/absent"), "P3": self.plan_repo(path, with_items=False)}
         for code, plan in plans.items():
             with self.subTest(code=code):
                 refusal, = self.refused(plan, code)
-                self.assertEqual(refusal["key"], item if code == "P3" else path if code == "P2" else path + "/absent")
+                self.assertEqual(refusal["key"], item if code == "P3" else path + "/absent")
                 self.assertLess(len(refusal["message"]), 1_000)
                 self.assertIn(path[:200] + "...", refusal["message"])
                 self.assertEqual(refusal["commands"], [])
-        self.assertEqual([r["message"] for r in self.refused(plans["P2"], "P2")],
-                         [f"repo {path[:200]}... has pieces_source retiring"])
 
     @hub_only
     def test_a_repo_row_too_large_for_a_note_gives_a_short_r1_refusal(self):

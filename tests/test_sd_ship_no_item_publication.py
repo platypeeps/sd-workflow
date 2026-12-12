@@ -271,7 +271,7 @@ class NoItemPublication(unittest.TestCase):
     def test_build_in_another_registered_clone_blocks_itemless_merge(self):
         self.prepare()
         upsert_repo(self.connection, str(self.operator), remote=self.remote_url, managed=1)
-        item = create_item(self.connection, kind="work", title="concurrent work", status="in_progress",
+        item = create_item(self.connection, kind="task", title="concurrent work", status="in_progress",
                            repo=str(self.operator), branch="other")
         create_build(self.connection, item=item, role="author", status="ending")
         result = self.merge(code=3)

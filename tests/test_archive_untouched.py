@@ -376,7 +376,7 @@ class TheArchiveIsAScopeBoundary(unittest.TestCase):
             sd_db.upsert_item(
                 connection, source="docs/work",
                 external_id=f"{self.repo}::docs/work/{name}/prd.md",
-                kind="work", title=name, status=state, who="test", repo=str(self.repo),
+                kind="task", title=name, status=state, who="test", repo=str(self.repo),
             )
         subprocess.run(["git", "add", "-A"], cwd=str(self.repo), check=True, capture_output=True)
         subprocess.run(

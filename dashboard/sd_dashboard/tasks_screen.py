@@ -23,8 +23,7 @@ query of the store:
   (`item`, `notes`, `revision`, from `workflow.item_state`), split into the
   status history and the other notes as v1's item page splits them, plus the
   item's builds (`reads.item_builds`, with the cancel capability
-  and revision `sd builds cancel` checks), a work
-  item's relink and cancel availability (`progress.work_controls`) and its
+  and revision `sd builds cancel` checks), and its
   external context (`reads.item_shadow` and `progress.tracker_freshness`,
   v1's "External context" block), or `null` when the item has none. A vault base row's
   `base` is its stage moves, declared fields and body (`_base`), or `null` for any other row.
@@ -32,7 +31,7 @@ query of the store:
 
 Every write the page makes goes through a route `server.action_route`
 already answered for v1: status, edit (priority, due, recurrence), note
-resolve, work relink and cancel, task cancel (`/cancel-task`, the bulk
+resolve, task cancel (`/cancel-task`, the bulk
 Close of sd:3012), Unpark (the edit route with `parked: false`, sd:3012), and Park (the
 same route with `parked: true`, sd:5906, sd:11275).
 Fix (`/fix`, sd:3456) is new, and Reports and Today post it too: `fix_session`
@@ -307,6 +306,8 @@ def _rows(connection, rows, found, *, now: str) -> list[dict]:
             "issue_targets": filing[row["repo"]], "issue_link": issue_filing.link_of(state["item"]),
             # sd:10915: an advisory item, so a refresh hides one filed after /api/now's `advisories.ids` read.
             "advisory": row["source"] == "task-ref" and str(row["external_id"] or "").startswith(ADVISORY_REFS),
+            # sd:11977: a converted work row keeps its folder's repository, as edit_item refuses the move.
+            "repo_locked": workflow.folder_row(row),
             # sd:11216: Decide's Ideas shows the oldest first and each card's age; Followups splits on who owes it.
             "created": state["item"]["created_at"], "owed_by": _owed_by(state["item"]),
             # sd:11218: a followup a run filed stays on Tasks, off Decide's Followups and Today's count.
@@ -566,7 +567,7 @@ def _brief(item) -> dict | None:
 
 
 def _details(connection, item: int, *, now: str) -> dict:
-    from sd_db import build, operations, progress
+    from sd_db import build, operations
 
     from .places import realms
 
@@ -604,9 +605,6 @@ def _details(connection, item: int, *, now: str) -> dict:
         "documents": _documents(connection, state),
         "published": _published(connection, state),
         "blocked_by": _blocked_by(connection, state),
-        # `sd work relink` and `sd work cancel` availability, as the mutation checks it under its lock
-        # (`progress.work_controls`), for a work item; None for any other kind (sd:2200).
-        "work": progress.work_controls(connection, item) if state["item"]["kind"] == "work" else None,
         "base": _base(state),
         "brief": _brief(state["item"]),
         "experiment": _experiment(connection, state),

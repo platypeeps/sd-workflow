@@ -39,7 +39,7 @@ function absorb(doc) {
     return { path: r.path, remote: r.remote, managed: r.managed, merge: r.runner_merge, lane: r.lane_host || 'hub', mode: r.mode, ci: r.ci,
       channels: r.channels || 'none', chProblem: r.channels_problem || null,
       dependabot: r.dependabot ?? null, depGate: r.dependabot_gate || null, github_issues: r.github_issues ?? null, issues_scope: r.issues_scope ?? null, jira_project: r.jira_project ?? null,
-      pieces: r.pieces_source, created: r.created_at, updated: r.updated_at, review: r.review, protection: r.protection, runtimes: r.runtimes,
+      created: r.created_at, updated: r.updated_at, review: r.review, protection: r.protection, runtimes: r.runtimes,
       owner: m ? m[1] : '?', slug: m ? `${m[1]}/${m[2]}` : '', name: nameOf(r.path), registered: true, git: gitBy[r.path] || null };
   });
   const unreg = (GIT?.repos || []).filter(g => !REPOS.some(r => r.path === tilde(g.path)))

@@ -177,7 +177,7 @@ class SuggestCase(unittest.TestCase):
         sd_db.writes.upsert_repo(self.connection, self.repo)
         self.item = sd_db.writes.create_item(
             self.connection,
-            kind="work",
+            kind="task",
             title="an item",
             status="in_progress",
             repo=self.repo,
