@@ -26,7 +26,7 @@ from unittest import mock
 FAMILIES: dict[str, tuple[str, ...]] = {
     "sd_db.build": ("sd_db.build_base", "sd_db.build_queue", "sd_db.build_lane", "sd_db.build_claim",
                     "sd_db.build_reap"),
-    "sd_db.build_run": ("sd_db.build_run_judge", "sd_db.build_run_dispatch"),
+    "sd_db.build_run": ("sd_db.build_run_base", "sd_db.build_run_judge", "sd_db.build_run_dispatch"),
 }
 
 
