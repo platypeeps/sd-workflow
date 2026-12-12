@@ -1393,6 +1393,20 @@ class NoItemContracts(unittest.TestCase):
         self.assertEqual(facts.base, self.base)
         self.assertEqual(facts.commits, (self.head,))
 
+    def test_a_deleted_or_unread_base_still_reads_a_records_identity(self):
+        """sd:13040 ruling round: close, reopen and rebind read identity with `require_diff=False`; a declared
+        base the remote no longer has, or a policy that does not read, must not refuse them."""
+        unread = no_item.sd_lib.DatabaseUnreadable("the policy declaration was not read")
+        for policy in ({"return_value": "nightly"}, {"side_effect": unread}):
+            with self.subTest(policy=policy), patch.dict(os.environ, self.environment), \
+                    patch.object(no_item.sd_lib, "policy_base", **policy):
+                facts = no_item.committed_facts(self.root, require_diff=False)
+                self.assertEqual((facts.base, facts.commits), (self.base, (self.head,)))
+        with patch.dict(os.environ, self.environment), \
+                patch.object(no_item.sd_lib, "policy_base", side_effect=unread), \
+                self.assertRaises(no_item.sd_lib.ConfigError):
+            no_item.committed_facts(self.root)  # allocating still refuses an unread base
+
     def test_a_merged_record_reconciles_from_the_declared_base(self):
         _git(self.remote.path, "update-ref", "refs/heads/nightly", self.base)
         with patch.dict(os.environ, self.environment):

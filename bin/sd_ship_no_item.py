@@ -309,9 +309,19 @@ def committed_facts(root: pathlib.Path, *, require_diff: bool = True) -> GitFact
     if git(root, "status", "--porcelain"):
         raise Refusal("this checkout has uncommitted changes; allocation requires a clean checkout")
     remote, default = sd_lib.upstream(root)
-    # The branch the pull request targets (sd:12894, sd:13040); an unread policy raises, as at prepare.
-    default = sd_lib.policy_base(root) or default
     git(root, "fetch", "--quiet", remote)
+    # The branch the pull request targets (sd:12894, sd:13040). Allocating refuses an unread policy, as prepare
+    # does, and a base the remote lacks; reading a record's identity (close, reopen, rebind) falls back to the
+    # default branch for either, since a stale declaration must not strand a record.
+    try:
+        declared = sd_lib.policy_base(root)
+    except sd_lib.ConfigError:
+        if require_diff:
+            raise
+        declared = None
+    if declared and (require_diff or sd_lib.git_output(
+            ["rev-parse", "--verify", "--quiet", f"refs/remotes/{remote}/{declared}"], root) is not None):
+        default = declared
     head = git(root, "rev-parse", "HEAD")
     base = git(root, "merge-base", head, f"refs/remotes/{remote}/{default}")
     commits = tuple(git(root, "rev-list", f"{base}..{head}").split())
