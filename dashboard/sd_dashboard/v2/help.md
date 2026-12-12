@@ -12,7 +12,7 @@
 - [Decide](/decide): the questions and rulings that wait on you, Scoring, and the Ideas and Followups queues.
   On Scoring, Suggest labels asks the `fallback` provider role (`sd providers configure`) to pick an option for each selected row, up to 25 a press; it shows the pick and a reason under the provider's name and never labels: its digit or a click on it labels as before.
 - [Briefs](/briefs): the routine briefs, new first; Mark read, or Mark all read; Home and HOA show the same read state. Today lists the new ones of the day in one line; the rail counts the new ones. Read opens a brief on its item page.
-- [Messages](/messages): Slack messages the watchers flagged, to read and mark read.
+- [Messages](/messages): Slack messages the watchers flagged, to read and mark read; the newest Slack digest links at its top.
 - [Tasks](/tasks): every item but ideas and your followups, with its notes, status and controls.
 - [GitHub](/github): your pull requests, open and recently merged.
 - [Issues](/issues): your GitHub issues and the issue intake.

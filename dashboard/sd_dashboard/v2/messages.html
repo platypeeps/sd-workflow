@@ -5,7 +5,9 @@
   messages follow, newest first, each thread's replies under it, the operator's own marked as sent. Mentions me
   (sd:11997) shows the newest messages that name the operator, by a name on Settings, dashboard.operator_mentions;
   it is read-only, so Mark read shows with it off.
-  Data: /api/messages (sd_db.messages.read), read when the page opens and after Mark read.
+  The line under the heading links the newest Slack Daily Digest brief (sd:13441), marked new while unread.
+  Data: /api/messages (sd_db.messages.read, plus `digest` from sd_db.routine_briefs.rows), read when the page opens
+  and after Mark read.
   Writes: Mark read posts /api/messages/read with the group's newest time; an older mark leaves the group as it is.
 -->
 <html lang="en">
@@ -28,6 +30,7 @@
       <div>
         <h1>Messages</h1>
         <p><span id="sub">Reading the messages…</span></p>
+        <p id="digest" hidden></p>
       </div>
     </header>
     <div class="chips" id="tools" role="group" aria-label="Filter"></div>
