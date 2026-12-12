@@ -671,6 +671,8 @@ class SharedReview:
     #: The branch this checkout had open when the record was validated, which
     #: the ship lock compares with the live checkout (sd:2008); never re-read.
     checkout_branch: str | None = None
+    #: True while a prepare publishes a pending claim (`claimed`, sd:9268).
+    publishing = False
 
     def __init__(self, root: pathlib.Path, connection, database: pathlib.Path, args, *, store,
                  repository: str, branch: str, head: str, key: str, revision, state: dict,
@@ -683,6 +685,23 @@ class SharedReview:
     def save(self, **updates) -> None:
         self.state.update(updates)
         self.revision = self.store.save(self.connection, self.key, self.revision, self.history.stamp(self.state))
+
+    def claimed(self, key: str):
+        """The receipt's `deliver`, `acceptance` or `closing`: the published one, or, while this prepare
+        publishes, the pending one it saved (sd:9268)."""
+        pending = self.state.get("pending") if self.publishing else None
+        return pending.get(key) if pending else self.state.get(key)
+
+    def co_delivered(self) -> tuple[int, ...]:
+        """The closing set prepare stored with its head (sd:3704); none without one.
+
+        A title names no close: a receipt with no set closes nothing, and
+        `check_closing` refuses its merge (clean break 2, sd:12176). A
+        no-item review (`sd_ship_no_item`) holds none.
+        """
+        if getattr(self.args, "no_item", True):
+            return ()
+        return tuple((self.claimed("closing") or {}).get("items") or ())
 
     def read_only(self) -> bool:
         """The connection refuses writes: `sd-ship` opens it so for a read verb (`connect(write=False)`)."""
@@ -1645,7 +1664,9 @@ class SharedReview:
         argv = sd_review_request.review_argv(self.runtime.bin_dir, self.database, self.args, base, gate_check=self.gate_check_base())
         requested = getattr(self.args, "provider", None)
         passes.append({"head": head, "started_at": self.runtime.clock(), "base": base, "retry": retry,
-                       "requested_provider": requested, "process": reviewer_process()})
+                       "requested_provider": requested, "process": reviewer_process(),
+                       # sd:13131: the receipt keeps only its newest closing set; `reads.review_costs` reads this.
+                       "closing": list(self.co_delivered())})
         if request:
             passes[-1]["additional_review_request"] = request
         if caught_up is not None:
