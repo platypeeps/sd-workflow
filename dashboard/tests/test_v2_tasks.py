@@ -30,6 +30,7 @@ from urllib.parse import quote, urlencode, urlsplit
 
 from sd_dashboard import server, tasks_screen, v2
 from sd_db import connect, create_item, reads, set_item_fields, upsert_repo, workflow
+from sd_db.testing.family import patch_family
 from support import NOW, ScreenCase, transition, upsert_shadow
 from test_v2_read import READ_SHELL
 from test_v2_registry import Registers
@@ -2719,7 +2720,7 @@ if (D) { D.returnValue = 'build'; D.onclose(); await flush(); }"""
         held, other = self.ids["plan"], self.ids["port"]
         for item in (held, other):
             self.connection.execute("UPDATE item SET status = 'blocked' WHERE id = ?", (item,))
-        with patch.object(build, "split_held", side_effect=lambda connection, item: item == held):
+        with patch_family(build, "split_held", side_effect=lambda connection, item: item == held):
             self.doc = self.read()
         out = self.run_page(f"R.on = cmd('item.build').when(C.get('{held}'));"
                             f" R.off = cmd('item.build').when(C.get('{other}'));", "() => [404, {}]")
@@ -2750,7 +2751,7 @@ if (D) { D.returnValue = 'build'; D.onclose(); await flush(); }"""
         left, other = self.ids["plan"], self.ids["port"]
         for item in (left, other):
             self.connection.execute("UPDATE item SET status = 'blocked' WHERE id = ?", (item,))
-        with patch.object(build, "_rebuild_since", side_effect=lambda connection, item: "" if item == left else None):
+        with patch_family(build, "_rebuild_since", side_effect=lambda connection, item: "" if item == left else None):
             self.doc = self.read()
         out = self.run_page(f"R.on = cmd('item.build').when(C.get('{left}'));"
                             f" R.off = cmd('item.build').when(C.get('{other}'));", "() => [404, {}]")

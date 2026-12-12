@@ -33,6 +33,7 @@ from sd_db.database import connect
 from sd_db.errors import BackupError, SdDbError
 from sd_db.migrate import initialise
 from sd_db.repos import set_declaration
+from sd_db.testing.family import patch_family
 from sd_db.workflow import WorkflowError, item_state
 from sd_db.writes import (
     SettingStale,
@@ -101,7 +102,7 @@ class Case(unittest.TestCase):
         # The fixtures name a satellite lane `work`, which a real machine may be called too: each test runs as the
         # hub `hub` unless it says otherwise (review round 3). A real `hub.json` in this HOME would make it a
         # satellite under the wire harness, so it reads none (pack sd:7955).
-        for pinned in (mock.patch.object(build, "this_host", return_value="hub"),
+        for pinned in (patch_family(build, "this_host", return_value="hub"),
                        mock.patch("sd_db.hub.configured", return_value=False)):
             pinned.start()
             self.addCleanup(pinned.stop)
@@ -306,10 +307,10 @@ class Queue(Case):
         item = self.item()
         self.db.execute("UPDATE item SET due = '2026-12-05', recurrence = 'FREQ=WEEKLY', recurrence_lead = 3 "
                         "WHERE id = ?", (item,))
-        with mock.patch.object(build, "local_today", return_value=datetime(2026, 12, 1).date()):
+        with patch_family(build, "local_today", return_value=datetime(2026, 12, 1).date()):
             with self.assertRaisesRegex(build.BuildRefused, f"item {item} waits on 2026-12-02"):
                 build.queue(self.db, [item], who="operator")
-        with mock.patch.object(build, "local_today", return_value=datetime(2026, 12, 2).date()):
+        with patch_family(build, "local_today", return_value=datetime(2026, 12, 2).date()):
             self.assertEqual([entry["item"] for entry in build.queue(self.db, [item], who="operator")], [item])
 
     def test_build_again_on_a_build_that_never_ran_queues_a_fresh_one(self):
@@ -971,7 +972,7 @@ class Claim(Case):
         code = [self.item(priority=2, fields={"risk": "low"}) for _ in range(8)]
         build.set_pickup(self.db, True)
         two = build.room(self.db, **IDLE) | {"used": {}}
-        with mock.patch.object(build, "repo_cap", return_value=2):
+        with patch_family(build, "repo_cap", return_value=2):
             picked = build.pickup(self.db, two)
             claimed = [sorted(member["item"] for member in build.run(self.db, self.claim()["id"])["members"])
                        for _ in range(2)]
@@ -1171,7 +1172,7 @@ class Claim(Case):
         for row in reversed(queued):
             state = runner.queue_state(self.db, row["id"])
             runner.requeue(self.db, row["id"], expected_revision=state["revision"], who="operator")
-        with mock.patch.object(build, "REPO_CAP", 2):  # two bundles at once: their leads are this test's subject
+        with patch_family(build, "REPO_CAP", 2):  # two bundles at once: their leads are this test's subject
             runs = [self.claim(), self.claim()]
         self.assertEqual([len(run["members"]) if run else 0 for run in runs].count(0), 0, "two bundles, not one")
         claims = {run["build"]: run for run in runs}
@@ -1230,7 +1231,7 @@ class Claim(Case):
         """Review of 3072db937: a failed `ps` read with the recorded group gone blocked every reap, managed too."""
         gone = subprocess.Popen(["true"], start_new_session=True)
         gone.wait()
-        with mock.patch.object(build, "descendant_groups", return_value=None):
+        with patch_family(build, "descendant_groups", return_value=None):
             self.assertTrue(build.kill_group(gone.pid))
 
     def test_a_paused_repository_keeps_its_build_queued_while_another_claims(self):
@@ -1906,7 +1907,7 @@ class Writes(Case):
         """Failure table, enqueued: the run's step, the lease, the members and the items move in one transaction;
         a failed item move leaves the run at `enqueuing` with its lease, for the supervisor to enqueue again."""
         build.write(self.db, self.bundle["id"], step="enqueuing")
-        with mock.patch.object(build, "transition", side_effect=RuntimeError("disk full")):
+        with patch_family(build, "transition", side_effect=RuntimeError("disk full")):
             with self.assertRaises(RuntimeError):
                 build.enqueued(self.db, self.bundle["id"], [self.items[0]])
         self.assertEqual(build.run(self.db, self.bundle["id"])["step"], "enqueuing")
@@ -1937,7 +1938,7 @@ class Writes(Case):
         other = create_item(self.db, kind="task", title="Fix bin/sd_lane.py", repo=A, status="ready")
         build.queue(self.db, [other], who="operator")
         changed = {lane_branch: {"dashboard/sd_dashboard/health_screen.py"}}
-        with mock.patch.object(build, "changed_paths", side_effect=lambda repo, branch, base: changed.get(branch)):
+        with patch_family(build, "changed_paths", side_effect=lambda repo, branch, base: changed.get(branch)):
             claimed = self.claim()
             self.assertEqual([member["item"] for member in claimed["members"]], [other])
             self.assertEqual(item_state(self.db, touching)["item"]["status"], "ready")
@@ -1969,7 +1970,7 @@ class Writes(Case):
         fresh = self.item()
         build.queue(self.db, [fresh], who="operator")
         row = {"id": 0, "item": fresh, "repo": A, "fields": None}
-        with mock.patch.object(build, "changed_paths", return_value=set()):
+        with patch_family(build, "changed_paths", return_value=set()):
             self.assertEqual(build.lane_holds(self.db, [row]), {}, "six pending is the cap, not over it")
             self.lane_pending(build.LANE_PENDING_CAP + 1)  # one more: the first six keys are written again
             held = build.lane_holds(self.db, [row])
@@ -1980,7 +1981,7 @@ class Writes(Case):
         notes = self.count("SELECT COUNT(*) FROM note WHERE item = ? AND body LIKE 'Build waits: the lane%'", fresh)
         self.assertEqual(notes, 1)
         urgent = {"id": 1, "item": fresh, "repo": A, "fields": None, "lead_fields": json.dumps({"urgent": True})}
-        with mock.patch.object(build, "changed_paths", return_value=set()):
+        with patch_family(build, "changed_paths", return_value=set()):
             self.assertEqual(build.lane_holds(self.db, [urgent]), {}, "an urgent item never waits (sd:9700)")
             self.assertEqual(build.lane_holds(self.db, [{**row, "repo": B}]), {}, "B's remote names no lane")
 
@@ -2006,7 +2007,7 @@ class Writes(Case):
         build.queue(self.db, [create_item(self.db, kind="task", title="Fix it", repo=A, status="ready")],
                     who="operator")
         bases = []
-        with mock.patch.object(build, "changed_paths", side_effect=lambda repo, branch, base: bases.append(base)):
+        with patch_family(build, "changed_paths", side_effect=lambda repo, branch, base: bases.append(base)):
             self.claim()
         self.assertEqual(bases, ["nightly"])
 
@@ -2022,7 +2023,7 @@ class Writes(Case):
         other = self.item(repo=B)
         build.set_pickup(self.db, True)
         changed = {lane_branch: {"dashboard/sd_dashboard/health_screen.py"}}
-        with mock.patch.object(build, "changed_paths", side_effect=lambda repo, branch, base: changed.get(branch)):
+        with patch_family(build, "changed_paths", side_effect=lambda repo, branch, base: changed.get(branch)):
             self.assertEqual(build.pickup(self.db, build.room(self.db, **IDLE)), [other])
 
     def test_pickup_queues_no_item_the_lane_bundle_would_hold(self):
@@ -2035,7 +2036,7 @@ class Writes(Case):
                                 body={"text": "Files: dashboard/sd_dashboard/health_screen.py:40."}) for n in (1, 2)]
         build.set_pickup(self.db, True)
         changed = {lane_branch: {"dashboard/sd_dashboard/health_screen.py"}}
-        with mock.patch.object(build, "changed_paths", side_effect=lambda repo, branch, base: changed.get(branch)):
+        with patch_family(build, "changed_paths", side_effect=lambda repo, branch, base: changed.get(branch)):
             picked = build.pickup(self.db, build.room(self.db, **IDLE))
         self.assertFalse(set(picked) & set(touching), "a held item stays ready, unqueued")
 
@@ -2048,7 +2049,7 @@ class Writes(Case):
         build.enqueued(self.db, self.bundle["id"])
         fields = self.db.execute("SELECT fields FROM item WHERE id = ?", (self.items[0],)).fetchone()[0]
         row = {"id": 0, "item": self.items[0], "repo": A, "fields": fields}
-        with mock.patch.object(build, "changed_paths", return_value=set()):
+        with patch_family(build, "changed_paths", return_value=set()):
             self.assertEqual(build.lane_holds(self.db, [row]), {})
 
     def test_an_urgent_item_is_not_held_by_the_lane_bundle(self):
@@ -2060,7 +2061,7 @@ class Writes(Case):
         build.enqueued(self.db, self.bundle["id"])
         urgent = self.item(fields={"area": "health", "urgent": True}, priority=1)
         build.queue(self.db, [urgent], who="operator")
-        with mock.patch.object(build, "changed_paths", return_value=set()):
+        with patch_family(build, "changed_paths", return_value=set()):
             claimed = self.claim()
         self.assertEqual([member["item"] for member in claimed["members"]], [urgent])
 
@@ -2072,7 +2073,7 @@ class Writes(Case):
         build.enqueued(self.db, self.bundle["id"])
         same = self.item(fields={"area": "health"})
         build.queue(self.db, [same], who="operator")
-        with mock.patch.object(build, "changed_paths", return_value=set()):
+        with patch_family(build, "changed_paths", return_value=set()):
             self.assertIsNone(self.claim())
         self.assertEqual(item_state(self.db, same)["item"]["status"], "ready")
 
@@ -2093,11 +2094,11 @@ class Writes(Case):
         for step in ("checking", "cleaning"):
             with self.subTest(step=step):
                 self.db.execute("UPDATE runner_run SET step = ? WHERE id = ?", (step, self.bundle["id"]))
-                with mock.patch.object(build, "changed_paths", return_value=set()):
+                with patch_family(build, "changed_paths", return_value=set()):
                     self.assertEqual(build.lane_holds(self.db, rows), {})
         self.db.execute("UPDATE runner_run SET step = 'enqueuing' WHERE id = ?", (self.bundle["id"],))
         self.enqueue_draft()
-        with mock.patch.object(build, "changed_paths", return_value=set()):
+        with patch_family(build, "changed_paths", return_value=set()):
             self.assertEqual(build.lane_holds(self.db, rows), {}, "a draft is no lane bundle")
 
     def test_a_bundle_at_enqueued_in_the_lane_still_holds(self):
@@ -2105,7 +2106,7 @@ class Writes(Case):
         rows = self.health_row()
         build.write(self.db, self.bundle["id"], step="enqueuing")
         build.enqueued(self.db, self.bundle["id"])
-        with mock.patch.object(build, "changed_paths", return_value=set()):
+        with patch_family(build, "changed_paths", return_value=set()):
             self.assertEqual(list(build.lane_holds(self.db, rows)), [900])
 
     def test_names_path_matches_a_whole_path_only(self):
@@ -3251,7 +3252,7 @@ class Reap(Case):
             self.db.execute("UPDATE build SET scope = 'build', queued_at = ? WHERE id = ?",
                             (self.bundle["created_at"], ident))
             queued.append(ident)
-        with mock.patch.object(build, "REPO_CAP", 2):  # room beside the held run, so the claim reaches the hold
+        with patch_family(build, "REPO_CAP", 2):  # room beside the held run, so the claim reaches the hold
             self.assertIsNone(self.claim())
         rows = self.db.execute(f"SELECT status, result FROM build WHERE id IN ({queued[0]}, {queued[1]})")
         for row in rows:
@@ -4518,7 +4519,7 @@ class CancelParks(Case):
         build owns C. Build A B read the bundle narrowed to A and B, but the held split on each item's newest row,
         a cancelled press, so the bundle's Retry ran and refused. The split guard reads the same narrowed row:
         A and B build fresh on a new branch."""
-        with mock.patch.object(build, "BUNDLE_MAX", 4):
+        with patch_family(build, "BUNDLE_MAX", 4):
             items, old = self.blocked_bundle(4)
         build.retry(self.db, old[0], who="operator", only=items[:3])
         held = self.claim()
@@ -4560,7 +4561,7 @@ class CancelParks(Case):
         item = self.item()
         stale = [{"id": item, "title": "Build me", "repo": A, "priority": None}]
         self.cancel(build.queue(self.db, [item], who="operator")[0]["id"])
-        with mock.patch.object(build, "eligible", return_value=stale):
+        with patch_family(build, "eligible", return_value=stale):
             self.assertEqual(self.pickup(), [])
         self.assertEqual(self.parked([item]), [True])
         with self.assertRaisesRegex(build.BuildRefused, "parked"):
@@ -4618,7 +4619,7 @@ class Race(Case):
             return rows
 
         kill = Kill(self.db)
-        with mock.patch.object(build, "open_runs", snapshot):
+        with patch_family(build, "open_runs", snapshot):
             settled = build.reap(self.db, now=self.stale, probe=probe or Probe(alive=False), kill=kill)
         return settled, kill
 
@@ -5263,7 +5264,7 @@ class OpenPullBundle(Case):
         for status, held in (("pending", False), ("running", False), ("prepared", True), ("failed", True)):
             with self.subTest(status=status):
                 self.lane(status)
-                with mock.patch.object(build, "changed_paths", return_value=set()):  # its head reads
+                with patch_family(build, "changed_paths", return_value=set()):  # its head reads
                     self.assertEqual(bool(build.lane_holds(self.db, self.rows(fresh))), held)
 
     def test_only_this_repositorys_pull_request_in_a_managed_repository_holds(self):
@@ -5311,7 +5312,7 @@ class OpenPullBundle(Case):
         for status in ("pending", "running"):
             with self.subTest(status=status):
                 self.lane(status)
-                with mock.patch.object(build, "changed_paths",
+                with patch_family(build, "changed_paths",
                                        side_effect=lambda repo, branch, base: changed.get(branch)):
                     held = build.lane_holds(self.db, self.rows(touching, apart))
                 self.assertEqual(list(held), [900], "the item naming a path that branch changes")
@@ -5320,7 +5321,7 @@ class OpenPullBundle(Case):
             self.db.execute("UPDATE item SET fields = json_set(fields, '$.area', 'lane') WHERE id = ?",
                             (self.pulled,))
         shared = {"id": 901, "item": apart, "repo": A, "fields": json.dumps({"area": "lane"})}
-        with mock.patch.object(build, "changed_paths", return_value=set()):
+        with patch_family(build, "changed_paths", return_value=set()):
             self.assertIn("it shares area lane", build.lane_holds(self.db, [shared]).get(901, ""))
 
     def test_only_a_files_or_check_section_cites_a_path_the_lane_holds_by(self):
@@ -5350,7 +5351,7 @@ class OpenPullBundle(Case):
             ("Fix it", "Files:\n- Makefile: a target\n- bin/sd_lane.py", True),
             ("Fix it", "Scope: x.\nCheck: bin/sd_lane.py", True),
         )
-        with mock.patch.object(build, "changed_paths", return_value={"bin/sd_lane.py"}):
+        with patch_family(build, "changed_paths", return_value={"bin/sd_lane.py"}):
             for title, text, held in cases:
                 with self.subTest(text=text):
                     item = create_item(self.db, kind="task", title=title, repo=A, status="ready",
@@ -5366,7 +5367,7 @@ class OpenPullBundle(Case):
         hot = create_item(self.db, kind="task", title="Hot", repo=A, status="ready", body=cited,
                           fields={"hotfix": "hot"})
         plain = create_item(self.db, kind="task", title="Plain", repo=A, status="ready", body=cited)
-        with mock.patch.object(build, "changed_paths", return_value={"bin/sd_lane.py"}):
+        with patch_family(build, "changed_paths", return_value={"bin/sd_lane.py"}):
             self.assertEqual(list(build.lane_holds(self.db, self.rows(p1, hot, plain))), [901, 902],
                              "the first passes; the hotfix, of no area, is not its kin (review of build/sd-3574)")
 
@@ -5382,14 +5383,14 @@ class OpenPullBundle(Case):
         second = create_item(self.db, kind="task", title="P1 too", repo=A, status="ready", priority=1,
                              body=cited, fields={"area": "ui"})
         rows = self.rows(p1, kin, apart, second)
-        with mock.patch.object(build, "changed_paths", return_value={"bin/sd_lane.py"}):
+        with patch_family(build, "changed_paths", return_value={"bin/sd_lane.py"}):
             held = build.lane_holds(self.db, rows)
         self.assertEqual(sorted(held), [902, 903])
         self.assertIn(f"P1 sd:{p1} builds past the lane", held[902])
         self.observed("closed")
         with self.db:
             self.db.execute("DELETE FROM state WHERE key LIKE 'lane:v1:%'")
-        with mock.patch.object(build, "changed_paths", return_value={"bin/sd_lane.py"}):
+        with patch_family(build, "changed_paths", return_value={"bin/sd_lane.py"}):
             self.assertEqual(build.lane_holds(self.db, rows), {}, "a P1 no hold met holds nothing")
 
     def ride(self, **fields):
@@ -5410,7 +5411,7 @@ class OpenPullBundle(Case):
         p1 = create_item(self.db, kind="task", title="P1", repo=A, status="ready", priority=1,
                          body={"text": "Files: bin/sd_lane.py"}, fields={"area": "lane", "blocked_by": [needed]})
         build.queue(self.db, [p1], who="operator")
-        with mock.patch.object(build, "changed_paths", return_value={"bin/sd_lane.py"}):
+        with patch_family(build, "changed_paths", return_value={"bin/sd_lane.py"}):
             claimed = self.claim()
         self.assertEqual(sorted(member["item"] for member in claimed["members"]), sorted([kin, needed, p1]))
         self.assertEqual(self.count("SELECT status FROM build WHERE item = ? ORDER BY id DESC", apart), "queued")
@@ -5425,7 +5426,7 @@ class OpenPullBundle(Case):
                          for title, fields in (("Change bin/sd_lane.py", {"area": "lane"}),
                                                ("P1 too", {"area": "lane", "blocked_by": [design]})))
         build.queue(self.db, [first, second], who="operator")
-        with mock.patch.object(build, "changed_paths", return_value={"bin/sd_lane.py"}):
+        with patch_family(build, "changed_paths", return_value={"bin/sd_lane.py"}):
             claimed = self.claim()
         self.assertEqual([member["item"] for member in claimed["members"]], [first])
 
@@ -5446,7 +5447,7 @@ class OpenPullBundle(Case):
         first, second = (create_item(self.db, kind="task", title="P1", repo=A, status="ready", priority=1,
                                      body=cited, fields={"area": "lane"}) for _ in range(2))
         draft = self.item(fields={"work_kind": "design"})
-        with mock.patch.object(build, "changed_paths", return_value={"bin/sd_lane.py"}):
+        with patch_family(build, "changed_paths", return_value={"bin/sd_lane.py"}):
             self.assertEqual(build.lane_holds(self.db, self.rows(first, second, draft)), {})
 
     def test_a_lane_entry_whose_queued_head_does_not_read_holds_the_repository(self):
@@ -5455,7 +5456,7 @@ class OpenPullBundle(Case):
         held, not "changes nothing"."""
         self.lane("pending")
         fresh, other = self.item(), self.item()
-        with mock.patch.object(build, "changed_paths", return_value=None):
+        with patch_family(build, "changed_paths", return_value=None):
             held = build.lane_holds(self.db, self.rows(fresh, other))
         self.assertEqual(sorted(held), [900, 901])
         self.assertIn(f"git cannot read its queued head {self.HEAD[:12]}", held[900])
@@ -5808,11 +5809,11 @@ class Hosts(Case):
         return run
 
     def test_lane_hosts_is_the_hub_and_this_name_or_this_name_alone(self):
-        with mock.patch.object(build, "this_host", return_value="work"), \
+        with patch_family(build, "this_host", return_value="work"), \
                 mock.patch("sd_db.hub.configured", return_value=True):
-            with mock.patch.object(build, "served_by", return_value=None):
+            with patch_family(build, "served_by", return_value=None):
                 self.assertEqual(build.lane_hosts(self.db), {None, "work"})
-            with mock.patch.object(build, "served_by", return_value="hub.example.test:7000"):
+            with patch_family(build, "served_by", return_value="hub.example.test:7000"):
                 self.assertEqual(build.lane_hosts(self.db), {"work"})
         self.assertEqual([build.run_host(owner) for owner in ("build-dispatch", "build-dispatch@work", None, "x@")],
                          [None, "work", None, None])
@@ -5820,7 +5821,7 @@ class Hosts(Case):
     def test_the_hub_over_the_wire_is_still_the_hub(self):
         """Review round 1: hub.json decides, not the transport; the wire harness serves the hub's own tests."""
         wire = mock.Mock(spec=remote.Connection, host="127.0.0.1", port=7000)
-        with mock.patch.object(build, "this_host", return_value="hub"):
+        with patch_family(build, "this_host", return_value="hub"):
             with mock.patch("sd_db.hub.configured", return_value=False):
                 self.assertEqual(build.lane_hosts(wire), {None, "hub"}, "no hub.json: the hub, over the wire too")
             with mock.patch("sd_db.hub.configured", return_value=True):
@@ -5833,7 +5834,7 @@ class Hosts(Case):
         build.queue(self.db, [self.item(repo=SAT)], who="operator")
         ready = self.item()
         build.set_pickup(self.db, True, now=Pickup.NOW)
-        with mock.patch.object(build, "this_host", return_value="hub"):
+        with patch_family(build, "this_host", return_value="hub"):
             self.assertEqual(build.pickup(self.db, build.room(self.db, **IDLE, hosts=HUB), now=Pickup.NOW), [ready])
 
     def test_the_hub_claim_skips_a_satellite_row(self):
@@ -6093,7 +6094,7 @@ class Hosts(Case):
         self.db.execute("UPDATE build SET status = 'queued' WHERE id = ?", (fallback["build"],))
         self.item()
         build.set_pickup(self.db, True, now=Pickup.NOW)
-        with mock.patch.object(build, "this_host", return_value="hub"):
+        with patch_family(build, "this_host", return_value="hub"):
             self.assertEqual(build.pickup(self.db, build.room(self.db, **IDLE, hosts=HUB), now=Pickup.NOW), [])
 
     def test_a_lane_move_before_the_claim_moves_the_claim(self):
@@ -6119,10 +6120,10 @@ class Hosts(Case):
         hub, satellite = self.item(), self.item(repo=SAT)
         self.assertEqual([row["id"] for row in build.eligible(self.db)], [hub], "the hub picks the hub's lanes")
         build.set_pickup(self.db, True, now=Pickup.NOW)
-        with mock.patch.object(build, "this_host", return_value="work"), \
+        with patch_family(build, "this_host", return_value="work"), \
                 mock.patch("sd_db.hub.configured", return_value=True), \
-                mock.patch.object(build, "hub_host", return_value="hub"), \
-                mock.patch.object(build, "served_by", return_value="hub.example.test:7000"):
+                patch_family(build, "hub_host", return_value="hub"), \
+                patch_family(build, "served_by", return_value="hub.example.test:7000"):
             self.assertEqual([row["id"] for row in build.eligible(self.db)], [satellite])
             self.assertEqual(build.pickup(self.db, build.room(self.db, **IDLE), now=Pickup.NOW), [satellite])
         run = self.claim(hosts=WORK)
@@ -6171,7 +6172,7 @@ class Hosts(Case):
 
     def as_hub(self):
         stack = contextlib.ExitStack()
-        stack.enter_context(mock.patch.object(build, "this_host", return_value="hub"))
+        stack.enter_context(patch_family(build, "this_host", return_value="hub"))
         stack.enter_context(mock.patch("sd_db.hub.configured", return_value=False))
         return stack
 
@@ -6194,9 +6195,9 @@ class Hosts(Case):
         (home / ".config/sd/hub.json").write_text(json.dumps({"hub": names, "port": 7000}))
         stack = contextlib.ExitStack()
         stack.enter_context(mock.patch.dict("os.environ", {"HOME": str(home)}))
-        stack.enter_context(mock.patch.object(build, "this_host", return_value="work"))
+        stack.enter_context(patch_family(build, "this_host", return_value="work"))
         stack.enter_context(mock.patch("sd_db.hub.configured", return_value=True))
-        stack.enter_context(mock.patch.object(build, "served_by", return_value=f"{names}:7000"))
+        stack.enter_context(patch_family(build, "served_by", return_value=f"{names}:7000"))
         return stack
 
     def test_a_satellite_reads_the_lane_named_for_its_hub_as_the_hubs(self):
@@ -6287,7 +6288,7 @@ class Hosts(Case):
         self.assertIsNone(build.work_kind(self.db, items[1]), "a refusal writes nothing")
         record_state(self.db, "heartbeat", key="build-dispatch@work", body={})
         build.set_pickup(self.db, True, now=Pickup.NOW)
-        with mock.patch.object(build, "lane_hosts", return_value=WORK):
+        with patch_family(build, "lane_hosts", return_value=WORK):
             build.pickup(self.db, build.room(self.db, **IDLE, hosts=WORK), now=Pickup.NOW)
         self.assertEqual(self.count("SELECT COUNT(*) FROM build"), 2, "no fresh build replaces the bundle's")
         run = self.claim(hosts=WORK)
@@ -6315,7 +6316,7 @@ class Hosts(Case):
         self.assertEqual(self.count("SELECT status FROM build WHERE id = ?", lead), "blocked")
         record_state(self.db, "heartbeat", key="build-dispatch@work", body={})
         build.set_pickup(self.db, True, now=Pickup.NOW)
-        with mock.patch.object(build, "lane_hosts", return_value=WORK):
+        with patch_family(build, "lane_hosts", return_value=WORK):
             self.assertNotIn(item, [row["id"] for row in build.eligible(self.db, now=Pickup.NOW)])
             build.pickup(self.db, build.room(self.db, **IDLE, hosts=WORK), now=Pickup.NOW)
         self.assertEqual(self.count("SELECT COUNT(*) FROM build WHERE item = ?", item), 1,
@@ -6335,7 +6336,7 @@ class Hosts(Case):
         self.assertEqual(self.count("SELECT status FROM build WHERE id = ?", lead), "blocked")
         record_state(self.db, "heartbeat", key="build-dispatch@work", body={})
         build.set_pickup(self.db, True, now=Pickup.NOW)
-        with mock.patch.object(build, "lane_hosts", return_value=WORK):
+        with patch_family(build, "lane_hosts", return_value=WORK):
             build.pickup(self.db, build.room(self.db, **IDLE, hosts=WORK), now=Pickup.NOW)
         self.assertEqual(self.count("SELECT COUNT(*) FROM build WHERE item = ?", item), 1,
                          "no fresh build supersedes the dropped lead")
@@ -6378,7 +6379,7 @@ class Hosts(Case):
         other = self.item(repo=SAT)
         record_state(self.db, "heartbeat", key="build-dispatch@work", body={})
         build.set_pickup(self.db, True, now=Pickup.NOW)
-        with mock.patch.object(build, "lane_hosts", return_value=WORK):
+        with patch_family(build, "lane_hosts", return_value=WORK):
             self.assertEqual(build.pickup(self.db, build.room(self.db, **IDLE, hosts=WORK), now=Pickup.NOW), [],
                              "the requeued bundle goes first")
         run = self.claim(hosts=WORK)
@@ -6510,7 +6511,7 @@ class Hosts(Case):
         record_state(self.db, "heartbeat", key="build-dispatch@other", body={})
         build.set_pickup(self.db, True, now=Pickup.NOW)
         other = frozenset({"other"})
-        with mock.patch.object(build, "lane_hosts", return_value=other):
+        with patch_family(build, "lane_hosts", return_value=other):
             self.assertEqual(build.pickup(self.db, build.room(self.db, **IDLE, hosts=other), now=Pickup.NOW), [item])
         self.assertEqual(self.count("SELECT status FROM build WHERE id = ?", first["build"]), "blocked")
 
@@ -6535,7 +6536,7 @@ class Hosts(Case):
         self.assertIsNone(self.claim(hosts=HUB))
         self.assertEqual(self.count("SELECT COUNT(*) FROM build WHERE status = 'blocked'"), 2)
         record_state(self.db, "heartbeat", key="build-dispatch@work", body={})
-        with mock.patch.object(build, "lane_hosts", return_value=WORK):
+        with patch_family(build, "lane_hosts", return_value=WORK):
             self.assertEqual(build.eligible(self.db, now=Pickup.NOW), [])
         run = self.claim(hosts=WORK)
         assert run is not None
@@ -6575,7 +6576,7 @@ class Hosts(Case):
                          ["blocked", "blocked"])
         record_state(self.db, "heartbeat", key="build-dispatch@work", body={})
         build.set_pickup(self.db, True, now=Pickup.NOW)
-        with mock.patch.object(build, "lane_hosts", return_value=WORK):
+        with patch_family(build, "lane_hosts", return_value=WORK):
             build.pickup(self.db, build.room(self.db, **IDLE, hosts=WORK), now=Pickup.NOW)
         self.assertEqual(self.count("SELECT COUNT(*) FROM build WHERE item = ? AND status = 'queued'", item), 1)
         self.assertIsNotNone(self.claim(hosts=WORK))
@@ -6613,7 +6614,7 @@ class Hosts(Case):
         self.db.execute("UPDATE item SET status = 'parked', fields = json_object('park', json_object('from', status, 'at', ?)) WHERE id = ?",
                         (build.clock(), items[0]))
         record_state(self.db, "heartbeat", key="build-dispatch@work", body={})
-        with mock.patch.object(build, "lane_hosts", return_value=WORK):
+        with patch_family(build, "lane_hosts", return_value=WORK):
             self.assertEqual([row["id"] for row in build.eligible(self.db, now=Pickup.NOW)], [items[1]])
         self.assertIsNone(self.claim(hosts=WORK))
         self.assertEqual(self.count("SELECT COUNT(*) FROM build WHERE status = 'blocked'"), 2)

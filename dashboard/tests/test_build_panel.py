@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 from sd_dashboard import builds
 from sd_db import build, runner, ship, upsert_repo, workflow
+from sd_db.testing.family import patch_family
 from sd_db.workflow import item_state
 from sd_db.writes import now as clock
 from sd_db.writes import park_record, record_state, transition
@@ -32,7 +33,7 @@ class Fixture(BrowserSession):
         self.addCleanup(kick.stop)
         # The fixtures name a satellite lane `work`, which a real machine may be called too: run as the hub `hub`,
         # reading no real `hub.json` in this HOME (pack sd:7955).
-        for pinned in (patch.object(build, "this_host", return_value="hub"),
+        for pinned in (patch_family(build, "this_host", return_value="hub"),
                        patch("sd_db.hub.configured", return_value=False)):
             pinned.start()
             self.addCleanup(pinned.stop)
@@ -134,7 +135,7 @@ class BuildRoutes(Fixture):
         p1 = [self.ready(priority=3, fields={"area": "alpha", "urgent": True}) for _ in range(2)]
         other = self.ready(priority=1, fields={"area": "beta", "urgent": True})
         full = {"machine": 6, "why": "", "held": [], "used": {REPO: build.repo_cap()}}
-        with patch.object(build, "room", return_value=full):
+        with patch_family(build, "room", return_value=full):
             out = builds.plan(self.connection, [plain, *p1, other], now=NOW,
                               sessions=lambda connection, *, now: {"sessions": [], "builders": {"running": 0,
                                                                                                 "why": ""}},
@@ -279,7 +280,7 @@ class BuildRoutes(Fixture):
         fixed = build.clock()  # one clock for stamp and read: a busy gate let a second pass between them
         record_state(self.connection, "heartbeat", key="build-dispatch@work",
                      timestamp=(datetime.fromisoformat(fixed) - timedelta(seconds=42)).isoformat(), body={})
-        with patch.object(build, "clock", return_value=fixed):
+        with patch_family(build, "clock", return_value=fixed):
             out = plan()
         self.assertEqual(out["refused"], [])
         self.assertEqual([(bundle["name"], bundle["host"], bundle["room"], bundle["beat"])
@@ -349,7 +350,7 @@ class BuildRoutes(Fixture):
         urgent = self.ready(priority=2, fields={**low, "urgent": True})
         kin = [self.ready(priority=3, fields=low) for _ in range(3)]
         full = {"machine": 6, "why": "", "held": [], "used": {REPO: build.repo_cap()}}
-        with patch.object(build, "room", return_value=full):
+        with patch_family(build, "room", return_value=full):
             out = builds.plan(self.connection, [urgent, *kin], now=NOW,
                               sessions=lambda connection, *, now: {"sessions": [], "builders": {"running": 0,
                                                                                                 "why": ""}},
@@ -531,7 +532,7 @@ class BuildsPanel(Fixture):
         upsert_repo(self.connection, "/fixture/repos/own", remote="/fixture/remote-own", managed=1)
         self.connection.execute("UPDATE repo SET lane_host = 'hub' WHERE path = '/fixture/repos/own'")
         own = self.item("Build me here", kind="task", status="ready", repo="/fixture/repos/own")
-        with patch.object(build, "this_host", return_value="hub"):
+        with patch_family(build, "this_host", return_value="hub"):
             out = builds.plan(self.connection, [own], now=NOW,
                               sessions=lambda connection, *, now: {"sessions": [], "builders": {"running": 0, "why": ""}},
                               gate=lambda: {"load": [1.0, 1.0, 1.0], "load_max": 40.0})
@@ -798,7 +799,7 @@ class BuildsPanel(Fixture):
 
     def test_a_failed_run_read_still_carries_the_pickup_state(self):
         """The repository Pause and Resume buttons read `pickup`; a run read that fails must not take them away."""
-        with patch.object(build, "open_runs", side_effect=sqlite3.OperationalError("disk I/O error")):
+        with patch_family(build, "open_runs", side_effect=sqlite3.OperationalError("disk I/O error")):
             panel = self.panel(clock())
         self.assertEqual(panel["error"], "disk I/O error")
         self.assertEqual(panel["pickup"]["error"], "")
@@ -1133,7 +1134,7 @@ class LaneFix(Fixture):
                 self.hand_entry(f"e-split-{rider}", rider, f"lead/sd-{rider}", split)
                 state = builds.lane_fix_state(self.connection, run["branch"])
                 self.assertEqual((state["allowed"], state["reason"]), (False, self.split_refusal(rider, run)))
-                with patch.object(build, "clock", return_value="2026-12-06T12:00:00Z"), \
+                with patch_family(build, "clock", return_value="2026-12-06T12:00:00Z"), \
                         self.assertRaisesRegex(build.BuildRefused, re.escape(self.split_refusal(rider, run))):
                     build.lane_fix(self.connection, run["id"], "fix the lane's blocker", who="operator")
                 self.split_stays(run, rider, f"e-failed-{lead}")
@@ -1344,7 +1345,7 @@ class LaneFix(Fixture):
         self.entry(run, "failed", lead, f"e-failed-{lead}")
         self.hand_entry(f"e-split-{rider}", rider, f"lead/sd-{rider}", "pending")
         reason = f"lane entry e-failed-{lead} failed: merging origin/main into {run['branch']} conflicts"
-        with patch.object(build, "clock", return_value="2026-12-06T12:00:00Z"):
+        with patch_family(build, "clock", return_value="2026-12-06T12:00:00Z"):
             self.assertTrue(build.lane_failed(self.connection, build.run(self.connection, run["id"]), reason))
         self.split_stays(run, rider, f"e-failed-{lead}")
         notes = [row[0] for row in self.connection.execute("SELECT body FROM note WHERE item = ?", (lead,))]
