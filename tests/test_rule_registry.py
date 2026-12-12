@@ -1393,7 +1393,7 @@ def enforcement_error(mutation: Mutation, outcome: Outcome) -> str | None:
 #: equality: a row added with no mutation fails, and a mutation outliving the row
 #: that needed it fails too.
 #: Where the four code-health mutations write their violation: the first
-#: `def` line of `bin/sd_review_request.py`, one of the smallest modules in the corpus
+#: `def` line of `lib/sd_pack/sd_review_request.py`, one of the smallest modules in the corpus
 #: `tests/test_code_health.py` governs, replaced by the violation and then the
 #: same line again. The anchor stays, so the file still parses and
 #: `review_argv` is still measured under its own name; the violation is a
@@ -1523,7 +1523,7 @@ MUTATIONS: dict[str, Mutation] = {
     ),
     "tests/test_code_health.py::test_no_function_is_branchier_than_the_ceiling":
         Mutation(
-            path="bin/sd_review_request.py",
+            path="lib/sd_pack/sd_review_request.py",
             old=CODE_HEALTH_ANCHOR,
             new=ahead_of_the_anchor(TOO_BRANCHY),
             test="tests.test_code_health.CodeHealth"
@@ -1531,7 +1531,7 @@ MUTATIONS: dict[str, Mutation] = {
         ),
     "tests/test_code_health.py::test_no_function_is_longer_than_the_ceiling":
         Mutation(
-            path="bin/sd_review_request.py",
+            path="lib/sd_pack/sd_review_request.py",
             old=CODE_HEALTH_ANCHOR,
             new=ahead_of_the_anchor(TOO_LONG),
             test="tests.test_code_health.CodeHealth"
@@ -1539,7 +1539,7 @@ MUTATIONS: dict[str, Mutation] = {
         ),
     "tests/test_code_health.py::test_no_function_nests_deeper_than_the_ceiling":
         Mutation(
-            path="bin/sd_review_request.py",
+            path="lib/sd_pack/sd_review_request.py",
             old=CODE_HEALTH_ANCHOR,
             new=ahead_of_the_anchor(TOO_DEEP),
             test="tests.test_code_health.CodeHealth"
@@ -1547,7 +1547,7 @@ MUTATIONS: dict[str, Mutation] = {
         ),
     "tests/test_code_health.py::test_no_two_functions_are_the_same_function":
         Mutation(
-            path="bin/sd_review_request.py",
+            path="lib/sd_pack/sd_review_request.py",
             old=CODE_HEALTH_ANCHOR,
             new=ahead_of_the_anchor(*TWO_OF_A_KIND),
             test="tests.test_code_health.CodeHealth"

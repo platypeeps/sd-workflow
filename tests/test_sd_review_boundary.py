@@ -727,7 +727,7 @@ class LineBudgetTests(unittest.TestCase):
         # (`reviewed_paths`, `unlocated` and its docstring, and the one call
         # in the dispatch loop): a completed answer whose findings cite no
         # reviewed path is voided, and a failed answer's unlocated advice is
-        # dropped. `bin/sd_review_readiness.py` grows +7 for the
+        # dropped. `lib/sd_pack/sd_review_readiness.py` grows +7 for the
         # `subject_empty` blocker and its comment. Measured, not carried:
         # `sd-review` is 2350 on this tree. This raise is its own commit,
         # before the one that spends it. Shared-core classification and the
@@ -830,7 +830,7 @@ class LineBudgetTests(unittest.TestCase):
         # +12 (`_jev_subject`, the optional argv pair, the `root` argument) and
         # `bin/sd-review` +1 (passing `root`). Reading `origin` and `HEAD` is
         # `sd_lib.github_head`, shared core, so none of that is spent here.
-        # 4065 -> 4161 is sd:2181: `bin/sd_review_material.py` grows +96 to send
+        # 4065 -> 4161 is sd:2181: `lib/sd_pack/sd_review_material.py` grows +96 to send
         # a media file (PNG, JPEG, GIF, WebP, WOFF, PDF by magic bytes) as
         # its sizes and hashes instead of `git diff --binary` base64, to send
         # what git calls binary but is UTF-8 or BOM-marked UTF-16 as a text
@@ -864,12 +864,12 @@ class LineBudgetTests(unittest.TestCase):
         # environment (+32); the docstring's 2.x measurements (+22).
         # `bin/sd-review` grows +3 for the run's own config dir. Measured, not
         # carried: `sd_opencode.py` is 467 on this tree.
-        # 4520 -> 4550 is sd:2400: `bin/sd_review_material.py` grows +30 for
+        # 4520 -> 4550 is sd:2400: `lib/sd_pack/sd_review_material.py` grows +30 for
         # `renamed_material`, which sends a rename git detects as its rename
         # patch under the new path and a one-line record under the old one, so
         # a folder move fits the input limit and both paths stay listed.
         # 4550 -> 4594 is six receipt-friction items, raised in its own commit
-        # before the commits that spend it. sd:2431: `bin/sd_review_material.py`
+        # before the commits that spend it. sd:2431: `lib/sd_pack/sd_review_material.py`
         # +2, `file_material` returns its `is_media` verdict so a text file that
         # starts with the media marker is not summarized. sd:1560: `bin/sd-review`
         # +17 for `timed_out` in `classify_gate`, `gate_failure` for the runner's
@@ -880,7 +880,7 @@ class LineBudgetTests(unittest.TestCase):
         # the `--reuse-check` help says the pack never reuses. sd:1635:
         # `bin/sd-review` +11, `DEFECT_CLASSES` in the code review prompt.
         # 4594 -> 4605 is sd:2432, raised in its own commit before the one that
-        # spends it: `bin/sd_review_material.py` +11 for `RENAMED` and the
+        # spends it: `lib/sd_pack/sd_review_material.py` +11 for `RENAMED` and the
         # `--binary -M` fallback in `binary_material`, so a renamed and edited
         # non-media binary is sent as its rename delta, not a full literal.
         # 4605 -> 4608 is sd:2076: `lib/sd_pack/sd_gate_run.py` grows +3 so the gate's
@@ -921,7 +921,7 @@ class LineBudgetTests(unittest.TestCase):
         # through `sd_lib.review_slot` from the first reviewer to the last
         # (+1), refuses when none comes free (+1), and gives it back in a
         # `try`/`finally` (+3) on every exit, before the gate. The
-        # slot logic is `bin/sd_review_slots.py`, outside the lane: `sd-review`
+        # slot logic is `lib/sd_pack/sd_review_slots.py`, outside the lane: `sd-review`
         # does not import it.
         #
         # 4723 -> 4820 is sd:2092, under the operator's 4900 ceiling (ruling of
@@ -973,7 +973,7 @@ class LineBudgetTests(unittest.TestCase):
         # alone on the head the lead already reviewed; main sat at 4810.
         #
         # 4848 -> 4857 is sd:6088, under the operator's 4900 ceiling:
-        # `bin/sd_review_material.py` +9 collects the material again, with a
+        # `lib/sd_pack/sd_review_material.py` +9 collects the material again, with a
         # deleted file as its header only, when it exceeds the review limit.
         #
         # 4857 -> 4899 is pack sd:6028, under the operator's 4900 ceiling:

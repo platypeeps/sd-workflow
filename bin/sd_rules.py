@@ -335,7 +335,7 @@ RULES: tuple[Rule, ...] = (
         checker="tests/test_code_health.py::"
                 "test_no_function_is_branchier_than_the_ceiling",
         proof="insert a function with one decision point more than the "
-              "ceiling ahead of `review_argv` in `bin/sd_review_request.py`; "
+              "ceiling ahead of `review_argv` in `lib/sd_pack/sd_review_request.py`; "
               "it is in no baseline and "
               "`test_no_function_is_branchier_than_the_ceiling` goes red",
         scope="code",
@@ -350,7 +350,7 @@ RULES: tuple[Rule, ...] = (
         checker="tests/test_code_health.py::"
                 "test_no_function_is_longer_than_the_ceiling",
         proof="insert a function one statement longer than the ceiling ahead "
-              "of `review_argv` in `bin/sd_review_request.py`; it is in no "
+              "of `review_argv` in `lib/sd_pack/sd_review_request.py`; it is in no "
               "baseline and `test_no_function_is_longer_than_the_ceiling` "
               "goes red",
         scope="code",
@@ -365,7 +365,7 @@ RULES: tuple[Rule, ...] = (
         checker="tests/test_code_health.py::"
                 "test_no_function_nests_deeper_than_the_ceiling",
         proof="insert a function nesting one block deeper than the ceiling "
-              "ahead of `review_argv` in `bin/sd_review_request.py`; it is "
+              "ahead of `review_argv` in `lib/sd_pack/sd_review_request.py`; it is "
               "in no baseline and "
               "`test_no_function_nests_deeper_than_the_ceiling` goes red",
         scope="code",
@@ -381,7 +381,7 @@ RULES: tuple[Rule, ...] = (
                 "test_no_two_functions_are_the_same_function",
         proof="insert two functions of one body and two names, each past the "
               "clone floor, ahead of `review_argv` in "
-              "`bin/sd_review_request.py`; the pair is not in `CLONES` and "
+              "`lib/sd_pack/sd_review_request.py`; the pair is not in `CLONES` and "
               "`test_no_two_functions_are_the_same_function` goes red",
         scope="code",
         teaches="skills/sd-check/SKILL.md#Code health",
