@@ -11,7 +11,7 @@ Every doubt resolves to running more, never less:
 
 * A path the full suite must answer for selects `full`: the `Makefile`,
   anything under `.github/` or `lib/sd_db/`, `lib/_build.py`,
-  `lib/pyproject.toml`, `bin/sd_lib.py`, what decides the
+  `lib/pyproject.toml`, `lib/sd_pack/sd_lib.py`, what decides the
   gate's scope (`bin/sd-check`, `lib/sd_pack/sd_check_scope.py`), the Python and
   dependency configuration, the
   installer (its coverage gate needs the whole suite), and anything under
@@ -92,7 +92,7 @@ FULL_RUN_NAMES = frozenset({
     "requirements-security.txt",
     "bin/sd_install.py",
     # Shared code and what decides the gate's scope (sd:11313).
-    "bin/sd_lib.py",
+    "lib/sd_pack/sd_lib.py",
     "bin/sd-check",
     "lib/sd_pack/sd_check_scope.py",
     # The library's build and package files; `lib/sd_pack/` is the helper

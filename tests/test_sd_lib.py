@@ -1,4 +1,4 @@
-"""Fixtures for bin/sd_lib.py: real git repositories, real temporary trees.
+"""Fixtures for lib/sd_pack/sd_lib.py: real git repositories, real temporary trees.
 
 Nothing here mocks git. Worktree behaviour is the whole point of two of these
 tests, and a mocked `git rev-parse` would have agreed with every wrong answer.
@@ -260,7 +260,7 @@ class ModeTests(Fixture):
         """No `mode:` line is not a default of `full`; it is a question asked.
 
         This test used to read `mode(make_repo()) == "full"` and call that the
-        default, which is what `bin/sd_lib.py` did and what criterion 11 says is
+        default, which is what `lib/sd_pack/sd_lib.py` did and what criterion 11 says is
         wrong: `full` is the most permissive mode, and returning it for every
         repository with no line inverted detection in exactly the cases it
         exists for -- a fork, or a remote you cannot administer. `full` is still
@@ -684,7 +684,7 @@ class CorePolicyReadTests(Fixture):
                                   capture_output=True, text=True, env=clean_environment()).stdout.strip()
 
         start = bin_tree()
-        (pack / "lib" / "sd_pack" / "sd_fleet.py").write_text("two\n")
+        (pack / "bin" / "sd_fleet.py").write_text("two\n")
         other = bin_tree()
         (pack / "bin" / "sd-review").write_text("two\n")
         review = bin_tree()
@@ -2106,8 +2106,9 @@ class TheCheckoutLibraryAnswersFirst(unittest.TestCase):
         self.addCleanup(self._tmp.cleanup)
         self.root = pathlib.Path(self._tmp.name).resolve() / "pack"
         (self.root / "bin").mkdir(parents=True)
-        (self.root / "bin" / "sd_lib.py").write_text(
-            (REPO_ROOT / "bin" / "sd_lib.py").read_text(encoding="utf-8"), encoding="utf-8")
+        (self.root / "lib" / "sd_pack").mkdir(parents=True, exist_ok=True)
+        (self.root / "lib" / "sd_pack" / "sd_lib.py").write_text(
+            (REPO_ROOT / "lib" / "sd_pack" / "sd_lib.py").read_text(encoding="utf-8"), encoding="utf-8")
         self.copy(self.root / "lib", "lib")
         self.copy(self.root / ".venv/lib/python3.13/site-packages", "venv")
         self.copy(self.root.parent / "elsewhere", "pythonpath")
@@ -2121,7 +2122,7 @@ class TheCheckoutLibraryAnswersFirst(unittest.TestCase):
         from tests.clean_env import clean_environment
         code = ("import sys; sys.path.insert(0, sys.argv[1]); import sd_lib; "
                 "got = sd_lib.import_sd_db(); print(got.module.WHERE if got.module else got.problem)")
-        done = subprocess.run([sys.executable, "-S", "-c", code, str(self.root / "bin")],
+        done = subprocess.run([sys.executable, "-S", "-c", code, str(self.root / "lib" / "sd_pack")],
                               capture_output=True, text=True, check=False,
                               env=clean_environment(**extra))
         self.assertEqual(done.returncode, 0, done.stderr)
@@ -2189,7 +2190,8 @@ class TheCheckoutLibraryIsTheOnlyCopy(unittest.TestCase):
         self.addCleanup(self._tmp.cleanup)
         self.root = pathlib.Path(self._tmp.name).resolve() / "pack"
         (self.root / "bin").mkdir(parents=True)
-        shutil.copy2(REPO_ROOT / "bin" / "sd_lib.py", self.root / "bin" / "sd_lib.py")
+        (self.root / "lib" / "sd_pack").mkdir(parents=True, exist_ok=True)
+        shutil.copy2(REPO_ROOT / "lib" / "sd_pack" / "sd_lib.py", self.root / "lib" / "sd_pack" / "sd_lib.py")
         self.database = self.root.parent / "sd.db"
 
     def library(self, where: str, built: int) -> None:
@@ -2208,7 +2210,7 @@ class TheCheckoutLibraryIsTheOnlyCopy(unittest.TestCase):
         code = ("import sys; sys.path.insert(0, sys.argv[1]); import sd_lib; "
                 "got = sd_lib.import_sd_db().module; print(got.WHERE, "
                 "any('site-packages' in entry for entry in sys.path))")
-        done = subprocess.run([sys.executable, "-S", "-c", code, str(self.root / "bin")],
+        done = subprocess.run([sys.executable, "-S", "-c", code, str(self.root / "lib" / "sd_pack")],
                               capture_output=True, text=True, check=False,
                               env=clean_environment(FAKE_DB=str(self.database)))
         self.assertEqual(done.returncode, 0, done.stderr)

@@ -639,7 +639,7 @@ COMPLEX = frozenset({
     "bin/sd_install.py::cmd_user",  # 24
     "bin/sd_install.py::main",  # 27
     "bin/sd_install.py::remove_hook",  # 25
-    "bin/sd_lib.py::remote_permits_full",  # 27
+    "lib/sd_pack/sd_lib.py::remote_permits_full",  # 27
     "lib/sd_pack/sd_registry.py::_provider",  # 34
     "lib/sd_pack/sd_registry.py::parse",  # 26
     "lib/sd_pack/sd_registry.py::url_response",  # 26
@@ -1281,7 +1281,7 @@ class Detectors(unittest.TestCase):
         self.assertTrue(_is_migration_tool(REPO_ROOT / "bin/migrate-rows"))
         self.assertFalse(
             _is_migration_tool(REPO_ROOT / "tests/migrate-store.py"))
-        self.assertFalse(_is_migration_tool(REPO_ROOT / "bin/sd_lib.py"))
+        self.assertFalse(_is_migration_tool(REPO_ROOT / "lib/sd_pack/sd_lib.py"))
 
     def test_an_overlong_shebang_stays_in_the_corpus(self):
         # Fail closed. A file whose first line outran the read window used to

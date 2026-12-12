@@ -12,7 +12,7 @@
 # The reader of record is git: the hook runs
 # `git interpret-trailers --parse --no-divider` over the message file and
 # refuses every line naming one of `sd_lib.CHECKED_TRAILERS` that git did
-# not return (`source:bin/sd_lib.py::unread_trailers`). A message with no
+# not return (`source:lib/sd_pack/sd_lib.py::unread_trailers`). A message with no
 # such line is not read further, so a commit that states no trailers keeps
 # the behaviour it had before this hook.
 #

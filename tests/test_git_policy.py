@@ -14,7 +14,7 @@ stale the first time somebody added a file, which is how the nine accumulated.
 
 Three kinds of site exist, and the difference is not stylistic:
 
-* **The policy.** `bin/sd_lib.py` runs `git` for everything that can import
+* **The policy.** `lib/sd_pack/sd_lib.py` runs `git` for everything that can import
   it, with the timeout, no shell, and failure-is-None. Anything importable
   reaches `git` through `git_output` and appears nowhere below.
 * **The standalone hooks.** `bin/sd-handoff`, `bin/sd-handoff-restore` and
@@ -38,7 +38,7 @@ REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 BIN = REPO_ROOT / "bin"
 
 #: The one policy. Not a site to be justified -- it is what the others defer to.
-POLICY = "bin/sd_lib.py"
+POLICY = "lib/sd_pack/sd_lib.py"
 
 #: Hooks that cannot import the policy, and why. Each copies the timeout, and
 #: `test_every_copied_timeout_equals_the_policy_s` keeps the copies honest.
@@ -132,7 +132,7 @@ def git_subprocess_sites() -> dict[str, list[tuple[int, bool]]]:
 def assigned_timeout(path: pathlib.Path, name: str = "GIT_TIMEOUT_SECONDS") -> int | None:
     """The timeout constant a file assigns, read from its AST.
 
-    Read rather than imported, both ends. Importing `bin/sd_lib.py` under a
+    Read rather than imported, both ends. Importing `lib/sd_pack/sd_lib.py` under a
     second name gives its frozen dataclasses a module they cannot look
     themselves up in -- the trap `tests/test_sd_handoff_rows.py` documents --
     and importing it under its own name would hand a second module object to

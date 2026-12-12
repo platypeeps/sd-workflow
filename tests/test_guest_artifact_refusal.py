@@ -180,7 +180,7 @@ class TheRule(Fixture):
         root = self.make_repo()
         self.write_mode(root, "guest")
         ask = Asker({})
-        self.assertEqual(sd_lib.guest_artifact_refusal(root, ["bin/sd_lib.py"], ask=ask), "")
+        self.assertEqual(sd_lib.guest_artifact_refusal(root, ["lib/sd_pack/sd_lib.py"], ask=ask), "")
         self.assertEqual(ask.asked, [])
 
     def test_a_full_mode_repository_writes_where_it_always_did(self) -> None:

@@ -250,7 +250,7 @@ is the claim: no symbol stands beside them to check one against.
 **sd:525: the symbol is authoritative and a line into code is not.** Every
 insertion above a cited line used to turn this gate red for a lane that was
 not editing documentation, and the gate had begun deciding where code went:
-`bin/sd_lib.py` grew two sections appended at the end of the file with comments
+`lib/sd_pack/sd_lib.py` grew two sections appended at the end of the file with comments
 saying why, and a docstring was held to one line to keep a count fixed. The
 owner's ruling was to remove the incentive rather than tolerate it.
 

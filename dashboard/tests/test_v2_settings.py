@@ -124,7 +124,7 @@ class TheFleetRead(unittest.TestCase):
         self.sd = StubSd(self)
 
     def test_the_fleet_keys_are_the_packs(self):
-        source = (pack_library().parent / "bin" / "sd_lib.py").read_text(encoding="utf-8")
+        source = (pack_library().parent / "lib" / "sd_pack" / "sd_lib.py").read_text(encoding="utf-8")
         keys = re.search(r"^FLEET_KEYS = \(([^)]*)\)", source, re.M).group(1)
         self.assertEqual(settings_screen.FLEET, tuple(re.findall(r'"(\w+)"', keys)))
 

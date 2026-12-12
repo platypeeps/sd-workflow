@@ -128,7 +128,7 @@ def tool_changes_keep_reviews(environ: Mapping[str, str] | None = None) -> bool:
 
 
 #: This pack's `bin/`, whose committed tree a lead-review binding names as `tools`.
-BIN_ROOT = pathlib.Path(__file__).resolve().parent
+BIN_ROOT = pathlib.Path(__file__).resolve().parents[2] / "bin"
 
 
 def pack_file(name: str, bin_root: pathlib.Path | None = None) -> pathlib.Path:
@@ -1963,7 +1963,7 @@ def import_sd_db() -> Imported:
     while importing is not an absent one (sd:746): its sentence quotes the
     error instead of sending the reader to an installer.
     """
-    tree = str(pathlib.Path(__file__).resolve().parent.parent / "lib")
+    tree = str(pathlib.Path(__file__).resolve().parents[1])
     if tree in sys.path:
         sys.path.remove(tree)
     sys.path.insert(0, tree)
@@ -1971,7 +1971,8 @@ def import_sd_db() -> Imported:
         import sd_db  # noqa: PLC0415 - the checkout's `lib/`; absent is a state
     except ImportError as error:
         frames = traceback.extract_tb(error.__traceback__)
-        if any(frame.filename.startswith(tree + os.sep) for frame in frames):
+        # Under `lib/sd_db/`: this module sits in `lib/sd_pack/`, inside `tree` too (sd:11310).
+        if any(frame.filename.startswith(os.path.join(tree, "sd_db") + os.sep) for frame in frames):
             return Imported(None, f"sd_db is provisioned at {tree} but will not import: {error}", tree)
         return Imported(None, f"sd_db is not installed here: {error}", "")
     if on_mismatch is not None:
