@@ -1107,6 +1107,11 @@ def retry(connection, build: int, *, who: str, finding: str = "", only: Collecti
         current = queue_state(connection, build)
         if current["scope"] != SCOPE:
             raise BuildRefused(f"build {build} is not a build")
+        # A lead a bundle drop took out (`ALONE`, which only a drop writes on a lead) leads no bundle: its kept
+        # members moved under a new lead, and a Retry would resume the branch that holds their commits (sd:13170).
+        if current["parent"] is None and _alone(connection, build):
+            raise BuildRefused(f"Retry refused: build {build} left its bundle in a drop; press Build on "
+                               f"sd:{current['item']}")
         last = current["run"]
         # A drop's kept lead never ran; its worktree is the split's, so a Retry of it held resumes that (review of
         # build/sd-1306). It names the ended run whose work it keeps, and it retries whole.

@@ -1889,6 +1889,18 @@ class DropMemberReads(LaneFailedRepo):
                                         (items[2], run["build"])).fetchone()[0].startswith(build.ALONE))
         self.builds_fresh(run, items[2])
 
+    def test_retry_of_a_lead_a_drop_took_out_refuses_before_it_writes(self):
+        """Last class pass of sd:13170: Retry of the old lead, its question answered, refused only at the
+        requeue, as a "bundle member"; it refuses first, naming the Build that builds the item alone."""
+        items, run = self.lane_failed_bundle()
+        asked = add_note(self.db, items[0], "question", "Which?\nOption: A (Recommended)\nOption: B")
+        self.drop(run, items[0])
+        add_note(self.db, items[0], "decision", f"Ruling on note #{asked}: A")
+        with self.assertRaisesRegex(build.BuildRefused, f"left its bundle in a drop; press Build on sd:{items[0]}$"):
+            build.retry(self.db, run["build"], who="operator")
+        self.assertIn("press Build", runner.requeue_refusal(build.queue_state(self.db, run["build"])))
+        self.builds_fresh(run, items[0])
+
     def test_a_blocked_member_set_aside_leaves_no_blocked_build_row(self):
         """sd:12977: the drop set the blocked member aside (ready, branch cleared) and left its blocked build
         row, so a stale blocked build showed in today.builds. Its row is cancelled out of the bundle."""
