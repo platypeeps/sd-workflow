@@ -67,6 +67,42 @@ class GateBound(ReviewFixture):
         self.assertEqual(timing["execution_seconds"], timing["setup_seconds"] + timing["slot_seconds"]
                          + timing["check_seconds"] + timing["phase_seconds"] * len(timing["candidates"]))
 
+    def test_only_prepares_remote_ci_flag_skips_the_gate(self) -> None:
+        """Lane review of sd:13214: `--challenge` alone skipped the gate under a declared GitHub CI, so a
+        standalone pre-push challenge pass on an unpushed head passed with make check failing. Only sd-ship
+        prepare's `--remote-ci` asks for the skip; `--challenge` keeps the review stance alone."""
+        root = self.make_repo()
+        (root / "src.py").write_text("x = 1\n", encoding="utf-8")
+        failing = {"sd-check": sd_review.Completed(1, '{"checks": []}', "")}
+        with mock.patch.object(sd_review.sd_lib, "remote_ci", return_value="github") as asked:
+            report = sd_review.review(root, namespace(challenge=True), FakeRunner(failing), self.environment(),
+                                      self.chatgpt_home())
+            self.assertEqual((report["status"], report["check"]["status"]), ("gate_failed", "fail"))
+            with contextlib.redirect_stderr(io.StringIO()):
+                report = sd_review.review(root, namespace(challenge=True, remote_ci=True), FakeRunner(failing),
+                                          self.environment(), self.chatgpt_home())
+            self.assertEqual(report["check"].get("skipped"), "github")
+            asked.assert_called_once_with(root, None)  # its --database, here none: never the environment's
+
+    def test_remote_ci_runs_the_gate_on_every_read_it_cannot_stand_behind(self) -> None:
+        """sd:13214 failure table: `remote_ci` answers a provider only for a row it read. A database that does
+        not open, no row, and a declaration that does not read all answer None, so the gate runs."""
+        lib = sd_review.sd_lib
+        connection = mock.MagicMock()
+        cases = [({"side_effect": RuntimeError("closed")}, None, None),
+                 ({"return_value": connection}, {"return_value": None}, None),
+                 ({"return_value": connection}, {"side_effect": RuntimeError("unread column")}, None),
+                 ({"return_value": connection}, {"return_value": {"policy": {"ci": {"provider": "local"}}}}, None),
+                 ({"return_value": connection}, {"return_value": {"policy": {"ci": {"provider": "jenkins"}}}}, "jenkins"),
+                 ({"return_value": connection}, {"return_value": {}}, "github")]
+        for opened, declared, expected in cases:
+            with self.subTest(opened=opened, declared=declared), \
+                    mock.patch("sd_db.database.connect", **opened) as connect, \
+                    mock.patch.object(lib, "registered_base", return_value="/example.test/repo"), \
+                    mock.patch("sd_db.repos.declarations", **(declared or {"return_value": None})):
+                self.assertEqual(lib.remote_ci("/example.test/repo", "/example.test/selected.sqlite3"), expected)
+                self.assertEqual(connect.call_args.args[0], "/example.test/selected.sqlite3")
+
     def test_the_default_check_is_handed_the_gates_bound(self) -> None:
         root = self.make_repo()
         (root / "src.py").write_text("x = 1\n", encoding="utf-8")

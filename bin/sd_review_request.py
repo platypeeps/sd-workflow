@@ -25,6 +25,9 @@ def review_argv(bin_dir: pathlib.Path, database: pathlib.Path, args: Any, base: 
     if gate_check:
         # sd:2041. Run the check as the merge gate does, so its receipt answers there.
         argv += ["--gate-check", gate_check]
+    else:
+        # sd:13214. sd-review skips the gate when the repo's ci is remote (`sd_lib.remote_ci`), and says so.
+        argv.append("--remote-ci")
     if getattr(args, "review_timeout", None):
         # sd:1475. sd-review sizes its timing plan, and so this watchdog, from it.
         argv += ["--timeout", str(args.review_timeout)]

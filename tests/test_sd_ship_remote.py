@@ -873,5 +873,33 @@ class ClassicAndRulesetCase(unittest.TestCase):
         self.assertEqual(remote.gate("main", HEAD), protection_document())
 
 
+class NamedCommandFailure(unittest.TestCase):
+    """sd:13329: prepare failed with 'unexpected end of JSON input' and no word of which child printed it."""
+
+    def failure(self, argv: list[str]) -> str:
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as folder:
+            child = pathlib.Path(folder) / "child"
+            child.write_text("#!/bin/sh\necho 'unexpected end of JSON input' >&2\nexit 1\n")
+            child.chmod(0o755)
+            with self.assertRaises(sd_ship_remote.Refusal) as caught:
+                sd_ship_remote.completed_process(pathlib.Path(folder), [str(child), *argv])
+        self.assertEqual(caught.exception.workflow["blocker"]["code"], "command_failed")
+        return str(caught.exception).replace(str(child), "child")
+
+    def test_a_failed_child_is_named_by_its_first_words(self) -> None:
+        message = self.failure(["api", "repos/example/project", "--method", "GET"])
+        self.assertIn("child api repos/example/project: unexpected end of JSON input", message)
+        self.assertNotIn("--method", message)
+
+    def test_a_secret_in_the_named_words_is_not_printed(self) -> None:
+        for argv in (["--token", "s3cr3t"], ["--api-key=s3cr3t", "x"], ["-c", "http.extraheader=Bearer s3cr3t"]):
+            with self.subTest(argv=argv):
+                message = self.failure(argv)
+                self.assertNotIn("s3cr3t", message)
+                self.assertIn("unexpected end of JSON input", message)
+
+
 if __name__ == "__main__":
     unittest.main()

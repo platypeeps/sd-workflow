@@ -1604,6 +1604,43 @@ def repo_declaration(root: pathlib.Path | str, kind: str, environ: Mapping[str, 
     return held.get(kind)
 
 
+#: The ci values (`sd-db repo list`) whose pull request checks gate a head, so `sd-ship prepare` runs no local gate.
+REMOTE_CI = ("github", "jenkins")
+
+
+def remote_ci(root: pathlib.Path | str, database: pathlib.Path | str | None = None) -> str | None:
+    """The CI the row `root` is a checkout of names, `github` or `jenkins`, else None (sd:13214).
+
+    `sd-ship prepare` skips the local gate for it: the pull request's checks gate the head, and a repository
+    whose `make check` needs what this machine lacks failed there every time. It reads the ci `sd-db repo
+    list` shows, so a row set with `sd-db repo ci PATH github` is remote. `database` is the caller's
+    `--database`, as `unmanaged` takes it; without it the default store answers. `local`, no row, and a
+    read that fails answer None, and the gate runs: a misread must not waive a check."""
+    if import_sd_db().module is None:
+        return None
+    try:
+        from sd_db import database as store  # noqa: PLC0415
+        from sd_db import repos, writes  # noqa: PLC0415
+
+        connection = store.connect(database or store.default_path(), write=False)
+        try:
+            path = registered_base(pathlib.Path(root).resolve(), import_sd_db().module, connection)
+            held = repos.declarations(connection, path)  # None for no row; raises on a column that does not read
+        finally:
+            connection.close()
+        provider = None if held is None else writes.policy_ci(held)
+    except Exception:  # noqa: BLE001 - every fault runs the gate; see the docstring
+        return None
+    return provider if provider in REMOTE_CI else None
+
+
+def skipped_gate(provider: str) -> dict[str, Any]:
+    """The gate check `remote_ci` stands for: a pass that names its skip, so no reader takes it for a run."""
+    summary = f"the local gate is skipped: repo ci is {provider}, whose pull request checks gate this head"
+    return {"status": "pass", "exit_code": None, "detail": "", "checks": None, "summary": summary,
+            "skipped": provider}
+
+
 def policy_base(root: pathlib.Path | str, environ: Mapping[str, str] | None = None) -> str | None:
     """`policy.base` of the row `root` is a checkout of: the branch its pull requests target (sd:12894).
 
