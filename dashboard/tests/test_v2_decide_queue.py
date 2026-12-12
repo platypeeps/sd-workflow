@@ -440,7 +440,7 @@ R.card = ELS['idea-card'].html; R.chips = ELS['ideas-chips'].html;""")
         and this holds it to tasks_screen.on_decide over every kind, status, park and schedule."""
         base = self.doc_row(self.task)
         rows = [{**base, "kind": kind, "status": status, "parked": parked, "scheduled": scheduled, "machine": machine}
-                for kind in ("task", "work", "idea", "followup", "report") for status in ("planning", "ready", "done")
+                for kind in ("task", "idea", "followup", "report") for status in ("planning", "ready", "done")
                 for parked in (False, True) for scheduled in (None, "2026-12-01") for machine in (False, True)]
         out = self.run_page(f"R.tabs = {json.dumps(rows)}.map(t => window.shell.onDecide(t, new Set({json.dumps(self.doc['ideas'])})));")
         self.assertEqual(out["R"]["tabs"], [tasks_screen.on_decide(row) for row in rows])

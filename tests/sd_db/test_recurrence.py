@@ -425,14 +425,14 @@ class RecurringTasks(unittest.TestCase):
 
     def test_cancel_and_other_moves_keep_the_rule_and_create_nothing(self):
         # `progress.cancel_work` is the only cancel verb. Its default guard
-        # refuses every kind but `work`, which cannot recur, and `task_guard`
+        # refuses every kind but a writing piece, which cannot recur, and `task_guard`
         # (sd:1005) refuses a recurring task, since a cancel spawns nothing.
         # Moves to any status but `done` keep the rule where it is.
         from sd_db import progress
 
         item = self.capture(recurrence="FREQ=WEEKLY")
         before = self.items()
-        with self.assertRaisesRegex(WorkflowError, "work items"):
+        with self.assertRaisesRegex(WorkflowError, "cancel is for writing pieces"):
             progress.cancel_work(self.db, item["id"], reason="not needed", who="operator")
         with self.assertRaisesRegex(WorkflowError, "recurring"):
             progress.cancel_work(self.db, item["id"], reason="not needed", who="operator",

@@ -47,7 +47,6 @@ class MarkdownFences(unittest.TestCase):
 class Publication(WritingCase):
     def setUp(self):
         super().setUp()
-        self.cutover()
         self.gates()
         change_stage(self.db, self.item, "ready", who="operator")
         self.context = {"profile": {"email": "writer@example.test"},

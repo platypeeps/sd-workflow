@@ -1,7 +1,7 @@
 """Durable code-delivery receipts; the caller supplies observed GitHub evidence.
 
 The database owns progress. GitHub owns whether a commit was merged. A receipt
-does not make an item complete: only progress.deliver_work verifies that claim.
+does not make an item complete: only a verified move to done records that claim.
 """
 
 from __future__ import annotations
@@ -21,7 +21,6 @@ from pathlib import Path
 from . import paths, runner, runner_journal
 from .database import connect, served_by, transaction
 from .errors import SdDbError
-from .schema import renames
 from .workflow import WorkflowError, item_state
 from .writes import add_note, now
 
@@ -216,94 +215,12 @@ def note_merge(connection: sqlite3.Connection, item: int, evidence: dict) -> Non
                                 json.dumps(evidence, sort_keys=True), stamp))
 
 
-def prepare_delivery(connection: sqlite3.Connection, run_id: str, *, verification_root: Path | str) -> dict:
-    """Prove delivery before retention, after the runner's merge note is recorded.
-
-    The returned descriptor names library-written evidence. It is not a caller
-    supplied success object. Finalization consumes the stored proof under the
-    same transaction that releases the owned merge build.
-    """
-    from . import runner
-    from .progress import _delivery_evidence
-    run = runner.run_state(connection, run_id)
-    build = runner.queue_state(connection, run["build"])
-    runner.merge_authority(connection, run_id, run["authored_head"], automatic=build["scope"] != "reconcile")
-    root = Path(verification_root).resolve()
-    if root != Path(run["work_path"]).resolve():
-        raise WorkflowError("delivery proof must use the owned merge clone")
-    info = identity(connection, build["item"])
-    item, repo = info["item"], info["repo"]
-    if item["kind"] != "work":
-        raise WorkflowError("only work can prepare a delivery proof")
-    key = receipt_key(_github_repository(repo["remote"]), run["branch"], item["id"])
-    _, receipt = read(connection, key)
-    scope = hashlib.sha256(json.dumps({k: item[k] for k in ("title", "body", "path")}, sort_keys=True).encode()).hexdigest()
-    if (receipt.get("phase") != "merged" or not receipt.get("deliver")
-            or receipt.get("reviewed_head") != run["authored_head"]
-            or receipt.get("acceptance", {}).get("item_scope") != scope):
-        raise WorkflowError("owned run has no matching verified whole-item delivery claim")
-    initial = item_state(connection, item["id"])
-    evidence = _delivery_evidence(item, receipt["merge_commit"], verification_root=root, registered_remote=repo["remote"])
-    with transaction(connection):
-        if item_state(connection, item["id"])["revision"] != initial["revision"]:
-            raise WorkflowError("item changed during delivery proof verification")
-        runner.merge_authority(connection, run_id, run["authored_head"], automatic=build["scope"] != "reconcile")
-        proof = {"run": run_id, "item": item["id"], "repo": item["repo"], "build": build["id"],
-                 "revision": initial["revision"], "evidence": evidence, "verified_at": now(), "protocol": 1,
-                 "ship_key": key, "reviewed_head": run["authored_head"]}
-        cursor = connection.execute("INSERT INTO state(kind,key,timestamp,body) VALUES ('verified',?,?,?)",
-                                    (f"runner-delivery:{run_id}", now(), json.dumps(proof, sort_keys=True)))
-        if cursor.lastrowid is None:
-            raise WorkflowError("delivery proof was not stored")
-        return {"receipt": cursor.lastrowid, "run": run_id, "commit": evidence["commit"]}
-
-
 def _github_repository(remote: str) -> str:
     from .repos import parse_remote
     found = parse_remote(remote)
     if found.kind != "github":
         raise WorkflowError("runner delivery requires the registered GitHub remote")
     return found.key.removeprefix("github.com/")
-
-
-def finalize_delivery(connection: sqlite3.Connection, run_id: str, descriptor: dict) -> dict:
-    """Apply a prepared proof inside release's transaction, with no external calls."""
-    from . import runner
-    from .progress import _complete_delivery
-    if not connection.in_transaction:
-        raise WorkflowError("delivery finalization belongs to the runner release transaction")
-    if not isinstance(descriptor, dict) or descriptor.get("run") != run_id or type(descriptor.get("receipt")) is not int:
-        raise WorkflowError("delivery descriptor does not identify this owned run")
-    row = connection.execute("SELECT body, resolved_at FROM state WHERE kind='verified' AND key=? AND id=?",
-                             (f"runner-delivery:{run_id}", descriptor["receipt"])).fetchone()
-    if row is None:
-        raise WorkflowError("delivery proof is missing; a descriptor alone proves nothing")
-    proof = json.loads(row["body"])
-    # A proof stored before migration 054 names its build by the old word (pack sd:11274).
-    was = {new: old for old, new in renames()[0].items()}["build"]
-    if isinstance(proof, dict) and "build" not in proof and was in proof:
-        proof["build"] = proof.pop(was)
-    run = runner.run_state(connection, run_id)
-    build = runner.queue_state(connection, run["build"])
-    if (proof["run"] != run_id or proof["build"] != build["id"] or proof["item"] != build["item"]
-            or not paths.same_key(proof["repo"], run["repo"]) or descriptor.get("commit") != proof["evidence"]["commit"]
-            or run["end_step"] != "released" or not run["released_at"] or not run["retained_path"]
-            or run["quarantine"] or build["status"] != "done" or build["phase"] != "merged"):
-        raise WorkflowError("delivery finalization requires its retained, successfully released merge run")
-    if row["resolved_at"]:
-        return item_state(connection, proof["item"])
-    # A verified merge is a historical fact. Time spent retaining the clone
-    # cannot invalidate its immutable ancestry witness and stall release.
-    _, current = read(connection, proof["ship_key"])
-    merged = json.loads(build["result"] or "{}")
-    if (current.get("phase") != "merged" or current.get("merge_commit") != proof["evidence"]["commit"]
-            or current.get("reviewed_head") != proof["reviewed_head"]
-            or merged.get("merge_commit") != proof["evidence"]["commit"]
-            or merged.get("head") != proof["reviewed_head"]):
-        raise WorkflowError("current merge evidence conflicts with the prepared delivery proof")
-    state = _complete_delivery(connection, proof["item"], proof["revision"], proof["evidence"], who="runner")
-    connection.execute("UPDATE state SET resolved_at=? WHERE id=?", (now(), descriptor["receipt"]))
-    return state
 
 
 #: How often a waiting ship lock retries, in seconds; the deadline bounds the wait.

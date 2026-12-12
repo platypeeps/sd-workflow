@@ -98,7 +98,7 @@ class Item(ScreenCase):
     def test_the_artifact_is_rendered_through_the_subset(self):
         from sd_db import set_item_fields
 
-        set_item_fields(self.connection, self.id, repo=None, path=None,
+        set_item_fields(self.connection, self.id, repo=None, path=None, source="docs/work",
                         body="# Heading\n\n<script>x</script>\n")
         page = self.render(f"/item/{self.id}")
         self.assertIn("<h3>Heading</h3>", page)
@@ -253,7 +253,8 @@ class TheItemPageUnderASecondHome(ScreenCase):
         patcher.start()
         self.addCleanup(patcher.stop)
         self.repo("~/repos/one")
-        self.id = self.item("an item from the other home", repo="~/repos/one",
+        # A row a `docs/work` folder landed, a `work` row before migration 060 (sd:11977).
+        self.id = self.item("an item from the other home", repo="~/repos/one", source="docs/work",
                             path="docs/work/2026-09-24-x/prd.md", body="the row's own body")
 
     def test_the_fixture_checkout_starts_no_background_maintenance(self):

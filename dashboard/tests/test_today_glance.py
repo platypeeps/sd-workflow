@@ -337,7 +337,7 @@ class LiveFacts(TodayCase):
         with mock.patch("sd_dashboard.active_sessions.document", return_value={"rows": rows, "sources": {}, "error": ""}):
             found = self.today(lanes=queue(lane("pack", rows=[nxt])))["active"]["rows"]
         self.assertEqual([(r["item"], r["item_kind"], r["lane"]) for r in found],
-                         [(moving, "task", "pack: next, position 2"), (idle, "work", "")])
+                         [(moving, "task", "pack: next, position 2"), (idle, "task", "")])
         self.assertEqual([r["revision"] for r in found], [reads.revisions(self.connection, [moving])[moving],
                                                          reads.revisions(self.connection, [idle])[idle]])
 

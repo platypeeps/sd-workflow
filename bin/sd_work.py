@@ -658,12 +658,10 @@ def _delivery_reason(row: Any, commit: str, checkout: str | None = None,
                      trailer: str = "Delivers") -> str:
     """The delivery sentence for `commit`, or a refusal naming what failed.
 
-    `sd work deliver` is the only writer of delivery evidence and it refuses a
-    `kind=task` row outright, so an ordinary task closed with `task status
-    done` recorded who and when and nothing about what shipped it. The
-    verification is not the part that belonged to work items -- reachability
-    and a `Delivers:` trailer are facts about a commit, not about a kind -- so
-    it is asked here and the answer goes on the transition.
+    Reachability and a `Delivers:` trailer are facts about a commit, so they
+    are asked here and the answer goes on the transition: a task closed with
+    a bare `task status done` records who and when and nothing about what
+    shipped it.
 
     A trailer git will not read back is named as that, and never as a missing
     one. `demoted_trailers` is the whole of sd:590 in this path: the blank line
@@ -762,10 +760,6 @@ def _status_reason(workflow: Any, connection: Any, args: argparse.Namespace) -> 
         raise WorkRefusal("--delivered-by belongs on the move to done")
     row = workflow.item_state(connection, args.item)["item"]
     kind = row["kind"]
-    if kind == "work":
-        raise WorkRefusal(
-            f"item {args.item} is a work item; `sd work deliver {args.item} "
-            f"{args.delivered_by}` records its delivery")
     if kind != "task" and not row["repo"]:
         # sd:772. `followup` takes task statuses since sd:768,
         # and every kind but `task` that carries no repository is one no
@@ -801,15 +795,14 @@ def _refuse_unlanded_branch(workflow: Any, connection: Any, args: argparse.Names
     now needs a recorded merge (the `Code delivery` comment `sd-ship` writes,
     or a delivering transition), `--delivered-by` naming the merge, or
     `--reason` saying why no pull request is needed, which goes on the
-    transition. A work item is left to the library, which sends it to
-    `sd work deliver`.
+    transition.
     """
     if args.status != "done" or (args.reason or "").strip():
         return
     state = workflow.item_state(connection, args.item)
     row = state["item"]
     branch = row.get("branch") or ""
-    if (row["kind"] == "work" or row["status"] == "done" or not branch
+    if (row["status"] == "done" or not branch
             or branch.removeprefix("origin/") in DEFAULT_BRANCHES or _delivered_by(state)
             or workflow.branch_gone(connection, row.get("repo"), branch)):
         return
@@ -871,11 +864,9 @@ def _retry_with_resolve(args: argparse.Namespace) -> str:
 def _refuse_task_delivery(workflow: Any, connection: Any, args: argparse.Namespace) -> None:
     """Refuse `deliver` on an ordinary task, saying where the evidence goes.
 
-    The library refuses it one call later and says only that the operation is
-    for work items, which leaves a caller holding a real merged SHA with
-    nowhere to put it -- four items closed on 2026-09-12 lost theirs that way,
-    and the workaround was a note written by hand. A dead end that knows the
-    way out and does not say it is the defect here, not the kind check.
+    A plain deliver closes nothing; a caller holding a real merged SHA needs
+    the way out named -- four items closed on 2026-09-12 lost theirs when
+    the refusal did not say it.
     """
     if workflow.item_state(connection, args.item)["item"]["kind"] == "task":
         raise WorkRefusal(
@@ -926,33 +917,29 @@ def _done_advisory(workflow: Any, connection: Any, item: int) -> None:
     print(f"sd: advisory: {head}{tail}; the note is recorded anyway", file=sys.stderr)
 
 
-#: The kinds `sd work deliver --associated` closes by status rather than by a
-#: work receipt: the two `sd-ship prepare --deliver` closes the same way.
+#: The kinds `sd work deliver --associated` closes by status: the two
+#: `sd-ship prepare --deliver` closes the same way.
 ASSOCIATED_STATUS_KINDS = ("task", "followup")
 
 
-def _deliver(progress: Any, workflow: Any, connection: Any, args: argparse.Namespace,
-             who: str) -> Any:
-    """`sd work deliver`, ordinary or after the fact (sd:1590).
+def _deliver(workflow: Any, connection: Any, args: argparse.Namespace, who: str) -> Any:
+    """`sd work deliver --associated`, after the fact (sd:1590).
 
     A whole-item merge prepared without `--deliver` lands `Item: sd:<id>` and
-    no `Delivers:`, and nothing could close the row afterwards: `deliver_work`
-    refuses the commit, `task status done` refuses a work item, and `prepare`
-    on a merged item only reconciles. `deliver_associated_work` is the
-    library's named way out. It is reached only through `--associated` with
-    a reason, so an ordinary delivery never falls through to it, and the
-    receipt records the trailer and the reason.
-
-    A task or followup has no receipt for the library to write (sd:1913). Its
-    `Item:` merge is verified as `--delivered-by` verifies a `Delivers:` one,
-    and the move to done records the delivery sentence with the reason.
+    no `Delivers:`, and `prepare` on a merged item only reconciles. A task or
+    followup has no receipt for the library to write (sd:1913). Its `Item:`
+    merge is verified as `--delivered-by` verifies a `Delivers:` one, and the
+    move to done records the delivery sentence with the reason. Without
+    `--associated` a task is sent to `--delivered-by` and any other kind to
+    `--associated`: the `work` kind that took a plain delivery left (sd:11977).
     """
     if not args.associated:
         if args.reason is not None:
             raise WorkRefusal("--reason belongs to --associated; an ordinary delivery records the commit only")
         _refuse_task_delivery(workflow, connection, args)
-        return progress.deliver_work(
-            connection, args.item, args.commit, who=who, expected_revision=args.if_revision)
+        raise WorkRefusal(
+            f"item {args.item} closes on a merge carrying `Item:` with "
+            f"`sd work deliver {args.item} {args.commit} --associated --reason TEXT`")
     if not (args.reason or "").strip():
         raise WorkRefusal("--associated needs --reason: say why the merge carried Item: and not Delivers:, as "
                           f"`sd work deliver {args.item} {args.commit} --associated --reason TEXT`")
@@ -965,13 +952,7 @@ def _deliver(progress: Any, workflow: Any, connection: Any, args: argparse.Names
         return workflow.change_status(
             connection, args.item, "done", who=who, expected_revision=args.if_revision, resolve_actions=True,
             reason=f"{sentence} (after the fact: {args.reason.strip()})")
-    deliver = getattr(progress, "deliver_associated_work", None)
-    if deliver is None:
-        raise WorkRefusal(
-            "the installed sd_db lacks deliver_associated_work; update this pack checkou"
-            "t, whose lib/ is the sd_db bin/ runs")
-    return deliver(connection, args.item, args.commit, who=who, reason=args.reason,
-                   expected_revision=args.if_revision)
+    raise WorkRefusal(f"a {row['kind']} item takes no delivery; only a task or followup closes on a merge")
 
 
 def _delivered_again(state: dict[str, Any], commit: str) -> dict[str, Any]:
@@ -990,12 +971,12 @@ def _delivered_again(state: dict[str, Any], commit: str) -> dict[str, Any]:
 
 
 def _cancel_guard(progress: Any, action: str) -> dict[str, Any]:
-    """The guard `sd task cancel` hands `cancel_work` (sd:1005); none for work.
+    """The guard `sd task cancel` hands `cancel_work` (sd:1005); none for `sd work cancel`.
 
     `cancel_work` is the one cancellation the library has, and its default
-    guard admits work rows only. A task or followup passes `task_guard`
+    guard admits writing pieces only. A task or followup passes `task_guard`
     instead, so the row reads `done` with the same `cancelled` receipt a
-    cancelled work item carries. A library from before the guard has neither
+    cancelled piece carries. A library from before the guard has neither
     the guard nor the keyword, so it is refused by name rather than reaching a TypeError.
     """
     if action == "cancel":
@@ -1519,18 +1500,15 @@ def run(args: argparse.Namespace) -> int:
             result, following = _change_status(workflow, connection, args, who)
         elif action == "note":
             result = _note(workflow, connection, args, who, revision)
-        elif action in {"relink", "cancel", "cancel-task", "deliver"}:
+        elif action in {"cancel", "cancel-task", "deliver"}:
             import sd_db.progress as progress
 
-            if action == "relink":
-                result = progress.relink_artifact(
-                    connection, args.item, args.path, who=who, expected_revision=revision)
-            elif action in {"cancel", "cancel-task"}:
+            if action in {"cancel", "cancel-task"}:
                 result = progress.cancel_work(
                     connection, args.item, reason=args.reason, who=who,
                     expected_revision=revision, **_cancel_guard(progress, action))
             else:
-                result = _deliver(progress, workflow, connection, args, who)
+                result = _deliver(workflow, connection, args, who)
         else:
             raise WorkRefusal(f"unknown workflow operation: {action}")
         _emit(result, machine=args.json, moved=moved, following=following,
@@ -2029,19 +2007,15 @@ def register(groups: Any, store: Any) -> None:
     _audit(show)
     _output(show, "item")
 
-    work = groups.add_parser("work", help="maintain artifact links and verified completion")
+    work = groups.add_parser("work", help="cancel a writing piece; close a task on an Item: merge")
     working = work.add_subparsers(dest="verb", required=True)
-    relink = working.add_parser("relink", help="link a moved artifact without changing item identity")
-    relink.add_argument("item", type=item_id, help=ITEM_HELP)
-    relink.add_argument("path", help="existing artifact path relative to the item's repository")
-    _output(relink, "relink", revision=True)
     cancel = working.add_parser("cancel", help="record a deliberate cancellation, with a reason")
     cancel.add_argument("item", type=item_id, help=ITEM_HELP)
     cancel.add_argument("--reason", required=True)
     _output(cancel, "cancel", revision=True)
     deliver = working.add_parser("deliver", help="verify a delivery commit and complete its item")
     deliver.add_argument("item", type=item_id, help=ITEM_HELP)
-    deliver.add_argument("commit", help="full commit SHA carrying the item's Delivers trailer")
+    deliver.add_argument("commit", help="full commit SHA carrying the item's Item trailer")
     deliver.add_argument("--associated", action="store_true",
                          help="accept a merge whose trailer block carries `Item:` for the item "
                               "where `Delivers:` was meant; needs --reason")

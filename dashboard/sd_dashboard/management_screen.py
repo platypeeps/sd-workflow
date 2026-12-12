@@ -280,7 +280,6 @@ def _repos(connection) -> list[dict]:
             "managed": "yes" if row["managed"] else "no",
             # sd:3075: NULL is the hub; a database before migration 24 has no column and reads as the hub.
             "lane_host": (row["lane_host"] if "lane_host" in row.keys() else None) or repos.LANE_HUB,
-            "pieces_source": row["pieces_source"],
             # sd:3465: the canonical text the form posts back as `before`, `none` for no setting, and why a stored value
             # cannot be used, which the form shows beside a Clear.
             "channels": channels.canonical(row["channels"]), "channels_problem": _channels_problem(row["channels"]),

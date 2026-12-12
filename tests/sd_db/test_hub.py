@@ -66,7 +66,7 @@ class NoHubFile(Satellite):
         self.assertIs(type(default_path(self.home)), type(Path()))
         connection = connect(home=self.home)
         try:
-            item = create_item(connection, kind="work", title="local")
+            item = create_item(connection, kind="task", title="local")
         finally:
             connection.close()
         self.assertEqual(self.title(local_path(self.home), item), "local")
@@ -237,7 +237,7 @@ class ThroughTheHub(Satellite):
                     connection = opened()
                     try:
                         self.assertIsInstance(connection, remote.Connection)
-                        item = create_item(connection, kind="work", title=shape)
+                        item = create_item(connection, kind="task", title=shape)
                     finally:
                         connection.close()
                     self.assertEqual(self.title(self.served.database, item), shape)

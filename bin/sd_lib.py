@@ -2317,10 +2317,9 @@ def _from_row(
     # id is what a checkout holding the row must ask for; asking by the folder
     # name alone asked for a string no writer emits, and the clause could
     # never clear -- permanently false on any row a completion record cannot
-    # reach, such as a `followup` row, which `sd work relink` refuses to give
-    # a path. The folder name stays beside it: `main` carries two trailers in
-    # that form, and it is the only spelling a database-free checkout can
-    # resolve, which is why `_from_git` asks by it.
+    # reach, such as a `followup` row. The folder name stays beside it:
+    # `main` carries two trailers in that form, and it is the only spelling
+    # a database-free checkout can resolve, which is why `_from_git` asks by it.
     wanted = tuple(dict.fromkeys(
         name for name in
         (statuses.rows.identity(item_dir), item_dir.name)
@@ -2725,7 +2724,7 @@ def named_row(item_dir: pathlib.Path, connection: Any, read: Any) -> tuple[Any, 
 
     `read` is `sd_db.reads.item_by_id`, or None on an installation without
     it, which keeps the answer the path gave: `(None, "")`. A key that names
-    no row, or names a `work` row, is `(None, problem)` with the key and its
+    no row is `(None, problem)` with the key and its
     value in the text, so `Rows.status` can say which line to fix. The one
     read `Rows` and `sd_handoff_rows.item_for` both take, so the dashboard
     and `sd-status` name one row for one folder.
@@ -2742,9 +2741,6 @@ def named_row(item_dir: pathlib.Path, connection: Any, read: Any) -> tuple[Any, 
     row = read(connection, number)
     if row is None:
         return None, f"the frontmatter key {ITEM_KEY}: sd:{number} names no row"
-    if row["kind"] == "work":
-        return None, (f"the frontmatter key {ITEM_KEY}: sd:{number} names a work row, "
-                      f"and a work row is found by its path, not by this key")
     return row, ""
 
 

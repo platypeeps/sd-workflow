@@ -136,11 +136,10 @@ MERGE_RULES_ATTEMPTS = 5
 MERGE_RULES_INTERVAL_SECONDS = 3
 #: The readiness refusals that a just-posted status can leave behind for a moment.
 SETTLING_CODES = ("merge_rules_unconfirmed", "mergeability_pending")
-#: The kinds `--deliver` closes on a verified merge. A work item records its
-#: delivery through `sd_db.progress.deliver_work`; a task or followup moves to
-#: done with the sentence `sd task status N done --delivered-by` writes, so
-#: no task merge needs a hand close.
-DELIVERING_KINDS = ("work", "task", "followup")
+#: The kinds `--deliver` closes on a verified merge. Each moves to done with
+#: the sentence `sd task status N done --delivered-by` writes, so no task
+#: merge needs a hand close.
+DELIVERING_KINDS = ("task", "followup")
 #: **The shipped surface, by exclusion** (sd:1366). A Copilot review of an
 #: ancestor of the merge head may stand when the diff from that ancestor to the
 #: merge head touches nothing outside this tuple. Everything else -- `bin/`,
@@ -927,14 +926,12 @@ class Ship(SharedReview):
         if not self.args.deliver:
             return None
         if self.item["kind"] not in DELIVERING_KINDS:
-            raise Refusal(f"--deliver closes work, task and followup items; a {self.item['kind']} item ships associated slices")
+            raise Refusal(f"--deliver closes task and followup items; a {self.item['kind']} item ships associated slices")
         scope = digest({k: self.item[k] for k in ("title", "body", "path")})
         # A task or followup has no criteria rows, so its claim is the
         # verified merge alone; evidence it is given is still checked.
-        if self.args.acceptance_file is None and self.item["kind"] != "work":
-            return {"claim": None, "item_scope": scope}
         if self.args.acceptance_file is None:
-            raise Refusal("--deliver requires --acceptance-file with evidence for every criterion")
+            return {"claim": None, "item_scope": scope}
         value = json.loads(self.args.acceptance_file.read_text(encoding="utf-8"))
         rows = value.get("criteria") if isinstance(value, dict) else None
         if (not isinstance(value, dict) or value.get("item") != self.args.item or value.get("complete") is not True or not isinstance(rows, list)
@@ -1007,7 +1004,7 @@ class Ship(SharedReview):
             scope = digest({key: item[key] for key in ("title", "body", "path")})
             if (claim or self.claimed("acceptance") or {}).get("item_scope") == scope:
                 return
-            renew = f"`{self.renew_command()}` by hand, with --acceptance-file for a work item"
+            renew = f"`{self.renew_command()}` by hand, with --acceptance-file if it carried one"
             if merged:
                 advice = (f"the pull request merged at {merged[:12]}, so no prepare renews it and the delivery "
                           f"is not recorded: check the merged change against the item as it reads now, then "
@@ -1503,18 +1500,16 @@ class Ship(SharedReview):
                    and str(pull.get("head", {}).get("repo", {}).get("full_name", "")).lower() == fork]
         return numbers[0] if len(numbers) == 1 and type(numbers[0]) is int else None
 
-    def publication_claim(self) -> tuple[str, bool, dict | None, bool]:
+    def publication_claim(self) -> tuple[str, bool, dict | None]:
         if self.args.no_item:
             body, self.body_source = self.body_input("Code changes reviewed locally.")
             body, self.body_normalized = sd_ship_body.normalize(body, None)
-            return body, False, None, False
+            return body, False, None
         deliver = bool(self.args.deliver) if self.args.deliver is not None else bool(self.state.get("deliver"))
         claim = self.acceptance() if self.args.deliver is not None or not self.state else self.state.get("acceptance")
         body, self.body_source = self.body_input(f"Code changes associated with sd:{self.args.item}.")
         body, self.body_normalized = sd_ship_body.normalize(body, self.args.item)
-        local_work = bool(self.item["kind"] == "work" and self.item.get("path")
-                          and git(self.root, "ls-files", "--deduplicate", "--", self.item["path"]))
-        return body, deliver, claim, local_work
+        return body, deliver, claim
 
     def commit_warnings(self, head: str) -> list[str]:
         warnings = []
@@ -2541,14 +2536,14 @@ class Ship(SharedReview):
         title = self.args.title or self.state.get("title") or self.default_title(base, head)
         if not title or re.match(r"(?i)wip\b", title):
             raise Refusal("provide a final --title; wip titles never reach the default branch")
-        body, deliver, claim, local_work = self.publication_claim()
+        body, deliver, claim = self.publication_claim()
         self.contribution_hold(body, head)
         if self.args.deliver:
             self.refuse_design_delivery(base, head)
         mode = self.resolve_mode()
         if self.args.copilot_review == "request" and mode != "full":
             raise Refusal("explicit Copilot review requires a full-owned repository")
-        if not self.args.no_item and (mode != "guest" or local_work):
+        if not self.args.no_item and mode != "guest":
             body = sd_ship_body.published(body, self.args.item)
         if self.state.get("pull_request"):
             self.assert_title_matches(title)
@@ -2620,7 +2615,7 @@ class Ship(SharedReview):
         # Artifact exposure is checked again against the actual push target.
         mode = self.resolve_mode()
         if mode == "guest":
-            if not self.args.no_item and not local_work:
+            if not self.args.no_item:
                 body = body.replace(f"\n\n{sd_lib.WORK_TRAILER} sd:{self.args.item}\n", "")
                 self.save(**({"pending": {**self.state["pending"], "body": body}} if self.publishing
                              else {"body": body}))
@@ -3152,7 +3147,6 @@ class Ship(SharedReview):
         """
         sd_lib.import_sd_db()  # main() resolved it already; this keeps the gateway's order visible here
         from sd_db.errors import SdDbError
-        from sd_db.progress import deliver_work
         from sd_db.workflow import WorkflowError
         closed, failed = [], {}
         for number in self.co_delivered():
@@ -3160,13 +3154,7 @@ class Ship(SharedReview):
             try:
                 if row is None:
                     raise ValueError("the item no longer exists")
-                if row["kind"] != "work":
-                    self.close_task(commit, ref, number)
-                elif not self.delivered_at(commit, number):
-                    if row["status"] == "done":
-                        raise ValueError(f"item {number} is done without delivery evidence for {commit}; "
-                                         "reopen it, then run sd-ship reconcile")
-                    deliver_work(self.connection, number, commit, who="sd-ship", verification_root=self.root)
+                self.close_task(commit, ref, number)
                 closed.append(number)
             except (SdDbError, WorkflowError, sqlite3.Error, ValueError) as error:
                 failed[f"sd:{number}"] = str(error)
@@ -3178,30 +3166,23 @@ class Ship(SharedReview):
         return git(self.root, "merge-base", head, "FETCH_HEAD")
 
     def delivered_at(self, commit: str, number: int | None = None) -> bool:
-        """Whether the row (the claimed item by default) already records delivery at `commit`."""
-        from sd_db.progress import completion_record
+        """Whether the row (the claimed item by default) already records delivery at `commit`.
+
+        A task keeps no completion receipt. Its record is the move to done, and
+        only one that names this commit counts: a plain close says nothing
+        about the tree this merge landed.
+        """
         number = self.args.item if number is None else number
-        row = self.connection.execute("SELECT * FROM item WHERE id = ?", (number,)).fetchone()
-        if row is not None and row["kind"] != "work":
-            # A task keeps no completion receipt. Its record is the move to
-            # done, and only one that names this commit counts: a plain close
-            # says nothing about the tree this merge landed.
-            last = self.connection.execute(
-                "SELECT body FROM note WHERE item = ? AND kind = 'status_change' ORDER BY id DESC LIMIT 1",
-                (number,)).fetchone()
-            return row["status"] == "done" and last is not None and f"delivered at {commit} on " in last["body"]
-        record = completion_record(row) if row is not None else None
-        return record is not None and record.get("outcome") == "delivered" and record.get("commit") == commit
+        row = self.connection.execute("SELECT status FROM item WHERE id = ?", (number,)).fetchone()
+        if row is None:
+            return False
+        last = self.connection.execute(
+            "SELECT body FROM note WHERE item = ? AND kind = 'status_change' ORDER BY id DESC LIMIT 1",
+            (number,)).fetchone()
+        return row["status"] == "done" and last is not None and f"delivered at {commit} on " in last["body"]
 
     def record_delivery(self, commit: str, ref: str) -> None:
-        from sd_db.progress import deliver_work
-        # The tool that verified the merge is the actor, as sd_db's own
-        # ship transition names it.
-        if self.item["kind"] == "work":
-            deliver_work(self.connection, self.args.item, commit, who="sd-ship", verification_root=self.root,
-                         waived=self.waived())
-        else:
-            self.close_task(commit, ref, waived=self.waived())
+        self.close_task(commit, ref, waived=self.waived())
 
     def waived(self) -> list[dict]:
         """`{criterion, decision}` for each waived row of the stored claim (sd:3704)."""
@@ -3247,13 +3228,11 @@ class Ship(SharedReview):
                 self.store.save(self.connection, key, revision, {**receipt, "closing_paid": commit})
 
     def by_hand(self, commit: str) -> str:
-        """The hand close for a held delivery: `sd work deliver`'s, or a task's.
+        """The hand close for a held delivery: a task's, or a followup's.
 
         A followup takes no `--delivered-by` (sd:809), so its close states the
         delivery sentence as its reason; `delivered_at` reads either.
         """
-        if self.item["kind"] == "work":
-            return "deliver the item by hand"
         if self.item["kind"] == "task":
             return f"close it with `sd task status {self.args.item} done --delivered-by {commit}`"
         base = self.state["pull_request"]["base"]

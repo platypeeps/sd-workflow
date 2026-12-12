@@ -3,16 +3,14 @@
 Each row is one remote spelling and the outcome both consumers must reach:
 `github` with the repository it names, `other`, or `unknown`. Ownership is
 `ship.manual_merge_guard` for a registered `fixture/repo`; delivery is the
-verification clone's origin check in `progress._delivery_evidence` and the
 receipt repository `ship._github_repository` reads.
 """
 
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
 
-from sd_db import progress, ship
+from sd_db import ship
 from sd_db.database import connect
 from sd_db.migrate import initialise
 from sd_db.workflow import WorkflowError
@@ -91,36 +89,6 @@ class OwnershipReadsTheContract(unittest.TestCase):
 
 
 class DeliveryReadsTheContract(unittest.TestCase):
-    def origin_check(self, origin, registered):
-        """`_delivery_evidence` up to its origin check; the next git call ends the run."""
-        passed = WorkflowError("origin check passed")
-
-        def git(root, *args, input=None):
-            if args == ("remote", "get-url", "origin"):
-                return origin or ""
-            raise passed
-
-        with tempfile.TemporaryDirectory() as clone, patch.object(progress, "_git", git):
-            try:
-                progress._delivery_evidence({"id": 1, "repo": clone}, "0" * 40, verification_root=Path(clone),
-                                            registered_remote=registered)
-            except WorkflowError as error:
-                if error is passed:
-                    return True
-                self.assertIn("origin does not match", str(error))
-                return False
-        self.fail("delivery evidence returned without reading the remote")
-
-    def test_the_clone_origin_matches_the_registered_github_repository(self):
-        for case, remote, _outcome, repository in FORMS:
-            with self.subTest(case, remote=remote):
-                self.assertEqual(self.origin_check(remote, REGISTERED), repository == "fixture/repo")
-
-    def test_a_form_matches_itself_unless_its_identity_is_unknown(self):
-        for case, remote, outcome, _repository in FORMS:
-            with self.subTest(case, remote=remote):
-                self.assertEqual(self.origin_check(remote, remote), outcome != "unknown")
-
     def test_the_receipt_repository_is_read_only_from_github(self):
         for case, remote, outcome, repository in FORMS:
             with self.subTest(case, remote=remote):

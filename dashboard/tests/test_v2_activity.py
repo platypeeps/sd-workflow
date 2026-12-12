@@ -54,8 +54,8 @@ def stamp(iso):
 def seed(case):
     """A merge in the window and one before it, three builds, four journal records, on the fixture database."""
     repo = case.repo()
-    port = case.item("Port the page", kind="work", repo=repo)
-    old = case.item("An old slice", kind="work", repo=repo)
+    port = case.item("Port the page", kind="task", repo=repo)
+    old = case.item("An old slice", kind="task", repo=repo)
     note_merge(case.connection, port, {"pull_request": {"url": "https://github.com/example-org/system/pull/41"},
                                        "merge_commit": "1acdcf6" + "0" * 33, "reviewed_head": "b0d1e5" + "0" * 34,
                                        "review_selection": {"requested_provider": None, "reviewed_by": ["codex"]},
@@ -216,7 +216,7 @@ class TheDocument(ScreenCase):
         self.assertEqual(self.doc["review_unrecorded"], 0, "the old merge is outside the window; the phrase is no delivery")
 
     def deliver(self, number, evidence):
-        item = self.item(f"Slice {number}", kind="work", repo=self.repo())
+        item = self.item(f"Slice {number}", kind="task", repo=self.repo())
         note_merge(self.connection, item, {"pull_request": {"url": f"https://github.com/example-org/system/pull/{number}"},
                                            "merge_commit": f"{number:07d}" + "0" * 33, **evidence})
         self.connection.execute("UPDATE note SET timestamp = ? WHERE body LIKE ?", (INSIDE, f"Code delivery %/pull/{number} %"))
