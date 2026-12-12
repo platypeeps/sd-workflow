@@ -1,4 +1,4 @@
-"""The v2 Skills page (sd:2123).
+"""The v2 Intake page (sd:2123; renamed from Skills in sd:13303).
 
 What this slice promises: `/skills` answers under the shared policy and loads the reader and its script before `shell.js`,
 and the old screen is retired (sd:3402). `/api/skills` is the catalog the old screen read,
@@ -39,7 +39,7 @@ from test_v2_today import OSASCRIPT, Refused, run_js
 from test_workflow_actions import BrowserSession
 
 V2 = Path(v2.__file__).resolve().parent
-PAGE_JS = (V2 / "static" / "skills.js").read_text(encoding="utf-8")
+PAGE_JS = (V2 / "static" / "intake.js").read_text(encoding="utf-8")
 COMMANDS_JS = (V2 / "static" / "commands.js").read_text(encoding="utf-8")
 MARKUP_JS = (V2 / "static" / "markup.js").read_text(encoding="utf-8")
 
@@ -184,18 +184,21 @@ class ThePage(Pack, BrowserSession):
         self.make_pack()
 
     def test_the_route_answers_under_the_shared_policy(self):
-        status, headers, body = self.request("/skills")
+        status, headers, body = self.request("/intake")
         self.assertEqual(status, 200)
         self.assertEqual(headers["Content-Security-Policy"], server.CSP)
-        self.assertIn("<title>Skills · system</title>", body)
+        self.assertIn("<title>Intake · system</title>", body)
         self.assertEqual(Refused(body).found, [])
         scripts = re.findall(r'<script src="/ui/([^"?]+)', body)
-        self.assertEqual(scripts, ["theme.js", "markup.js", "annunciator-strip.js", "icons.js", "sections.js", "read.js", "commands.js", "skills.js", "skills-usage.js", "shell.js"])
+        self.assertEqual(scripts, ["theme.js", "markup.js", "annunciator-strip.js", "icons.js", "sections.js", "read.js", "commands.js", "intake.js", "skills-usage.js", "shell.js"])
         for path in re.findall(r'(?:src|href)="(/ui/[^"]+)"', body):
             self.assertEqual(self.request(path)[0], 200, path)
 
     def test_the_rail_opens_the_new_page_and_the_old_one_is_retired(self):
-        self.assertEqual(v2.SECTIONS.get("Skills"), "/skills")
+        self.assertEqual(v2.SECTIONS.get("Intake"), "/intake")
+        # sd:13303: the rename keeps nothing of the old name: no Skills entry and no /skills route.
+        self.assertNotIn("Skills", v2.SECTIONS)
+        self.assertEqual(self.request("/skills")[0], 404)
         # sd:3402 retired the classic screen; `test_classic_retired` holds the 404.
         self.assertEqual(self.request("/classic/skills")[0], 404)
 
@@ -429,10 +432,13 @@ class TheIntakeRoute(StubSd):
 REPO = "https://github.com/example/skills"
 #: What `sd skill intake --tracked --json` prints (pack bin/sd_skill_intake.py `tracked`): one tracked repository.
 OTHER = "https://github.com/example/other"
+WATCHED = "https://github.com/example/framework"
 TRACKED = {"key": "skills.intake_repos", "seeded": False,
            "untracked": [{"url": OTHER, "skills": [{"name": "sd-other", "scope": "user", "url": f"{OTHER}/tree/main/sd-other", "commit": "d" * 40}]}],
            "repos": [{"url": REPO, "scope": "pack", "refreshed": "2026-10-20T15:00:00Z", "result": "1 new, 1 changed",
-                      "skills": [{"name": "sd-example", "scope": "pack", "url": URL, "commit": "a" * 40}]}]}
+                      "skills": [{"name": "sd-example", "scope": "pack", "url": URL, "commit": "a" * 40}]}],
+           "watched": [{"url": WATCHED, "kind": "watch", "scope": None, "refreshed": "2026-10-20T16:00:00Z",
+                        "result": "3 commits, 1 tag, 2 docs", "pin": "e" * 40, "item": 42}]}
 #: What `sd skill intake --refresh URL --json` prints (`refresh`): one report per skill, each with its revision.
 REFRESHED = {"url": REPO, "branch": "main", "commit": "c" * 40, "result": "1 changed, 1 unchanged, 1 failed", "recorded": True,
              "unrecorded": "", "refreshed": "2026-10-20T16:00:00Z", "recovered": [], "counts": {"changed": 1, "unchanged": 1, "failed": 1},
@@ -962,6 +968,122 @@ R.err = ELS['ad-err'].textContent;""")
         self.assertEqual(out["R"]["tally"], "")
         self.assertIn(f"<h2>{REPO}</h2>", out["R"]["details"], "the view did not open on its first repository")
 
+    WATCHED_VIEW = "document.dispatchEvent(new CustomEvent('shell:view', { detail: { id: 'watched', first: true, api: '/api/skills/intake/repos' } })); await flush();"
+
+    def test_the_watched_view_lists_each_watch_entry_with_its_pin_item_and_last_refresh(self):
+        out = self.run_page(self.WATCHED_VIEW + " R.rows = ELS['watched-rows'].html; R.skills = ELS['intake-rows'].html;", answer=self.views())
+        self.assertEqual(out["gets"], ["/api/skills", "/api/skills/intake/repos"])
+        for shown in (WATCHED, "e" * 12, "#42", "3 commits, 1 tag, 2 docs"):
+            self.assertIn(shown, out["R"]["rows"])
+        self.assertNotIn("e" * 13, out["R"]["rows"])
+        # A watch entry is no skill source: Sources never lists it.
+        self.assertNotIn(WATCHED, out["R"]["skills"])
+
+    def test_the_watched_view_says_none_is_watched_and_a_failed_read_is_not_an_empty_one(self):
+        fresh = dict(TRACKED, watched=[{"url": WATCHED, "kind": "watch", "scope": None, "refreshed": None, "result": None, "pin": None, "item": None}])
+        out = self.run_page(self.WATCHED_VIEW + " R.rows = ELS['watched-rows'].html;", answer=self.views(fresh))
+        self.assertIn("not pinned", out["R"]["rows"])
+        self.assertIn("never", out["R"]["rows"])
+        out = self.run_page(self.WATCHED_VIEW + " R.rows = ELS['watched-rows'].html;", answer=self.views(dict(TRACKED, watched=[])))
+        self.assertIn("No repository is watched.", out["R"]["rows"])
+        answer = "(path) => path === '/api/skills' ? [200, DOC] : [503, { error: 'The tracked repositories were not read: database is locked' }]"
+        out = self.run_page(self.WATCHED_VIEW + " R.rows = ELS['watched-rows'].html;", answer=answer)
+        self.assertIn("Not read: The tracked repositories were not read: database is locked", out["R"]["rows"])
+
+    # Review of sd:13303: a mobile row lays its cells out by grid area, so two cells of one row in one area overlap.
+    def test_no_two_cells_of_a_drawn_row_share_a_mobile_grid_area(self):
+        css = (V2 / "static" / "intake.css").read_text(encoding="utf-8")
+        mobile = css[css.index("@media (max-width: 699px)"):]
+        mobile = mobile[:mobile.index("\n}\n")]
+        area = dict(re.findall(r"\.ledger \.([a-z]+) \{ grid-area: ([a-z]+);", mobile))
+        stacked = "td.avail ~ td.avail { grid-area: auto; grid-column: 2 / -1; }" in mobile
+        out = self.run_page(self.WATCHED_VIEW + " R.watched = ELS['watched-rows'].html; R.sources = ELS['intake-rows'].html;", answer=self.views())
+        for table in ("watched", "sources"):
+            with self.subTest(table=table):
+                found = re.search(r"<tr[^>]*>(.*?)</tr>", out["R"][table], re.S)
+                assert found is not None, f"{table} drew no row"
+                row = found.group(1)
+                cells = re.findall(r'<td class="([a-z]+)', row)
+                areas = [area.get(c, c) for i, c in enumerate(cells) if not (stacked and c == "avail" and "avail" in cells[:i])]
+                self.assertEqual(len(areas), len(set(areas)), f"{table} cells {cells} share a mobile grid area")
+
+    # Lane review of sd:13303: on Watched both the catalog's and the tracked list's readers selected a row, so the read that
+    # settled last wrote Details, the selection and ?row=. Watched rows are read only: no reader selects there.
+    def test_no_read_on_the_watched_view_changes_details_or_the_selection(self):
+        spy = "OUT.sel = []; C.select = id => OUT.sel.push(id);"
+        again = "await window.PAGE_AGAIN.run(); await flush();"
+        cases = {"catalog read first": ("", f"R.d0 = ELS.details.html; {spy} {self.WATCHED_VIEW} {again}"),
+                 "watched shown first": (f"{spy} window.shell.view = {{ current: () => 'watched', count() {{}} }};",
+                                         f"R.d0 = ELS.details.html; {again} {self.WATCHED_VIEW}")}
+        for name, (before, body) in cases.items():
+            with self.subTest(order=name):
+                out = self.run_page(f"{body} R.d1 = ELS.details.html; R.sel = OUT.sel;", answer=self.views(), before=before)
+                self.assertIn("/api/skills/intake/repos", out["gets"])
+                self.assertEqual(out["R"]["sel"], [], "a read on Watched selected a row")
+                self.assertEqual(out["R"]["d1"], out["R"]["d0"], "a read on Watched redrew Details")
+
+    # The same class on the other views: Read again settles both readers, and only the shown view's reader selects.
+    def test_read_again_on_sources_or_skills_selects_only_that_views_rows(self):
+        show = "document.dispatchEvent(new CustomEvent('shell:view', { detail: { id: '%s', first: false, api: '' } })); await flush();"
+        again = "await window.PAGE_AGAIN.run(); await flush();"
+        spy = "OUT.sel = []; C.select = id => OUT.sel.push(id);"
+        for view, kind in (("intake", r"^repo:"), ("catalog", r"^sd-")):
+            with self.subTest(view=view):
+                # Watched first, so both readers exist before the view under test is shown.
+                out = self.run_page(f"{self.WATCHED_VIEW} {show % view} {spy} {again} R.sel = OUT.sel;", answer=self.views())
+                self.assertTrue(out["R"]["sel"], "Read again selected nothing")
+                for picked in out["R"]["sel"]:
+                    self.assertRegex(picked, kind, f"a read on {view} selected another view's row")
+
+    # Review of sd:13303: a read that failed while its reader was inactive (on Watched) left the next view it serves
+    # unread: that view's first showing reads it again and selects its first row.
+    def test_a_read_failed_on_watched_is_read_again_by_the_next_view_it_serves(self):
+        show = "document.dispatchEvent(new CustomEvent('shell:view', { detail: { id: '%s', first: false, api: '' } })); await flush();"
+        flaky = ("(() => {{ let n = 0; const ok = {views}; return (path, body) => path === '{path}' && n++ === 0"
+                 " ? [503, {{ error: 'database is locked' }}] : ok(path, body); }})()")
+        cases = (("intake", "/api/skills/intake/repos", "", f"<h2>{REPO}</h2>"),
+                 ("catalog", "/api/skills", "window.shell.view = { current: () => 'watched', count() {} };", "<h2>sd-"))
+        for view, path, before, shown in cases:
+            with self.subTest(view=view):
+                answer = flaky.format(views=self.views(), path=path)
+                out = self.run_page(f"{self.WATCHED_VIEW} {show % view} R.details = ELS.details.html;", answer=answer, before=before)
+                self.assertEqual(out["gets"].count(path), 2, f"{view} did not read its list again")
+                self.assertIn(shown, out["R"]["details"])
+
+    # Lane review of sd:13303 at 4be90b19f: Watched read the list again with the selected repository gone, and the
+    # return to Sources kept that repository in Details. Sources checks its selection against the list it now holds.
+    def test_sources_drops_a_selected_repository_a_watched_read_removed(self):
+        show = "document.dispatchEvent(new CustomEvent('shell:view', { detail: { id: '%s', first: false, api: '' } })); await flush();"
+        gone = ("(() => {{ let n = 0; const ok = {views}; return (path, body) => path === '/api/skills/intake/repos' && n++ > 0"
+                " ? [200, {{ repos: [], untracked: [] }}] : ok(path, body); }})()")
+        out = self.run_page(f"{show % 'intake'} R.d0 = ELS.details.html; {self.WATCHED_VIEW} {show % 'intake'}"
+                            " R.d1 = ELS.details.html;", answer=gone.format(views=self.views()))
+        self.assertIn(REPO, out["R"]["d0"], "Sources did not select its repository first")
+        self.assertNotIn(REPO, out["R"]["d1"], "Details kept a repository the list no longer holds")
+
+    # Lane review of sd:13303 at 84d247d07, class: a view switch that finds no row to select clears the shell's
+    # selection too, or Enter, Capture and the palette act on a row no longer shown.
+    def test_a_view_switch_with_no_row_clears_the_shell_selection(self):
+        show = "document.dispatchEvent(new CustomEvent('shell:view', { detail: { id: '%s', first: false, api: '' } })); await flush();"
+        empty = ("(() => {{ const ok = {views}; return (path, body) => path === '/api/skills/intake/repos'"
+                 " ? [200, {{ repos: [], untracked: [] }}] : ok(path, body); }})()")
+        spy = "OUT.sel = []; const real = C.select; C.select = id => { OUT.sel.push(id); return real(id); };"
+        out = self.run_page(f"{spy} {self.WATCHED_VIEW} {show % 'intake'} R.sel = OUT.sel; R.d = ELS.details.html;",
+                            answer=empty.format(views=self.views()))
+        self.assertTrue(out["R"]["sel"], "the switch never touched the shell selection")
+        self.assertIsNone(out["R"]["sel"][-1], "the shell still holds a row Sources does not show")
+        self.assertIn("nothing is selected", out["R"]["d"])
+
+    # Review of sd:13303: a CLI refresh changes the list; Read again and a second showing of Watched read it again.
+    def test_read_again_and_a_second_showing_of_watched_read_the_tracked_list_again(self):
+        reads = "R.reads.push(OUT.gets.filter(p => p === '/api/skills/intake/repos').length);"
+        again = "await window.PAGE_AGAIN.run(); await flush();"
+        show = "document.dispatchEvent(new CustomEvent('shell:view', { detail: { id: '%s', first: false, api: '/api/skills/intake/repos' } })); await flush();"
+        out = self.run_page(f"R.reads = []; {again} {reads} {self.WATCHED_VIEW} {reads} {again} {reads} {show % 'catalog'} {show % 'watched'} {reads}",
+                            answer=self.views())
+        # Read again leaves a list never shown alone; once shown, Read again and each showing of Watched read it again.
+        self.assertEqual(out["R"]["reads"], [0, 1, 2, 3])
+
     def test_a_view_the_shell_showed_before_the_page_listened_still_reads_its_list(self):
         # The shell listens for DOMContentLoaded on document and the page on window, so its first shell:view came first and
         # the view stayed unread in the browser check: the page asks shell.view at start.
@@ -1155,17 +1277,22 @@ class TheUsage(Pack, ScreenCase):
         _, route = v2.api("/api/skills/usage")
         self.assertEqual(route.read(Read(connection=self.connection, now=NOW, path="/api/skills/usage")), usage)
 
-    def test_the_views_are_catalog_intake_and_usage_and_metrics_has_no_skills_view(self):
+    def test_the_views_are_skills_sources_watched_and_usage_and_metrics_has_no_skills_view(self):
         views = lambda js: re.findall(r"id: '([a-z]+)'", re.search(r"window\.PAGE_VIEWS = (\[.*?\]);", js, re.S).group(1))  # noqa: E731
-        self.assertEqual(views(PAGE_JS), ["catalog", "intake", "usage"])
-        self.assertIn('<section id="view-usage"', (V2 / "skills.html").read_text(encoding="utf-8"))
+        self.assertEqual(views(PAGE_JS), ["catalog", "intake", "watched", "usage"])
+        self.assertEqual(re.findall(r"label: '([A-Za-z]+)'", PAGE_JS.split("window.PAGE_VIEWS = ", 1)[1].split("];", 1)[0]),
+                         ["Skills", "Sources", "Watched", "Usage"])
+        page = (V2 / "intake.html").read_text(encoding="utf-8")
+        for section in ("view-usage", "view-watched"):
+            self.assertIn(f'<section id="{section}"', page)
+        self.assertFalse((V2 / "skills.html").exists())
         self.assertEqual(views(METRICS_JS), ["spend", "flow", "review", "cost"])  # sd:11196
         self.assertNotIn("view-skills", (V2 / "metrics.html").read_text(encoding="utf-8"))
         self.assertNotIn("skills", metrics_screen.document(self.connection, now=NOW))
 
     def test_an_old_metrics_skills_address_opens_usage_with_its_query(self):
         self.assertEqual(moved(METRICS_JS, path="/metrics", search="?row=sd-used", hash="#view=skills"),
-                         [["replace", "/skills?row=sd-used#view=usage"]])
+                         [["replace", "/intake?row=sd-used#view=usage"]])
         # sd:11196: a former panel's address opens the group that holds it; a group's own stays.
         self.assertEqual(moved(METRICS_JS, path="/metrics", hash="#view=ci"), [["replace", "#view=flow"]])
         self.assertEqual(moved(METRICS_JS, path="/metrics", hash="#view=flow"), [])
@@ -1182,13 +1309,13 @@ document.addEventListener = (t, f) => { listeners[t] = f; };
         drawn = run_js(self, script)
         out = dict(drawn[:2])
         self.assertIn("2026-09-21", out["su-weeks"])
-        self.assertIn('<a href="/skills?row=sd-used#view=catalog">sd-used</a>', out["su-top"])
+        self.assertIn('<a href="/intake?row=sd-used#view=catalog">sd-used</a>', out["su-top"])
         # A read that failed is a row naming it, never an empty list.
         self.assertIn("Skill use could not be read: database is locked.", dict(drawn[2:])["su-weeks"])
 
 
 class TheRegistration(Registers, unittest.TestCase):
-    page, section, route, api = "skills", "Skills", "/skills", ("/api/skills", "/api/skills/intake", "/api/skills/intake/repos",
+    page, section, route, api = "intake", "Intake", "/intake", ("/api/skills", "/api/skills/intake", "/api/skills/intake/repos",
                                                                "/api/skills/intake/tracking", "/api/skills/usage")
 
 

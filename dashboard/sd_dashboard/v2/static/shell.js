@@ -72,14 +72,14 @@
     ['Knowledge', [['Documents', 'file-text', 'd'], ['Notes', 'notebook-pen', 'n'], ['Watches', 'eye', 'y'], ['Studio', 'mic', 'z'], ['Designs', 'palette', 'x']]],
     // Operator 2026-11-20: realm places first (places:start below), then Home; HOA last.
     ['Places',    [['Home', 'house', 'o'], ['HOA', 'droplets', 'h']]],
-    ['Fleet',     [['Skills', 'sparkles', 's'], ['Metrics', 'chart-no-axes-column', 'm'], ['Management', 'sun-moon', 'g'], ['Health', 'heart-pulse', 'e'], ['Activity', 'activity', 'a'], ['Reports', 'clipboard-list', 'p'], ['Settings', 'settings', 'v'], ['Help', 'circle-help', 'f']]],
+    ['Fleet',     [['Intake', 'sparkles', 's'], ['Metrics', 'chart-no-axes-column', 'm'], ['Management', 'sun-moon', 'g'], ['Health', 'heart-pulse', 'e'], ['Activity', 'activity', 'a'], ['Reports', 'clipboard-list', 'p'], ['Settings', 'settings', 'v'], ['Help', 'circle-help', 'f']]],
   ];
   // sd:11305: the three GitHub-fed sections overlap by name, so each rail link says its scope in one line.
   const SCOPE = { GitHub: 'Pull requests, Dependabot alerts and branch protection in your repos',
     Issues: 'Jira and GitHub issues assigned to you, filed by you or watched',
     Contributions: 'Pull requests and issues you opened, by who acts next' };
   // build: a page that is built sets window.SHELL_PAGES; a section missing from it shows as not built yet.
-  const PAGES = window.SHELL_PAGES || { Today: 'today.html', Briefs: 'briefs.html', Tasks: 'tasks.html', Research: 'research.html', Documents: 'documents.html', HOA: 'hoa.html', Home: 'home.html', Skills: 'skills.html', Metrics: 'metrics.html', Activity: 'activity.html', Reports: 'reports.html', Writing: 'writing.html', Notes: 'notes.html', Contributions: 'contributions.html', Health: 'health.html', Management: 'management.html', Designs: 'designs.html', Watches: 'watches.html', Studio: 'studio.html', Help: 'help.html' };
+  const PAGES = window.SHELL_PAGES || { Today: 'today.html', Briefs: 'briefs.html', Tasks: 'tasks.html', Research: 'research.html', Documents: 'documents.html', HOA: 'hoa.html', Home: 'home.html', Intake: 'intake.html', Metrics: 'metrics.html', Activity: 'activity.html', Reports: 'reports.html', Writing: 'writing.html', Notes: 'notes.html', Contributions: 'contributions.html', Health: 'health.html', Management: 'management.html', Designs: 'designs.html', Watches: 'watches.html', Studio: 'studio.html', Help: 'help.html' };
   // places:start
   // sd:5663: a realm with a report family of its own id is a place (SHELL_REALMS place, the family's icon, from
   // /ui/sections.js). It joins Places with no g key, at /places?realm=<id>. A label a section holds, or one with a quote or a

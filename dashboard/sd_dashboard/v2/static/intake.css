@@ -90,6 +90,8 @@
   .ledger thead { display: none; }
   .ledger tbody tr { display: grid; grid-template-columns: 1.5rem minmax(0, 1fr) auto; grid-template-areas: "g name act" ". avail use"; padding: var(--space-xs) 0; border-bottom: var(--rule-hair) solid var(--color-rule-2); }
   .ledger td { height: auto; border: 0; padding: 0 var(--space-2xs); }
+  /* Review of sd:13303: a later .avail cell (Sources' last refresh; Watched's item and refresh) takes a row of its own. */
+  .ledger td.avail ~ td.avail { grid-area: auto; grid-column: 2 / -1; }
   .ledger .g { grid-area: g; width: auto; } .ledger .name { grid-area: name; } .ledger .avail { grid-area: avail; padding-top: var(--space-2xs); white-space: normal; } .ledger .use { grid-area: use; padding-top: var(--space-2xs); } .ledger .act { grid-area: act; width: auto; }
   .ledger tbody tr[aria-selected="true"] { background: var(--color-accent-bg); box-shadow: inset var(--rule-lamp) 0 0 var(--color-accent); }
   .ledger tbody tr[aria-selected="true"] td { background: transparent; box-shadow: none; }

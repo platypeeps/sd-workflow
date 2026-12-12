@@ -1453,6 +1453,10 @@ class Ship(SharedReview):
                           next_action="Remove the rule, or give the fork's remote one push URL no rule rewrites, "
                                       "then prepare again.")
 
+    def push_urls(self, name: str) -> list[str]:
+        """Every push URL of the remote `name`, as git pushes to each."""
+        return git(self.root, "remote", "get-url", "--push", "--all", name).split()
+
     def fork_remote(self) -> tuple[str, str]:
         """The push URL and repository of the one remote that is a fork of this one the token may push to.
 
@@ -1460,7 +1464,7 @@ class Ship(SharedReview):
         """
         found, unread = [], []
         for name in git(self.root, "remote").split():
-            urls = git(self.root, "remote", "get-url", "--push", "--all", name).split()
+            urls = self.push_urls(name)
             try:
                 named = slug(urls[0]) if len(urls) == 1 else ""
             except Refusal:  # not a github.com repository
@@ -4037,7 +4041,8 @@ class Ship(SharedReview):
                            remote_state=pull.get("state"), receipt=self.receipt_view())
 
     def drop_closed(self) -> bool:
-        """Drop an idle old-shape item receipt once every pull request from its branch is closed for good (sd:12323).
+        """Drop an idle old-shape item receipt once every pull request from its branch is closed for good (sd:12323),
+        or none exists: one with a pass and no pull request (sd:13020).
 
         Clean break 2 deletes the readers such a receipt needs. Reconcile
         runs this under the ship lock on its writer; observe stays read-only
@@ -4060,13 +4065,15 @@ class Ship(SharedReview):
                 or self.state.get("train_commit")):
             return False
         reference = self.state.get("pull_request") or self.state.get("opened_pull_request")
-        if not reference or not self.key.startswith("ship:") or not self.store.old_shape(self.state):
+        if not self.key.startswith("ship:") or not self.store.old_shape(self.state):
             return False
         cutoff = datetime.now(timezone.utc) - retention.STALE_KEY_AGE
 
         def gone(pull: object) -> bool:
+            # Only an explicit null `merged_at` reads unmerged: a row missing the field may be a merge whose
+            # receipt is the only record of its review (lane review of sd:13020).
             if not isinstance(pull, dict) or pull.get("state") != "closed" or pull.get("merged") \
-                    or pull.get("merged_at") is not None:
+                    or "merged_at" not in pull or pull["merged_at"] is not None:
                 return False
             closed_at = pull.get("closed_at")
             try:
@@ -4075,14 +4082,53 @@ class Ship(SharedReview):
                 return False
             return closed is not None and closed.tzinfo is not None and closed < cutoff
 
-        pull = self.api.pull(reference["number"])
-        if str(pull.get("html_url", "")).lower() != reference["url"] or not gone(pull):
+        # No reference: a prepare saved a pass, then its push or create failed (sd:13020). The branch's
+        # list below still finds a pull request a create opened before it could record one.
+        if reference:
+            pull = self.api.pull(reference["number"])
+            if str(pull.get("html_url", "")).lower() != reference["url"] or not gone(pull):
+                return False
+        elif any(self.state.get(flag) is True for flag in retention.DIRECTION_KEYS):
+            # An explicit Copilot choice keeps an unsent receipt, as the nightly prune does: a retried prepare
+            # reads it. One with a pull request closed past the cutoff goes like any other (lane review).
+            return False
+        elif self.state.get("create_dispatched"):
+            # A create went out and recorded nothing: the marker is what refuses a retry that would open a
+            # replacement for the pull request someone closed at this head (review of build/sd-3369, round 4).
+            return False
+        elif retention.item_open(self.connection, self.args.item):
+            # Its title, body and delivery are what a retried prepare reads, so it waits for its item to be
+            # done, as the nightly prune keeps an unsent receipt (review of build/sd-3369, round 4).
             return False
         # Every state, not only open: a replacement closed this month can still reopen (triage 2026-12-07).
-        pulls = self.api.pages(f"{self.api.prefix}/pulls?state=all&head={quote_branch(self.repository, self.branch)}")
+        owners = self.head_owners()
+        if owners is None:
+            return False
+        pulls = [pull for owner in owners for pull in self.api.pages(
+            f"{self.api.prefix}/pulls?state=all&head={quote_branch(owner, self.branch)}")]
         if not all(gone(other) for other in pulls):
             return False
         return self.store.drop_idle(self.connection, self.key, self.revision, before=cutoff.isoformat(timespec="seconds"))
+
+    def head_owners(self) -> list[str] | None:
+        """Every owner the branch's pull requests may have opened from, or None when the policy's fork cannot
+        be read (review of build/sd-3369, rounds 1 and 2).
+
+        They open from this repository's owner, or under `contribution.via: fork` from the fork's. The
+        policy read now is not the one in force when they opened, so every candidate is named: this
+        repository's, the policy's fork and each GitHub remote's.
+        """
+        try:
+            heads = {self.repository, self.head_repo()[1]}
+        except Refusal:
+            return None
+        for name in git(self.root, "remote").split():
+            for url in self.push_urls(name):
+                try:
+                    heads.add(slug(url))
+                except Refusal:  # not a github.com repository
+                    continue
+        return sorted({head.split("/")[0] for head in heads if head})
 
     def observe_command(self) -> str:
         """The command that prints this identity's ship receipt."""

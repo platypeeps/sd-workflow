@@ -1,4 +1,4 @@
-// Skills (sd:2123): the design source's products/system/designs/pages/skills.js at 2729265, ported. Each change from the
+// Intake (sd:2123; Skills until sd:13303): the design source's products/system/designs/pages/skills.js at 2729265, ported. Each change from the
 // reference is marked "build:". The rows are /api/skills (skills_screen.document): the catalog the old screen renders, each
 // skill's use in the last three Monday-start weeks, and the use records no catalog skill explains; never sample data.
 // Try, Review, Promote and Demote ask first and post the routes the old screen posts: no verb ends a trial early, and a
@@ -18,8 +18,10 @@
 const { html, put, plural, cells } = window.markup;
 // The views, for the shell's view switch: the catalog, then the tracked repositories and skill use (sd:5881,
 // skills-usage.js), each read the first time its view opens.
-window.PAGE_VIEWS = [{ id: 'catalog', label: 'Catalog' }, { id: 'intake', label: 'Intake', api: '/api/skills/intake/repos' },
-  { id: 'usage', label: 'Usage', api: '/api/skills/usage' }];
+// sd:13303: the page is Intake; its Skills view is the catalog, Sources the tracked skill repositories, and Watched the
+// watch entries `sd skill intake --tracked` lists apart (sd:13232), read by the same reader as Sources.
+window.PAGE_VIEWS = [{ id: 'catalog', label: 'Skills' }, { id: 'intake', label: 'Sources', api: '/api/skills/intake/repos' },
+  { id: 'watched', label: 'Watched', api: '/api/skills/intake/repos' }, { id: 'usage', label: 'Usage', api: '/api/skills/usage' }];
 // Palette "This page" group and the key sheet. shell.js reads both at start, so they are set before the shell runs.
 window.PAGE_KEYS = [['/', 'Filter, run or adopt a skill'], ['→', 'In the field: the next reading (filter, run, adopt)']];
 window.PAGE_COMMANDS = [
@@ -242,7 +244,8 @@ const shq = window.shell.shq; // every value in a line the operator copies is si
   const KEEP = id => id === 'hygiene' || id === 'surfaces' || id === 'adopt';
   // The reader found no row to select, or a filter hides them all.
   function nothing() {
-    selected = null; mark();
+    // No row is shown as selected, so the shell holds none either (lane review of sd:13303).
+    selected = null; C.select(null); mark();
     put(details, html`<p class="why">${DOC ? (S.length ? 'No skill matches the filter, so nothing is selected. Clear filters to see every skill.' : 'The catalog lists no skill, so nothing is selected.')
       : 'The skills were not read, so nothing is selected. Reload retries it.'}</p>`);
   }
@@ -456,6 +459,18 @@ const shq = window.shell.shq; // every value in a line the operator copies is si
     document.getElementById('intake-tally').textContent = REPOS?.seeded ? 'From the installed skills, not yet saved' : '';
     put(document.getElementById('intake-foot'), REPOS ? html`The list is the <code>${REPOS.key}</code> setting; until it is first changed, it is read from the installed skills: their Provenance, the <code>skills</code> lock file and linked GitHub checkouts. Remove keeps the installed skills.` : html``);
     window.shell.view?.count('intake', REPOS ? rows.length : null);
+    drawWatched();
+  }
+  // Watched (sd:13303): each watch entry with its pin, its item and its last refresh; read only, the CLI changes them.
+  function drawWatched() {
+    const rows = REPOS?.watched || [];
+    put(document.getElementById('watched-rows'), html`${rows.length ? rows.map(w => html`<tr>
+      <td class="name">${w.url}</td>
+      <td class="avail">${w.pin ? w.pin.slice(0, 12) : 'not pinned'}</td>
+      <td class="avail">${w.item != null ? html`<a href="${window.shell.itemHref(w.item)}">#${w.item}</a>` : 'none yet'}</td>
+      <td class="avail">${w.refreshed ? html`${when(w.refreshed)} · ${w.result}` : 'never'}</td></tr>`)
+      : html`<tr class="lane"><td colspan="4">${REPOS ? 'No repository is watched.' : REPO_FAILED ? `Not read: ${REPO_FAILED}` : 'Not read yet.'}</td></tr>`}`);
+    window.shell.view?.count('watched', REPOS ? rows.length : null);
   }
   const markRepos = () => repoRows.querySelectorAll('tr[data-id]').forEach(tr => tr.setAttribute('aria-selected', String(tr.dataset.id === selected)));
   function showRepo(id) {
@@ -576,7 +591,7 @@ const shq = window.shell.shq; // every value in a line the operator copies is si
     current: () => selected,
     first: () => REPOS?.repos[0] ? `repo:${REPOS.repos[0].url}` : REPOS?.untracked[0] ? `source:${REPOS.untracked[0].url}` : null,
     select: (id, opened) => (id === 'track' || /^(repo|source):/.test(id) ? select(id, opened) : null),
-    unselect: () => { selected = null; markRepos(); put(details, html`<p class="why">${REPOS ? 'No repository is tracked, so nothing is selected. Track a repository adds one.' : 'The tracked repositories were not read, so nothing is selected. Reload retries it.'}</p>`); },
+    unselect: () => { selected = null; C.select(null); markRepos(); put(details, html`<p class="why">${REPOS ? 'No repository is tracked, so nothing is selected. Track a repository adds one.' : 'The tracked repositories were not read, so nothing is selected. Reload retries it.'}</p>`); },
   });
   // The catalog's selection and the Intake view's are one: a view opens on its own first row, or keeps the one it had.
   // The list is read the first time the view opens. The shell's first shell:view can fire before this listener (it listens
@@ -584,10 +599,20 @@ const shq = window.shell.shq; // every value in a line the operator copies is si
   function onView(id) {
     VIEW = id;
     if (input.value) sayAs();
-    if (VIEW === 'intake') {
+    // A CLI refresh or track changes the list with no write here, so each showing of Watched reads it again.
+    if (VIEW === 'watched') { if (!repoReader) { repoReader = window.shell.read(repoSpec()); repoReader.load(); } else repoReader.load(); }
+    else if (VIEW === 'intake') {
+      // A read that failed on Watched, where this reader selects nothing, is read again here (review of sd:13303).
       if (!repoReader) { repoReader = window.shell.read(repoSpec()); repoReader.load(); }
-      else if (REPOS && !/^(repo|source):|^track$/.test(selected || '')) { const f = repoSpec().first(); if (f) select(f, false); }
-    } else if (DOC && !(byName[selected] || KEEP(selected))) { const f = visible()[0]?.name; if (f) select(f, false); }
+      else if (REPO_FAILED) repoReader.load();
+      // Watched may have read the list again with the selected repository gone (lane review of sd:13303): a selection
+      // this list no longer holds goes to the first row, or Details says nothing is selected.
+      else if (REPOS && !(selected === 'track' || REPOS.repos.some(r => selected === `repo:${r.url}`)
+                          || REPOS.untracked.some(r => selected === `source:${r.url}`))) {
+        const f = repoSpec().first(); if (f) select(f, false); else repoSpec().unselect();
+      }
+    } else if (!DOC && FAILED) load(); // the same for the catalog's
+    else if (DOC && !(byName[selected] || KEEP(selected))) { const f = visible()[0]?.name; if (f) select(f, false); else nothing(); }
   }
   document.addEventListener('shell:view', e => onView(e.detail.id));
   document.getElementById('annunciator').addEventListener('click', e => {
@@ -710,8 +735,9 @@ const shq = window.shell.shq; // every value in a line the operator copies is si
   if (u.get('q')) { input.value = u.get('q'); q = u.get('q').toLowerCase(); window.shell.filter(q); }
   const reading = window.shell.read({
     source: '/api/skills', what: 'the skills', adopt, clear, draw,
-    // The catalog's reads leave the Intake view's selection alone (read.js, active).
-    active: () => VIEW !== 'intake',
+    // The catalog's reads leave the Intake view's selection alone (read.js, active). Watched rows are read only, so no
+    // reader selects there: two active readers raced Details and ?row= (lane review of sd:13303).
+    active: () => VIEW !== 'intake' && VIEW !== 'watched',
     current: () => selected,
     first: () => visible()[0]?.name ?? null,
     // A ?row= the filter hides goes to the first shown row, as a filter change does; the panels are kept.
@@ -719,8 +745,9 @@ const shq = window.shell.shq; // every value in a line the operator copies is si
     unselect: nothing,
   });
   const load = () => reading.load(), reread = () => reading.reread();
-  // Read again (sd:5638): the shell's head button reads the skills again, and Usage once shown (sd:5964).
-  window.PAGE_AGAIN = { title: 'Read the skills and the tracked repositories again', run: () => Promise.all([load(), window.skillsUsage?.again()]) };
+  // Read again (sd:5638): the shell's head button reads the skills again, Usage once shown (sd:5964), and the tracked list
+  // once Sources or Watched read it (review of sd:13303: a CLI refresh left it stale).
+  window.PAGE_AGAIN = { title: 'Read the skills and the tracked repositories again', run: () => Promise.all([load(), window.skillsUsage?.again(), repoReader?.load()]) };
   registerCommands();
   if (window.shell.view?.current()) onView(window.shell.view.current());
   load();

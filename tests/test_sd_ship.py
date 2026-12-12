@@ -184,6 +184,8 @@ class ShipDouble(GitHubDouble):
         return {"number": pull.number, "title": pull.title, "body": pull.body, "user": {"login": pull.author},
                 "state": "closed" if pull.state == "MERGED" else pull.state.lower(),
                 "merged": pull.state == "MERGED", "draft": pull.draft, "closed_at": getattr(pull, "closed_at", None),
+                # GitHub's pull rows always carry merged_at: null until a merge (lane review of sd:13020).
+                "merged_at": (getattr(pull, "closed_at", None) or "2026-01-01T00:00:00Z") if pull.state == "MERGED" else None,
                 "html_url": f"https://github.com/{self.remote.slug}/pull/{pull.number}",
                 "head": {"ref": pull.head, "sha": head,
                          "repo": {"full_name": getattr(pull, "head_repo", self.remote.slug)}},
@@ -5902,6 +5904,129 @@ roles:
         self.assertIn("sd-ship prepare", dropped["workflow"]["next_action"], "a drop names the way back")
         self.assertEqual(self.connection.execute("SELECT COUNT(*) FROM state WHERE key = ?", (key,)).fetchone()[0], 0)
         self.assertEqual(self.cli("reconcile").returncode, 3, "a second reconcile finds no receipt")
+
+    def test_reconcile_drops_an_idle_old_shape_receipt_with_a_pass_and_no_pull_request(self):
+        """sd:13020: a prepare that saved a review pass and then failed its push leaves an old-shape receipt
+        with no pull-request reference; the nightly prune keeps it for the pass, so reconcile drops it once
+        it sat `STALE_KEY_AGE` and every pull request from its branch reads closed that long, or none
+        exists. One open or closed this month keeps it."""
+        self.prepare()
+        key = self.operation("reconcile").key
+        revision, state = receipts.read(self.connection, key)
+        unsent = {name: value for name, value in state.items()
+                  if name not in ("pull_request", "opened_pull_request", "create_dispatched")}
+        self.assertTrue(unsent.get("passes"), "the receipt holds a review pass")
+        receipts.save(self.connection, key, revision,
+                      {**unsent, "phase": "reviewed", "binding_manifest": {"schema": 1}})
+        self.connection.execute("UPDATE state SET timestamp = '2026-01-01T00:00:00+00:00' WHERE key = ?", (key,))
+        self.connection.commit()
+        # Review round 4: while its item is open a retried prepare still reads the saved title, body and
+        # delivery, as the nightly prune's `_delivered` keeps an unsent receipt; so only a done item's goes.
+        stray = self.remote.pull(1)
+        stray.state, stray.closed_at = "CLOSED", "2026-01-01T00:00:00Z"
+        self.assertFalse(self.operation("reconcile").drop_closed(), "an open item keeps it")
+        self.connection.execute("UPDATE item SET status = 'done' WHERE id = ?", (self.item,))
+        self.connection.commit()
+        today = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+        for shown, closed_at in (("OPEN", None), ("CLOSED", today)):
+            stray.state, stray.closed_at = shown, closed_at
+            self.assertFalse(self.operation("reconcile").drop_closed(), f"a {shown} pull request keeps it")
+        stray.state, stray.closed_at = "CLOSED", "2026-01-01T00:00:00Z"
+        self.assertFalse(self.class_kept(key), "every keep case holds")
+        self.assertTrue(self.operation("reconcile").drop_closed(), "a pass with no pull request goes")
+        self.assertEqual(self.connection.execute("SELECT COUNT(*) FROM state WHERE key = ?", (key,)).fetchone()[0], 0)
+
+    def test_a_closed_row_without_merge_fields_keeps_the_receipt(self):
+        """Lane review of sd:13020 at 306efd181: a GitHub row that reads closed but carries no `merged` or
+        `merged_at` field was taken for an unmerged closure, and reconcile deleted the receipt of what may be a
+        merged pull request. Only an explicit null `merged_at` reads unmerged."""
+        self.prepare()
+        key = self.operation("reconcile").key
+        revision, state = receipts.read(self.connection, key)
+        unsent = {name: value for name, value in state.items()
+                  if name not in ("pull_request", "opened_pull_request", "create_dispatched")}
+        receipts.save(self.connection, key, revision,
+                      {**unsent, "phase": "reviewed", "binding_manifest": {"schema": 1}})
+        self.connection.execute("UPDATE state SET timestamp = '2026-01-01T00:00:00+00:00' WHERE key = ?", (key,))
+        self.connection.execute("UPDATE item SET status = 'done' WHERE id = ?", (self.item,))
+        self.connection.commit()
+        count = "SELECT COUNT(*) FROM state WHERE key = ?"
+        held = self.connection.execute(count, (key,)).fetchone()[0]
+        operation = self.operation("reconcile")
+        partial = [{"state": "closed", "closed_at": "2020-01-01T00:00:00Z"}]
+        with patch.object(operation.api, "pages", return_value=partial):
+            self.assertFalse(operation.drop_closed(), "a row with no merge fields keeps it")
+        self.assertEqual(self.connection.execute(count, (key,)).fetchone()[0], held)
+
+    def test_a_copilot_flag_does_not_keep_a_receipt_whose_pull_request_closed_long_ago(self):
+        """Lane review of sd:13020: `copilot_review_suppressed` (a `--copilot-review skip` prepare) or
+        `copilot_review_owed` (a request that failed after the pull request opened) stays on the receipt. The
+        Copilot check ran before the reference, so a closed pull request's old receipt never dropped and
+        reconcile failed on it. The choice keeps only an unsent receipt, which a retried prepare reads."""
+        self.prepare()
+        key = self.operation("reconcile").key
+        revision, state = receipts.read(self.connection, key)
+        self.remote.pull(1).state, self.remote.pull(1).closed_at = "CLOSED", "2026-01-01T00:00:00Z"
+        for flag in ("copilot_review_suppressed", "copilot_review_owed"):
+            with self.subTest(flag=flag):
+                current = receipts.read(self.connection, key)[0]
+                receipts.save(self.connection, key, current,
+                              {**state, "binding_manifest": {"schema": 1}, flag: True})
+                self.connection.execute("UPDATE state SET timestamp = '2026-01-01T00:00:00+00:00' WHERE key = ?",
+                                        (key,))
+                self.connection.commit()
+                self.assertTrue(self.operation("reconcile").drop_closed(), f"{flag} on a closed pull request")
+                receipts.save(self.connection, key, 0, state)
+
+    def class_kept(self, key):
+        """Review of build/sd-3369: each case where `drop_closed` must keep an otherwise droppable receipt.
+        Under `contribution.via: fork` the branch's pull requests live under the fork owner (`head_repo`),
+        and an unreadable fork remote keeps it; an explicit Copilot choice (`DIRECTION_KEYS`), which the
+        nightly prune keeps, keeps it too, as does a create marker with no reference. Returns the cases that dropped; each restores the receipt."""
+        revision, state = receipts.read(self.connection, key)
+        dropped = []
+        fork_open = {"state": "open", "merged": False, "merged_at": None, "closed_at": None}
+
+        def keep(why, fields=None, owner="operator", **patches):
+            operation = self.operation("reconcile")
+            current = receipts.read(self.connection, key)[0]
+            if fields:
+                receipts.save(self.connection, key, current, {**state, **fields})
+                self.connection.execute("UPDATE state SET timestamp = '2026-01-01T00:00:00+00:00' WHERE key = ?",
+                                        (key,))
+                self.connection.commit()
+                operation = self.operation("reconcile")
+            with contextlib.ExitStack() as stack:
+                for name, value in patches.items():
+                    stack.enter_context(patch.object(operation, name, **value))
+                with patch.object(operation.api, "pages", side_effect=lambda path, *a, **k: (
+                        [fork_open] if f"{owner}%3A" in path else [])):
+                    if operation.drop_closed():
+                        dropped.append(why)
+                        receipts.save(self.connection, key, 0, state)
+            current = receipts.read(self.connection, key)[0]
+            receipts.save(self.connection, key, current, state)
+            self.connection.execute("UPDATE state SET timestamp = '2026-01-01T00:00:00+00:00' WHERE key = ?", (key,))
+            self.connection.commit()
+
+        keep("an open fork pull request", head_repo={"return_value": ("fork", "operator/repo")})
+        keep("an unreadable fork remote", head_repo={"side_effect": ship.Refusal("no fork remote")})
+        # The policy read today is not the one in force when the branch's pull requests opened (review
+        # round 2): after a switch to fork an open one under the base owner keeps it, and after a switch
+        # away from fork one under a remaining fork remote's owner does.
+        keep("an open base pull request after a switch to fork", owner="fixture",
+             head_repo={"return_value": ("fork", "operator/repo")})
+        _git(self.root, "remote", "add", "fork", "https://github.com/operator/repo.git")
+        keep("an open fork pull request after a switch from fork")
+        _git(self.root, "remote", "remove", "fork")
+        for flag in ("copilot_review_owed", "copilot_review_suppressed"):
+            keep(f"{flag} true", {flag: True})
+        # Review round 4: a create dispatched with no reference recorded; the marker is what refuses a
+        # retry that would open a replacement for the pull request someone closed at this head.
+        keep("a create dispatched with no reference", {"create_dispatched": True})
+        self.assertEqual(dropped, [], "each case keeps the receipt")
+        self.assertEqual(receipts.read(self.connection, key)[1], state)
+        return dropped
 
     def test_only_the_reconcile_verb_drops_a_receipt_with_no_merge_in_flight(self):
         """Review of build/sd-3206 (bin/sd-ship:3876): prepare and merge call `reconcile()` to record a merge,
