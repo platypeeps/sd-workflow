@@ -1007,6 +1007,21 @@ R.err = ELS['ad-err'].textContent;""")
                 areas = [area.get(c, c) for i, c in enumerate(cells) if not (stacked and c == "avail" and "avail" in cells[:i])]
                 self.assertEqual(len(areas), len(set(areas)), f"{table} cells {cells} share a mobile grid area")
 
+    # Lane review of sd:13303: on Watched both the catalog's and the tracked list's readers selected a row, so the read that
+    # settled last wrote Details, the selection and ?row=. Watched rows are read only: no reader selects there.
+    def test_no_read_on_the_watched_view_changes_details_or_the_selection(self):
+        spy = "OUT.sel = []; C.select = id => OUT.sel.push(id);"
+        again = "await window.PAGE_AGAIN.run(); await flush();"
+        cases = {"catalog read first": ("", f"R.d0 = ELS.details.html; {spy} {self.WATCHED_VIEW} {again}"),
+                 "watched shown first": (f"{spy} window.shell.view = {{ current: () => 'watched', count() {{}} }};",
+                                         f"R.d0 = ELS.details.html; {again} {self.WATCHED_VIEW}")}
+        for name, (before, body) in cases.items():
+            with self.subTest(order=name):
+                out = self.run_page(f"{body} R.d1 = ELS.details.html; R.sel = OUT.sel;", answer=self.views(), before=before)
+                self.assertIn("/api/skills/intake/repos", out["gets"])
+                self.assertEqual(out["R"]["sel"], [], "a read on Watched selected a row")
+                self.assertEqual(out["R"]["d1"], out["R"]["d0"], "a read on Watched redrew Details")
+
     # Review of sd:13303: a CLI refresh changes the list; Read again and a second showing of Watched read it again.
     def test_read_again_and_a_second_showing_of_watched_read_the_tracked_list_again(self):
         reads = "R.reads.push(OUT.gets.filter(p => p === '/api/skills/intake/repos').length);"

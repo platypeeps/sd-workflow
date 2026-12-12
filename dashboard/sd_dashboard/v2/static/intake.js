@@ -584,7 +584,7 @@ const shq = window.shell.shq; // every value in a line the operator copies is si
     const tr = e.target.closest('tr[data-id]'); if (tr) select(tr.dataset.id, true);
   });
   const repoSpec = () => ({
-    source: '/api/skills/intake/repos', what: 'the tracked repositories', slot: 'state-intake', active: () => VIEW === 'intake' || VIEW === 'watched',
+    source: '/api/skills/intake/repos', what: 'the tracked repositories', slot: 'state-intake', active: () => VIEW === 'intake',
     adopt: adoptRepos, draw: drawRepos,
     clear: err => { REPOS = null; REPO_FAILED = err.message; },
     current: () => selected,
@@ -726,8 +726,9 @@ const shq = window.shell.shq; // every value in a line the operator copies is si
   if (u.get('q')) { input.value = u.get('q'); q = u.get('q').toLowerCase(); window.shell.filter(q); }
   const reading = window.shell.read({
     source: '/api/skills', what: 'the skills', adopt, clear, draw,
-    // The catalog's reads leave the Intake view's selection alone (read.js, active).
-    active: () => VIEW !== 'intake',
+    // The catalog's reads leave the Intake view's selection alone (read.js, active). Watched rows are read only, so no
+    // reader selects there: two active readers raced Details and ?row= (lane review of sd:13303).
+    active: () => VIEW !== 'intake' && VIEW !== 'watched',
     current: () => selected,
     first: () => visible()[0]?.name ?? null,
     // A ?row= the filter hides goes to the first shown row, as a filter change does; the panels are kept.
