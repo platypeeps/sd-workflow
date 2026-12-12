@@ -3244,8 +3244,27 @@ def move(root: pathlib.Path, item: int, where: str, environ: dict[str, str], *,
         rows.insert(max(0, min(target, len(rows) - 1)), rows.pop(now))
         for entry, slot in zip(rows, slots, strict=True):
             entry["position"] = slot
+        drop_passed_anchors(rows, row, now)
         return {"item": item, "position": rows.index(row) + 1, "pending": [entry.get("item") for entry in rows]}
     return update(queue_for(root, environ), reorder)
+
+
+def drop_passed_anchors(rows: list[dict[str, Any]], row: dict[str, Any], was: int) -> None:
+    """Drop `row`, moved down from index `was` of the pending `rows`, from each hot entry's anchor
+    (`hotfix_slot`) whose slot it passed: the slot stands behind the last other ordinary entry of the anchor
+    still waiting, or at the top with none, and `row` passed it once an ordinary entry outside the anchor
+    stands between them. Off would put the entry back behind `row` again (sd:13120)."""
+    at = rows.index(row)
+    if at <= was:
+        return
+    for other in rows:
+        ahead = other.get("hotfix_slot")
+        if other is row or type(ahead) is not list or row.get("id") not in ahead:
+            continue
+        last = max((index for index, held in enumerate(rows)
+                    if held is not row and not held.get("hotfix") and held.get("id") in ahead), default=-1)
+        if any(not held.get("hotfix") and held.get("id") not in ahead for held in rows[last + 1:at]):
+            other["hotfix_slot"] = [held for held in ahead if held != row.get("id")]
 
 
 def set_hold(root: pathlib.Path, item: int, environ: dict[str, str], *, held: bool,
