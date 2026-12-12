@@ -61,14 +61,14 @@ STANDALONE = {
 VARIANTS = {
     "bin/sd_fleet.py": "reads `check-ignore` and `ls-files --error-unmatch`, whose exit 1 is the answer no; "
                        "git_output folds exit 1 into a failure (sd:11964)",
-    "bin/sd_research_review.py": "reads `check-ignore -q`, whose exit 1 is the answer no, and tells a folder "
+    "lib/sd_pack/sd_research_review.py": "reads `check-ignore -q`, whose exit 1 is the answer no, and tells a folder "
                                  "with no repository from a failure by git's stderr (sd:11964)",
     "bin/sd-size-report": "returns bytes, because it reads blobs",
     "bin/sd_tmpdisk.py": "drops inherited GIT_* and sets GIT_CEILING_DIRECTORIES so a gate tree that is no "
                          "checkout reads no repository around it; git_output takes no env (sd:11441)",
     "bin/sd_review_material.py": "needs NUL-delimited unstripped stdout; git_output strips",
     "bin/sd_install.py": "runs before any sibling is borrowed, and one call fetches",
-    "bin/sd_research_render.py": "reads a --follow log for dates; wants the lines, not the strip",
+    "lib/sd_pack/sd_research_render.py": "reads a --follow log for dates; wants the lines, not the strip",
     "bin/sd_gate_run.py": "raises git's stderr as the gate's reason, and `worktree add` of a large tree outlasts 15 s",
     "bin/sd_ship_review.py": "pipes a byte-exact `git diff --binary` into `git patch-id` on stdin (sd:1485)",
     "bin/sd_lane.py": "publish_git tells git's exit 1 (no such commit, not an ancestor) from a failure, which "

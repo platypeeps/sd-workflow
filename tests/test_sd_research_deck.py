@@ -25,7 +25,7 @@ TEMPLATE = REPO_ROOT / "skills" / "sd-research-repo" / "templates" / "deck.md"
 
 
 def load_deck_module():
-    spec = importlib.util.spec_from_file_location("sd_research_deck", REPO_ROOT / "bin" / "sd_research_deck.py")
+    spec = importlib.util.spec_from_file_location("sd_research_deck", REPO_ROOT / "lib" / "sd_pack" / "sd_research_deck.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module

@@ -381,8 +381,8 @@ def house_css() -> tuple[str, str, str]:
     script is empty on a pack older than the foundation; the page then carries
     no control that cannot work.
     """
-    tokens = PACK_ROOT / "bin" / "sd_research_tokens.py"
-    fonts = PACK_ROOT / "bin" / "sd_research_fonts.py"
+    tokens = PACK_ROOT / "lib" / "sd_pack" / "sd_research_tokens.py"
+    fonts = PACK_ROOT / "lib" / "sd_pack" / "sd_research_fonts.py"
     if not tokens.is_file():
         raise Skip(f"no command pack at {PACK_ROOT}")
     scope: dict = {}
@@ -876,8 +876,8 @@ def shared_inputs(diagram: bool = False) -> list[Path]:
     fallback stylesheet, and a missing file must not read as a deleted input.
     """
     here = [Path(__file__).resolve(),
-            PACK_ROOT / "bin" / "sd_research_tokens.py",
-            PACK_ROOT / "bin" / "sd_research_fonts.py"]
+            PACK_ROOT / "lib" / "sd_pack" / "sd_research_tokens.py",
+            PACK_ROOT / "lib" / "sd_pack" / "sd_research_fonts.py"]
     if diagram:
         here.append(ARCHIFY / "bin" / "archify.mjs")
     return [path for path in here if path.is_file()]

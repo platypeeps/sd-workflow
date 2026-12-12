@@ -8,7 +8,7 @@ Fonts stylesheet does not load and a served page falls back to system fonts.
 The faces therefore ship inside the page as data: URIs, which also makes a
 rendered page identical over `file://` with no network at read time.
 
-This is the only thing that writes `bin/sd_research_fonts.py`. The module is
+This is the only thing that writes `lib/sd_pack/sd_research_fonts.py`. The module is
 generated and committed: `render` must work on a machine with no network, so
 resolving fonts at render time is not an option, and a 246 KB generated file in
 git is the cost of that.
@@ -31,7 +31,7 @@ import urllib.request
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-FONTS = HERE / "fonts"
+FONTS = HERE.parents[1] / "bin" / "fonts"
 MODULE = HERE / "sd_research_fonts.py"
 
 #: The families the renderer's tokens name, as a css2 `family=` spec each.
@@ -127,7 +127,7 @@ def build_fonts() -> int:
     MODULE.write_text(
         '"""Vendored Latin woff2 faces as data: URIs. Generated -- do not edit.\n'
         "\n"
-        "Written by `bin/sd_research_fonts_build.py`; regenerate with `make fonts`\n"
+        "Written by `lib/sd_pack/sd_research_fonts_build.py`; regenerate with `make fonts`\n"
         "after changing its family list. The faces are embedded rather than linked\n"
         "because the dashboard serves documents under `default-src 'none'`, which\n"
         "blocks an external stylesheet: a linked page falls back to system fonts.\n"

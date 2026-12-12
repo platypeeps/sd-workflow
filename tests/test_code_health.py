@@ -643,7 +643,7 @@ COMPLEX = frozenset({
     "bin/sd_registry.py::_provider",  # 34
     "bin/sd_registry.py::parse",  # 26
     "bin/sd_registry.py::url_response",  # 26
-    "bin/sd_research_pins.py::report",  # 25
+    "lib/sd_pack/sd_research_pins.py::report",  # 25
     "bin/sd_ship_remote.py::GitHub.ready",  # 29
     "bin/sd_writing.py::register",  # 22
     "bin/sd_writing.py::run",  # 37
@@ -670,10 +670,10 @@ DEEP: frozenset[str] = frozenset()
 #: nobody could find a caller for.
 DYNAMIC: frozenset[str] = frozenset({
     # `html.parser.HTMLParser` calls its `handle_*` methods by name (sd:7258).
-    "bin/sd_research_highlight.py::Scan.handle_data",
-    "bin/sd_research_highlight.py::Scan.handle_endtag",
-    "bin/sd_research_highlight.py::Scan.handle_startendtag",
-    "bin/sd_research_highlight.py::Scan.handle_starttag",
+    "lib/sd_pack/sd_research_highlight.py::Scan.handle_data",
+    "lib/sd_pack/sd_research_highlight.py::Scan.handle_endtag",
+    "lib/sd_pack/sd_research_highlight.py::Scan.handle_startendtag",
+    "lib/sd_pack/sd_research_highlight.py::Scan.handle_starttag",
 })
 
 #: Duplicate function pairs already in the tree, each as a sorted 2-tuple.
@@ -994,7 +994,7 @@ def _references() -> collections.Counter:
     me = pathlib.Path(__file__).resolve()
     words = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
     seen: collections.Counter = collections.Counter()
-    for path in tracked("bin", "tests", "skills", "docs",
+    for path in tracked("bin", "lib/sd_pack", "tests", "skills", "docs",
                         ".github", ".claude", "*.md"):
         if path == me:
             continue
@@ -1696,9 +1696,10 @@ def unshielded_lines(source: str) -> list[int]:
         target.id
         for node in tree.body if isinstance(node, ast.Assign)
         for target in node.targets if isinstance(target, ast.Name)
-        if re.search(r"\bbin\b", ast.unparse(node.value))
+        if re.search(r"\b(?:bin|sd_pack)\b", ast.unparse(node.value))
     }
-    reaches = re.compile(r"\b(?:bin|%s)\b" % "|".join(sorted(named_bin) or ["bin"]))
+    # `lib/sd_pack/` holds the helper modules `bin/` held until sd:11310.
+    reaches = re.compile(r"\b(?:bin|sd_pack|%s)\b" % "|".join(sorted(named_bin) or ["bin"]))
     lines = []
     for node in ast.walk(tree):
         if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)

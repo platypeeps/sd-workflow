@@ -2425,7 +2425,7 @@ def piece_accounts(connection: Any) -> Callable[[str], tuple[str, str]]:
     unknown: the piece is held, never sent to the personal Drive by default.
     """
     import importlib  # noqa: PLC0415
-    dashboard = str(Path(__file__).resolve().parent.parent / "dashboard")
+    dashboard = str(Path(__file__).resolve().parents[2] / "dashboard")
     if dashboard not in sys.path:
         sys.path.insert(0, dashboard)
     # By name, as `sd_controls` loads the dashboard: it is not on bin/'s lint path.
@@ -2964,7 +2964,7 @@ if __name__ == "__main__":
 #: single byte that this pack did not write is still foreign and still refused.
 #:
 #: The list is the whole population, read out of this file's own history --
-#: `git rev-list --all --full-history -- bin/sd_research_publish.py`, every
+#: `git rev-list --all --full-history -- lib/sd_pack/sd_research_publish.py`, every
 #: blob parsed for its `HOOK` value. Two bodies were released: the one
 #: `05d4b9d3` shipped, and the one `fa5f5576` replaced it with and `47d4d147`
 #: still carried. They differ in one comment word.

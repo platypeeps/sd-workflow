@@ -1,6 +1,6 @@
 """Vendored Latin woff2 faces as data: URIs. Generated -- do not edit.
 
-Written by `bin/sd_research_fonts_build.py`; regenerate with `make fonts`
+Written by `lib/sd_pack/sd_research_fonts_build.py`; regenerate with `make fonts`
 after changing its family list. The faces are embedded rather than linked
 because the dashboard serves documents under `default-src 'none'`, which
 blocks an external stylesheet: a linked page falls back to system fonts.

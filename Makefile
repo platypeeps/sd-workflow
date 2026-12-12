@@ -563,12 +563,12 @@ docs-lint:
 	"$(VENV_PYTHON)" bin/sd-docs-lint --no-history
 
 # Re-vendor the research renderer's Latin woff2 faces and rewrite
-# bin/sd_research_fonts.py from them. Needs network; not part of `check`,
+# lib/sd_pack/sd_research_fonts.py from them. Needs network; not part of `check`,
 # because a check that reaches Google fails on a plane. Run it after
-# changing FAMILIES in bin/sd_research_fonts_build.py, and commit both the
+# changing FAMILIES in lib/sd_pack/sd_research_fonts_build.py, and commit both the
 # files under bin/fonts/ and the regenerated module.
 fonts:
-	"$(VENV_PYTHON)" bin/sd_research_fonts_build.py
+	"$(VENV_PYTHON)" lib/sd_pack/sd_research_fonts_build.py
 
 # `full-check` is gone with step 3e: it ran a shipped script that no longer
 # exists, and every lane it wrapped that still has a subject is already a target
