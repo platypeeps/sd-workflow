@@ -49,6 +49,7 @@ ALLOWED = {
     ("*", "docs/work/"): "dated design records: history a later reader needs, not a default the pack runs",
     ("org", "AGENTS.md"): "the maintainer's own agent instructions name the companion checkouts they work in",
     ("org", "LICENSE"): "the copyright holder is the pack's publisher, a fact, not a default",
+    ("plugin", "bin/sd"): _HOA + "; CORE_SETTINGS names the settings rows plugin remove keeps",
     ("plugin", "dashboard/sd_dashboard/hoa_attach.py"): _HOA,
     ("plugin", "dashboard/tests/test_hoa_attach.py"): _HOA,
     ("plugin", "dashboard/REFERENCE.md"): _SDW,

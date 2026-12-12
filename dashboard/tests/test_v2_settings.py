@@ -114,7 +114,7 @@ class StubSd:
 
 
 class TheRegistration(Registers, unittest.TestCase):
-    page, section, route, api = "settings", "Settings", "/settings", ("/api/settings", "/api/settings/fleet", "/api/settings/row", "/api/settings/list")
+    page, section, route, api = "settings", "Settings", "/settings", ("/api/settings", "/api/settings/fleet", "/api/settings/plugin", "/api/settings/row", "/api/settings/list")
 
 
 class TheFleetRead(unittest.TestCase):
@@ -138,7 +138,9 @@ class TheFleetRead(unittest.TestCase):
                           ("notion_private_folder", None, "default", None), ("notion_team_folder", None, "default", None),
                           ("notion_experiments", None, "default", None), ("notion_experiment_tasks", None, "default", None)])
         self.assertEqual(doc["fleet"][1]["description"], "When sd-ship requests a Copilot review.")
-        self.assertEqual(self.sd.calls(), ["config list sd --json"])
+        self.assertEqual(self.sd.calls(), ["config list sd --json", "plugin list --json"])
+        self.assertIsNone(doc["plugins"], "the stub lists no plugins: its read is named, not empty")
+        self.assertEqual(doc["plugins_reason"], "sd plugin list exited 2")
 
     def test_a_failed_list_is_named_and_lists_nothing(self):
         self.sd.mode("down")
@@ -202,6 +204,73 @@ class TheFleetSet(BrowserSession):
             status, _, answer = self.post("/api/settings/fleet", payload)
             self.assertEqual(status, 400, (payload, answer))
         self.assertEqual(self.sd.calls(), [])
+
+
+class ThePluginSettings(BrowserSession):
+    """sd:12087: the Plugins section lists each registered plugin's declared keys through the real `sd`, against two
+    fixture plugins in a temporary config; a set runs `sd config set <prefix>.<key>`, which checks the manifest's pattern."""
+
+    def setUp(self):
+        super().setUp()
+        tmp = self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        (tmp / "bin").mkdir()
+        sd = pack_library().parent / "bin" / "sd"
+        (tmp / "bin" / "sd").write_text(f'#!/bin/sh\nexec python3 "{sd}" "$@"\n', encoding="utf-8")
+        (tmp / "bin" / "sd").chmod(0o755)
+        self.enterContext(mock.patch.dict(os.environ, {"PATH": f"{tmp / 'bin'}:{os.environ['PATH']}",
+                                                       "HOME": str(tmp / "home"), "XDG_CONFIG_HOME": str(tmp / "config")}))
+        from sd_db import initialise
+        initialise(home=tmp / "home")
+        for name, prefix in (("alpha", "aa"), ("beta", "bb")):
+            root = tmp / name
+            root.mkdir()
+            (root / "sd-plugin.json").write_text(json.dumps({"prefix": prefix, "config": {
+                "folder": {"description": f"Where {name} writes.", "pattern": "[a-z]+"},
+                "mode": {"description": "How it runs.", "pattern": "fast|slow"}}}), encoding="utf-8")
+            added = subprocess.run(["sd", "plugin", "add", str(root)], capture_output=True, text=True)
+            self.assertEqual(added.returncode, 0, added.stderr)
+
+    def read(self):
+        status, _, body = self.request("/api/settings", headers={"Cookie": self.cookie})
+        self.assertEqual(status, 200)
+        return json.loads(body)
+
+    def test_both_plugins_list_their_declared_keys(self):
+        doc = self.read()
+        self.assertEqual(doc["plugins_reason"], "")
+        self.assertEqual([(k["key"], k["prefix"], k["value"], k["source"], k["choices"]) for k in doc["plugins"]],
+                         [("aa.folder", "aa", None, "database", None), ("aa.mode", "aa", None, "database", ["fast", "slow"]),
+                          ("bb.folder", "bb", None, "database", None), ("bb.mode", "bb", None, "database", ["fast", "slow"])])
+        self.assertEqual(doc["plugins"][0]["description"], "Where alpha writes.")
+
+    def test_one_plugins_stale_value_leaves_the_other_plugins_keys(self):
+        """Lead review of sd:12211: a stored value a plugin's updated manifest refuses blanked every plugin's keys."""
+        status, _, answer = self.post("/api/settings/plugin", {"key": "aa.mode", "value": "fast"})
+        self.assertEqual(status, 200, answer)
+        root = self.tmp / "alpha"
+        manifest = json.loads((root / "sd-plugin.json").read_text())
+        manifest["config"]["mode"]["pattern"] = "quick|slow"
+        (root / "sd-plugin.json").write_text(json.dumps(manifest), encoding="utf-8")
+        subprocess.run(["sd", "plugin", "update", str(root)], capture_output=True, text=True)
+        doc = self.read()
+        self.assertEqual(sorted({k["prefix"] for k in doc["plugins"] or []}), ["bb"])
+        self.assertIn("aa:", doc["plugins_reason"])
+
+    def test_a_value_the_pattern_refuses_is_a_400_and_a_good_one_reads_back(self):
+        status, _, answer = self.post("/api/settings/plugin", {"key": "aa.folder", "value": "Not-Lower"})
+        self.assertEqual(status, 400, answer)
+        self.assertIn("does not match '[a-z]+'", answer["error"])
+        status, _, answer = self.post("/api/settings/plugin", {"key": "bb.folder", "value": "drafts"})
+        self.assertEqual(status, 200, answer)
+        self.assertEqual(answer, {"key": "bb.folder", "value": "drafts", "was": None, "database": True})
+        self.assertEqual(next(k for k in self.read()["plugins"] if k["key"] == "bb.folder")["value"], "drafts")
+
+    def test_an_sd_key_another_shape_or_an_option_value_is_refused_before_sd_runs(self):
+        for payload in ({"key": "sd.copilot_review", "value": "never"}, {"key": "aa", "value": "x"},
+                        {"key": "aa.folder", "value": "-h"}, {"key": "aa.folder"}, {"key": "aa.folder", "value": 3}):
+            status, _, answer = self.post("/api/settings/plugin", payload)
+            self.assertEqual(status, 400, (payload, answer))
+            self.assertIn("Expected" if payload.get("value") != "-h" else "takes a value", answer["error"])
 
 
 class TheSweepSettings(BrowserSession):

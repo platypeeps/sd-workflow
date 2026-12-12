@@ -40,8 +40,8 @@ from pathlib import Path
 from .. import caching
 from . import pages as registry
 
-__all__ = ["ASSETS", "Badges", "PAGES", "SECTIONS", "VERSIONS", "action", "api", "asset", "digests", "listing", "page",
-           "sections"]
+__all__ = ["ASSETS", "Badges", "PAGES", "SECTIONS", "VERSIONS", "action", "api", "asset", "digests", "extend", "listing",
+           "page", "sections"]
 
 HERE = Path(__file__).resolve().parent
 STATIC = HERE / "static"
@@ -221,12 +221,45 @@ def digests(root: Path = STATIC) -> dict[str, str]:
 VERSIONS = digests()
 
 
+#: The core pages, as `pages/` enumerates them; `extend` adds plugin pages after them (sd:12087).
+CORE = registry.PAGES
+#: A plugin's static files by published name, `<prefix>/<name>`, each its bytes and type as read at load (sd:12087).
+PLUGIN_ASSETS: dict[str, tuple[bytes, str]] = {}
+#: A plugin page's HTML by its absolute path, as read at load with its routes (lane review of sd:12211).
+PLUGIN_HTML: dict[str, str] = {}
+
+
+def extend(pages, assets: dict[str, tuple[bytes, str]], html: dict[str, str]) -> None:
+    """Serve the core pages and these plugin pages, files and HTML, in place of any added before (`plugins.install`).
+
+    `PAGES`, `SECTIONS`, `ASSETS` and `VERSIONS` change in place, so a module that imported them sees the change.
+    Nothing here reads a file: `plugins.load` read them, inside its per-plugin failure boundary.
+    """
+    registry.PAGES = CORE + tuple(pages)
+    PAGES.clear()
+    PAGES.update({route: entry.html for entry in registry.PAGES for route in entry.routes})
+    SECTIONS.clear()
+    SECTIONS.update({entry.section: entry.routes[0] for entry in registry.PAGES})
+    for name in PLUGIN_ASSETS:
+        ASSETS.pop(name, None)
+        VERSIONS.pop(name, None)
+    PLUGIN_ASSETS.clear()
+    PLUGIN_ASSETS.update(assets)
+    for name, (body, kind) in assets.items():
+        ASSETS[name] = kind
+        VERSIONS[name] = caching.digest(body)
+    PLUGIN_HTML.clear()
+    PLUGIN_HTML.update(html)
+
+
 def page(path: str) -> str | None:
     """The page at a route, its asset links carrying `?v=`, or None when the path is not one."""
     name = PAGES.get(path) or next((html for entry in registry.PAGES for pattern, html in entry.more
                                     if re.fullmatch(pattern, path)), None)
-    return None if name is None else caching.with_icons(
-        caching.link((HERE / name).read_text(encoding="utf-8"), "/ui/", VERSIONS))
+    if name is None:
+        return None
+    text = PLUGIN_HTML[name] if name in PLUGIN_HTML else (HERE / name).read_text(encoding="utf-8")
+    return caching.with_icons(caching.link(text, "/ui/", VERSIONS))
 
 
 def api(path: str):
@@ -260,6 +293,8 @@ def asset(name: str) -> tuple[bytes, str] | None:
     kind = ASSETS.get(name)
     if kind is None:
         return None
+    if name in PLUGIN_ASSETS:
+        return PLUGIN_ASSETS[name]
     return _served(name, STATIC, VERSIONS), kind
 
 

@@ -1,0 +1,219 @@
+"""Plugin pages (sd:12087): each registered plugin's `dashboard.pages` folder, loaded once when the server starts.
+
+`sd plugin list --json` names each plugin's folder. The folder's modules define `PAGE`, as the core pages in `pages/`
+do, and are imported by `pages.collect` under a package of their own, `sd_plugin_pages_<prefix>`; a page's HTML sits in
+the folder and its `static/` files serve at `/ui/<prefix>/<name>`. Plugin code is the operator's own, registered by an
+explicit `sd plugin add`, and runs in this process as a core page does.
+
+A plugin whose pages cannot serve is skipped whole, and Health names why (`SKIPPED`): its manifest does not read or
+carries an error, a module raises on import, a route or API path sits outside `/<prefix>` and `/api/<prefix>/`, a
+route, section or static name collides with a core one, its HTML is not a file inside the folder, or a file does not
+read. Core pages and the other plugins keep serving. A plugin's HTML and static bytes are read here, with its routes,
+so all three change together, on the next start (lane review of sd:12211). `LOADED` names each plugin read and the commit its checkout was at, for Health's row
+beside the served commit: a lifecycle verb needs a restart, and a stale load shows there.
+"""
+
+from __future__ import annotations
+
+import importlib.machinery
+import importlib.util
+import json
+import os
+import re
+import subprocess
+import sys
+from dataclasses import replace
+from pathlib import Path
+
+__all__ = ["LOADED", "SKIPPED", "install", "load"]
+
+#: `sd plugin list --json`'s ceiling: it reads every manifest and each checkout's head.
+LIST_SECONDS = 30.0
+
+#: Each plugin read at the start: `{prefix, root, head, routes}`.
+LOADED: list[dict] = []
+#: Each plugin whose pages were skipped: `{prefix, root, why}`.
+SKIPPED: list[dict] = []
+
+
+def listed() -> list[dict]:
+    """The registered plugins, as this checkout's `bin/sd plugin list --json` prints them; `ValueError` when not read."""
+    from .. import pack_library
+
+    sd = pack_library().parent / "bin" / "sd"
+    try:
+        done = subprocess.run([sys.executable, str(sd), "plugin", "list", "--json"], capture_output=True, text=True,
+                              timeout=LIST_SECONDS, check=False)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise ValueError(f"sd plugin list did not answer: {error}") from None
+    if done.returncode:
+        raise ValueError(f"sd plugin list exited {done.returncode}: {(done.stderr.strip().splitlines() or [''])[0]}")
+    try:
+        entries = json.loads(done.stdout)
+    except ValueError:
+        entries = None
+    if not isinstance(entries, list) or not all(isinstance(e, dict) for e in entries):
+        raise ValueError("sd plugin list --json printed no list of plugins")
+    return entries
+
+
+def _package(prefix: str, folder: Path) -> str:
+    """A package named for the plugin whose search path is its folder, so `pages.collect` imports its modules."""
+    name = f"sd_plugin_pages_{prefix}"
+    for loaded in [m for m in sys.modules if m == name or m.startswith(name + ".")]:
+        del sys.modules[loaded]
+    spec = importlib.machinery.ModuleSpec(name, None, is_package=True)
+    spec.submodule_search_locations = [str(folder)]
+    sys.modules[name] = importlib.util.module_from_spec(spec)
+    return name
+
+
+def _under(value: str, prefix: str) -> bool:
+    return value == f"/{prefix}" or value.startswith(f"/{prefix}/")
+
+
+def _problem(page, prefix: str, folder: Path, core_routes: set, core_sections: set) -> str:
+    """Why one plugin page cannot serve, or ""."""
+    if not page.routes:
+        return "a page has no route"  # `routes[0]` names it on the rail and in Health (lane review of sd:12211)
+    for route in page.routes:
+        if not _under(route, prefix):
+            return f"route {route} is outside /{prefix}"
+        if route in core_routes:
+            return f"route {route} collides with a core page"
+    for pattern, _ in page.more:
+        if not pattern.startswith(f"/{prefix}/"):
+            return f"address {pattern} is outside /{prefix}/"
+        re.compile(pattern)  # `v2.page` matches it on each request; a bad one raises here, at load
+    if page.section in core_sections:
+        return f"section {page.section} collides with a core page"
+    for api in page.api:
+        where = api.path or api.example
+        if not where.startswith(f"/api/{prefix}/") or (api.pattern and not (
+                api.pattern.startswith(f"/api/{prefix}/") and api.matches(api.example))):
+            return f"API route {api.path or api.pattern} is outside /api/{prefix}/"
+    if page.count and not page.count.startswith(f"/api/{prefix}/"):
+        return f"badge read {page.count} is outside /api/{prefix}/"
+    for name in (page.html, *(html for _, html in page.more)):
+        html = (folder / name).resolve()
+        if folder not in html.parents or not html.is_file():
+            return f"{name} is not a file inside {folder}"
+    return ""
+
+
+def _static(prefix: str, folder: Path, types: dict, core: dict) -> tuple[dict[str, Path], str]:
+    """The folder's `static/` files by published name, `<prefix>/<name>`, or a problem."""
+    found: dict[str, Path] = {}
+    root = folder / "static"
+    if not root.is_dir():
+        return found, ""
+    for directory, _, files in os.walk(root):
+        for file in files:
+            path = Path(directory) / file
+            if path.suffix not in types:
+                continue
+            resolved = path.resolve()
+            # Held to the plugin's own folder, not `static/`'s target: a linked `static/` served a shared folder's
+            # private files (lane review of sd:12211).
+            if folder.resolve() not in resolved.parents:
+                return {}, f"static file {path} resolves outside {folder}"
+            # A dangling link or an alias to a type it does not serve raised at install (lane review of sd:12211).
+            if not resolved.is_file() or resolved.suffix not in types:
+                return {}, f"static file {path} is not a file it serves"
+            name = f"{prefix}/{path.relative_to(root).as_posix()}"
+            if name in core:
+                return {}, f"static file {name} collides with a core asset"
+            found[name] = path.resolve()
+    return found, ""
+
+
+def load(entries: list[dict], core, types: dict, core_assets: dict):
+    """Pages, static files, HTML, loaded rows and skipped rows from `sd plugin list --json`'s entries.
+
+    Static files map a published name to its bytes and type, HTML an absolute path to its text. Nothing global moves.
+    """
+    from .pages import Page, collect
+
+    core_routes = {route for page in core for route in page.routes}
+    core_sections = {page.section for page in core}
+    pages: list[Page] = []
+    assets: dict[str, tuple[bytes, str]] = {}
+    html: dict[str, str] = {}
+    loaded: list[dict] = []
+    skipped: list[dict] = []
+    for entry in entries:
+        prefix, root = entry.get("prefix") or "", str(entry.get("root") or "")
+        prefix = prefix if isinstance(prefix, str) else repr(prefix)
+        why = (entry.get("why") if not entry.get("readable") else entry.get("manifestError") or entry.get("dashboardError"))
+        if why or not re.fullmatch(r"[a-z]{2,5}", prefix):
+            skipped.append({"prefix": prefix, "root": root, "why": str(why or f"prefix {prefix!r} is not a plugin prefix")})
+            continue
+        folder = Path(str(entry["pages"])).resolve() if entry.get("pages") else None
+        found: tuple[Page, ...] = ()
+        files: dict[str, Path] = {}
+        problem = ""
+        if folder is not None:
+            try:
+                # No bytecode in the plugin's checkout: `sd plugin update` refuses untracked files there
+                # (lead review of sd:12211).
+                writes, sys.dont_write_bytecode = sys.dont_write_bytecode, True
+                try:
+                    found = collect([str(folder)], _package(prefix, folder))
+                finally:
+                    sys.dont_write_bytecode = writes
+            except Exception as error:  # noqa: BLE001 - any import failure skips this plugin alone, named on Health
+                problem = f"a page module did not import: {type(error).__name__}: {error}"
+            # Review of sd:12087: a check that raises (a bad API regex, a page field of the wrong type) skips this
+            # plugin alone, as an import failure does; it must not stop the dashboard's start.
+            try:
+                for page in found:
+                    problem = problem or _problem(page, prefix, folder, core_routes, core_sections)
+                if not problem:
+                    files, problem = _static(prefix, folder, types, core_assets)
+            except Exception as error:  # noqa: BLE001 - named on Health with the plugin
+                problem = f"a page did not check: {type(error).__name__}: {error}"
+        data: dict[str, tuple[bytes, str]] = {}
+        texts: dict[str, str] = {}
+        if not problem and folder is not None:
+            # Lane review of sd:12211: an unreadable file raised out of install, so the dashboard did not start.
+            try:
+                data = {name: (path.read_bytes(), types[path.suffix]) for name, path in files.items()}
+                for page in found:
+                    for name in (page.html, *(html for _, html in page.more)):
+                        path = (folder / name).resolve()
+                        texts[str(path)] = path.read_text(encoding="utf-8")
+            except Exception as error:  # noqa: BLE001 - named on Health with the plugin
+                problem = f"a file did not read: {type(error).__name__}: {error}"
+        if problem:
+            skipped.append({"prefix": prefix, "root": root, "why": problem})
+            continue
+        if folder is not None:
+            # Absolute, so `v2.page` finds each page's HTML, its detail routes' too, in the text read above.
+            pages.extend(replace(page, html=str((folder / page.html).resolve()),
+                                 more=tuple((pattern, str((folder / html).resolve())) for pattern, html in page.more))
+                         for page in found)
+        assets.update(data)
+        html.update(texts)
+        loaded.append({"prefix": prefix, "root": root, "head": entry.get("head"),
+                       "routes": [page.routes[0] for page in found]})
+    return tuple(pages), assets, html, loaded, skipped
+
+
+def install(entries: list[dict] | None = None) -> None:
+    """Read the plugins and add their pages to the running registry; a list that was not read is one skipped row."""
+    from .. import v2
+
+    LOADED.clear()
+    SKIPPED.clear()
+    try:
+        entries = listed() if entries is None else entries
+    except ValueError as error:
+        SKIPPED.append({"prefix": "", "root": "", "why": str(error)})
+        v2.extend((), {}, {})
+        return
+    # Core alone: a second install must not find the plugins the first one added.
+    core_assets = {name: kind for name, kind in v2.ASSETS.items() if name not in v2.PLUGIN_ASSETS}
+    pages, assets, html, loaded, skipped = load(entries, v2.CORE, v2.TYPES, core_assets)
+    v2.extend(pages, assets, html)
+    LOADED.extend(loaded)
+    SKIPPED.extend(skipped)
