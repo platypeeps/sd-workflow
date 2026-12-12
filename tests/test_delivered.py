@@ -31,12 +31,14 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 if str(REPO_ROOT / "bin") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "bin"))
 
 import sd_lib  # noqa: E402
+import sd_work  # noqa: E402
 
 #: A real item directory name, punctuation and all, rather than "item-1": the
 #: trailer is matched by string equality against whatever `sd-ship` wrote.
@@ -450,6 +452,58 @@ class DeliveredTests(GitFixture):
         immediately before it succeeded."""
         answer = self.deleted_branch_case(f"Item: {ITEM}")
         self.assertEqual(answer, "no")
+
+
+class PolicyBaseTests(GitFixture):
+    """sd:13040. A row declaring `policy.base` lands its work on that branch,
+    so delivery is asked of it, not of the remote's default branch. Only the
+    declaration is mocked: it is a database read, and git stays real."""
+
+    def nightly_delivery(self) -> pathlib.Path:
+        """A clone on `main` whose delivering merge landed on `nightly` alone."""
+        remote = self.seeded_remote()
+        author = self.clone(remote, "author")
+        self.git(author, "checkout", "--quiet", "-b", "nightly")
+        self.git(author, "push", "--quiet", "-u", "origin", "nightly")
+        self.git(author, "checkout", "--quiet", "-b", "slice")
+        (author / "work.txt").write_text("slice\n", encoding="utf-8")
+        self.git(author, "add", "-A")
+        self.git(author, "commit", "--quiet", "-m", "feat(slice): a change")
+        self.git(author, "checkout", "--quiet", "nightly")
+        self.git(author, "merge", "--no-ff", "--quiet", "-m", merge_message(
+            "feat: the slice (#1)", f"Item: {ITEM}", f"Delivers: {ITEM}"), "slice")
+        self.git(author, "push", "--quiet", "origin", "nightly")
+        return self.clone(remote, "work")
+
+    def test_a_merge_on_the_declared_base_answers_yes(self) -> None:
+        work = self.nightly_delivery()
+        with mock.patch.object(sd_lib, "policy_base", return_value="nightly"):
+            self.assertEqual(sd_lib.delivered(work, ITEM), "yes")
+
+    def test_no_declaration_keeps_the_default_branch(self) -> None:
+        work = self.nightly_delivery()
+        with mock.patch.object(sd_lib, "policy_base", return_value=None):
+            self.assertEqual(sd_lib.delivered(work, ITEM), "no")
+
+    def test_an_unread_declaration_answers_unknown_not_no(self) -> None:
+        work = self.nightly_delivery()
+        unread = sd_lib.DatabaseUnreadable("the policy declaration was not read")
+        with mock.patch.object(sd_lib, "policy_base", side_effect=unread):
+            answer = sd_lib.delivered(work, ITEM)
+        self.assertEqual(answer, "unknown")
+        self.assertIn("sd-db repo list", answer.repair)
+
+    def test_a_receipt_on_the_declared_base_has_no_gap(self) -> None:
+        work = self.nightly_delivery()
+        commit = self.git(work, "rev-parse", "origin/nightly")
+        with mock.patch.object(sd_lib, "policy_base", return_value="nightly"):
+            self.assertEqual(sd_lib._receipt_gap(work, commit, ITEM), "")
+
+    def test_a_hand_delivery_is_verified_on_the_declared_base(self) -> None:
+        work = self.nightly_delivery()
+        tip = self.git(work, "rev-parse", "origin/nightly")
+        with mock.patch.object(sd_lib, "policy_base", return_value="nightly"):
+            self.assertEqual(sd_work._verified_tip(work), (tip, "origin/nightly"))
 
 
 if __name__ == "__main__":

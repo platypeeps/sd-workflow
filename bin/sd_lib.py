@@ -3220,16 +3220,18 @@ def _ancestor(root: pathlib.Path, commit: str, count: int) -> str:
 
 
 def upstream(root: pathlib.Path) -> tuple[str, str]:
-    """The remote this checkout can be behind, and that remote's default branch:
-    HEAD's upstream then `origin`, and what the remote publishes then the first
-    of `main` and `master` this checkout resolves. A checkout with no remote is
-    never behind, and gets `""` -- it answers from what it has."""
+    """The remote this checkout can be behind, and the branch its work lands on:
+    HEAD's upstream then `origin`; the row's `policy.base` (sd:13040), else what
+    the remote publishes, else the first of `main` and `master` this checkout
+    resolves. A checkout with no remote is never behind, and gets `""` -- it
+    answers from what it has. An unread policy raises `ConfigError`, as
+    `policy_base` does: the default branch would miss a delivery on the base."""
     names = (git_output(["remote"], root) or "").split()
     head = git_output(["rev-parse", "--abbrev-ref", "HEAD"], root) or ""
     tracked = git_output(["config", "--get", f"branch.{head}.remote"], root)
     fallback = "origin" if "origin" in names else (names[0] if names else "")
     remote = tracked if tracked in names else fallback
-    return remote, remote_default(root, remote)
+    return remote, policy_base(root) or remote_default(root, remote)
 
 
 def remote_default(root: pathlib.Path, remote: str) -> str:
@@ -3287,7 +3289,10 @@ def delivered(root: pathlib.Path, item: "str | tuple[str, ...]") -> Answer:
     # no git at all, "true" a boundary the trailer may be sitting past.
     if git_output(["rev-parse", "--is-shallow-repository"], root) != "false":
         return Answer(UNKNOWN, "git fetch --unshallow")
-    remote, default = upstream(root)
+    try:
+        remote, default = upstream(root)
+    except ConfigError:
+        return Answer(UNKNOWN, "sd-db repo list")  # an unread policy.base names no branch to ask
     if not remote:
         return Answer(YES if any(_closed_by(root, r, item) for r in ("HEAD", default)) else NO)
     fetched = _fetched(root, remote, default)
@@ -3316,7 +3321,10 @@ def _receipt_gap(root: pathlib.Path, commit: str, identity: str) -> str:
     trailer block must name the item by `Item:` or `Delivers:`. A fetch that
     fails, or a commit this clone lacks, delivers nothing: unknown is not yes.
     """
-    remote, default = upstream(root)
+    try:
+        remote, default = upstream(root)
+    except ConfigError as error:
+        return f"could not be checked: {error}"
     ref = _fetched(root, remote, default) if remote else default
     if ref is None:
         return f"could not be checked: `git fetch {remote} {default}` failed"

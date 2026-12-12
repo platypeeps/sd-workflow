@@ -629,14 +629,18 @@ DELIVERY_REASON = "delivered at {commit} on {ref}"
 
 
 def _verified_tip(root: pathlib.Path) -> tuple[str, str]:
-    """The default branch's current tip, fetched, and the ref it was read from.
+    """The landing branch's current tip, fetched, and the ref it was read from:
+    the row's `policy.base` when it declares one (sd:13040), else the default branch.
 
     The same thing `sd_db.progress._delivery_evidence` establishes before it
     will record a delivery, asked here through `sd_lib.upstream` because a
     checkout with no remote still has a default branch and a feature branch's
     unpushed trailer must not stand in for its tip.
     """
-    remote, default = sd_lib.upstream(root)
+    try:
+        remote, default = sd_lib.upstream(root)
+    except sd_lib.ConfigError as error:
+        raise WorkRefusal(f"delivery cannot be verified: {error}") from None
     if not remote:
         head = sd_lib.git_output(["symbolic-ref", "--quiet", "HEAD"], root)
         if head not in ("refs/heads/main", "refs/heads/master"):
