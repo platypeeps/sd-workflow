@@ -80,6 +80,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import sd_ci  # noqa: E402
 import sd_codex  # noqa: E402
 import sd_controls  # noqa: E402
+import sd_db_verbs  # noqa: E402
 import sd_fleet  # noqa: E402
 import sd_gate_slots  # noqa: E402
 import sd_handoff_rows  # noqa: E402
@@ -3417,6 +3418,13 @@ def build_parser() -> argparse.ArgumentParser:
                                      "the effective one; writes nothing")
     detector.set_defaults(handler=repo_detect)
 
+    # `sd db` runs ahead of this parser (`main`), so the verbs keep the usage text,
+    # arguments and exit codes `bin/sd-db` gave them (sd:11278). Listed here for `sd --help`.
+    db = groups.add_parser("db", add_help=False, help="the workflow database's verbs: init, migrate, status, "
+                           "fence, restore, repo, item, backup, serve, ...; `sd db help` lists them")
+    db.add_argument("argv", nargs=argparse.REMAINDER)
+    db.set_defaults(handler=lambda args: sd_db_verbs.dispatch_verb(args.argv))
+
     sd_work.register(groups, kept)
     sd_writing.register(groups)
     sd_operations.register(groups)
@@ -3453,12 +3461,29 @@ def leading_directory(argv: list[str]) -> tuple[str | None, list[str]]:
     return None, argv
 
 
+def database_verb(directory: str | None, argv: list[str]) -> int:
+    """`sd [-C DIR] db VERB ...`: what `bin/sd-db` ran, ahead of the parser (sd:11278).
+
+    The verbs parse their own arguments, so `-h` after one prints their usage,
+    and no mismatch follow is armed: `bin/sd-db` armed none.
+    """
+    if directory is not None:
+        try:
+            sd_lib.enter_directory(directory, error=UsageError)
+        except UsageError as error:
+            print(f"sd: {error}", file=sys.stderr)
+            return 2
+    return sd_db_verbs.dispatch_verb(argv)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     from_line = argv is None
     if argv is None:
         argv = sys.argv[1:]
     directory, argv = leading_directory(argv)
+    if argv[:1] == ["db"]:
+        return database_verb(directory, argv[1:])
     try:
         # The shared command parser owns every option, including leading flags.
         args = parser.parse_args(argv)
