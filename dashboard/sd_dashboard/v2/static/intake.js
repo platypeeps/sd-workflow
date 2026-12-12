@@ -244,7 +244,8 @@ const shq = window.shell.shq; // every value in a line the operator copies is si
   const KEEP = id => id === 'hygiene' || id === 'surfaces' || id === 'adopt';
   // The reader found no row to select, or a filter hides them all.
   function nothing() {
-    selected = null; mark();
+    // No row is shown as selected, so the shell holds none either (lane review of sd:13303).
+    selected = null; C.select(null); mark();
     put(details, html`<p class="why">${DOC ? (S.length ? 'No skill matches the filter, so nothing is selected. Clear filters to see every skill.' : 'The catalog lists no skill, so nothing is selected.')
       : 'The skills were not read, so nothing is selected. Reload retries it.'}</p>`);
   }
@@ -590,7 +591,7 @@ const shq = window.shell.shq; // every value in a line the operator copies is si
     current: () => selected,
     first: () => REPOS?.repos[0] ? `repo:${REPOS.repos[0].url}` : REPOS?.untracked[0] ? `source:${REPOS.untracked[0].url}` : null,
     select: (id, opened) => (id === 'track' || /^(repo|source):/.test(id) ? select(id, opened) : null),
-    unselect: () => { selected = null; markRepos(); put(details, html`<p class="why">${REPOS ? 'No repository is tracked, so nothing is selected. Track a repository adds one.' : 'The tracked repositories were not read, so nothing is selected. Reload retries it.'}</p>`); },
+    unselect: () => { selected = null; C.select(null); markRepos(); put(details, html`<p class="why">${REPOS ? 'No repository is tracked, so nothing is selected. Track a repository adds one.' : 'The tracked repositories were not read, so nothing is selected. Reload retries it.'}</p>`); },
   });
   // The catalog's selection and the Intake view's are one: a view opens on its own first row, or keeps the one it had.
   // The list is read the first time the view opens. The shell's first shell:view can fire before this listener (it listens
@@ -611,7 +612,7 @@ const shq = window.shell.shq; // every value in a line the operator copies is si
         const f = repoSpec().first(); if (f) select(f, false); else repoSpec().unselect();
       }
     } else if (!DOC && FAILED) load(); // the same for the catalog's
-    else if (DOC && !(byName[selected] || KEEP(selected))) { const f = visible()[0]?.name; if (f) select(f, false); }
+    else if (DOC && !(byName[selected] || KEEP(selected))) { const f = visible()[0]?.name; if (f) select(f, false); else nothing(); }
   }
   document.addEventListener('shell:view', e => onView(e.detail.id));
   document.getElementById('annunciator').addEventListener('click', e => {

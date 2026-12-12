@@ -1061,6 +1061,19 @@ R.err = ELS['ad-err'].textContent;""")
         self.assertIn(REPO, out["R"]["d0"], "Sources did not select its repository first")
         self.assertNotIn(REPO, out["R"]["d1"], "Details kept a repository the list no longer holds")
 
+    # Lane review of sd:13303 at 84d247d07, class: a view switch that finds no row to select clears the shell's
+    # selection too, or Enter, Capture and the palette act on a row no longer shown.
+    def test_a_view_switch_with_no_row_clears_the_shell_selection(self):
+        show = "document.dispatchEvent(new CustomEvent('shell:view', { detail: { id: '%s', first: false, api: '' } })); await flush();"
+        empty = ("(() => {{ const ok = {views}; return (path, body) => path === '/api/skills/intake/repos'"
+                 " ? [200, {{ repos: [], untracked: [] }}] : ok(path, body); }})()")
+        spy = "OUT.sel = []; const real = C.select; C.select = id => { OUT.sel.push(id); return real(id); };"
+        out = self.run_page(f"{spy} {self.WATCHED_VIEW} {show % 'intake'} R.sel = OUT.sel; R.d = ELS.details.html;",
+                            answer=empty.format(views=self.views()))
+        self.assertTrue(out["R"]["sel"], "the switch never touched the shell selection")
+        self.assertIsNone(out["R"]["sel"][-1], "the shell still holds a row Sources does not show")
+        self.assertIn("nothing is selected", out["R"]["d"])
+
     # Review of sd:13303: a CLI refresh changes the list; Read again and a second showing of Watched read it again.
     def test_read_again_and_a_second_showing_of_watched_read_the_tracked_list_again(self):
         reads = "R.reads.push(OUT.gets.filter(p => p === '/api/skills/intake/repos').length);"
