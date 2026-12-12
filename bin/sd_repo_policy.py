@@ -690,7 +690,8 @@ def check_message(message: str, convention: dict | None, values: dict | None = N
         kind = convention.get("aliases", {}).get(subject["type"], subject["type"])
         lines[0] = kind + subject["rest"]
         if convention.get("types") and kind not in convention["types"]:
-            broke.append(f"type {kind!r} is not one of {', '.join(convention['types'])}")
+            broke.append(f"type {kind!r} is not one of {', '.join(convention['types'])}" if quote else
+                         f"the type is not one of {', '.join(convention['types'])}")
     if len(lines[0]) > convention["title_max"]:
         broke.append(f"the subject is {len(lines[0])} characters, over {convention['title_max']}")
     broke += _body_problems(lines, convention, values, quote=quote)

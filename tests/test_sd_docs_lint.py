@@ -773,6 +773,7 @@ class PullRequestPrivacyTests(LintFixture):
         signed = {"commit_convention": {"types": ["fix"], "trailers": ["Signed-off-by: {author}"]}}
         alias = {"commit_convention": {"types": ["fix", "doc"], "aliases": {"docs": "doc"}}}
         for policy, commit in ((alias, "not conventional secret-token-1"), (alias, "docs: words secret-token-1"),
+                               (alias, "secrettoken: words"), (alias, "docs(secrettoken): words"),
                                (signed, "fix: work\n\nWhy secret-token-1.\n\nSigned-off-by: x <x@example.test>")):
             with self.subTest(commit=commit.split("\n")[0]):
                 self.setUp()
@@ -781,6 +782,7 @@ class PullRequestPrivacyTests(LintFixture):
                 self.assertIn("exit 1", said)
                 self.assertRegex(said, r"commit [0-9a-f]{12}: ")
                 self.assertNotIn("secret-token-1", said)
+                self.assertNotIn("secrettoken", said)
                 self.assertNotIn("operator@example.test", said)
 
     def test_red_an_unreadable_title_file_is_an_argument_error(self) -> None:

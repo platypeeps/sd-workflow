@@ -1492,8 +1492,11 @@ def check_convention(worktree: pathlib.Path, title: str, base: str, head: str, e
             broke.append(f"commit {sha[:12]}: {error}")
             continue
         if subject != message.split("\n", 1)[0]:
+            # Unquoted, only a type the policy's own alias map names is said: never a word of the commit.
+            kind = subject.split(":")[0].split("(")[0]
+            named = kind if kind in (convention.get("aliases") or {}).values() else "the convention's"
             broke.append(f"commit {sha[:12]}: reword its subject to {subject!r}" if quote else
-                         f"commit {sha[:12]}: reword its subject's type to {subject.split(':')[0].split('(')[0]}")
+                         f"commit {sha[:12]}: reword its subject's type to {named}")
     if broke:
         raise LaneError("the repository's commit convention refuses " + "; ".join(broke) + "; nothing was queued",
                         code="commit_convention")
