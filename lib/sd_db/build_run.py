@@ -37,9 +37,11 @@ The hub's tick and each satellite's act only on their own lanes' runs
 `docs/work/archive/2026-11/2026-11-06-build-per-host/design.md`.
 
 Split by verb into sibling `build_run_*` modules (pack sd:11310): `build_run_base` holds the
-constants, prompts and helpers, `build_run_judge` the judging, `build_run_dispatch` the tick.
-This module keeps the supervisors and imports, by name, only what they and callers outside
-the family read; a sibling never imports it.
+constants, prompts and helpers, `build_run_judge` the judging, `build_run_dispatch` the tick,
+and `build_run_build`, `build_run_review`, `build_run_fix` and `build_run_lane` hold
+`Supervisor`'s steps as the mixins it inherits. This module keeps the supervisors' walk and
+imports, by name, only what they and callers outside the family read; a sibling never
+imports it.
 """
 
 from __future__ import annotations
