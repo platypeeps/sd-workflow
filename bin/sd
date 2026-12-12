@@ -3997,14 +3997,6 @@ def build_parser() -> argparse.ArgumentParser:
         help="settle a restored database before dispatch resumes")
     settling = restore.add_subparsers(dest="verb", required=True)
 
-    reimporter = settling.add_parser(
-        "reimport",
-        help="reconcile one repository whose source authority the snapshot cannot prove")
-    reimporter.add_argument("repository", help="the repository's path, as the repo table holds it")
-    reimporter.add_argument("--dry-run", action="store_true", help="preview recoverable rows without changing them (the default)")
-    reimporter.add_argument("--if-fingerprint", help="required to apply; sources and rows must still match this preview fingerprint")
-    reimporter.set_defaults(handler=sd_restore.reimport)
-
     resumer = settling.add_parser(
         "resume",
         help="mark the restore reconciled, naming what was blocked and what is frozen")

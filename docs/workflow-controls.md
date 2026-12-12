@@ -32,10 +32,9 @@ progress belongs to the database.
 | Record and resolve an action | Item notes, or `sd task note ID TEXT --kind action` / `sd note resolve NOTE_ID` — a note on a done item prints an advisory naming its delivery, and still lands |
 | Answer a question | The Decisions buttons, or `sd task note ID TEXT --kind decision --answers NOTE_ID` — records `Ruling on note #NOTE_ID: TEXT` and resolves the question in one write; it refuses a note that is not an open question on that item, and a review batch's question |
 | See the same inventory as the dashboard | `sd today` — a one-line summary, then ten tables in one order: attention, operations on this machine (each open report line that names this host, then the gate line), decisions (each with the note id `--answers` takes), landing now (position and the time each entry started or was queued), delivered in the last 24 hours by a merged PR or verified delivery (PR, merge commit, landed time, then a `+N closed by hand` line), planned (due after today), blocked, unscheduled, actions (open action notes), each capped at five rows (`--all` lifts the cap), then all due and active work. An empty table prints its heading with `(0)`. `--only NAME`, repeatable, keeps one repository's rows by short name, or `fleet` for items in none, in every section, count and `--json`. `sd today --json` and `sd store items --json` give the work rows; `sd_db.today` gives every section as plain rows; the `sd-next` skill turns it into the operator's status |
-| Relink a moved work artifact | Item screen, or `sd work relink ID PATH` |
-| Cancel repository work | Item screen, or `sd work cancel ID --reason TEXT` |
-| Record verified code delivery | `sd work deliver ID FULL_COMMIT_SHA` |
-| Close a work item, task or followup whose merge carried `Item:` without `Delivers:` | `sd work deliver ID FULL_COMMIT_SHA --associated --reason TEXT` |
+| Cancel a writing piece | `sd work cancel ID --reason TEXT` |
+| Record verified code delivery | `sd task status ID done --delivered-by FULL_COMMIT_SHA` |
+| Close a task or followup whose merge carried `Item:` without `Delivers:` | `sd work deliver ID FULL_COMMIT_SHA --associated --reason TEXT` |
 | Promote an idea to a registered writing piece | `sd writing promote ID [--slug SLUG]` — the row keeps its id and becomes piece `YEAR/slug`, scaffolded from the repository's `templates/piece-template.md`; the writing checkout it runs from is the target, and elsewhere the one repository that registers pieces is |
 | Move a writing piece through its stages | Writing screen, or `sd writing stage --piece YEAR/slug --stage STAGE` |
 | Inspect current writing evidence | Item screen, or `sd writing readiness --piece YEAR/slug` |
@@ -230,15 +229,15 @@ Recovery material remains at:
 - `/private/tmp/sd-workflow-implementation-kl1o4lht/acceptance`: rehearsal
   results, apply manifests, CLI/HTTP acceptance tests and verification reports.
 
-`sd writing recover` reconciles an interrupted cutover journal. It restores
-only files still matching this operation's output and preserves concurrent
-edits for explicit reconciliation. Database restore stages and validates the
-snapshot before replacing a live database; it does not unlink live WAL files.
-An older backup can lack post-cutover progress. `sd restore reimport REPOSITORY`
-now previews recovery from verified historical source evidence. Applying that
-preview requires its `--if-fingerprint` value. Missing or unproven sources
-refuse recovery; the command cannot invent progress absent from the surviving
-evidence. Retain backups and reconcile authority before resuming dispatch.
+`sd writing recover` reconciles an interrupted registration journal. It
+restores only files still matching this operation's output and preserves
+concurrent edits for explicit reconciliation. Database restore stages and
+validates the snapshot before replacing a live database; it does not unlink
+live WAL files. Migration 057 installs a snapshot from before or during
+the file cutover with its rows, which held each piece's stage then.
+`sd restore resume` ends the restore hold once its blocked builds and
+frozen bills are reconciled; it refuses while a checkout holds a piece file
+the restored store has no row for, until `sd writing register` adds one.
 
 `sd shadow sync --strict` fails when any *configured* tracker's interval
 remains incomplete; a tracker whose variables are unset is reported as not

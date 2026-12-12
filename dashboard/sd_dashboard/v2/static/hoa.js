@@ -499,10 +499,10 @@ let polling = 0;
       : html`<tr><td colspan="5" class="why">tools/source-ages.py lists no current source.</td></tr>`;
   }
   // ---------- Tasks (sd:4959) ----------
-  // build: one table of every open item of the checkout, followups, tasks and work, where the design had followups alone.
+  // build: one table of every open item of the checkout, followups and tasks, where the design had followups alone.
   // hoa_screen ranks them: overdue, due within a week, the rest. The id is its own first column; every column with data sorts
   // through shell.list, and a third click on the sorted header returns to the rank. Kind narrows the rows; the default is all.
-  const KINDS = ['followup', 'task', 'work'], OB_ST = { sort: '', dir: 1 };
+  const KINDS = ['followup', 'task'], OB_ST = { sort: '', dir: 1 };
   let kind = 'all';
   const OB_COLS = [['item', 'ID', 'num'], ['rank', html`<span class="sr">Urgency</span>`], ['title', 'What'], ['kind', 'Kind', 'hide-sm'],
     ['due', 'Due', 'hide-sm'], ['status', 'Status', 'hide-sm'], ['', html`<span class="sr">Actions</span>`]];

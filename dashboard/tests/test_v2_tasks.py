@@ -71,7 +71,7 @@ def seed(case):
     repo = case.repo()
     plan = case.item("Plan the review", kind="task", priority=2, due="2026-09-09", repo=repo)
     ask = case.item("Answer the question", kind="followup", priority=3)
-    port = case.item("Port the page", kind="work", repo=repo, path="docs/work/port/prd.md")
+    port = case.item("Port the page", kind="task", repo=repo, path="docs/work/port/prd.md")
     old = case.item("Finished long ago", kind="task")
     workflow.change_status(case.connection, old, "done", who="test")
     case.connection.execute("UPDATE note SET timestamp = '2026-08-01T00:00:00Z' WHERE item = ?", (old,))
@@ -157,6 +157,12 @@ class TheDocuments(ScreenCase):
         self.assertIsNone(plan["build"])
         port = rows[self.ids["port"]]
         self.assertEqual((port["build"], port["allowed"]), ("running", []))
+        # sd:11977: a converted work row's repo stays, as edit_item says.
+        self.assertFalse(port["repo_locked"])
+        set_item_fields(self.connection, self.ids["port"], source="docs/work")
+        rows = {row["id"]: row for row in tasks_screen.document(self.connection, now=NOW)["rows"]}
+        self.assertTrue(rows[self.ids["port"]]["repo_locked"])
+        self.assertFalse(rows[self.ids["plan"]]["repo_locked"])
 
     def test_every_row_is_a_task_table_row_with_its_id(self):
         # sd:3289: the page lists the task table and nothing else, so every row carries the id of an item it names.
@@ -208,13 +214,10 @@ class TheDocuments(ScreenCase):
             {"id": port, "title": row["title"], "status": row["status"], "repo": row["repo"]},
             {"id": 999999, "title": None, "status": None, "repo": None}])
 
-    def test_the_details_carry_the_work_controls_for_a_work_item_only(self):
-        # sd:2200: relink and cancel are on where progress.work_controls says the mutation would take them.
-        from sd_db import progress
-
-        port = tasks_screen.details(self.connection, self.ids["port"], now=NOW)
-        self.assertEqual(port["work"], progress.work_controls(self.connection, self.ids["port"]))
-        self.assertIsNone(tasks_screen.details(self.connection, self.ids["plan"], now=NOW)["work"])
+    def test_the_details_carry_no_work_controls(self):
+        # sd:11977: relink and cancel went with the `work` kind (sd:2200 added them), so no row's details carry them.
+        for name in ("port", "plan"):
+            self.assertNotIn("work", tasks_screen.details(self.connection, self.ids[name], now=NOW))
 
     def test_the_details_split_the_show_reading_into_its_sections(self):
         got = tasks_screen.details(self.connection, self.ids["plan"], now=NOW)
@@ -298,7 +301,7 @@ class TheDocuments(ScreenCase):
         root = Path(self.tmp.name) / "writing"
         (root / "content" / "2026" / "a-piece").mkdir(parents=True)
         (root / "content" / "2026" / "a-piece" / "index.md").write_text("---\ntitle: A piece\nstatus: review\n---\n\n## Draft\n\nWords.\n")
-        upsert_repo(self.connection, str(root), pieces_source="file")
+        upsert_repo(self.connection, str(root))
         piece = writing.import_piece(self.connection, str(root), "2026/a-piece", who="test")["item"]["id"]
         claim = "INSERT INTO publication_claim (id, item, payload, state, created_at, updated_at) VALUES (?, ?, '{}', ?, ?, ?)"
         self.connection.execute(claim, ("c1aim0000000", piece, json.dumps({"phase": "published", "url": "https://example.test/c"}), NOW, NOW))
@@ -329,7 +332,7 @@ class TheDocuments(ScreenCase):
         root = Path(self.tmp.name) / "writing"
         (root / "content" / "2026" / "a-piece").mkdir(parents=True)
         (root / "content" / "2026" / "a-piece" / "index.md").write_text("---\ntitle: A piece\nstatus: review\n---\n\nWords.\n")
-        upsert_repo(self.connection, str(root), pieces_source="file")
+        upsert_repo(self.connection, str(root))
         piece = writing.import_piece(self.connection, str(root), "2026/a-piece", who="test")["item"]["id"]
         park_at(self.connection, piece, "2026-09-01T02:00:00Z")
         # pack sd:6262: a learning row moved to a Documents view shows only there.
@@ -1009,8 +1012,6 @@ class TheScript(ScreenCase):
             ["issue.check", "issue draft", "safe", None, True, True, False],
             ["issue.discard", "issue draft", "safe", None, True, True, False],
             ["item.delete", "item", "confirm", None, None, False, False],
-            ["work.relink", "item", "safe", "l", True, True, False],
-            ["work.cancel", "item", "confirm", "w", True, True, False],
             ["note.resolve", "note", "confirm", "v", None, True, False],
             ["asg.cancel", "build", "confirm", "x", None, True, False],
             ["asg.get", "build", "safe", "o", True, True, False],  # runs sd builds get (sd:6682)
@@ -1093,7 +1094,7 @@ R.pick = [menu.hidden, btn.attrs['aria-label'], OUT.focus.at(-1)];""")
         filters = out["R"]["filters"]
         # sd:3441: Kind is a combobox; sd:5064: so is every other group, and the active-filter chips are the only chips; sd:5158: Repo is a menu.
         self.assertIn('<label class="label" for="f-kind">Kind</label><select id="f-kind" class="fsel" data-pick="kind"><option value="" selected>All</option>'
-                      '<option value="task">task</option><option value="work">work</option></select>', filters)
+                      '<option value="task">task</option></select>', filters)
         self.assertIn('<details class="fpick" data-pick="repo">', filters)
         self.assertNotIn('data-f="kind"', filters)
         self.assertNotIn('data-f=', filters)
@@ -1314,10 +1315,12 @@ document.dispatchEvent(new CustomEvent('tasks:view', { detail: 'list' })); await
         self.assertIn('<option value="done" selected>Open and done</option>', linked["R"]["filters"])
 
     def test_the_kind_filter_narrows_the_rows(self):
-        out = self.run_page("""ELS.filters.listeners.change[0]({ target: { dataset: { pick: 'kind' }, value: 'work' } });
+        # Followups left the board on main and the seed's `work` row is a task since sd:11977: `task` is the
+        # one kind left, and picking it keeps both task rows.
+        out = self.run_page("""ELS.filters.listeners.change[0]({ target: { dataset: { pick: 'kind' }, value: 'task' } });
 R.board = ELS['view-board'].html;""")
         self.assertIn("Port the page", out["R"]["board"])
-        self.assertNotIn("Plan the review", out["R"]["board"])
+        self.assertIn("Plan the review", out["R"]["board"])
 
     def test_details_show_history_notes_builds_artifact_and_external_context(self):
         plan, port = self.ids["plan"], self.ids["port"]
@@ -1408,6 +1411,15 @@ open({port}); await flush(); R.port = ELS.details.html;""")
         self.assertRegex(out["R"]["port"], r'<select id="det-repo" class="fld" disabled')
         self.assertNotRegex(html, r'<select id="det-[a-z]+" class="fld" disabled')
 
+    def test_a_folder_rows_repo_select_is_off_and_says_why(self):
+        # sd:11977: a converted work row keeps the checkout its folder is in; edit_item refuses the move.
+        plan = self.ids["plan"]
+        self.row("plan")["repo_locked"] = True
+        html = self.run_page(f"open({plan}); await flush(); R.html = ELS.details.html;")["R"]["html"]
+        self.assertIn('<select id="det-repo" class="fld" disabled title="This item belongs to the checkout its folder '
+                      'is in.">', html)
+        self.assertRegex(html, r'<select id="det-p" class="fld">')
+
     def test_a_landing_task_s_status_field_reads_landing_not_blocked(self):
         """sd:12696: the Details status select shows a Landing task (blocked, held by a live lane entry) as
         Landing, disabled, as its card and row do, not as Blocked; a plain blocked task still reads Blocked."""
@@ -1491,8 +1503,8 @@ change('det-kind', 'idea'); await flush(); R.kind = DOC.rows.find(r => r.id === 
                                            r'<option value="followup">followup</option>'
                                            r'<option value="idea">idea</option></select>')
         self.assertEqual(workflow.HAND_KINDS, ("task", "followup", "idea"))
-        self.assertIn('<select id="det-kind" class="fld" disabled title="work items are owned by their producer; their kind cannot be changed here">'
-                      '<option value="work" selected>work</option>', out["R"]["port"])
+        # The seed's `work` row is a task since sd:11977, so its Kind select is on.
+        self.assertIn('<select id="det-kind" class="fld"><option value="task" selected>task</option>', out["R"]["port"])
         bodies = [(p[0], {k: v for k, v in p[1].items() if k != "revision"}) for p in out["posts"]]
         self.assertEqual(bodies, [(f"/api/items/{ask}", {"kind": "task"}), (f"/api/items/{ask}", {"kind": "followup"}),
                                   (f"/api/items/{plan}", {"kind": "idea", "repo": None})])
@@ -1748,9 +1760,10 @@ change('det-body', 'New words'); await flush(); lastUndo().undo(); await flush()
         self.assertNotIn('id="det-body"', out["R"]["bad"])
         self.assertIn(f"The saved description is not valid JSON, so it is hidden and nothing here can overwrite it. "
                       f"Fix it from the terminal: <code>sd task edit {plan} --body</code>.", out["R"]["bad"])
-        self.details[str(port)]["item"]["body"] = json.dumps({"text": "Report words"})
+        # A kind with no body field here is a report or idea; the seed's `work` row became a task (sd:11977).
+        self.details[str(port)]["item"]["body"] = json.dumps({"text": "Task words"})
         out = self.run_page(f"open({port}); await flush(); R.port = ELS.details.html;")
-        self.assertNotIn('id="det-body"', out["R"]["port"])
+        self.assertIn('<textarea id="det-body" class="fld" rows="4">\nTask words</textarea>', out["R"]["port"])
 
     # A field the operator is in when Details redraws: its live node, the text and the caret, as the redraw found them.
     EDITING = """const editing = (id, value, extra) => { const n = Object.assign(El(id), { value, selectionStart: 4, selectionEnd: 6 }, extra || {});
@@ -2071,55 +2084,6 @@ shellRun(cmd('item.done.resolve'), C.get('{plan}')); await flush();""", answer)
         self.assertEqual(sent, [{"status": "done"}, {"status": "done", "resolve_actions": [note]}])
         self.assertIn(f"sd task status {plan} done --resolve-actions", out["toasts"][-1][0])
 
-    def owned_work(self):
-        """A work item in a repository the database owns, with no build: sd work relink and cancel take it."""
-        owned = self.repo("/repos/owned")
-        upsert_repo(self.connection, owned)
-        mine = self.item("Owned work", kind="work", repo=owned, path="docs/work/mine/prd.md")
-        self.doc = self.read()
-        self.details[str(mine)] = tasks_screen.details(self.connection, mine, now=NOW)
-        return mine
-
-    def test_relink_and_cancel_post_to_the_work_routes_with_the_typed_text(self):
-        # sd:2200: both execute through /api/items/<id>/(relink|cancel) with the row's revision, after the confirm takes
-        # the text only the operator has. Neither offers Undo.
-        mine = self.owned_work()
-        row = next(r for r in self.doc["rows"] if r["id"] == mine)
-        answer = f"""(path, body) => [200, {{ item: {{ id: {mine}, status: path.endsWith('/cancel') ? 'done' : 'planning', priority: null, due: null, recurrence: null }},
-  notes: [], revision: path.endsWith('/cancel') ? 'c'.repeat(64) : 'b'.repeat(64) }}]"""
-        out = self.run_page(f"""open({mine}); await flush();
-R.fields = [cmd('work.relink').fields(C.get('{mine}')), cmd('work.cancel').fields(C.get('{mine}'))].map(fs => fs.map(f => [f.name, f.required, f.placeholder]));
-R.when = [cmd('work.relink').when(C.get('{mine}')), cmd('work.cancel').when(C.get('{mine}'))];
-R.cli = [cmd('work.relink').cli(C.get('{mine}')), cmd('work.cancel').cli(C.get('{mine}'), {{ reason: "it's superseded" }})];
-FIELD_VALUES = {{ path: 'docs/work/moved/prd.md' }}; shellRun(cmd('work.relink'), C.get('{mine}')); await flush();
-FIELD_VALUES = {{ reason: "it's superseded" }}; shellRun(cmd('work.cancel'), C.get('{mine}')); await flush();""", answer)
-        self.assertEqual(out["R"]["fields"], [[["path", True, "docs/work/mine/prd.md"]], [["reason", True, "why the work stops"]]])
-        self.assertEqual(out["R"]["when"], [True, True])
-        self.assertEqual(out["R"]["cli"], [f"sd work relink {mine} <moved path>", f"sd work cancel {mine} --reason 'it'\\''s superseded'"])
-        self.assertEqual(out["confirms"], ["work.relink", "work.cancel"])
-        self.assertEqual(out["posts"], [[f"/api/items/{mine}/relink", {"path": "docs/work/moved/prd.md", "revision": row["revision"]}, 64],
-                                        [f"/api/items/{mine}/cancel", {"reason": "it's superseded", "revision": "b" * 64}, 64]])
-        self.assertEqual(out["toasts"], [[f"#{mine} relinked → docs/work/moved/prd.md · sd work relink {mine} 'docs/work/moved/prd.md'", False],
-                                         [f"#{mine} cancelled · sd work cancel {mine} --reason 'it'\\''s superseded'", False]])
-
-    def test_cancel_with_no_reason_posts_nothing(self):
-        mine = self.owned_work()
-        out = self.run_page(f"""open({mine}); await flush(); FIELD_VALUES = {{ reason: '   ' }}; shellRun(cmd('work.cancel'), C.get('{mine}')); await flush();""")
-        self.assertEqual(out["posts"], [])
-        self.assertEqual(out["toasts"], [["not run: OK is off until Reason is typed", False]])
-
-    def test_relink_and_cancel_are_off_where_sd_work_refuses_them(self):
-        # The seeded work row's repository lets its files own status, and it has a running build: progress.work_controls
-        # gives the reason the mutation would. A task row is not work at all.
-        port, plan = self.ids["port"], self.ids["plan"]
-        why = self.details[str(port)]["work"]["reason"]
-        out = self.run_page(f"""open({port}); await flush(); open({plan}); await flush();
-R.port = [cmd('work.relink').when(C.get('{port}')), cmd('work.cancel').when(C.get('{port}'))];
-R.plan = [cmd('work.relink').when(C.get('{plan}')), cmd('work.cancel').when(C.get('{plan}'))];""")
-        self.assertTrue(why)
-        self.assertEqual(out["R"]["port"], [why, why])
-        self.assertEqual(out["R"]["plan"], ["Relink works on a work item; this is a task", "Cancel works on a work item; this is a task"])
-
     def test_a_due_weekday_is_a_calendar_date_across_the_dst_change(self):
         # Friday 2026-10-30 in a US zone; the clocks go back on Sunday 2026-11-01, so "due mon" is 2026-11-02.
         prelude = """var RealDate = Date; Date = class extends RealDate { constructor(...a) { if (a.length) super(...a); else super(2026, 9, 30, 9, 0, 0); } };\n"""
@@ -2210,7 +2174,7 @@ C.runBulk(cmd('item.close'), [C.get('{plan}'), C.get('{ask}')]); await flush();"
         out = self.run_page(f"""R.off = [{plan}, {ask}, {port}, {old}].map(i => C.get(String(i)) ? cmd('item.close').when(C.get(String(i))) : 'not listed');""")
         self.assertEqual(out["R"]["off"], [
             "a recurring task cannot be cancelled; clear its recurrence first, or complete it", True,
-            "Close works on a task or followup; this is a work item", "not listed"])
+            "an agent run is running for it", "not listed"])
 
     def test_a_priority_runs_on_every_picked_row_with_its_own_revision(self):
         plan, ask = self.ids["plan"], self.ids["ask"]
@@ -2902,12 +2866,13 @@ fetch = (path, o) => o && o.signal && o.signal.timedOut
 shellRun(cmd('item.email'), C.get('{plan}')); await flush();""", answer, prelude=prelude)
         self.assertEqual(out["toasts"], [[f'Draft saved · #{plan} · "The plan is ready" · in Gmail Drafts, not sent', False]])
 
-    def test_draft_email_is_off_for_a_kind_it_does_not_fit_and_a_failure_reads_again(self):
+    def test_draft_email_is_on_for_a_task_and_followup_and_a_failure_reads_again(self):
+        # The kinds it refuses are `test_email_draft`'s; the seed's last `work` row became a task (sd:11977).
         plan, ask, port = self.ids["plan"], self.ids["ask"], self.ids["port"]
         answer = """(path, body) => [504, { error: 'Draft email failed: claude -p gave no answer in 120 s. No Gmail draft was saved.' }]"""
         out = self.run_page(f"""R.on = [{plan}, {ask}, {port}].map(i => cmd('item.email').when(C.get(String(i))));
 const before = OUT.gets.length; shellRun(cmd('item.email'), C.get('{plan}')); await flush(); R.reads = OUT.gets.slice(before);""", answer)
-        self.assertEqual(out["R"]["on"], [True, True, "Draft email writes about a task or followup; this is a work item"])
+        self.assertEqual(out["R"]["on"], [True, True, True])
         self.assertEqual(len(out["posts"]), 1)
         self.assertIn("No Gmail draft was saved.", out["toasts"][-1][0])
         self.assertFalse(out["toasts"][-1][1])
@@ -3535,7 +3500,7 @@ await cmd('asg.cancel').run(o); await flush();""",
         # Selection stays on a visible task: a new task the filters hide is added and named, not selected (review, PR #46).
         new = {**self.row("ask"), "id": 99, "title": "Call the bank", "kind": "task", "repo": None, "repo_path": None}
         answer = f"(path) => path === '/api/items' ? (DOC.rows.push({json.dumps(new)}), [201, {{ item: {{ id: 99, title: 'Call the bank' }} }}]) : [404, {{}}]"
-        out = self.run_page("""ELS.filters.listeners.change[0]({ target: { dataset: { pick: 'kind' }, value: 'work' } }); await flush();
+        out = self.run_page("""ELS.filters.listeners.change[0]({ target: { dataset: { pick: 'kind' }, value: 'followup' } }); await flush();
 var box = document.getElementById('shift-in'); box.value = 'Call the bank';
 box.listeners.keydown.forEach(f => f({ key: 'Enter', preventDefault() {}, stopPropagation() {} })); await flush();""", answer)
         self.assertIn(["Added #99 to Planning · the filters hide it; Clear all shows it", False], out["toasts"])
@@ -4016,7 +3981,7 @@ class TheDocumentLinks(ScreenCase):
             (self.root / rel).parent.mkdir(parents=True, exist_ok=True)
             (self.root / rel).write_text(text, encoding="utf-8")
         upsert_repo(self.connection, str(self.root), remote="git@github.com:owner/name.git")
-        self.id = self.item("Build it", kind="work", repo=str(self.root), path="docs/work/2026-10-01-own/prd.md",
+        self.id = self.item("Build it", kind="task", repo=str(self.root), path="docs/work/2026-10-01-own/prd.md",
                             body="See docs/notes/plan.md and docs/missing.md.")
         for rel in ("docs/work/2026-10-02-other/design.md", "docs/work/2026-10-03-unrelated/design.md"):
             path = self.root / rel

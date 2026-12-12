@@ -198,7 +198,7 @@
   // rows (pack sd:7271) register it: `row(o)` is the item's { id, status, repo, build }, or nothing once the page no
   // longer lists it; `reread()` reads the page again after the press.
   // build: sd_db.runner.RUNNABLE_KINDS, the kinds build._item takes; test_v2_tasks holds it to the library (pack sd:8532).
-  const BUILD_KINDS = ['work', 'task', 'report'];
+  const BUILD_KINDS = ['task', 'report'];
   const buildKinds = `${BUILD_KINDS.slice(0, -1).join(', ')} or ${BUILD_KINDS.at(-1)}`;
   // `said(text, ok)`, when a page gives it, also puts the press's outcome on a line of its own that stays (sd:8565).
   function build({ row, reread, primary = () => false, said = () => {} }) {

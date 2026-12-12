@@ -66,13 +66,13 @@ class WriteCase(unittest.TestCase):
 
 class TheStatusRule(WriteCase):
     def test_opening_an_item_writes_the_first_status_note(self):
-        item = create_item(self.connection, kind="work", title="A thing")
+        item = create_item(self.connection, kind="task", title="A thing")
         history = self.notes(item, "status_change")
         self.assertEqual(len(history), 1)
         self.assertIn("planning", history[0]["body"])
 
     def test_a_transition_writes_the_row_and_the_note_together(self):
-        item = create_item(self.connection, kind="work", title="A thing")
+        item = create_item(self.connection, kind="task", title="A thing")
         previous = transition(self.connection, item, "in_progress", who="sd-ship")
         self.assertEqual(previous, "planning")
         row = self.connection.execute(
@@ -84,23 +84,23 @@ class TheStatusRule(WriteCase):
         self.assertIn("planning -> in_progress by sd-ship", history[1]["body"])
 
     def test_a_transition_to_the_same_status_writes_nothing(self):
-        item = create_item(self.connection, kind="work", title="A thing")
+        item = create_item(self.connection, kind="task", title="A thing")
         transition(self.connection, item, "planning", who="nobody")
         self.assertEqual(len(self.notes(item, "status_change")), 1)
 
     def test_status_cannot_be_written_any_other_way(self):
-        item = create_item(self.connection, kind="work", title="A thing")
+        item = create_item(self.connection, kind="task", title="A thing")
         with self.assertRaises(TransitionRefused) as raised:
             set_item_fields(self.connection, item, status="done")
         self.assertIn("transition", str(raised.exception))
 
     def test_a_status_change_note_cannot_be_written_on_its_own(self):
-        item = create_item(self.connection, kind="work", title="A thing")
+        item = create_item(self.connection, kind="task", title="A thing")
         with self.assertRaises(TransitionRefused):
             add_note(self.connection, item, "status_change", "planning -> done")
 
     def test_an_unknown_status_is_refused_naming_the_vocabulary(self):
-        item = create_item(self.connection, kind="work", title="A thing")
+        item = create_item(self.connection, kind="task", title="A thing")
         with self.assertRaises(TransitionRefused) as raised:
             transition(self.connection, item, "shipped", who="me")
         self.assertIn("ready_to_send", str(raised.exception))
@@ -242,7 +242,7 @@ class TheOtherWrites(WriteCase):
         )
 
     def test_a_build_updates_through_its_named_function(self):
-        item = create_item(self.connection, kind="work", title="A thing")
+        item = create_item(self.connection, kind="task", title="A thing")
         build = create_build(self.connection, role="reviewer", status="queued", item=item)
         update_build(self.connection, build, status="blocked", phase="requested")
         row = self.connection.execute(
@@ -251,7 +251,7 @@ class TheOtherWrites(WriteCase):
         self.assertEqual((row["status"], row["phase"]), ("blocked", "requested"))
 
     def test_an_unknown_column_is_refused_rather_than_ignored(self):
-        item = create_item(self.connection, kind="work", title="A thing")
+        item = create_item(self.connection, kind="task", title="A thing")
         with self.assertRaises(SdDbError):
             set_item_fields(self.connection, item, headline="oops")
 

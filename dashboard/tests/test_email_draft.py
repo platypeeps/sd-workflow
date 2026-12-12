@@ -265,8 +265,8 @@ class TheFailures(DraftCase):
 class TheRefusals(DraftCase):
     def test_items_it_does_not_fit_run_nothing(self):
         report = self.item("nightly: needs attention", kind="report")
-        work = self.item("Port the page", kind="work", repo=self.repo(), path="docs/work/port/prd.md")
-        for item, kind in ((report, "report"), (work, "work")):
+        idea = self.item("Port the page", kind="idea")
+        for item, kind in ((report, "report"), (idea, "idea")):
             with self.subTest(kind=kind):
                 before = self.snapshot()
                 status, _, answer = self.draft(item)

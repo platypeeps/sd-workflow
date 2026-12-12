@@ -295,7 +295,7 @@ class ParkStatus(Case):
     def test_parked_is_not_in_the_status_menu(self):
         from sd_db.workflow import allowed_statuses
 
-        work = self.item(kind="work")
+        work = self.item(kind="followup")
         task = self.item(kind="task")
         self.assertNotIn("parked", allowed_statuses(self.db, work))
         self.assertNotIn("parked", allowed_statuses(self.db, task))
@@ -413,7 +413,7 @@ class ReadsUnderAPark(Case):
 
     def test_an_in_progress_item_parked_by_hand_keeps_its_branch(self):
         upsert_repo(self.db, "/repos/work")
-        item = create_item(self.db, kind="work", status="in_progress", title="Work", repo="/repos/work",
+        item = create_item(self.db, kind="task", status="in_progress", title="Work", repo="/repos/work",
                            branch="feat/live")
         edit_item(self.db, item, {"parked": True}, who="operator")
         with self.assertRaisesRegex(WorkflowError, "in_progress item records its branch"):
@@ -428,11 +428,11 @@ class APublishedPieceSetAsideStaysDone(Case):
     def published(self):
         from sd_db.writes import set_item_fields
 
-        upsert_repo(self.db, A, remote="/fixture/remoteA", managed=1, pieces_source="row")
+        upsert_repo(self.db, A, remote="/fixture/remoteA", managed=1)
         piece = create_item(self.db, kind="idea", title="Out", repo=A, stage="published", status="done")
         set_item_fields(self.db, piece, piece="2026/out")
         self.db.commit()
-        writing.park_piece(self.db, piece, require_row=True, who="operator")
+        writing.park_piece(self.db, piece, who="operator")
         return piece
 
     def test_a_cancel_of_a_parked_published_piece_refuses_as_on_any_done_item(self):
@@ -442,7 +442,7 @@ class APublishedPieceSetAsideStaysDone(Case):
         self.assertTrue(writing.piece_state(self.db, piece)["writing"]["parked"])
         with self.assertRaisesRegex(WorkflowError, "completed idea cannot be reclassified as cancelled"):
             cancel_work(self.db, piece, reason="Duplicate", who="operator")
-        writing.park_piece(self.db, piece, parked=False, require_row=True, who="operator")
+        writing.park_piece(self.db, piece, parked=False, who="operator")
         self.assertEqual(self.db.execute("SELECT status FROM item WHERE id = ?", (piece,)).fetchone()[0], "done")
         self.assertFalse(writing.piece_state(self.db, piece)["writing"]["parked"])
 

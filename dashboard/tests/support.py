@@ -97,7 +97,7 @@ class ScreenCase(unittest.TestCase):
         return path
 
     def item(self, title: str = "an item", **columns) -> int:
-        columns.setdefault("kind", "work")
+        columns.setdefault("kind", "task")
         return create_item(self.connection, title=title, **columns)
 
     def note(self, item: int, body: str, kind: str = "action", **columns) -> int:

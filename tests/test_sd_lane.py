@@ -851,6 +851,65 @@ class Enqueue(Lane):
         self.requeue_claimed(queue, claimed, "put_back")
         self.assertEqual(self.pending(), [(items[1], "hot"), (items[0], "hot"), (items[2], None)])
 
+    def test_a_requeued_ordinary_entry_goes_behind_a_hotfix_marked_while_it_ran(self) -> None:
+        """sd:13215: A runs; B is marked Hot meanwhile and leads the pending ones; A is requeued. A's mark held,
+        so nothing moved it, and its old position put it ahead of hot B: [A, B, C]."""
+        for how in ("put_back", "handoff", "reclaim", "hub_stop"):
+            with self.subTest(how=how):
+                items = self.register_items(3)
+                a, b, c = items
+                queue = self.store()
+                for number, item in enumerate(items):
+                    sd_lane.add_entry(queue, {"id": f"h{how}{number}", "status": "pending", "item": item,
+                                              "branch": f"b{item}", "expected_head": "h"})
+                claimed = sd_lane.claim_entry(queue, "mine")
+                self.assertEqual(claimed["item"], a)
+                self.mark_hot(b)
+                self.requeue_claimed(queue, claimed, how)
+                mine = [(item, mark) for item, mark in self.pending() if item in items]
+                self.assertEqual(mine, [(b, "hot"), (a, None), (c, None)])
+                sd_lane.update(queue, lambda entries: [row.update(status="cancelled") for row in entries])
+
+    def test_a_requeued_ordinary_entry_keeps_an_explicit_move_ahead_of_a_hotfix(self) -> None:
+        """sd:13215 review: B was hot before A ran, and an operator moved A ahead of it; A runs and is requeued.
+        B was not marked while A ran, so A keeps the move: [A, B, C]. A second instance: A requeued behind a
+        hotfix marked while it ran, then moved ahead again, runs and is requeued: the move holds again."""
+        for how in ("put_back", "handoff", "reclaim", "hub_stop"):
+            with self.subTest(how=how):
+                items = self.register_items(3)
+                a, b, c = items
+                queue = self.store()
+                for number, item in enumerate((b, c, a)):
+                    sd_lane.add_entry(queue, {"id": f"m{how}{number}", "status": "pending", "item": item,
+                                              "branch": f"b{item}", "expected_head": "h"})
+                self.mark_hot(b)
+                sd_lane.move(self.repo, a, "top", self.environ)
+                claimed = sd_lane.claim_entry(queue, "mine")
+                self.assertEqual(claimed["item"], a)
+                self.requeue_claimed(queue, claimed, how)
+                mine = [(item, mark) for item, mark in self.pending() if item in items]
+                self.assertEqual(mine, [(a, None), (b, "hot"), (c, None)], "a move before the run holds")
+                sd_lane.update(queue, lambda entries: [row.update(status="cancelled") for row in entries])
+
+        for how in ("put_back", "handoff", "reclaim", "hub_stop"):
+            with self.subTest(how=how, second="run"):
+                items = self.register_items(3)
+                a, b, c = items
+                queue = self.store()
+                for number, item in enumerate(items):
+                    sd_lane.add_entry(queue, {"id": f"r{how}{number}", "status": "pending", "item": item,
+                                              "branch": f"b{item}", "expected_head": "h"})
+                claimed = sd_lane.claim_entry(queue, "mine")
+                self.mark_hot(b)
+                self.requeue_claimed(queue, claimed, how)
+                sd_lane.move(self.repo, a, "top", self.environ)
+                claimed = sd_lane.claim_entry(queue, "mine")
+                self.assertEqual(claimed["item"], a)
+                self.requeue_claimed(queue, claimed, how)
+                mine = [(item, mark) for item, mark in self.pending() if item in items]
+                self.assertEqual(mine, [(a, None), (b, "hot"), (c, None)], "a move after a requeue holds")
+                sd_lane.update(queue, lambda entries: [row.update(status="cancelled") for row in entries])
+
     def test_a_requeued_entry_whose_mark_held_keeps_its_place(self) -> None:
         """sd:12767: a requeue with no mark change moves nothing, an operator's move included."""
         items = self.register_items(3)
@@ -5864,7 +5923,7 @@ class ItemChecks(SharedQueue):
 
     def test_a_title_naming_an_open_item_missing_from_item_is_refused(self) -> None:
         """sd:5375: the title's ids of this repository count too; prepare's warning ran where no one read it."""
-        first, second = self.items("in_progress", "ready_to_send", kind="work")
+        first, second = self.items("in_progress", "ready_to_send", kind="task")
         refused = self.refused(self.own, f"Three fixes (sd:{self.own}, sd:{first}, sd:{second})", closes=(first,))
         self.assertEqual(refused.code, "closing_set_incomplete")
         self.assertIn(f"add --item {second}", str(refused))
