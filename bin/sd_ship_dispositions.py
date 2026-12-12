@@ -12,7 +12,6 @@ import os
 import pathlib
 import posixpath
 import re
-import subprocess
 import sys
 from datetime import datetime, timezone
 from typing import Any
@@ -708,12 +707,10 @@ def names_any(root: pathlib.Path, commits: tuple[str, ...], paths: set[str], cit
     if not stems:
         return True
     patterns = [arg for stem in sorted(stems) for arg in ("-e", stem)]
-    try:  # fixed argv, no shell; exit 1 is "none", so not sd_lib.git_output
-        done = subprocess.run(["git", "grep", "-q", "-I", "-F", *patterns, *commits, "--", *sorted(paths)],
-                              cwd=str(root), capture_output=True, text=True,
-                              timeout=sd_lib.GIT_TIMEOUT_SECONDS, check=False,
-                              env={**sd_lib.without_fsmonitor(os.environ), "GIT_TERMINAL_PROMPT": "0"})
-    except (OSError, subprocess.SubprocessError, ValueError):
+    try:  # exit 1 is "none", so not sd_lib.git_output; the pack's own runner keeps one git policy
+        done = completed_process(root, ["git", "grep", "-q", "-I", "-F", *patterns, *commits, "--", *sorted(paths)],
+                                 timeout=sd_lib.GIT_TIMEOUT_SECONDS, answers=frozenset({0, 1}))
+    except (Refusal, ValueError):
         return True
     return done.returncode != 1
 
