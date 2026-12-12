@@ -601,9 +601,12 @@ const shq = window.shell.shq; // every value in a line the operator copies is si
     // A CLI refresh or track changes the list with no write here, so each showing of Watched reads it again.
     if (VIEW === 'watched') { if (!repoReader) { repoReader = window.shell.read(repoSpec()); repoReader.load(); } else repoReader.load(); }
     else if (VIEW === 'intake') {
+      // A read that failed on Watched, where this reader selects nothing, is read again here (review of sd:13303).
       if (!repoReader) { repoReader = window.shell.read(repoSpec()); repoReader.load(); }
+      else if (REPO_FAILED) repoReader.load();
       else if (REPOS && !/^(repo|source):|^track$/.test(selected || '')) { const f = repoSpec().first(); if (f) select(f, false); }
-    } else if (DOC && !(byName[selected] || KEEP(selected))) { const f = visible()[0]?.name; if (f) select(f, false); }
+    } else if (!DOC && FAILED) load(); // the same for the catalog's
+    else if (DOC && !(byName[selected] || KEEP(selected))) { const f = visible()[0]?.name; if (f) select(f, false); }
   }
   document.addEventListener('shell:view', e => onView(e.detail.id));
   document.getElementById('annunciator').addEventListener('click', e => {

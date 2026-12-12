@@ -1035,6 +1035,21 @@ R.err = ELS['ad-err'].textContent;""")
                 for picked in out["R"]["sel"]:
                     self.assertRegex(picked, kind, f"a read on {view} selected another view's row")
 
+    # Review of sd:13303: a read that failed while its reader was inactive (on Watched) left the next view it serves
+    # unread: that view's first showing reads it again and selects its first row.
+    def test_a_read_failed_on_watched_is_read_again_by_the_next_view_it_serves(self):
+        show = "document.dispatchEvent(new CustomEvent('shell:view', { detail: { id: '%s', first: false, api: '' } })); await flush();"
+        flaky = ("(() => {{ let n = 0; const ok = {views}; return (path, body) => path === '{path}' && n++ === 0"
+                 " ? [503, {{ error: 'database is locked' }}] : ok(path, body); }})()")
+        cases = (("intake", "/api/skills/intake/repos", "", f"<h2>{REPO}</h2>"),
+                 ("catalog", "/api/skills", "window.shell.view = { current: () => 'watched', count() {} };", "<h2>sd-"))
+        for view, path, before, shown in cases:
+            with self.subTest(view=view):
+                answer = flaky.format(views=self.views(), path=path)
+                out = self.run_page(f"{self.WATCHED_VIEW} {show % view} R.details = ELS.details.html;", answer=answer, before=before)
+                self.assertEqual(out["gets"].count(path), 2, f"{view} did not read its list again")
+                self.assertIn(shown, out["R"]["details"])
+
     # Review of sd:13303: a CLI refresh changes the list; Read again and a second showing of Watched read it again.
     def test_read_again_and_a_second_showing_of_watched_read_the_tracked_list_again(self):
         reads = "R.reads.push(OUT.gets.filter(p => p === '/api/skills/intake/repos').length);"
