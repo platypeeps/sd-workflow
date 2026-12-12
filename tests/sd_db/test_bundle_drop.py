@@ -1852,6 +1852,43 @@ class DropMemberReads(LaneFailedRepo):
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM build WHERE item = ? AND status = 'queued'",
                                          (items[1],)).fetchone()[0], 0)
 
+    def builds_fresh(self, run, item):
+        """Build of `item` queues a fresh build, none of the old bundle's rows on its old branch."""
+        old = {row[0] for row in self.db.execute("SELECT id FROM build WHERE id = ? OR parent = ?",
+                                                 (run["build"], run["build"]))}
+        queued = build.queue_again(self.db, [item], who="operator")
+        self.assertEqual([entry["item"] for entry in queued], [item])
+        self.assertNotIn(queued[0]["id"], old)
+
+    def test_a_dropped_lead_whose_question_waits_builds_fresh(self):
+        """Class pass of sd:13170 (build.py:1529): the parked lead kept its old row as its newest, which a
+        lead's `ALONE` mark did not take out, so Build resumed the old bundle branch."""
+        items, run = self.lane_failed_bundle()
+        add_note(self.db, items[0], "question", "Which?\nOption: A (Recommended)\nOption: B")
+        self.drop(run, items[0])
+        self.assertEqual(self.park_from(items[0]), ("parked", "ready"))
+        self.builds_fresh(run, items[0])
+
+    def test_a_lead_set_aside_on_its_question_builds_fresh(self):
+        """Class pass of sd:13170 (build.py:1346): the lead set aside kept its cancelled row as the old bundle's
+        lead, so Build retried that bundle on the branch that holds the kept items' commits."""
+        items, run = self.cancelled_bundle()
+        add_note(self.db, items[0], "question", "Which?\nOption: A (Recommended)\nOption: B")
+        new = self.drop(run, items[1])
+        self.assertEqual(self.files(new), ["README", "c.txt"])
+        self.assertEqual(self.park_from(items[0]), ("parked", "ready"))
+        self.builds_fresh(run, items[0])
+
+    def test_a_cancelled_bundle_member_set_aside_leaves_its_bundle(self):
+        """Class pass of sd:13170 (build.py:1521): only a blocked row left the bundle, so a cancelled bundle's
+        member set aside kept its row in it, and Build retried the old bundle on its old branch."""
+        items, run = self.cancelled_bundle()
+        add_note(self.db, items[2], "question", "Which?\nOption: A (Recommended)\nOption: B")
+        self.drop(run, items[1])
+        self.assertTrue(self.db.execute("SELECT result FROM build WHERE item = ? AND parent = ?",
+                                        (items[2], run["build"])).fetchone()[0].startswith(build.ALONE))
+        self.builds_fresh(run, items[2])
+
     def test_a_blocked_member_set_aside_leaves_no_blocked_build_row(self):
         """sd:12977: the drop set the blocked member aside (ready, branch cleared) and left its blocked build
         row, so a stale blocked build showed in today.builds. Its row is cancelled out of the bundle."""
