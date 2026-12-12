@@ -1,4 +1,4 @@
-"""What the Jev shadow stages in `bin/sd_jev_shadow.py` share.
+"""What the Jev shadow stages in `lib/sd_pack/sd_jev_shadow.py` share.
 
 The review-tier reading (`JEV_SD_REVIEW`) and its hint-blind twin
 (`JEV_SD_REVIEW_BLIND`) are gone (sd:8972): shadow data from 2026-10-24 showed
@@ -45,7 +45,7 @@ def shadow_stopped(stream: TextIO, caller: str, stage: str, why: str) -> None:
 
 def jev_triage(findings: Sequence[Mapping[str, Any]], env: Mapping[str, str],
                root: str | pathlib.Path, stream: TextIO | None = None) -> None:
-    """Shadow review triage (sd:2092): `bin/sd_jev_shadow.py`, outside the review lane's line cap."""
+    """Shadow review triage (sd:2092): `lib/sd_pack/sd_jev_shadow.py`, outside the review lane's line cap."""
 
     import sd_jev_shadow  # noqa: PLC0415 -- it imports this module
 

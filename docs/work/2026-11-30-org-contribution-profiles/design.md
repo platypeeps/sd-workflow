@@ -15,7 +15,7 @@ tickets, fork or branch. The rules live in CLAUDE.md prose, so agents
 forget them and commitlint or a maintainer refuses the PR.
 
 Most of the data store exists. The `policy` declaration (sd:6715,
-sd:7366, `bin/sd_repo_policy.py`) already holds `mode`, the acts
+sd:7366, `lib/sd_pack/sd_repo_policy.py`) already holds `mode`, the acts
 `commit|push|pr|merge`, `issues`, `review`, `commit_convention` (types,
 aliases, body, footer, lengths) and `ci.provider` (`github`, `local`,
 `jenkins`). `sd-ship lane enqueue` already runs `check_message`.

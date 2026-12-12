@@ -77,8 +77,8 @@ meets a dropped column; it fails closed: `runner_merge` unknown merges nothing, 
    `sd_repo_policy`; `repos` accessors over policy with dual write; every reader switched.
    Readers to switch (from `grep -rlw -E 'runner_merge|repo_ci|set_ci|row\[.ci.\]'`): `lib/sd_db/repos.py`,
    `writes.py` (`upsert_repo` params), `runner.py` (lines 80, 607 SQL), `protection.py` (1964, 1990 SQL),
-   `jobs/cli.py`; `bin/sd_lane.py` (`default_runner_merge`), `bin/sd-ship` (`row_merges`), `bin/sd_lib.py`
-   (`repo_ci`), `bin/sd_ci.py`, `bin/sd_fleet.py`, `bin/sd_standard.py`, `bin/sd-status`;
+   `jobs/cli.py`; `lib/sd_pack/sd_lane.py` (`default_runner_merge`), `bin/sd-ship` (`row_merges`), `lib/sd_pack/sd_lib.py`
+   (`repo_ci`), `lib/sd_pack/sd_ci.py`, `lib/sd_pack/sd_fleet.py`, `lib/sd_pack/sd_standard.py`, `bin/sd-status`;
    `dashboard/sd_dashboard/{management_screen,queue_screen,server}.py`, `v2/static/management.js`.
    Leaves every machine working: columns and policy agree.
 2. **pack: drop columns** (migration 048). Re-copy, drop, remove dual write; grep test forbids the

@@ -91,7 +91,7 @@ A renewed request binds one allowance to the exact prior history and current hea
 The reviewer binds timing inputs and accepts whole-message JSON fences only for URL responses.
 Bounded schema diagnostics retain the existing findings and completion requirements.
 
-The review lane remains `bin/sd-review` plus `bin/sd_setup_github.py`.
+The review lane remains `bin/sd-review` plus `lib/sd_pack/sd_setup_github.py`.
 It grows from 1,844 to 1,885 lines; the 326-line GitHub module is unchanged.
 The import-derived inventory continues to enforce this boundary.
 
@@ -138,7 +138,7 @@ This reservation uses the combined implementation against `f6a78c8edf428e2b48061
 | Tracked component | Baseline lines | Combined lines | Change |
 | --- | ---: | ---: | ---: |
 | `bin/sd-ship` | 695 | 725 | +30 |
-| `bin/sd_ship_dispositions.py` | 0 | 175 | +175 |
+| `lib/sd_pack/sd_ship_dispositions.py` | 0 | 175 | +175 |
 | `bin/sd-review` | 1,561 | 1,585 | +24 |
 | Other 38 `bin/` files | 17,990 | 17,990 | 0 |
 | Total | 20,246 | 20,475 | +229 |
@@ -176,8 +176,8 @@ Git and filesystem enumeration agree on all 41 runtime files.
 | Tracked component | Baseline lines | Combined lines | Change |
 | --- | ---: | ---: | ---: |
 | `bin/sd-review` | 1,585 | 1,641 | +56 |
-| `bin/sd_registry.py` | 1,274 | 1,297 | +23 |
-| `bin/sd_work.py` | 202 | 333 | +131 |
+| `lib/sd_pack/sd_registry.py` | 1,274 | 1,297 | +23 |
+| `lib/sd_pack/sd_work.py` | 202 | 333 | +131 |
 | `bin/sd-status` | 2,583 | 2,629 | +46 |
 | Other 37 `bin/` files | 14,831 | 14,831 | 0 |
 | Total | 20,475 | 20,731 | +256 |
@@ -357,12 +357,12 @@ The baseline is `a380ea2b fix(status-source): the contract says what the marker 
 | Tracked component | Baseline lines | Corrected lines | Change |
 | --- | ---: | ---: | ---: |
 | `bin/sd-review` | 1,660 | 1,660 | 0 |
-| `bin/sd_setup_github.py` | 326 | 383 | +57 |
+| `lib/sd_pack/sd_setup_github.py` | 326 | 383 | +57 |
 | Review lane | 1,986 | 2,043 | +57 |
 
 Set the review-lane ceiling to 2,043, an increase of fifty-seven lines and no reserve; the lane stood at exactly 1,986 of 1,986 before this change.
 The fifty-seven lines are measured on the written change, not forecast: the import, a second read, the guard-state refusal, the one write loop that keeps the installer at a single write site, the `--check` dispatch and its renderer, two result keys and one render line.
-The guard template, the line transform that merges it into a consumer's `dependabot.yml` without a YAML round-trip, and the same/DIFFERS report are in a new module, `bin/sd_setup_guard.py`, which the installer imports and `bin/sd-review` does not, so the lane's derivation does not count it.
+The guard template, the line transform that merges it into a consumer's `dependabot.yml` without a YAML round-trip, and the same/DIFFERS report are in a new module, `lib/sd_pack/sd_setup_guard.py`, which the installer imports and `bin/sd-review` does not, so the lane's derivation does not count it.
 That is a module boundary and not a way around the number: the module is text-in/text-out and a test asserts it opens nothing, so the lane's proof that the installer is its one writer still reads one file and counts one write site.
 Trimming prose in `sd_setup_github.py` to pay for the wiring is the trade R11-D41 names as the wrong one.
 

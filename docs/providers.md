@@ -14,7 +14,7 @@ the same key, answers with `current_interval_remaining_percent` and
 2026-09-05. The bill carries that meter as a URL and the variable holding
 its key as `meter_env`. A review reads it only for an eligible selected or fallback provider: one `GET` to
 that URL, and to no other -- the scheme, host, port and path are pinned in
-`bin/sd_registry.py` and any other value is refused naming the value and
+`lib/sd_pack/sd_registry.py` and any other value is refused naming the value and
 the four, with nothing sent -- then the two percents written as `meter`
 rows for every enabled entry on the bill, then the newest row per window
 read back. A window at zero, no row at all, or a newest row older than

@@ -20,7 +20,7 @@ A symlinked environment that records nothing is used anyway, and `make` prints o
 It also removes the record before it changes anything and republishes it only after the last step, so a provision that failed leaves no record to match.
 Because a missing record would otherwise mean both "provisioned before this was recorded" and "being built right now", `make setup` writes `.venv/sd-provisioning` before its first change and removes it after the record is published.
 An environment carrying that file is refused by every path -- the borrow, the symlink and a real local `.venv` alike -- and the refusal names the checkout to run `make setup` in, which rewrites the marker and clears it on success.
-`bin/sd_lib.py` and `hooks/pre-commit` read the same file and treat such an environment as absent.
+`lib/sd_pack/sd_lib.py` and `hooks/pre-commit` read the same file and treat such an environment as absent.
 A `.venv` the checkout carries as a real directory is its own environment and is never compared against the record.
 The requirements files use `--require-hashes`, in `make setup` and in the local gate.
 To update a dependency, change its pin and run the compile command from that file's header:
@@ -75,7 +75,7 @@ A narrowed run does not replace the full check before a push.
 The lane gate takes the same path (sd:11313).
 `sd-check --base` exports the merge base as `SD_CHECK_FORK`; in gate mode the Makefile tests the paths changed since it.
 A narrowed gate run exits 0 and says so.
-A change to `lib/`, `bin/sd_lib.py`, `bin/sd-check`, the Makefile or `.github/` runs the full suite.
+A change to `lib/`, `lib/sd_pack/sd_lib.py`, `bin/sd-check`, the Makefile or `.github/` runs the full suite.
 `.github/scripts/nightly-full-run.py` runs the full gate at main each night; a failure names the commit range.
 The gate narrows only behind a nightly pass from the last 48 h; otherwise it runs the full suite.
 

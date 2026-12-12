@@ -28,7 +28,7 @@ Agreed 2026-10-13. The operator took the recommended option on each question:
 The lane closes or refuses items on the wrong evidence, in three ways.
 
 1. **The title closes items.** With `--deliver`, every `sd:N` in the pull request title gets a `Delivers:` trailer
-   and closes on merge (`source:bin/sd_ship_body.py::items_closed`, sd:3014). Merge reads the live GitHub title
+   and closes on merge (`source:lib/sd_pack/sd_ship_body.py::items_closed`, sd:3014). Merge reads the live GitHub title
    (`source:bin/sd-ship::merge`), so a title edited after review changes what closes. A branch commit's own
    `Delivers: sd:N` closes nothing: only the no-item path even reads it, as an advisory (`source:bin/sd-ship::dropped_delivery_notes`).
    In PR #366 of a consumer repo, the commits carried `Delivers: sd:3674` and `Delivers: sd:3690`, the title named
@@ -62,8 +62,8 @@ Shape:
 
 - `sd-ship lane enqueue --item A --item B --item C` stores `closes: [B, C]` on the entry; the runner calls
   `sd-ship prepare --item A --item B --item C`. Prepare's first `--item` is the claim; the rest are its closing set.
-- Prepare checks each item (`source:bin/sd_ship_body.py::refuse_unclosable`): an item of this repository, and only
-  with `--deliver`. Enqueue makes the same check (`source:bin/sd_lane.py::check_item`).
+- Prepare checks each item (`source:lib/sd_pack/sd_ship_body.py::refuse_unclosable`): an item of this repository, and only
+  with `--deliver`. Enqueue makes the same check (`source:lib/sd_pack/sd_lane.py::check_item`).
 - Prepare stores `closing = {"head": <head>, "items": [...]}`, prints "this merge closes sd:A, sd:B, sd:C" and
   returns the list as `closes`. A delivering title that names other ids gets one warning line.
 - **Every reader takes the stored set**: `squash_body`, `hold_at_merge`, `deliver_closes`, `close_items` and
@@ -121,7 +121,7 @@ cannot tie it. The existing paths already cover each case once part 1 lands:
 `delivery.md` gets these four lines.
 Rejected: `sd work deliver --associated` citing other items' merges (this page's first draft). It lets any
 default-branch commit that names some item close any other item, and `sd-status` would still call the row
-unmarked: `_receipt_gap` wants the commit to name the item (read by `source:bin/sd_lib.py::_unmarked`).
+unmarked: `_receipt_gap` wants the commit to name the item (read by `source:lib/sd_pack/sd_lib.py::_unmarked`).
 Also rejected: a new verb (`sd work resolve`), for the same reasons and one more command.
 
 ## Non-goals
@@ -158,7 +158,7 @@ Part 2 writes once, in the delivery's one transaction. Part 3 changes only `deli
 Two pull requests. Part 1 moves state in steps, so it gets its own PR. Part 3 is four lines in `delivery.md`,
 which PR A edits anyway.
 
-1. **PR A, closing set (parts 1 and 3).** `bin/sd_ship_body.py`, `bin/sd-ship`, `bin/sd_lane.py`, `docs/workflow-reference.md:238`,
+1. **PR A, closing set (parts 1 and 3).** `lib/sd_pack/sd_ship_body.py`, `bin/sd-ship`, `lib/sd_pack/sd_lane.py`, `docs/workflow-reference.md:238`,
    `skills/sd-ship/SKILL.md:113`, `skills/sd-ship/references/delivery.md:12`, tests in
    `tests/test_sd_ship.py` and `tests/test_sd_ship_lane.py`. It leaves every machine closing only on the claim,
    the enqueue's `--item` list. Estimate: 4 hours of builder time, then one or two review rounds.
