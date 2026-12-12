@@ -5339,6 +5339,16 @@ class OpenPullBundle(Case):
             ("Fix it", "**Files:** `bin/sd_lane.py` — ünïcode <b>ok</b>", True),
             ("Fix it", "check: bin/sd_lane.py", False),
             ("Fix it", "", False),
+            # Review of build/sd-3574: a section ends at a label on the next line too, at a multi-word or bold
+            # label, and at a heading; a bullet list inside it, a `Makefile:` bullet too, does not end it.
+            ("Fix it", "Files: lib/a.py\nScope: bin/sd_lane.py stays.", False),
+            ("Fix it", "Check: tests/a.py\n  Reason: bin/sd_lane.py broke.", False),
+            ("Fix it", "Check: tests/a.py passes. Root cause: bin/sd_lane.py.", False),
+            ("Fix it", "Files: lib/a.py\n**Reason:** bin/sd_lane.py", False),
+            ("Fix it", "Files: lib/a.py\n## Notes\nThe old bin/sd_lane.py.", False),
+            ("Fix it", "Files:\n- lib/a.py\n- bin/sd_lane.py", True),
+            ("Fix it", "Files:\n- Makefile: a target\n- bin/sd_lane.py", True),
+            ("Fix it", "Scope: x.\nCheck: bin/sd_lane.py", True),
         )
         with mock.patch.object(build, "changed_paths", return_value={"bin/sd_lane.py"}):
             for title, text, held in cases:
@@ -5357,7 +5367,30 @@ class OpenPullBundle(Case):
                           fields={"hotfix": "hot"})
         plain = create_item(self.db, kind="task", title="Plain", repo=A, status="ready", body=cited)
         with mock.patch.object(build, "changed_paths", return_value={"bin/sd_lane.py"}):
-            self.assertEqual(list(build.lane_holds(self.db, self.rows(p1, hot, plain))), [902])
+            self.assertEqual(list(build.lane_holds(self.db, self.rows(p1, hot, plain))), [901, 902],
+                             "the first passes; the hotfix, of no area, is not its kin (review of build/sd-3574)")
+
+    def test_a_p1_past_the_hold_takes_only_its_own_areas_items(self):
+        """Review of build/sd-3574: a P1 the hold let pass led an ordinary bundle, and every unheld item of
+        another area joined it. It takes only its own area's items (sd:9700's P1 rule); the rest wait."""
+        self.lane("pending")
+        cited = {"text": "Files: bin/sd_lane.py"}
+        p1 = create_item(self.db, kind="task", title="P1", repo=A, status="ready", priority=1, body=cited,
+                         fields={"area": "lane"})
+        kin = create_item(self.db, kind="task", title="Kin", repo=A, status="ready", fields={"area": "lane"})
+        apart = create_item(self.db, kind="task", title="Apart", repo=A, status="ready", fields={"area": "ui"})
+        second = create_item(self.db, kind="task", title="P1 too", repo=A, status="ready", priority=1,
+                             body=cited, fields={"area": "ui"})
+        rows = self.rows(p1, kin, apart, second)
+        with mock.patch.object(build, "changed_paths", return_value={"bin/sd_lane.py"}):
+            held = build.lane_holds(self.db, rows)
+        self.assertEqual(sorted(held), [902, 903])
+        self.assertIn(f"P1 sd:{p1} builds past the lane", held[902])
+        self.observed("closed")
+        with self.db:
+            self.db.execute("DELETE FROM state WHERE key LIKE 'lane:v1:%'")
+        with mock.patch.object(build, "changed_paths", return_value={"bin/sd_lane.py"}):
+            self.assertEqual(build.lane_holds(self.db, rows), {}, "a P1 no hold met holds nothing")
 
     def test_a_lane_entry_whose_queued_head_does_not_read_holds_the_repository(self):
         """Lead review of build/sd-3388 at 26c307d2d: a forwarded entry may exist only as origin/<branch> on

@@ -3533,7 +3533,11 @@ def names_path(text: str, path: str) -> bool:
 #: A body's `Files:` or `Check:` section, to its paragraph's end or the next `Label:` sentence: the only text
 #: `lane_holds` reads a path from. Prose elsewhere cites history or an example, and a hold by it kept a P1
 #: hotfix waiting four days (sd:13585, operator ruling note #124959).
-CITED = re.compile(r"(?<![\w-])(?:Files|Check):(.*?)(?=\n[ \t]*\n|(?<=[.;])[ \t]+[A-Z][\w-]*:[ \t]|\Z)", re.S)
+#: A section ends at a blank line, a heading, or a `Label:` -- up to three words, bold or not -- that starts a
+#: line or follows a sentence's end; a bullet does not end it, so `- Makefile: x` stays a cited line.
+LABEL = r"\**[A-Z][\w-]*(?:[ \t][\w-]+){0,2}\**:\**(?=\s|\Z)"
+CITED = re.compile(rf"(?<![\w-])(?:Files|Check):(.*?)(?=\n[ \t]*\n|\n[ \t]*#|\n[ \t]*{LABEL}"
+                   rf"|(?<=[.;!?])[ \t]+{LABEL}|\Z)", re.S)
 
 
 def cited_text(body: str) -> str:
@@ -3585,7 +3589,8 @@ def lane_holds(connection, rows: list) -> dict[int, str]:
     --name-only origin/<base>...<branch>`, the row's `policy.base` or main, sd:12894), or its area is a member's. A branch git cannot read holds nothing: a merged and deleted branch reads so too, and a
     wrong hold stalls the repository, where a missed one costs one conflict rebuild.
 
-    An urgent, P1 or hotfix item never waits (sd:9700, sd:13585). A non-urgent row also waits while its repository's lane holds more than `LANE_PENDING_CAP` pending
+    An urgent item never waits (sd:9700); the first P1 or hotfix item a hold meets passes with its area
+    (`passed`, sd:13585). A non-urgent row also waits while its repository's lane holds more than `LANE_PENDING_CAP` pending
     entries (`crowded_lane`, sd:13237).
 
     Only a run at `enqueued` holds: an unmanaged repository's draft pull request sits there too
@@ -3602,12 +3607,13 @@ def lane_holds(connection, rows: list) -> dict[int, str]:
     pulls: dict[str, list[tuple[int, str]]] = {}
     entries = None
     crowds: dict[str, str] = {}
+    firsts: dict[int, Any] = {}
     for row in rows:
         if "lead_fields" in row.keys() and _leads_beside(row):
             continue  # an urgent item never waits, the machine cap aside (sd:9700)
-        lead = connection.execute("SELECT priority, fields FROM item WHERE id = ?", (row["item"],)).fetchone()
-        if lead is not None and (lead["priority"] == 1 or item_hotfix(lead)):
-            continue  # nor a P1 or hotfix item: the bypass read `urgent` only (sd:13585)
+        item = connection.execute("SELECT priority, fields FROM item WHERE id = ?", (row["item"],)).fetchone()
+        if item is not None and (item["priority"] == 1 or item_hotfix(item)):
+            firsts[row["id"]] = item  # passes below, as `passed` says (sd:13585)
         repo = row["repo"]
         if repo not in crowds:
             crowds[repo] = crowded_lane(connection, repo)
@@ -3677,6 +3683,28 @@ def lane_holds(connection, rows: list) -> dict[int, str]:
                 held[row["id"]] = (f"Build waits on bundle {branch_name} in the lane: {why}; it joins the next "
                                    f"bundle after that merges (sd:11408)")
                 break
+    return passed(connection, rows, held, firsts)
+
+
+def passed(connection, rows: list, held: dict[int, str], firsts: dict) -> dict[int, str]:
+    """`held` with each repository's first held P1 or hotfix row (`firsts`, its item row by row id) let pass,
+    and every other unheld row of that repository waiting unless it is of the passed item's area: the passed
+    row leads an ordinary bundle, which takes only a P1's own area (sd:9700, review of build/sd-3574). A
+    repository where no hold met a P1 is left as it was. An urgent row builds beside, apart, so it never waits."""
+    leads: dict[str, tuple[int, Any]] = {}
+    for row in rows:
+        if row["id"] in firsts and row["id"] in held and row["repo"] not in leads:
+            leads[row["repo"]] = (row["item"], firsts[row["id"]])
+            del held[row["id"]]
+    for row in rows:
+        found = leads.get(row["repo"])
+        if (found is None or row["item"] == found[0] or row["id"] in held
+                or ("lead_fields" in row.keys() and _leads_beside(row))):
+            continue
+        item = connection.execute("SELECT fields FROM item WHERE id = ?", (row["item"],)).fetchone()
+        if item is None or not kin(found[1], item):
+            held[row["id"]] = (f"Build waits: P1 sd:{found[0]} builds past the lane hold and takes only its own "
+                               f"area's items; it joins the next bundle (sd:13585)")
     return held
 
 
