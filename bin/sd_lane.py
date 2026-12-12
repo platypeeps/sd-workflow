@@ -1442,7 +1442,8 @@ def check_contribution(tree: pathlib.Path, queue: Queue, item: int, body: str, h
 
 
 def check_convention(worktree: pathlib.Path, title: str, base: str, head: str, environ: dict[str, str],
-                     skip: Collection[str], *, queue: Queue | None = None, items: tuple[int, ...] = ()) -> None:
+                     skip: Collection[str], *, queue: Queue | None = None, items: tuple[int, ...] = (),
+                     quote: bool = True) -> None:
     """Refuse a title or branch commit the repository's declared `commit_convention` refuses (sd:6715).
 
     The title is the squash subject: an alias type in it passes, since
@@ -1453,6 +1454,8 @@ def check_convention(worktree: pathlib.Path, title: str, base: str, head: str, e
     the author's, so it is exempt. No declaration checks nothing here.
     A required `{jira}` trailer names one of `items`' Jira keys, else their
     project, and `{author}` the commit's own git author (sd:11436).
+    `quote=False` names each commit by its sha and the rule it broke, no text of it (sd:13357): the
+    build preflight's answer is stored and sent to the builder.
     """
     try:
         declared = sd_lib.repo_declaration(worktree, "policy", environ)
@@ -1472,7 +1475,7 @@ def check_convention(worktree: pathlib.Path, title: str, base: str, head: str, e
         jira = on_hub(queue, lambda connection: policy.trailer_placeholders(connection, items, [])["jira"], write=False)
     broke = []
     try:
-        policy.check_message(title, {**convention, "body": "optional", "footer": None, "trailers": []})
+        policy.check_message(title, {**convention, "body": "optional", "footer": None, "trailers": []}, quote=quote)
     except policy.ConventionRefused as error:
         broke.append(f"the title: {error}")
     for sha, message in branch_commits(worktree, base, head, skip):
@@ -1483,12 +1486,17 @@ def check_convention(worktree: pathlib.Path, title: str, base: str, head: str, e
             raise LaneError(f"Cannot read the author of {sha[:12]}, which a sign-off must name; nothing was "
                             "queued or pushed.", code=PUBLISH_UNKNOWN)
         try:
-            subject = policy.check_message(message, convention, {"jira": jira, "author": [author]}).split("\n", 1)[0]
+            subject = policy.check_message(message, convention, {"jira": jira, "author": [author]},
+                                           quote=quote).split("\n", 1)[0]
         except policy.ConventionRefused as error:
             broke.append(f"commit {sha[:12]}: {error}")
             continue
         if subject != message.split("\n", 1)[0]:
-            broke.append(f"commit {sha[:12]}: reword its subject to {subject!r}")
+            # Unquoted, only a type the policy's own alias map names is said: never a word of the commit.
+            kind = subject.split(":")[0].split("(")[0]
+            named = kind if kind in (convention.get("aliases") or {}).values() else "the convention's"
+            broke.append(f"commit {sha[:12]}: reword its subject to {subject!r}" if quote else
+                         f"commit {sha[:12]}: reword its subject's type to {named}")
     if broke:
         raise LaneError("the repository's commit convention refuses " + "; ".join(broke) + "; nothing was queued",
                         code="commit_convention")
@@ -3244,8 +3252,27 @@ def move(root: pathlib.Path, item: int, where: str, environ: dict[str, str], *,
         rows.insert(max(0, min(target, len(rows) - 1)), rows.pop(now))
         for entry, slot in zip(rows, slots, strict=True):
             entry["position"] = slot
+        drop_passed_anchors(rows, row, now)
         return {"item": item, "position": rows.index(row) + 1, "pending": [entry.get("item") for entry in rows]}
     return update(queue_for(root, environ), reorder)
+
+
+def drop_passed_anchors(rows: list[dict[str, Any]], row: dict[str, Any], was: int) -> None:
+    """Drop `row`, moved down from index `was` of the pending `rows`, from each hot entry's anchor
+    (`hotfix_slot`) whose slot it passed: the slot stands behind the last other ordinary entry of the anchor
+    still waiting, or at the top with none, and `row` passed it once an ordinary entry outside the anchor
+    stands between them. Off would put the entry back behind `row` again (sd:13120)."""
+    at = rows.index(row)
+    if at <= was:
+        return
+    for other in rows:
+        ahead = other.get("hotfix_slot")
+        if other is row or type(ahead) is not list or row.get("id") not in ahead:
+            continue
+        last = max((index for index, held in enumerate(rows)
+                    if held is not row and not held.get("hotfix") and held.get("id") in ahead), default=-1)
+        if any(not held.get("hotfix") and held.get("id") not in ahead for held in rows[last + 1:at]):
+            other["hotfix_slot"] = [held for held in ahead if held != row.get("id")]
 
 
 def set_hold(root: pathlib.Path, item: int, environ: dict[str, str], *, held: bool,
@@ -7848,12 +7875,17 @@ def build_ended_last(build: dict[str, Any] | None, entry: dict[str, Any] | None)
     read leaves the entry to speak, as before builds were read. Stamps
     hold whole seconds, so a build that ended in the second of the
     enqueue speaks: the watch ends, not waits (review of sd:10908).
+    A cancelled build does not speak over an entry still pending or
+    running: that entry lands the item, as a hand branch the lead
+    enqueued before cancelling the queued build does (sd:13179).
     """
     if build is None or build["status"] in (*BUILDING, "done"):
         return False
     if entry is None:
         return True
     if entry.get("status") == "merged" and entry.get("claim") == "deliver":
+        return False
+    if build["status"] == "cancelled" and entry.get("status") in ("pending", "running"):
         return False
     ended, enqueued = stamp_seconds(build["ended"]), stamp_seconds(entry.get("enqueued_at"))
     return ended is not None and enqueued is not None and ended >= enqueued

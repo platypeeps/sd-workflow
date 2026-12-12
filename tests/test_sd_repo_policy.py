@@ -538,6 +538,35 @@ def build(result, sha=HEAD, building=False):
             "actions": [{}, {"lastBuiltRevision": {"SHA1": sha}}]}
 
 
+class UnquotedRefusal(unittest.TestCase):
+    """Review of sd:13357: `quote=False` is for an answer that is stored or sent on, so a refusal names the
+    rule each message broke and no text of the message or of `values`."""
+
+    CONVENTION = {"types": ["fix", "doc"], "aliases": {"docs": "doc"}, "body": "required", "title_max": 40,
+                  "line_max": 60, "footer": r"^Ref: LOG-\d+$", "attribution": "none",
+                  "trailers": ["Ref: {jira}", "Signed-off-by: {author}"]}
+
+    def test_a_refusal_holds_the_marker_from_no_part_of_the_message(self) -> None:
+        mark = "zqsecretqz"
+        values = {"jira": [f"{mark.upper()}-1"], "author": [f"{mark} <{mark}@example.test>"]}
+        messages = [
+            f"{mark}: words", f"{mark}", f"fix({mark}): words", f"fix: {mark}", f"fix: {mark} " + "w" * 60,
+            f"docs: {mark}", f"{mark}({mark})!: {mark}", f"fix: words\n\n{mark} " + "w" * 80,
+            f"fix: words\n\n{mark}\n\nRef: {mark}", f"fix: words\n\nWhy.\n\nSigned-off-by: {mark} <{mark}@x.test>",
+            f"fix: words\n\nWhy.\n\nCo-Authored-By: {mark} <{mark}@example.test>", f"fix: words\n\nRef: LOG-1 {mark}",
+            "", f"\n{mark}", f"fix: \u00e9{mark}\n\n```\n{mark}\n```\n", f"fix:{mark}", f"{mark}: " + "w" * 5000,
+        ]
+        for message in messages:
+            with self.subTest(message=message[:40]):
+                with self.assertRaises(sd_repo_policy.ConventionRefused) as refused:
+                    sd_repo_policy.check_message(message, self.CONVENTION, values, quote=False)
+                self.assertNotIn(mark, str(refused.exception).lower())
+
+    def test_the_quoted_refusal_still_names_the_type(self) -> None:
+        with self.assertRaisesRegex(sd_repo_policy.ConventionRefused, "type 'chore' is not one of fix, doc"):
+            sd_repo_policy.check_message("chore: words\n\nWhy.\n\nRef: LOG-1", {**self.CONVENTION, "trailers": []})
+
+
 class Release(unittest.TestCase):
     """sd:6881, sd:7014. `release` takes the tag's `verify` and the deploy bump's repository, file and key."""
 

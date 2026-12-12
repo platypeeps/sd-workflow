@@ -2524,7 +2524,7 @@ class Ship(SharedReview):
             git(self.root, "fetch", "--no-tags", "origin", f"refs/heads/{default}:refs/remotes/origin/{default}")
         git(self.root, "symbolic-ref", "refs/remotes/origin/HEAD", f"refs/remotes/origin/{default or base}")
         if merges_here:
-            self.refuse_unlandable(base, head)
+            self.refuse_unlandable(base, head, metadata)
         # Under rebase each commit lands as it is: `rebase_branch` below
         # catches up by rebasing, never by a merge commit (sd:6790).
         rebase = self.merge_method() == "rebase"
@@ -3770,11 +3770,12 @@ class Ship(SharedReview):
                           next_action=f"Fetch {where}, bring its commits in, then run prepare again.")
         return [f"--force-with-lease=refs/heads/{self.branch}:{remote}"]
 
-    def refuse_unlandable(self, base: str, head: str) -> None:
+    def refuse_unlandable(self, base: str, head: str, metadata: dict) -> None:
         """Refuse before review or push when the base's rulesets cannot land this policy's method (sd:12997).
 
         Merge reads the same rules again (`merge_rules`); this is the early answer. A rules read that
         fails is named on stderr and leaves the answer to merge, whose gate refuses an unread one.
+        The method it recommends is one the repository settings (`metadata`) do not disable (sd:13326).
         """
         try:
             read = self.api.rulesets_observed(base)
@@ -3793,6 +3794,9 @@ class Ship(SharedReview):
         merges = git(self.root, "rev-list", "--merges", f"refs/remotes/origin/{base}..{head}").split()
         held = (f"; {self.branch} holds {len(merges)} merge commit{'s' if len(merges) != 1 else ''}, "
                 f"which a rebase merge cannot land" if merges and "rebase" in methods else "")
+        # A method the repository settings disable would refuse at merge too (`method_disabled`).
+        enabled = [name for name in (methods or ['rebase'])
+                   if name in ALLOW_FIELD and metadata.get(ALLOW_FIELD[name]) is not False]
         # No rebase step: one ran against the caller's index (lead review), and a rebase drops a merge
         # commit's own edits (lane review of sd:12177); the message names the merge commits instead.
         raise Refusal(f"the {base} ruleset allows only {', '.join(methods) or 'no'} merge methods"
@@ -3800,9 +3804,13 @@ class Ship(SharedReview):
                       f"by {method}{held}; nothing was pushed",
                       code="policy_merge_method", boundary="policy", state="operator_decision",
                       # The verb takes the policy JSON; with none it only prints the policy (lead review).
-                      next_action=f"Declare a merge_method the ruleset allows: put \"merge_method\": "
-                                  f"\"{(methods or ['rebase'])[0]}\" in the repository's policy JSON and run "
-                                  f"`sd-db repo declare <path> policy '<that JSON>'`, then prepare again.",
+                      next_action=(f"Declare a merge_method the ruleset allows: put \"merge_method\": "
+                                   f"\"{enabled[0]}\" in the repository's policy JSON and run "
+                                   f"`sd-db repo declare <path> policy '<that JSON>'`, then prepare again."
+                                   if enabled else
+                                   f"Enable on GitHub a merge method the ruleset allows "
+                                   f"({', '.join(methods or ['rebase'])}), or change the ruleset, then "
+                                   f"declare it as the policy's merge_method and prepare again."),
                       details={"method": method, "allowed": methods, "linear": linear, "merge_commits": merges})
 
     def merge_rules(self, base: str, number: int, head: str, protection: dict) -> None:
