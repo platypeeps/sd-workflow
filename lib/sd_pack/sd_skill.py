@@ -24,7 +24,7 @@ class SkillRefusal(Exception):
 
 
 def checkout() -> pathlib.Path:
-    return pathlib.Path(__file__).resolve().parents[1]
+    return pathlib.Path(__file__).resolve().parents[2]
 
 
 def available(root: pathlib.Path) -> list[str]:

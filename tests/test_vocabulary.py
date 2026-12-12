@@ -43,7 +43,7 @@ class TheVocabulary(unittest.TestCase):
         self.assertEqual(len(re.findall(r"^Retired words: ", glossary, re.M)), 1)
 
     def test_the_cli_names_the_build_group(self):
-        source = (ROOT / "bin" / "sd_operations.py").read_text(encoding="utf-8")
+        source = (ROOT / "lib" / "sd_pack" / "sd_operations.py").read_text(encoding="utf-8")
         self.assertIn('"builds"', source)
 
 

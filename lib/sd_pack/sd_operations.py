@@ -466,7 +466,7 @@ def list_sessions(args: argparse.Namespace) -> int:
     return 0
 
 
-BIN = Path(__file__).resolve().parent
+BIN = Path(__file__).resolve().parents[2] / "bin"
 GATE_SECONDS = 15
 #: The tick's own bound, under the build-dispatch job's 90 s JOB_TIMEOUT: past it the tick skips (pack sd:6494).
 TICK_SECONDS = 75

@@ -377,7 +377,7 @@ class KissAuditRuns(unittest.TestCase):
         # An item with no review yet prints none, so the line is read from the function that writes it.
         plain = next(c for c in prescribed_commands(section) if c.startswith("sd task show") and "--json" not in c)
         self.assertEqual(self.shell(plain.replace("<id>", str(item))).returncode, 0)
-        line = (ROOT / "bin/sd_work.py").read_text().split("def _reviews_line", 1)[1].split("\n\n\n", 1)[0]
+        line = (ROOT / "lib/sd_pack/sd_work.py").read_text().split("def _reviews_line", 1)[1].split("\n\n\n", 1)[0]
         self.assertIn("reviews: {row['rounds']} rounds", line)
         self.assertNotIn("pass", line)
         self.assertNotRegex(section, r"rounds and passes|15-pass cap")

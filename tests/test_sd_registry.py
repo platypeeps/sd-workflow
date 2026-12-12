@@ -1,6 +1,6 @@
 """The provider registry, read two ways.
 
-`bin/sd_registry.py` answers through `sd_db.registry` when the library is
+`lib/sd_pack/sd_registry.py` answers through `sd_db.registry` when the library is
 installed and from the file alone when it is not. Criterion 32 is the reason
 both are allowed to exist and the only thing that keeps them honest: they must
 return the same reviewer order from the same `providers.yaml`.

@@ -59,23 +59,23 @@ STANDALONE = {
 #: still_a_git_runner`, which is the check that keeps this list from
 #: accumulating names nothing corresponds to.
 VARIANTS = {
-    "bin/sd_fleet.py": "reads `check-ignore` and `ls-files --error-unmatch`, whose exit 1 is the answer no; "
+    "lib/sd_pack/sd_fleet.py": "reads `check-ignore` and `ls-files --error-unmatch`, whose exit 1 is the answer no; "
                        "git_output folds exit 1 into a failure (sd:11964)",
     "lib/sd_pack/sd_research_review.py": "reads `check-ignore -q`, whose exit 1 is the answer no, and tells a folder "
                                  "with no repository from a failure by git's stderr (sd:11964)",
     "bin/sd-size-report": "returns bytes, because it reads blobs",
-    "bin/sd_tmpdisk.py": "drops inherited GIT_* and sets GIT_CEILING_DIRECTORIES so a gate tree that is no "
+    "lib/sd_pack/sd_tmpdisk.py": "drops inherited GIT_* and sets GIT_CEILING_DIRECTORIES so a gate tree that is no "
                          "checkout reads no repository around it; git_output takes no env (sd:11441)",
     "lib/sd_pack/sd_review_material.py": "needs NUL-delimited unstripped stdout; git_output strips",
     "bin/sd_install.py": "runs before any sibling is borrowed, and one call fetches",
     "lib/sd_pack/sd_research_render.py": "reads a --follow log for dates; wants the lines, not the strip",
     "lib/sd_pack/sd_gate_run.py": "raises git's stderr as the gate's reason, and `worktree add` of a large tree outlasts 15 s",
     "lib/sd_pack/sd_ship_review.py": "pipes a byte-exact `git diff --binary` into `git patch-id` on stdin (sd:1485)",
-    "bin/sd_lane.py": "publish_git tells git's exit 1 (no such commit, not an ancestor) from a failure, which "
+    "lib/sd_pack/sd_lane.py": "publish_git tells git's exit 1 (no such commit, not an ancestor) from a failure, which "
                       "git_output folds into one None, and a fetch or push outlasts 15 s (sd:3282)",
-    "bin/sd_skill_intake.py": "reads untrusted blobs as bytes, raises git's stderr as the refusal, and a "
+    "lib/sd_pack/sd_skill_intake.py": "reads untrusted blobs as bytes, raises git's stderr as the refusal, and a "
                               "fetch from GitHub outlasts 15 s (sd:3560)",
-    "bin/sd_bundle_drop.py": "tells a lookup's absent exit (1 or 2) from a failure, reads NUL-delimited "
+    "lib/sd_pack/sd_bundle_drop.py": "tells a lookup's absent exit (1 or 2) from a failure, reads NUL-delimited "
                              "unstripped paths, and a fetch or cherry-pick outlasts 15 s (pack sd:9709)",
     "lib/sd_pack/sd_ship_hotfix.py": "reads `merge-base --is-ancestor` and `diff --quiet`, whose exit 1 is the answer "
                              "(not an ancestor, differs), and a push outlasts 15 s (pack sd:12912)",

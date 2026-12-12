@@ -372,7 +372,7 @@ def _elif_chain(node: ast.If) -> list[ast.If]:
 
     Python builds `elif` as an `If` inside the previous one's `orelse`, so a
     flat thirteen-way dispatch reads to a naive walker as thirteen levels of
-    nesting. Measured that way `bin/sd_writing.py`'s `run()` scores depth 15
+    nesting. Measured that way `lib/sd_pack/sd_writing.py`'s `run()` scores depth 15
     while indenting to 5. Punishing a flat dispatch chain would be the same
     mistake as the old cap punishing docstrings: the measure would fire on the
     readable thing.
@@ -640,13 +640,13 @@ COMPLEX = frozenset({
     "bin/sd_install.py::main",  # 27
     "bin/sd_install.py::remove_hook",  # 25
     "bin/sd_lib.py::remote_permits_full",  # 27
-    "bin/sd_registry.py::_provider",  # 34
-    "bin/sd_registry.py::parse",  # 26
-    "bin/sd_registry.py::url_response",  # 26
+    "lib/sd_pack/sd_registry.py::_provider",  # 34
+    "lib/sd_pack/sd_registry.py::parse",  # 26
+    "lib/sd_pack/sd_registry.py::url_response",  # 26
     "lib/sd_pack/sd_research_pins.py::report",  # 25
     "lib/sd_pack/sd_ship_remote.py::GitHub.ready",  # 29
-    "bin/sd_writing.py::register",  # 22
-    "bin/sd_writing.py::run",  # 37
+    "lib/sd_pack/sd_writing.py::register",  # 22
+    "lib/sd_pack/sd_writing.py::run",  # 37
 })
 
 LONG = frozenset({
@@ -657,9 +657,9 @@ LONG = frozenset({
     "bin/sd::build_parser",  # 135
     "bin/sd_install.py::cmd_user",  # 64
     "bin/sd_install.py::main",  # 63
-    "bin/sd_work.py::register",  # 58
-    "bin/sd_writing.py::register",  # 57
-    "bin/sd_writing.py::run",  # 83
+    "lib/sd_pack/sd_work.py::register",  # 58
+    "lib/sd_pack/sd_writing.py::register",  # 57
+    "lib/sd_pack/sd_writing.py::run",  # 83
 })
 
 DEEP: frozenset[str] = frozenset()

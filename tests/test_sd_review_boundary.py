@@ -159,7 +159,7 @@ class NeverPostsTests(unittest.TestCase):
             "sd_lib",
             "sd_route",
             # The registry reader, and since #754 a network client as well.
-            # `bin/sd_registry.py` holds the `url` client -- a stdlib-HTTP POST
+            # `lib/sd_pack/sd_registry.py` holds the `url` client -- a stdlib-HTTP POST
             # that carries the diff to a review provider and reads the answer
             # back -- and `bin/sd-review` reaches it by default, as the
             # `chat_completion` fallback of its `client` parameter. So this
@@ -272,7 +272,7 @@ class SetupGithubLivesElsewhereTests(unittest.TestCase):
     This class replaced one that asserted no subcommand existed. It exists now
     because `setup-github` *writes a workflow file*, and the proof above --
     "nothing here is opened for writing" -- is a structural read of this one
-    file. Keeping the installer in `bin/sd_setup_github.py` is what lets that
+    file. Keeping the installer in `lib/sd_pack/sd_setup_github.py` is what lets that
     proof stay literal instead of growing an exception, so these assertions are
     about where the code is, not about whether it exists.
     """
@@ -296,12 +296,12 @@ class SetupGithubLivesElsewhereTests(unittest.TestCase):
         self.assertNotIn("sd-review-route.yml", SOURCE)
 
     def test_the_installer_module_exists_and_is_the_one_that_writes(self) -> None:
-        installer = (REPO_ROOT / "bin" / "sd_setup_github.py").read_text(encoding="utf-8")
+        installer = (REPO_ROOT / "lib" / "sd_pack" / "sd_setup_github.py").read_text(encoding="utf-8")
         self.assertIn("sd-review-route.yml", installer)
         self.assertEqual(installer.count(".write_text("), 1)
 
     def test_the_installer_never_posts_either(self) -> None:
-        installer = (REPO_ROOT / "bin" / "sd_setup_github.py").read_text(encoding="utf-8")
+        installer = (REPO_ROOT / "lib" / "sd_pack" / "sd_setup_github.py").read_text(encoding="utf-8")
         tree = ast.parse(installer)
         imported: set[str] = set()
         for node in ast.walk(tree):
@@ -454,7 +454,7 @@ class LineBudgetTests(unittest.TestCase):
         #
         # 2620 -> 2826 admits the optional Jev tier reading. The number is the
         # argument, not the feature's size: the lane measured exactly 2620
-        # before it, and 2636 with `bin/sd_jev.py` deleted outright, so the
+        # before it, and 2636 with `lib/sd_pack/sd_jev.py` deleted outright, so the
         # sixteen lines that call it bust the ratchet on their own. A cap
         # sitting on its own floor refuses every change to the lane equally,
         # which is a stuck ratchet rather than a budget. This raise is its own
@@ -658,7 +658,7 @@ class LineBudgetTests(unittest.TestCase):
         # ceilings are unchanged.
         #
         # 3148 -> 3293 admits `opencode-json`, a fourth reader (sd:1329), and
-        # with it a seventh lane member: `bin/sd_opencode.py` enters because
+        # with it a seventh lane member: `lib/sd_pack/sd_opencode.py` enters because
         # `bin/sd-review` imports it, and the lane is that import closure.
         # It belongs inside the lane rather than beside it because a reader
         # is review mechanics and nothing else -- the argv that confines the
@@ -690,7 +690,7 @@ class LineBudgetTests(unittest.TestCase):
         # config started the checkout's MCP server and a `bash touch` wrote
         # into the tree. The fix launches opencode from a neutral directory,
         # never the checkout: `IsolationError` and `assert_isolated_launch`
-        # in `bin/sd_opencode.py` refuse a launch dir the checkout could
+        # in `lib/sd_pack/sd_opencode.py` refuse a launch dir the checkout could
         # reach (it is the checkout, or an ancestor carries opencode config),
         # `bin/sd-review` launches from `workdir` and records why `--dir` is
         # not the way in, and the docstring records the second confinement
@@ -716,7 +716,7 @@ class LineBudgetTests(unittest.TestCase):
         # `bin/sd-review` (its `classify_gate`/`_not_found_report` receipt
         # reasoning) and this branch adds the opencode reader (+145) and the
         # isolation fix (+106), all on the one `bin/sd-review` and
-        # `bin/sd_opencode.py`. Measured, not carried: `sd-review` is 2310
+        # `lib/sd_pack/sd_opencode.py`. Measured, not carried: `sd-review` is 2310
         # and `sd_opencode.py` is 223 on the merged tree. This raise is its
         # own commit, before the merge commit that spends it -- the cap leads
         # the merge, and at this commit the lane is still 3399, under 3506.
@@ -733,7 +733,7 @@ class LineBudgetTests(unittest.TestCase):
         # before the one that spends it. Shared-core classification and the
         # complexity ceilings are unchanged.
         #
-        # 3553 -> 3639 is sd:1375. `bin/sd_opencode.py` grows +81: the
+        # 3553 -> 3639 is sd:1375. `lib/sd_pack/sd_opencode.py` grows +81: the
         # docstring paragraph recording why the neutral launch dir is not the
         # boundary (+17), and `confined_rules`, `probe_argv`, `resolved_rules`
         # and `confinement_breach` (+64), which ask opencode what it resolved
@@ -743,7 +743,7 @@ class LineBudgetTests(unittest.TestCase):
         # tree. Shared-core classification and the complexity ceilings are
         # unchanged.
         #
-        # 3639 -> 3641 is sd:1253. `bin/sd_jev.py` grows +2 for `CALLER` and
+        # 3639 -> 3641 is sd:1253. `lib/sd_pack/sd_jev.py` grows +2 for `CALLER` and
         # its one-line comment; the two `jev` calls gain their ledger flags
         # on existing lines. Measured, not carried: `sd_jev.py` is 205 on this
         # tree. This raise is its own commit, before the one that spends it.
@@ -784,7 +784,7 @@ class LineBudgetTests(unittest.TestCase):
         # lines), and a free entry retries one schema failure on itself.
         # Moving the url call out of `run_provider` to hold the complexity
         # ceiling costs the rest: three helper signatures and docstrings.
-        # 3699 -> 3702 is sd:1843, no-CI mode. `bin/sd_setup_github.py` grows
+        # 3699 -> 3702 is sd:1843, no-CI mode. `lib/sd_pack/sd_setup_github.py` grows
         # +3: one branch in `main` that prints why a `repo.ci = local`
         # repository gets no workflow and exits 0. The reason and the row read
         # are `sd_setup_guard.ci_local_skip` and `sd_lib.ci_mode`, outside the
@@ -798,7 +798,7 @@ class LineBudgetTests(unittest.TestCase):
         # shared core, so none of that is spent here. Measured on the branch.
         # 3709 -> 3736 is `setup-github --remove`, the supported way for a
         # `repo.ci = local` repository (sd:1843) to shed a route workflow that
-        # never runs. `bin/sd_setup_github.py` grows +27: the flag, its
+        # never runs. `lib/sd_pack/sd_setup_github.py` grows +27: the flag, its
         # dispatch in `main` (refused beside `--check`, which never writes), `--check` naming a tracked workflow REMOVE there,
         # `remove` itself, and `_apply`, which the install and the removal now
         # share as the lane's one write site. What goes and what stays --
@@ -821,10 +821,10 @@ class LineBudgetTests(unittest.TestCase):
         # gate check passes `reuse=False` and `sd_gate_run` takes `reuse` and
         # `record`, so a receipt spans prepare to merge and nothing else.
         # 4042 -> 4052 is sd:2132: Jev may raise the review tier, never lower
-        # it. `bin/sd_jev.py` grows +8: the floor (3) and the docstring that
+        # it. `lib/sd_pack/sd_jev.py` grows +8: the floor (3) and the docstring that
         # states it (5). `bin/sd-review` grows +2: the route reason names an
         # answer below the routed tier. Measured on the branch.
-        # 4052 -> 4065 is sd:2107: `bin/sd_jev.py` passes `jev --subject`, the
+        # 4052 -> 4065 is sd:2107: `lib/sd_pack/sd_jev.py` passes `jev --subject`, the
         # judged change as `sd-review-tier:<owner>.<repo>:<sha12>`, so a later
         # labeller can score the tier from the pull request's outcome. It grows
         # +12 (`_jev_subject`, the optional argv pair, the `root` argument) and
@@ -857,7 +857,7 @@ class LineBudgetTests(unittest.TestCase):
         # `sd-ship` replays at a moved binding to keep an unchanged receipt.
         # The replay itself is `lib/sd_pack/sd_ship_review.py`, outside the lane.
         # 4354 -> 4520 is sd:2445: opencode 2.x dropped `debug agent` and
-        # `--pure`. `bin/sd_opencode.py` grows +163: the probe that replaces
+        # `--pure`. `lib/sd_pack/sd_opencode.py` grows +163: the probe that replaces
         # `debug agent`, a private `opencode serve` polled for the lazily
         # loaded agent and its plugins (+67 with `__main__`); the report,
         # version, plugin and tail checks (+42); the 2.x permission list and
@@ -887,7 +887,7 @@ class LineBudgetTests(unittest.TestCase):
         # child drops `FORCE_COLOR`, `CLICOLOR_FORCE` and `PY_COLORS` and gets
         # `NO_COLOR=1` and `PYTHON_COLORS=0`: the wrapped tuple and the
         # commented constant. A terminal's colour failed another repo's gate.
-        # 4608 -> 4682 is sd:2359: `bin/sd_jev.py` +69 passes the routed tier
+        # 4608 -> 4682 is sd:2359: `lib/sd_pack/sd_jev.py` +69 passes the routed tier
         # as `--baseline` and the routing time as `--baseline-ms`, retries once
         # without them when an older `jev` refuses the flag, and says why in the
         # module docstring (+19); `bin/sd-review` +5 times `sd_route.route`.
@@ -927,10 +927,10 @@ class LineBudgetTests(unittest.TestCase):
         # 4723 -> 4820 is sd:2092, under the operator's 4900 ceiling (ruling of
         # 2026-10-04), raised in its own commit before the one that spends it:
         # `bin/sd-review` +3 asks the shadow triage after the reviewers, and
-        # `bin/sd_jev.py` +94 holds it with the shadow helpers `sd task add`
+        # `lib/sd_pack/sd_jev.py` +94 holds it with the shadow helpers `sd task add`
         # shares (sd:2093): the public-repository gate, one shadow `choice`,
         # the loud stop, and the section saying what is sent. The duplicate
-        # hint itself is in `bin/sd_work.py`, outside the lane. Review rounds
+        # hint itself is in `lib/sd_pack/sd_work.py`, outside the lane. Review rounds
         # then spent 4820 -> 4841: `--hostname github.com` on the visibility
         # question (+3), `errors="replace"` in `_jev_run` (+1), and
         # `shadow_safely`, which turns any exception in a shadow stage into a
@@ -939,7 +939,7 @@ class LineBudgetTests(unittest.TestCase):
         # only on the machine's `SD_JEV_SHADOW_HOSTED=1`, as `sd-docs-lint` does.
         #
         # 4849 -> 4873 is sd:2969, under the operator's 4900 ceiling (ruling of
-        # 2026-10-04): `bin/sd_jev.py` +24 asks the hint-blind twin,
+        # 2026-10-04): `lib/sd_pack/sd_jev.py` +24 asks the hint-blind twin,
         # `JEV_SD_REVIEW_BLIND`, the tier question without the rule's reason, in
         # shadow: `_jev_blind` (+15 with its docstring and blank lines), its call
         # (+1), its stage constant (+2), the module paragraph saying what it
@@ -949,7 +949,7 @@ class LineBudgetTests(unittest.TestCase):
         # line, which may land before or after this.
         #
         # 4873 -> 4770 is sd:3013: the shadow triage and its helpers moved to
-        # `bin/sd_jev_shadow.py`, which records and never reads, so it is not
+        # `lib/sd_pack/sd_jev_shadow.py`, which records and never reads, so it is not
         # review logic. `bin/sd-review` imports `sd_jev` only, so the cap no
         # longer counts them; `sd_jev.jev_triage` is the one delegate left.
         #
@@ -961,7 +961,7 @@ class LineBudgetTests(unittest.TestCase):
         # name the reviewer binary's version, `codex --version` beside the skill
         # probe and the opencode probe's version in the outcome (`bin/sd-review`
         # +13), and a probe that runs out of time names its stage and elapsed
-        # seconds and reads as a timeout, not a breach (`bin/sd_opencode.py` +24).
+        # seconds and reads as a timeout, not a breach (`lib/sd_pack/sd_opencode.py` +24).
         #
         # 4798 -> 4813 is sd:5109, under the operator's 4900 ceiling: the review
         # policy and the gate's reuse key read the repo row, and a row that does
@@ -985,7 +985,7 @@ class LineBudgetTests(unittest.TestCase):
         # (+38 in `bin/sd-review`), so a report shows what each reader took.
         #
         # 4937 -> 4619 is sd:8972: the Jev tier reading and its hint-blind
-        # twin are deleted, `bin/sd_jev.py` keeps the shadow stages' helpers.
+        # twin are deleted, `lib/sd_pack/sd_jev.py` keeps the shadow stages' helpers.
         #
         # 4619 -> 4817 is pack sd:9270, under the operator's 4900 ceiling:
         # `bin/sd-review` +198 for the threat-model paragraph, this branch's

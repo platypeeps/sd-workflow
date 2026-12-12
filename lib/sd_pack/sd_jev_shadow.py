@@ -13,7 +13,7 @@ import sd_lib
 
 # --------------------------------------------------------------------------
 # Shadow stages: review triage (sd:2092), and the `sd task add` duplicate
-# hint in `bin/sd_work.py` (sd:2093), which shares these helpers.
+# hint in `lib/sd_pack/sd_work.py` (sd:2093), which shares these helpers.
 #
 # A shadow call passes `--shadow`: `jev` prints the answer handed to it, exits
 # 0, and records its own judgment beside it in the ledger. Nothing reads that

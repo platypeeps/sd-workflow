@@ -293,7 +293,7 @@ import sd_lib
 import sd_release
 import sd_ship_workflow
 
-BIN = pathlib.Path(__file__).resolve().parent
+BIN = pathlib.Path(__file__).resolve().parents[2] / "bin"
 ROOT_VARIABLE = "SD_LANE_ROOT"
 #: Each also covers its gate's slot wait, which has its own bound (sd:2611).
 PREPARE_SECONDS = 3 * 3600 + sd_lib.GATE_SLOT_SECONDS

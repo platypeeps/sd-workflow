@@ -155,7 +155,7 @@ def _attention(skills, junk) -> dict:
                      {"caution": "unused path skills and use-record faults", "ok": "skill flags"})
 
 
-#: The line `sd skill intake` writes in a skill's trailing Provenance section (pack bin/sd_skill_intake.py
+#: The line `sd skill intake` writes in a skill's trailing Provenance section (pack lib/sd_pack/sd_skill_intake.py
 #: PROVENANCE_LINE_RE). The page reads it only to offer Re-import; the verb reads the source again and refuses one it did not write.
 INTAKE_LINE = re.compile(r"Adopted by `sd skill intake` on \d{4}-\d{2}-\d{2} from `(https://github\.com/[^`\s]+)` "
                          r"at revision `([0-9a-f]{40}) \(sha256:[0-9a-f]{16}\)`\.")

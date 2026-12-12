@@ -190,7 +190,7 @@ def skill_and_mode(payload: dict) -> tuple[str, str] | None:
 def library():
     """`sd_db`, or None when this checkout has none.
 
-    The `return None` form and not `bin/sd_restore.py:54-67`'s, which raises a
+    The `return None` form and not `lib/sd_pack/sd_restore.py:54-67`'s, which raises a
     refusal carrying remedy prose. A hook has nobody to say it to.
 
     Through `sd_lib.import_sd_db` (sd:746): the hook runs under the PATH

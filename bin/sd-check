@@ -58,7 +58,7 @@ and the start hint, so a stopped database does not read as a code error.
 sd-check never starts a service. A dry run and a docs-only scope probe nothing.
 
 A repository whose `policy` declaration has a `test` recipe (sd:6882,
-`bin/sd_repo_policy.py`) gets it around the checks: each name in `env` must be
+`lib/sd_pack/sd_repo_policy.py`) gets it around the checks: each name in `env` must be
 set, or every check fails unrun naming the missing ones; a name the
 environment leaves unset takes the `CLAUDE.local.md` block key of the same
 name (sd:11125), so a lane host keeps a machine-local value there; `setup`

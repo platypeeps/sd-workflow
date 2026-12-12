@@ -855,7 +855,7 @@ def _shared(named: set[str], files: set[str]) -> list[str]:
 #: Dashboard state and lane code: an item naming one of these builds alone, as bundles of them failed 3-8 review
 #: rounds each (sd:12662). A named path matches a pattern's trailing parts, each part by `fnmatchcase`.
 STATE_CODE = ("dashboard/sd_dashboard/v2/static/*.js", "lib/sd_db/build*.py", "lib/sd_db/retention.py",
-              "lib/sd_db/writing.py", "bin/sd_lane.py")
+              "lib/sd_db/writing.py", "lib/sd_pack/sd_lane.py")
 
 
 #: Database migrations: low items naming one never group into a same-file bundle (sd:12703).

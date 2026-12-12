@@ -3028,7 +3028,7 @@ SKILL_ROOTS = ("skills", "contrib")
 _DISCLOSED_RE = re.compile(r"(?<![\w./-])bin/(?P<tool>[A-Za-z0-9][A-Za-z0-9_-]*)")
 
 #: The one file suffix `bin/` uses. The regex above stops at the `.`, so a
-#: skill writing the true path `bin/sd_handoff_rows.py` discloses the tool
+#: skill writing the true path `lib/sd_pack/sd_handoff_rows.py` discloses the tool
 #: `sd_handoff_rows`, and a literal test for that name finds nothing. Named
 #: here rather than folded into the regex so the trailing period of an English
 #: sentence -- `see bin/sd-tool.` -- cannot be read as an extension.
@@ -3083,7 +3083,7 @@ def _tool_candidates(tool: str) -> tuple[str, ...]:
     """The filenames under `bin/` that this disclosure could be naming.
 
     Two, and the second only because `_DISCLOSED_RE` stops at the `.`: a skill
-    writing the true path `bin/sd_handoff_rows.py` discloses the tool
+    writing the true path `lib/sd_pack/sd_handoff_rows.py` discloses the tool
     `sd_handoff_rows`, so restoring the suffix asks the question the skill
     actually asked. Resolved by name, never by a directory listing or a
     `bin/sd-*` glob, either of which would also swallow a disclosure no file
@@ -3092,8 +3092,8 @@ def _tool_candidates(tool: str) -> tuple[str, ...]:
     **Respelling `-` as `_` is deliberately *not* done here**, and an earlier
     revision of this function that did it was wrong. The reasoning was that
     `bin/` holds both executables and the modules they import, so a disclosure
-    of `bin/sd-suggest` could be answered by `bin/sd_suggest.py`. It cannot.
-    `bin/sd_suggest.py` is an implementation module `bin/sd` imports; the
+    of `bin/sd-suggest` could be answered by `lib/sd_pack/sd_suggest.py`. It cannot.
+    `lib/sd_pack/sd_suggest.py` is an implementation module `bin/sd` imports; the
     command is `sd suggest`, and nothing named `bin/sd-suggest` exists. The
     skill disclosing it said so in the very line the regex matched -- *"There
     is no `bin/sd-suggest` yet"* -- which is word for word what a retired skill
@@ -3104,7 +3104,7 @@ def _tool_candidates(tool: str) -> tuple[str, ...]:
     Measured over this repository: of the thirteen disclosures in `skills/`,
     the respelling changed exactly one verdict, and that one was a true
     finding. It rescued nothing, because both paths it was meant to rescue --
-    `bin/sd_handoff_rows.py` and `bin/sd_setup_github.py` -- are already
+    `lib/sd_pack/sd_handoff_rows.py` and `lib/sd_pack/sd_setup_github.py` -- are already
     written with underscores by the skills that disclose them, and are
     resolved by the suffix candidate alone.
 

@@ -67,7 +67,7 @@ ignore_missing_imports = true
 # `sd_db` is the one database's library. It lives in `lib/`, outside mypy's
 # path, and `make setup` builds a copy from it into this virtualenv, so
 # whether mypy can see it depends on whether that ran. Declared
-# here for the same reason `markdown` is -- an inline ignore in bin/sd_restore.py
+# here for the same reason `markdown` is -- an inline ignore in lib/sd_pack/sd_restore.py
 # was correct on a machine without the library and, with `warn_unused_ignores`
 # above, a lint failure on every machine with it.
 [[tool.mypy.overrides]]

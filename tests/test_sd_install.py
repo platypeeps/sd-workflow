@@ -3010,12 +3010,12 @@ class ProviderRegistrySeedTests(InstallerHarness):
     def test_the_constants_agree_with_the_reader_that_reads_the_file(self):
         """Restated in two files, so the restatement is asserted.
 
-        `bin/sd_registry.py` reads this file and the installer places it. The
+        `lib/sd_pack/sd_registry.py` reads this file and the installer places it. The
         installer may not import a sibling -- it runs before anything else in
         `bin/` is importable -- so the names are stated twice and pinned here.
         """
         spec = importlib.util.spec_from_file_location(
-            "sd_registry_for_install_tests", REPO_ROOT / "bin" / "sd_registry.py"
+            "sd_registry_for_install_tests", REPO_ROOT / "lib" / "sd_pack" / "sd_registry.py"
         )
         module = importlib.util.module_from_spec(spec)
         sys.modules[spec.name] = module

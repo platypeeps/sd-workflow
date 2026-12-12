@@ -155,7 +155,7 @@ DELIVERING_KINDS = ("task", "followup")
 #:
 #: **That is not the whole of what the router says, and reading it as such was
 #: wrong.** `docs_skip` is qualified by `never_skip`, which beats it outright
-#: (`bin/sd_route.py`, "unless any path is in the ``never_skip`` deny-list,
+#: (`lib/sd_pack/sd_route.py`, "unless any path is in the ``never_skip`` deny-list,
 #: which always wins"). This repository's review declaration puts
 #: `docs/spec/**` in that deny-list and the built-in default puts it there
 #: too, so a blanket `docs/` exemption here was not "strictly less than the
@@ -2103,7 +2103,7 @@ class Ship(SharedReview):
 
         `UNSHIPPED_PREFIXES` is this gate's own blanket and the repository is
         allowed to be stricter than it, through both of the lists
-        `bin/sd_route.py` reads to plan `skip`: a path must be in the
+        `lib/sd_pack/sd_route.py` reads to plan `skip`: a path must be in the
         `docs_skip` allow-list and in no `never_skip` pattern, the deny-list
         that always wins. This pack's own file names `docs/spec/**` in the
         deny-list, and the built-in default names it too, so a repository that
@@ -2118,7 +2118,7 @@ class Ship(SharedReview):
         reason -- `fnmatch` is wrong for these patterns, `_glob_to_regex` says
         why, and a second implementation of `docs/spec/**` is the drift this
         pack spends its lint budget on. It is reached through the loaded
-        module, so `bin/sd_route.py` keeps its single importer.
+        module, so `lib/sd_pack/sd_route.py` keeps its single importer.
 
         `PolicyError` is not in `main`'s caught tuple, and this is the first
         caller in `sd-ship` that can raise one, so it is translated here. It

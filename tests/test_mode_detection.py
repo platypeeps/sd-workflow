@@ -403,7 +403,7 @@ esac
 
 
 class TheInstallerGate(Fixture):
-    """End to end: `bin/sd_setup_github.py`'s R10-D5 refusal, on a real fork.
+    """End to end: `lib/sd_pack/sd_setup_github.py`'s R10-D5 refusal, on a real fork.
 
     The gate reads `sd_lib.mode(root)` and refuses `guest`. Before detection
     existed, a fork with no `mode:` line read `full` and this installed the

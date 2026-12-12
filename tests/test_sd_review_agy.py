@@ -3,7 +3,7 @@
 `agy` is one command in front of several vendors' models. It serves Google's
 Gemini, Anthropic's Claude and OpenAI's GPT-OSS from the same executable, so
 an entry's `vendor` is a claim about the model rather than about the program.
-The independence guard in `bin/sd_registry.py` compares that claim against the
+The independence guard in `lib/sd_pack/sd_registry.py` compares that claim against the
 branch's authorship trailers, which makes a wrong claim worse than a missing
 one: the review would run on the author's own model and be reported as
 independent. The refusals below are what keeps the claim honest.

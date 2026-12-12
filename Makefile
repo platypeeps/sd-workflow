@@ -69,7 +69,7 @@ PYTHON ?= $(shell if [ -x "$(BREW_PYTHON)" ]; then printf '%s' "$(BREW_PYTHON)";
 # expansion. A checkout with a real `.venv` pays one `test -x` and one
 # `test -L`, and reaches neither git nor `cmp`.
 #
-# None of it applies to the local gate (sd:1918). `bin/sd_local_gate.py` runs
+# None of it applies to the local gate (sd:1918). `lib/sd_pack/sd_local_gate.py` runs
 # `sd-check` in a fresh detached worktree with `SD_LOCAL_GATE=1` exported, and
 # there a borrowed environment is exactly what must not pass: it is the
 # operator's, and its requirements are whatever `make setup` last installed

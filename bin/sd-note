@@ -30,7 +30,7 @@ Two things this deliberately does not do:
     history, every kind, resolved or not, in `sd_db.item_notes`'s order.
     It filters nothing, which is what keeps it from being a second brief.
 
-`list` and `resolve` are `bin/sd_notes.py`'s handlers, the same ones `bin/sd`
+`list` and `resolve` are `lib/sd_pack/sd_notes.py`'s handlers, the same ones `bin/sd`
 registers as `sd note list` and `sd note resolve`, which are the spellings the
 brief's trailer and the dashboard print. This file adds `add` around them.
 """

@@ -684,7 +684,7 @@ class CorePolicyReadTests(Fixture):
                                   capture_output=True, text=True, env=clean_environment()).stdout.strip()
 
         start = bin_tree()
-        (pack / "bin" / "sd_fleet.py").write_text("two\n")
+        (pack / "lib" / "sd_pack" / "sd_fleet.py").write_text("two\n")
         other = bin_tree()
         (pack / "bin" / "sd-review").write_text("two\n")
         review = bin_tree()

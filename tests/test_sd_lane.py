@@ -14079,7 +14079,7 @@ class EnqueueFromBuild(SharedQueue):
                 self.run_row(outcome="blocked")
 
     def test_a_refs_line_does_not_hide_a_design_that_waits_again(self) -> None:
-        """Lead review of build/sd-2506 at ad6e1263f (bin/sd_lane.py:983): a `Refs:` line dropped a cited design
+        """Lead review of build/sd-2506 at ad6e1263f (lib/sd_pack/sd_lane.py:983): a `Refs:` line dropped a cited design
         before the operator-wait check, so `--build` queued its design.md written under a withdrawn ruling; the
         supervisor (`Supervisor.enqueuing`) holds that tree. Both now read one rule, `build.delivery_hold`."""
         self.db("UPDATE item SET fields = ? WHERE id = ?", '{"work_kind": "design"}', self.member)

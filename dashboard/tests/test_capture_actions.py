@@ -200,7 +200,7 @@ class FollowupItemCapture(BrowserSession):
 
     The pack's verb is `workflow.capture_task` and then the library's own
     `writes.set_item_fields(kind="followup")` inside one transaction
-    (`bin/sd_work.py::_capture` at a7572f14); the control here calls the
+    (`lib/sd_pack/sd_work.py::_capture` at a7572f14); the control here calls the
     same two functions. The note-kind path is untouched: `followup` on
     `/api/items/<id>/notes` is still a note.
     """

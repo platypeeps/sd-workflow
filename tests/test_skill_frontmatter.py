@@ -320,7 +320,7 @@ class DocumentedFlagTests(unittest.TestCase):
         """The tool's text, plus that of every `bin/` module it imports.
 
         A surface is not always one file. `sd-review` dispatches `setup-github`
-        into `bin/sd_setup_github.py`, and that module owns four of the flags
+        into `lib/sd_pack/sd_setup_github.py`, and that module owns four of the flags
         the skill documents; reading only the entry point would have reported
         them as undocumented-in-the-tool. The imports are enumerated from the
         source rather than listed here, so a second split needs no edit.
@@ -335,7 +335,9 @@ class DocumentedFlagTests(unittest.TestCase):
             elif isinstance(node, ast.ImportFrom) and node.module:
                 names = [node.module]
             for name in names:
-                module = REPO_ROOT / "bin" / f"{name}.py"
+                module = REPO_ROOT / "lib" / "sd_pack" / f"{name}.py"
+                if not module.is_file():
+                    module = REPO_ROOT / "bin" / f"{name}.py"
                 if module.is_file():
                     parts.append(module.read_text(encoding="utf-8", errors="replace"))
         return "\n".join(parts)

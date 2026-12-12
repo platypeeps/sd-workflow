@@ -400,7 +400,7 @@ def item_urgent(item: Any) -> bool:
     return isinstance(fields, dict) and fields.get(URGENT) is True
 
 #: The item kinds a person may set by hand: the four the pack's `sd task add`
-#: files (`ADD_KINDS`, `bin/sd_work.py`), for the reason that list gives. Each
+#: files (`ADD_KINDS`, `lib/sd_pack/sd_work.py`), for the reason that list gives. Each
 #: other kind in `item.kind`'s CHECK has a producer -- `report` the job that
 #: ran -- or is `idea`, which `writing.list_pieces` reads as a draft article
 #: only when it carries a `piece` (pack sd:7064). A hand edit that made one would be a second way to

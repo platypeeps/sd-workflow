@@ -114,7 +114,9 @@ def load(name: str, filename: str | None = None):
     `tests/test_sd_handoff_rows.py` for what re-executing `sd_lib` did to
     every other module in a `unittest discover` process.
     """
-    path = str(REPO_ROOT / "bin" / (filename or f"{name}.py"))
+    # A command in `bin/`, a helper module in `lib/sd_pack/` (sd:11310).
+    path = str(next(path for folder in ("bin", "lib/sd_pack")
+                    if (path := REPO_ROOT / folder / (filename or f"{name}.py")).is_file()))
     already = sys.modules.get(name)
     if already is not None and getattr(already, "__file__", None) == path:
         return already
@@ -1171,12 +1173,12 @@ class WhatIsNotAPaletteEntry(unittest.TestCase):
     def test_there_is_no_sd_suggest_executable_in_bin(self):
         """A verb under `sd` is reachable; a `bin/sd-suggest` is *installed*.
 
-        `bin/sd_suggest.py` is a module the group imports, and the suffix is
+        `lib/sd_pack/sd_suggest.py` is a module the group imports, and the suffix is
         the distinction the installer reads -- so the check is for the
         suffixless name, which is what would appear on a palette.
         """
         self.assertFalse((REPO_ROOT / "bin" / "sd-suggest").exists())
-        self.assertTrue((REPO_ROOT / "bin" / "sd_suggest.py").exists())
+        self.assertTrue((REPO_ROOT / "lib" / "sd_pack" / "sd_suggest.py").exists())
 
     def test_the_two_verbs_are_reachable_only_through_the_group(self):
         """`sd suggest add` and `sd suggest publish`, and nothing else wires them."""

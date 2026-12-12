@@ -239,7 +239,7 @@ FROZEN_DELETION_SITES = frozenset({
     ("lib/sd_pack/sd_gate_cache.py", "shutil.rmtree(folder, ignore_errors=True)"),
     ("lib/sd_pack/sd_gate_cache.py", "shutil.rmtree(tree.parent, ignore_errors=True)  # and the check's `TMPDIR` beside it (sd:3032)"),
     ("lib/sd_pack/sd_gate_cache.py", "shutil.rmtree(entry.path, ignore_errors=True)"),
-    ("bin/sd_skill_intake.py", "shutil.rmtree(top)  # the intake's own staging folder, never a work item (sd:3560)"),
+    ("lib/sd_pack/sd_skill_intake.py", "shutil.rmtree(top)  # the intake's own staging folder, never a work item (sd:3560)"),
     ("bin/sd_lib.py", "shutil.rmtree(tree, onexc=unlock)"),
 })
 

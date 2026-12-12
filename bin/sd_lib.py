@@ -551,7 +551,7 @@ def sibling(module_name: str, filename: str):
     """Import a `bin/` tool that has no `.py` suffix, so callers can share it.
 
     Three callers is what moved it here: `bin/sd-status:97` had one copy and
-    `bin/sd_skill.py` a second, and a third would have made copying the policy
+    `lib/sd_pack/sd_skill.py` a second, and a third would have made copying the policy
     the policy. `spec_from_file_location` infers no loader for a suffixless
     file, so the `SourceFileLoader` is named explicitly.
 

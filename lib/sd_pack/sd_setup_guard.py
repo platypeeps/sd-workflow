@@ -6,7 +6,7 @@ pin, in six wordings, five of them reciting a fix commit and a pull request
 number beside the real pin -- prose that was stale the day the pin moved past
 the commit it cited. Nothing in the pack had ever emitted the entry, so "diff
 the file against what the pack writes" was a diff against nothing. This module
-is the one copy: `bin/sd_setup_github.py` writes it beside the workflow, and
+is the one copy: `lib/sd_pack/sd_setup_github.py` writes it beside the workflow, and
 `--check` reads both back.
 
 Text in, text out. Nothing here opens a file for writing -- the installer is
@@ -35,7 +35,7 @@ from typing import Any, Iterable, Mapping, TextIO
 
 DEPENDABOT_RELATIVE_PATH = pathlib.Path(".github") / "dependabot.yml"
 
-#: The modes that may carry the routing lane (R10-D5 in `bin/sd_rules.py`).
+#: The modes that may carry the routing lane (R10-D5 in `lib/sd_pack/sd_rules.py`).
 #: `minimal` is in it since the operator's 2026-09-30 ruling (sd:1292): it is
 #: written by hand and never produced by detection, so it says the operator
 #: administers the repository and chose to keep it quiet. `guest` is detection's

@@ -1203,7 +1203,7 @@ def jira_project(connection: sqlite3.Connection, path: Path | str) -> str | None
 #: The kinds `repo.declarations` holds: the first four each the object a `.github/sd-<kind>.json`
 #: file held before migration 37 (sd:5109), and `experiment` a research repository's Notion
 #: experiment page (sd:5302), and `policy` the repository's rules for agents (sd:6715,
-#: `bin/sd_repo_policy.py`), and `generated` the paths the repository's own tools write, which a merged
+#: `lib/sd_pack/sd_repo_policy.py`), and `generated` the paths the repository's own tools write, which a merged
 #: worktree's cleanup deletes (sd:10752). The pack's readers validate each value.
 DECLARATION_KINDS = ("review", "gate_reuse", "check_scope", "status", "experiment", "policy", "generated")
 #: The longest declarations object, as compact JSON: the largest file moved was under 1 KiB.

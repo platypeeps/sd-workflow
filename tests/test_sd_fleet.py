@@ -1,4 +1,4 @@
-"""Fixtures for `bin/sd_fleet.py`: `sd fleet stamp` over throwaway repositories.
+"""Fixtures for `lib/sd_pack/sd_fleet.py`: `sd fleet stamp` over throwaway repositories.
 
 Every repository here is a temporary git checkout with a github.com origin
 URL that is never contacted: `origin/HEAD` is a local ref the fixture sets,

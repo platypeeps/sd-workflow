@@ -133,8 +133,8 @@ RULES: tuple[Rule, ...] = (
                 "whose control detection could not establish can never grow "
                 "the framework's workflow, while `minimal`, written by hand "
                 "and never detected, is the operator's own quiet repository",
-        checker="bin/sd_setup_github.py::setup_github",
-        proof="replace the mode guard in `bin/sd_setup_github.py` with a "
+        checker="lib/sd_pack/sd_setup_github.py::setup_github",
+        proof="replace the mode guard in `lib/sd_pack/sd_setup_github.py` with a "
               "condition that is never true; the installer then accepts a "
               "guest-mode fork and "
               "`test_a_fork_with_no_mode_line_is_refused` goes red",
@@ -153,7 +153,7 @@ RULES: tuple[Rule, ...] = (
                 "a command line sees `-C` and does not see a `cd &&` in front",
         checker="tests/test_verb_inventory.py::"
                 "test_no_command_accepts_a_repository_path",
-        proof="rename the `--belongs-to` option in `bin/sd_work.py` to the "
+        proof="rename the `--belongs-to` option in `lib/sd_pack/sd_work.py` to the "
               "banned spelling; the scan of `bin/` finds it and "
               "`test_no_command_accepts_a_repository_path` goes red",
         scope="code",
@@ -177,7 +177,7 @@ RULES: tuple[Rule, ...] = (
     #: Registered once `bin/sd-status` stopped carrying the id in its strings
     #: (owner decision 2026-09-14, Dec-3): the `CLASSES` cell and the reason
     #: text cite it from an adjacent comment now, the way `R10-D5` does in
-    #: `bin/sd_setup_github.py`, so the second-list check has nothing to
+    #: `lib/sd_pack/sd_setup_github.py`, so the second-list check has nothing to
     #: report and the skill's table can mirror the cell without naming the id.
     Rule(
         id="R10-D1",

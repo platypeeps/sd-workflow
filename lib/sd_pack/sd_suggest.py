@@ -30,7 +30,7 @@ Two things this deliberately does not do:
 `sd_db.add_note(kind='proposal')` is the write, and it is not new -- the
 vocabulary is the `CHECK` on `note.kind` in the schema, which already carries
 `proposal` beside `followup`. The library frame, the connection and the item
-resolver are `bin/sd_handoff_rows.py`'s, built for criterion 29 and reused
+resolver are `lib/sd_pack/sd_handoff_rows.py`'s, built for criterion 29 and reused
 whole rather than restated here. `publish` writes its item through
 `sd_db.workflow.capture_task`, the one `sd task add` uses, and reads its
 checkout the way `sd task edit --belongs-to` does.
@@ -51,7 +51,7 @@ NO_DESTINATION = (
 )
 
 def _rows():
-    """`bin/sd_handoff_rows.py`, which owns the library frame and the resolver."""
+    """`lib/sd_pack/sd_handoff_rows.py`, which owns the library frame and the resolver."""
     import sd_handoff_rows  # noqa: PLC0415 - deferred, as the module docstring says
 
     return sd_handoff_rows

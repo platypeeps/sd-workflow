@@ -1,4 +1,4 @@
-"""Table-driven fixtures for the pure review router in bin/sd_route.py."""
+"""Table-driven fixtures for the pure review router in lib/sd_pack/sd_route.py."""
 
 from __future__ import annotations
 

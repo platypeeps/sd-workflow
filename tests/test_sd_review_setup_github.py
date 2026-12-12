@@ -1,4 +1,4 @@
-"""Fixtures for `bin/sd_setup_github.py`: the opt-in CI lane and its refusals.
+"""Fixtures for `lib/sd_pack/sd_setup_github.py`: the opt-in CI lane and its refusals.
 
 Every test here writes into a throwaway git repository. None installs a workflow
 into this checkout, and none reaches a network -- the installer writes one file
@@ -502,7 +502,7 @@ class GuardTests(SetupFixture):
 
     def test_the_guard_module_writes_nothing(self) -> None:
         # Text in, text out: the installer is the one writer in the lane.
-        source = (REPO_ROOT / "bin" / "sd_setup_guard.py").read_text(encoding="utf-8")
+        source = (REPO_ROOT / "lib" / "sd_pack" / "sd_setup_guard.py").read_text(encoding="utf-8")
         self.assertNotIn(".write_text(", source)
         self.assertNotIn("open(", source)
 
@@ -891,7 +891,7 @@ class GuardActionTests(SetupFixture):
     def test_the_gate_is_the_only_action_blind_read_left(self) -> None:
         """Every `guard_state` call in the installer names its action."""
 
-        source = (REPO_ROOT / "bin" / "sd_setup_github.py").read_text(encoding="utf-8")
+        source = (REPO_ROOT / "lib" / "sd_pack" / "sd_setup_github.py").read_text(encoding="utf-8")
         calls = [
             line
             for line in source.splitlines()

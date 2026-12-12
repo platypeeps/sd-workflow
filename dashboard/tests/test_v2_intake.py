@@ -224,7 +224,7 @@ class ThePage(Pack, BrowserSession):
 
 URL = "https://github.com/example/skills/tree/main/sd-example"
 REVISION = "0123456789abcdef"
-#: What `sd skill intake --json` prints (pack bin/sd_skill_intake.py `intake`): a re-import with one warning and a diff.
+#: What `sd skill intake --json` prints (pack lib/sd_pack/sd_skill_intake.py `intake`): a re-import with one warning and a diff.
 REPORT = {"url": URL, "commit": "a" * 40, "scope": "pack", "skill": "sd-example", "destination": "/pack/contrib/sd-example",
           "mode": "re-import", "installed_commit": "b" * 40, "files": {"SKILL.md": "100644"},
           "risk": [{"severity": "warn", "rule": "ships-script", "file": "run.sh", "line": 0}],
@@ -232,7 +232,7 @@ REPORT = {"url": URL, "commit": "a" * 40, "scope": "pack", "skill": "sd-example"
           "verdict": {"action": "install", "reason": "no refusal, enough instructions, no close match"},
           "diff": ["--- installed/SKILL.md", "+++ upstream/SKILL.md", "@@ -1 +1 @@", "-old line", "+new line"],
           "revision": REVISION, "recovered": [], "installed": False}
-#: What `sd skill intake <name> --rollback --json` prints (pack bin/sd_skill_intake.py `rollback`, system sd:5779):
+#: What `sd skill intake <name> --rollback --json` prints (pack lib/sd_pack/sd_skill_intake.py `rollback`, system sd:5779):
 #: a swap back to the kept copy, and the pack skills the import informed, one of them unread.
 ROLLBACK = {"skill": "sd-example", "scope": "pack", "destination": "/pack/contrib/sd-example",
             "kept": "/pack/.sd-skill-intake/kept/contrib/sd-example", "mode": "rollback", "installed_commit": "a" * 40,
@@ -430,7 +430,7 @@ class TheIntakeRoute(StubSd):
 
 
 REPO = "https://github.com/example/skills"
-#: What `sd skill intake --tracked --json` prints (pack bin/sd_skill_intake.py `tracked`): one tracked repository.
+#: What `sd skill intake --tracked --json` prints (pack lib/sd_pack/sd_skill_intake.py `tracked`): one tracked repository.
 OTHER = "https://github.com/example/other"
 WATCHED = "https://github.com/example/framework"
 TRACKED = {"key": "skills.intake_repos", "seeded": False,

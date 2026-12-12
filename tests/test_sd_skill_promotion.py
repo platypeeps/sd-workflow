@@ -347,7 +347,7 @@ class SkillRequests(SkillFixture):
             self.db.execute("SELECT count(*) FROM item").fetchone()[0], 0)
 
     def test_gateway_contains_no_git_or_github_mutation(self):
-        source = (ROOT / "bin/sd_skill.py").read_text()
+        source = (ROOT / "lib/sd_pack/sd_skill.py").read_text()
         for needle in (
             "subprocess",
             "git push",

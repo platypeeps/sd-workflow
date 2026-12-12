@@ -3278,7 +3278,7 @@ roles:
         """`UNSHIPPED_PREFIXES` is this gate's blanket; `never_skip` is the
         repository's deny-list over it.
 
-        `bin/sd_route.py` makes that list beat `docs_skip` outright -- a change
+        `lib/sd_pack/sd_route.py` makes that list beat `docs_skip` outright -- a change
         touching one of its paths is never routed to `skip`, which is the whole
         reason the allow-list is safe to widen. A merge gate that exempted
         those paths anyway would skip exactly what the repository said may not
@@ -3310,7 +3310,7 @@ roles:
         """sd:1383. `never_skip` is one half of the router's word; `docs_skip`
         is the other.
 
-        `bin/sd_route.py` plans `skip` only when every path is in `docs_skip`
+        `lib/sd_pack/sd_route.py` plans `skip` only when every path is in `docs_skip`
         and none is in `never_skip`. The gate honoured the second list and
         not the first, so a repository that narrowed `docs_skip` -- saying
         its `docs/` is reviewed -- still had every `docs/` path cleared on a
