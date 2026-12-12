@@ -533,7 +533,7 @@ def _gate_slots():
 
 @functools.cache
 def _ship_body():
-    """`bin/sd_ship_body.py`, the lane's own reader of a body's `Refs:` lines; it imports its `bin/` siblings."""
+    """`lib/sd_pack/sd_ship_body.py`, the lane's own reader of a body's `Refs:` lines; it imports its `bin/` siblings."""
     import importlib  # noqa: PLC0415 - only a delivery needs it
     # `bin/` and `lib/sd_pack/`, where the helper modules moved (sd:11310).
     for folder in (str(PACK / "bin"), str(PACK / "lib" / "sd_pack")):

@@ -51,7 +51,7 @@ STANDALONE = {
 #: Call sites whose contract `git_output` cannot provide. The value is the
 #: thing it cannot provide, so a reader can check the claim rather than take it.
 #:
-#: `bin/sd_ship_remote.py` is a fourth variant -- it raises `Refusal` where
+#: `lib/sd_pack/sd_ship_remote.py` is a fourth variant -- it raises `Refusal` where
 #: `git_output` returns `None` -- and is absent here because it does not match
 #: the shape below: it builds its argv inside a generic `run()` that already
 #: carries a timeout, so nothing in it hands a `["git", ...]` literal to
@@ -70,14 +70,14 @@ VARIANTS = {
     "bin/sd_install.py": "runs before any sibling is borrowed, and one call fetches",
     "lib/sd_pack/sd_research_render.py": "reads a --follow log for dates; wants the lines, not the strip",
     "bin/sd_gate_run.py": "raises git's stderr as the gate's reason, and `worktree add` of a large tree outlasts 15 s",
-    "bin/sd_ship_review.py": "pipes a byte-exact `git diff --binary` into `git patch-id` on stdin (sd:1485)",
+    "lib/sd_pack/sd_ship_review.py": "pipes a byte-exact `git diff --binary` into `git patch-id` on stdin (sd:1485)",
     "bin/sd_lane.py": "publish_git tells git's exit 1 (no such commit, not an ancestor) from a failure, which "
                       "git_output folds into one None, and a fetch or push outlasts 15 s (sd:3282)",
     "bin/sd_skill_intake.py": "reads untrusted blobs as bytes, raises git's stderr as the refusal, and a "
                               "fetch from GitHub outlasts 15 s (sd:3560)",
     "bin/sd_bundle_drop.py": "tells a lookup's absent exit (1 or 2) from a failure, reads NUL-delimited "
                              "unstripped paths, and a fetch or cherry-pick outlasts 15 s (pack sd:9709)",
-    "bin/sd_ship_hotfix.py": "reads `merge-base --is-ancestor` and `diff --quiet`, whose exit 1 is the answer "
+    "lib/sd_pack/sd_ship_hotfix.py": "reads `merge-base --is-ancestor` and `diff --quiet`, whose exit 1 is the answer "
                              "(not an ancestor, differs), and a push outlasts 15 s (pack sd:12912)",
 }
 

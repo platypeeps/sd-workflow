@@ -921,10 +921,10 @@ class EveryCheckpointWriter(unittest.TestCase):
         "bin/sd-ship": ("ship:",),
         "bin/sd_check_receipts.py": ("sd-check-receipt:",),
         "bin/sd_gate_receipts.py": ("sd-gate-receipt:",),
-        "bin/sd_ship_dispositions.py": ("ship-adjudication:", "ship-adjudication-no-item:"),
-        "bin/sd_ship_no_item.py": ("ship:", "ship-review-no-item:", "ship-review-no-item-index:",
+        "lib/sd_pack/sd_ship_dispositions.py": ("ship-adjudication:", "ship-adjudication-no-item:"),
+        "lib/sd_pack/sd_ship_no_item.py": ("ship:", "ship-review-no-item:", "ship-review-no-item-index:",
                                    "ship-adjudication-no-item:"),
-        "bin/sd_ship_review.py": ("ship:", "ship-review-no-item:"),
+        "lib/sd_pack/sd_ship_review.py": ("ship:", "ship-review-no-item:"),
         "lib/sd_db/backup.py": ("<backup run id>",),
         # Fix hands a failed lane entry back to its builder, in the build's own transaction (pack sd:8584).
         "lib/sd_db/build_base.py": ("lane:",),

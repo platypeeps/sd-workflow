@@ -855,7 +855,7 @@ class LineBudgetTests(unittest.TestCase):
         # 4348 -> 4354 is sd:1397: `bin/sd-review` grows +6 for
         # `request_sha256`, the digest of what the reviewers are asked, which
         # `sd-ship` replays at a moved binding to keep an unchanged receipt.
-        # The replay itself is `bin/sd_ship_review.py`, outside the lane.
+        # The replay itself is `lib/sd_pack/sd_ship_review.py`, outside the lane.
         # 4354 -> 4520 is sd:2445: opencode 2.x dropped `debug agent` and
         # `--pure`. `bin/sd_opencode.py` grows +163: the probe that replaces
         # `debug agent`, a private `opencode serve` polled for the lazily

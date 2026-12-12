@@ -38,7 +38,7 @@ from typing import Callable
 import sd_lib
 from sd_ship_remote import Refusal, completed_process
 
-BIN = pathlib.Path(__file__).resolve().parent
+BIN = pathlib.Path(__file__).resolve().parents[2] / "bin"
 
 #: The canonical spelling of each owned key, by its case-folded name.
 _CANONICAL = {key.rstrip(":").lower(): key for key in sd_lib.OWNED_TRAILERS}

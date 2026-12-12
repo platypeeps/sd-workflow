@@ -383,7 +383,7 @@ class KissAuditRuns(unittest.TestCase):
         self.assertNotRegex(section, r"rounds and passes|15-pass cap")
         # The pass cap is read from the lane's own refusal text.
         self.assertIn("--grep 'automatic code review passes are spent'", section)
-        self.assertIn("automatic code review passes are spent", (ROOT / "bin/sd_ship_review.py").read_text())
+        self.assertIn("automatic code review passes are spent", (ROOT / "lib/sd_pack/sd_ship_review.py").read_text())
         # A grep row names its notes and, for a done item, when it closed.
         row = json.loads(self.shell("sd store items --grep 'Review round blockers:' --json").stdout)[0]
         for field in ("matches", "status", "status_since"):

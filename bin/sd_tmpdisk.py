@@ -62,7 +62,7 @@ RUST_FREE = 6 * 1024 ** 3
 #: How long `gate_size` waits on `git ls-files`; past it the gate counts as a Rust one.
 GIT_SECONDS = 15
 #: An sd folder that names its owner's pid: a gate's, a test run's (`tests/__init__.py`), or a review's prior report
-#: (`bin/sd_ship_review.py`, sd:3059); `sd_gate_cache.reap_temporary` removes it once the pid is gone.
+#: (`lib/sd_pack/sd_ship_review.py`, sd:3059); `sd_gate_cache.reap_temporary` removes it once the pid is gone.
 OWNED = re.compile(r"(?:sd-local-gate|sd-tests|sd-ship-verify)-([0-9]{1,9})-[a-z0-9_]+")
 
 

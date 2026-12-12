@@ -1,4 +1,4 @@
-"""Unit cover for the branch-protection guards in `bin/sd_ship_remote.py`.
+"""Unit cover for the branch-protection guards in `lib/sd_pack/sd_ship_remote.py`.
 
 `GitHub.protection` raises five refusals, one per guard, in a fixed order:
 the body is not an object; `enforce_admins` is not enabled; there is no

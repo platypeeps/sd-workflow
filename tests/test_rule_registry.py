@@ -1462,8 +1462,8 @@ MUTATIONS: dict[str, Mutation] = {
         test="tests.test_mode_detection.TheInstallerGate"
              ".test_a_fork_with_no_mode_line_is_refused",
     ),
-    "bin/sd_ship_remote.py::validate_protection": Mutation(
-        path="bin/sd_ship_remote.py",
+    "lib/sd_pack/sd_ship_remote.py::validate_protection": Mutation(
+        path="lib/sd_pack/sd_ship_remote.py",
         old="            entry = sd_protection.matching_acceptance(acceptances or [], gap, observed)",
         new="            entry = next((entry for entry in acceptances or [] if entry.get(\"id\") == gap), None)"
             "  # leg d: the exact-state match, defeated",

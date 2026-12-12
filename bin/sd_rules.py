@@ -447,9 +447,9 @@ RULES: tuple[Rule, ...] = (
                 "it pins equals the live state; a ruleset bypass by any "
                 "actor but a `DeployKey` and a missing `pull_request` rule "
                 "cannot be declared at all",
-        checker="bin/sd_ship_remote.py::validate_protection",
+        checker="lib/sd_pack/sd_ship_remote.py::validate_protection",
         proof="replace the `sd_protection.matching_acceptance` call in "
-              "`bin/sd_ship_remote.py` with the first entry carrying the "
+              "`lib/sd_pack/sd_ship_remote.py` with the first entry carrying the "
               "gap's id; a bypass list that no longer equals the live one is then "
               "honoured and `test_a_declared_bypass_list_must_equal_the_live_one` "
               "goes red",
