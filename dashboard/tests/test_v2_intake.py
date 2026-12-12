@@ -1022,6 +1022,19 @@ R.err = ELS['ad-err'].textContent;""")
                 self.assertEqual(out["R"]["sel"], [], "a read on Watched selected a row")
                 self.assertEqual(out["R"]["d1"], out["R"]["d0"], "a read on Watched redrew Details")
 
+    # The same class on the other views: Read again settles both readers, and only the shown view's reader selects.
+    def test_read_again_on_sources_or_skills_selects_only_that_views_rows(self):
+        show = "document.dispatchEvent(new CustomEvent('shell:view', { detail: { id: '%s', first: false, api: '' } })); await flush();"
+        again = "await window.PAGE_AGAIN.run(); await flush();"
+        spy = "OUT.sel = []; C.select = id => OUT.sel.push(id);"
+        for view, kind in (("intake", r"^repo:"), ("catalog", r"^sd-")):
+            with self.subTest(view=view):
+                # Watched first, so both readers exist before the view under test is shown.
+                out = self.run_page(f"{self.WATCHED_VIEW} {show % view} {spy} {again} R.sel = OUT.sel;", answer=self.views())
+                self.assertTrue(out["R"]["sel"], "Read again selected nothing")
+                for picked in out["R"]["sel"]:
+                    self.assertRegex(picked, kind, f"a read on {view} selected another view's row")
+
     # Review of sd:13303: a CLI refresh changes the list; Read again and a second showing of Watched read it again.
     def test_read_again_and_a_second_showing_of_watched_read_the_tracked_list_again(self):
         reads = "R.reads.push(OUT.gets.filter(p => p === '/api/skills/intake/repos').length);"
