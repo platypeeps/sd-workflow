@@ -1838,6 +1838,56 @@ class DispositionTests(unittest.TestCase):
         self.hand_resolved_merge({"src.py": "changed = 1\n"})
         self.cleared_reviewed_again()
 
+    def ruled_in_a_reexporting_package(self):
+        """lib/pkg/impl.py holds the ruled finding; lib/pkg/__init__.py re-exports it (sd:13442 review)."""
+        self.branch_commits({"lib/pkg/__init__.py": "from .impl import thing\n",
+                             "lib/pkg/impl.py": "def thing():\n    return 1\n"})
+        self.blocked("lib/pkg/impl.py")
+        self.accepted()
+
+    def test_a_rejection_does_not_carry_past_a_branch_caller_through_a_reexport(self):
+        """sd:13442 review: `from lib.pkg import thing` names the package, never `impl`."""
+        self.ruled_in_a_reexporting_package()
+        self.branch_commits({"far/caller.py": "from lib.pkg import thing\n"})
+        self.rejection_blocks()
+
+    def test_a_cleared_rejection_does_not_carry_past_a_branch_caller_through_a_reexport(self):
+        """sd:13442 review: the cleared pass's carry reads the re-exporting package's name too."""
+        self.ruled_in_a_reexporting_package()
+        self.assertEqual(self.prepare()["phase"], "ready_to_send")
+        self.branch_commits({"far/caller.py": "from lib.pkg import thing\n"})
+        self.cleared_reviewed_again()
+
+    def test_a_cleared_rejection_does_not_carry_past_a_sibling_reaching_a_reexport(self):
+        """sd:13442 review: a sibling's `from . import thing` names neither the package nor `impl`."""
+        self.ruled_in_a_reexporting_package()
+        self.assertEqual(self.prepare()["phase"], "ready_to_send")
+        self.branch_commits({"lib/pkg/user.py": "from . import thing\n"})
+        self.cleared_reviewed_again()
+
+    def test_a_reexport_is_read_in_each_language_the_entry_files_name(self):
+        """sd:13442 review: an index.js, mod.rs or lib.rs re-exports a module under another name."""
+        names_any = sd_ship_dispositions.names_any
+        for entry, cited, caller, named in (
+                ("web/widget/index.js", "web/widget/impl.js", "app.js", "import {x} from './web/widget'\n"),
+                ("src/net/mod.rs", "src/net/impl_tcp.rs", "src/app.rs", "use crate::net::Conn;\n"),
+                ("src/lib.rs", "src/core.rs", "tools/bin.rs", "use mycrate::Conn;\n")):
+            with self.subTest(entry=entry):
+                repo = self.directory / entry.replace("/", "_")
+                repo.mkdir()
+                fixture._git(repo, "init", "-q")
+                for path, text in ((entry, "pub use self::x;\n"), (cited, "x\n"), (caller, "none\n")):
+                    (repo / path).parent.mkdir(parents=True, exist_ok=True)
+                    (repo / path).write_text(text)
+                fixture._git(repo, "add", ".")
+                fixture._git(repo, "-c", "user.name=operator", "-c", "user.email=operator@example.test",
+                             "commit", "-q", "-m", "one")
+                (repo / caller).write_text(named)
+                fixture._git(repo, "-c", "user.name=operator", "-c", "user.email=operator@example.test",
+                             "commit", "-q", "-am", "two")
+                self.assertTrue(names_any(repo, ("HEAD~1", "HEAD"), {caller}, [cited]))
+                self.assertFalse(names_any(repo, ("HEAD~1", "HEAD"), {"notes.txt"}, [cited]), "an unrelated file")
+
     def test_a_kept_citation_of_the_wrong_shape_matches_no_file(self):
         """sd:13044: a stored `cited` that is not a list of plain relative paths fails closed."""
         ruled = sd_ship_review.sd_ship_dispositions.ruled_files

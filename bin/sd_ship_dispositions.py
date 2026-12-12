@@ -644,21 +644,47 @@ ENTRY_FILES = frozenset({"__init__.py", "__main__.py", "mod.rs", "lib.rs", "main
                          "index.js", "index.mjs", "index.cjs", "index.jsx", "index.ts", "index.tsx"})
 
 
-def reached_by_directory(paths: set[str], cited: list[str]) -> bool:
+def reached_by_directory(paths: set[str], cited: list[str], packages: set[str] = frozenset()) -> bool:
     """Whether a changed file in `paths` reaches a cited file through a directory, naming neither it nor its stem
     (sd:13159 lane and lead reviews). A module's entry file is named by its directory, and a sibling reaches it
-    as `from . import x`, `use super::x` or `import x from '.'`: any file under it is a caller. A Go package is
-    its directory, so a file beside a cited .go file is one; a root-level Go package is imported by the module
+    as `from . import x`, `use super::x` or `import x from '.'`: any file under it is a caller. So is any file
+    under `packages`, the directories whose entry file may re-export a cited file (sd:13442 review). A Go package
+    is its directory, so a file beside a cited .go file is one; a root-level Go package is imported by the module
     path, which no name gives, so any Go change is one."""
-    packages = {posixpath.dirname(path) for path in cited if posixpath.basename(path) in ENTRY_FILES}
+    packages = {*packages, *(posixpath.dirname(path) for path in cited if posixpath.basename(path) in ENTRY_FILES)}
     shared = {posixpath.dirname(path) for path in cited if path.endswith(".go")}
     return any(not package or path.startswith(f"{package}/") for package in packages for path in paths) \
         or any(posixpath.dirname(path) in shared for path in paths) \
         or ("" in shared and any(path.endswith(".go") for path in paths))
 
 
+def reexporting(root: pathlib.Path, commits: tuple[str, ...], cited: list[str]) -> tuple[set[str], bool] | None:
+    """The directories above a cited file that hold an entry file at any of `commits`, and whether one is a
+    Rust crate root (`lib.rs`, `main.rs`), or None when git cannot answer (sd:13442 review).
+
+    Such an entry file can re-export the cited file, and a caller then names the package, never the file:
+    `from lib.pkg import thing`, `import {x} from './widget'`, `use crate::net::Conn`. A crate root is
+    named by the crate, which no path gives."""
+    above = {""}  # the root too: a root index.js or lib.rs re-exports for the whole repository
+    for path in cited:
+        directory = posixpath.dirname(path)
+        while directory:
+            above.add(directory)
+            directory = posixpath.dirname(directory)
+    wanted = [posixpath.join(directory, entry) for directory in sorted(above) for entry in sorted(ENTRY_FILES)]
+    found: set[str] = set()
+    for commit in commits:
+        listed = sd_lib.git_output(["ls-tree", "-r", "--name-only", commit, "--", *wanted], root)
+        if listed is None:
+            return None
+        found |= set(listed.splitlines())
+    return ({posixpath.dirname(path) for path in found},
+            any(posixpath.basename(path) in ("lib.rs", "main.rs") for path in found))
+
+
 def names_any(root: pathlib.Path, commits: tuple[str, ...], paths: set[str], cited: list[str]) -> bool:
-    """Whether a file in `paths`, at any of `commits`, names a cited file by its stem (sd:11974 review).
+    """Whether a file in `paths`, at any of `commits`, names a cited file by its stem, or a package that may
+    re-export it by the package's name (`reexporting`), or reaches it through a directory (sd:11974 review).
 
     Since sd:13323 it reads only what the branch's own new commits change (sd:13442): a caller main
     brings had its own review on its own PR, and the branch's had none. Unanswerable reads as named.
@@ -671,7 +697,13 @@ def names_any(root: pathlib.Path, commits: tuple[str, ...], paths: set[str], cit
     stems = (stems | {posixpath.basename(posixpath.dirname(path)) for path in cited if path.endswith(".go")}) - {""}
     if not paths:
         return False
-    if reached_by_directory(paths, cited):
+    packages = reexporting(root, commits, cited)
+    if packages is None:
+        return True
+    if packages[1] and any(path.endswith(".rs") for path in paths):
+        return True
+    stems = (stems | {posixpath.basename(package) for package in packages[0]}) - {""}
+    if reached_by_directory(paths, cited, packages[0]):
         return True
     if not stems:
         return True
