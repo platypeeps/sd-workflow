@@ -1932,7 +1932,7 @@ class Writes(Case):
         build.enqueued(self.db, self.bundle["id"])
         lane_branch = build.run(self.db, self.bundle["id"])["branch"]
         touching = create_item(self.db, kind="task", title="Fix the Health page", repo=A, status="ready",
-                               body={"text": "Edit dashboard/sd_dashboard/health_screen.py:40."})
+                               body={"text": "Files: dashboard/sd_dashboard/health_screen.py:40."})
         build.queue(self.db, [touching], who="operator")
         other = create_item(self.db, kind="task", title="Fix bin/sd_lane.py", repo=A, status="ready")
         build.queue(self.db, [other], who="operator")
@@ -2017,7 +2017,7 @@ class Writes(Case):
         build.enqueued(self.db, self.bundle["id"])
         lane_branch = build.run(self.db, self.bundle["id"])["branch"]
         held = create_item(self.db, kind="task", title="Fix the Health page", repo=A, status="ready",
-                           body={"text": "Edit dashboard/sd_dashboard/health_screen.py:40."})
+                           body={"text": "Files: dashboard/sd_dashboard/health_screen.py:40."})
         build.queue(self.db, [held], who="operator")
         other = self.item(repo=B)
         build.set_pickup(self.db, True)
@@ -2032,7 +2032,7 @@ class Writes(Case):
         build.enqueued(self.db, self.bundle["id"])
         lane_branch = build.run(self.db, self.bundle["id"])["branch"]
         touching = [create_item(self.db, kind="task", title=f"Fix the Health page {n}", repo=A, status="ready",
-                                body={"text": "Edit dashboard/sd_dashboard/health_screen.py:40."}) for n in (1, 2)]
+                                body={"text": "Files: dashboard/sd_dashboard/health_screen.py:40."}) for n in (1, 2)]
         build.set_pickup(self.db, True)
         changed = {lane_branch: {"dashboard/sd_dashboard/health_screen.py"}}
         with mock.patch.object(build, "changed_paths", side_effect=lambda repo, branch, base: changed.get(branch)):
@@ -5305,7 +5305,7 @@ class OpenPullBundle(Case):
         """Lane review of build/sd-3388 at 40fbcf7a2: after `sd-ship lane retry` or a hand enqueue no
         enqueued runner_run covers the entry, so a pending or running entry must hold by itself."""
         touching = create_item(self.db, kind="task", title="Fix it", repo=A, status="ready",
-                               body={"text": "Edit bin/sd_lane.py:12."})
+                               body={"text": "Files: bin/sd_lane.py:12."})
         apart = self.item()
         changed = {self.HEAD: {"bin/sd_lane.py"}}
         for status in ("pending", "running"):
@@ -5322,6 +5322,132 @@ class OpenPullBundle(Case):
         shared = {"id": 901, "item": apart, "repo": A, "fields": json.dumps({"area": "lane"})}
         with mock.patch.object(build, "changed_paths", return_value=set()):
             self.assertIn("it shares area lane", build.lane_holds(self.db, [shared]).get(901, ""))
+
+    def test_only_a_files_or_check_section_cites_a_path_the_lane_holds_by(self):
+        """sd:13585: a P1 hotfix waited 4 days because its body cited a historical failure line in prose,
+        and another item waited on an example commit file. Only a `Files:` or `Check:` section names what an
+        item changes (operator ruling, note #124959); the title and narrative prose do not."""
+        self.observed("closed")
+        self.lane("pending")
+        cases = (
+            ("Fix bin/sd_lane.py", "Pattern 5 failed at bin/sd_lane.py:2110 last week.", False),
+            ("Fix it", "See the example commit bin/sd_lane.py.\n\nScope: tighten it.", False),
+            ("Fix it", "Why: x.\nFiles: bin/sd_lane.py:12, lib/a.py", True),
+            ("Fix it", "Cited bin/sd_lane.py. Check: test: bin/sd_lane.py names it.", True),
+            ("Fix it", "Check: tests/a.py passes. Scope: bin/sd_lane.py stays as is.", False),
+            ("Fix it", "Check: tests/a.py passes.\n\nThe old bin/sd_lane.py cited it.", False),
+            ("Fix it", "**Files:** `bin/sd_lane.py` — ünïcode <b>ok</b>", True),
+            ("Fix it", "check: bin/sd_lane.py", False),
+            ("Fix it", "", False),
+            # Review of build/sd-3574: a section ends at a label on the next line too, at a multi-word or bold
+            # label, and at a heading; a bullet list inside it, a `Makefile:` bullet too, does not end it.
+            ("Fix it", "Files: lib/a.py\nScope: bin/sd_lane.py stays.", False),
+            ("Fix it", "Check: tests/a.py\n  Reason: bin/sd_lane.py broke.", False),
+            ("Fix it", "Check: tests/a.py passes. Root cause: bin/sd_lane.py.", False),
+            ("Fix it", "Files: lib/a.py\n**Reason:** bin/sd_lane.py", False),
+            ("Fix it", "Files: lib/a.py\n## Notes\nThe old bin/sd_lane.py.", False),
+            ("Fix it", "Files:\n- lib/a.py\n- bin/sd_lane.py", True),
+            ("Fix it", "Files:\n- Makefile: a target\n- bin/sd_lane.py", True),
+            ("Fix it", "Scope: x.\nCheck: bin/sd_lane.py", True),
+        )
+        with mock.patch.object(build, "changed_paths", return_value={"bin/sd_lane.py"}):
+            for title, text, held in cases:
+                with self.subTest(text=text):
+                    item = create_item(self.db, kind="task", title=title, repo=A, status="ready",
+                                       body={"text": text})
+                    self.assertEqual(bool(build.lane_holds(self.db, self.rows(item))), held)
+
+    def test_a_p1_or_hotfix_item_is_not_held_by_the_lane(self):
+        """sd:13585: P1 hotfix pack sd:12840 hit the hold: the bypass read only `fields.urgent`
+        (`_leads_beside`), never priority 1 or a hotfix mark (operator ruling, note #124959)."""
+        self.lane("pending")
+        cited = {"text": "Files: bin/sd_lane.py"}
+        p1 = create_item(self.db, kind="task", title="P1", repo=A, status="ready", priority=1, body=cited)
+        hot = create_item(self.db, kind="task", title="Hot", repo=A, status="ready", body=cited,
+                          fields={"hotfix": "hot"})
+        plain = create_item(self.db, kind="task", title="Plain", repo=A, status="ready", body=cited)
+        with mock.patch.object(build, "changed_paths", return_value={"bin/sd_lane.py"}):
+            self.assertEqual(list(build.lane_holds(self.db, self.rows(p1, hot, plain))), [901, 902],
+                             "the first passes; the hotfix, of no area, is not its kin (review of build/sd-3574)")
+
+    def test_a_p1_past_the_hold_takes_only_its_own_areas_items(self):
+        """Review of build/sd-3574: a P1 the hold let pass led an ordinary bundle, and every unheld item of
+        another area joined it. It takes only its own area's items (sd:9700's P1 rule); the rest wait."""
+        self.lane("pending")
+        cited = {"text": "Files: bin/sd_lane.py"}
+        p1 = create_item(self.db, kind="task", title="P1", repo=A, status="ready", priority=1, body=cited,
+                         fields={"area": "lane"})
+        kin = create_item(self.db, kind="task", title="Kin", repo=A, status="ready", fields={"area": "lane"})
+        apart = create_item(self.db, kind="task", title="Apart", repo=A, status="ready", fields={"area": "ui"})
+        second = create_item(self.db, kind="task", title="P1 too", repo=A, status="ready", priority=1,
+                             body=cited, fields={"area": "ui"})
+        rows = self.rows(p1, kin, apart, second)
+        with mock.patch.object(build, "changed_paths", return_value={"bin/sd_lane.py"}):
+            held = build.lane_holds(self.db, rows)
+        self.assertEqual(sorted(held), [902, 903])
+        self.assertIn(f"P1 sd:{p1} builds past the lane", held[902])
+        self.observed("closed")
+        with self.db:
+            self.db.execute("DELETE FROM state WHERE key LIKE 'lane:v1:%'")
+        with mock.patch.object(build, "changed_paths", return_value={"bin/sd_lane.py"}):
+            self.assertEqual(build.lane_holds(self.db, rows), {}, "a P1 no hold met holds nothing")
+
+    def ride(self, **fields):
+        """A design item whose design is written, its ride queued as Build queues it."""
+        design = self.item(fields={"work_kind": "design", **fields})
+        [run] = build.queue(self.db, [design], who="operator")
+        self.db.execute("UPDATE build SET status = 'done' WHERE id = ?", (run["id"],))
+        add_note(self.db, design, "comment", "Design:\n\nProblem: x", session="draft:fixture")
+        build.queue(self.db, [design], who="operator")
+        return design
+
+    def test_a_p1_past_the_hold_takes_only_its_own_rides(self):
+        """Last review of build/sd-3574, class "a row joins the passed P1's bundle by a path `passed` never
+        asks": a fresh design ride joins every code bundle and is never a `lane_holds` row, so an unrelated
+        one joined. Only a ride of the P1's area, or one its bundle waits on, joins; the rest ride the next."""
+        self.lane("pending")
+        apart, kin, needed = self.ride(area="ui"), self.ride(area="lane"), self.ride()
+        p1 = create_item(self.db, kind="task", title="P1", repo=A, status="ready", priority=1,
+                         body={"text": "Files: bin/sd_lane.py"}, fields={"area": "lane", "blocked_by": [needed]})
+        build.queue(self.db, [p1], who="operator")
+        with mock.patch.object(build, "changed_paths", return_value={"bin/sd_lane.py"}):
+            claimed = self.claim()
+        self.assertEqual(sorted(member["item"] for member in claimed["members"]), sorted([kin, needed, p1]))
+        self.assertEqual(self.count("SELECT status FROM build WHERE item = ? ORDER BY id DESC", apart), "queued")
+
+    def test_a_ride_only_a_left_out_item_waits_on_stays_out_of_the_p1_bundle(self):
+        """Ruling round of build/sd-3574: the ride filter read the code rows before the plan sized the
+        bundle, so a design only a row the plan leaves out waits on (here by the state-code rule) joined."""
+        self.lane("pending")
+        design = self.ride(area="ui")
+        first, second = (create_item(self.db, kind="task", title=title, repo=A, status="ready", priority=1,
+                                     body={"text": "Files: bin/sd_lane.py"}, fields=fields)
+                         for title, fields in (("Change bin/sd_lane.py", {"area": "lane"}),
+                                               ("P1 too", {"area": "lane", "blocked_by": [design]})))
+        build.queue(self.db, [first, second], who="operator")
+        with mock.patch.object(build, "changed_paths", return_value={"bin/sd_lane.py"}):
+            claimed = self.claim()
+        self.assertEqual([member["item"] for member in claimed["members"]], [first])
+
+    def test_a_p1_no_hold_met_takes_every_ride(self):
+        """The control: with nothing in the lane the P1 passes no hold, and its bundle takes each ride."""
+        self.observed("closed")
+        apart = self.ride(area="ui")
+        p1 = self.item(priority=1, fields={"area": "lane"})
+        build.queue(self.db, [p1], who="operator")
+        claimed = self.claim()
+        self.assertEqual(sorted(member["item"] for member in claimed["members"]), sorted([apart, p1]))
+
+    def test_a_second_p1_of_the_passed_area_passes_and_a_design_draft_is_not_held(self):
+        """Last review of build/sd-3574: a held P1 of the passed P1's area stayed held, though it is its
+        bundle's; and a design draft row, which joins no code bundle, waited on the passed P1."""
+        self.lane("pending")
+        cited = {"text": "Files: bin/sd_lane.py"}
+        first, second = (create_item(self.db, kind="task", title="P1", repo=A, status="ready", priority=1,
+                                     body=cited, fields={"area": "lane"}) for _ in range(2))
+        draft = self.item(fields={"work_kind": "design"})
+        with mock.patch.object(build, "changed_paths", return_value={"bin/sd_lane.py"}):
+            self.assertEqual(build.lane_holds(self.db, self.rows(first, second, draft)), {})
 
     def test_a_lane_entry_whose_queued_head_does_not_read_holds_the_repository(self):
         """Lead review of build/sd-3388 at 26c307d2d: a forwarded entry may exist only as origin/<branch> on
