@@ -628,19 +628,17 @@ def _is_commit(value: str) -> bool:
 DELIVERY_REASON = "delivered at {commit} on {ref}"
 
 
-def _verified_tip(root: pathlib.Path) -> tuple[str, str]:
-    """The landing branch's current tip, fetched, and the ref it was read from:
-    the row's `policy.base` when it declares one (sd:13040), else the default branch.
+def _landing_ref(root: pathlib.Path, commit: str) -> str:
+    """The fetched landing branch that reaches `commit`, as the ref the delivery sentence names.
 
     The same thing `sd_db.progress._delivery_evidence` establishes before it
     will record a delivery, asked here through `sd_lib.upstream` because a
     checkout with no remote still has a default branch and a feature branch's
-    unpushed trailer must not stand in for its tip.
+    unpushed trailer must not stand in for its tip. A remote's landing branches
+    are the row's `policy.base` and its default branch (`sd_lib.landing_branches`,
+    sd:13040): a delivery made before the base was declared still verifies.
     """
-    try:
-        remote, default = sd_lib.upstream(root)
-    except sd_lib.ConfigError as error:
-        raise WorkRefusal(f"delivery cannot be verified: {error}") from None
+    remote, default = sd_lib.upstream(root)
     if not remote:
         head = sd_lib.git_output(["symbolic-ref", "--quiet", "HEAD"], root)
         if head not in ("refs/heads/main", "refs/heads/master"):
@@ -649,13 +647,21 @@ def _verified_tip(root: pathlib.Path) -> tuple[str, str]:
         tip = sd_lib.git_output(["rev-parse", "--verify", "HEAD^{commit}"], root)
         if not tip:
             raise WorkRefusal(f"{root} has no commit on {head} to verify against")
-        return tip, head
-    if sd_lib.git_output(["fetch", "--no-tags", remote, default], root) is None:
-        raise WorkRefusal(f"could not fetch {remote} {default}; delivery cannot be verified")
-    tip = sd_lib.git_output(["rev-parse", "--verify", "FETCH_HEAD^{commit}"], root)
-    if not tip:
-        raise WorkRefusal(f"{remote}/{default} yielded no tip to verify against")
-    return tip, f"{remote}/{default}"
+        if sd_lib.git_output(["merge-base", "--is-ancestor", commit, tip], root) is None:
+            raise WorkRefusal(f"{commit} is not reachable from {head}")
+        return head
+    landing, unread = sd_lib.landing_branches(root, default)
+    for name in landing:
+        if sd_lib.git_output(["fetch", "--no-tags", remote, name], root) is None:
+            raise WorkRefusal(f"could not fetch {remote} {name}; delivery cannot be verified")
+        tip = sd_lib.git_output(["rev-parse", "--verify", "FETCH_HEAD^{commit}"], root)
+        if not tip:
+            raise WorkRefusal(f"{remote}/{name} yielded no tip to verify against")
+        if sd_lib.git_output(["merge-base", "--is-ancestor", commit, tip], root) is not None:
+            return f"{remote}/{name}"
+    named = " or ".join(f"{remote}/{name}" for name in landing)
+    raise WorkRefusal(f"{commit} is not reachable from {named}"
+                      + (f"; policy.base was not read, so it is unchecked: {unread}" if unread else ""))
 
 
 def _delivery_reason(row: Any, commit: str, checkout: str | None = None,
@@ -695,9 +701,7 @@ def _delivery_reason(row: Any, commit: str, checkout: str | None = None,
         raise WorkRefusal(
             f"{root} has no commit {commit}" + ("" if checkout else
             "; a commit in another checkout is named with `--delivered-in <path>`"))
-    tip, ref = _verified_tip(root)
-    if sd_lib.git_output(["merge-base", "--is-ancestor", commit, tip], root) is None:
-        raise WorkRefusal(f"{commit} is not reachable from {ref}")
+    ref = _landing_ref(root, commit)
     message = sd_lib.git_output(["show", "-s", "--format=%B", commit], root) or ""
     wanted = f"sd:{row['id']}"
     demoted = [line for line in sd_lib.demoted_trailers(message)

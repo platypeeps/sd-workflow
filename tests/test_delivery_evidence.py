@@ -214,7 +214,7 @@ class DeliveryReasonTests(unittest.TestCase):
 
     A real repository, because every refusal here is a fact about git that a
     stubbed `git_output` would let the test invent. The repository has no
-    remote, which is the `_verified_tip` branch that requires `main`.
+    remote, which is the `_landing_ref` branch that requires `main`.
     """
 
     def setUp(self) -> None:

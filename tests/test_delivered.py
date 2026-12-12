@@ -475,6 +475,46 @@ class PolicyBaseTests(GitFixture):
         self.git(author, "push", "--quiet", "origin", "nightly")
         return self.clone(remote, "work")
 
+    def main_delivery(self) -> pathlib.Path:
+        """A clone whose delivering merge landed on `main` before the row declared `nightly`."""
+        remote = self.seeded_remote()
+        author = self.clone(remote, "author")
+        self.git(author, "push", "--quiet", "origin", "main:nightly")
+        self.ship(author, "slice", merge_message(
+            "feat: the slice (#1)", f"Item: {ITEM}", f"Delivers: {ITEM}"))
+        return self.clone(remote, "work")
+
+    def test_a_delivery_on_the_previous_landing_branch_still_answers_yes(self) -> None:
+        """sd:13040 review: declaring a base must not undo a delivery already on the default branch."""
+        work = self.main_delivery()
+        self.git(work, "checkout", "--quiet", "--detach", "origin/nightly")  # HEAD does not answer for main
+        with mock.patch.object(sd_lib, "policy_base", return_value="nightly"):
+            self.assertEqual(sd_lib.delivered(work, ITEM), "yes")
+
+    def test_a_delivery_on_the_default_branch_answers_yes_with_an_unread_policy(self) -> None:
+        work = self.main_delivery()
+        unread = sd_lib.DatabaseUnreadable("the policy declaration was not read")
+        with mock.patch.object(sd_lib, "policy_base", side_effect=unread):
+            self.assertEqual(sd_lib.delivered(work, ITEM), "yes")
+
+    def test_a_receipt_on_the_previous_landing_branch_has_no_gap(self) -> None:
+        work = self.main_delivery()
+        commit = self.git(work, "rev-parse", "origin/main")
+        with mock.patch.object(sd_lib, "policy_base", return_value="nightly"):
+            self.assertEqual(sd_lib._receipt_gap(work, commit, ITEM), "")
+
+    def test_a_hand_delivery_on_the_previous_landing_branch_is_recorded(self) -> None:
+        work = self.main_delivery()
+        self.git(work, "checkout", "--quiet", "main")
+        (work / "hand.txt").write_text("hand\n", encoding="utf-8")
+        self.git(work, "add", "-A")
+        self.git(work, "commit", "--quiet", "-m", "fix: by hand\n\nDelivers: sd:7")
+        self.git(work, "push", "--quiet", "origin", "main")
+        commit = self.git(work, "rev-parse", "HEAD")
+        with mock.patch.object(sd_lib, "policy_base", return_value="nightly"):
+            reason = sd_work._delivery_reason({"id": 7, "repo": str(work)}, commit)
+        self.assertEqual(reason, f"delivered at {commit} on origin/main")
+
     def test_a_merge_on_the_declared_base_answers_yes(self) -> None:
         work = self.nightly_delivery()
         with mock.patch.object(sd_lib, "policy_base", return_value="nightly"):
@@ -503,7 +543,7 @@ class PolicyBaseTests(GitFixture):
         work = self.nightly_delivery()
         tip = self.git(work, "rev-parse", "origin/nightly")
         with mock.patch.object(sd_lib, "policy_base", return_value="nightly"):
-            self.assertEqual(sd_work._verified_tip(work), (tip, "origin/nightly"))
+            self.assertEqual(sd_work._landing_ref(work, tip), "origin/nightly")
 
 
 if __name__ == "__main__":

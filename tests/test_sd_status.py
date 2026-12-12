@@ -3479,6 +3479,15 @@ class RowWorkItemInventoryTests(InventoryFixture):
         self.assertEqual([argv[-1] for argv in walks], ["main", "origin/main"])
         self.assertEqual([row["key"] for row in self.by_check(rows, "branch-already-merged")], ["item-0"])
 
+    def test_an_unread_policy_base_does_not_abort_the_work_rows(self) -> None:
+        """sd:13040 review: `upstream` read `policy.base` and raised past `_work_rows` on an unread store."""
+        work = {"items": [{"path": "docs/work/item-0", "slug": "item-0", "status": "in_progress",
+                           "branch": "main", "archived": False}]}
+        unread = status.sd_lib.DatabaseUnreadable("the policy declaration was not read")
+        with mock.patch.object(status.sd_lib, "policy_base", side_effect=unread):
+            rows = status._work_rows(self.repo, work, self.TODAY)
+        self.assertIsInstance(rows, list)
+
     def test_quoted_closing_line_is_not_a_default_branch_trailer(self) -> None:
         self.branch("feature", land=True)
         self.row_item()
