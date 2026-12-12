@@ -140,6 +140,33 @@ def clean_merges(root: pathlib.Path, reviewed: str, head: str, base_ref: str) ->
     return merges
 
 
+def own_moves(root: pathlib.Path, reviewed: str, head: str, base_ref: str) -> set[str] | None:
+    """Every file the commits `head` adds to `reviewed` change on their own, past what the base brings (sd:13442).
+
+    An ordinary commit adds its diff. A merge of the base adds each file its tree holds unlike both
+    parents: a hand-resolved conflict, or an edit folded into the merge, and also a file both sides
+    edited that git merged alone, which only costs a review. A file it takes from one side whole adds
+    nothing. A merge of anything but the base, more parents, or a read that fails is None.
+    """
+    listed = sd_lib.git_output(["rev-list", "--parents", head, f"^{reviewed}", f"^{base_ref}"], root)
+    if listed is None:
+        return None
+    moved: set[str] = set()
+    for line in listed.splitlines():
+        commit, *parents = line.split()
+        if len(parents) == 1:
+            paths = paths_between(root, parents[0], commit)
+        elif len(parents) == 2 and is_ancestor(root, parents[1], base_ref):
+            first, second = paths_between(root, parents[0], commit), paths_between(root, parents[1], commit)
+            paths = None if first is None or second is None else first & second
+        else:
+            return None
+        if paths is None:
+            return None
+        moved |= paths
+    return moved
+
+
 #: How many merges deep `built_from` reads a reviewed head: one per lane round that reviewed a merge.
 MERGE_BACK_DEPTH = 8
 
@@ -282,17 +309,23 @@ def carry_forward(root: pathlib.Path, reviewed: str, head: str, base_ref: str, *
     `ruled`, a pass that rests on rulings whose tests run again at `head`, drops the nearness
     condition: its caller fences the carry by the files the rulings cite instead (sd:13395, the
     operator's "cited file only").
+    A ruled pass also takes new branch commits and hand-resolved merges of the base: the carry
+    then lists in `moved` what they change on their own (`own_moves`), and the caller reads those
+    files for a caller of a cited file by name (sd:13442).
     """
     if reviewed == head or not is_ancestor(root, reviewed, head):
         return None
     merges = clean_merges(root, reviewed, head, base_ref)
-    if merges is None:
-        return None
-    if ruled or not base_near_branch(root, reviewed, head, base_ref):
-        before = own_patch_id(root, reviewed, base_ref)
-        if before is not None and before == own_patch_id(root, head, base_ref):
-            return {"from": reviewed, "to": head, "patch_id": before, "merges": merges}
-    return {"from": reviewed, "to": head, "patch_id": None, "merges": merges, "hotfix": True} if hot else None
+    if merges is not None:
+        if ruled or not base_near_branch(root, reviewed, head, base_ref):
+            before = own_patch_id(root, reviewed, base_ref)
+            if before is not None and before == own_patch_id(root, head, base_ref):
+                return {"from": reviewed, "to": head, "patch_id": before, "merges": merges}
+        if hot:
+            return {"from": reviewed, "to": head, "patch_id": None, "merges": merges, "hotfix": True}
+    moved = own_moves(root, reviewed, head, base_ref) if ruled else None
+    return None if moved is None else {"from": reviewed, "to": head, "patch_id": None, "merges": [],
+                                       "moved": sorted(moved)}
 
 
 #: What prepare logs when a hot item's review carries across a clean merge of the base.
@@ -302,6 +335,9 @@ HOTFIX_REUSED = "lead review reused across a clean merge of main"
 def carried_line(head: str, base: str, carried: dict, *, kept: bool) -> str:
     """The line prepare prints when the last review carries to `head`: a hot item's says `HOTFIX_REUSED`."""
     again = "; the gate that failed after it runs again here" if kept else ""
+    if "moved" in carried:
+        return (f"sd-ship: {head[:12]} adds commits to reviewed {carried['from'][:12]} that leave every file the "
+                f"rulings cite alone and name none of them; the ruled review carries forward, no provider called{again}")
     if carried.get("hotfix"):
         return (f"sd-ship: {HOTFIX_REUSED}: {head[:12]} adds only clean merges of origin/{base} to the lane's "
                 f"reviewed {carried['from'][:12]}, and the item is a hotfix; no provider called{again}")
@@ -852,7 +888,10 @@ class SharedReview:
         nearness to the branch's files (`carry_forward`, sd:12869), and the cited files still hold it.
         A blocking pass cleared by rulings skips the base's nearness to the branch's files: the cited
         files alone fence it, and `carried_clearance` runs the rulings' tests at `head` (sd:13395). A clean,
-        advisory or kept pass runs no such test there, so it keeps the nearness fence. A ruling with no cited file to hold does not carry. The rulings' tests still run at `head`
+        advisory or kept pass runs no such test there, so it keeps the nearness fence. Such a blocking pass
+        also carries past the branch's own new commits and resolved merges (`moved`), while none of them
+        edits a cited file or names one (`names_any`, sd:13442). A ruling with no cited file to hold does not
+        carry. The rulings' tests still run at `head`
         (`carried_clearance`), and Off lapses a hotfix carry (`drop_lapsed_hotfix_carry`)."""
         # sd:13044: a carried row keeps the files the finding first ruled cited, which this report may drop.
         ruled = {**report, "findings": [*(report.get("findings") or []), *sd_ship_dispositions.kept_citations(self)]} \
@@ -864,6 +903,9 @@ class SharedReview:
         if not ruled.get("findings"):
             return carried, []
         cited = untouched_citations(self.root, ruled, carried["from"], head)
+        if cited and "moved" in carried and sd_ship_dispositions.names_any(
+                self.root, (carried["from"], head), set(carried["moved"]), cited):
+            return None, []
         return (carried, cited) if cited else (None, [])
 
     def ruled_rows(self, report: dict) -> list[dict]:

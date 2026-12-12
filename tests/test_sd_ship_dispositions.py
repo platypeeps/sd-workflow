@@ -1519,7 +1519,7 @@ class DispositionTests(unittest.TestCase):
         """sd:12672, note #114855: a clean pass that rests on a rebuttal is held as a ruled pass is.
         Since sd:13323 that hold is the cited file alone: main's far caller carries it."""
         self.rebutted_and_cleared()
-        (self.root / "notes.txt").write_text("more\n")
+        (self.root / "notes.txt").write_text("see src\n")  # names src: reviewed (sd:13442)
         fixture._git(self.root, "add", "notes.txt")
         fixture._git(self.root, "commit", "-q", "-m", "notes\n\nAuthored-with: human")
         self.findings_reviewed()
@@ -1533,7 +1533,7 @@ class DispositionTests(unittest.TestCase):
     def test_a_clean_pass_after_a_rebuttal_carries_past_a_far_file_that_names_nothing(self):
         """sd:12672 bound: a far file that names no cited file leaves the rebuttal's ground alone."""
         self.rebutted_and_cleared()
-        (self.root / "notes.txt").write_text("more\n")
+        (self.root / "notes.txt").write_text("see src\n")  # names src: reviewed (sd:13442)
         fixture._git(self.root, "add", "notes.txt")
         fixture._git(self.root, "commit", "-q", "-m", "notes\n\nAuthored-with: human")
         self.findings_reviewed()
@@ -1733,6 +1733,110 @@ class DispositionTests(unittest.TestCase):
             self.prepare("--restart-review", "the head was reworded")
         self.assertIn("findings", caught.exception.details)
         self.assertEqual(self.carried_proposal()["bindings"]["head"], self.head, "nothing new is recorded")
+
+    def branch_commits(self, files):
+        """A branch commit writing `files`, as a fix build's lint commit does (sd:13442)."""
+        for name, text in files.items():
+            (self.root / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.root / name).write_text(text)
+        fixture._git(self.root, "add", *files)
+        fixture._git(self.root, "commit", "-q", "-m", "branch work\n\nAuthored-with: human")
+
+    def hand_resolved_merge(self, files):
+        """Main edits help.md's first line against the branch's: the topic merges it, conflicted, and
+        resolves it by hand, writing `files` too (sd:13442)."""
+        self.remote.commit_on("main", "help top\n\nAuthored-with: human", files={"help.md": "Z" + self.help[1:]})
+        fixture._git(self.root, "fetch", "-q", "origin", "main:refs/remotes/origin/main")
+        with self.assertRaises(RuntimeError, msg="the merge conflicts"):
+            fixture._git(self.root, "merge", "-q", "--no-ff", "origin/main")
+        for name, text in {"help.md": "AZ" + self.help[1:], **files}.items():
+            (self.root / name).write_text(text)
+        fixture._git(self.root, "add", "help.md", *files)
+        fixture._git(self.root, "commit", "-q", "--no-edit")
+
+    def rejection_carries(self):
+        self.assertEqual(self.prepare()["phase"], "ready_to_send")
+        [row] = self.carried_proposal()["findings"]
+        self.assertTrue(row["reason"].startswith(f"Carried from the review of {self.head[:12]}"), row["reason"])
+
+    def rejection_blocks(self):
+        with self.assertRaises(ship.Refusal) as caught:
+            self.prepare()
+        self.assertIn("findings", caught.exception.details)
+        self.assertEqual(self.carried_proposal()["bindings"]["head"], self.head, "nothing new is recorded")
+
+    def cleared_carries(self):
+        with patch.object(ship, "review_process", side_effect=AssertionError("re-reviewed a ruled head")):
+            self.assertEqual(self.prepare()["phase"], "ready_to_send")
+        self.assertEqual(len(self.operation().state["passes"]), 1, "the new head is not reviewed again")
+
+    def cleared_reviewed_again(self):
+        with contextlib.suppress(ship.Refusal):  # the fresh review's verdict is the fixture's
+            self.prepare()
+        self.assertEqual(len(self.operation().state["passes"]), 2, "the new head is reviewed again")
+
+    def test_a_rejection_carries_past_a_branch_commit_to_an_uncited_file(self):
+        """sd:13442: a one-line lint commit to a file the ruling does not cite dropped the ruling."""
+        self.blocked()
+        self.accepted()
+        self.branch_commits({"notes.txt": "lint\n"})
+        self.rejection_carries()
+
+    def test_a_cleared_rejection_carries_past_a_branch_commit_to_an_uncited_file(self):
+        """sd:13442: the cleared pass carries too; its rebuttal test runs at the new head."""
+        self.rebutted_and_cleared()
+        self.branch_commits({"notes.txt": "lint\n"})
+        self.cleared_carries()
+
+    def test_a_rejection_carries_past_a_hand_resolved_merge_in_an_uncited_file(self):
+        """sd:13442: the fix build resolved main's conflict in help.md; the ruling cites src.py alone."""
+        self.branch_shares_a_file_with_main()
+        self.blocked()
+        self.accepted()
+        self.hand_resolved_merge({})
+        self.rejection_carries()
+
+    def test_a_cleared_rejection_carries_past_a_hand_resolved_merge_in_an_uncited_file(self):
+        """sd:13442: the cleared pass carries past the same resolved merge."""
+        self.branch_shares_a_file_with_main()
+        self.rebutted_and_cleared()
+        self.hand_resolved_merge({})
+        self.cleared_carries()
+
+    def test_a_cleared_rejection_does_not_carry_past_a_branch_commit_to_the_cited_file(self):
+        """sd:13442 bound: the rebuttal answered src.py as it stood."""
+        self.rebutted_and_cleared()
+        self.branch_commits({"src.py": "changed = 1\n"})
+        self.cleared_reviewed_again()
+
+    def test_a_cleared_rejection_does_not_carry_past_a_branch_caller_by_name(self):
+        """sd:13442 bound: the branch's own new caller had no review, unlike main's (sd:13323)."""
+        self.rebutted_and_cleared()
+        self.branch_commits({"far/caller.py": "import src\n"})
+        self.cleared_reviewed_again()
+
+    def test_a_rejection_does_not_carry_past_a_resolved_merge_that_edits_the_cited_file(self):
+        """sd:13442 bound: a resolution that also edits src.py moved the rebuttal's ground."""
+        self.branch_shares_a_file_with_main()
+        self.blocked()
+        self.accepted()
+        self.hand_resolved_merge({"src.py": "changed = 1\n"})
+        self.rejection_blocks()
+
+    def test_a_rejection_does_not_carry_past_a_resolved_merge_that_adds_a_caller(self):
+        """sd:13442 bound: a caller written into the resolution is the branch's, so it is read by name."""
+        self.branch_shares_a_file_with_main()
+        self.blocked()
+        self.accepted()
+        self.hand_resolved_merge({"caller.py": "import src\n"})
+        self.rejection_blocks()
+
+    def test_a_cleared_rejection_does_not_carry_past_a_resolved_merge_that_edits_the_cited_file(self):
+        """sd:13442 bound: the cleared pass is reviewed again once the resolution edits src.py."""
+        self.branch_shares_a_file_with_main()
+        self.rebutted_and_cleared()
+        self.hand_resolved_merge({"src.py": "changed = 1\n"})
+        self.cleared_reviewed_again()
 
     def test_a_kept_citation_of_the_wrong_shape_matches_no_file(self):
         """sd:13044: a stored `cited` that is not a list of plain relative paths fails closed."""
