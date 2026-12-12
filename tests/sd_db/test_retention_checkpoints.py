@@ -28,6 +28,7 @@ from . import support
 from .test_retention import NOW, PruneCase, ago
 
 sys.path.insert(0, str(support.PACK / "bin"))
+sys.path.insert(1, str(support.PACK / "lib" / "sd_pack"))
 import sd_lane  # type: ignore[import-not-found]  # noqa: E402
 
 QUEUE = contribution_sync.QUEUE

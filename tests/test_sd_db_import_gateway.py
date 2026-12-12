@@ -97,7 +97,7 @@ def python_sources() -> list[pathlib.Path]:
     """
 
     found = []
-    for path in sorted(BIN.iterdir()):
+    for path in sorted([*BIN.iterdir(), *(BIN.parent / "lib" / "sd_pack").glob("*")]):
         if not path.is_file():
             continue
         if path.suffix == ".py":

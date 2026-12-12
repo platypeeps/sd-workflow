@@ -21,7 +21,7 @@ import sd_db.writing as writing
 from tests.clean_env import GIT_ISOLATION
 
 ROOT = Path(__file__).resolve().parents[1]
-with patch.object(sys, "path", [str(ROOT / "bin"), *sys.path]):
+with patch.object(sys, "path", [str(ROOT / "bin"), str(ROOT / "lib" / "sd_pack"), *sys.path]):
     cli = importlib.import_module("sd_writing")
 
 
@@ -364,6 +364,7 @@ class WritingReview(unittest.TestCase):
         self.stub("codex", 'cat > "$STUBS/codex.stdin"\nprintf "r\\303\\251sum\\303\\251\\n" >&2\nexit 3\n')
         script = ("import sys\n"
                   f"sys.path.insert(0, {str(ROOT / 'bin')!r})\n"
+                  f"sys.path.insert(1, {str(ROOT / 'lib' / 'sd_pack')!r})\n"
                   "import sd_writing\n"
                   "try:\n"
                   "    sd_writing._codex('.', 'caf\\u00e9', model=None, timeout=30)\n"
@@ -503,7 +504,7 @@ class WritingMirror(unittest.TestCase):
         self.parser = argparse.ArgumentParser()
         cli.register(self.parser.add_subparsers(required=True))
         self.connection = Mock()
-        with patch.object(sys, "path", [str(ROOT / "bin"), *sys.path]):
+        with patch.object(sys, "path", [str(ROOT / "bin"), str(ROOT / "lib" / "sd_pack"), *sys.path]):
             self.publish = importlib.import_module("sd_research_publish")
         self.enqueue = Mock(return_value=["mirror: queued 2026-a-draft -> Briefs/repo"])
         for patcher in (

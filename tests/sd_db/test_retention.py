@@ -699,7 +699,7 @@ class TheCheckpointRows(PruneCase):
         grants a fresh budget. A receipt with `passes` or `superseded_reviews` keeps its newest row; only its
         superseded rows go. One whose history is empty still ages out."""
         # The bin module the review cap reads, found as `make test` and the gate run it, with bin on the path.
-        with mock.patch("sys.path", [str(Path(__file__).resolve().parents[2] / "bin"), *sys.path]):
+        with mock.patch("sys.path", [str(Path(__file__).resolve().parents[2] / "bin"), str(Path(__file__).resolve().parents[2] / "lib" / "sd_pack"), *sys.path]):
             history = importlib.import_module("sd_ship_history").ItemHistory()
         passes = [{"head": "a" * 40, "report": {"status": "blocking"}}, {"head": "b" * 40, "report": {}}]
         restart = {"reason": "privacy amend", "passes": [{"head": "c" * 40}]}

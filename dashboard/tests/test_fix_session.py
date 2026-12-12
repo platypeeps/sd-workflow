@@ -678,6 +678,7 @@ class TheGateRefresh(FixCase):
         from sd_dashboard import pack_bin
         if str(pack_bin()) not in sys.path:
             sys.path.insert(0, str(pack_bin()))
+            sys.path.insert(1, str(pack_bin().parent / "lib" / "sd_pack"))
         sd_writing = __import__("importlib").import_module("sd_writing")  # bin/ is not on mypy's path
 
         parser = argparse.ArgumentParser(exit_on_error=False)
@@ -1180,6 +1181,7 @@ class TheGateRefresh(FixCase):
         from sd_db import writing
         if str(pack_bin()) not in sys.path:
             sys.path.insert(0, str(pack_bin()))
+            sys.path.insert(1, str(pack_bin().parent / "lib" / "sd_pack"))
         parser = argparse.ArgumentParser(exit_on_error=False)
         __import__("importlib").import_module("sd_writing").register(parser.add_subparsers(dest="group"))
         [line] = re.findall(r"`(sd writing (?:reconcile|gate) [^`]+)`", text)

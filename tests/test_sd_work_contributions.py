@@ -17,6 +17,7 @@ import sd_db
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "bin"))
+sys.path.insert(1, str(ROOT / "lib" / "sd_pack"))
 import sd_work  # noqa: E402
 
 

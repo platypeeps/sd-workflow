@@ -31,6 +31,7 @@ from unittest import mock
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "bin"))
+sys.path.insert(1, str(REPO_ROOT / "lib" / "sd_pack"))
 
 import sd_lane  # noqa: E402
 
@@ -61,6 +62,7 @@ def fetched_history(tmp: pathlib.Path, tree: pathlib.Path, *messages: str) -> st
 #: and passes `--retry-review` (sd:3482).
 FAKE_PREPARE = """import json, sys
 sys.path.insert(0, {bin!r})
+sys.path.insert(1, {pack!r})
 from sd_ship_remote import Refusal
 from sd_ship_workflow import failure
 if "--retry-review" in sys.argv:
@@ -79,6 +81,7 @@ raise SystemExit(3)
 TERMED_RUNNER = """import json, os, pathlib, sys, time
 from unittest import mock
 sys.path.insert(0, {bin!r})
+sys.path.insert(1, {pack!r})
 import sd_lane, sd_lib
 sd_lane.TRAIN = 1  # the lane before trains (sd:9899), as `Lane` patches it
 repo, environ, marks = pathlib.Path(sys.argv[1]), json.loads(sys.argv[2]), pathlib.Path(sys.argv[3])
@@ -1537,7 +1540,7 @@ class Runner(Lane):
         """
         fake = self.tmp / "fake-bin"
         fake.mkdir()
-        (fake / "sd-ship").write_text(FAKE_PREPARE.format(bin=str(REPO_ROOT / "bin")), encoding="utf-8")
+        (fake / "sd-ship").write_text(FAKE_PREPARE.format(bin=str(REPO_ROOT / "bin"), pack=str(REPO_ROOT / "lib" / "sd_pack")), encoding="utf-8")
         sd_lane.enqueue_entry(self.feature, 1, "fix: one", self.body, self.environ, claim="deliver")
         with mock.patch.object(sd_lane, "BIN", fake), mock.patch.dict(os.environ, self.environ):
             sd_lane.run_lane(self.repo, self.environ)
@@ -2333,7 +2336,7 @@ class Trees(Lane):
         marks = self.tmp / "marks"
         marks.mkdir()
         script = self.tmp / "runner.py"
-        script.write_text(TERMED_RUNNER.format(bin=str(REPO_ROOT / "bin")), encoding="utf-8")
+        script.write_text(TERMED_RUNNER.format(bin=str(REPO_ROOT / "bin"), pack=str(REPO_ROOT / "lib" / "sd_pack")), encoding="utf-8")
         runner = subprocess.Popen([sys.executable, str(script), str(self.repo), json.dumps(self.environ), str(marks),
                                    str(len(gated))],
                                   env=dict(os.environ), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)

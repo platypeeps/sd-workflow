@@ -43,6 +43,7 @@ from .test_build import later
 
 build_run = import_module("sd_db.build_run")
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "bin"))
+sys.path.insert(1, str(Path(__file__).resolve().parents[2] / "lib" / "sd_pack"))
 sd_lane = import_module("sd_lane")
 A, B = "/fixture/a", "/fixture/b"
 REMOTE = "git@github.com:Fixture/Repo.git"

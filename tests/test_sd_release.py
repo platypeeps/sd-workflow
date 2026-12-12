@@ -15,6 +15,7 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "bin"))
+sys.path.insert(1, str(pathlib.Path(__file__).resolve().parents[1] / "lib" / "sd_pack"))
 import sd_lib  # noqa: E402
 import sd_release  # noqa: E402
 import sd_repo_policy  # noqa: E402

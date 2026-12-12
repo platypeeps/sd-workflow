@@ -29,7 +29,11 @@ def _tmpdisk() -> types.ModuleType:
     """`bin/sd_tmpdisk.py`, the one RAM-disk probe the gate uses too (sd:7557); loaded by path, so `bin/` stays
     off `sys.path` here, and once: a test that patches it patches what this package read."""
     if "sd_tmpdisk" not in sys.modules:
-        path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "bin", "sd_tmpdisk.py")
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        # `bin/` first, then `lib/sd_pack/`, where the helper modules moved (sd:11310).
+        path = next((path for path in (os.path.join(root, "bin", "sd_tmpdisk.py"),
+                                       os.path.join(root, "lib", "sd_pack", "sd_tmpdisk.py")) if os.path.isfile(path)),
+                    os.path.join(root, "bin", "sd_tmpdisk.py"))
         spec = importlib.util.spec_from_file_location("sd_tmpdisk", path)
         assert spec is not None and spec.loader is not None, path
         sys.modules["sd_tmpdisk"] = module = importlib.util.module_from_spec(spec)

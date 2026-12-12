@@ -48,6 +48,7 @@ CLI_TIMEOUT = 300
 #: path always exists.
 SITE_PACKAGES = pathlib.Path(sd_db.__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "bin"))
+sys.path.insert(1, str(ROOT / "lib" / "sd_pack"))
 loader = importlib.machinery.SourceFileLoader("sd_ship_tested", str(ROOT / "bin/sd-ship"))
 spec = importlib.util.spec_from_loader(loader.name, loader)
 ship = importlib.util.module_from_spec(spec)

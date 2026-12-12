@@ -30,6 +30,7 @@ from unittest import mock
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 if str(REPO_ROOT / "bin") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "bin"))
+    sys.path.insert(1, str(REPO_ROOT / "lib" / "sd_pack"))
 
 import sd_lib  # noqa: E402
 
@@ -406,7 +407,7 @@ class TheDemotionAnswer(Fixture):
         """
 
         callers = set()
-        for path in sorted((REPO_ROOT / "bin").iterdir()):
+        for path in sorted([*(REPO_ROOT / "bin").iterdir(), *(REPO_ROOT / "lib" / "sd_pack").glob("*")]):
             if not path.is_file() or path.name == "sd_lib.py":
                 continue
             if "sd_lib.mode(" in path.read_text(encoding="utf-8", errors="replace"):

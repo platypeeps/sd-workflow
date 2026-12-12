@@ -25,6 +25,7 @@ from unittest import mock
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 if str(REPO_ROOT / "bin") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "bin"))
+    sys.path.insert(1, str(REPO_ROOT / "lib" / "sd_pack"))
 
 import sd_gate_cache  # noqa: E402
 import sd_gate_receipts  # noqa: E402
@@ -271,6 +272,7 @@ class RunCheck(Repository):
         check.write_text(textwrap.dedent(f"""\
             import fcntl, os, pathlib, sys
             sys.path.insert(0, {str(REPO_ROOT / "bin")!r})
+            sys.path.insert(1, {str(REPO_ROOT / "lib" / "sd_pack")!r})
             import sd_lib
             held = os.open({str(slot)!r}, os.O_RDWR | os.O_CREAT)
             fcntl.flock(held, fcntl.LOCK_EX)
@@ -280,6 +282,7 @@ class RunCheck(Repository):
         gate = textwrap.dedent(f"""\
             import pathlib, sys
             sys.path.insert(0, {str(REPO_ROOT / "bin")!r})
+            sys.path.insert(1, {str(REPO_ROOT / "lib" / "sd_pack")!r})
             import sd_gate_run
             sd_gate_run.run_child([sys.executable, {str(check)!r}], {{"PATH": "/usr/bin:/bin"}}, pathlib.Path("."), 120)
             """)
@@ -1610,7 +1613,7 @@ class OuterTemporaryUntouched(unittest.TestCase):
         (outer / leftover).mkdir(parents=True)
         repo = pathlib.Path(tmp.name) / "repo"
         subprocess.run(["git", "init", "-q", str(repo)], check=True)
-        code = ("import sys, pathlib; sys.path.insert(0, 'bin'); import tests, sd_gate_cache; "
+        code = ("import sys, pathlib; sys.path.insert(0, 'bin'); sys.path.insert(1, 'lib/sd_pack'); import tests, sd_gate_cache; "
                 f"sd_gate_cache.worktree_place(pathlib.Path({str(repo)!r}), 'HEAD')")
         done = subprocess.run([sys.executable, "-c", code], cwd=REPO_ROOT, capture_output=True, text=True,
                               env={**os.environ, "TMPDIR": str(outer)}, timeout=60)
@@ -1928,7 +1931,7 @@ class RamDiskGate(Repository):
         self.assertEqual([place.is_relative_to(self.system) for place in self.places()], [True, True])
 
     def test_a_test_run_puts_its_temp_dir_on_a_ready_disk(self) -> None:
-        code = ("import os, pathlib, sys; sys.path.insert(0, 'bin'); import sd_tmpdisk; "
+        code = ("import os, pathlib, sys; sys.path.insert(0, 'bin'); sys.path.insert(1, 'lib/sd_pack'); import sd_tmpdisk; "
                 f"sd_tmpdisk.ROOT = pathlib.Path({str(self.disk)!r}); sd_tmpdisk.ismount = lambda path: True; "
                 "sd_tmpdisk.owned_inside = lambda path: False; import shutil, types; real = shutil.disk_usage; "
                 "shutil.disk_usage = lambda path: types.SimpleNamespace(free=sd_tmpdisk.FREE) "

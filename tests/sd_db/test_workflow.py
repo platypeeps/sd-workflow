@@ -1563,7 +1563,7 @@ class TheRetiredWorkProducers(unittest.TestCase):
 
     def test_no_producer_names_kind_work(self):
         root = Path(__file__).resolve().parents[2]
-        sources = [*(root / "lib" / "sd_db").rglob("*.py"), *(root / "bin").iterdir(),
+        sources = [*(root / "lib" / "sd_db").rglob("*.py"), *(root / "bin").iterdir(), *(root / "lib" / "sd_pack").glob("*.py"),
                    *(root / "dashboard" / "sd_dashboard").rglob("*.py")]
         offenders = []
         for path in sorted(sources):

@@ -62,7 +62,7 @@ def scanned_files() -> list[pathlib.Path]:
 
     return sorted(
         path
-        for path in BIN.iterdir()
+        for path in [*BIN.iterdir(), *(BIN.parent / "lib" / "sd_pack").glob("*")]
         if path.is_file()
         and not path.name.startswith("migrate-")
         and not path.name.endswith(".pyc")

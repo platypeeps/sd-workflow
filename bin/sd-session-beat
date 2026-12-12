@@ -31,6 +31,9 @@ import re
 import shlex
 import sys
 
+# The helper modules this hook imports lazily, beside bin/ since sd:11310.
+sys.path.insert(1, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "lib", "sd_pack"))
+
 SESSION_ENV = "CLAUDE_CODE_SESSION_ID"
 
 #: The variable `bin/sd_work.py` reads a teammate's mark from (pack sd:6046).

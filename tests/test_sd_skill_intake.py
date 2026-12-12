@@ -30,6 +30,7 @@ from tests.clean_env import GIT_ISOLATION, clean_environment
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "bin"))
+sys.path.insert(1, str(REPO_ROOT / "lib" / "sd_pack"))
 import sd_skill  # noqa: E402 - bin is not a package
 import sd_skill_intake as intake  # noqa: E402
 

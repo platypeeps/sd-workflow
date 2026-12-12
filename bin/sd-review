@@ -26,6 +26,10 @@ from typing import Any, Callable, Mapping, NamedTuple, Protocol, Sequence, TextI
 _BIN = str(pathlib.Path(__file__).resolve().parent)
 if _BIN not in sys.path:
     sys.path.insert(0, _BIN)
+# The helper modules, beside bin/ since sd:11310.
+_PACK = str(pathlib.Path(_BIN).parent / "lib" / "sd_pack")
+if _PACK not in sys.path:
+    sys.path.insert(sys.path.index(_BIN) + 1, _PACK)
 
 import sd_check_receipts  # noqa: E402
 import sd_jev  # noqa: E402

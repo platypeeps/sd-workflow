@@ -1584,6 +1584,7 @@ class BuildFreshness(unittest.TestCase):
         bin_dir = str(REPO_ROOT / "bin")
         if bin_dir not in sys.path:
             sys.path.insert(0, bin_dir)
+            sys.path.insert(1, str(REPO_ROOT / "lib" / "sd_pack"))
         review = load_kit().load("sd_research_review")
         spec = importlib.util.spec_from_file_location(
             "sd_research_publish", REPO_ROOT / "bin" / "sd_research_publish.py"

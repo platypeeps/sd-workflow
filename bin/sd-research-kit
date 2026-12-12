@@ -43,6 +43,8 @@ from typing import Any
 
 HERE = Path(__file__).resolve().parent
 CHECKOUT = HERE.parent
+# What a loaded module imports by name, beside bin/ since sd:11310; bin/ is sys.path[0] as for any script.
+sys.path.insert(1, str(CHECKOUT / "lib" / "sd_pack"))
 CONVENTIONS = CHECKOUT / "skills" / "sd-research-repo" / "references" / "conventions.md"
 
 USAGE = """usage: sd-research-kit <verb> [arguments]
@@ -85,7 +87,10 @@ def load(module: str) -> Any:
     is narrower than mutating the import system for the whole process.
     """
 
-    spec = importlib.util.spec_from_file_location(module, HERE / f"{module}.py")
+    # `bin/` first, then `lib/sd_pack/`, where the helper modules moved (sd:11310).
+    path = next((folder / f"{module}.py" for folder in (HERE, HERE.parent / "lib" / "sd_pack")
+                 if (folder / f"{module}.py").is_file()), HERE / f"{module}.py")
+    spec = importlib.util.spec_from_file_location(module, path)
     if spec is None or spec.loader is None:  # pragma: no cover - unreachable in tree
         sys.exit(f"sd-research-kit: cannot load {module}.py")
     loaded = importlib.util.module_from_spec(spec)

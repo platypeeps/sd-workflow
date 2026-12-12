@@ -1341,7 +1341,7 @@ class Claim(Case):
 
     def test_the_gates_off_limit_is_no_load_cap(self):
         """Review round 1: the gate reports `load_max` 0 when its load rule is off, its default; that is no cap."""
-        with mock.patch("sys.path", [str(Path(__file__).resolve().parents[2] / "bin"), *sys.path]):
+        with mock.patch("sys.path", [str(Path(__file__).resolve().parents[2] / "bin"), str(Path(__file__).resolve().parents[2] / "lib" / "sd_pack"), *sys.path]):
             gate = import_module("sd_gate_slots")
         off = gate.load_rule({}).limit
         build.queue(self.db, [self.item()], who="operator")

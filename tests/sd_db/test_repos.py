@@ -2036,6 +2036,7 @@ class TheOwnerPreset(RepoCase):
         from sd_db import repos
 
         sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "bin"))
+        sys.path.insert(1, str(Path(__file__).resolve().parents[2] / "lib" / "sd_pack"))
         import sd_repo_policy  # type: ignore[import-not-found]  # bin/ is not a package
 
         for owner in ("Example-Org", "example", "1password", "", "a_b", "Ex.ample"):

@@ -26,6 +26,7 @@ from typing import Any
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 if str(REPO_ROOT / "bin") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "bin"))
+    sys.path.insert(1, str(REPO_ROOT / "lib" / "sd_pack"))
 
 import sd_db  # noqa: E402 - `make setup` provisions it; `RowActivity` needs one
 import sd_lib  # noqa: E402
@@ -2847,6 +2848,7 @@ class TermEndsGroupTests(unittest.TestCase):
             script = (
                 "import pathlib, sys, time\n"
                 f"sys.path.insert(0, {str(REPO_ROOT / 'bin')!r})\n"
+                f"sys.path.insert(1, {str(REPO_ROOT / 'lib' / 'sd_pack')!r})\n"
                 "import sd_lib\n"
                 f"said = pathlib.Path({str(said)!r})\n"
                 "def say(text):\n"
@@ -2881,6 +2883,7 @@ class TermEndsGroupTests(unittest.TestCase):
             script = (
                 "import sys\n"
                 f"sys.path.insert(0, {str(REPO_ROOT / 'bin')!r})\n"
+                f"sys.path.insert(1, {str(REPO_ROOT / 'lib' / 'sd_pack')!r})\n"
                 "import pathlib, sd_lib\n"
                 "with sd_lib.term_ends_group():\n"
                 f"    sd_lib.run_group(['sleep', '60'], cwd=pathlib.Path('.'), env={{'PATH': '/usr/bin:/bin'}},\n"
@@ -2898,6 +2901,7 @@ class TermEndsGroupTests(unittest.TestCase):
         script = (
             "import signal, sys\n"
             f"sys.path.insert(0, {str(REPO_ROOT / 'bin')!r})\n"
+            f"sys.path.insert(1, {str(REPO_ROOT / 'lib' / 'sd_pack')!r})\n"
             "import sd_lib\n"
             "signal.signal(signal.SIGHUP, signal.SIG_IGN)\n"
             "with sd_lib.term_ends_group():\n"

@@ -26,7 +26,7 @@ SOURCE = SD_REVIEW.read_text(encoding="utf-8")
 TREE = ast.parse(SOURCE)
 
 BIN_FILES = tuple(
-    path for path in sorted((REPO_ROOT / "bin").iterdir()) if path.is_file()
+    path for path in sorted([*(REPO_ROOT / "bin").iterdir(), *(REPO_ROOT / "lib" / "sd_pack").glob("*")]) if path.is_file()
 )
 # `sd_lib`, `sd_route` and `sd_registry` are shared core, budgeted on the
 # design's core line rather than the lane's. Everything else `bin/sd-review`

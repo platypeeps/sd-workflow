@@ -23,6 +23,7 @@ from unittest import mock
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 BIN = REPO_ROOT / "bin"
 sys.path.insert(0, str(BIN))
+sys.path.insert(1, str(BIN.parent / "lib" / "sd_pack"))
 
 import sd_lib  # noqa: E402
 import sd_review_slots as slots  # noqa: E402

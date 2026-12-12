@@ -28,6 +28,9 @@ import unicodedata
 from collections.abc import Callable
 from datetime import datetime, timezone
 
+# The helper modules, beside bin/ since sd:11310; bin/ is sys.path[0] as for any script.
+sys.path.insert(1, str(pathlib.Path(__file__).resolve().parents[1] / "lib" / "sd_pack"))
+
 import sd_gate_receipts
 import sd_lane
 import sd_lib

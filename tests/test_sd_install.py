@@ -637,6 +637,7 @@ class TheSeamToTheReader(InstallerHarness):
 
     def read_back(self, repo: Path) -> dict:
         sys.path.insert(0, str(REPO_ROOT / "bin"))
+        sys.path.insert(1, str(REPO_ROOT / "lib" / "sd_pack"))
         import sd_lib
 
         return sd_lib.local_block(repo)
@@ -724,6 +725,7 @@ class TheSeamToTheReader(InstallerHarness):
         a setting the reader had already retired (codex review of sd:1340).
         """
         sys.path.insert(0, str(REPO_ROOT / "bin"))
+        sys.path.insert(1, str(REPO_ROOT / "lib" / "sd_pack"))
         import sd_lib
 
         for body, expected in (
@@ -872,12 +874,14 @@ class ConsentPromptTests(InstallerHarness):
 
     def registry(self):
         sys.path.insert(0, str(REPO_ROOT / "bin"))
+        sys.path.insert(1, str(REPO_ROOT / "lib" / "sd_pack"))
         import sd_registry
 
         return sd_registry
 
     def consent_line(self, repo: Path) -> str | None:
         sys.path.insert(0, str(REPO_ROOT / "bin"))
+        sys.path.insert(1, str(REPO_ROOT / "lib" / "sd_pack"))
         import sd_lib
 
         return sd_lib.local_block(repo).get(sd_install.CONSENT_KEY)
@@ -1143,6 +1147,7 @@ class OldBlockAnswersTests(InstallerHarness):
         self.assertNotIn(self.OLD[0], text)
         self.assertEqual(text.count(sd_install.BLOCK_BEGIN), 1, "a second block")
         sys.path.insert(0, str(REPO_ROOT / "bin"))
+        sys.path.insert(1, str(REPO_ROOT / "lib" / "sd_pack"))
         import sd_lib
 
         expected = {key: "" if value == '""' else value for key, value in self.ANSWERS.items()}
@@ -1210,6 +1215,7 @@ class OldBlockRefreshTests(InstallerHarness):
 
     def read_back(self, repo: Path) -> dict:
         sys.path.insert(0, str(REPO_ROOT / "bin"))
+        sys.path.insert(1, str(REPO_ROOT / "lib" / "sd_pack"))
         import sd_lib
 
         return sd_lib.local_block(repo)

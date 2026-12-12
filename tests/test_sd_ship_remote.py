@@ -39,6 +39,7 @@ from typing import Any
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "bin"))
+sys.path.insert(1, str(ROOT / "lib" / "sd_pack"))
 
 import sd_protection  # noqa: E402 - after the path insert
 import sd_ship_remote  # noqa: E402

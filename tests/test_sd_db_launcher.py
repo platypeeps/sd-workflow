@@ -301,6 +301,7 @@ class NoRetiredEntrypoint(unittest.TestCase):
         sources = [path for path in (REPO_ROOT / "bin").iterdir()
                    if path.is_file() and (path.suffix == ".py" or path.read_bytes().startswith(b"#!/usr/bin/env python3"))]
         sources += sorted((REPO_ROOT / "lib" / "sd_db").rglob("*.py"))
+        sources += sorted((REPO_ROOT / "lib" / "sd_pack").glob("*.py"))
         found = []
         for path in sources:
             tree = ast.parse(path.read_text(encoding="utf-8"))

@@ -25,6 +25,7 @@ from urllib.parse import unquote
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 if str(REPO_ROOT / "bin") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "bin"))
+    sys.path.insert(1, str(REPO_ROOT / "lib" / "sd_pack"))
 
 import sd_fleet  # noqa: E402
 import sd_standard  # noqa: E402

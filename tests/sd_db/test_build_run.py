@@ -63,7 +63,7 @@ from .test_build import Probe as GoneProbe
 from .test_build import held_status
 
 BIN = Path(__file__).resolve().parents[2] / "bin"
-with mock.patch("sys.path", [str(BIN), *sys.path]):
+with mock.patch("sys.path", [str(BIN), str(BIN.parent / "lib" / "sd_pack"), *sys.path]):
     #: The adapter, for its `cited`: the lane's own reader of what a branch delivers.
     ADAPTER = importlib.import_module("sd_operations")
     LANE = importlib.import_module("sd_lane")  # loaded now: `cited` imports it, and the lane's body reader, by name
@@ -702,7 +702,7 @@ class Case(unittest.TestCase):
 
             with mock.patch.dict(os.environ, {"SD_BUILD_RESUME": json.dumps(state)}), \
                     mock.patch("sd_db.connect", opened), mock.patch("time.sleep"), \
-                    mock.patch("sys.path", [str(BIN), *sys.path]), \
+                    mock.patch("sys.path", [str(BIN), str(BIN.parent / "lib" / "sd_pack"), *sys.path]), \
                     mock.patch.object(ADAPTER, "log_root", return_value=self.logs), \
                     mock.patch.object(build_run.Supervisor, "run", reached), \
                     patch_family(build, "kill_group") as kill, mock.patch("builtins.print"):
@@ -1753,11 +1753,13 @@ class Supervise(Case):
         work = Path(self.bundle["work_path"])
         head = support.git(work, "rev-parse", "HEAD").strip()
         sys.path.insert(0, str(BIN))
+        sys.path.insert(1, str(BIN.parent / "lib" / "sd_pack"))
         try:
             lane = importlib.import_module("sd_ship_review")
             key = importlib.import_module("sd_lib").lead_review_key("fixture/repo", self.bundle["branch"])
         finally:
             sys.path.remove(str(BIN))
+            sys.path.remove(str(BIN.parent / "lib" / "sd_pack"))
         found = self.db.execute("SELECT body FROM state WHERE kind = 'checkpoint' AND key = ?", (key,)).fetchone()
         self.assertIsNotNone(found, "the settled pass is not recorded for the lane")
         self.assertEqual(json.loads(found[0])["status"], "advisory")
@@ -9908,7 +9910,7 @@ class Drafts(Case):
                 return {"run": seen[-1][1]}
 
         args = mock.Mock(run=run["id"])
-        with mock.patch("sys.path", [str(BIN), *sys.path]), \
+        with mock.patch("sys.path", [str(BIN), str(BIN.parent / "lib" / "sd_pack"), *sys.path]), \
                 mock.patch.object(ADAPTER, "log_root", return_value=self.logs), \
                 mock.patch("sd_db.connect", return_value=connect(self.database)), \
                 patch_family(build_run, "DraftSupervisor", Fake), \
@@ -10830,7 +10832,7 @@ class HubFaults(Case):
         state = resume_state(self.bundle["id"]) if state is None else state
         raw = state if isinstance(state, str) else json.dumps(state)
         with mock.patch.dict(os.environ, {"SD_BUILD_RESUME": raw}), mock.patch("sd_db.connect", opened), \
-                mock.patch("time.sleep"), mock.patch("sys.path", [str(BIN), *sys.path]), \
+                mock.patch("time.sleep"), mock.patch("sys.path", [str(BIN), str(BIN.parent / "lib" / "sd_pack"), *sys.path]), \
                 mock.patch.object(ADAPTER, "log_root", return_value=self.logs), \
                 patch_family(build, "kill_group") as kill, mock.patch("builtins.print"), moving_clock():
             with mock.patch.multiple(remote, **patches) if patches else contextlib.nullcontext():

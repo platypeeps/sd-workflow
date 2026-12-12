@@ -1103,7 +1103,9 @@ def _reason(log: str, code: int, document: dict) -> str:
 
 def _piece(document: dict) -> str | None:
     """A piece's review, as `sd writing adversarial` takes it, on the server's database; None when the report landed."""
-    for folder in (str(Path(document["library"]).parent / "bin"), document["library"]):
+    # `lib/sd_pack/` holds the helper modules `bin/` imports (sd:11310).
+    for folder in (str(Path(document["library"]) / "sd_pack"), str(Path(document["library"]).parent / "bin"),
+                   document["library"]):
         if folder not in sys.path:
             sys.path.insert(0, folder)
     try:

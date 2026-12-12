@@ -12,6 +12,7 @@ import unittest
 
 BIN = pathlib.Path(__file__).resolve().parents[1] / "bin"
 sys.path.insert(0, str(BIN))
+sys.path.insert(1, str(BIN.parent / "lib" / "sd_pack"))
 import sd_repo_detect  # noqa: E402
 import sd_repo_policy  # noqa: E402
 

@@ -40,6 +40,7 @@ BIN = REPO_ROOT / "bin"
 def load():
     if str(BIN) not in sys.path:
         sys.path.insert(0, str(BIN))
+        sys.path.insert(1, str(BIN.parent / "lib" / "sd_pack"))
     spec = importlib.util.spec_from_file_location(
         "sd_research_publish", BIN / "sd_research_publish.py"
     )

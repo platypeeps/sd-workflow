@@ -22,7 +22,7 @@ import sd_db
 from tests.clean_env import clean_environment
 
 ROOT = Path(__file__).resolve().parents[1]
-with patch.object(sys, "path", [str(ROOT / "bin"), *sys.path]):
+with patch.object(sys, "path", [str(ROOT / "bin"), str(ROOT / "lib" / "sd_pack"), *sys.path]):
     cli = importlib.import_module("sd_operations")
 #: The wrapper itself, before a test patches it: a tick's outage must pass through it (pack sd:9541).
 CONNECT = cli.sd_handoff_rows.connect

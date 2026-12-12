@@ -1924,7 +1924,7 @@ class TheHealth(Fixture):
         self.assertEqual(found["now"]["lead_minutes"], {"merged": 1, "median": 10, "p90": 10})
 
     def test_sd_reports_health_prints_the_document(self):
-        with mock.patch.object(sys, "path", [str(V2.parents[2] / "bin"), *sys.path]):
+        with mock.patch.object(sys, "path", [str(V2.parents[2] / "bin"), str(V2.parents[2] / "lib" / "sd_pack"), *sys.path]):
             import sd_controls
         found = {"days": 14, "unreadable": 0, "now": {}, "last_week": {}}
         parser = argparse.ArgumentParser()

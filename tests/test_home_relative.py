@@ -31,6 +31,7 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "bin"))
+sys.path.insert(1, str(ROOT / "lib" / "sd_pack"))
 
 import sd_db  # noqa: E402
 import sd_db.repos  # noqa: E402
@@ -140,7 +141,7 @@ class NoRawRepoProbe(unittest.TestCase):
     def test_only_the_fallback_probes_one_form(self):
         pattern = re.compile(r"\b(?:path|repo)\s*=\s*\?")
         found = []
-        for path in sorted((ROOT / "bin").iterdir()):
+        for path in sorted([*(ROOT / "bin").iterdir(), *(ROOT / "lib" / "sd_pack").glob("*")]):
             if not path.is_file() or path.suffix not in ("", ".py"):
                 continue
             text = path.read_text(encoding="utf-8", errors="replace")

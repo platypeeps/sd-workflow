@@ -24,6 +24,7 @@ from pathlib import Path
 
 BIN = Path(__file__).resolve().parents[1] / "bin"
 sys.path.insert(0, str(BIN))
+sys.path.insert(1, str(BIN.parent / "lib" / "sd_pack"))
 
 import sd_db  # noqa: E402
 import sd_lane  # noqa: E402

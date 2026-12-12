@@ -535,8 +535,10 @@ def _gate_slots():
 def _ship_body():
     """`bin/sd_ship_body.py`, the lane's own reader of a body's `Refs:` lines; it imports its `bin/` siblings."""
     import importlib  # noqa: PLC0415 - only a delivery needs it
-    if str(PACK / "bin") not in sys.path:
-        sys.path.append(str(PACK / "bin"))
+    # `bin/` and `lib/sd_pack/`, where the helper modules moved (sd:11310).
+    for folder in (str(PACK / "bin"), str(PACK / "lib" / "sd_pack")):
+        if folder not in sys.path:
+            sys.path.append(folder)
     return importlib.import_module("sd_ship_body")
 
 

@@ -128,6 +128,7 @@ def load(name: str, filename: str | None = None):
 
 if str(REPO_ROOT / "bin") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "bin"))
+    sys.path.insert(1, str(REPO_ROOT / "lib" / "sd_pack"))
 
 sd_lib = load("sd_lib")
 sd_handoff_rows = load("sd_handoff_rows")

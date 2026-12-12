@@ -314,6 +314,7 @@ SD_STATUS = REPO_ROOT / "bin" / "sd-status"
 SD_REVIEW = REPO_ROOT / "bin" / "sd-review"
 if str(REPO_ROOT / "bin") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "bin"))
+    sys.path.insert(1, str(REPO_ROOT / "lib" / "sd_pack"))
 
 
 def load_sd_review() -> Any:
