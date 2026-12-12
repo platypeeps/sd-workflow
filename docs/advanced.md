@@ -15,7 +15,7 @@ its Dependabot guard as `setup-github` writes them,
 `.gitignore`. **Tracked**, and written only on a feature branch.
 Where the remote says nobody else may push, GitHub reports the default branch unprotected by both
 classic protection and rulesets, and the repo row's `status` declaration accepts no `unprotected` gap,
-the plan prints the `sd-db repo declare` command that adds it; the stamp writes no row.
+the plan prints the `sd db repo declare` command that adds it; the stamp writes no row.
 A protection read that fails is reported `unknown` and prints nothing.
 A repository whose `status` declaration or `CLAUDE.md` rule forbids CI gets no workflow.
 A repository whose `repo.ci` row says `local` gets no workflow either, from

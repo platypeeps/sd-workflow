@@ -4,7 +4,7 @@ What this slice promises: Decide (`/decide`, and `/review`, its old address) is 
 (`g l`); `/api/review` lists each open
 batch, nightly suggestions first, and its open questions, and a blind or sealed batch sends no subject or evidence; a
 batch whose notes do not read is listed with its reason. A label and its undo go through `sd_db.review.rule` and
-`withdraw`, the code `sd-db review` runs, under the batch revision the page read (409 when stale). Today's Decisions panel
+`withdraw`, the code `sd db review` runs, under the batch revision the page read (409 when stale). Today's Decisions panel
 lists no batch question and counts them for one line that opens Scoring. `review.js` runs under JavaScriptCore
 (osascript) against the stand-in page `test_v2_tasks` uses: the digits label and advance, u undoes, a failed read is
 unknown and never an empty queue. The browser half (the widths, the themes) is recorded on the pull request.

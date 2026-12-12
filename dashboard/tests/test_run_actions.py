@@ -172,7 +172,7 @@ class TheReads(Run):
              patch("sd_db.credentials.describe", lambda probe: f"{probe['name']}: {'ok' if probe['ok'] else 'failed'}"):
             for ids in ({"action": "credentials.probe"}, {"action": "check.run", "row": "cred:stale"}):
                 status, _, body = self.post("/api/actions/run", ids)
-                self.assertEqual((status, body["output"], body["line"]), (200, "GitHub PAT: ok\ngh CLI: failed", "sd-db credentials"))
+                self.assertEqual((status, body["output"], body["line"]), (200, "GitHub PAT: ok\ngh CLI: failed", "sd db credentials"))
 
     def test_sign_in_starts_the_login_read_from_disk_in_herdr(self):
         """sd:6722: the probe names the login; `credentials.signin` reads it again, and an unknown one runs nothing."""
@@ -364,7 +364,7 @@ class TheWrites(Run):
                                  value={"severity_floor": "high"}, before="")
         self.assertEqual((status, body["exit"]), (200, 0), body)
         self.assertEqual(self.declared(), {"severity_floor": "high"})
-        self.assertIn("sd-db repo declare", body["line"])
+        self.assertIn("sd db repo declare", body["line"])
         status, body = self.run_("declaration.write", path=str(self.repo_dir), kind="review", value=None,
                                  before=json.dumps({"severity_floor": "high"}))
         self.assertEqual((status, body["exit"]), (200, 0), body)

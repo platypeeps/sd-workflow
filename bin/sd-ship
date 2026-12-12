@@ -1652,7 +1652,7 @@ class Ship(SharedReview):
                 f"the repository's review policy does not parse, so its Copilot word "
                 f"cannot be read at dispatch: {error}",
                 code="review_policy_malformed", boundary="review", state="operator_decision",
-                next_action="Fix the review declaration (`sd-db repo declare PATH review`), then retry.",
+                next_action="Fix the review declaration (`sd db repo declare PATH review`), then retry.",
             ) from None
         return policy["copilot_review"]["automatic_deep"]
 
@@ -2131,7 +2131,7 @@ class Ship(SharedReview):
                 f"the repository's review policy does not parse, so its skip lists "
                 f"cannot be applied to the merge gate: {error}",
                 code="review_policy_malformed", boundary="review", state="operator_decision",
-                next_action="Fix the review declaration (`sd-db repo declare PATH review`), then retry merge.",
+                next_action="Fix the review declaration (`sd db repo declare PATH review`), then retry merge.",
             ) from None
         route = review.sd_route
         allowed, denied = policy.get("docs_skip") or (), policy.get("never_skip") or ()
@@ -3806,7 +3806,7 @@ class Ship(SharedReview):
                       # The verb takes the policy JSON; with none it only prints the policy (lead review).
                       next_action=(f"Declare a merge_method the ruleset allows: put \"merge_method\": "
                                    f"\"{enabled[0]}\" in the repository's policy JSON and run "
-                                   f"`sd-db repo declare <path> policy '<that JSON>'`, then prepare again."
+                                   f"`sd db repo declare <path> policy '<that JSON>'`, then prepare again."
                                    if enabled else
                                    f"Enable on GitHub a merge method the ruleset allows "
                                    f"({', '.join(methods or ['rebase'])}), or change the ruleset, then "
@@ -3831,7 +3831,7 @@ class Ship(SharedReview):
         self.policy_hold(number, head, protection)
 
     def freeze_hold(self) -> None:
-        """Refuse a merge inside the repository's freeze window, `sd-db repo freeze` (sd:6879).
+        """Refuse a merge inside the repository's freeze window, `sd db repo freeze` (sd:6879).
 
         Read before the gate and again just before the merge: a window can open during the gate's minutes.
         """
@@ -3841,7 +3841,7 @@ class Ship(SharedReview):
         if window is not None:
             raise Refusal(f"{self.repository} is frozen until {window['until']}: {window['reason']}",
                           code="freeze_window", state="operator_decision",
-                          next_action="Wait for the window to end, or lift it with `sd-db repo freeze <path> off`, "
+                          next_action="Wait for the window to end, or lift it with `sd db repo freeze <path> off`, "
                                       "then retry merge.")
 
     def cla_hold(self, policy, held: dict, head: str) -> None:
@@ -5080,7 +5080,7 @@ def declared_merge_method(declarations: dict, path: str, declare=None, api: GitH
     if allowed and declare is not None:
         declare({**policy, "merge_method": allowed[0]})
         return allowed[0]
-    command = (f"sd-db repo declare {shlex.quote(path)} policy "
+    command = (f"sd db repo declare {shlex.quote(path)} policy "
                f"{shlex.quote(json.dumps({**policy, 'merge_method': 'squash'}, sort_keys=True))}")
     raise Refusal(f"{path} is unmanaged and its policy declares no merge_method, so sd-ship does not know how to "
                   f"merge it; declare one (squash, rebase or merge): {command}",
@@ -5165,7 +5165,7 @@ def method_disabled(metadata: dict, method: str) -> None:
     raise Refusal(f"this repository's policy merges by {method}, which GitHub disables here; GitHub allows "
                   f"only {', '.join(allowed) or 'no method it reported'}, so the pull request could not merge",
                   code="merge_method_not_allowed", boundary="policy", state="operator_decision",
-                  next_action="Declare a merge_method GitHub allows with `sd-db repo declare <path> policy`, "
+                  next_action="Declare a merge_method GitHub allows with `sd db repo declare <path> policy`, "
                               "then prepare again; a rebase policy keeps the branch linear.",
                   details={"method": method, "allowed": allowed})
 

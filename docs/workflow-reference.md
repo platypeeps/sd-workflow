@@ -48,7 +48,7 @@ These run without being asked.
   Blocking findings are fixed or recorded before the branch leaves.
   Under `repo.ci = local`, see **Gate first, then review the same head** under [Parallel work](#parallel-work).
 - The required check runs on the exact head: `sd/local-gate` under `repo.ci = local`, CI otherwise.
-  A row whose ci reads `github` or `jenkins` in `sd-db repo list` skips the local gate at `sd-ship prepare` and says so; `sd-review --challenge` alone still runs it.
+  A row whose ci reads `github` or `jenkins` in `sd db repo list` skips the local gate at `sd-ship prepare` and says so; `sd-review --challenge` alone still runs it.
   Preserve review, ownership, protection, and authorization gates.
 - `sd-ship` commits enumerated paths, pushes, opens the pull request, waits
   for CI once in the background, merges with an explicit title and body
@@ -102,7 +102,7 @@ A repository whose `repo.ci` row says `local` runs no GitHub Actions.
 `github` is the default. Every reader treats a missing column, row or library as `github`.
 
 `sd fleet standard`, run from a checkout, brings that repository to the whole managed standard.
-That covers the sd-db row, GitHub merge and protection settings, Actions as `sd ci local` sets them, and the untracked fleet files.
+That covers the sd db row, GitHub merge and protection settings, Actions as `sd ci local` sets them, and the untracked fleet files.
 It previews an unmanaged row too, and sets `managed` and `runner_merge` last, after every other step held.
 It writes no ruleset, never turns Dependabot alerts on (off is a kept choice), and changes no GitHub setting outside `sd.fleet_owners`.
 A checkout that tracks a `Jenkinsfile`, or a policy that declares jenkins checks, keeps its `ci`.
@@ -113,7 +113,7 @@ It is a dry run; `--apply` makes the changes, and a second run finds none.
 It refuses a repository the sd database does not mark managed (`repo.managed = no`).
 It needs `admin` on the repository and makes three changes, each only where it does not hold yet:
 
-- It sets `repo.ci` to `local`, as `bin/sd-db repo ci <path> local` does.
+- It sets `repo.ci` to `local`, as `bin/sd db repo ci <path> local` does.
 - It makes `sd/local-gate` the one required status check, `strict` on, in whichever mechanism the default branch uses.
   Classic protection has its required checks replaced.
   A repository ruleset keeps every other rule; only its status-check rule changes, or is added.
@@ -518,7 +518,7 @@ item saying which answer lowered it, once per item and remote however many
 runs it takes, and `sd-status` names the planning artifacts the shared tree
 was already carrying, which are yours to move. Mode never decides merging.
 `runner_merge: auto` is a per-repository policy you set once with
-`bin/sd-db repo runner-merge <path> auto`, off by default, and nothing derives it.
+`bin/sd db repo runner-merge <path> auto`, off by default, and nothing derives it.
 Every merge asks the same three questions again, one function for both gates.
 Two of the three answers are final: a repository you do not administer, and a
 fork, are refusals no setting reaches, and so is a question the remote could
@@ -656,7 +656,7 @@ Every plugin key (`acme.*`, for a plugin with the prefix `acme`) is a `setting` 
 A machine with no database and no `hub.json` keeps them in the file. A database that cannot be read is an error, never the file's value.
 `sd config list sd --json` gives each key's `source`: `database`, `file` or `default`.
 Merge permission is one setting, `repo.runner_merge`: a column on the repository row in the workflow database, not an `sd` key.
-Set it with `bin/sd-db repo runner-merge <path> auto|manual`; `bin/sd-db repo list` shows it as each row's last field.
+Set it with `bin/sd db repo runner-merge <path> auto|manual`; `bin/sd db repo list` shows it as each row's last field.
 `auto` lets the runner and the assistant merge active, in-scope work without asking, only through `sd-ship prepare` then `sd-ship merge`.
 No value permits a merge that skips the review lane, such as a raw `gh pr merge` or a web squash; a refusal from `sd-ship` is a stop.
 `manual`, no row, or an unreadable database means ask the operator first. An explicit instruction to wait wins.
@@ -725,10 +725,10 @@ The reserved `sd` namespace declares these settings:
 - `sd.fleet_owners`: comma-separated GitHub logins whose repositories `sd fleet stamp` treats as the operator's own.
   Absence reads the login `gh` is signed in as. It grants nothing.
 - `sd.hub_name`: the hub's tailnet name, its MagicDNS name or bare machine name. A machine with its own database serves it
-  on the tailnet and runs lanes from it only while its tailnet name matches; `bin/sd-db fence` answers.
+  on the tailnet and runs lanes from it only while its tailnet name matches; `bin/sd db fence` answers.
   Absence is no fence. It grants nothing; [docs/sd-db.md](sd-db.md) has the answers and callers.
 - `sd.status_companions`: the repositories `sd-status` lists beside the one it runs in, labelled by repository,
-  as `<repo>=<other>[,<other>]` with `;` between repositories, each spelled as `bin/sd-db repo list` names it.
+  as `<repo>=<other>[,<other>]` with `;` between repositories, each spelled as `bin/sd db repo list` names it.
   Absence lists none. A machine with no database refuses `set`. It grants nothing.
 - `sd.jira_recent_days`: the days `sd-status` looks back for Jira rows; it lists the assigned or filed rows Jira
   updated inside them and counts the rest. A whole number from 1; absence reads 30. It grants nothing.
@@ -738,7 +738,7 @@ The reserved `sd` namespace declares these settings:
   The queue is in the hub database; a `queue/queue.json` an earlier version left there is imported once and kept as `queue.json.imported-<stamp>`.
   Absence reads `$XDG_STATE_HOME/sd/lanes`. `SD_LANE_ROOT` overrides it. It grants nothing.
 - `sd.bulk_storage_root`: the folder for large uncommitted data, as `<root>/<repository>/`; see
-  [Parallel work](#parallel-work). A bare `sd-db backup` writes under `<root>/sd-workflow/backups`.
+  [Parallel work](#parallel-work). A bare `sd db backup` writes under `<root>/sd-workflow/backups`.
   Absence is no bulk root. It grants nothing.
 - `sd.privacy_patterns`: the privacy-pattern file `sd-docs-lint --pr-body` checks a pull request body against, one
   extended regular expression per line. Absence reads `privacy-patterns` in `$SYSTEM_TOOLS_CONFIG`, else in

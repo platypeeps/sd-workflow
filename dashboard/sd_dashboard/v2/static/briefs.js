@@ -282,7 +282,7 @@ addEventListener('DOMContentLoaded', () => {
       run: o => ranAgain(o, 'topic.remove', { item: o.item }) },
     { id: 'topic.delete', on: 'topic', label: 'Delete', does: 'Deletes the topic\'s row for good, with its Memory and Sources.', key: 'x', risk: 'confirm', executes: true,
       consequence: o => `This deletes ${o.label} (#${o.item}) for good: its body, its Memory and its Sources are lost. A backup and a removal record are made first. Remove keeps them.`,
-      cli: o => `sd-db item remove ${o.item} --who dashboard --reason ${shq(`Deleted on the dashboard: sdw.topic ${o.label}`)}`, sends: o => `POST /api/actions/run {action: topic.delete, item: ${o.item}}`,
+      cli: o => `sd db item remove ${o.item} --who dashboard --reason ${shq(`Deleted on the dashboard: sdw.topic ${o.label}`)}`, sends: o => `POST /api/actions/run {action: topic.delete, item: ${o.item}}`,
       run: o => ranAgain(o, 'topic.delete', { item: o.item }) },
     { id: 'topic.restore', on: 'topic', label: 'Restore', does: 'Brings a retired topic back as a candidate; you activate it in Tasks.', key: 'e', risk: 'confirm', executes: true,
       when: o => o.stage === 'retired' || `${o.stage || 'no stage'}: Restore brings back a retired topic`, consequence: o => `This moves ${o.label} from retired to candidate. The brief routines read it once you make it active.`,

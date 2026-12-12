@@ -5,7 +5,7 @@ a job or the dashboard on it would write its stale record. Every write
 through the library to this machine's own database asks the fence before it
 runs and again at its commit: `elsewhere` refuses with `hub.Fenced`, naming
 the holder and the two demotion steps, `hub.json` first. `holder`, `off`
-and `unknown` write (#31093). Reads stay allowed. `sd-db restore` writes
+and `unknown` write (#31093). Reads stay allowed. `sd db restore` writes
 before the promoted machine takes the hub's name, and passes.
 
 `tailscale` is the harness stub on PATH; no test reaches the real daemon.

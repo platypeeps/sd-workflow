@@ -56,7 +56,7 @@ def _checkout(args: argparse.Namespace, connection: Any) -> str:
         wanted = str(sd_lib.main_worktree_root(root))
     found = sd_lib.repo_row(connection, wanted)
     if found is None:
-        raise WorkRefusal(f"{wanted} is not a registered repository; `sd-db repo add` it, or pass --belongs-to PATH")
+        raise WorkRefusal(f"{wanted} is not a registered repository; `sd db repo add` it, or pass --belongs-to PATH")
     return str(found["path"])
 
 

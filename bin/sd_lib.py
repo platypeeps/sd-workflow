@@ -280,7 +280,7 @@ CORE_CONFIG = {
     "bulk_storage_root": {"pattern": r"[~/][^\x00]*",
                           "description": "The folder for large uncommitted data -- run outputs, logs, captures, "
                                          "scratch evidence -- as <root>/<repository>/; never build output or "
-                                         "permission-dependent data. A bare sd-db backup writes under "
+                                         "permission-dependent data. A bare sd db backup writes under "
                                          "<root>/sd-workflow/backups. Unset is no bulk root. It grants nothing."},
     "hub_name": {"pattern": r"[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*",
                  "description": "Which machine is the hub, by its tailnet or bare machine name. A machine with its "
@@ -293,7 +293,7 @@ CORE_CONFIG = {
     "status_companions": {"pattern": r"[~/][^=;,\x00]*=[~/][^=;,\x00]*(,[~/][^=;,\x00]*)*(;[~/][^=;,\x00]*=[~/][^=;,\x00]*(,[~/][^=;,\x00]*)*)*",
                           "description": "Repos the status report shows beside the one it runs in, as "
                                          "<repo>=<other>[,<other>], one entry per repo, `;` between them; "
-                                         "each repo as `sd-db repo list` names it. Unset shows none. It "
+                                         "each repo as `sd db repo list` names it. Unset shows none. It "
                                          "grants nothing."},
     "privacy_patterns": {"pattern": r"[~/][^\x00]*",
                          "description": "The privacy-pattern file a pull request body is checked against, one "
@@ -1604,7 +1604,7 @@ def repo_declaration(root: pathlib.Path | str, kind: str, environ: Mapping[str, 
     return held.get(kind)
 
 
-#: The ci values (`sd-db repo list`) whose pull request checks gate a head, so `sd-ship prepare` runs no local gate.
+#: The ci values (`sd db repo list`) whose pull request checks gate a head, so `sd-ship prepare` runs no local gate.
 REMOTE_CI = ("github", "jenkins")
 
 
@@ -1612,8 +1612,8 @@ def remote_ci(root: pathlib.Path | str, database: pathlib.Path | str | None = No
     """The CI the row `root` is a checkout of names, `github` or `jenkins`, else None (sd:13214).
 
     `sd-ship prepare` skips the local gate for it: the pull request's checks gate the head, and a repository
-    whose `make check` needs what this machine lacks failed there every time. It reads the ci `sd-db repo
-    list` shows, so a row set with `sd-db repo ci PATH github` is remote. `database` is the caller's
+    whose `make check` needs what this machine lacks failed there every time. It reads the ci `sd db repo
+    list` shows, so a row set with `sd db repo ci PATH github` is remote. `database` is the caller's
     `--database`, as `unmanaged` takes it; without it the default store answers. `local`, no row, and a
     read that fails answer None, and the gate runs: a misread must not waive a check."""
     if import_sd_db().module is None:
@@ -1716,7 +1716,7 @@ def owner_policy(connection: Any, path: str, value: dict | None) -> dict | None:
 def declaration_problems(kind: str, value: Any) -> list[str]:
     """What `kind`'s reader would refuse in `value`; empty when it reads (sd:5109).
 
-    `bin/sd-db repo declare` asks before the library writes, so a row holds
+    `bin/sd db repo declare` asks before the library writes, so a row holds
     only what a reader accepts. Each kind's own validator answers; this restates none.
     """
     where = f"the {kind} declaration"
@@ -1889,7 +1889,7 @@ def unmanaged(root: pathlib.Path | str, *, warn: bool = True, database: pathlib.
     if row is None:
         if warn:
             print(f"warning: {path} has no row in the sd database, so nothing says whether it is managed "
-                  f"(repo.managed); proceeding. Register it with `bin/sd-db repo add {path}`, then "
+                  f"(repo.managed); proceeding. Register it with `bin/sd db repo add {path}`, then "
                   f"`sd fleet standard` in {path}", file=sys.stderr)
         return None
     return None if is_managed(row) else unmanaged_text(row["path"])
@@ -3797,7 +3797,7 @@ EVENT_NAME_RE = re.compile(r"^[a-z][a-z_]*$")
 #: inside `review`: that is `bin/sd-review`'s routing policy, it rejects
 #: unknown keys by design, and a malformed acknowledgement must not take the
 #: review lane down with it. Named in every message about it.
-ACKNOWLEDGEMENT_SOURCE = "the status declaration (`sd-db repo declare PATH status`)"
+ACKNOWLEDGEMENT_SOURCE = "the status declaration (`sd db repo declare PATH status`)"
 
 #: The facts an acknowledgement may pin, and the whole vocabulary it may use.
 #: Deliberately not the gap id: `reviews` is emitted for two opposite states of
@@ -3898,7 +3898,7 @@ def parse_acknowledgements(loaded: Any) -> tuple[list[dict[str, Any]], list[str]
     `sd-status` and `sd-ship merge` both read the row through
     `load_acknowledgements` and land here. One parser, one source: a
     declaration the merge honours is the one `sd-status` reports, and
-    `sd-db repo declare` refuses what this refuses.
+    `sd db repo declare` refuses what this refuses.
     """
     where = ACKNOWLEDGEMENT_SOURCE
     if not isinstance(loaded, dict):

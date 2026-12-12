@@ -337,7 +337,7 @@ def followup_lines(root: str) -> list[str]:
 #: read said nothing would lift an org repository's ask rules for as long as the database is down.
 POLICY_UNREAD = (
     "Repository policy unavailable: the policy declaration could not be read ({reason}). "
-    "This repository may require asking first: run `sd-db repo declare . policy` and get a successful read "
+    "This repository may require asking first: run `sd db repo declare . policy` and get a successful read "
     "before you commit, push or open a pull request here."
 )
 

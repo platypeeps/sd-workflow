@@ -1591,7 +1591,7 @@ roles:
             self.prepare()
         self.assertEqual(refused.exception.workflow["blocker"]["code"], "docs_lint_failed")
         self.assertIn("write one ERE per line to this file", str(refused.exception))
-        self.assertNotIn("sd-db init", str(refused.exception))
+        self.assertNotIn("sd db init", str(refused.exception))
         self.assertEqual(self.remote.pull_requests, {})
         self.assertEqual(_git(self.root, "ls-remote", "origin", "refs/heads/topic"), before)
 
@@ -2936,7 +2936,7 @@ roles:
                 self.assertEqual(check.get("skipped"), provider)
 
     def test_a_row_set_with_repo_ci_github_is_remote(self):
-        """Lane review of sd:13214: `remote_ci` read only `policy.ci.provider`, but `sd-db repo ci PATH github`
+        """Lane review of sd:13214: `remote_ci` read only `policy.ci.provider`, but `sd db repo ci PATH github`
         strips that key, so the skip never fired for a row set that way. It reads the ci `repo list` shows."""
         lib = sys.modules["sd_ship_review"].sd_lib
         set_ci(self.connection, str(self.operator), "local")
@@ -12290,7 +12290,7 @@ class DeclaredGapCase(unittest.TestCase):
         # Lane review of sd:12177: a rebase drops a merge commit's own edits; prepare's tree check
         # protects only its own replay, so the refusal names the merge commit and gives no rebase step.
         self.assertNotIn("rebase", refused.exception.workflow["next_action"].replace("\"rebase\"", ""))
-        # Lead review: `sd-db repo declare <path> policy` with no JSON only prints the policy.
+        # Lead review: `sd db repo declare <path> policy` with no JSON only prints the policy.
         self.assertIn("\"merge_method\": \"rebase\"", refused.exception.workflow["next_action"])
         self.assertIn("policy '<that JSON>'", refused.exception.workflow["next_action"])
         self.assertEqual(self.remote.pull_requests, {})

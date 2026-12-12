@@ -1,13 +1,13 @@
 # The workflow database: one machine, hub, lane host and judgments
 
-`bin/sd-db` runs the workflow database's verbs from this checkout's `lib/`.
+`bin/sd db` runs the workflow database's verbs from this checkout's `lib/`.
 This page covers one machine; the [database reference](sd-db-reference.md) holds the rest, each part once.
 The module docstrings under `lib/sd_db/` hold the detail.
 
 ## One machine
 
 A single machine is its own hub.
-`sd-db init` creates its database at `~/.local/share/sd/sd.db`, and every `sd` command opens that file.
+`sd db init` creates its database at `~/.local/share/sd/sd.db`, and every `sd` command opens that file.
 It needs no `serve`, no Tailscale and no `~/.config/sd/hub.json`.
 Leave `sd.hub_name` and `repo.lane_host` unset: the fence then reads `off`, and every lane runs here.
 `sd.overload_fallback` matters only with a satellite.

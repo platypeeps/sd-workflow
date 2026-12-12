@@ -42,7 +42,7 @@ def run(command: str, *arguments: str, cwd: pathlib.Path) -> subprocess.Complete
 class EveryCommandTests(unittest.TestCase):
     """sd:11273. `-C` on every command a caller runs in a checkout, not the lane commands alone."""
 
-    # Hooks read their event from stdin; `sd-handoff` takes `--cwd`; `sd-db` and
+    # Hooks read their event from stdin; `sd-handoff` takes `--cwd`; `sd db` and
     # `sd-research-kit` take the path they act on as an operand.
     NOT_A_CHECKOUT_COMMAND = frozenset({"sd-builder-guard", "sd-handoff", "sd-handoff-restore", "sd-issue-guard",
                                         "sd-session-beat", "sd-session-trail", "sd-skill-use", "sd-db",

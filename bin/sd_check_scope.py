@@ -5,7 +5,7 @@ and once at the merge gate. A repository may declare which paths are
 documentation and which command checks them, as the `check_scope` declaration
 on its repo row (sd:5109; `.github/sd-check-scope.json` held it before):
 
-    sd-db repo declare PATH check_scope \
+    sd db repo declare PATH check_scope \
         '{"schema_version": 1, "docs_paths": ["docs/**", "*.md"], "docs_command": ["make", "docs-check"]}'
 
 When every path changed between the merge base and the head matches a

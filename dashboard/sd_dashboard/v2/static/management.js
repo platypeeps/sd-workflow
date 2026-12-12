@@ -17,7 +17,7 @@ const I = n => html`<svg class="i" aria-hidden="true"><use href="#i-${n}"/></svg
 const shq = s => `'${String(s ?? '').replace(/'/g, "'\\''")}'`; // shell-safe: single quotes, so $(), backticks and \ stay literal
 const GLYPH = { ok: '●', caution: '▲', warning: '■', queued: '◌', unknown: '▨' };
 // The PATH name, as sessions call pack commands (pack sd:1609, sd:5987).
-const SDDB = 'sd-db';
+const SDDB = 'sd db';
 
 // ---------- Data (build): /api/management, read through shell.read on load and after each write ----------
 let DOC = null, READ = '';
@@ -217,7 +217,7 @@ function settingCells(r) {
 }
 function renderRepos() {
   const el = document.getElementById('view-repos');
-  if (!DOC.repos) { put(el, unknown('The repo table was not read', why('repos'), 'sd-db repo list')); return; }
+  if (!DOC.repos) { put(el, unknown('The repo table was not read', why('repos'), 'sd db repo list')); return; }
   if (repoParam) return renderRepoPage(el);
   const rows = repoRows(), shown = pageOf(rows, RS);
   const auto = REPOS.filter(r => r.merge === 'auto').length, managed = REPOS.filter(r => r.managed === 'yes').length;
@@ -239,7 +239,7 @@ function renderRepos() {
         <td class="act end">${shell.commands.rowActions('repo:' + r.path)}</td></tr>`)}</tbody></table>${shell.list.pager(rows.length, RS, 'repos')}`
       : html`<p class="empty">No repo matches ${text.q ? `“${text.q}”` : 'these filters'}. <button class="linkbtn" type="button" data-clear>Clear filters</button></p>`}
     ${researchPart()}
-    ${RS.cols === 'settings' ? html`<p class="note">Managed and Merge switch from a row's actions, each one sd-db repo verb on the hub. Floor and Copilot are read-only here: they change through the row's review declaration, drafted from its ${I('settings')} settings page. Required checks are the nightly protection reading; Python and Node are the versions the checkout pins.</p>` : ''}`);
+    ${RS.cols === 'settings' ? html`<p class="note">Managed and Merge switch from a row's actions, each one sd db repo verb on the hub. Floor and Copilot are read-only here: they change through the row's review declaration, drafted from its ${I('settings')} settings page. Required checks are the nightly protection reading; Python and Node are the versions the checkout pins.</p>` : ''}`);
 }
 // Refresh git state (sd:5614, sd:6697): the post writes nothing, but an answered post makes the next read wait for a new git reading (sd:4955).
 const refreshRepos = () => window.shell.post('/api/repos/refresh', {}).then(reread).then(() => 'Git state refreshed');
@@ -311,7 +311,7 @@ function proposeChannels(r, value) {
   const same = v => v && v.off ? {} : v;
   if (!r.chProblem && chSetting(r) && chCanon(same(value)) === chCanon(chSetting(r))) return withdraw('channels');
   const was = r.chProblem ? r.channels : chWords(chSetting(r));
-  addProposal({ key: 'channels', value, shown: chWords(value), before: r.channels, verb: 'channels', route: 'sd-db', icon: 'terminal',
+  addProposal({ key: 'channels', value, shown: chWords(value), before: r.channels, verb: 'channels', route: 'sddb', icon: 'terminal',
     title: `Publishing: ${was} → ${chWords(value)}`, cmd: `${SDDB} repo channels ${shq(r.path)} ${value === null ? 'none' : value.off ? 'off' : CH.filter(c => value[c]).map(c => shq(`${c}=${value[c].folder || ''}`)).join(' ')}`,
     // Undo writes the whole setting the page read back. A value the library refuses cannot be written back, and a row that
     // held only inbound keys cannot be: a set that names no channel keeps the new ones, and none would drop the feed.
@@ -327,7 +327,7 @@ function proposeAliases(r, text) {
   const labels = [...new Set(text.split(/[\s,]+/).filter(Boolean))].sort(), was = chAliases(r).join(',') || 'none';
   if (labels.join(',') === chAliases(r).join(',')) return withdraw('mail_aliases');
   if (!labels.length) { withdraw('mail_aliases', true); shell.toast('Not proposed: an alias field cannot be emptied alone. Clear setting removes the whole setting.'); return; }
-  addProposal({ key: 'mail_aliases', value: { email: { aliases: labels } }, shown: labels.join(','), before: r.channels, verb: 'channels', route: 'sd-db',
+  addProposal({ key: 'mail_aliases', value: { email: { aliases: labels } }, shown: labels.join(','), before: r.channels, verb: 'channels', route: 'sddb',
     icon: 'terminal', title: `Email aliases: ${was} → ${labels.join(',')}`, cmd: `${SDDB} repo channels ${shq(r.path)} ${shq(`email=${labels.join(',')}`)}`,
     back: r.channels === 'none' ? null : !r.chProblem && chAliases(r).length && !CH_RETIRED.some(c => chStored(r)?.[c]) ? chStored(r) : undefined,
     note: "Today shows these aliases' threads under this repo from its next read." });
@@ -341,12 +341,12 @@ function renderRepoPage(el) {
   put(el, html`
     <div class="crumb"><a class="btn quiet sm" href="?#view=repos">${I('chevron-left')}All repos</a><h2>${r.name}</h2>${url ? html`<a class="ext" href="${url}" target="_blank" rel="noopener">${r.slug}${I('arrow-up-right')}</a>` : ''}</div>
     <ul class="routes" aria-label="How edits land">
-      <li><span class="route">${I('terminal')}sd-db · local</span> saves the change on this machine</li>
-      <li><span class="route">${I('terminal')}sd-db declare · copy</span> rewrites the review rules when you press Write</li>
+      <li><span class="route">${I('terminal')}sd db · local</span> saves the change on this machine</li>
+      <li><span class="route">${I('terminal')}sd db declare · copy</span> rewrites the review rules when you press Write</li>
       <li><span class="route">${I('shield-check')}GitHub · API</span> shown here; change it on the classic Protection screen</li>
     </ul>
 
-    <section class="set" aria-labelledby="set-db"><header><h3 id="set-db">Repo settings <button class="help" type="button" aria-label="Help: Repo settings" data-help="<b>What the merge runner and the dashboard read for this repo.</b> A field with a control changes here. One without changes only when you register the repo again.">${I('circle-help')}</button></h3><span class="route">${I('terminal')}sd-db · local</span>
+    <section class="set" aria-labelledby="set-db"><header><h3 id="set-db">Repo settings <button class="help" type="button" aria-label="Help: Repo settings" data-help="<b>What the merge runner and the dashboard read for this repo.</b> A field with a control changes here. One without changes only when you register the repo again.">${I('circle-help')}</button></h3><span class="route">${I('terminal')}sd db · local</span>
       <p class="src">read ${hhmm(READ)} UTC</p></header>
       ${setRow('path', r.path, lock('primary key'))}
       ${setRow('remote', r.remote || html`<span class="no">none</span>`, lock('from the checkout'))}
@@ -367,12 +367,12 @@ function renderRepoPage(el) {
       ${setRow(html`Email aliases <button class="help" type="button" aria-label="Help: Email aliases" data-help="<b>The mail aliases this repo owns.</b> Today lists mail sent to them that waits on you. Names only: the addresses stay in the mail settings file.">${I('circle-help')}</button>`, chAliases(r).join(', ') || html`<span class="no">none</span>`,
         html`<input class="fld" type="text" data-set="mail_aliases" value="${chAliases(r).join(', ')}" placeholder="label, label" aria-label="Email aliases" autocomplete="off" spellcheck="false">`, html` data-key="mail_aliases"`)}
       ${setRow('Mode', r.mode || html`<span class="no">unset</span>`, lock('set when the repo is registered'))}
-      ${setRow('Checks', r.ci, lock('sd-db repo ci'))}
+      ${setRow('Checks', r.ci, lock('sd db repo ci'))}
       ${setRow('Writing pieces from', r.pieces, lock('changes only with a database update'))}
       ${setRow('registered', html`<time class="rel" datetime="${r.created}"></time> <span class="no">· updated</span> <time class="rel" datetime="${r.updated}"></time>`)}
     </section>
 
-    <section class="set" aria-labelledby="set-review"><header><h3 id="set-review">Review declaration <button class="help" type="button" aria-label="Help: review declaration" data-help="<b>How code review treats this repo:</b> which tiers and categories it runs, the severity that blocks a merge, and the Copilot choice. A value review would refuse is refused here too.">${I('circle-help')}</button></h3><span class="route">${I('terminal')}sd-db declare · copy</span>
+    <section class="set" aria-labelledby="set-review"><header><h3 id="set-review">Review declaration <button class="help" type="button" aria-label="Help: review declaration" data-help="<b>How code review treats this repo:</b> which tiers and categories it runs, the severity that blocks a merge, and the Copilot choice. A value review would refuse is refused here too.">${I('circle-help')}</button></h3><span class="route">${I('terminal')}sd db declare · copy</span>
       <p class="src">${rv.error && rv.declaration == null ? 'not read' : `read ${hhmm(READ)} UTC`}</p></header>
       ${rv.declaration == null && rv.error ? unknown('Not read', rv.error)
         : rv.declaration == null ? setRow('declaration', html`<span class="no">none</span><p class="why">The repo inherits the machine's review settings.</p>`, html`<button class="btn quiet sm" type="button" data-create-review>${I('plus')}Add declaration</button>`)
@@ -422,21 +422,21 @@ function propose(key, value) {
     const before = key === 'runner_merge' ? r.merge : r[key];
     if (value === before) return withdraw(key);
     const verb = key.replace('_', '-');
-    p = { key, value, before, verb, route: 'sd-db', icon: 'terminal', title: `${LABEL[key]}: ${before} → ${value}`, cmd: `${SDDB} repo ${verb} ${shq(r.path)} ${value}`,
+    p = { key, value, before, verb, route: 'sddb', icon: 'terminal', title: `${LABEL[key]}: ${before} → ${value}`, cmd: `${SDDB} repo ${verb} ${shq(r.path)} ${value}`,
       note: key === 'runner_merge' && value === 'manual' ? 'Changes to this repo will wait for you before they merge.' : key === 'runner_merge' ? 'A finished, reviewed change to this repo goes into the merge queue on its own.'
         : key === 'dependabot' ? `The daily Dependabot sweep ${value === 'yes' ? 'may merge' : 'skips'} this repo's bumps from its next run.`
         : key === 'issues_scope' ? (value === 'mine' ? 'Issue intake lists only issues assigned to you, mentioning you or asking your review.' : 'Issue intake lists every open outside issue no task carries.')
         : key === 'github_issues' ? (value === 'ask' ? "Agents may close and update issues on this repo's own remote, each write approved by you; its tasks offer File GitHub issue." : value === 'read' ? "Agents read this repo's issues and map each to an sd item; they write none." : 'Agents write no GitHub issues here; work stays in sd items.') : 'Writes one column; no new row.' };
   } else if (key === 'lane_host') {
     if (!value || value === r.lane) return withdraw(key);
-    p = { key, value, before: r.lane, verb: 'lane-host', route: 'sd-db', icon: 'terminal', title: `Merge machine: ${r.lane} → ${value}`,
+    p = { key, value, before: r.lane, verb: 'lane-host', route: 'sddb', icon: 'terminal', title: `Merge machine: ${r.lane} → ${value}`,
       cmd: `${SDDB} repo lane-host ${shq(r.path)} ${shq(value)}`,
       note: `Only ${value === 'hub' ? 'the hub' : value} merges this repo's changes; every other machine refuses and says how to move it back. Queued changes follow, since the queue lives on the hub.` };
   } else if (key === 'jira_project') {
     // sd:5103: a key or off; an empty field is off. repos.set_jira_project refuses a bad key when the change runs.
     const want = !value || value.toLowerCase() === 'off' ? 'off' : value.toUpperCase();
     if (want === r.jira_project) return withdraw(key);
-    p = { key, value: want, before: r.jira_project, verb: 'jira-project', route: 'sd-db', icon: 'terminal', title: `Jira project: ${r.jira_project} → ${want}`,
+    p = { key, value: want, before: r.jira_project, verb: 'jira-project', route: 'sddb', icon: 'terminal', title: `Jira project: ${r.jira_project} → ${want}`,
       cmd: `${SDDB} repo jira-project ${shq(r.path)} ${shq(want)}`,
       note: want === 'off' ? "This repo's tasks offer no File Jira issue." : `File Jira issue files this repo's tasks in Jira project ${want}, after a preview you confirm.` };
   } else if (key === 'severity_floor' || key === 'automatic_deep') {
@@ -455,7 +455,7 @@ function propose(key, value) {
 }
 // build (review, PR #50): a declaration change is made on the parsed object, checked to parse again, and shown as a line
 // diff of the two texts, so a proposal is always valid JSON. The shown text is JSON.stringify's two-space layout, the
-// layout the server sends; `after` is the compact text the sd-db line writes (sd:5159). null when it is not a JSON object.
+// layout the server sends; `after` is the compact text the sd db line writes (sd:5159). null when it is not a JSON object.
 // No declaration is the empty object, so the starter and a declaration cleared since the proposal draft on it (sd:5958).
 function reviewDiff(text, change) {
   let body;
@@ -479,7 +479,7 @@ function lineDiff(a, b) {
   while (j < m) out.push(['add', b[j++]]);
   return out;
 }
-const ROUTE = { 'sd-db': ['sd-db change', 'sd-db · local'], declare: ['declaration change', 'sd-db declare · local'] };
+const ROUTE = { sddb: ['sd db change', 'sd db · local'], declare: ['declaration change', 'sd db declare · local'] };
 // sd:5159 review: the row holds one review declaration, so each pending line for a repo carries every pending edit for it,
 // made on the reading in the order they were proposed. Running any one line, or all of them, leaves the same row.
 // sd:5958: `base` is the declaration `after` was drafted on, the `before` Write sends, so the two always come from one
@@ -590,7 +590,7 @@ function objects() {
   if (UPLOAD?.set_up) out.push({ id: 'upload:link', type: 'upload link', label: `${UPLOAD.prefix} upload link`, state: UPLOAD.link_state });
   return [...out, ...pending];
 }
-const registeredWhy = o => o.row.registered || 'register this repo first (sd-db repo add)';
+const registeredWhy = o => o.row.registered || 'register this repo first (sd db repo add)';
 // sd:5100: the repo's open pull requests as `sd shadow sync` last saw them, keyed by its lower-cased GitHub slug.
 const pullsOf = o => (o.row.slug && DOC?.pulls?.[o.row.slug.toLowerCase()]) || [];
 // sd:5109: the Deep review's settings as the document read them (management_screen's `deep` source).
@@ -602,11 +602,11 @@ const deepLine = () => (DOC?.deep ? html`<p class="why">Deep review settings: ${
 function registerCommands() {
   const C = shell.commands;
   C.register(
-    // Repo rows: the two sd-db verbs, each an Undo-able flip of one column. build: they post /api/repos/<verb>.
-    { id: 'repo.runner-merge', on: 'repo', label: 'Switch runner-merge', does: 'Switches automatic merging on or off; Undo switches it back.', key: 'm', icon: 'git-merge', risk: 'undo', bulk: true, primary: o => o.row.managed === 'yes', when: o => o.row.registered || 'register this repo first (sd-db repo add)',
+    // Repo rows: the two sd db verbs, each an Undo-able flip of one column. build: they post /api/repos/<verb>.
+    { id: 'repo.runner-merge', on: 'repo', label: 'Switch runner-merge', does: 'Switches automatic merging on or off; Undo switches it back.', key: 'm', icon: 'git-merge', risk: 'undo', bulk: true, primary: o => o.row.managed === 'yes', when: o => o.row.registered || 'register this repo first (sd db repo add)',
       cli: o => `${SDDB} repo runner-merge ${shq(o.path)} ${o.row.merge === 'auto' ? 'manual' : 'auto'}`, executes: true,
       run: o => flipRepo('runner-merge', o), undo: undoOf },
-    { id: 'repo.managed', on: 'repo', label: 'Switch managed', does: 'Switches whether the workflow manages this repo; Undo switches it back.', key: 'g', risk: 'undo', bulk: true, primary: o => o.row.managed !== 'yes', when: o => o.row.registered || 'register this repo first (sd-db repo add)',
+    { id: 'repo.managed', on: 'repo', label: 'Switch managed', does: 'Switches whether the workflow manages this repo; Undo switches it back.', key: 'g', risk: 'undo', bulk: true, primary: o => o.row.managed !== 'yes', when: o => o.row.registered || 'register this repo first (sd db repo add)',
       cli: o => o.row.managed === 'yes' ? `${SDDB} repo managed ${shq(o.path)} no` : `cd ${shq(o.path)} && sd fleet standard`, executes: true,
       run: o => o.row.managed === 'yes' ? flipRepo('managed', o) : sheet(() => standardRepo(o, true)), undo: undoOf },
     // sd:5610: the managed-repo standard, previewed by `sd fleet standard` and applied with the digest the sheet showed.
@@ -615,7 +615,7 @@ function registerCommands() {
       // previews: run() reads the plan and asks with it, so the shell's own confirm does not ask first.
       previews: true, run: o => sheet(() => standardRepo(o, o.row.managed !== 'yes')) },
     // sd:3075: Move lane needs a host, so it opens the repo's settings page, where the lane_host field proposes the move.
-    { id: 'repo.lane-host', on: 'repo', label: 'Move lane', does: 'Opens the repo\'s settings, where you pick its merge machine.', key: 'h', risk: 'safe', executes: false, when: o => o.row.registered || 'register this repo first (sd-db repo add)',
+    { id: 'repo.lane-host', on: 'repo', label: 'Move lane', does: 'Opens the repo\'s settings, where you pick its merge machine.', key: 'h', risk: 'safe', executes: false, when: o => o.row.registered || 'register this repo first (sd db repo add)',
       cli: o => `${SDDB} repo lane-host ${shq(o.path)} hub`,
       run: o => { location.href = `?repo=${encodeURIComponent(o.path)}#view=repos`; return `Move lane: ${o.label}'s settings page opens`; } },
     // sd:5888: Pull runs `git pull --ff-only` through /api/actions/run (run_actions.repo_pull). when() carries v1's refusals; the
@@ -650,14 +650,14 @@ function registerCommands() {
       cli: o => `sd-ship -C ${shq(o.path)} lane enqueue --item <n> --title <title> --body-file <body> --expected-head <head> --deliver`,
       // previews: run() reads the preview and asks with it, so the shell's own confirm does not ask first.
       previews: true, run: o => landRepo(o) },
-    { id: 'sddb.run', on: 'sd-db change', label: 'Run', does: 'Saves this setting change; Undo puts the old value back.', key: 'u', icon: 'play', risk: 'undo', primary: () => true, cli: o => o.cmd, executes: true,
+    { id: 'sddb.run', on: 'sd db change', label: 'Run', does: 'Saves this setting change; Undo puts the old value back.', key: 'u', icon: 'play', risk: 'undo', primary: () => true, cli: o => o.cmd, executes: true,
       run: o => { dropProposal(o);
         // sd:3465: a channels write answers the render remedy, and its Undo writes the setting back (`back`) over the row the
         // write answered (sd:4632): the library keeps an inbound key the form never posts, so that row is not the posted value.
         const undo = o.verb !== 'channels' ? () => setRepo(o.verb, o.repo, o.before, o.value) : o.back !== undefined ? v => setRepo(o.verb, o.repo, o.back, v?.value) : null;
         return landing(setRepo(o.verb, o.repo, o.value, o.before), v => `Ran locally · ${o.title}${v?.remedy ? ` · ${v.remedy}` : ''}`, undo); },
       undo: undoOf },
-    // sd:5887: Write does what the sd-db repo declare line does, through /api/actions/run (run_actions.declaration_write): the
+    // sd:5887: Write does what the sd db repo declare line does, through /api/actions/run (run_actions.declaration_write): the
     // server refuses a row that changed since this reading, checks the value with the pack's own validator, and writes the
     // row. Undo writes the reading back, or removes a declaration the row did not have.
     // sd:5958: `before` is `base`, the declaration restateDeclaration drafted `after` on, never another reading; a refused
@@ -669,7 +669,7 @@ function registerCommands() {
         return landing(declare(o.repo, JSON.parse(after), before).then(v => { dropProposal(o); return v; }), () => `Written · ${o.title}`,
           () => declare(o.repo, before.trim() ? JSON.parse(before) : null, after)); },
       undo: undoOf },
-    ...Object.values(ROUTE).map(([type]) => ({ id: `${type.split(' ')[0].toLowerCase().replace('-', '')}.withdraw`, on: type, label: 'Withdraw', does: 'Drops this proposal from the list; nothing was run.', risk: 'safe', executes: false,
+    ...Object.values(ROUTE).map(([type]) => ({ id: `${type.split(' ').slice(0, -1).join('').toLowerCase()}.withdraw`, on: type, label: 'Withdraw', does: 'Drops this proposal from the list; nothing was run.', risk: 'safe', executes: false,
       run: o => { withdraw(o.key, true); return `Proposal withdrawn · ${o.title}`; } })),
     { id: 'wt.prune', on: 'worktrees', label: 'Prune', does: 'Removes records of worktrees whose folders are gone; this cannot be undone.', key: 'p', risk: 'confirm', primary: () => true, when: () => 'no dashboard route: run the CLI line', cli: () => 'sd sessions prune --abandoned',
       consequence: o => `Removes ${o.n} worktree registrations whose directories are gone. Branches and files stay.` },
@@ -707,7 +707,7 @@ async function refreshSatellites() { const got = await window.shell.post('/api/s
 async function regenerateUpload() { const got = await window.shell.post('/api/shared-upload/regenerate', {}); await reread(); return got; }
 // Land (sd:5104): no git state, an unread tree or nothing new is the off reason; the server reads the tree again anyway.
 const landWhy = o => { const g = o.row.git;
-  if (!o.row.registered) return 'register this repo first (sd-db repo add)';
+  if (!o.row.registered) return 'register this repo first (sd db repo add)';
   if (!g) return 'git state was not read, so nothing says what would land';
   if (g.error || g.dirty == null) return "the tree's state was not fully read";
   return g.dirty || g.ahead ? true : 'nothing to land: no uncommitted change and no unpushed commit'; };
@@ -950,7 +950,7 @@ function selectRow(id, open) {
       <dl><dt>Path</dt><dd>${r.path}</dd><dt>Owner</dt><dd>${r.owner}</dd><dt>Managed</dt><dd>${r.managed}</dd><dt>Lane merge</dt><dd>${r.merge}</dd></dl>
       ${r.registered ? html`<p><a class="btn quiet" href="?repo=${encodeURIComponent(r.path)}#view=repos">${I('settings')} Open settings</a></p>
       <p class="why">The settings page shows the repo's settings, review rules and GitHub protection.</p>`
-        : html`<p class="why">This checkout is not registered, so it has no settings page. Register it from the terminal: <code>sd-db repo add ${r.path}</code>.</p>`}${git}${act}
+        : html`<p class="why">This checkout is not registered, so it has no settings page. Register it from the terminal: <code>sd db repo add ${r.path}</code>.</p>`}${git}${act}
       ${window.commands.reviewPane('repo', r.path)}${window.commands.reviewPane('change', r.path, 'Adversarial review: PR')}${window.commands.reviewPane('deep', r.path, 'Deep review')}${r.registered ? deepLine() : ''}`;
   } else if (kind === 'cs') {
     const r = (CLAUDE?.sessions || []).find(x => x.id === key); if (!r) return;

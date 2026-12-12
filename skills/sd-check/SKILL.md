@@ -53,7 +53,7 @@ correct, not a gap. `--only lint` still runs one on demand.
 A repository may declare a docs-only scope on its repo row:
 
 ```sh
-sd-db repo declare PATH check_scope '{"schema_version": 1, "docs_paths": ["docs/**", "*.md"], "docs_command": ["make", "docs-check"]}'
+sd db repo declare PATH check_scope '{"schema_version": 1, "docs_paths": ["docs/**", "*.md"], "docs_command": ["make", "docs-check"]}'
 ```
 
 With `--base REF`, when every path changed since the merge base matches a `docs_paths` glob, only `docs_command` runs.
@@ -94,13 +94,13 @@ A repository whose check reads no commit history may key its gate receipts by tr
 {"schema_version": 1, "key": "tree", "reason": "the check reads no commit message, range or tag"}
 ```
 
-Declare it as `sd-db repo declare PATH gate_reuse '<json>'`; the gate reads the repo row.
+Declare it as `sd db repo declare PATH gate_reuse '<json>'`; the gate reads the repo row.
 A database that does not answer fails the gate unrun: an unknown key neither reuses nor records.
 A new head with the same tree, and a merge base with the base branch of the same tree, then reuses the earlier pass.
 The merge base binds by its tree, not its commit, so a predicted landing and the real one match.
 That covers an empty commit, a reworded message, or a rebase that changed nothing.
 Without the declaration a new head runs again, since a commit-message lint can pass at one head and fail at the next.
-A run with no base branch or another `key` keeps the head key; `sd-db repo declare` refuses a declaration that does not parse.
+A run with no base branch or another `key` keeps the head key; `sd db repo declare` refuses a declaration that does not parse.
 A tree-keyed receipt stands for 6 hours (`TREE_REUSE_WINDOW_SECONDS`); a head-keyed one stays at 30 minutes.
 An optional `"tool": "tree"` is for the pack gating itself; the gate ignores it in any other repository.
 

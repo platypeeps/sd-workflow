@@ -2,7 +2,7 @@
 
 The `policy` declaration on the repo row (sd:5109) says whose rules a repository follows:
 
-    sd-db repo declare PATH policy "$(cat <config>/policy/<org>.json)"
+    sd db repo declare PATH policy "$(cat <config>/policy/<org>.json)"
 
 No declaration reads as `mode: managed` with today's defaults (`DEFAULTS`), so a repository without one changes
 nothing. An org or external repository never takes `auto` for `commit`, `push`, `pr`, `merge` or `issues` (note #34749):
@@ -24,7 +24,7 @@ from typing import Any, TypeGuard
 MODES = ("managed", "org", "external")
 ACTS = ("commit", "push", "pr")
 ACT_VALUES = ("ask", "auto")
-#: `merge`: whether the runner merges without asking, the row setting `sd-db repo runner-merge` writes (pack sd:7366);
+#: `merge`: whether the runner merges without asking, the row setting `sd db repo runner-merge` writes (pack sd:7366);
 #: a fourth act, `ask` when absent in every mode.
 MERGE = "merge"
 MERGE_METHODS = ("rebase", "squash", "merge")
@@ -45,7 +45,7 @@ TRAILER = re.compile(r"^(?P<key>[A-Za-z][A-Za-z0-9-]*): (?P<value>\S.*)$")
 ATTRIBUTION = re.compile(r"(?i)^(\W*co-authored-by:|\W*generated-with\s*:|\s*generated[ -]with\s*\["
                          r"|\s*[^\w\s]+\s*generated[ -]with\b)")
 #: `ci`: the provider `sd-ship merge` waits on, its base URL and the job path; `{pr}` in the job is the PR number.
-#: `github` (absent too) and `local` are the row setting `sd-db repo ci` writes (pack sd:7366); `jenkins` needs both.
+#: `github` (absent too) and `local` are the row setting `sd db repo ci` writes (pack sd:7366); `jenkins` needs both.
 CI_FIELDS = ("provider", "url", "job")
 CI_PROVIDERS = ("github", "local", "jenkins")
 #: `test`: run `setup` before the checks and `teardown` after them; each name in `env` must be set.
@@ -401,7 +401,7 @@ def summary(value: dict | None) -> str:
         parts += [f"title<={convention['title_max']}", f"lines<={convention['line_max']}"]
     if value.get("links"):  # the repositories work here may also change (sd:6883)
         parts.append("links=" + "|".join(value["links"]))
-    return "Repository policy (sd-db repo declare . policy): " + ", ".join(parts)
+    return "Repository policy (sd db repo declare . policy): " + ", ".join(parts)
 
 
 #: The review states that settle a reviewer's say; a COMMENTED review leaves an earlier one standing.

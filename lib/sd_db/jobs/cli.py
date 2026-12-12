@@ -1,4 +1,4 @@
-"""`sd-db`'s Python half: the schema verbs, the repositories, the migrations.
+"""`sd db`'s Python half: the schema verbs, the repositories, the migrations.
 
 The shell script is the entrypoint the repository's convention asks for; it
 resolves the folder and hands the verb here. Everything that needs to know
@@ -106,12 +106,12 @@ def command_migrate(_argv: list[str]) -> int:
 def command_status(argv: list[str]) -> int:
     """`status [PATH]`: the store at PATH, a copy say, or this home's (pack sd:12175)."""
     if len(argv) > 1 or (argv and argv[0].startswith("-")):
-        print("usage: sd-db status [PATH]", file=sys.stderr)
+        print("usage: sd db status [PATH]", file=sys.stderr)
         return 1
     home = _home()
     path = Path(argv[0]) if argv else default_path(home)
     if not path.exists():
-        print(f"sd-db: no database at {path}; run `bin/sd-db init`")
+        print(f"sd-db: no database at {path}; run `bin/sd db init`")
         return 1
     # Read-only, so a database awaiting a migration still answers.
     connection = connect(path, write=False)
@@ -359,7 +359,7 @@ def command_documents(argv: list[str]) -> int:
     if plan is None:
         again = " ".join(f"--book {item}" for item in dict.fromkeys(books))
         print(f"sd-db: records documents: dry run, nothing moved. {summary}")
-        print(f"sd-db: apply with: sd-db records documents {again + ' ' if again else ''}--apply {found.digest}")
+        print(f"sd-db: apply with: sd db records documents {again + ' ' if again else ''}--apply {found.digest}")
     else:
         print(f"sd-db: records documents: moved {len(found.moves)} row(s). {summary}")
     return 0
@@ -657,7 +657,7 @@ def _open_for_write() -> sqlite3.Connection:
     home = _home()
     path = default_path(home)
     if not path.exists():
-        raise SdDbError(f"no database at {path}; run `bin/sd-db init`")
+        raise SdDbError(f"no database at {path}; run `bin/sd db init`")
     return connect(path)
 
 
@@ -666,7 +666,7 @@ def _open_for_read() -> sqlite3.Connection:
     home = _home()
     path = default_path(home)
     if not path.exists():
-        raise SdDbError(f"no database at {path}; run `bin/sd-db init`")
+        raise SdDbError(f"no database at {path}; run `bin/sd db init`")
     return connect(path, write=False)
 
 
@@ -712,7 +712,7 @@ def command_repo(argv: list[str]) -> int:
     dashboard files a sanitized issue in, or `off`. `list` does not show it,
     so no reader that counts fields moves. `declare` prints or sets
     `repo.declarations` (sd:5109), the objects the pack's readers once read
-    from `.github/sd-<kind>.json`; `bin/sd-db` checks a kind's object with its
+    from `.github/sd-<kind>.json`; `bin/sd db` checks a kind's object with its
     reader before this writes it. `freeze` prints, sets or lifts the
     repository's freeze window (sd:6879), a `freeze` state row keyed by its
     GitHub `owner/name`: the lane claims nothing and `sd-ship merge` refuses
@@ -843,7 +843,7 @@ def command_repo(argv: list[str]) -> int:
             return 1
         rows = registered(connection)
         if not rows:
-            print("sd-db: the `repo` table is empty; run `bin/sd-db repo seed`")
+            print("sd-db: the `repo` table is empty; run `bin/sd db repo seed`")
             return 1
         if rest:
             rows = [row for row in rows if row["managed"]]
@@ -941,7 +941,7 @@ def _repo_channels(connection, rest: list[str]) -> int:
         # holds (a bare name resolves against the cwd) is an error, not `none`.
         if row_for(connection, Path(path).expanduser().resolve()) is None:
             print(f"sd-db: {path} is not a registered repository; give its checkout path "
-                  f"(`sd-db repo list`)", file=sys.stderr)
+                  f"(`sd db repo list`)", file=sys.stderr)
             return 1
         print(channels.dumps(repo_channels(connection, path)))
         return 0
@@ -987,7 +987,7 @@ def owner_setting(login: str) -> str:
 def _owner_declare(connection, rest: list[str]) -> int:
     """`repo declare owner:LOGIN [policy [JSON|off]]`: print, set or clear the owner's preset row (sd:11412).
 
-    `bin/sd-db` checks the object with the policy reader before this writes it; the row is one setting.
+    `bin/sd db` checks the object with the policy reader before this writes it; the row is one setting.
     """
     from ..writes import read_settings, set_setting
 
@@ -1146,7 +1146,7 @@ def _remove_options(kind: str, argv: list[str]) -> dict:
     command. Nothing falls back to `getpass.getuser()` for `who` (note 1846,
     Q9). `--apply` needs `--if-fingerprint`.
     """
-    verb = f"bin/sd-db {kind} remove"
+    verb = f"bin/sd db {kind} remove"
     options = {"--with-items": False, "--apply": False}
     target = None
     rest = list(argv)
@@ -1192,7 +1192,7 @@ def _remove_options(kind: str, argv: list[str]) -> dict:
 
 
 def _apply_command(kind: str, target, options: dict, fingerprint: str) -> str:
-    words = ["bin/sd-db", kind, "remove", str(target)]
+    words = ["bin/sd", "db", kind, "remove", str(target)]
     if options["with_items"]:
         words.append("--with-items")
     words += ["--who", options["who"], "--reason", options["reason"], "--apply", "--if-fingerprint", fingerprint]
@@ -1265,7 +1265,7 @@ def _print_apply(result: dict) -> int:
 def _remove(kind: str, argv: list[str]) -> int:
     """Both verbs: the options, G4, the preview, and with `--apply` the apply under `signal_stop`."""
     options = _remove_options(kind, argv)
-    program = f"bin/sd-db {kind} remove"
+    program = f"bin/sd db {kind} remove"
     principal = getpass.getuser()
     session = os.environ.get("SD_SESSION")
     removal.check_actor(who=options["who"], reason=options["reason"], session=session, principal=principal,

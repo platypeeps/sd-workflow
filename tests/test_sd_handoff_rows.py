@@ -449,7 +449,7 @@ class TheHookStaysSilent(unittest.TestCase):
         self.addCleanup(setattr, sd_lib, "repo_declaration", original)
         sd_lib.repo_declaration = lambda root, kind: {"mode": "org", "issues": "read", "review": {"human": 1}}
         self.assertEqual(restore.policy_lines("/nowhere"),
-                         ["Repository policy (sd-db repo declare . policy): mode=org, commit=ask, push=ask, pr=ask, "
+                         ["Repository policy (sd db repo declare . policy): mode=org, commit=ask, push=ask, pr=ask, "
                           "merge=squash, issues=read, review=human(1)"])
         sd_lib.repo_declaration = lambda root, kind: None
         self.assertEqual(restore.policy_lines("/nowhere"), [])

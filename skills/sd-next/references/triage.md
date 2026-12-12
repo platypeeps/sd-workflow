@@ -34,7 +34,7 @@ Budget: about 45 minutes. Follow `references/decide-ask-record.md` to decide, as
      Each write moves the revision: take `--if-revision` from the `revision:` line the last write printed.
      In a repository step 0 holds, set nothing ready until step 4's answers: auto-pickup takes a ready item without that hold.
      A build can finish it when it has a concrete acceptance check, a runnable kind (code or docs in a repository, not a chore or an outside party's step), no open question and no new spend,
-     and its repository runs on this machine's lanes, is not paused by the operator, and its `runner_merge` is not `manual` (`sd-db repo list`).
+     and its repository runs on this machine's lanes, is not paused by the operator, and its `runner_merge` is not `manual` (`sd db repo list`).
      One that lacks only the acceptance check: draft one from its title, its notes and the code it names, a falsifiable test a builder can write fail-first,
      record it with `sd task note N $'Check: <the check>\nReason: <reason>' --kind decision` as a routine ruling for the report's veto table, then set it ready.
      The note moves the item's revision: take `--if-revision` from the `revision:` line the note write prints, not the earlier read.

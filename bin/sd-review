@@ -43,7 +43,7 @@ import sd_route  # noqa: E402
 SETUP_GITHUB_SEAM = "load_policy; consumed by bin/sd_setup_github.py"
 
 #: Where the routing policy lives: the repository row (sd:5109), named in every message about it.
-POLICY_SOURCE = "the review declaration (`sd-db repo declare PATH review`)"
+POLICY_SOURCE = "the review declaration (`sd db repo declare PATH review`)"
 SCOPES = ("worktree", "branch", "pr", "planning")
 SEVERITIES = ("high", "medium", "low", "unspecified")
 BLOCKING_ORDER = {"high": 3, "medium": 2, "low": 1, "unspecified": 0}

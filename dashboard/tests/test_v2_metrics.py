@@ -2841,7 +2841,7 @@ press('30d', 'off'); press('7d'); await flush(); R.back = ELS['months-block'].hi
         self.assertIn("No lane entry ended since 2026-04-01.", r["ci"])
         self.assertIn('data-cell="ci" data-ev="ci" data-view="flow" data-state="unknown"', r["lamps"])
         self.assertIn("<h2>2026-04 · no rows</h2>", r["empty"])
-        self.assertIn("<code>sd-db usage --month 2026-07</code>", r["july"])
+        self.assertIn("<code>sd db usage --month 2026-07</code>", r["july"])
         self.assertIn("<dt>plan</dt><dd>window, not dollars</dd><dt>No bill</dt><dd>$2.00</dd>", r["july"])
         self.assertEqual(out["toasts"], [["off", False]], "a range that is off says why and reads nothing")
 
