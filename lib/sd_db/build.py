@@ -54,7 +54,7 @@ from .runner import (
 )
 from .schema import renames
 from .ship import this_host
-from .workflow import item_area, item_blocked_by, item_urgent
+from .workflow import item_area, item_blocked_by, item_hotfix, item_urgent
 from .writes import (
     UNBUILT,
     UNCHECKED,
@@ -3382,8 +3382,9 @@ def claim(connection, *, owner: str, load: float | None, load_cap: float | None,
         queued = [row for row in queued if connection.execute(
             "SELECT status FROM build WHERE id = ?", (row["id"],)).fetchone()[0] == "queued"]
         # A fresh item that touches what a bundle in the lane changes waits for that merge (sd:11408).
+        passing: dict[str, tuple[int, Any]] = {}
         held_back = lane_holds(connection, [row for row in queued if row["parent"] is None and not row["run_count"]
-                                            and not _rides(connection, row)])
+                                            and not _rides(connection, row)], passing)
         for row in queued:
             if row["id"] in held_back:
                 note_once(connection, row["item"], held_back[row["id"]])
@@ -3393,7 +3394,7 @@ def claim(connection, *, owner: str, load: float | None, load_cap: float | None,
                      and not _rides(connection, row)), None)
         if best is None:
             return None
-        repo = best["repo"]
+        repo, past = best["repo"], None
         others = [row for row in queued if row["repo"] == repo and row["id"] != best["id"]]
         if best["parent"] is None and not best["run_count"]:
             # A fresh urgent lead takes its own area's later items; an ordinary one leaves them and urgent items to
@@ -3405,7 +3406,9 @@ def claim(connection, *, owner: str, load: float | None, load_cap: float | None,
                              _riding(connection, repo))
             others = [row for row in others if _rides(connection, row) or (
                 row["id"] in slot and slot[row["id"]] == slot[best["id"]])]
-        bundle, plan = _bundle(connection, [best, *others])
+            # The ordinary bundle a P1 leads past a lane hold takes only its own rides (sd:13585).
+            past = passing[repo][1] if repo in passing and slot[best["id"]] is None else None
+        bundle, plan = _bundle(connection, [best, *others], past)
         # A dependency reopened since the press holds the build: dispatch's start reads it too (pack sd:9570).
         # So does a design member whose ruling was taken back since its Retry: a bundle that ran before claims
         # whole (`_bundle`), so it holds as one a dependency holds (class pass of sd:10096).
@@ -3530,6 +3533,21 @@ def names_path(text: str, path: str) -> bool:
     return re.search(rf"(?:(?<![\w./-])|(?<=(?<![\w.])\./)){re.escape(path)}(?![\w/-]|\.\w)", text) is not None
 
 
+#: A body's `Files:` or `Check:` section, to its paragraph's end or the next `Label:` sentence: the only text
+#: `lane_holds` reads a path from. Prose elsewhere cites history or an example, and a hold by it kept a P1
+#: hotfix waiting four days (sd:13585, operator ruling note #124959).
+#: A section ends at a blank line, a heading, or a `Label:` -- up to three words, bold or not -- that starts a
+#: line or follows a sentence's end; a bullet does not end it, so `- Makefile: x` stays a cited line.
+LABEL = r"\**[A-Z][\w-]*(?:[ \t][\w-]+){0,2}\**:\**(?=\s|\Z)"
+CITED = re.compile(rf"(?<![\w-])(?:Files|Check):(.*?)(?=\n[ \t]*\n|\n[ \t]*#|\n[ \t]*{LABEL}"
+                   rf"|(?<=[.;!?])[ \t]+{LABEL}|\Z)", re.S)
+
+
+def cited_text(body: str) -> str:
+    """The text of `body`'s `Files:` and `Check:` sections (`CITED`), one per line; "" when it has none."""
+    return "\n".join(match.group(1) for match in CITED.finditer(body or ""))
+
+
 #: Pending entries a repository's lane may hold before its fresh builds wait (sd:13237): a build that starts
 #: behind a longer queue goes stale there before its turn.
 LANE_PENDING_CAP = 6
@@ -3565,17 +3583,17 @@ def crowded_lane(connection, repo: str) -> str:
             f"once the lane drains to {LANE_PENDING_CAP} (sd:13237)")
 
 
-def lane_holds(connection, rows: list) -> dict[int, str]:
+def lane_holds(connection, rows: list, passing: dict | None = None) -> dict[int, str]:
     """Which fresh queued `rows` wait for a bundle of their repository in the lane, each with why (sd:11408).
 
     A bundle in the lane frees the repository's slot (sd:8277), so the next bundle branches from a main
-    without it and conflicts at prepare when both touch one file. A row waits when its item's title or body
-    names a path that bundle's branch changes (`git diff --name-only origin/<base>...<branch>`, the row's
-    `policy.base` or main, sd:12894), or its area
-    is a member's. A branch git cannot read holds nothing: a merged and deleted branch reads so too, and a
+    without it and conflicts at prepare when both touch one file. A row waits when its item's body's `Files:`
+    or `Check:` section (`cited_text`, sd:13585) names a path that bundle's branch changes (`git diff
+    --name-only origin/<base>...<branch>`, the row's `policy.base` or main, sd:12894), or its area is a member's. A branch git cannot read holds nothing: a merged and deleted branch reads so too, and a
     wrong hold stalls the repository, where a missed one costs one conflict rebuild.
 
-    A non-urgent row also waits while its repository's lane holds more than `LANE_PENDING_CAP` pending
+    An urgent item never waits (sd:9700); the first P1 or hotfix item a hold meets passes with its area
+    (`passed`, sd:13585). A non-urgent row also waits while its repository's lane holds more than `LANE_PENDING_CAP` pending
     entries (`crowded_lane`, sd:13237).
 
     Only a run at `enqueued` holds: an unmanaged repository's draft pull request sits there too
@@ -3592,9 +3610,13 @@ def lane_holds(connection, rows: list) -> dict[int, str]:
     pulls: dict[str, list[tuple[int, str]]] = {}
     entries = None
     crowds: dict[str, str] = {}
+    firsts: dict[int, Any] = {}
     for row in rows:
         if "lead_fields" in row.keys() and _leads_beside(row):
             continue  # an urgent item never waits, the machine cap aside (sd:9700)
+        item = connection.execute("SELECT priority, fields FROM item WHERE id = ?", (row["item"],)).fetchone()
+        if item is not None and (item["priority"] == 1 or item_hotfix(item)):
+            firsts[row["id"]] = item  # passes below, as `passed` says (sd:13585)
         repo = row["repo"]
         if repo not in crowds:
             crowds[repo] = crowded_lane(connection, repo)
@@ -3647,8 +3669,7 @@ def lane_holds(connection, rows: list) -> dict[int, str]:
                                     areas | {(member, "") for member in members}, head or "none recorded"))
         if not lanes[repo]:
             continue
-        title, body = item_text(connection, row["item"])
-        text = f"{title}\n{body}"
+        text = cited_text(item_text(connection, row["item"])[1])  # never the title or prose (sd:13585)
         area = item_area(row)
         for branch_name, changed, areas, head in lanes[repo]:
             if changed is None:
@@ -3665,7 +3686,45 @@ def lane_holds(connection, rows: list) -> dict[int, str]:
                 held[row["id"]] = (f"Build waits on bundle {branch_name} in the lane: {why}; it joins the next "
                                    f"bundle after that merges (sd:11408)")
                 break
+    leads = passed(connection, rows, held, firsts)
+    if passing is not None:
+        passing.update(leads)  # the claim asks it of each ride, which is no row here (`takes_ride`)
     return held
+
+
+def takes_ride(connection, lead, bundle: list, ride) -> bool:
+    """Whether the bundle of code rows `bundle`, led past a lane hold by the P1 item row `lead`, takes the fresh
+    design row `ride`: one of the P1's area, or one the bundle waits on (`_needed`), as a mechanism lead takes
+    its rides (`_bundle`). Every other ride joins the next bundle (last review of build/sd-3574). `bundle` is
+    the code rows the plan took, never one it left out, whose design would ride without it (ruling round)."""
+    return kin(lead, ride) or ride["item"] in _needed(connection, [row["item"] for row in bundle])
+
+
+def passed(connection, rows: list, held: dict[int, str], firsts: dict) -> dict[str, tuple[int, Any]]:
+    """`held` with each repository's first held P1 or hotfix row (`firsts`, its item row by row id) let pass,
+    and every other unheld row of that repository waiting unless it is of the passed item's area: the passed
+    row leads an ordinary bundle, which takes only a P1's own area (sd:9700, review of build/sd-3574). A
+    repository where no hold met a P1 is left as it was. An urgent row builds beside, apart, so it never waits;
+    a design row joins no code bundle here (a ride is the claim's, `takes_ride`), so none waits either; a held
+    P1 of the passed area passes with it. Returns each such repository's passed item, id and row."""
+    leads: dict[str, tuple[int, Any]] = {}
+    for row in rows:
+        if row["id"] in firsts and row["id"] in held and row["repo"] not in leads:
+            leads[row["repo"]] = (row["item"], firsts[row["id"]])
+            del held[row["id"]]
+    for row in rows:
+        found = leads.get(row["repo"])
+        if found is None or row["item"] == found[0] or ("lead_fields" in row.keys() and _leads_beside(row)):
+            continue
+        if row["id"] in held:
+            if row["id"] in firsts and kin(found[1], firsts[row["id"]]):
+                del held[row["id"]]
+            continue
+        item = connection.execute("SELECT fields FROM item WHERE id = ?", (row["item"],)).fetchone()
+        if (item is None or not kin(found[1], item)) and work_kind(connection, row["item"]) != DESIGN_KIND:
+            held[row["id"]] = (f"Build waits: P1 sd:{found[0]} builds past the lane hold and takes only its own "
+                               f"area's items; it joins the next bundle (sd:13585)")
+    return leads
 
 
 def _lane_branches(connection, repo: str, lanes: dict, listed: set) -> list[tuple[str, str, list[int]]]:
@@ -3772,12 +3831,13 @@ def queued_fresh(connection, repo: str) -> list[dict]:
         (SCOPE, repo))]
 
 
-def _bundle(connection, rows: list) -> tuple[list, list[tuple[int, bool, str]]]:
+def _bundle(connection, rows: list, past=None) -> tuple[list, list[tuple[int, bool, str]]]:
     """The queued rows of one repository a claim takes, best first, and the plan that sized it (`bundle_plan`).
 
     A bundle that ran before claims alone, its old lead first, so its run
     gets the lead's branch and worktree back (pack sd:6020), with no plan;
-    fresh rows bundle with fresh rows only, as many as `bundled` takes.
+    fresh rows bundle with fresh rows only, as many as `bundled` takes. `past`, the P1 item row that leads a
+    fresh bundle past a lane hold, limits its rides (`takes_ride`).
     """
     best = rows[0]
     group = best["parent"] or (best["id"] if best["run_count"] else None)
@@ -3799,6 +3859,10 @@ def _bundle(connection, rows: list) -> tuple[list, list[tuple[int, bool, str]]]:
             # A mechanism lead builds alone (sd:11508): only the designs it waits on join it, directly or through
             # other open items, as every dependency reader follows them (`_needed`): a design of its design too.
             rides &= _needed(connection, [code[0]["item"]])
+        if past is not None:  # led past a lane hold by the P1 item row `past`: only its own rides (sd:13585)
+            joined = [row for row in code if row["id"] in taken]
+            rides = {row["item"] for row in fresh if row["item"] in rides
+                     and takes_ride(connection, past, joined, row)}
         return [row for row in fresh if row["id"] in taken or row["item"] in rides], plan
     return sorted((row for row in rows if group in (row["id"], row["parent"])),
                   key=lambda row: row["id"] != group), []
