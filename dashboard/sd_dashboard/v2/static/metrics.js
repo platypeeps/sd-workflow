@@ -19,7 +19,7 @@
 // sd:5881: an old address of the Skills view opens Skills' Usage view, keeping its query (?row=).
 {
   // sd:11196: the six panels became four groups; an old view's address opens the group that holds it.
-  const moved = { skills: '/skills#view=usage', providers: '#view=spend', ci: '#view=flow', times: '#view=flow',
+  const moved = { skills: '/intake#view=usage', providers: '#view=spend', ci: '#view=flow', times: '#view=flow',
     phases: '#view=flow', age: '#view=flow' }[(/^#view=([a-z]+)$/.exec(location.hash) || [])[1]];
   if (moved) location.replace(moved.replace('#', `${location.search}#`));
 }

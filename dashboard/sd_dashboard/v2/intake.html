@@ -1,12 +1,12 @@
 <!doctype html>
 <!--
-  Skills (sd:2123), at /skills. Built from the design source's products/system/designs/pages/skills.html, skills.js and
+  Intake (sd:2123; Skills at /skills until sd:13303), at /intake. Built from the design source's products/system/designs/pages/skills.html, skills.js and
   skills.css at 2729265, with design.md and commands.md.
   Data: /api/skills (skills_screen.document: the catalog skills_catalog.catalog reads from the command pack, each skill's
   use in the last three Monday-start weeks from skill_use, and the use records no catalog skill explains), read when the
   page opens. Try, Review, Promote and Demote ask first and post the routes the old screen posts:
   POST /api/skills/<name>/try, /review, /promote and /demote. Re-import and Evaluate post /api/skills/intake (sd:3992),
-  which runs sd skill intake; Approve asks first. The Intake view (system sd:5478) reads /api/skills/intake/repos, the
+  which runs sd skill intake; Approve asks first. The Sources view (system sd:5478) reads /api/skills/intake/repos, the
   repositories sd skill intake --tracked lists, and posts /api/skills/intake/tracking for Track, Refresh and Remove; a
   refresh lists each skill's intake report and installs nothing. The Usage view (sd:5881, Metrics' Skills view until
   then) reads /api/skills/usage the first time it shows (skills-usage.js). Run, Schedule, Adopt and Scan are copy only. Nothing here
@@ -16,7 +16,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Skills · system</title>
+<title>Intake · system</title>
 <link rel="stylesheet" href="/ui/fonts.css">
 <link rel="stylesheet" href="/ui/tokens.css">
 <script src="/ui/theme.js"></script>
@@ -24,15 +24,15 @@
 <script src="/ui/annunciator-strip.js"></script>
 <link rel="stylesheet" href="/ui/shell.css">
 <link rel="stylesheet" href="/ui/annunciator-strip.css">
-<link rel="stylesheet" href="/ui/skills.css">
+<link rel="stylesheet" href="/ui/intake.css">
 </head>
-<body data-page="Skills" data-scope="pack">
+<body data-page="Intake" data-scope="pack">
 <script src="/ui/icons.js"></script>
 <div class="shell">
   <main id="main">
     <header class="head">
       <div>
-        <h1>Skills</h1>
+        <h1>Intake</h1>
         <p id="sub">Reading the sd pack catalog…</p>
       </div>
     </header>
@@ -98,6 +98,18 @@
       <p class="foot-note" id="intake-foot"></p>
     </section>
 
+    <section id="view-watched" aria-labelledby="watched-h">
+      <div class="sec-head">
+        <h2 id="watched-h">Watched repositories <button class="help" type="button" aria-label="Help: Watched repositories" data-help="<b>One row per watched repository.</b> A watched repository installs nothing. Its refresh lists the commits, tags and changed docs since its pin; its item holds the notes about it. Track one with sd skill intake --track URL --kind watch.">
+          <svg class="i" aria-hidden="true"><use href="#i-circle-help"/></svg></button></h2>
+      </div>
+      <table class="ledger" aria-labelledby="watched-h">
+        <thead><tr><th scope="col">Repository</th><th scope="col">Pin</th><th scope="col">Item</th><th scope="col">Last refresh</th></tr></thead>
+        <tbody id="watched-rows"></tbody>
+      </table>
+      <p class="foot-note">Track with <code>sd skill intake --track URL --kind watch</code>; refresh with <code>sd skill intake --refresh URL</code>.</p>
+    </section>
+
     <section id="view-usage" class="usage" aria-labelledby="usage-h">
       <div class="sec-head">
         <h2 id="usage-h">Skill use <button class="help" type="button" aria-label="Help: Skill use" data-help="<b>Skill use over four Monday-start weeks.</b> All skills per week, this week first, and this week's ten most used; a skill opens its catalog row.">
@@ -122,7 +134,7 @@
 <script src="/ui/sections.js"></script>
 <script src="/ui/read.js"></script>
 <script src="/ui/commands.js"></script>
-<script src="/ui/skills.js"></script>
+<script src="/ui/intake.js"></script>
 <script src="/ui/skills-usage.js"></script>
 <script src="/ui/shell.js"></script>
 </body>

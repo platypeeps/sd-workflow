@@ -1,7 +1,8 @@
-# Skills
+# Intake
 
-Skills is at `/skills` (sd:2123): the design's lamps, facets and sortable
-catalog over every skill in the command pack. `GET /api/skills`
+Intake is at `/intake` (sd:2123; Skills at `/skills` until sd:13303, which
+left no `/skills` route). Its views are Skills, Sources, Watched and Usage.
+Skills holds the design's lamps, facets and sortable catalog over every skill in the command pack. `GET /api/skills`
 (`skills_screen.document`) gives each skill its status, paths, trial and
 install state, and its use in each of the last three Monday-start weeks from
 `skill_use`. It also counts the rows that name a path instead of a skill, the
@@ -41,7 +42,7 @@ same repository, with their commits; a `git log` that failed shows unknown.
 A skill installed before the pack kept copies has none, and its Rollback
 says so.
 
-The Intake view (system sd:5478) lists the repositories skills are adopted
+The Sources view (system sd:5478) lists the repositories skills are adopted
 from. `GET /api/skills/intake/repos` (`skill_intake.repos`) runs
 `sd skill intake --tracked --json`: the `skills.intake_repos` setting row,
 or, until the list is first changed, the repositories the installed skills
@@ -64,7 +65,12 @@ the installed skills; its Undo tracks the repository again with its scope,
 without its last refresh. A list write with no answer is reported as not
 known, and the list is read again.
 
-The Usage view (sd:5881), the third after Catalog and Intake, was Metrics'
+The Watched view (sd:13303) lists the watch entries (sd:13232) that the
+same `--tracked` read gives apart from the skill sources: each one's URL,
+pin, item and last refresh. It installs nothing and changes nothing; the
+CLI tracks (`--track URL --kind watch`) and refreshes them.
+
+The Usage view (sd:5881), the last after Skills, Sources and Watched, was Metrics'
 Skills view. `GET /api/skills/usage` (`skills_screen.usage`) counts every
 `skill_use` row over four Monday-start weeks (`reads.skill_use_days`): all
 skills per week, this week first, and this week's ten most used, each a link
