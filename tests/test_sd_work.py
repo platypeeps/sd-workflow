@@ -82,6 +82,34 @@ class TaskCLI(unittest.TestCase):
         self.call("task", "add", "An idea", "--kind", "idea")
         self.call("task", "add", "Ranked", "--priority", 3)
 
+    def test_owed_by_others_marks_a_followup_and_refuses_another_kind(self):
+        """sd:11218: the realm sweep files a reply the operator waits on as a followup `--owed-by others`, which
+        Decide's Followups lists under Others owe me; a task takes no such mark."""
+        with database(home=self.home) as connection:
+            sd_db.writes.set_setting(connection, "dashboard.realms", "realm|work|Work|~/repos/work/*")
+        for area in ("personal", "work"):
+            state = json.loads(self.call("task", "add", "Waiting on the quote", "--kind", "followup", "--no-repo",
+                                         "--priority", 3, "--ref", f"{area}-sweep:gmail-m1", "--area", area,
+                                         "--owed-by", "others", "--json").stdout)
+            with database(home=self.home) as connection:
+                stored = connection.execute("SELECT kind, fields FROM item WHERE id = ?", (state["item"]["id"],)).fetchone()
+            self.assertEqual((stored[0], json.loads(stored[1])), ("followup", {"area": area, "owed_by": "others"}))
+        # Round 3 of build/sd-3311: the mark carries its realm, as the draft about it goes to that realm's account.
+        before = self.call("store", "items", "--json").stdout
+        refused = self.call("task", "add", "No area", "--kind", "followup", "--priority", 3, "--owed-by", "others",
+                            code=1).stderr
+        self.assertIn("--owed-by needs --area", refused)
+        self.assertEqual(self.call("store", "items", "--json").stdout, before, "a refused add files nothing")
+        # Review of build/sd-3481: the Work sweep's wait names its account by its ref, and a store whose Tasks define no
+        # work realm refuses `--area work`, so a ref alone carries it.
+        state = json.loads(self.call("task", "add", "Waiting on the review", "--kind", "followup", "--no-repo",
+                                     "--priority", 3, "--ref", "work-sweep:gmail-m2", "--owed-by", "others",
+                                     "--json").stdout)
+        self.assertEqual(json.loads(state["item"]["fields"]), {"owed_by": "others"})
+        refused = self.call("task", "add", "A task", "--priority", 3, "--owed-by", "others", code=1).stderr
+        self.assertIn("--owed-by marks a followup someone else owes, not a task", refused)
+        self.call("task", "add", "F", "--kind", "followup", "--priority", 3, "--owed-by", "me", code=2)
+
     def test_an_idea_files_with_its_area_and_a_retired_kind_names_the_new_form(self):
         """sd:11217: one kind `idea`, and `--area` says whose idea it is; the
         two retired kinds are refused with the form that replaced them."""

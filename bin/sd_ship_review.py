@@ -671,6 +671,8 @@ class SharedReview:
     #: The branch this checkout had open when the record was validated, which
     #: the ship lock compares with the live checkout (sd:2008); never re-read.
     checkout_branch: str | None = None
+    #: True while a prepare publishes a pending claim (`claimed`, sd:9268).
+    publishing = False
 
     def __init__(self, root: pathlib.Path, connection, database: pathlib.Path, args, *, store,
                  repository: str, branch: str, head: str, key: str, revision, state: dict,
@@ -683,6 +685,23 @@ class SharedReview:
     def save(self, **updates) -> None:
         self.state.update(updates)
         self.revision = self.store.save(self.connection, self.key, self.revision, self.history.stamp(self.state))
+
+    def claimed(self, key: str):
+        """The receipt's `deliver`, `acceptance` or `closing`: the published one, or, while this prepare
+        publishes, the pending one it saved (sd:9268)."""
+        pending = self.state.get("pending") if self.publishing else None
+        return pending.get(key) if pending else self.state.get(key)
+
+    def co_delivered(self) -> tuple[int, ...]:
+        """The closing set prepare stored with its head (sd:3704); none without one.
+
+        A title names no close: a receipt with no set closes nothing, and
+        `check_closing` refuses its merge (clean break 2, sd:12176). A
+        no-item review (`sd_ship_no_item`) holds none.
+        """
+        if getattr(self.args, "no_item", True):
+            return ()
+        return tuple((self.claimed("closing") or {}).get("items") or ())
 
     def read_only(self) -> bool:
         """The connection refuses writes: `sd-ship` opens it so for a read verb (`connect(write=False)`)."""
@@ -871,7 +890,7 @@ class SharedReview:
                                   slot_timeout=getattr(self.args, "slot_timeout", None) or sd_lib.GATE_SLOT_SECONDS)
         if check["status"] != "pass":
             said = "\n".join(failing_check_tails(check.get("checks"))) or check.get("detail") or "no check output"
-            raise Refusal(f"the repository gate failed at {head[:12]}, the carry's head; no review pass was "
+            raise Refusal(f"{gate_failed_words(check)} at {head[:12]}, the carry's head; no review pass was "
                           f"spent: {said}", code=gate_code(check), boundary="runtime", state="retryable_failure",
                           next_action="Fix the gate and prepare again; the carry runs the gate at the new head.")
         return {**carried, "check": {**check, "head": head}}
@@ -971,7 +990,7 @@ class SharedReview:
         self.save(adjudicated_gate={**check, "head": head, "recorded_at": self.runtime.clock()})
         if check["status"] != "pass":
             said = "\n".join(failing_check_tails(check.get("checks"))) or check.get("detail") or "no check output"
-            raise Refusal(f"the repository gate failed at {head[:12]} after its blocking findings were adjudicated; "
+            raise Refusal(f"{gate_failed_words(check)} at {head[:12]} after its blocking findings were adjudicated; "
                           f"the review pass stays spent: {said}",
                           code=gate_code(check), boundary="runtime", state="retryable_failure",
                           next_action="Fix the gate and prepare again; the fix is reviewed as a fix verification.")
@@ -1002,7 +1021,7 @@ class SharedReview:
                                               "exit_code": check.get("exit_code"),
                                               "checks": gate_diagnostics(check, self.runtime.diagnostic_bytes)})
             said = "\n".join(failing_check_tails(check.get("checks"))) or check.get("detail") or "no check output"
-            raise Refusal(f"the repository gate failed again at {head[:12]}; its review pass stays kept: {said}",
+            raise Refusal(f"{gate_failed_words(check)} again at {head[:12]}; its review pass stays kept: {said}",
                           code=gate_code(check), boundary="runtime", state="retryable_failure",
                           next_action="Fix the gate and prepare again; the fix is reviewed as a fix verification.")
         report = passes[-1]["report"]
@@ -1645,7 +1664,9 @@ class SharedReview:
         argv = sd_review_request.review_argv(self.runtime.bin_dir, self.database, self.args, base, gate_check=self.gate_check_base())
         requested = getattr(self.args, "provider", None)
         passes.append({"head": head, "started_at": self.runtime.clock(), "base": base, "retry": retry,
-                       "requested_provider": requested, "process": reviewer_process()})
+                       "requested_provider": requested, "process": reviewer_process(),
+                       # sd:13131: the receipt keeps only its newest closing set; `reads.review_costs` reads this.
+                       "closing": list(self.co_delivered())})
         if request:
             passes[-1]["additional_review_request"] = request
         if caught_up is not None:
@@ -1880,7 +1901,7 @@ class SharedReview:
                 "clean catch-up merge of the base, runs only the gate" if kept else
                 "after the review cleared; the review pass was released, so the next prepare reviews again"
                 if report.get("outcomes") else "before any reviewer was asked; no review pass was spent")
-        raise Refusal(f"the repository gate failed {when}: "
+        raise Refusal(f"{gate_failed_words(check)} {when}: "
                       f"{evidence or 'no check output; sd-ship observe prints the ship receipt'}",
                       code=gate_code(check), boundary="runtime", state="retryable_failure",
                       next_action=("Rerun prepare when the machine is less loaded: it runs only the gate at this head "
@@ -2233,6 +2254,14 @@ def gate_code(check: dict) -> str:
     """The refusal code of a failed gate: `GATE_SLOT_WAIT` when its slot wait ran out and no check ran, which the
     lane puts back (pack sd:7412); else `GATE_FAILED`, which it does not."""
     return GATE_SLOT_WAIT if check.get("slot_ran_out") is True else GATE_FAILED
+
+
+def gate_failed_words(check: dict) -> str:
+    """The head of every gate refusal (sd:13239): a slot wait that ran out ran no check, so it does not say the
+    gate failed, which 41 slot waits did; the lane's metrics read "the repository gate failed" as a gate run."""
+    if check.get("slot_ran_out") is True:
+        return "no gate slot came free, so the repository gate did not run"
+    return "the repository gate failed"
 
 
 #: A unittest failure header, `FAIL: test_x (tests.mod.Class.test_x)`, or before 3.11 `(tests.mod.Class)` (sd:9768).

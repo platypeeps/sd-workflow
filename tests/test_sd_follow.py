@@ -42,7 +42,7 @@ class SatelliteFixture(unittest.TestCase):
         path = self.root / "hub.db"
         initialise(path)
         connection = database.connect(path)
-        self.item = create_item(connection, kind="work", title=TITLE)
+        self.item = create_item(connection, kind="task", title=TITLE)
         connection.close()
         self.served = Served(self.root, "hub.db")
         self.addCleanup(self.served.stop)

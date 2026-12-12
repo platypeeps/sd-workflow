@@ -57,7 +57,7 @@ class Criterion7(unittest.TestCase):
         self.repo = "/repos/system"
         upsert_repo(self.db, self.repo, remote="git@example.invalid:system.git")
         self.item = create_item(
-            self.db, kind="work", title="An unmerged slice", repo=self.repo,
+            self.db, kind="task", title="An unmerged slice", repo=self.repo,
             branch="feat/sd-1-slice", status="in_progress", source="docs/work",
             path="docs/work/2026-09-05-slice/prd.md",
             external_id=f"{self.repo}::docs/work/2026-09-05-slice/prd.md",
@@ -99,10 +99,11 @@ class Criterion7(unittest.TestCase):
 
     # -- 7.17 ---------------------------------------------------------------
 
-    def test_7_17_done_on_unmerged_work_is_refused_naming_the_delivery_and_offering_cancel(self):
+    def test_7_17_done_on_unmerged_work_is_refused_naming_the_delivery(self):
+        """The row is a `task` since the `work` kind left (sd:11977): its refusal
+        names the merge, and `sd task cancel` is its cancel."""
         message = self.refusal("done")
         self.assertRegex(message, r"delivery|merge")
-        self.assertRegex(message, r"cancel")
         self.assertEqual(self.row()["status"], "in_progress")
         self.assertIsNone(self.row()["shipped_at"])
 

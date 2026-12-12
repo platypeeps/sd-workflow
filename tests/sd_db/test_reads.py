@@ -22,8 +22,6 @@ from sd_db.writes import (
     upsert_shadow,
 )
 from sd_db.writing import (
-    cutover_pieces,
-    cutover_preview,
     import_piece,
     list_pieces,
     park_piece,
@@ -120,6 +118,30 @@ class OpenFollowups(unittest.TestCase):
             self.assertEqual(reads.open_followups(connection), [])
 
 
+class NoteTimes(unittest.TestCase):
+    def test_each_item_gets_its_own_note_times_and_none_gets_an_empty_list(self):
+        # sd:11218: Decide's stale-idea count read note times with its own SQL; the library holds it now.
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "sd.db"
+            initialise(path)
+            connection = connect(path)
+            self.addCleanup(connection.close)
+            noted = create_item(connection, kind="task", title="Noted", status="planning")
+            bare = create_item(connection, kind="task", title="Bare", status="planning")
+            other = create_item(connection, kind="task", title="Other", status="planning")
+            add_note(connection, noted, "comment", "one")
+            add_note(connection, other, "comment", "not asked for")
+            before = len(reads.note_times(connection, [noted])[noted])
+            add_note(connection, noted, "comment", "two")
+            # `create_item` writes the item's own "opened" note; an id with no note maps to [].
+            times = reads.note_times(connection, [noted, bare, 999999])
+            self.assertEqual(set(times), {noted, bare, 999999})
+            self.assertEqual(len(times[noted]), before + 1)
+            self.assertEqual(len(times[bare]), 1)
+            self.assertEqual(times[999999], [])
+            self.assertEqual(reads.note_times(connection, []), {})
+
+
 class ParkedWritingReads(unittest.TestCase):
     def test_due_date_does_not_put_parked_writing_back_in_today(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -147,19 +169,17 @@ class ParkedWritingReads(unittest.TestCase):
             upsert_repo(connection, str(repo))
             piece = import_piece(connection, str(repo), "2026/a-piece", who="operator")["item"]["id"]
             followup = add_note(connection, piece, "action", "Resume the parked piece only when revived")
-            preview = cutover_preview(connection, str(repo))
-            cutover_pieces(connection, str(repo), expected_fingerprint=preview["fingerprint"], who="operator")
             task = create_item(connection, kind="task", title="Due ordinary task", status="planning", due="2026-09-01")
             for query in (reads.today_items, reads.backlog_items):
                 self.assertEqual({row["id"] for row in query(connection, now=NOW)}, {piece, task})
             self.assertEqual([row["id"] for row in reads.open_followups(connection)], [followup])
-            park_piece(connection, piece, require_row=True, who="operator")
+            park_piece(connection, piece, who="operator")
             for query in (reads.today_items, reads.backlog_items):
                 self.assertEqual([row["id"] for row in query(connection, now=NOW)], [task])
             self.assertEqual(reads.open_followups(connection), [])
             self.assertEqual(list_pieces(connection, str(repo)), [])
             self.assertEqual([row["id"] for row in list_pieces(connection, str(repo), include_parked=True)], [piece])
-            park_piece(connection, piece, parked=False, require_row=True, who="operator")
+            park_piece(connection, piece, parked=False, who="operator")
             for query in (reads.today_items, reads.backlog_items):
                 self.assertEqual({row["id"] for row in query(connection, now=NOW)}, {piece, task})
             self.assertEqual([row["id"] for row in reads.open_followups(connection)], [followup])
@@ -177,7 +197,7 @@ class TheUnscopedBacklog(unittest.TestCase):
             writer = connect(path)
             repo = str(Path(temporary) / "alpha")
             upsert_repo(writer, repo)
-            scoped = create_item(writer, kind="work", title="Scoped work",
+            scoped = create_item(writer, kind="task", title="Scoped work",
                                  status="planning", repo=repo)
             chore = create_item(writer, kind="idea", title="Fence the repo",
                                 status="planning")
@@ -275,7 +295,7 @@ class TheUnscopedBacklog(unittest.TestCase):
             initialise(path)
             writer = connect(path)
             upsert_repo(writer, reads.NO_REPO_TOKEN)
-            named = create_item(writer, kind="work", title="In a repo called none",
+            named = create_item(writer, kind="task", title="In a repo called none",
                                 status="planning", repo=reads.NO_REPO_TOKEN)
             unscoped = create_item(writer, kind="idea", title="Fence the repo",
                                    status="planning")
@@ -456,7 +476,7 @@ class CaptureItems(unittest.TestCase):
                 upsert_repo(writer, repo)
             fixtures = (
                 ("task", "planning", repositories[0], "2026-09-01", None),
-                ("work", "in_progress", repositories[1], "2026-09-01", None),
+                ("task", "in_progress", repositories[1], "2026-09-01", None),
                 ("followup", "ready", None, "2026-09-02", None),
                 ("task", "done", repositories[0], "2026-09-05", None),
                 ("idea", "planning", repositories[1], "2026-09-06", WHEN),
@@ -500,7 +520,7 @@ class TheActivityReads(unittest.TestCase):
         initialise(path)
         self.connection = connect(path)
         self.addCleanup(self.connection.close)
-        self.item = create_item(self.connection, kind="work", title="A slice")
+        self.item = create_item(self.connection, kind="task", title="A slice")
 
     def test_delivery_notes_are_the_code_delivery_comments_from_the_day_on(self):
         from sd_db.ship import note_merge
@@ -595,7 +615,7 @@ class TheActivityReads(unittest.TestCase):
         from sd_db.writes import create_build
 
         upsert_repo(self.connection, "/repos/system", remote="git@example.invalid:x.git")
-        item = create_item(self.connection, kind="work", title="In a repo", repo="/repos/system")
+        item = create_item(self.connection, kind="task", title="In a repo", repo="/repos/system")
         run = create_build(self.connection, item=item, role="author", status="done")
         self.connection.execute("UPDATE build SET started = '2026-09-06T08:00:00Z' WHERE id = ?", (run,))
         self.connection.commit()
@@ -839,6 +859,24 @@ class ReviewCosts(unittest.TestCase):
         self.assertNotIn(other, found)
         self.assertEqual((found[lead]["lane"], found[lead]["lane_blocking"]), (3, 2))
 
+
+    def test_a_pass_charges_each_item_its_own_closing_set_names(self):
+        """sd:13131: a pass records the closing set it reviewed, so a co-delivered item pays for the passes it
+        received and no other; a set's bad entries, the owner named again, and a pass without one charge no one
+        else."""
+        lead, other, later = (create_item(self.db, kind="task", title=title, repo="/example/repo", status="done")
+                              for title in ("Lead", "Co-delivered", "Joined later"))
+        cost = {"report": {"status": "blocking", "outcomes": [{"cost": {"usd": 1.0}}]}}
+        record_state(self.db, "checkpoint", key="ship:bundle", body={
+            "item": lead, "branch": "build/sd-1", "protocol": 1,
+            "passes": [{"head": "a"}, {"head": "b", "closing": [other, lead, "x", True], **cost},
+                       {"head": "c", "closing": [other, later]}],
+            "superseded_reviews": [{"passes": [{"head": "z", "closing": "not a list"}]}]})
+        found = reads.review_costs(self.db, [lead, other, later])
+        self.assertEqual((found[lead]["lane"], found[lead]["lane_blocking"], found[lead]["usd"]), (4, 1, 1.0))
+        self.assertEqual((found[other]["lane"], found[other]["lane_blocking"], found[other]["usd"]), (2, 1, 1.0))
+        self.assertEqual((found[later]["lane"], found[later]["rounds"]), (1, 1))
+        self.assertNotIn(later, reads.review_costs(self.db, [other]))
 
 class TheReviewGeneration(unittest.TestCase):
     """The queue page's review generation lives in `reads`, not `ship`:

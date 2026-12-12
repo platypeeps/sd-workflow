@@ -187,8 +187,7 @@ def create_claim(connection, item, payload, context, *, expected_revision=None, 
         assert_mutable(connection, item)
         state = writing._piece(connection, item, expected_revision)
         row = state["item"]
-        if writing.pieces_owner(connection, row["repo"]) != "row":
-            raise WorkflowError("publication claims require completed database cutover")
+        writing.pieces_owner(connection, row["repo"])
         for manifest, recorded in journal.for_piece(connection, row["repo"], row["piece"]):
             held = connection.execute("SELECT payload,state FROM publication_claim WHERE id=?", (manifest["claim"],)).fetchone()
             if held is None or json.loads(held["state"]) != recorded or json.loads(held["payload"]) != manifest["payload"]:

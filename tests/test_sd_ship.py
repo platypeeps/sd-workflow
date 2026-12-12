@@ -504,7 +504,7 @@ class ShipCase(unittest.TestCase):
         self.addCleanup(self.connection.close)
         upsert_repo(self.connection, str(self.operator), remote=self.remote_url, runner_merge="auto",
                     managed=1)
-        self.item = create_item(self.connection, kind="work", title="fixture work", status="in_progress", repo=str(self.operator), branch="topic")
+        self.item = create_item(self.connection, kind="task", title="fixture work", status="in_progress", repo=str(self.operator), branch="topic")
         self.double = ShipDouble(self.remote)
         self.double.__enter__()
         self.addCleanup(self.double.close)
@@ -553,6 +553,8 @@ roles:
         self.environment = {**os.environ, "HOME": str(self.home), "XDG_CONFIG_HOME": str(self.home / ".config"),
                             "SYSTEM_TOOLS_CONFIG": str(patterns.parent),
                             "JEV_SD_DOCS_LINT": "0", "JEV_SD_REVIEW_TRIAGE": "0",
+                            # sd:13222: starts 45 s apart by default, so a second gate in one case waited 45 s.
+                            "SD_GATE_SETTLE_SECONDS": "0",
                             "SHIP_DOUBLE": self.double.base_url,
                             "PATH": str(self.programs) + os.pathsep + os.environ["PATH"]}
         self.patch = patch.dict(os.environ, self.environment, clear=True)
@@ -716,7 +718,7 @@ roles:
         (self.root / "more.py").write_text("more = 1\n")
         _git(self.root, "add", "more.py")
         _git(self.root, "commit", "-qm", "build on the first\n\nAuthored-with: human")
-        second = create_item(self.connection, kind="work", title="second", status="in_progress",
+        second = create_item(self.connection, kind="task", title="second", status="in_progress",
                              repo=str(self.operator), branch="second")
 
         def operation():
@@ -1883,7 +1885,7 @@ roles:
 
     def test_merge_with_two_items_reads_the_receipt_prepare_wrote(self):
         """sd:12893. Prepare keys its receipt by the first --item; merge with the same two flags reads it."""
-        other = create_item(self.connection, kind="work", title="other", status="in_progress",
+        other = create_item(self.connection, kind="task", title="other", status="in_progress",
                             repo=str(self.operator), branch="topic")
         acceptance = self.directory / "acceptance.json"
         acceptance.write_text(json.dumps({"item": self.item, "complete": True, "criteria": [
@@ -2060,7 +2062,7 @@ roles:
         commit buries it, and a prepare naming this item alone must leave no `Delivers:` of the second on
         any landed commit. That rewrites the reviewed tip, so the review restarts."""
         self.rebase_branch()
-        other = create_item(self.connection, kind="work", title="other", status="in_progress",
+        other = create_item(self.connection, kind="task", title="other", status="in_progress",
                             repo=str(self.operator), branch="topic")
         acceptance = self.directory / "acceptance.json"
         acceptance.write_text(json.dumps({"item": self.item, "complete": True, "criteria": [
@@ -2422,7 +2424,7 @@ roles:
         `Ref:` naming the second item's key, which the lane accepted, does not refuse the merge."""
         set_declaration(self.connection, str(self.operator), "policy", {"commit_convention": {
             "trailers": ["Ref: {jira}"]}})
-        other = create_item(self.connection, kind="work", title="other", status="in_progress",
+        other = create_item(self.connection, kind="task", title="other", status="in_progress",
                             repo=str(self.operator), branch="topic")
         for item, key in ((self.item, "LOG-1"), (other, "LOG-2")):
             self.connection.execute("UPDATE item SET external_id = ? WHERE id = ?", (f"jira:{key}", item))
@@ -2475,7 +2477,102 @@ roles:
         self.assertEqual(caught.exception.workflow["blocker"]["code"], "bot_review_pending")
         self.assertNotEqual(self.remote.pull(1).state, "MERGED")
         self.double.review_payload["reviews"].append(
-            {**review, "user": {"login": "linter[bot]", "type": "Bot"}, "commit_id": head})
+            {**review, "user": {"login": "linter[bot]", "type": "Bot"}, "commit_id": head,
+             "submitted_at": "2026-09-19T20:01:00Z"})
+        # sd:12420: scanner reviewed before linter, out of turn, so the merge waits on scanner again. A retry
+        # alone never asks for that review, so the hold is the operator's, and names the re-request.
+        with patch.object(ship.time, "sleep"), self.assertRaisesRegex(
+                ship.Refusal, r"scanner\[bot\] reviewed .* before linter\[bot\]") as caught:
+            self.merge()
+        workflow = caught.exception.workflow
+        self.assertEqual((workflow["blocker"]["code"], workflow["state"]), ("bot_review_out_of_turn", "operator_decision"))
+        self.assertIn("Re-request scanner[bot]", caught.exception.workflow["next_action"])
+        self.assertNotEqual(self.remote.pull(1).state, "MERGED")
+        self.double.review_payload["reviews"].append(
+            {**review, "user": {"login": "scanner[bot]", "type": "Bot"}, "commit_id": head,
+             "submitted_at": "2026-09-19T20:02:00Z"})
+        with patch.object(ship.time, "sleep"):
+            self.assertEqual(self.merge()["phase"], "merged")
+
+    def test_an_out_of_turn_copilot_review_is_requested_again(self):
+        """sd:12420 review. With Copilot in review.bot_order, a Copilot review of the head given before the
+        bot it follows is no turn: an explicit prepare asks Copilot again, once, instead of recording it as
+        done; once Copilot reviews in turn, a prepare asks nothing more."""
+        copilot = "copilot-pull-request-reviewer[bot]"
+        set_declaration(self.connection, str(self.operator), "policy",
+                        {"review": {"bot_order": ["linter[bot]", copilot]}})
+        self.prepare("--copilot-review", "request")
+        self.assertEqual(len(self.double.copilot_requests), 1)
+        head = _git(self.root, "rev-parse", "HEAD")
+        review = {"state": "COMMENTED", "body": "", "commit_id": head}
+        self.double.review_payload["reviews"] = [
+            {**review, "user": {"login": copilot, "type": "Bot"}, "submitted_at": "2026-09-19T19:00:00Z"},
+            {**review, "user": {"login": "linter[bot]", "type": "Bot"}, "submitted_at": "2026-09-19T20:00:00Z"}]
+        self.double.copilot_pending.clear()  # GitHub drops the request once Copilot reviewed
+        again = self.prepare("--copilot-review", "request")
+        self.assertEqual(again["copilot_review"]["decision"], "recovered")
+        self.assertEqual(len(self.double.copilot_requests), 2)
+        # The replacement is requested and not yet given: a retried prepare, under either login GitHub may
+        # name Copilot by, buys no third review, and the merge waits, retryable, instead of asking the
+        # operator to request once more.
+        for login in (copilot, "Copilot"):
+            with self.subTest(login=login):
+                self.double.copilot_requested_login = login
+                retried = self.prepare("--copilot-review", "request")
+                self.assertEqual(retried["copilot_review"]["decision"], "already_recorded")
+                self.assertEqual(retried["copilot_review"]["status"], "pending")
+                self.assertEqual(len(self.double.copilot_requests), 2)
+                with patch.object(ship.time, "sleep"), self.assertRaises(ship.Refusal) as caught:
+                    self.merge()
+                workflow = caught.exception.workflow
+                self.assertEqual((workflow["blocker"]["code"], workflow["state"]),
+                                 ("bot_review_pending", "retryable_failure"))
+        self.double.copilot_pending.clear()
+        self.double.review_payload["reviews"].append(
+            {**review, "user": {"login": copilot, "type": "Bot"}, "submitted_at": "2026-09-19T21:00:00Z"})
+        self.assertEqual(self.prepare("--copilot-review", "request")["copilot_review"]["decision"],
+                         "already_recorded")
+        self.assertEqual(len(self.double.copilot_requests), 2)
+        with patch.object(ship.time, "sleep"):
+            self.assertEqual(self.merge()["phase"], "merged")
+
+    def test_an_out_of_turn_bot_with_a_review_requested_waits(self):
+        """sd:12420 review. A bot that reviewed out of turn and is a requested reviewer of the pull has its
+        replacement asked for: the hold waits, retryable. One GitHub names no request for, or a pull of an
+        odd shape, stays the operator's re-request; a login matches whole and case-folded."""
+        policy = ship.sd_lib.sibling("sd_repo_policy", "sd_repo_policy.py")
+        head, order = "a" * 40, ["linter[bot]", "scanner[bot]"]
+        reviews = [{"user": {"login": login}, "state": "COMMENTED", "commit_id": head, "submitted_at": when}
+                   for login, when in (("scanner[bot]", "2026-09-19T19:00:00Z"),
+                                       ("linter[bot]", "2026-09-19T20:00:00Z"))]
+        for pull, code in (({"requested_reviewers": [{"login": "Scanner[bot]"}]}, "bot_review_pending"),
+                           ({"requested_reviewers": [None, "junk", {"login": 7}, {"login": "scanner"}]},
+                            "bot_review_out_of_turn"),
+                           ({"requested_reviewers": "scanner[bot]"}, "bot_review_out_of_turn"),
+                           ({}, "bot_review_out_of_turn")):
+            with self.subTest(pull=pull), self.assertRaises(ship.Refusal) as caught:
+                ship.bot_order_hold(policy, order, reviews, head, lambda pull=pull: pull)
+            self.assertEqual(caught.exception.workflow["blocker"]["code"], code)
+
+    def test_a_human_approval_before_the_last_bot_holds_the_merge(self):
+        """sd:12420. Under review.bot_order, review.human counts only approvals submitted after the last
+        bot's review of the head: one given before the bots reviewed holds the merge."""
+        set_declaration(self.connection, str(self.operator), "policy",
+                        {"review": {"bot_order": ["linter[bot]"], "human": 1}})
+        self.prepare()
+        head = _git(self.root, "rev-parse", "HEAD")
+        review = {"state": "APPROVED", "body": "", "commit_id": head}
+        self.double.review_payload["reviews"] = [
+            {**review, "user": {"login": "reviewer-a", "type": "User"}, "submitted_at": "2026-09-19T19:00:00Z"},
+            {**review, "state": "COMMENTED", "user": {"login": "linter[bot]", "type": "Bot"},
+             "submitted_at": "2026-09-19T20:00:00Z"}]
+        with patch.object(ship.time, "sleep"), self.assertRaisesRegex(
+                ship.Refusal, r"0 approve it after linter\[bot\]") as caught:
+            self.merge()
+        self.assertEqual(caught.exception.workflow["blocker"]["code"], "approval_required")
+        self.assertNotEqual(self.remote.pull(1).state, "MERGED")
+        self.double.review_payload["reviews"].append(
+            {**review, "user": {"login": "reviewer-a", "type": "User"}, "submitted_at": "2026-09-19T20:05:00Z"})
         with patch.object(ship.time, "sleep"):
             self.assertEqual(self.merge()["phase"], "merged")
 
@@ -4404,12 +4501,16 @@ roles:
         self.assertFalse(self.merge()["delivery_pending"])
         self.assertEqual(ship.sd_lib.delivered(self.root, f"sd:{self.item}"), ship.sd_lib.YES)
 
+    def close_by_hand(self, commit: str) -> None:
+        """The task's hand close: the move to done `sd task status --delivered-by` makes."""
+        from sd_db.workflow import change_status
+        change_status(self.connection, self.item, "done", who="operator", reason=f"delivered at {commit} on origin/main")
+
     def test_a_hand_delivery_clears_the_hold(self):
         """The operator verifies the combined tree and delivers by hand; a later
         reconcile reads that completion instead of reissuing the hold (#1179)."""
-        from sd_db.progress import deliver_work
         commit = self.held_merge()["merge_commit"]
-        deliver_work(self.connection, self.item, commit, who="operator", verification_root=self.root)
+        self.close_by_hand(commit)
         again = self.merge()
         self.assertFalse(again["delivery_pending"])
         self.assertIsNone(again["workflow"]["blocker"])
@@ -4522,7 +4623,7 @@ roles:
         """sd:3519. PR #260 changed docs/work/ and CLAUDE.md, merged with
         `--deliver`, and closed two build items nobody built. A branch of
         design records and instruction files associates; the build delivers."""
-        self.tiered_branch({"docs/work/2026-10-12-example/design.md": "---\nitem: sd:1\n---\n\ndesign\n",
+        self.tiered_branch({"docs/work/2026-10-12-example/design.md": "---\nitem: sd:1\n---\n\n## Acceptance criteria\n\ndesign\n",
                             "CLAUDE.md": "rules\n"})
         self.task_item("task")
         self.connection.execute("UPDATE item SET branch = 'tiered' WHERE id = ?", (self.item,))
@@ -4564,9 +4665,9 @@ roles:
         ])
 
     def closes_items(self) -> tuple[int, ...]:
-        """A task, a followup and a work item in the claimed item's repository."""
-        return tuple(create_item(self.connection, kind=kind, title=f"co-delivered {kind}", status="planning",
-                                 repo=str(self.operator)) for kind in ("task", "followup", "work"))
+        """Two tasks and a followup in the claimed item's repository; the `work` kind left (sd:11977)."""
+        return tuple(create_item(self.connection, kind=kind, title=f"co-delivered {kind} {number}", status="planning",
+                                 repo=str(self.operator)) for number, kind in enumerate(("task", "followup", "task")))
 
     def test_a_merge_removes_the_remote_branch_and_keeps_the_main_checkout(self):
         """sd:3006. The fixture ships from its main checkout, which is never removed,
@@ -4790,6 +4891,20 @@ roles:
         self.assertEqual(ship.parser().parse_args(["prepare", "--item", "4", "--deliver"]).closes, [])
         lane = ship.parser().parse_args(["lane", "enqueue", "--item", "4", "--item", "5", "--title", "t", "--body-file", "b"])
         self.assertEqual(lane.items, [4, 5])
+
+    def test_a_review_pass_records_the_closing_set_it_reviewed(self):
+        """sd:13131: the receipt keeps only its newest closing set, so each pass records its own, and
+        `reads.review_costs` charges a co-delivered item for the passes it received."""
+        self.task_item("task")
+        batched = self.closes_items()
+        body = self.directory / "body.md"
+        body.write_text("Three fixes in one change.\n")
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.unanswered("--deliver", "--title", "One change", "--body-file", str(body),
+                            *self.also(*batched)).prepare()
+        passes = self.operation().state["passes"]
+        self.assertTrue(passes)
+        self.assertEqual([each.get("closing") for each in passes], [list(batched)] * len(passes))
 
     def test_a_merge_closes_every_item_its_enqueue_named(self):
         """sd:3704, operator ruling 2026-10-13. A consumer repo's PR #366 and
@@ -5368,10 +5483,6 @@ roles:
             self.unanswered("--deliver").prepare()
         self.assertEqual(caught.exception.workflow["blocker"]["code"], "delivery_after_merge")
 
-    def test_work_still_needs_acceptance_evidence_to_deliver(self):
-        with self.assertRaisesRegex(ship.Refusal, "--acceptance-file"):
-            self.unanswered("--deliver").prepare()
-
     def test_a_create_a_5xx_left_uncertain_is_recovered_by_one_more_create(self):
         # sd:6858: GitHub answered 5xx and made no pull request; the next
         # prepare finds none, open or closed, at this head, so it creates
@@ -5446,7 +5557,7 @@ roles:
         self.prepare("--deliver", "--acceptance-file", str(acceptance))
         before_refs = _git(self.operator, "show-ref")
         before_status = _git(self.operator, "status", "--porcelain")
-        with patch("sd_db.progress.deliver_work", side_effect=sqlite3.OperationalError("DB write unavailable")):
+        with patch("sd_db.workflow.change_status", side_effect=sqlite3.OperationalError("DB write unavailable")):
             result = self.merge()
         self.assertTrue(result["delivery_pending"])
         missing = subprocess.run(["git", "cat-file", "-e", result["merge_commit"]], cwd=self.operator, capture_output=True)
@@ -5466,7 +5577,7 @@ roles:
         acceptance = self.directory / "acceptance.json"
         acceptance.write_text(json.dumps({"item": self.item, "complete": True, "criteria": [{"criterion": "actual scope", "passed": True, "evidence": "fixture-check-pass"}]}))
         self.prepare("--deliver", "--acceptance-file", str(acceptance))
-        with patch("sd_db.progress.deliver_work", side_effect=sqlite3.OperationalError("DB write unavailable")):
+        with patch("sd_db.workflow.change_status", side_effect=sqlite3.OperationalError("DB write unavailable")):
             self.assertTrue(self.merge()["delivery_pending"])
         refused = ship.sd_lane.LaneError("hub down", code=ship.sd_lane.HUB_UNAVAILABLE)
         with patch.object(ship.sd_lane, "delivery_settled", side_effect=refused) as settled:
@@ -5510,10 +5621,9 @@ roles:
             result = self.merge()
         self.assertFalse(result["delivery_pending"], result)
         self.assertEqual(self.status_of(self.item), "done")
+        # A task keeps no receipt: the move to done names the waiver (sd:11977).
         self.assertTrue(self.delivered_reason().endswith(f"; waived: 1 criteria (decision #{note})"),
                         self.delivered_reason())
-        fields = json.loads(self.connection.execute("SELECT fields FROM item WHERE id = ?", (self.item,)).fetchone()[0])
-        self.assertEqual(fields["completion"]["waived"], [{"criterion": "p95 under 2 s", "decision": note}])
 
     def test_a_task_closed_with_a_waiver_names_it(self):
         self.task_item("task")
@@ -6122,13 +6232,12 @@ roles:
             ship.lock_options(self.args("prepare", "--wait", "5"), older)
         self.assertNotIn("local-sd-db", str(caught.exception))
 
-    def test_ending_build_keeps_work_and_manual_merge_controls_guarded(self):
-        from sd_db.progress import cancel_work, work_controls
+    def test_ending_build_keeps_cancel_and_manual_merge_controls_guarded(self):
+        from sd_db.progress import cancel_work, task_guard
         from sd_db.workflow import WorkflowError
         create_build(self.connection, item=self.item, role="author", status="ending")
-        self.assertFalse(work_controls(self.connection, self.item)["cancel"])
         with self.assertRaisesRegex(WorkflowError, "ending build"):
-            cancel_work(self.connection, self.item, reason="stop", who="user")
+            cancel_work(self.connection, self.item, reason="stop", who="user", guard=task_guard)
         with self.assertRaisesRegex(WorkflowError, "manual merge authority"):
             receipts.manual_merge_guard(self.connection, str(self.operator))
 
@@ -7423,7 +7532,6 @@ roles:
         """Lead review of sd:9335: once the merge landed, the refusal still said to prepare again, which a merged
         pull request cannot do. It names the merge and the hand delivery, and a hand delivery settles it."""
         from sd_db import set_item_fields
-        from sd_db.progress import deliver_work
         acceptance = self.directory / "acceptance.json"
         acceptance.write_text(json.dumps({"item": self.item, "complete": True, "criteria": [
             {"criterion": "actual scope", "passed": True, "evidence": "fixture-check-pass"}]}))
@@ -7435,12 +7543,12 @@ roles:
             return settle(operation, *args, **kwargs)
 
         with patch.object(ship.Ship, "settle_closes", retitled), patch.object(ship.time, "sleep"):
-            with self.assertRaisesRegex(ship.Refusal, "acceptance scope changed.*merged at.*deliver the item by hand") \
+            with self.assertRaisesRegex(ship.Refusal, "acceptance scope changed.*merged at.*close it with `sd task status") \
                     as caught:
                 self.merge()
         self.assertNotIn("sd-ship prepare", str(caught.exception))
         commit = self.operation().state["merge_commit"]
-        deliver_work(self.connection, self.item, commit, who="operator", verification_root=self.root)
+        self.close_by_hand(commit)
         with patch.object(ship.time, "sleep"):
             self.assertFalse(self.merge()["delivery_pending"])
 
@@ -7553,15 +7661,6 @@ roles:
         refusal, calls = self.watched_merge("github")
         self.assertIn(["gh", "pr", "checks"], calls)
         self.assertNotEqual(str(refusal), "stopped at readiness")
-
-    def test_delivery_clone_identity_cannot_be_replaced(self):
-        from sd_db.progress import deliver_work
-        from sd_db.workflow import WorkflowError
-        self.prepare()
-        result = self.merge()
-        _git(self.root, "remote", "set-url", "origin", "https://github.com/other/repo.git")
-        with self.assertRaisesRegex(WorkflowError, "origin does not match"):
-            deliver_work(self.connection, self.item, result["merge_commit"], who="sd-ship", verification_root=self.root)
 
     def test_forged_delivery_trailer_cannot_turn_a_slice_into_completion(self):
         """sd:2999: the body's `Delivers:` line is stripped, so only `--deliver` delivers."""
@@ -7804,7 +7903,7 @@ roles:
             "print(json.dumps({'type':'result','subtype':'success','structured_output':{'findings':[],'verdicts':" + FIXED_SCRIPT + "}}))\n")
         _git(self.root, "checkout", "-q", "-b", "repair", "origin/main")
         _git(self.root, "commit", "--allow-empty", "-m", "repair\n\nAuthored-with: human")
-        self.item = create_item(self.connection, kind="work", title="repair", status="in_progress",
+        self.item = create_item(self.connection, kind="task", title="repair", status="in_progress",
                                 repo=str(self.operator), branch="repair")
         self.assertEqual(self.prepare()["phase"], "ready_to_send")
         self.assertFalse(calls.exists(), "a reader was called for a branch that changes no file")
@@ -7840,7 +7939,7 @@ roles:
             (self.root / name).write_text(text)
             _git(self.root, "add", name)
         _git(self.root, "commit", "-q", "-m", "tiered\n\nAuthored-with: human")
-        self.item = create_item(self.connection, kind="work", title="tiered", status="in_progress",
+        self.item = create_item(self.connection, kind="task", title="tiered", status="in_progress",
                                 repo=str(self.operator), branch="tiered")
         return calls
 
@@ -9003,7 +9102,7 @@ roles:
         self.assert_tier_reviews({"skills/sd-example/SKILL.md": "steps\n"})
 
     def test_a_design_record_is_reviewed(self):
-        self.assert_tier_reviews({"docs/work/2026-10-09-example/design.md": "---\nitem: sd:1\n---\n\ndesign\n"})
+        self.assert_tier_reviews({"docs/work/2026-10-09-example/design.md": "---\nitem: sd:1\n---\n\n## Acceptance criteria\n\ndesign\n"})
 
     def test_a_never_skip_spec_is_reviewed(self):
         self.assert_tier_reviews({"docs/spec/example.md": "spec\n"})
@@ -10741,7 +10840,7 @@ roles:
             "moved")
 
     def test_land_train_under_a_repository_hold_sends_no_merge(self):
-        other = create_item(self.connection, kind="work", title="held work", status="in_progress",
+        other = create_item(self.connection, kind="task", title="held work", status="in_progress",
                             repo=str(self.operator), branch="other")
         self.assert_taken_before_the_put_sends_no_merge(
             lambda: ship.sd_ship_hold.take(self.database, self.operation().repository, other, window=600,

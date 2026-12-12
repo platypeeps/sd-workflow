@@ -1554,7 +1554,7 @@ class LaneNoteTests(ContributionCase):
         self.assertIsNone(c._metadata(item_state(self.db, bundled)["item"]))
 
     def test_every_kind_the_lane_delivers_is_linked_and_waits_on_its_pull_request(self):
-        """`sd-ship --deliver` closes work, task and followup items; an idea rides only as an associated slice."""
+        """`sd-ship --deliver` closes task and followup items; an idea rides only as an associated slice."""
         import ast
 
         script = (Path(__file__).resolve().parents[2] / "bin" / "sd-ship").read_text()
@@ -1562,18 +1562,18 @@ class LaneNoteTests(ContributionCase):
                           if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", "") == "DELIVERING_KINDS")
         self.observe()
         made = {kind: create_item(self.db, kind=kind, title=kind, status="in_progress", priority=3)
-                for kind in ("work", "followup", "task", "idea")}
+                for kind in ("task", "followup", "idea")}
         for number, kind in enumerate(made):
-            self.shipped(made[kind], url=URL if kind == "work" else f"https://github.com/upstream/project/pull/{20 + number}")
-        self.assertEqual(c.link_shipped(self.db), (sorted([made["work"], made["followup"], made["task"]]), []))
+            self.shipped(made[kind], url=URL if kind == "task" else f"https://github.com/upstream/project/pull/{20 + number}")
+        self.assertEqual(c.link_shipped(self.db), (sorted([made["followup"], made["task"]]), []))
         self.assertIsNone(c._metadata(item_state(self.db, made["idea"])["item"]))
-        self.assertEqual(self.lanes(made["work"]), [("awaiting_them", "open", False)])
-        self.assertEqual([(w["item"], w["on"]) for w in c.pr_waits(self.db, now=T3)], [(made["work"], "reviewers")])
+        self.assertEqual(self.lanes(made["task"]), [("awaiting_them", "open", False)])
+        self.assertEqual([(w["item"], w["on"]) for w in c.pr_waits(self.db, now=T3)], [(made["task"], "reviewers")])
         self.assertEqual(c.link_shipped(self.db), ([], []), "a rerun links nothing")
         self.assertEqual(set(c.KINDS), set(delivering), "contributions take what the lane delivers")
 
     def test_the_operator_can_name_a_work_items_pull_request(self):
-        work = create_item(self.db, kind="work", title="Slice", status="in_progress", priority=3)
+        work = create_item(self.db, kind="task", title="Slice", status="in_progress", priority=3)
         c.configure(self.db, work, {"pull_url": URL}, who="operator")
         self.observe()
         self.assertEqual(self.lanes(work), [("awaiting_them", "open", False)])

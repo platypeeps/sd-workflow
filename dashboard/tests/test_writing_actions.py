@@ -25,29 +25,19 @@ class WritingActions(BrowserSession):
         self.assertFalse(revived["writing"]["parked"])
         self.assertEqual(self.files(folder), before_files)
 
-    def test_file_owned_park_refuses_without_any_write(self):
-        folder, state = self.seed_piece(owner="file")
-        item = state["item"]["id"]
-        before_files, before_rows = self.files(folder), self.snapshot()
-        self.assertNotIn(f'action="/api/items/{item}/park"', self.request(f"/item/{item}")[2])
-        self.assertEqual(self.post(f"/api/items/{item}/park", {"revision": state["revision"]})[0], 400)
-        self.assertEqual(self.files(folder), before_files)
-        self.assertEqual(self.snapshot(), before_rows)
-
-    def seed_piece(self, *, slug="fixture", stage="review", owner="row", gates=False):
+    def seed_piece(self, *, slug="fixture", stage="review", gates=False):
         root = Path(self.tmp.name) / "writing"
         folder = root / "content" / "2026" / slug
         folder.mkdir(parents=True, exist_ok=True)
         index = folder / "index.md"
         index.write_text(f"---\ntitle: {slug.capitalize()} piece\nstatus: {stage}\n---\n\n## Draft\n\nA carefully scoped fixture argument.\n")
-        upsert_repo(self.connection, str(root), pieces_source="file")
+        upsert_repo(self.connection, str(root))
         state = writing.import_piece(self.connection, str(root), f"2026/{slug}", who="operator")
         item = state["item"]["id"]
         digest = state["writing"]["gates"]["digest"]
         (folder / "research.md").write_text(f"Research fixture\n<!-- reconciled-with-draft: {digest} gen=0 -->\n")
         (folder / "fact-check.md").write_text(f"Fact-check fixture report\n<!-- reconciled-with-draft: {digest} gen=0 -->\n")
         (folder / "adversarial.md").write_text(f"Adversarial fixture report\n<!-- reconciled-with-draft: {digest} gen=0 -->\n")
-        upsert_repo(self.connection, str(root), pieces_source=owner)
         if gates:
             for artifact in ("fact-check", "adversarial"):
                 writing.record_gate(self.connection, item, artifact, verdict="pass", findings=[], reason="Explicit fixture verdict", who="operator")
@@ -98,18 +88,6 @@ class WritingActions(BrowserSession):
         self.assertEqual(state["item"]["gate_generation"], 1)
         self.assertIsNone(state["item"]["ready_digest"])
         self.assertFalse(state["writing"]["gates"]["ok"])
-        self.assertEqual(self.files(folder), before_files)
-
-    def test_forged_file_owned_stage_request_never_writes_a_file(self):
-        folder, state = self.seed_piece(stage="idea", owner="file")
-        item = state["item"]["id"]
-        before_files, before_rows = self.files(folder), self.snapshot()
-        page = self.request(f"/item/{item}")[2]
-        self.assertIn("read-only until its database migration is verified", page)
-        self.assertNotIn(f'action="/api/items/{item}/stage"', page)
-        self.assertEqual(self.post(f"/api/items/{item}/stage", {
-            "revision": state["revision"], "stage": "researching"})[0], 400)
-        self.assertEqual(self.snapshot(), before_rows)
         self.assertEqual(self.files(folder), before_files)
 
     def test_changed_report_stale_tab_and_generic_publish_are_refused(self):

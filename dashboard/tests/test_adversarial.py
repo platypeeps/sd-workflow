@@ -1087,9 +1087,9 @@ class ThePieceReview(AdversarialCase):
         self.folder.mkdir(parents=True)
         words = " ".join(["The argument holds because the evidence says so."] * 20)
         (self.folder / "index.md").write_text(f"---\ntitle: Fixture piece\nstatus: review\n---\n\n## Draft\n\n{words}\n")
-        upsert_repo(self.connection, str(self.work), pieces_source="file")
+        upsert_repo(self.connection, str(self.work))
         self.piece = writing_rows.import_piece(self.connection, str(self.work), "2026/fixture", who="operator")["item"]["id"]
-        upsert_repo(self.connection, str(self.work), pieces_source="row")
+        upsert_repo(self.connection, str(self.work))
         self.connection.commit()
         bin_dir = str(Path(adversarial.__file__).resolve().parents[2] / "bin")
         with patch.object(sys, "path", [bin_dir, *sys.path]):

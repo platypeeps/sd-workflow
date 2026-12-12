@@ -407,12 +407,14 @@ class TheFoldedHandIdeas(SchemaCase):
         raw.close()
         result = self.migrate_through(self.VERSION)
         self.assertEqual((result.before, result.applied), (self.VERSION - 1, [self.VERSION]))
-        # A writable open needs the latest version; the later files move no
-        # row here, so the store reads as the latest reference.
+        raw = sqlite3.connect(self.path)
+        self.assertEqual((self._kinds(raw), self._sql(raw)), (self.AFTER, self._sql(self._reference(self.VERSION))))
+        raw.close()
+        # A writable open needs the latest version; the later files add no
+        # `item` column and move no `idea` or `task` row (060 drops `work`).
         migrate(self.path)
         connection = connect(self.path, write=True)
         self.addCleanup(connection.close)
-        self.assertEqual(self._kinds(connection), self.AFTER)
         self.assertEqual(self._rows(connection), [
             (1, "idea", None, "a work-idea", "planning", '{"area":"work"}', "t2"),
             (2, "idea", None, "a work-idea", "planning", '{"x":1,"area":"work"}', "t2"),
@@ -810,6 +812,292 @@ class TheFallbackRank(SchemaCase):
         self.assertEqual(schema_version(raw), self.VERSION - 1)
         self.assertNotIn("fallback_rank", [row[1] for row in raw.execute("PRAGMA table_info(provider)")])
 
+
+class TheDroppedWorkKind(SchemaCase):
+    """Migration 60 (sd:11977). Each `work` row becomes a `task` row with its
+    notes, fields and status, and `work` leaves `item.kind`'s CHECK, edited in
+    place as 51 did. One transaction: a failure leaves 59 untouched; an
+    unknown shape is refused; a replay changes nothing; the reverse widens the
+    list back."""
+
+    VERSION = 60
+    BEFORE = ("work", "idea", "task", "report", "followup")
+    AFTER = ("idea", "task", "report", "followup")
+    RECEIPT = '{"completion": {"outcome": "delivered", "item": 1}}'
+
+    def _sql(self, connection):
+        return connection.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'item'").fetchone()[0]
+
+    def _kinds(self, connection):
+        from sd_db.workflow import schema_kinds
+
+        connection.row_factory = sqlite3.Row
+        return schema_kinds(connection)
+
+    def _body(self):
+        return dict(schema_module.migrations())[self.VERSION].read_text(encoding="utf-8")
+
+    def _reference(self, upto):
+        reference = sqlite3.connect(":memory:")
+        self.addCleanup(reference.close)
+        for version, path in schema_module.migrations():
+            if version <= upto:
+                reference.executescript(path.read_text(encoding="utf-8"))
+        return reference
+
+    def _before(self, *rows):
+        """`rows`: (kind, status, fields), each filed with one note."""
+        self.migrate_through(self.VERSION - 1)
+        raw = sqlite3.connect(self.path)
+        raw.executemany("INSERT INTO item (kind, title, status, path, source, fields, created_at, updated_at) "
+                        "VALUES (?, ?, ?, 'docs/work/a/prd.md', 'docs/work', ?, 't1', 't2')",
+                        [(kind, f"a {kind}", status, fields) for kind, status, fields in rows])
+        raw.execute("INSERT INTO note (item, timestamp, kind, body) SELECT id, 't', 'comment', title FROM item")
+        raw.commit()
+        raw.close()
+
+    def _rows(self, connection):
+        return [tuple(row) for row in connection.execute(
+            "SELECT id, kind, title, status, path, source, fields, updated_at FROM item ORDER BY id")]
+
+    def test_each_work_row_becomes_a_task_with_its_notes_and_receipt(self):
+        self._before(("work", "done", self.RECEIPT), ("work", "planning", None), ("task", "ready", None),
+                            ("idea", "planning", None))
+        raw = sqlite3.connect(self.path)
+        notes = raw.execute("SELECT item, body FROM note ORDER BY id").fetchall()
+        raw.close()
+        result = self.migrate_through(self.VERSION)
+        self.assertEqual((result.before, result.applied), (self.VERSION - 1, [self.VERSION]))
+        connection = sqlite3.connect(self.path)  # raw: the library opens only the newest schema
+        self.addCleanup(connection.close)
+        self.assertEqual(self._kinds(connection), self.AFTER)
+        self.assertEqual(self._rows(connection), [
+            (1, "task", "a work", "done", "docs/work/a/prd.md", "docs/work", self.RECEIPT, "t2"),
+            (2, "task", "a work", "planning", "docs/work/a/prd.md", "docs/work", None, "t2"),
+            (3, "task", "a task", "ready", "docs/work/a/prd.md", "docs/work", None, "t2"),
+            (4, "idea", "a idea", "planning", "docs/work/a/prd.md", "docs/work", None, "t2"),
+        ])
+        self.assertEqual([tuple(row) for row in connection.execute("SELECT item, body FROM note ORDER BY id")],
+                         notes)
+        self.assertEqual(connection.execute("PRAGMA integrity_check").fetchone()[0], "ok")
+        self.assertEqual(connection.execute("PRAGMA foreign_key_check").fetchall(), [])
+        self.assertEqual(self._sql(connection), self._sql(self._reference(self.VERSION)))
+        self.assertEqual([row[0] for row in connection.execute(
+            "SELECT name FROM sqlite_master WHERE name LIKE 'migration_060%'")], [])
+
+    def test_the_check_refuses_work_afterwards(self):
+        initialise(self.path)
+        connection = connect(self.path, write=True)
+        self.addCleanup(connection.close)
+        with self.assertRaises(sqlite3.IntegrityError):
+            connection.execute("INSERT INTO item (kind, title, status, created_at, updated_at) "
+                               "VALUES ('work', 't', 'planning', 't', 't')")
+
+    def test_a_rerun_changes_nothing(self):
+        self._before(("work", "done", None))
+        self.migrate_through(self.VERSION)
+        raw = sqlite3.connect(self.path, isolation_level=None)
+        self.addCleanup(raw.close)
+        before, rows = self._sql(raw), self._rows(raw)
+        raw.executescript("BEGIN;\n" + self._body() + "\nCOMMIT;")
+        self.assertEqual((self._sql(raw), self._rows(raw)), (before, rows))
+
+    def test_a_failure_after_the_update_leaves_the_store_before_and_a_rerun_finishes(self):
+        """Failure table, row "Crash after the `UPDATE`": the abort comes from
+        the second guard, after the rows moved, so the transaction puts them back."""
+        self._before(("work", "done", None))
+        raw = sqlite3.connect(self.path)
+        before, sql = self._rows(raw), self._sql(raw)
+        raw.close()
+        body = self._body().replace("DROP TABLE migration_060_guard;",
+                                    "INSERT INTO migration_060_guard VALUES ('stopped');\nDROP TABLE migration_060_guard;")
+        self.assertNotEqual(body, self._body())
+        path = self.home / "060_stopped.sql"
+        path.write_text(body, encoding="utf-8")
+        through = [m for m in schema_module.migrations() if m[0] < self.VERSION] + [(self.VERSION, path)]
+        with mock.patch("sd_db.migrate.migrations", return_value=through), \
+                self.assertRaisesRegex(sqlite3.IntegrityError, "migration_060_refuses"):
+            migrate(self.path)
+        raw = sqlite3.connect(self.path)
+        self.assertEqual(schema_version(raw), self.VERSION - 1)
+        self.assertEqual((self._rows(raw), self._sql(raw)), (before, sql))
+        raw.close()
+        self.assertEqual(self.migrate_through(self.VERSION).applied, [self.VERSION])
+
+    def test_an_unknown_item_shape_is_refused_and_left_before(self):
+        shapes = {
+            "another order": lambda sql: sql.replace("'work', 'idea'", "'idea', 'work'"),
+            "a second kind CHECK": lambda sql: sql[:-1] + ",\n    check (kind in ('work', 'task')))",
+        }
+        for shape, change in shapes.items():
+            with self.subTest(shape=shape):
+                self.path.unlink(missing_ok=True)
+                self._before(("work", "done", None))
+                raw = sqlite3.connect(self.path, isolation_level=None)
+                old = self._sql(raw)
+                raw.execute("PRAGMA writable_schema = ON")
+                raw.execute("UPDATE sqlite_master SET sql = ? WHERE name = 'item'", (change(old),))
+                raw.execute("PRAGMA writable_schema = RESET")
+                before = self._sql(raw)
+                self.assertNotEqual(before, old)
+                raw.close()
+                with self.assertRaisesRegex(sqlite3.IntegrityError, "migration_060_refuses"):
+                    migrate(self.path)
+                raw = sqlite3.connect(self.path)
+                self.assertEqual((schema_version(raw), self._sql(raw)), (self.VERSION - 1, before))
+                self.assertEqual(raw.execute("SELECT kind FROM item").fetchall(), [("work",)])
+                raw.close()
+
+    def test_a_restore_of_an_older_snapshot_keeps_every_count(self):
+        from sd_db.backup import _upgrade_restore_candidate
+
+        self._before(("work", "done", None), ("task", "ready", None))
+        _upgrade_restore_candidate(self.path)
+        raw = sqlite3.connect(self.path)
+        self.addCleanup(raw.close)
+        self.assertEqual(schema_version(raw), SCHEMA_VERSION)
+        self.assertEqual(sorted(row[0] for row in raw.execute("SELECT kind FROM item")), ["task", "task"])
+        self.assertEqual(raw.execute("SELECT COUNT(*) FROM note").fetchone()[0], 2)
+
+    def test_the_reverse_widens_the_list_back(self):
+        self._before(("work", "done", None))
+        raw = sqlite3.connect(self.path)
+        raw.execute("INSERT INTO item (kind, title, status, created_at, updated_at) "
+                    "VALUES ('task', 'a hand task', 'ready', 't1', 't2')")
+        raw.commit()
+        raw.close()
+        self.migrate_through(self.VERSION)
+        raw = sqlite3.connect(self.path, isolation_level=None)
+        self.addCleanup(raw.close)
+        raw.executescript("\n".join(line[4:] for line in self._body().splitlines() if line.startswith("--   ")))
+        self.assertEqual(schema_version(raw), self.VERSION - 1)
+        self.assertEqual(self._sql(raw), self._sql(self._reference(self.VERSION - 1)))
+        self.assertEqual(self._kinds(raw), self.BEFORE)
+        # A row a folder landed is `work` again; any other `task` stays one.
+        self.assertEqual([tuple(row) for row in raw.execute("SELECT kind, source FROM item ORDER BY id")],
+                         [("work", "docs/work"), ("task", None)])
+        self.assertEqual(self.migrate_through(self.VERSION).applied, [self.VERSION])
+
+
+
+class TheDroppedPiecesSource(SchemaCase):
+    """Migration 61 (sd:11977, step 4). `repo.pieces_source` leaves the
+    table, whatever it said: rows own every piece. The reverse brings the
+    column back as `row` for each repository with a piece."""
+
+    VERSION = 61
+
+    def _body(self):
+        return dict(schema_module.migrations())[self.VERSION].read_text(encoding="utf-8")
+
+    def _before(self, *repos):
+        """`repos`: (path, pieces_source, holds a piece)."""
+        self.migrate_through(self.VERSION - 1)
+        raw = sqlite3.connect(self.path)
+        for path, source, piece in repos:
+            raw.execute("INSERT INTO repo (path, pieces_source, created_at, updated_at) VALUES (?, ?, 't1', 't2')",
+                        (path, source))
+            if piece:
+                raw.execute("INSERT INTO item (kind, title, status, repo, piece, created_at, updated_at) "
+                            "VALUES ('idea', 'a piece', 'planning', ?, '2026/a', 't1', 't2')", (path,))
+        raw.commit()
+        raw.close()
+
+    def _repos(self, connection):
+        return [tuple(row) for row in connection.execute("SELECT * FROM repo ORDER BY path")]
+
+    def _columns(self, connection):
+        return [row[1] for row in connection.execute("PRAGMA table_info(repo)")]
+
+    def test_the_column_leaves_and_every_other_value_stays(self):
+        self._before(("~/repos/writing", "row", True), ("~/repos/code", "file", False))
+        raw = sqlite3.connect(self.path)
+        before = [tuple(value for name, value in zip(self._columns(raw), row, strict=True) if name != "pieces_source")
+                  for row in self._repos(raw)]
+        raw.close()
+        result = self.migrate_through(self.VERSION)
+        self.assertEqual((result.before, result.applied), (self.VERSION - 1, [self.VERSION]))
+        raw = sqlite3.connect(self.path)
+        self.addCleanup(raw.close)
+        self.assertNotIn("pieces_source", self._columns(raw))
+        self.assertEqual(self._repos(raw), before)
+        self.assertEqual(raw.execute("PRAGMA integrity_check").fetchone()[0], "ok")
+        self.assertEqual(raw.execute("PRAGMA foreign_key_check").fetchall(), [])
+        self.assertEqual([row[0] for row in raw.execute(
+            "SELECT name FROM sqlite_temp_master WHERE name LIKE 'migration_061%'")], [])
+
+    def test_a_snapshot_its_files_still_own_restores_with_its_rows(self):
+        """A store from before or during the file cutover installs: in file
+        mode a stage change wrote the row with the file, and `retiring`
+        started after every row was in, so the rows hold its stages. A
+        piece file with no row is `unrowed_pieces`' to hold (sd:11977)."""
+        from sd_db.backup import _upgrade_restore_candidate
+
+        for name, repos in {"retiring": [("~/repos/writing", "retiring", True)],
+                            "file with a piece": [("~/repos/writing", "file", True)]}.items():
+            with self.subTest(name=name):
+                self.path.unlink(missing_ok=True)
+                self._before(*repos)
+                raw = sqlite3.connect(self.path)
+                pieces = raw.execute("SELECT id, repo, piece, status FROM item ORDER BY id").fetchall()
+                raw.close()
+                _upgrade_restore_candidate(self.path)
+                raw = sqlite3.connect(self.path)
+                self.assertEqual(schema_version(raw), SCHEMA_VERSION)
+                self.assertNotIn("pieces_source", self._columns(raw))
+                self.assertEqual(raw.execute("SELECT id, repo, piece, status FROM item ORDER BY id").fetchall(),
+                                 pieces)
+                raw.close()
+
+    def test_a_restore_of_an_older_snapshot_keeps_every_count(self):
+        from sd_db.backup import _upgrade_restore_candidate
+
+        self._before(("~/repos/writing", "row", True), ("~/repos/code", "file", False))
+        _upgrade_restore_candidate(self.path)
+        raw = sqlite3.connect(self.path)
+        self.addCleanup(raw.close)
+        self.assertEqual(schema_version(raw), SCHEMA_VERSION)
+        self.assertEqual(raw.execute("SELECT COUNT(*) FROM repo").fetchone()[0], 2)
+        self.assertNotIn("pieces_source", self._columns(raw))
+
+    def test_a_pre_cutover_snapshot_names_the_piece_files_it_holds_no_row_for(self):
+        """sd:11977: migration 061 reads the store alone, so a `file` repository
+        whose checkout has piece files but no row passes it. The restored
+        store names each such file, and `sd restore resume` holds on it."""
+        from sd_db import writing
+        from sd_db.backup import _upgrade_restore_candidate
+
+        repo = self.home / "writing"
+        index = repo / "content-parked/2026/kept/index.md"
+        index.parent.mkdir(parents=True)
+        index.write_text("---\ntitle: Kept\n---\n", encoding="utf-8")
+        self._before((str(repo), "file", False), ("~/repos/code", "file", False))
+        _upgrade_restore_candidate(self.path)
+        connection = connect(self.path)
+        self.addCleanup(connection.close)
+        self.assertEqual(writing.unrowed_pieces(connection), [f"{repo}: 2026/kept"])
+
+    def test_the_reverse_brings_the_column_back(self):
+        self._before(("~/repos/writing", "row", True), ("~/repos/code", "file", False))
+        self.migrate_through(self.VERSION)
+        raw = sqlite3.connect(self.path, isolation_level=None)
+        self.addCleanup(raw.close)
+        raw.executescript("\n".join(line[4:] for line in self._body().splitlines() if line.startswith("--   ")))
+        self.assertEqual(schema_version(raw), self.VERSION - 1)
+        reference = sqlite3.connect(":memory:")
+        self.addCleanup(reference.close)
+        for version, path in schema_module.migrations():
+            if version < self.VERSION:
+                reference.executescript(path.read_text(encoding="utf-8"))
+        # A restore compares column order, so the rebuild must give 60's exact list.
+        self.assertEqual(raw.execute("PRAGMA table_info(repo)").fetchall(),
+                         reference.execute("PRAGMA table_info(repo)").fetchall())
+        self.assertEqual(raw.execute("PRAGMA foreign_key_check").fetchall(), [])
+        self.assertEqual([tuple(row) for row in raw.execute("SELECT path, pieces_source FROM repo ORDER BY path")],
+                         [("~/repos/code", "file"), ("~/repos/writing", "row")])
+        with self.assertRaises(sqlite3.IntegrityError):
+            raw.execute("UPDATE repo SET pieces_source = 'other'")
+        self.assertEqual(self.migrate_through(self.VERSION).applied, [self.VERSION])
 
 class TheConnection(SchemaCase):
     def test_wal_and_foreign_keys_are_on(self):

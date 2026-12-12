@@ -93,18 +93,17 @@ class Criterion7(BrowserSession):
 
     # -- 7.17 ---------------------------------------------------------------
 
-    def test_7_17_the_item_screen_refuses_done_naming_the_delivery_and_offering_cancel(self):
+    def test_7_17_the_item_screen_refuses_done_naming_the_delivery(self):
+        """The row is a `task` since the `work` kind left (sd:11977): the form
+        offers `done`, and the route refuses it while the branch has no merge."""
         page = self.page()
         forms = self.status_forms(page)
         self.assertEqual(len(forms), 1, "one status form on the item screen")
         self.assertIn(f'data-cli="sd task status {self.work} STATUS"', forms[0])
-        # The form offers no `done`; asked anyway, the route refuses.
         select = re.search(r'<select name="status"[^>]*>(.*?)</select>', page, re.DOTALL).group(1)
-        self.assertNotIn('value="done"', select)
         self.assertIn('value="ready"', select)
         message = self.refused("done")
         self.assertRegex(message, r"delivery|merge")
-        self.assertRegex(message, r"cancel")
         self.assertEqual(self.row()["status"], "in_progress")
 
     def test_7_17_the_palette_status_entry_is_the_item_form_and_posts_the_same_route(self):

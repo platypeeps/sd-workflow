@@ -247,31 +247,13 @@ class StatusGuards(WorkflowCase):
         moved = change_status(self.db, second, "ready", who="operator")
         self.assertEqual((moved["item"]["status"], moved.get("waits")), ("ready", None))
 
-    def test_work_done_cannot_bypass_delivery_checks(self):
-        upsert_repo(self.db, "/repos/work")
-        item = create_item(self.db, kind="work", title="Code delivery", repo="/repos/work")
-        with self.assertRaisesRegex(TransitionRefused, "delivery"):
-            change_status(self.db, item, "done", who="operator")
-        self.assertNotIn("done", allowed_statuses(self.db, item))
-
     def test_the_row_owns_every_work_items_status(self):
         """sd:3231: no repository's files own status any more, so every
         registered repository's work moves through the row."""
         upsert_repo(self.db, "/repos/work")
-        item = create_item(self.db, kind="work", title="Work", repo="/repos/work")
+        item = create_item(self.db, kind="task", title="Work", repo="/repos/work")
         self.assertIn("ready", allowed_statuses(self.db, item))
         self.assertEqual(change_status(self.db, item, "ready", who="operator")["item"]["status"], "ready")
-
-    def test_work_repository_cannot_be_changed_away_from_its_stable_source(self):
-        upsert_repo(self.db, "/repos/one")
-        upsert_repo(self.db, "/repos/two")
-        item = create_item(self.db, kind="work", title="Work", repo="/repos/one",
-                           source="docs/work", external_id="/repos/one::docs/work/x/prd.md")
-        before = item_state(self.db, item)
-        for repo in (None, "/repos/two"):
-            with self.subTest(repo=repo), self.assertRaisesRegex(WorkflowError, "identity"):
-                edit_item(self.db, item, {"repo": repo}, who="operator")
-            self.assertEqual(item_state(self.db, item), before)
 
     def test_other_kinds_cannot_bypass_their_specialized_workflow(self):
         item = create_item(self.db, kind="idea", title="Writing", source="writing-piece", external_id="writing")
@@ -350,6 +332,50 @@ class StatusGuards(WorkflowCase):
                 self.assertEqual(reopened["item"]["status"], "planning")
                 history = [n for n in reopened["notes"] if n["kind"] == "status_change"]
                 self.assertIn("done -> planning by operator", history[-1]["body"])
+
+    def test_reopening_a_migrated_work_row_keeps_its_delivery_receipt(self):
+        # Migration 060 made completed work rows tasks and kept their
+        # delivered receipts; a reopen drops only a cancel receipt (lead
+        # review of sd:11977 at e3a96f8c3).
+        item = create_item(self.db, kind="task", title="A converted work row")
+        change_status(self.db, item, "done", who="operator")
+        delivered = {"outcome": "delivered", "item": item, "repo": None, "commit": "a" * 40}
+        with transaction(self.db):
+            set_item_fields(self.db, item, fields={"completion": delivered})
+        change_status(self.db, item, "planning", who="operator")
+        row = item_by_id(self.db, item)
+        assert row is not None
+        fields = json.loads(row["fields"] or "{}")
+        self.assertEqual(fields.get("completion"), delivered)
+
+    def test_cancelling_a_reopened_former_work_row_keeps_its_delivery_receipt(self):
+        # The receipt a reopen keeps is not overwritten by a cancel either
+        # (lead review of sd:11977 at 6c1f76064).
+        from sd_db.progress import cancel_work, task_guard
+        item = create_item(self.db, kind="task", title="A converted work row")
+        change_status(self.db, item, "done", who="operator")
+        delivered = {"outcome": "delivered", "item": item, "repo": None, "commit": "a" * 40}
+        with transaction(self.db):
+            set_item_fields(self.db, item, fields={"completion": delivered})
+        change_status(self.db, item, "planning", who="operator")
+        with self.assertRaisesRegex(WorkflowError, "delivery receipt"):
+            cancel_work(self.db, item, reason="stop it", who="operator", guard=task_guard)
+        row = item_by_id(self.db, item)
+        assert row is not None
+        self.assertEqual(json.loads(row["fields"] or "{}").get("completion"), delivered)
+        self.assertEqual(row["status"], "planning")
+
+    def test_reopening_a_cancelled_task_drops_its_cancel_receipt(self):
+        item = create_item(self.db, kind="task", title="A cancelled task")
+        change_status(self.db, item, "done", who="operator")
+        cancelled = {"outcome": "cancelled", "item": item, "repo": None, "reason": "not needed"}
+        with transaction(self.db):
+            set_item_fields(self.db, item, fields={"completion": cancelled})
+        change_status(self.db, item, "planning", who="operator")
+        row = item_by_id(self.db, item)
+        assert row is not None
+        fields = json.loads(row["fields"] or "{}")
+        self.assertNotIn("completion", fields)
 
     def test_a_stale_revision_on_a_followup_item_leaves_its_status(self):
         for kind in ("followup",):
@@ -470,14 +496,6 @@ class StatusGuards(WorkflowCase):
                 change_status(self.db, item, "done", who="operator")
             self.assertEqual(allowed_statuses(self.db, item), [])
             self.assertEqual(item_state(self.db, item), state)
-
-    def test_work_body_cannot_be_replaced_by_task_editor(self):
-        upsert_repo(self.db, "/repos/work")
-        item = create_item(self.db, kind="work", title="Work", repo="/repos/work", body={"Goals": "Keep"})
-        with self.assertRaisesRegex(WorkflowError, "task"):
-            edit_item(self.db, item, {"body": "Replace"}, who="operator")
-        self.assertEqual(json.loads(item_state(self.db, item)["item"]["body"]), {"Goals": "Keep"})
-
 
 class BranchItemClose(WorkflowCase):
     """sd:2570: a row worked on its own branch needs its merge, or a reason,
@@ -789,7 +807,7 @@ class BranchClearing(WorkflowCase):
 
     def work_on(self, branch, status="done"):
         upsert_repo(self.db, "/repos/work")
-        item = create_item(self.db, kind="work", status=status, title="Work",
+        item = create_item(self.db, kind="task", status=status, title="Work",
                            repo="/repos/work", branch=branch)
         return item_state(self.db, item)
 
@@ -883,7 +901,7 @@ class Unparking(WorkflowCase):
 
     def test_any_kind_but_a_writing_piece_unparks(self):
         upsert_repo(self.db, "/repos/work")
-        for kind, columns in (("idea", {}), ("work", {"repo": "/repos/work"})):
+        for kind, columns in (("idea", {}), ("report", {"repo": "/repos/work"})):
             with self.subTest(kind=kind):
                 state = self.parked(kind=kind, **columns)
                 self.assertEqual(edit_item(self.db, state["item"]["id"], {"parked": False},
@@ -1061,9 +1079,8 @@ class KindEditing(WorkflowCase):
             with self.subTest(target=kind):
                 self.refused(item, {"kind": kind}, "own producer")
         upsert_repo(self.db, "/repos/work")
-        for kind in ("work", "report"):
-            source = create_item(self.db, kind=kind, title=kind,
-                                 repo="/repos/work" if kind == "work" else None)
+        for kind in ("report",):
+            source = create_item(self.db, kind=kind, title=kind, repo="/repos/work")
             with self.subTest(source=kind):
                 self.refused(source, {"kind": "task"}, "owned by their producer")
 
@@ -1077,6 +1094,23 @@ class KindEditing(WorkflowCase):
                 self.assertEqual((edited["item"]["kind"], edited["item"]["repo"]), (kind, None))
                 self.assertEqual(edited["notes"][-1]["body"],
                                  f"Changed kind task -> {kind} by alex\nUpdated repo by alex")
+
+    def test_a_promote_makes_an_idea_a_task_with_its_repository_and_check_in_one_edit(self):
+        """sd:11219: Decide's Promote asks the repository and the acceptance check and writes both with the kind, so
+        no half lands alone; its Undo puts the idea and its description back in one edit. Another kind change keeps
+        its rule: a move to an idea with a repository, or a body on a kind that has none, is refused."""
+        upsert_repo(self.db, "/repos/one")
+        item = create_item(self.db, kind="idea", title="An idea", body={"text": "The idea."})
+        self.db.commit()
+        body = "The idea.\n\nAcceptance criteria:\n- make test passes"
+        done = edit_item(self.db, item, {"kind": "task", "repo": "/repos/one", "body": body}, who="operator")
+        self.assertEqual((done["item"]["kind"], done["item"]["repo"], json.loads(done["item"]["body"])["text"]),
+                         ("task", "/repos/one", body))
+        back = edit_item(self.db, item, {"kind": "idea", "repo": None, "body": "The idea."}, who="operator")
+        self.assertEqual((back["item"]["kind"], back["item"]["repo"], json.loads(back["item"]["body"])["text"]),
+                         ("idea", None, "The idea."))
+        self.refused(item, {"kind": "task", "repo": "/repos/nowhere", "body": body}, "not registered")
+        self.refused(item, {"kind": "followup", "body": body}, "own editing workflow")
 
     def test_the_repository_less_kind_is_the_idea(self):
         """sd:809. `followup` left the set; a followup is about one repository.
@@ -1189,6 +1223,23 @@ class KindEditing(WorkflowCase):
         set_item_fields(self.db, item, piece="pieces/draft")
         self.refused(item, {"repo": "/repos/two"}, "writing piece")
 
+    def test_a_folder_task_keeps_the_repository_its_folder_is_in(self):
+        """sd:11977: a converted work row's path is relative to its
+        repository, so every edit that moves it is refused: a repo edit, a
+        repo clear, and a reclassify that clears it. A plain task moves."""
+        upsert_repo(self.db, "/repos/one")
+        upsert_repo(self.db, "/repos/two")
+        item = create_item(self.db, kind="task", title="Port", repo="/repos/one",
+                           source="docs/work", path="docs/work/port/design.md")
+        for changes in ({"repo": "/repos/two"}, {"repo": None}, {"kind": "idea", "repo": None}):
+            with self.subTest(changes=changes):
+                self.refused(item, changes, "docs/work folder")
+        self.assertEqual(edit_item(self.db, item, {"repo": "/repos/one", "priority": 2},
+                                   who="alex")["item"]["repo"], "/repos/one")
+        plain = create_item(self.db, kind="task", title="Plain", repo="/repos/one")
+        self.assertEqual(edit_item(self.db, plain, {"repo": "/repos/two"}, who="alex")["item"]["repo"],
+                         "/repos/two")
+
     def test_who_is_required_and_has_no_default(self):
         item = self.capture()["item"]["id"]
         before = item_state(self.db, item)
@@ -1293,14 +1344,10 @@ class FollowupRepository(WorkflowCase):
         # An equal submission writes nothing, as for a task.
         self.assertEqual(edit_item(self.db, item, {"body": "The finding is at line 12"}, who="alex"),
                          edited)
-        for kind in ("idea", "work"):
-            if kind == "work":
-                upsert_repo(self.db, "/repos/work")
-            other = create_item(self.db, kind=kind, title=f"A {kind}",
-                                repo="/repos/work" if kind == "work" else None)
+        for kind in ("idea", "report"):
+            other = create_item(self.db, kind=kind, title=f"A {kind}")
             with self.subTest(kind=kind):
-                self.refused(other, {"body": "New text"},
-                             "own editing workflow" if kind == "idea" else "task and followup items")
+                self.refused(other, {"body": "New text"}, "own editing workflow")
 
 
 class TaskNotes(WorkflowCase):

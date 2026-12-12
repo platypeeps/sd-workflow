@@ -151,11 +151,10 @@ because P1 has not passed and there is no all half to check yet.
 ## Daily workflow in detail
 
 A task a commit delivered closes with that commit named:
-`sd task status 42 done --delivered-by <full-sha>`. The SHA is verified the
-way `sd work deliver` verifies one — reachable from the checkout's default
-branch and carrying a `Delivers: sd:42` trailer in the block
-`git interpret-trailers` reads — and is recorded on the transition, so the
-history answers "what delivered this" for a task and for a work item alike.
+`sd task status 42 done --delivered-by <full-sha>`. The SHA is verified —
+reachable from the checkout's default branch and carrying a
+`Delivers: sd:42` trailer in the block `git interpret-trailers` reads — and
+is recorded on the transition, so the history answers "what delivered this".
 A fix that landed in another registered checkout adds
 `--delivered-in <path>`: the commit is verified there, the transition names
 that checkout, and the task keeps the checkout it was filed in.
@@ -206,18 +205,18 @@ priorities, due dates and task status save directly to the database. GitHub
 issues are optional external references, with their last successful sync shown
 separately from local progress.
 
-Repository work uses `sd work relink`, `sd work cancel` and
-`sd work deliver`. A planning folder names its row with `item: sd:<id>`
-in its `design.md`; nothing files a `work` row any more.
-Delivery verifies a full commit and its delivery trailer against the default
-branch before recording completion. Cancelling work requires a reason and
-completes immediately in the database. Neither operation writes a status file
-or creates a bookkeeping pull request.
+A planning folder names its task row with `item: sd:<id>` in its
+`design.md`; the `work` kind is gone (migration 060 made each row a task).
+`sd work deliver ID SHA --associated --reason TEXT` closes a task or
+followup whose merge carried `Item:` without `Delivers:`; `sd work cancel`
+cancels a writing piece. Neither writes a status file or opens a
+bookkeeping pull request.
 
 From the writing checkout, `sd writing list`, `sd writing readiness --piece
 YEAR/slug`, and `sd writing stage` share the dashboard's writing controls.
-Import and cutover have separate preview and verification commands. `list`,
-`import` and `verify` refuse a checkout with no `content/` folder.
+Rows own every piece's stage; `sd writing verify` checks no file carries a
+status line again. `list` and `verify` refuse a checkout with no `content/`
+folder.
 `sd writing promote ID` turns an idea row into a registered piece in the
 current writing checkout, from its piece template. `sd writing adversarial`
 runs the shared adversarial gate on a draft, and `sd writing reconcile` marks
