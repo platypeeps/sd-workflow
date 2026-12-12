@@ -17,6 +17,7 @@ from pathlib import Path
 from unittest import mock
 
 from sd_db import build, build_run, operations, paths, runner, today, workflow, writes
+from sd_db.testing.family import patch_family, patch_family_multiple
 from sd_db.writes import add_note, create_build, record_state, upsert_repo
 
 from tests.clean_env import GIT_ISOLATION
@@ -194,7 +195,7 @@ class Drop(Repo):
         old = git(work, "rev-parse", "HEAD")
         for item in (items[1], items[0]):
             with self.subTest(item=item), \
-                    mock.patch.object(build, "drop_writes", side_effect=build.BuildRefused("Drop refused: changed")), \
+                    patch_family(build, "drop_writes", side_effect=build.BuildRefused("Drop refused: changed")), \
                     self.assertRaisesRegex(build.BuildRefused, "changed"):
                 DROP.drop_item(self.db, build, item, who="operator")
             self.assertEqual((git(work, "rev-parse", "HEAD"), git(work, "branch", "--show-current")),
@@ -507,7 +508,7 @@ class DropRound7(Repo):
             real(*args, **kwargs)
             raise KeyboardInterrupt
 
-        with mock.patch.object(build, "drop_writes", side_effect=committed_then_interrupted), \
+        with patch_family(build, "drop_writes", side_effect=committed_then_interrupted), \
                 self.assertRaises(KeyboardInterrupt):
             DROP.drop_item(self.db, build, items[1], who="operator")
         self.assertEqual(self.files(work), ["README", "a.txt", "c.txt"])
@@ -638,7 +639,7 @@ class DropRound11(Repo):
                                (f"{build.ALONE}operator: {build.DROPPED}{plan['run']}", plan["build"]))
             raise sqlite3.OperationalError("database is locked")
 
-        with mock.patch.object(build, "drop_writes", side_effect=commit_fails), \
+        with patch_family(build, "drop_writes", side_effect=commit_fails), \
                 self.assertRaises(sqlite3.OperationalError):
             DROP.drop_item(self.db, build, items[1], who="operator")
         self.assertFalse(self.db.in_transaction)
@@ -670,7 +671,7 @@ class DropRound12(Repo):
         self.db.execute("UPDATE repo SET lane_host = ? WHERE path = ?", (lane, str(self.repo)))
         for host in ("sat-a", "sat-b"):
             record_state(self.db, "heartbeat", key=f"build-dispatch@{host}", body={})
-        return mock.patch.multiple(build, lane_hosts=mock.Mock(return_value=frozenset({"sat-a"})),
+        return patch_family_multiple(build, lane_hosts=mock.Mock(return_value=frozenset({"sat-a"})),
                                    hub_host=mock.Mock(return_value="hub"))
 
     def moved_lane_refuses(self, index):
@@ -751,7 +752,7 @@ class DropRound14(Repo):
     def test_a_refused_drop_releases_its_reserved_lead(self):
         items, ids, run = self.bundle()
         before = self.db.execute("SELECT COUNT(*) FROM build").fetchone()[0]
-        with mock.patch.object(build, "drop_writes", side_effect=build.BuildRefused("Drop refused: changed")), \
+        with patch_family(build, "drop_writes", side_effect=build.BuildRefused("Drop refused: changed")), \
                 self.assertRaises(build.BuildRefused):
             DROP.drop_item(self.db, build, items[1], who="operator")
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM build").fetchone()[0], before)
@@ -846,11 +847,11 @@ class DropRound16(Repo):
         self.db.execute("UPDATE repo SET lane_host = 'sat-a' WHERE path = ?", (str(self.repo),))
         for host in ("sat-a", "sat-b"):
             record_state(self.db, "heartbeat", key=f"build-dispatch@{host}", body={})
-        with mock.patch.multiple(build, lane_hosts=mock.Mock(return_value=frozenset({"sat-a"})),
+        with patch_family_multiple(build, lane_hosts=mock.Mock(return_value=frozenset({"sat-a"})),
                                  hub_host=mock.Mock(return_value="hub")):
             lead = DROP.drop_item(self.db, build, items[1], who="operator")[0]["id"]
         self.db.execute("UPDATE repo SET lane_host = 'sat-b' WHERE path = ?", (str(self.repo),))
-        with mock.patch.object(build, "hub_host", return_value="hub"):
+        with patch_family(build, "hub_host", return_value="hub"):
             for _ in range(3):
                 claimed = self.claim(hosts=frozenset({"sat-b"}))
                 if claimed is not None:
@@ -871,7 +872,7 @@ class DropRound17(Repo):
         self.db.execute("UPDATE repo SET lane_host = 'sat-a' WHERE path = ?", (str(self.repo),))
         for host in ("sat-a", "sat-b"):
             record_state(self.db, "heartbeat", key=f"build-dispatch@{host}", body={})
-        with mock.patch.multiple(build, lane_hosts=mock.Mock(return_value=frozenset({"sat-a"})),
+        with patch_family_multiple(build, lane_hosts=mock.Mock(return_value=frozenset({"sat-a"})),
                                  hub_host=mock.Mock(return_value="hub")):
             return DROP.drop_item(self.db, build, items[1], who="operator")[0]["id"]
 
@@ -886,7 +887,7 @@ class DropRound17(Repo):
                 lead = self.on_sat_a(items, run)
                 self.db.execute(sql, (lead,))
                 self.db.execute("UPDATE repo SET lane_host = 'sat-b' WHERE path = ?", (str(self.repo),))
-                with mock.patch.object(build, "hub_host", return_value="hub"):
+                with patch_family(build, "hub_host", return_value="hub"):
                     claimed = [self.claim(hosts=frozenset({"sat-b"})) for _ in range(3)]
                 self.assertNotIn(lead, [one["build"] for one in claimed if one])
 
@@ -906,7 +907,7 @@ class DropRound18(Repo):
                 return subprocess.CompletedProcess(["git", *argv], 1, "", "error: example failure")
             return real(*argv, cwd=cwd, check=check)
 
-        with mock.patch.object(build, "drop_writes", side_effect=build.BuildRefused("Drop refused: changed")), \
+        with patch_family(build, "drop_writes", side_effect=build.BuildRefused("Drop refused: changed")), \
                 mock.patch.object(DROP, "_git", side_effect=stuck), \
                 self.assertRaisesRegex(DROP.DropRefused, f"repo-build-{lead}"):
             DROP.drop_item(self.db, build, items[1], who="operator")
@@ -919,7 +920,7 @@ class DropRound18(Repo):
         self.db.execute("UPDATE repo SET lane_host = 'sat-a' WHERE path = ?", (str(self.repo),))
         for host in ("sat-a", "sat-b"):
             record_state(self.db, "heartbeat", key=f"build-dispatch@{host}", body={})
-        with mock.patch.multiple(build, lane_hosts=mock.Mock(return_value=frozenset({"sat-a"})),
+        with patch_family_multiple(build, lane_hosts=mock.Mock(return_value=frozenset({"sat-a"})),
                                  hub_host=mock.Mock(return_value="hub")):
             lead = DROP.drop_item(self.db, build, items[1], who="operator")[0]["id"]
             first = self.claim(hosts=frozenset({"sat-a"}))
@@ -929,7 +930,7 @@ class DropRound18(Repo):
             build.reap(self.db, probe=Probe(alive=False, group=False), kill=Kill(self.db))
             build.retry(self.db, lead, who="operator")
         self.db.execute("UPDATE repo SET lane_host = 'sat-b' WHERE path = ?", (str(self.repo),))
-        with mock.patch.object(build, "hub_host", return_value="hub"):
+        with patch_family(build, "hub_host", return_value="hub"):
             claimed = [self.claim(hosts=frozenset({"sat-b"})) for _ in range(3)]
         self.assertNotIn(lead, [one["build"] for one in claimed if one])
 
@@ -1047,8 +1048,8 @@ class DropRound21(Repo):
         items, (lead, member) = self.kept()
         other = self.move(items[1])
         self.db.execute("UPDATE repo SET lane_host = 'sat-b' WHERE path = ?", (str(other),))
-        with mock.patch.object(build, "dispatcher_gone", return_value=None), \
-                mock.patch.object(build, "dispatcher_stuck", return_value=None):
+        with patch_family(build, "dispatcher_gone", return_value=None), \
+                patch_family(build, "dispatcher_stuck", return_value=None):
             self.assertNotIn(lead["id"], self.claims())
         self.blocked_naming(lead["id"], items[1])
         row = self.db.execute("SELECT status, result FROM build WHERE id = ?", (member["id"],)).fetchone()
@@ -1109,7 +1110,7 @@ class DropRound24(Repo):
         git(self.repo, "worktree", "add", "-q", "-b", "elsewhere", str(other), "origin/main")
         admin = Path(git(other, "rev-parse", "--absolute-git-dir"))
         other.rename(self.root / "unmounted")  # its volume went away; git reads it as prunable
-        with mock.patch.object(build, "drop_writes", side_effect=build.BuildRefused("Drop refused: changed")), \
+        with patch_family(build, "drop_writes", side_effect=build.BuildRefused("Drop refused: changed")), \
                 self.assertRaisesRegex(build.BuildRefused, "changed"):
             DROP.drop_item(self.db, build, items[1], who="operator")
         self.unmade(run)
@@ -1448,7 +1449,7 @@ class DropWait(Repo):
         # lands a second after the drop, as it did under a loaded gate (sd:11471).
         self.db.execute("UPDATE item SET status = 'done' WHERE id = ?", (items[2],))
         tick = (datetime.fromisoformat(build.clock()) + timedelta(seconds=1)).isoformat(timespec="seconds")
-        with mock.patch.object(build, "clock", return_value=tick), \
+        with patch_family(build, "clock", return_value=tick), \
                 mock.patch.object(runner, "now", return_value=tick):
             queued = build.queue_again(self.db, [items[0]], who="operator")
         self.assertEqual([entry["id"] for entry in queued], [lead])
@@ -1540,7 +1541,7 @@ class DropWait(Repo):
         self.assertIsNone(self.claim(), "B waits on A")
         # A second after the drop, as under a loaded gate (sd:11471).
         tick = (datetime.fromisoformat(build.clock()) + timedelta(seconds=1)).isoformat(timespec="seconds")
-        with mock.patch.object(build, "clock", return_value=tick), \
+        with patch_family(build, "clock", return_value=tick), \
                 mock.patch.object(runner, "now", return_value=tick):
             queued = build.queue_again(self.db, [items[0]], who="operator")
         self.assertEqual([entry["id"] for entry in queued], [lead])
@@ -1565,7 +1566,7 @@ class DropLaneMove(Repo):
         for host in ("sat-a", "sat-b"):
             record_state(self.db, "heartbeat", key=f"build-dispatch@{host}", body={})
         def on(host):
-            return mock.patch.multiple(build, lane_hosts=mock.Mock(return_value=frozenset({host})),
+            return patch_family_multiple(build, lane_hosts=mock.Mock(return_value=frozenset({host})),
                                        hub_host=mock.Mock(return_value="hub"))
         with on("sat-a"):
             lead = DROP.drop_item(self.db, build, items[1], who="operator")[0]["id"]

@@ -54,6 +54,7 @@ from sd_db.database import connect
 from sd_db.errors import SdDbError
 from sd_db.migrate import initialise
 from sd_db.ship import this_host
+from sd_db.testing.family import patch_family
 from sd_db.workflow import item_state
 from sd_db.writes import add_note, create_item, record_state, resolve_note, upsert_repo
 
@@ -641,9 +642,9 @@ class Case(unittest.TestCase):
         # satellite under the wire harness, so it reads none (pack sd:7955).
         # Most fixtures run several blocking rounds with no PR body; the failure-table rule from round 2
         # (sd:12832) is its own tests', which set `TABLE_ROUNDS` back to 2.
-        for pinned in (mock.patch.object(build, "this_host", return_value="hub"),
+        for pinned in (patch_family(build, "this_host", return_value="hub"),
                        mock.patch("sd_db.hub.configured", return_value=False),
-                       mock.patch.object(build_run, "TABLE_ROUNDS", 10 ** 6)):
+                       patch_family(build_run, "TABLE_ROUNDS", 10 ** 6)):
             pinned.start()
             self.addCleanup(pinned.stop)
         self.database = self.root / "sd.db"
@@ -704,7 +705,7 @@ class Case(unittest.TestCase):
                     mock.patch("sys.path", [str(BIN), *sys.path]), \
                     mock.patch.object(ADAPTER, "log_root", return_value=self.logs), \
                     mock.patch.object(build_run.Supervisor, "run", reached), \
-                    mock.patch.object(build, "kill_group") as kill, mock.patch("builtins.print"):
+                    patch_family(build, "kill_group") as kill, mock.patch("builtins.print"):
                 ADAPTER.supervise_build(mock.Mock(run=run))
             return attempts, resumed, kill
 
@@ -1263,7 +1264,7 @@ class Supervise(Case):
         self.press()
         leader = subprocess.Popen(["sleep", "30"], start_new_session=True)
         self.addCleanup(end, leader)
-        with mock.patch.object(build, "descendant_groups", return_value=None):
+        with patch_family(build, "descendant_groups", return_value=None):
             self.assertTrue(self.supervisor().end_group(leader.pid, leader))
         self.assertIsNotNone(leader.poll(), "the group was signalled and is gone")
 
@@ -1463,7 +1464,7 @@ class Supervise(Case):
         self.assertIsNone(build.claim(self.db, owner="fixture", load=1.0, load_cap=40.0, interactive=[],
                                       root=self.root / "worktrees"), "this host claims nothing before the reset")
         later = (reset + timedelta(seconds=1)).isoformat(timespec="seconds")
-        with mock.patch.object(build, "clock", return_value=later):
+        with patch_family(build, "clock", return_value=later):
             again = build.claim(self.db, owner="fixture", load=1.0, load_cap=40.0, interactive=[],
                                 root=self.root / "worktrees")
         assert again is not None
@@ -1481,7 +1482,7 @@ class Supervise(Case):
                                     final=json.dumps({"rate_limit_info": {"resetsAt": reset}})))
         build.end(self.db, ident, build.RATE_LIMITED, "rate limited")
         later = datetime.fromtimestamp(reset + 1, UTC).isoformat(timespec="seconds")
-        with mock.patch.object(build, "clock", return_value=later):
+        with patch_family(build, "clock", return_value=later):
             again = build.claim(self.db, owner="fixture", load=1.0, load_cap=40.0, interactive=[],
                                 root=self.root / "worktrees")
         assert again is not None
@@ -1503,7 +1504,7 @@ class Supervise(Case):
         self.db.commit()
         build.end(self.db, ident, build.RATE_LIMITED, "rate limited")
         later = datetime.fromtimestamp(reset + 1, UTC).isoformat(timespec="seconds")
-        with mock.patch.object(build, "clock", return_value=later):
+        with patch_family(build, "clock", return_value=later):
             again = build.claim(self.db, owner="fixture", load=1.0, load_cap=40.0, interactive=[],
                                 root=self.root / "worktrees")
         assert again is not None
@@ -1525,7 +1526,7 @@ class Supervise(Case):
         self.db.execute("UPDATE runner_run SET owner = 'fixture@work' WHERE id = ?", (ident,))
         self.db.commit()
         later = datetime.fromtimestamp(reset + 1, UTC).isoformat(timespec="seconds")
-        with mock.patch.object(build, "clock", return_value=later):
+        with patch_family(build, "clock", return_value=later):
             self.assertIsNone(build.claim(self.db, owner="fixture", load=1.0, load_cap=40.0, interactive=[],
                                           root=self.root / "worktrees"))
         rows = self.db.execute("SELECT status, result FROM build WHERE id = ? OR parent = ? ORDER BY id",
@@ -1548,7 +1549,7 @@ class Supervise(Case):
         build.end(self.db, ident, build.RATE_LIMITED, "rate limited")
         support.git(Path(self.bundle["work_path"]), "checkout", "-q", "-b", "elsewhere")
         later = datetime.fromtimestamp(reset + 1, UTC).isoformat(timespec="seconds")
-        with mock.patch.object(build, "clock", return_value=later):
+        with patch_family(build, "clock", return_value=later):
             again = build.claim(self.db, owner="fixture", load=1.0, load_cap=40.0, interactive=[],
                                 root=self.root / "worktrees")
         assert again is not None
@@ -1568,7 +1569,7 @@ class Supervise(Case):
         reset = int(datetime.now(UTC).timestamp()) + 7200
         self.assertTrue(build.write(self.db, ident, step="building", final=json.dumps(
             {"type": "result", "is_error": True, "api_error_status": 429, "rate_limit_info": {"resetsAt": reset}})))
-        with mock.patch.object(build, "set_setting", side_effect=sqlite3.OperationalError("disk I/O error")), \
+        with patch_family(build, "set_setting", side_effect=sqlite3.OperationalError("disk I/O error")), \
                 self.assertRaises(sqlite3.OperationalError):
             build.end(self.db, ident, build.RATE_LIMITED, "rate limited")
         row = build.run(self.db, ident)
@@ -2204,7 +2205,7 @@ class Supervise(Case):
                     self.assertIn(said, reach[0])
         # A hunk that starts inside a statement names no binding: the delta is unknown, and reaches all.
         cut = "diff --git a/t.py b/t.py\n--- a/t.py\n+++ b/t.py\n@@ -3 +3 @@\n     'a': 1,\n-    'count': 3,\n+    'count': '',\n"
-        with mock.patch.object(build_run, "_read", return_value=cut):
+        with patch_family(build_run, "_read", return_value=cut):
             self.assertIsNone(build_run.round_words(["git"], str(work), base, base))
 
     def test_a_ruling_clears_no_gate_blocker(self):
@@ -2549,7 +2550,7 @@ class Supervise(Case):
         """sd:9770: a change with a docs/work design.md and no failure table never starts review; the refusal
         names the rule."""
         self.design("## Summary\n\nx\n\n## Test plan\n\ny\n")
-        with mock.patch.object(build_run, "REVIEW_ROUNDS", 1):
+        with patch_family(build_run, "REVIEW_ROUNDS", 1):
             ended = self.supervisor().run()
         self.assertEqual(ended.get("outcome"), "blocked", ended)
         self.assertEqual(self.calls("sd-review"), [], "no review ran")
@@ -2561,7 +2562,7 @@ class Supervise(Case):
     def untabled_body_blocks(self, table):
         """Review of sd:9770: a table is a header naming the five columns and at least one data row."""
         self.design(f"## Summary\n\n{table}\n## Test plan\n\ny\n")
-        with mock.patch.object(build_run, "REVIEW_ROUNDS", 1):
+        with patch_family(build_run, "REVIEW_ROUNDS", 1):
             ended = self.supervisor().run()
         self.assertEqual(ended.get("outcome"), "blocked", ended)
         self.assertEqual(self.calls("sd-review"), [], "no review ran")
@@ -2604,7 +2605,7 @@ class Supervise(Case):
                         (json.dumps({"risk": "mechanism"}), self.items[0]))
         self.write_pr()
         self.plan(claude=["pass"], sd_review=["clean"])
-        with mock.patch.object(build_run, "REVIEW_ROUNDS", 1):
+        with patch_family(build_run, "REVIEW_ROUNDS", 1):
             ended = self.supervisor().run()
         self.assertEqual(ended.get("outcome"), "blocked", ended)
         self.assertEqual(self.calls("sd-review"), [], "no review ran")
@@ -2626,7 +2627,7 @@ class Supervise(Case):
         self.press()
         self.write_pr(body=body)
         self.plan(claude=["pass", "fix", "fix", "fix", "fix"], sd_review=["blocking", "blocking", "clean"])
-        with mock.patch.object(build_run, "TABLE_ROUNDS", 2):
+        with patch_family(build_run, "TABLE_ROUNDS", 2):
             return self.supervisor().run()
 
     def test_from_the_second_blocking_round_a_table_free_body_spends_no_review(self):
@@ -2651,7 +2652,7 @@ class Supervise(Case):
         self.write_pr()
         self.lane_blocked_twice(self.items[1])
         self.plan(claude=["skip"], sd_review=["clean"])
-        with mock.patch.object(build_run, "TABLE_ROUNDS", 2):
+        with patch_family(build_run, "TABLE_ROUNDS", 2):
             ended = self.supervisor().run()
         self.assertEqual(ended.get("step"), "enqueued", ended)
         self.assertEqual(len(self.calls("sd-review")), 1)
@@ -2663,7 +2664,7 @@ class Supervise(Case):
         other = create_item(self.db, kind="task", title="Cited", repo=str(self.repo), status=status)
         self.lane_blocked_twice(other)
         self.plan(claude=["pass", "fix", "fix", "fix"], sd_review=["clean"])
-        with mock.patch.object(build_run, "TABLE_ROUNDS", 2):
+        with patch_family(build_run, "TABLE_ROUNDS", 2):
             return other, self.supervisor(cited=lambda *a, **k: ADAPTER.cited(*a, **k) | {other}).run()
 
     def test_a_cited_item_outside_the_bundle_asks_for_the_table_before_review(self):
@@ -2688,7 +2689,7 @@ class Supervise(Case):
         self.write_pr(body=f"## Summary\n\nx\n\n## Test plan\n\ny\n\nRefs: sd:{other}\n")
         self.lane_blocked_twice(other)
         self.plan(claude=["pass", "fix"], sd_review=["clean"])
-        with mock.patch.object(build_run, "TABLE_ROUNDS", 2):
+        with patch_family(build_run, "TABLE_ROUNDS", 2):
             ended = self.supervisor(cited=lambda *a, **k: ADAPTER.cited(*a, **k) | {other}).run()
         self.assertEqual(ended.get("step"), "enqueued", ended)
         self.assertEqual(len(self.calls("sd-review")), 1)
@@ -2702,7 +2703,7 @@ class Supervise(Case):
                             status="in_progress")
         self.lane_blocked_twice(other)
         self.plan(claude=["pass", "fix"], sd_review=["clean"])
-        with mock.patch.object(build_run, "TABLE_ROUNDS", 2):
+        with patch_family(build_run, "TABLE_ROUNDS", 2):
             ended = self.supervisor(cited=lambda *a, **k: ADAPTER.cited(*a, **k) | {other}).run()
         self.assertEqual(ended.get("step"), "enqueued", ended)
 
@@ -2713,7 +2714,7 @@ class Supervise(Case):
         self.write_pr()
         refusals = [["the title is long"], ["the title is long"]]
         self.plan(claude=["pass", "fix", "fix", "fix"], sd_review=["clean"])
-        with mock.patch.object(build_run, "TABLE_ROUNDS", 2):
+        with patch_family(build_run, "TABLE_ROUNDS", 2):
             ended = self.supervisor(checked=lambda *a: refusals.pop(0) if refusals else []).run()
         self.assertEqual(ended.get("step"), "enqueued", ended)
         self.assertEqual(len(self.calls("sd-review")), 1)
@@ -2724,7 +2725,7 @@ class Supervise(Case):
         self.press()
         self.write_pr()
         self.plan(claude=["pass", "fix"], sd_review=["clean"])
-        with mock.patch.object(build_run, "REVIEW_ROUNDS", 1):
+        with patch_family(build_run, "REVIEW_ROUNDS", 1):
             ended = self.supervisor(checked=lambda *a: ["the title is long"]).run()
         self.assertEqual(ended.get("outcome"), "blocked", ended)
         self.assertIn("the title is long", self.latest()["detail"])
@@ -2759,7 +2760,7 @@ class Supervise(Case):
             "docs/work/2026-12-03-example/design.md": f"# Example\n\nitem: sd:{design}\n\n{self.TABLE}".encode().hex()}}))
         self.write_pr()
         self.plan(claude=["extra"], sd_review=["clean"])
-        with mock.patch.object(build_run, "REVIEW_ROUNDS", 1):
+        with patch_family(build_run, "REVIEW_ROUNDS", 1):
             self.supervisor().run()
         self.assertNotIn("adds a new mechanism", self.latest().get("detail") or "")
         self.assertEqual(len(self.calls("sd-review")), 1, "review ran")
@@ -2774,7 +2775,7 @@ class Supervise(Case):
             "docs/work/2026-12-03-example/design.md": f"# Example\n\nitem: sd:{other}\n\n{self.TABLE}".encode().hex()}}))
         self.write_pr()
         self.plan(claude=["extra"], sd_review=["clean"])
-        with mock.patch.object(build_run, "REVIEW_ROUNDS", 1):
+        with patch_family(build_run, "REVIEW_ROUNDS", 1):
             self.supervisor().run()
         self.assertIn(f"sd:{mechanism} adds a new mechanism", self.latest().get("detail") or "")
         self.assertEqual(self.calls("sd-review"), [], "no review ran")
@@ -2786,7 +2787,7 @@ class Supervise(Case):
         self.press()
         self.write_pr(body=body)
         self.plan(claude=["extra"], sd_review=["clean"])
-        with mock.patch.object(build_run, "REVIEW_ROUNDS", 1):
+        with patch_family(build_run, "REVIEW_ROUNDS", 1):
             ended = self.supervisor().run()
         self.assertEqual(ended.get("outcome"), "blocked", ended)
         self.assertEqual(self.calls("sd-review"), [], "no review ran")
@@ -3036,7 +3037,7 @@ class Supervise(Case):
                 encoding="utf-8")
             supervisor.out("prior").write_text(json.dumps(kept), encoding="utf-8")
             with self.subTest(name), mock.patch.object(supervisor, "fresh", return_value={"review_round": 2}), \
-                    mock.patch.object(build_run, "_read", return_value="100644 blob 0123\tsrc.py\0"):
+                    patch_family(build_run, "_read", return_value="100644 blob 0123\tsrc.py\0"):
                 self.assertIsNone(supervisor.prior_review(head), "a short round's verdict dropped an open blocker")
         for name, (last_rows, kept_rows, history, linked, want) in cases.items():
             kept = {**report, "status": "blocking", "subject": {"head": older}, "findings": kept_rows,
@@ -3047,7 +3048,7 @@ class Supervise(Case):
                  "verification_report_digest": digest}), encoding="utf-8")
             supervisor.out("prior").write_text(json.dumps(kept), encoding="utf-8")
             with self.subTest(name), mock.patch.object(supervisor, "fresh", return_value={"review_round": 2}), \
-                    mock.patch.object(build_run, "_read", return_value="100644 blob 0123\tsrc.py\0"):
+                    patch_family(build_run, "_read", return_value="100644 blob 0123\tsrc.py\0"):
                 prior = supervisor.prior_review(head)
                 if want is None:
                     self.assertIsNone(prior, "an unlinked last report was merged into the kept one")
@@ -3204,9 +3205,9 @@ class Supervise(Case):
 
     def test_output_with_no_file_header_reads_as_unknown(self):
         """Class pass, sd:9769: git output the parser names no file in is unknown, never an empty delta."""
-        with mock.patch.object(build_run, "_read", return_value="some driver's own rendering\n"):
+        with patch_family(build_run, "_read", return_value="some driver's own rendering\n"):
             self.assertIsNone(build_run.changed_lines(["git"], "work", "a" * 40, "b" * 40))
-        with mock.patch.object(build_run, "_read", return_value=""):
+        with patch_family(build_run, "_read", return_value=""):
             self.assertEqual(build_run.changed_lines(["git"], "work", "a" * 40, "b" * 40), {})
 
     def test_a_diff_in_a_legacy_encoding_reads_as_unknown(self):
@@ -3298,8 +3299,8 @@ class Supervise(Case):
 
         def delta(_git, _work, base, _head, env=None):
             return {} if base == "b" * 40 else {"early.py": {5}, "whole.bin": set()}
-        with mock.patch.object(build_run, "changed_lines", side_effect=delta), \
-                mock.patch.object(build_run, "_read", return_value="f" * 40):  # the fork reads
+        with patch_family(build_run, "changed_lines", side_effect=delta), \
+                patch_family(build_run, "_read", return_value="f" * 40):  # the fork reads
             self.assertEqual(supervisor.branch_delta("b" * 40, "a" * 40),
                              {"early.py": {5}, "whole.bin": set()}, "the branch's own lines are not in the delta")
             kept = supervisor.file_new_findings({"status": "blocking", "blockers": [early]}, self.PRIOR, "a" * 40)
@@ -3364,7 +3365,7 @@ class Supervise(Case):
                 "--precheck-only", "--verify-report", str(supervisor.out("prior")), "--base", earlier]
         supervisor.held = {"name": "review", "argv": argv, "exit": 0}
         with mock.patch.object(supervisor, "fresh", return_value={"review_round": 1}), \
-                mock.patch.object(build_run, "_read", return_value=""):
+                patch_family(build_run, "_read", return_value=""):
             planned, chosen = supervisor.review_plan(head)
         self.assertEqual(planned, argv, "a replayed delta review dropped its verify arguments")
         self.assertEqual(chosen["subject"]["head"], earlier)
@@ -3386,7 +3387,7 @@ class Supervise(Case):
                 {**prior, "subject": {"head": head}, "verification_report_digest": verified}), encoding="utf-8")
             with self.subTest(verified=bool(verified)), \
                     mock.patch.object(supervisor, "fresh", return_value={"review_round": 1}), \
-                    mock.patch.object(build_run, "_read", return_value=""):
+                    patch_family(build_run, "_read", return_value=""):
                 _planned, chosen = supervisor.review_plan(head)
                 self.assertEqual((chosen or {}).get("subject", {}).get("head"), expected,
                                  "a replay held at the checks lost the delta review's prior")
@@ -3408,13 +3409,13 @@ class Supervise(Case):
         self.db.commit()
         fresh = self.supervisor(ident)
         with mock.patch.object(fresh, "fresh", return_value={"review_round": 1}), \
-                mock.patch.object(build_run, "_read", return_value=""):
+                patch_family(build_run, "_read", return_value=""):
             self.assertIsNone(fresh.prior_review("a" * 40), "a fresh claim verified an earlier attempt's review")
         self.db.execute("UPDATE runner_run SET start_step = 'fixing' WHERE id = ?", (ident,))
         self.db.commit()
         resumed = self.supervisor(ident)
         with mock.patch.object(resumed, "fresh", return_value={"review_round": 1}), \
-                mock.patch.object(build_run, "_read", return_value=""):
+                patch_family(build_run, "_read", return_value=""):
             self.assertEqual((resumed.prior_review("a" * 40) or {}).get("subject"), self.PRIOR["subject"])
 
     def test_a_short_blocking_round_is_no_prior_to_verify(self):
@@ -3431,7 +3432,7 @@ class Supervise(Case):
                 {**self.PRIOR, **short, "status": "blocking", "scope": "branch", "subject": {"head": "b" * 40}}),
                 encoding="utf-8")
             with self.subTest(short=short), mock.patch.object(supervisor, "fresh", return_value={"review_round": 1}), \
-                    mock.patch.object(build_run, "_read", return_value=""):
+                    patch_family(build_run, "_read", return_value=""):
                 self.assertIsNone(supervisor.prior_review("a" * 40), "a short blocking round seeded a delta review")
 
     def test_a_round_covering_no_branch_is_no_prior_to_verify(self):
@@ -3446,7 +3447,7 @@ class Supervise(Case):
                 {**self.PRIOR, "covers_from": None, "status": status, "scope": "branch", "subject": {"head": "b" * 40}}),
                 encoding="utf-8")
             with self.subTest(status=status), mock.patch.object(supervisor, "fresh", return_value={"review_round": 1}), \
-                    mock.patch.object(build_run, "_read", return_value=""):
+                    patch_family(build_run, "_read", return_value=""):
                 self.assertIsNone(supervisor.prior_review("a" * 40), "a round covering no branch seeded a delta review")
 
     def test_a_skipped_last_round_is_no_prior_to_verify(self):
@@ -3459,7 +3460,7 @@ class Supervise(Case):
             {"status": "skipped", "scope": "branch", "subject": {"head": "b" * 40}, "findings": [],
              "route": {"tier": "skip"}}), encoding="utf-8")
         with mock.patch.object(supervisor, "fresh", return_value={"review_round": 1}), \
-                mock.patch.object(build_run, "_read", return_value=""):
+                patch_family(build_run, "_read", return_value=""):
             self.assertIsNone(supervisor.prior_review("a" * 40), "a skipped report was chosen to verify")
 
     def test_a_prior_report_past_sd_reviews_bound_drops_to_a_full_review(self):
@@ -3472,7 +3473,7 @@ class Supervise(Case):
             {"status": "advisory", "scope": "branch", "subject": {"head": "b" * 40},
              "findings": [{"path": "src.py", "line": 1, "summary": "x" * 2_000_000}]}), encoding="utf-8")
         with mock.patch.object(supervisor, "fresh", return_value={"review_round": 1}), \
-                mock.patch.object(build_run, "_read", return_value=""):
+                patch_family(build_run, "_read", return_value=""):
             self.assertTrue(supervisor.prior_review("a" * 40) is None, "a report sd-review refuses was chosen to verify")
 
     def test_a_prior_blocker_sd_review_would_refuse_drops_to_a_full_review(self):
@@ -3489,14 +3490,14 @@ class Supervise(Case):
                 {"status": "blocking", "scope": "branch", "subject": {"head": "b" * 40},
                  "findings": [{"path": path, "line": 1, "disposition": "blocking"}]}), encoding="utf-8")
             with self.subTest(path=path), mock.patch.object(supervisor, "fresh", return_value={"review_round": 1}), \
-                    mock.patch.object(build_run, "_read", side_effect=read):
+                    patch_family(build_run, "_read", side_effect=read):
                 self.assertIsNone(supervisor.prior_review("a" * 40), f"{path} was handed to --verify-report")
         supervisor.out("review").write_text(json.dumps(
             {"status": "blocking", "scope": "branch", "subject": {"head": "b" * 40},
              "requested_reviews": 1, "completed_reviews": 1, "covers_from": "c" * 40,
              "findings": [{"path": "src.py", "line": 1, "disposition": "blocking"}]}), encoding="utf-8")
         with mock.patch.object(supervisor, "fresh", return_value={"review_round": 1}), \
-                mock.patch.object(build_run, "_read", return_value="100644 blob 0123\tsrc.py\0"):
+                patch_family(build_run, "_read", return_value="100644 blob 0123\tsrc.py\0"):
             self.assertIsNotNone(supervisor.prior_review("a" * 40), "a tracked file's blocker dropped the chain")
         # Each instance's file too: `sd-review` attaches and checks every one (lead ruling on sd:9769).
         supervisor.out("review").write_text(json.dumps(
@@ -3505,7 +3506,7 @@ class Supervise(Case):
              "findings": [{"path": "src.py", "line": 1, "disposition": "blocking",
                            "instances": ["src.py:1", "/elsewhere/x.py:2"]}]}), encoding="utf-8")
         with mock.patch.object(supervisor, "fresh", return_value={"review_round": 1}), \
-                mock.patch.object(build_run, "_read", return_value="100644 blob 0123\tsrc.py\0"):
+                patch_family(build_run, "_read", return_value="100644 blob 0123\tsrc.py\0"):
             self.assertIsNone(supervisor.prior_review("a" * 40), "an instance outside the checkout was handed on")
 
     def test_a_non_ascii_digit_line_reads_as_no_line(self):
@@ -3525,7 +3526,7 @@ class Supervise(Case):
                 {"status": "blocking", "scope": "branch", "subject": {"head": reviewed}, "findings": []}),
                 encoding="utf-8")
         with mock.patch.object(supervisor, "fresh", return_value={"review_round": 2}), \
-                mock.patch.object(build_run, "_read", return_value=""):
+                patch_family(build_run, "_read", return_value=""):
             self.assertIsNone(supervisor.prior_review("a" * 40), "the older report stood in for this head's")
 
     def test_a_last_report_that_fails_its_checks_drops_to_a_full_review(self):
@@ -3547,7 +3548,7 @@ class Supervise(Case):
         for text, why in ((last, "an amended fix"), (last + "\n" + last, "two JSON objects")):
             with self.subTest(why=why), \
                     mock.patch.object(supervisor, "fresh", return_value={"review_round": 2}), \
-                    mock.patch.object(build_run, "_read", side_effect=ancestor):
+                    patch_family(build_run, "_read", side_effect=ancestor):
                 supervisor.out("review").write_text(text, encoding="utf-8")
                 self.assertIsNone(supervisor.prior_review("a" * 40),
                                   "the older kept report stood in for a last report that failed its checks")
@@ -3648,8 +3649,8 @@ class Supervise(Case):
                  "instances": ["lib/parse.py:5"]},
                 {"path": "lib/parse.py", "line": None, "summary": "an empty value crashes this module"}]
         far = {"path": "lib/parse.py", "line": 9, "summary": "an old defect"}
-        with mock.patch.object(build_run, "_read", side_effect=show), \
-                mock.patch.object(build_run, "_grep", return_value=""):
+        with patch_family(build_run, "_read", side_effect=show), \
+                patch_family(build_run, "_grep", return_value=""):
             _, kept = self.deferred([*rows, far], {"src/caller.py": {12}}, {"export", "parse_row", "row"},
                                     {"export"}, callees=True)
         self.assertEqual(kept["blockers"], rows, "a blocker in a callee of the changed caller was deferred")
@@ -3657,7 +3658,7 @@ class Supervise(Case):
         def broken(argv, **_kwargs):
             raise build_run.Unread("git gave no answer")
 
-        with mock.patch.object(build_run, "_read", side_effect=broken):
+        with patch_family(build_run, "_read", side_effect=broken):
             _, kept = self.deferred([far], {"src/caller.py": {12}}, {"parse_row"}, {"export"}, callees=True)
         self.assertEqual(kept["blockers"], [far], "a callee git could not read deferred its blocker")
 
@@ -3681,8 +3682,8 @@ class Supervise(Case):
 
         deep = {"path": "lib/parse.py", "line": 2, "summary": "an empty value crashes the parser"}
         far = {"path": "lib/parse.py", "line": 6, "summary": "an old defect"}
-        with mock.patch.object(build_run, "_read", side_effect=show), \
-                mock.patch.object(build_run, "_grep", side_effect=grep):
+        with patch_family(build_run, "_read", side_effect=show), \
+                patch_family(build_run, "_grep", side_effect=grep):
             _, kept = self.deferred([deep, far], {"src/caller.py": {12}}, {"export", "wrap", "value"},
                                     {"export"}, callees=True)
         self.assertEqual(kept["blockers"], [deep], "a blocker in a transitive callee of the changed caller was deferred")
@@ -3690,8 +3691,8 @@ class Supervise(Case):
         def lost(argv, **_kwargs):
             raise build_run.Unread("git grep gave no answer")
 
-        with mock.patch.object(build_run, "_read", side_effect=show), \
-                mock.patch.object(build_run, "_grep", side_effect=lost):
+        with patch_family(build_run, "_read", side_effect=show), \
+                patch_family(build_run, "_grep", side_effect=lost):
             _, kept = self.deferred([far], {"src/caller.py": {12}}, {"wrap"}, {"export"}, callees=True)
         self.assertEqual(kept["blockers"], [far], "a caller search git could not answer deferred its blocker")
 
@@ -3718,8 +3719,8 @@ class Supervise(Case):
         rows = [{"path": "lib/consume.py", "line": 2, "summary": "a missing key crashes here"},
                 {"path": "lib/consume.py", "line": 6, "summary": "a missing key crashes here"}]
         far = {"path": "lib/consume.py", "line": 10, "summary": "an old defect"}
-        with mock.patch.object(build_run, "_read", side_effect=show), \
-                mock.patch.object(build_run, "_grep", side_effect=grep):
+        with patch_family(build_run, "_read", side_effect=show), \
+                patch_family(build_run, "_grep", side_effect=grep):
             _, kept = self.deferred([*rows, far], {"lib/store.py": {3}}, {"lookup", "key", "None"},
                                     {"lookup", "None"}, callees=True)
         self.assertEqual(kept["blockers"], rows, "a blocker in a consumer of the changed function was deferred")
@@ -3738,13 +3739,13 @@ class Supervise(Case):
             raise build_run.Unread("no such file")
 
         supervisor = self.supervisor()
-        with mock.patch.object(build_run, "_read", side_effect=show):
+        with patch_family(build_run, "_read", side_effect=show):
             self.assertEqual(supervisor.scope("lib/mod.py", 5, head, {}), (set(), ["result = changed_api().value"]),
                              "a module-level line read as part of the function above it")
             self.assertEqual(supervisor.scope("lib/mod.py", 2, head, {})[0], {"unrelated"})
         row = {"path": "lib/mod.py", "line": 5, "summary": "a None value crashes here"}
-        with mock.patch.object(build_run, "_read", side_effect=show), \
-                mock.patch.object(build_run, "_grep", return_value=""):
+        with patch_family(build_run, "_read", side_effect=show), \
+                patch_family(build_run, "_grep", return_value=""):
             _, kept = self.deferred([row], {"lib/api.py": {3}}, {"changed_api", "value"}, {"changed_api"},
                                     callees=True)
         self.assertEqual(kept["blockers"], [row], "a module-level consumer of the changed API was deferred")
@@ -3769,13 +3770,13 @@ class Supervise(Case):
 
         consumers = [{"path": "lib/consume.py", "line": 5, "summary": "a None result crashes here"},
                      {"path": "lib/rebind.py", "line": 2, "summary": "a None result crashes here"}]
-        with mock.patch.object(build_run, "_read", side_effect=show), \
-                mock.patch.object(build_run, "_grep", side_effect=grep):
+        with patch_family(build_run, "_read", side_effect=show), \
+                patch_family(build_run, "_grep", side_effect=grep):
             _, kept = self.deferred(consumers, {"lib/store.py": {3}}, {"parse", "text"}, {"parse"}, callees=True)
         self.assertEqual(kept["blockers"], consumers, "a consumer calling the changed function by alias was deferred")
         callee = {"path": "lib/parser.py", "line": 2, "summary": "an empty value crashes here"}
-        with mock.patch.object(build_run, "_read", side_effect=show), \
-                mock.patch.object(build_run, "_grep", side_effect=grep):
+        with patch_family(build_run, "_read", side_effect=show), \
+                patch_family(build_run, "_grep", side_effect=grep):
             _, kept = self.deferred([callee], {"src/caller.py": {12}}, {"decode", "value"}, {"export"},
                                     callees=True)
         self.assertEqual(kept["blockers"], [callee], "a callee the changed code calls by alias was deferred")
@@ -3793,13 +3794,13 @@ class Supervise(Case):
             raise build_run.Unread("no such file")
 
         supervisor = self.supervisor()
-        with mock.patch.object(build_run, "_read", side_effect=show):
+        with patch_family(build_run, "_read", side_effect=show):
             names, lines = supervisor.scope("lib/consume.py", 5, head, {})
         self.assertEqual((names, lines[-1]), ({"show"}, "    return value.name"),
                          "a multiline signature ended the function at its closing line")
         row = {"path": "lib/consume.py", "line": 5, "summary": "a missing item crashes here"}
-        with mock.patch.object(build_run, "_read", side_effect=show), \
-                mock.patch.object(build_run, "_grep", return_value=""):
+        with patch_family(build_run, "_read", side_effect=show), \
+                patch_family(build_run, "_grep", return_value=""):
             _, kept = self.deferred([row], {"lib/store.py": {3}}, {"lookup", "key"}, {"lookup"}, callees=True)
         self.assertEqual(kept["blockers"], [row], "a consumer with a multiline signature was deferred")
 
@@ -3813,8 +3814,8 @@ class Supervise(Case):
                 return files[path]
             raise build_run.Unread("no such file")
 
-        with mock.patch.object(build_run, "_read", side_effect=show), \
-                mock.patch.object(build_run, "_grep", side_effect=lambda argv, **_: fake_grep(files, head, argv)):
+        with patch_family(build_run, "_read", side_effect=show), \
+                patch_family(build_run, "_grep", side_effect=lambda argv, **_: fake_grep(files, head, argv)):
             return self.deferred(rows, changed, words, defined, callees=True)[1]["blockers"]
 
     def test_a_changed_function_passed_as_a_value_is_an_edge(self):
@@ -3846,7 +3847,7 @@ class Supervise(Case):
                                     "def dispatch(key):\n    return HANDLERS[key]().name\n"}
         supervisor = self.supervisor()
         head = "a" * 40
-        with mock.patch.object(build_run, "_read", return_value=files["lib/dispatch.py"]):
+        with patch_family(build_run, "_read", return_value=files["lib/dispatch.py"]):
             self.assertEqual(supervisor.scope("lib/dispatch.py", 1, head, {}),
                              (set(), files["lib/dispatch.py"].splitlines()[:4]),
                              "a statement over several lines read as its first line")
@@ -4241,7 +4242,7 @@ class Supervise(Case):
         self.press()
         self.write_pr()
         self.plan(claude=["pass"], sd_review=["rate_limited", "rate_limited", "clean"])
-        with mock.patch.object(build_run, "RATE_LIMIT_WAIT_SECONDS", 0.3):
+        with patch_family(build_run, "RATE_LIMIT_WAIT_SECONDS", 0.3):
             self.assertEqual(self.supervisor().run().get("step"), "enqueued", self.latest()["detail"])
         self.assertEqual(len(self.calls("sd-review")), 3)
 
@@ -4249,7 +4250,7 @@ class Supervise(Case):
         self.press()
         waits = build_run.RATE_LIMIT_WAITS
         self.plan(claude=["pass"], sd_review=["rate_limited"] * (waits + 1))
-        with mock.patch.object(build_run, "RATE_LIMIT_WAIT_SECONDS", 0.05):
+        with patch_family(build_run, "RATE_LIMIT_WAIT_SECONDS", 0.05):
             self.assertEqual(self.supervisor().run()["outcome"], "blocked")
         self.assertEqual(len(self.calls("sd-review")), waits + 1)
         self.assertIn("the review stayed rate_limited", self.latest()["detail"])
@@ -4679,7 +4680,7 @@ class Supervise(Case):
         build.write(self.db, self.bundle["id"], step="building")
         supervisor = self.supervisor()
         supervisor.logs.mkdir(parents=True, exist_ok=True)
-        with mock.patch.object(build, "write", return_value=False):
+        with patch_family(build, "write", return_value=False):
             with self.assertRaises(build_run.Lost):
                 supervisor.child([*self.tools.claude, "-p", "x"], cwd=self.root, name="gated")
         self.assertEqual(self.calls("claude"), [], "the fake never started")
@@ -4734,7 +4735,7 @@ class Supervise(Case):
                 raise sqlite3.OperationalError("database is locked")
             return real(connection, ident)
 
-        with mock.patch.object(build, "beat", beat):
+        with patch_family(build, "beat", beat):
             code = supervisor.child([*self.tools.claude, "-p", "x"], cwd=self.root, name="locked")
         self.assertEqual((refused, code), ([self.bundle["id"]], 0))
         row = build.run(self.db, self.bundle["id"])
@@ -4798,7 +4799,7 @@ class Supervise(Case):
         self.assertEqual(self.supervisor().run()["outcome"], "rate_limited")
         reset = int((self.plans / "reset.txt").read_text())
         later = datetime.fromtimestamp(reset + 1, UTC).isoformat(timespec="seconds")
-        with mock.patch.object(build, "clock", return_value=later):
+        with patch_family(build, "clock", return_value=later):
             again = build.claim(self.db, owner="fixture", load=1.0, load_cap=40.0, interactive=[],
                                 root=self.root / "worktrees")
         assert again is not None
@@ -4814,7 +4815,7 @@ class Supervise(Case):
         """The claim after the builder's usage limit resets: the build again, at its `fixing` step."""
         reset = int((self.plans / "reset.txt").read_text())
         later = datetime.fromtimestamp(reset + 1, UTC).isoformat(timespec="seconds")
-        with mock.patch.object(build, "clock", return_value=later):
+        with patch_family(build, "clock", return_value=later):
             again = build.claim(self.db, owner="fixture", load=1.0, load_cap=40.0, interactive=[],
                                 root=self.root / "worktrees")
         assert again is not None
@@ -4872,7 +4873,7 @@ class Supervise(Case):
         blocking = json.loads(first.out("review").read_text(encoding="utf-8"))
         reset = int((self.plans / "reset.txt").read_text())
         later = datetime.fromtimestamp(reset + 1, UTC).isoformat(timespec="seconds")
-        with mock.patch.object(build, "clock", return_value=later):
+        with patch_family(build, "clock", return_value=later):
             again = build.claim(self.db, owner="fixture", load=1.0, load_cap=40.0, interactive=[],
                                 root=self.root / "worktrees")
         assert again is not None
@@ -4892,7 +4893,7 @@ class Supervise(Case):
         self.assertEqual(self.supervisor().run()["outcome"], "rate_limited")
         reset = int((self.plans / "reset.txt").read_text())
         later = datetime.fromtimestamp(reset + 1, UTC).isoformat(timespec="seconds")
-        with mock.patch.object(build, "clock", return_value=later):
+        with patch_family(build, "clock", return_value=later):
             again = build.claim(self.db, owner="fixture", load=1.0, load_cap=40.0, interactive=[],
                                 root=self.root / "worktrees")
         assert again is not None
@@ -4974,7 +4975,7 @@ class Supervise(Case):
                          "the archive moved a review the resume reads")
         reset = int((self.plans / "reset.txt").read_text())
         later = datetime.fromtimestamp(reset + 1, UTC).isoformat(timespec="seconds")
-        with mock.patch.object(build, "clock", return_value=later):
+        with patch_family(build, "clock", return_value=later):
             again = build.claim(self.db, owner="fixture", load=1.0, load_cap=40.0, interactive=[],
                                 root=self.root / "worktrees")
         assert again is not None
@@ -4995,7 +4996,7 @@ class Supervise(Case):
         self.assertEqual(self.supervisor().run()["outcome"], "rate_limited")
         reset = int((self.plans / "reset.txt").read_text())
         later = datetime.fromtimestamp(reset + 1, UTC).isoformat(timespec="seconds")
-        with mock.patch.object(build, "clock", return_value=later):
+        with patch_family(build, "clock", return_value=later):
             again = build.claim(self.db, owner="fixture", load=1.0, load_cap=40.0, interactive=[],
                                 root=self.root / "worktrees")
         assert again is not None
@@ -5017,7 +5018,7 @@ class Supervise(Case):
         self.assertEqual(self.supervisor().run()["outcome"], "rate_limited")
         reset = int((self.plans / "reset.txt").read_text())
         later = datetime.fromtimestamp(reset + 1, UTC).isoformat(timespec="seconds")
-        with mock.patch.object(build, "clock", return_value=later):
+        with patch_family(build, "clock", return_value=later):
             again = build.claim(self.db, owner="fixture", load=1.0, load_cap=40.0, interactive=[],
                                 root=self.root / "worktrees")
         assert again is not None
@@ -5037,7 +5038,7 @@ class Supervise(Case):
         self.assertEqual(self.supervisor().run()["outcome"], "rate_limited")
         reset = int((self.plans / "reset.txt").read_text())
         later = datetime.fromtimestamp(reset + 1, UTC).isoformat(timespec="seconds")
-        with mock.patch.object(build, "clock", return_value=later):
+        with patch_family(build, "clock", return_value=later):
             again = build.claim(self.db, owner="fixture", load=1.0, load_cap=40.0, interactive=[],
                                 root=self.root / "worktrees")
         assert again is not None
@@ -5058,7 +5059,7 @@ class Supervise(Case):
         self.assertEqual(self.supervisor().run()["outcome"], "rate_limited")
         reset = int((self.plans / "reset.txt").read_text())
         later = datetime.fromtimestamp(reset + 1, UTC).isoformat(timespec="seconds")
-        with mock.patch.object(build, "clock", return_value=later):
+        with patch_family(build, "clock", return_value=later):
             again = build.claim(self.db, owner="fixture", load=1.0, load_cap=40.0, interactive=[],
                                 root=self.root / "worktrees")
         assert again is not None
@@ -5333,7 +5334,7 @@ class Supervise(Case):
         support.git(Path(self.bundle["work_path"]), "checkout", "-q", "-b", "operator-side")
         reset = int((self.plans / "reset.txt").read_text())
         later = datetime.fromtimestamp(reset + 1, UTC).isoformat(timespec="seconds")
-        with mock.patch.object(build, "clock", return_value=later):
+        with patch_family(build, "clock", return_value=later):
             again = build.claim(self.db, owner="fixture", load=1.0, load_cap=40.0, interactive=[],
                                 root=self.root / "worktrees")
         assert again is not None
@@ -6005,7 +6006,7 @@ class Supervise(Case):
                   sd_ship=["default", "conflict", "default"] * tries)
         supervisor = self.supervisor()
         supervisor.db.outcome = mock.Mock(return_value="recorded")
-        with mock.patch.object(build_run, "add_note", note):
+        with patch_family(build_run, "add_note", note):
             ended = supervisor.run()
         self.assertEqual((len(faults), ended.get("step")), (1, "enqueued"), ended)
         self.assertEqual(len(self.calls("claude")), 1 + tries, "the last allowed fix ran")
@@ -6262,7 +6263,7 @@ class Supervise(Case):
             return read(*args, **kwargs)
 
         self.merge_to_cleaning()
-        with mock.patch.object(build_run, "kept_files", arriving):
+        with patch_family(build_run, "kept_files", arriving):
             ended = self.supervisor().run()
         self.assertEqual(ended["outcome"], "done")
         self.assertTrue(Path(self.bundle["work_path"]).is_dir())
@@ -6295,7 +6296,7 @@ class Supervise(Case):
             yield connection
             raise remote.TransactionLost("01LOST")
 
-        with mock.patch.object(build_run, "transaction", lost_once):
+        with patch_family(build_run, "transaction", lost_once):
             self.assertEqual(self.supervisor().run()["outcome"], "done")
         self.assertEqual(back[:2], [None, True], "put back after the lost lock, for the next walk to judge")
 
@@ -6303,14 +6304,14 @@ class Supervise(Case):
         """Class pass: the clean check is read again once the tree is aside, before git deletes it."""
         work = self.to_cleaning()
         exclude(work, "late.cfg\n")
-        with mock.patch.object(build_run, "kept_files", arriving_file(work / "late.cfg")):
+        with patch_family(build_run, "kept_files", arriving_file(work / "late.cfg")):
             self.assertEqual(self.supervisor().run()["outcome"], "done")
         self.assertEqual((work / "late.cfg").read_text(), "mine\n")
 
     def test_cleaning_keeps_a_tree_a_hold_reaches_after_the_move(self):
         """Review of build/sd-2103: a beat found under the tree's first name, committed once it is aside."""
         work = self.to_cleaning()
-        with mock.patch.object(build_run, "_read", late_beat(self.db, work)):
+        with patch_family(build_run, "_read", late_beat(self.db, work)):
             self.assertEqual(self.supervisor().run()["outcome"], "done")
         self.assertTrue((work / ".git").is_file())
 
@@ -6335,7 +6336,7 @@ class Supervise(Case):
     def test_cleaning_whose_move_dies_after_the_rename_puts_the_tree_back(self):
         """Class pass: the move that fails is the one cleaning ran, so no later pass is needed."""
         work = self.to_cleaning()
-        with mock.patch.object(build_run, "_read", killed_move(work)):
+        with patch_family(build_run, "_read", killed_move(work)):
             self.assertEqual(self.supervisor().run()["outcome"], "done")
         self.assertTrue((work / ".git").is_file())
         self.assertTrue(registered(self.repo, work))
@@ -6352,7 +6353,7 @@ class Supervise(Case):
                 raise build_run.Unread("git worktree repair failed: exit 1")
             return read(argv, *args, **kwargs)
 
-        with mock.patch.object(build_run, "_read", refused):
+        with patch_family(build_run, "_read", refused):
             self.assertEqual(self.supervisor().run()["outcome"], "done")
         note = self.db.execute("SELECT body FROM note WHERE item = ? ORDER BY id DESC", (self.items[0],)).fetchone()
         self.assertIn("kept worktree", note["body"])
@@ -6481,7 +6482,7 @@ class Unmanaged(Case):
             "item": self.items[0], "passes": [{"head": "a" * 40, "report": {"status": "blocking"}}] * 2})
         self.db.commit()
         self.plan(claude=["pass", "fix", "fix"], sd_review=["clean"])
-        with mock.patch.object(build_run, "TABLE_ROUNDS", 2):
+        with patch_family(build_run, "TABLE_ROUNDS", 2):
             ended = self.supervisor(checks=lambda work: [PASS]).run()
         self.assertEqual(ended.get("step"), "enqueued", ended)
         self.assertEqual(len(self.calls("claude")), 1)
@@ -6639,7 +6640,7 @@ class Unmanaged(Case):
         reads = iter([{ended.pid: ""}])
         supervisor = self.supervisor()
         supervisor.logs.mkdir(parents=True, exist_ok=True)
-        with mock.patch.object(build, "descendant_groups", side_effect=lambda pgid: next(reads, {})):
+        with patch_family(build, "descendant_groups", side_effect=lambda pgid: next(reads, {})):
             code = supervisor.child([sys.executable, "-c", "import time; time.sleep(2.5)"], cwd=self.root,
                                     name="poll", descendants=True)
         self.assertEqual(code, 0)
@@ -7137,7 +7138,7 @@ class TargetSize(Case):
         `target/` too; on both paths, measured and unread, it says so and asks to move such files first."""
         self.rust()
         self.supervisor().note_target()
-        with mock.patch.object(build_run, "target_kib", side_effect=OSError("du")):
+        with patch_family(build_run, "target_kib", side_effect=OSError("du")):
             supervisor = self.supervisor()
             supervisor.marks.clear()
             supervisor.note_target()
@@ -7189,7 +7190,7 @@ class TargetSize(Case):
 
     def test_an_unread_size_still_notes_and_the_run_ends(self):
         self.rust()
-        with mock.patch.object(build_run, "target_kib", side_effect=subprocess.TimeoutExpired(["du"], 300)):
+        with patch_family(build_run, "target_kib", side_effect=subprocess.TimeoutExpired(["du"], 300)):
             self.assertEqual(self.supervisor().finish("blocked", "fixture block")["outcome"], "blocked")
         self.assertTrue(any("size unread" in body for body in self.sized()), self.notes())
 
@@ -8100,7 +8101,7 @@ class Tick(Case):
         run = self.enqueued()
         self.entries[self.items[0]] = {"id": "e1", "status": "failed", "reason": self.CONFLICT}
         self.store(self.entries[self.items[0]], run["branch"])
-        with mock.patch.object(build, "_send_back", side_effect=RuntimeError("stopped between the steps")):
+        with patch_family(build, "_send_back", side_effect=RuntimeError("stopped between the steps")):
             with self.assertRaises(RuntimeError):
                 build.lane_failed(self.db, build.run(self.db, run["id"]), self.CONFLICT, entry="e1")
         row = build.run(self.db, run["id"])
@@ -8327,7 +8328,7 @@ class Sweep(Case):
                           found=sessions.worktrees([str(work)]))
             return read(*args, **kwargs)
 
-        with mock.patch.object(build_run, "kept_files", arriving):
+        with patch_family(build_run, "kept_files", arriving):
             self.assertEqual(build_run.sweep(self.db), [])
         self.assertTrue(work.is_dir())
 
@@ -8335,7 +8336,7 @@ class Sweep(Case):
         """Class pass, build/sd-2103: a lost satellite transaction proves no hold; the tree stays."""
         work = self.blocked()
         self.done()
-        with mock.patch.object(build_run, "transaction", lost_lock), self.assertRaises(remote.TransactionLost):
+        with patch_family(build_run, "transaction", lost_lock), self.assertRaises(remote.TransactionLost):
             build_run.sweep(self.db)
         self.assertTrue((work / ".git").is_file())
 
@@ -8344,7 +8345,7 @@ class Sweep(Case):
         work = self.blocked()
         self.done()
         exclude(work, "late.cfg\n")
-        with mock.patch.object(build_run, "kept_files", arriving_file(work / "late.cfg")):
+        with patch_family(build_run, "kept_files", arriving_file(work / "late.cfg")):
             self.assertEqual(build_run.sweep(self.db), [])
         self.assertEqual((work / "late.cfg").read_text(), "mine\n")
 
@@ -8352,7 +8353,7 @@ class Sweep(Case):
         """Review of build/sd-2103: a beat found under the tree's first name, committed once it is aside."""
         work = self.blocked()
         self.done()
-        with mock.patch.object(build_run, "_read", late_beat(self.db, work)):
+        with patch_family(build_run, "_read", late_beat(self.db, work)):
             self.assertEqual(build_run.sweep(self.db), [])
         self.assertTrue((work / ".git").is_file())
 
@@ -8380,7 +8381,7 @@ class Sweep(Case):
         """Class pass: the move that fails is the one the sweep ran, so no later pass is needed."""
         work = self.blocked()
         self.done()
-        with mock.patch.object(build_run, "_read", killed_move(work)):
+        with patch_family(build_run, "_read", killed_move(work)):
             self.assertEqual(build_run.sweep(self.db), [])
         self.assertTrue((work / ".git").is_file())
         self.assertTrue(registered(self.repo, work))
@@ -8412,7 +8413,7 @@ class Sweep(Case):
         self.done()
         aside = Path(str(work) + build_run.ASIDE)
         support.git(self.repo, "worktree", "move", str(work), str(aside))
-        with mock.patch.object(build_run, "_read", refused_once("repair")):
+        with patch_family(build_run, "_read", refused_once("repair")):
             self.assertEqual(build_run.sweep(self.db), [])
         self.assertTrue((work / ".git").is_file())
         self.assertEqual(build_run.sweep(self.db), [str(work)])
@@ -8423,8 +8424,8 @@ class Sweep(Case):
         work = self.blocked()
         self.done()
         exclude(work, "late.cfg\n")
-        with mock.patch.object(build_run, "kept_files", arriving_file(work / "late.cfg")), \
-                mock.patch.object(build_run, "_read", refused_once("repair", (work / "late.cfg").exists)):
+        with patch_family(build_run, "kept_files", arriving_file(work / "late.cfg")), \
+                patch_family(build_run, "_read", refused_once("repair", (work / "late.cfg").exists)):
             self.assertEqual(build_run.sweep(self.db), [])
         self.assertFalse(registered(self.repo, work), "the state the killed repair left")
         self.assertEqual(build_run.sweep(self.db), [])
@@ -8771,7 +8772,7 @@ class Archive(Case):
         self.db.execute("UPDATE runner_run SET outcome = 'done', released_at = ?, log_path = ? WHERE id = ?",
                         (build_run.now(), str(log), ident))
         self.db.commit()
-        with mock.patch.object(build_run, "transaction", side_effect=sqlite3.OperationalError("database is locked")):
+        with patch_family(build_run, "transaction", side_effect=sqlite3.OperationalError("database is locked")):
             with self.assertRaises(sqlite3.OperationalError):
                 build_run.archive(self.db, local, self.logs)
         self.assertTrue(log.exists(), "the local log stays until the row names the moved one")
@@ -8787,7 +8788,7 @@ class Archive(Case):
         self.press()
         ident, local = self.bundle["id"], self.root / "local"
         self.assertEqual(self.supervisor().state()["root"], str(self.logs))
-        with mock.patch.object(build_run, "local_root", return_value=local):
+        with patch_family(build_run, "local_root", return_value=local):
             self.assertEqual(build_run.resume_root(ident, self.logs), local, "a fresh start logs locally")
             for handed, root in ((resume_state(ident), self.logs), ({**resume_state(ident), "root": "/kept"},
                                                                      Path("/kept"))):
@@ -9243,7 +9244,7 @@ class Drafts(Case):
         room = build.room(self.db, load=1.0, load_cap=40.0, interactive=[])
         self.assertIsNone(draft.claim(self.db, owner="fixture", available=room), "no draft before the reset")
         later = (reset + timedelta(seconds=1)).isoformat(timespec="seconds")
-        with mock.patch.object(build, "clock", return_value=later):
+        with patch_family(build, "clock", return_value=later):
             room = build.room(self.db, load=1.0, load_cap=40.0, interactive=[])
         again = draft.claim(self.db, owner="fixture", available=room)
         assert again is not None
@@ -9279,7 +9280,7 @@ class Drafts(Case):
                 raise remote.HubUnreachable("hub.example.test", 8769, "timed out")
             return real(connection, ident)
 
-        with mock.patch.object(build, "beat", beat):
+        with patch_family(build, "beat", beat):
             ended = self.drafter(run["id"], beat_seconds=0.01).run()
         self.assertEqual(ended["outcome"], "done")
 
@@ -9342,7 +9343,7 @@ class Drafts(Case):
         self.assertEqual(len(self.rides(design)), 1)
         self.assertIsNone(build.claim(self.db, owner="fixture", load=1.0, load_cap=40.0, interactive=[],
                                       root=self.root / "worktrees"))
-        with mock.patch.object(build, "bundle_max", return_value=1):
+        with patch_family(build, "bundle_max", return_value=1):
             bundle = self.press()
         members = [one["item"] for one in build.run(self.db, bundle["id"])["members"]]
         self.assertEqual(members, [self.items[0], design])
@@ -9386,7 +9387,7 @@ class Drafts(Case):
                            fields={"blocked_by": [design]})
         other = create_item(self.db, kind="task", title="Build me too", repo=str(self.repo), status="ready")
         build.queue(self.db, [code, other, design], who="operator")
-        with mock.patch.object(build, "bundle_max", return_value=1):
+        with patch_family(build, "bundle_max", return_value=1):
             bundle = build.claim(self.db, owner="fixture", load=1.0, load_cap=40.0, interactive=[],
                                  root=self.root / "worktrees")
         assert bundle is not None
@@ -9791,7 +9792,7 @@ class Drafts(Case):
         self.items = [self.items[0], first, second]
         self.write_pr()
         self.plan(claude=["one-design"], sd_review=["clean"])
-        with mock.patch.object(build_run, "REVIEW_ROUNDS", 1):
+        with patch_family(build_run, "REVIEW_ROUNDS", 1):
             ended = self.supervisor().run()
         self.assertEqual(ended.get("outcome"), "blocked", ended)
         self.assertEqual(self.calls("sd-review"), [], "no review ran")
@@ -9805,7 +9806,7 @@ class Drafts(Case):
         self.items = [self.items[0], design]
         self.write_pr()
         self.plan(claude=["fenced-design"], sd_review=["clean"])
-        with mock.patch.object(build_run, "REVIEW_ROUNDS", 1):
+        with patch_family(build_run, "REVIEW_ROUNDS", 1):
             ended = self.supervisor().run()
         self.assertEqual(ended.get("outcome"), "blocked", ended)
         self.assertEqual(self.calls("sd-review"), [], "no review ran")
@@ -9820,7 +9821,7 @@ class Drafts(Case):
         self.items = [self.items[0], design]
         self.write_pr()
         self.plan(claude=["empty-front-design"], sd_review=["clean"])
-        with mock.patch.object(build_run, "REVIEW_ROUNDS", 1):
+        with patch_family(build_run, "REVIEW_ROUNDS", 1):
             ended = self.supervisor().run()
         self.assertEqual(ended.get("outcome"), "blocked", ended)
         self.assertEqual(self.calls("sd-review"), [], "no review ran")
@@ -9910,7 +9911,7 @@ class Drafts(Case):
         with mock.patch("sys.path", [str(BIN), *sys.path]), \
                 mock.patch.object(ADAPTER, "log_root", return_value=self.logs), \
                 mock.patch("sd_db.connect", return_value=connect(self.database)), \
-                mock.patch.object(build_run, "DraftSupervisor", Fake), \
+                patch_family(build_run, "DraftSupervisor", Fake), \
                 mock.patch("builtins.print"):
             ADAPTER.supervise_build(args)
         self.assertEqual(seen, [("Fake", run["id"], ["log_root", "tools"])])
@@ -9984,11 +9985,11 @@ class Hosts(Case):
         `hub.read` too: `build.hub_host` reads the file, and the satellite's must not be whatever this HOME holds
         (pack sd:7955)."""
         stack = contextlib.ExitStack()
-        stack.enter_context(mock.patch.object(build, "this_host", return_value=host))
+        stack.enter_context(patch_family(build, "this_host", return_value=host))
         stack.enter_context(mock.patch("sd_db.hub.configured", return_value=host != "hub"))
         satellite = hub.Hub(host="hub.example.test", port=7000, config=self.root / "hub.json")
         stack.enter_context(mock.patch("sd_db.hub.read", return_value=None if host == "hub" else satellite))
-        stack.enter_context(mock.patch.object(build, "served_by",
+        stack.enter_context(patch_family(build, "served_by",
                                               return_value=None if host == "hub" else "hub.example.test:7000"))
         return stack
 
@@ -10021,14 +10022,14 @@ class Hosts(Case):
         with self.on("work"):
             self.assertEqual(self.tick(load=30.0, load_cap=24.0)["claimed"], [])
         with self.on("hub"):
-            with mock.patch.object(build, "overload_fallback", return_value=False):
+            with patch_family(build, "overload_fallback", return_value=False):
                 hub = self.tick()
                 taken = [build.run(self.db, ident) for ident in hub["claimed"]]
                 self.assertEqual([(row["repo"], row["owner"]) for row in taken], [(str(self.repo), "fixture")])
                 self.assertEqual(self.tick()["claimed"], [], "unset: the satellite's row waits for the satellite")
             self.assertEqual(self.db.execute("SELECT status FROM build WHERE item = ?", (sat,)).fetchone()[0],
                              "queued")
-            fallback = mock.patch.object(build, "overload_fallback", return_value=True)
+            fallback = patch_family(build, "overload_fallback", return_value=True)
             fallback.start()
             self.addCleanup(fallback.stop)
             taken = [build.run(self.db, ident) for ident in self.tick()["claimed"]]
@@ -10074,7 +10075,7 @@ class Hosts(Case):
     def after(self, until):
         """The build clock one second past `until`."""
         later = (datetime.fromisoformat(until) + timedelta(seconds=1)).isoformat(timespec="seconds")
-        return mock.patch.object(build, "clock", return_value=later)
+        return patch_family(build, "clock", return_value=later)
 
     def test_a_held_host_claims_nothing_until_its_reset_and_others_claim(self):
         """Pack sd:9907: the hub's usage-limit hold stops its claims, pickup and drafts and names the reset; the
@@ -10181,7 +10182,7 @@ class Hosts(Case):
         notify.chmod(0o755)
         environ = {**os.environ, "SD_NOTIFY": str(notify)}
         with mock.patch.object(database, "served_by", return_value="127.0.0.1:7000"), \
-                mock.patch.object(build, "served_by", return_value="127.0.0.1:7000"), \
+                patch_family(build, "served_by", return_value="127.0.0.1:7000"), \
                 mock.patch("sd_db.hub.configured", return_value=False):
             self.assertEqual(ADAPTER.push_failures(self.db, environ), [f"build:{run['id']}"])
 
@@ -10212,17 +10213,18 @@ EXEC_DRIVER = textwrap.dedent('''
         sys.exit(0)
     from sd_db import build, build_run, remote
     from sd_db.database import connect
+    from sd_db.testing.family import patch_family
     plan = json.loads(Path(sys.argv[1]).read_text())
     with open(plan["pids"], "a") as out:
         out.write(f"{os.getpid()}\\n")
     db = connect(plan["database"])
     first = os.environ.get("SD_BUILD_RESUME") is None
-    patches = [mock.patch.object(build, "this_host", return_value="hub"),
+    patches = [patch_family(build, "this_host", return_value="hub"),
                mock.patch("sd_db.hub.configured", return_value=False)]
     if first:
         def refused(connection, ident):
             raise remote.BuildMismatch("build", "old", "new", hub_build="new")
-        patches += [mock.patch.object(build, "beat", refused), mock.patch.object(remote, "disk_holds", return_value=True)]
+        patches += [patch_family(build, "beat", refused), mock.patch.object(remote, "disk_holds", return_value=True)]
     for patch in patches:
         patch.start()
     tools = build_run.Tools(**plan["tools"])
@@ -10274,7 +10276,7 @@ class HubFaults(Case):
                 passed.append(1)
             return real(*args, **kwargs)
 
-        return mock.patch.object(build, name, faulty), fired
+        return patch_family(build, name, faulty), fired
 
     def test_a_hub_gone_at_a_beat_keeps_the_child_and_beats_again(self):
         """The 3fb55b02 death: `hub ... is unreachable: timed out` at a beat ended the supervisor."""
@@ -10291,7 +10293,7 @@ class HubFaults(Case):
             return real(connection, ident)
 
         before = self.row()["heartbeat_at"]
-        with mock.patch.object(build, "beat", beat):
+        with patch_family(build, "beat", beat):
             code = supervisor.child([*self.tools.claude, "-p", "x"], cwd=self.root, name="gone")
         self.assertEqual(code, 0)
         self.assertGreater(len(calls), 1, "the next beat came")
@@ -10308,9 +10310,9 @@ class HubFaults(Case):
             raise self.MISMATCH
 
         state = None
-        with (mock.patch.object(build, "beat", beat),
+        with (patch_family(build, "beat", beat),
               mock.patch.object(remote, "disk_holds", side_effect=lambda _: held.pop(0) if held else True, create=True),
-              mock.patch.object(build_run, "exec_in_place", replaced, create=True)):
+              patch_family(build_run, "exec_in_place", replaced, create=True)):
             try:
                 self.supervisor().run()
             except Replaced as image:
@@ -10358,10 +10360,10 @@ class HubFaults(Case):
 
         supervisor = self.supervisor(timeout=1.0)
         supervisor.settle_seconds = 0.3
-        with (mock.patch.object(build, "beat", beat),
+        with (patch_family(build, "beat", beat),
               mock.patch.object(remote, "disk_holds", return_value=False, create=True),
-              mock.patch.object(build, "end", side_effect=self.MISMATCH),
-              mock.patch.object(build_run, "exec_in_place", replaced, create=True)):
+              patch_family(build, "end", side_effect=self.MISMATCH),
+              patch_family(build_run, "exec_in_place", replaced, create=True)):
             ended = supervisor.run()
         self.assertIsNone(ended["outcome"])
         self.assertIn("build mismatch", ended["why"])
@@ -10385,7 +10387,7 @@ class HubFaults(Case):
         self.assertEqual(self.supervisor().run()["outcome"], "rate_limited")
         reset = int((self.plans / "reset.txt").read_text())
         later = datetime.fromtimestamp(reset + 1, UTC).isoformat(timespec="seconds")
-        with mock.patch.object(build, "clock", return_value=later):
+        with patch_family(build, "clock", return_value=later):
             again = build.claim(self.db, owner="fixture", load=1.0, load_cap=40.0, interactive=[],
                                 root=self.root / "worktrees")
         assert again is not None
@@ -10406,7 +10408,7 @@ class HubFaults(Case):
         patch, fired = self.faults_once("write", self.MISMATCH, fields=("final",))
         state = None
         with (patch, mock.patch.object(remote, "disk_holds", return_value=True, create=True),
-              mock.patch.object(build_run, "exec_in_place", replaced, create=True)):
+              patch_family(build_run, "exec_in_place", replaced, create=True)):
             try:
                 self.supervisor().run()
             except Replaced as image:
@@ -10452,7 +10454,7 @@ class HubFaults(Case):
                 raise self.UNREACHABLE
             return real(connection, item, kind, body, *args, **kwargs)
 
-        with mock.patch.object(build_run, "add_note", note):
+        with patch_family(build_run, "add_note", note):
             self.assertEqual(self.supervisor().run()["step"], "enqueued")
         reports = self.db.execute("SELECT COUNT(*) FROM note WHERE item = ? AND body LIKE '%report:%'",
                                   (self.items[0],)).fetchone()[0]
@@ -10480,7 +10482,7 @@ class HubFaults(Case):
 
         supervisor = self.supervisor()
         supervisor.db.outcome = outcome
-        with mock.patch.object(build_run, target, write), mock.patch("time.sleep"):
+        with patch_family(build_run, target, write), mock.patch("time.sleep"):
             self.assertEqual(supervisor.run()["step"], "enqueued")
         return asked
 
@@ -10536,7 +10538,7 @@ class HubFaults(Case):
         self.db.execute("UPDATE repo SET managed = 0")  # an unmanaged repository's entrypoints; a managed one has a gate
         supervisor = self.supervisor(checks=lambda _: [])
         supervisor.db.outcome = mock.Mock(return_value="recorded")
-        with mock.patch.object(build_run, "add_note", note):
+        with patch_family(build_run, "add_note", note):
             with self.assertRaises(remote.UnknownOutcome):
                 supervisor.own_checks("a" * 40)
             supervisor.own_checks("a" * 40)
@@ -10555,7 +10557,7 @@ class HubFaults(Case):
                 raise remote.UnknownOutcome("r" * 26, "lost")
 
         self.plan(claude=["pass"], sd_review=["clean"])
-        with mock.patch.object(build_run, "add_note", note):
+        with patch_family(build_run, "add_note", note):
             ended = self.supervisor().run()
         self.assertEqual((len(faults), ended["step"]), (1, "enqueued"))
         said = self.db.execute("SELECT COUNT(*) FROM note WHERE item = ? AND body LIKE '%in the lane%'",
@@ -10577,7 +10579,7 @@ class HubFaults(Case):
         supervisor = self.supervisor(checked=lambda *a: [] if len(self.calls("claude")) >= 3
                                      else ["the title is long"])
         supervisor.db.outcome = mock.Mock(return_value="recorded")
-        with mock.patch.object(build_run, "add_note", note), mock.patch.object(build_run, "REVIEW_ROUNDS", 1):
+        with patch_family(build_run, "add_note", note), patch_family(build_run, "REVIEW_ROUNDS", 1):
             ended = supervisor.run()
         self.assertEqual((len(faults), ended.get("step")), (1, "enqueued"), ended)
         self.assertEqual(self.precheck_fixes(), 2)
@@ -10740,7 +10742,7 @@ class HubFaults(Case):
         short = [sys.executable, "-c", "import time; time.sleep(0.5)"]
         for fault in faults:
             with self.subTest(kind=type(fault).__name__), \
-                    mock.patch.object(build, "beat", side_effect=fault), \
+                    patch_family(build, "beat", side_effect=fault), \
                     mock.patch.object(remote, "disk_holds", return_value=False, create=True):
                 self.assertEqual(supervisor.child(short, cwd=self.root, name=type(fault).__name__), 0)
 
@@ -10751,7 +10753,7 @@ class HubFaults(Case):
 
         supervisor = self.supervisor(timeout=1.0)
         supervisor.settle_seconds = 0.3
-        with mock.patch.object(build, "beat", side_effect=refused), mock.patch.object(build, "end", side_effect=refused):
+        with patch_family(build, "beat", side_effect=refused), patch_family(build, "end", side_effect=refused):
             ended = supervisor.run()
         self.assertIsNone(ended["outcome"])
         self.assertIn("no answer from the hub", ended["why"])
@@ -10830,7 +10832,7 @@ class HubFaults(Case):
         with mock.patch.dict(os.environ, {"SD_BUILD_RESUME": raw}), mock.patch("sd_db.connect", opened), \
                 mock.patch("time.sleep"), mock.patch("sys.path", [str(BIN), *sys.path]), \
                 mock.patch.object(ADAPTER, "log_root", return_value=self.logs), \
-                mock.patch.object(build, "kill_group") as kill, mock.patch("builtins.print"), moving_clock():
+                patch_family(build, "kill_group") as kill, mock.patch("builtins.print"), moving_clock():
             with mock.patch.multiple(remote, **patches) if patches else contextlib.nullcontext():
                 try:
                     ADAPTER.supervise_build(mock.Mock(run=self.bundle["id"]))
@@ -10863,7 +10865,7 @@ class HubFaults(Case):
             return Refuses(connect(self.database), 1, self.MISMATCH, [])
 
         for name, opened in (("connect", at_connect), ("read", at_a_read)):
-            with self.subTest(name), mock.patch.object(build_run, "exec_in_place", replaced, create=True):
+            with self.subTest(name), patch_family(build_run, "exec_in_place", replaced, create=True):
                 with self.assertRaises(Replaced) as image:
                     self.supervise_faulting(opened, disk_holds=lambda _: True)
                 self.assertEqual(image.exception.state["child"]["pid"], 424242)
@@ -10910,7 +10912,7 @@ class HubFaults(Case):
         """The one hub call `run()` makes outside its loop is the registration, which a resumed run skips."""
         state = resume_state(self.bundle["id"])
         with mock.patch.dict(os.environ, {"SD_BUILD_RESUME": json.dumps(state)}), \
-                mock.patch.object(build, "register") as register, \
+                patch_family(build, "register") as register, \
                 mock.patch.object(build_run.Supervisor, "ended", return_value={"run": self.bundle["id"]}):
             self.supervisor().run()
         register.assert_not_called()
@@ -10934,7 +10936,7 @@ class HubFaults(Case):
     def test_a_connect_that_never_returns_ends_the_kept_child(self):
         state = {"run": "r", "pid": os.getpid(), "child": {"pid": 424242, "exit": None}}
         with mock.patch.dict(os.environ, {"SD_BUILD_RESUME": json.dumps(state)}), \
-                mock.patch("time.sleep"), mock.patch.object(build, "kill_group") as kill:
+                mock.patch("time.sleep"), patch_family(build, "kill_group") as kill:
             with self.assertRaises(OSError):
                 build_run.start_again("r", mock.Mock(side_effect=OSError("no hub")), bound=0)
         kill.assert_called_once_with(424242)
@@ -10955,10 +10957,10 @@ class Budget(unittest.TestCase):
 
     def test_a_supervisor_reads_its_runs_claimed_budget(self):
         """sd:9109 review: the child timeout read the machine's cap; it is now the budget the claim fixed."""
-        with mock.patch.object(build_run.build, "bundle_max", return_value=1), \
-                mock.patch.object(build_run.build, "run", return_value={"repo": "~/repos/a", "work_path": "/w",
+        with patch_family(build_run.build, "bundle_max", return_value=1), \
+                patch_family(build_run.build, "run", return_value={"repo": "~/repos/a", "work_path": "/w",
                                                                        "build": 1, "budget_minutes": 200}), \
-                mock.patch.object(build_run, "_lead_item", return_value=(1, [])), \
+                patch_family(build_run, "_lead_item", return_value=(1, [])), \
                 mock.patch.object(build_run.Supervisor, "take_resume"):
             supervisor = build_run.Supervisor(mock.Mock(), "r", tools=mock.Mock(), log_root=Path("/l"),
                                               cited=lambda *_: None)

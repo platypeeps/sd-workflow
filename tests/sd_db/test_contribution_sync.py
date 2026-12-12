@@ -10,12 +10,13 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
-from sd_db import connect, initialise, protection, upsert_repo, writes
+from sd_db import build, connect, initialise, protection, upsert_repo, writes
 from sd_db import contribution_sync as adapter
 from sd_db import contributions as core
 from sd_db.contribution_github import Client
 from sd_db.database import transaction
 from sd_db.shadow_sync import _SearchBudget, read_watermark, sync
+from sd_db.testing.family import patch_family
 from sd_db.workflow import capture_task, change_status
 
 from . import test_contribution_github as fixtures
@@ -1232,7 +1233,10 @@ class MergeCloses(SyncCase):
             with self.subTest(target=target):
                 self.setUp()
                 item = self.item()
-                with patch(target, return_value="a lane entry delivers it"):
+                module, name = target.rsplit(".", 1)
+                held = (patch_family(build, name, return_value="a lane entry delivers it")
+                        if module == "sd_db.build" else patch(target, return_value="a lane entry delivers it"))
+                with held:
                     self.assertIn("a lane entry delivers it", self.kept(item))
 
     def test_an_unmet_dependency_keeps_it_open(self):

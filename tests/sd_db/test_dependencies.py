@@ -10,6 +10,7 @@ import json
 from pathlib import Path
 
 from sd_db import build
+from sd_db.testing.family import members
 from sd_db.workflow import WorkflowError, change_status, edit_item, item_state
 from sd_db.writes import set_item_fields
 
@@ -760,14 +761,15 @@ class TheBuild(DependencyCase):
     def test_every_queue_path_runs_item(self):
         """Failure table row 5: each function in `build` that writes a build or starts one reads the set,
         through `_item` or `paused` (which reads `waiting_on`, the date and a hand park, sd:11231). A new path that
-        does neither fails here."""
-        source = Path(build.__file__).read_text()
+        does neither fails here. Every module of the split family counts (pack sd:11310)."""
         writers = []
-        for node in ast.walk(ast.parse(source)):
-            if isinstance(node, ast.FunctionDef):
-                text = ast.get_source_segment(source, node) or ""
-                if "create_build(" in text or "SET status = 'running'" in text:
-                    writers.append(node.name)
-                    with self.subTest(node.name):
-                        self.assertTrue("_item(connection" in text or "paused(connection" in text)
+        for module in members(build):
+            source = Path(str(module.__file__)).read_text()
+            for node in ast.walk(ast.parse(source)):
+                if isinstance(node, ast.FunctionDef):
+                    text = ast.get_source_segment(source, node) or ""
+                    if "create_build(" in text or "SET status = 'running'" in text:
+                        writers.append(node.name)
+                        with self.subTest(node.name):
+                            self.assertTrue("_item(connection" in text or "paused(connection" in text)
         self.assertEqual(sorted(writers), ["claim", "queue_row"])

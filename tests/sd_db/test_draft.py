@@ -14,6 +14,7 @@ from unittest import mock
 from sd_db import build, draft, recovery
 from sd_db.database import connect
 from sd_db.migrate import initialise
+from sd_db.testing.family import patch_family
 from sd_db.writes import create_item, record_state, transition, upsert_repo
 
 from .test_build import Kill, Probe, later
@@ -54,7 +55,7 @@ class Case(unittest.TestCase):
         # The fixtures name a satellite lane `work`, which a real machine may be called too: each test runs as the
         # hub `hub` unless it says otherwise (review round 3). A real `hub.json` in this HOME would make it a
         # satellite under the wire harness, so it reads none (pack sd:7955).
-        for pinned in (mock.patch.object(build, "this_host", return_value="hub"),
+        for pinned in (patch_family(build, "this_host", return_value="hub"),
                        mock.patch("sd_db.hub.configured", return_value=False)):
             pinned.start()
             self.addCleanup(pinned.stop)

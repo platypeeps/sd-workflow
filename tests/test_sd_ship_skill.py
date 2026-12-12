@@ -678,7 +678,7 @@ class TheReviewedHead(unittest.TestCase):
 
         import sd_ship_history
 
-        runner = (REPO_ROOT / "lib/sd_db/build_run.py").read_text(encoding="utf-8")
+        runner = (REPO_ROOT / "lib/sd_db/build_run_base.py").read_text(encoding="utf-8")
         rounds = int(re.search(r"^REVIEW_ROUNDS = (\d+)$", runner, re.MULTILINE).group(1))
         caps = {line.split("|")[2].strip(): line.rsplit("|", 2)[1].strip()
                 for line in RULE.read_text(encoding="utf-8").splitlines() if line.startswith("| Development | Code")}

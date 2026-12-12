@@ -1166,11 +1166,12 @@ class OperationsCLI(unittest.TestCase):
         """pack sd:10001: a value that moved after the read is SettingStale, exit 1, and no row."""
         build = importlib.import_module("sd_db.build")  # the module the CLI imports: setUp resets sys.modules
         from sd_db.database import connect
+        from sd_db.testing.family import patch_family
         database = self.pickup_database()
         stale = {"on": True, "value": "on", "since": None}
         kick = Mock()
         with patch.object(cli, "kickstart_dispatch", kick, create=True), \
-                patch.object(build, "pickup_state", side_effect=[stale]), redirect_stderr(io.StringIO()) as error:
+                patch_family(build, "pickup_state", side_effect=[stale]), redirect_stderr(io.StringIO()) as error:
             code, _ = self.call("builds", "pickup", "off")
         self.assertEqual(code, 1)
         self.assertIn("changed since", error.getvalue())
