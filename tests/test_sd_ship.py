@@ -9000,7 +9000,8 @@ roles:
             self.assertEqual(self.prepare()["phase"], "ready_to_send")
         operation = self.operation()
         lane = operation.state["passes"]
-        earlier = {"reason": "earlier", "passes": [{"head": "d" * 40}] * (CAP - 1)}
+        # Passes this cap dispatched record it: a receipt with none ran under 15 (`ItemHistory.cap`).
+        earlier = {"reason": "earlier", "passes": [{"head": "d" * 40, "automatic_cap": CAP}] * (CAP - 1)}
         operation.save(superseded_reviews=[earlier])
         (self.root / "src.py").write_text("value = 3\n")
         _git(self.root, "commit", "-qam", "lead fix\n\nAuthored-with: human")
