@@ -2420,8 +2420,8 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
                             search="?show=suggested")
         order = re.findall(r'data-f="qshow" data-v="(\w+)"', out["R"]["filters"])
         # sd:11499 (operator 2026-12-01): Suggested and Advisories last, Advisories still right after Suggested;
-        # sd:12211 puts Parked after them.
-        self.assertEqual(order, ["open", "ended", "suggested", "advisory", "parked"])
+        # sd:12211 puts Parked after them; sd:13784 External last.
+        self.assertEqual(order, ["open", "ended", "suggested", "advisory", "parked", "external"])
         seg = {v: b for b, v in re.findall(r'(<button type="button" data-f="qshow" data-v="(\w+)"[^>]*>)',
                                            out["R"]["filters"])}
         self.assertEqual(seg["advisory"].replace("advisory", "suggested"), seg["suggested"])
@@ -3135,6 +3135,90 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         none = self.run_view("R.tally = ELS['queue-tally'].html;")
         self.assertNotIn("parked", none["R"]["tally"], "no parked task, no tile")
 
+    def external_answers(self):
+        """sd:13784: a jira: and a github: issue item, each with a shadow row, one jira: item no shadow row names,
+        and a plain task, all open in the system checkout."""
+        from sd_dashboard import tasks_screen
+        repo = str(self.checkout)
+        refs = {"Jira one": "jira:ABC-1", "GitHub one": "github:example/widget#7", "Jira unsynced": "jira:ABC-2",
+                "Plain one": None}
+        while self.item("Filler, no repo") < 100:  # past the lane fixture's item numbers, which its entries take
+            pass
+        made = {}
+        for title, ref in refs.items():
+            made[title] = self.item(title, kind="task", priority=3, repo=repo)
+            if ref:
+                self.connection.execute("UPDATE item SET source = 'task-ref', external_id = ? WHERE id = ?",
+                                        (ref, made[title]))
+        for tracker, repo_name, url, number, author, assignee in (
+                ("jira", "ABC", "https://jira.example.test/browse/ABC-1", None, "reporter-a", "owner-a"),
+                # ABC-10 must not answer for ABC-1 or ABC-2: the key matches whole.
+                ("jira", "ABC", "https://jira.example.test/browse/ABC-10", None, "someone-else", "nobody"),
+                ("github", "Example/Widget", "https://github.com/Example/Widget/issues/7", 7, "author-g", "owner-g")):
+            self.connection.execute(
+                "INSERT INTO shadow (tracker, repo, url, number, kind, author, assignee, first_seen, last_seen)"
+                " VALUES (?, ?, ?, ?, 'issue', ?, ?, ?, ?)", (tracker, repo_name, url, number, author, assignee, NOW, NOW))
+        return made, {"/api/tasks": [200, tasks_screen.document(self.connection, now=NOW)]}
+
+    def test_external_is_off_by_default_and_hides_jira_and_github_issue_rows(self):
+        """sd:13784 (operator 2026-12-12): an External Show filter, last, off by default; off, a Jira or GitHub issue
+        item is no row; on, each shows its creator and owner, unknown where no shadow row says (ruling #127200)."""
+        made, answers = self.external_answers()
+        view = "open('system'); R.html = ELS.queue.html; R.filters = ELS['queue-filters'].html;"
+        out = self.run_view(view + " press('external'); R.on = ELS.queue.html; R.onFilters = ELS['queue-filters'].html;",
+                            search="?show=open", answers=answers)
+        order = re.findall(r'data-f="qshow" data-v="(\w+)"', out["R"]["filters"])
+        self.assertEqual(order[-1], "external", order)
+        external = re.search(r'<button type="button" data-f="qshow" data-v="external"[^>]*>[^<]*</button>',
+                             out["R"]["filters"])
+        assert external is not None, out["R"]["filters"]
+        self.assertIn('aria-pressed="false"', external[0])
+        rows = lambda html: {n: [tr for tr in html.split('<tr class="child"')[1:] if f'data-item="{n}"' in tr]  # noqa: E731
+                             for n in made.values()}
+        off = rows(out["R"]["html"])
+        self.assertEqual(len(off[made["Plain one"]]), 1)
+        for title in ("Jira one", "GitHub one", "Jira unsynced"):
+            self.assertEqual(off[made[title]], [], title)
+        self.assertEqual(out["urls"][-1], {"show": "open,external"})
+        on = rows(out["R"]["on"])
+        self.assertIn("by reporter-a · owner owner-a", on[made["Jira one"]][0])
+        self.assertIn("by author-g · owner owner-g", on[made["GitHub one"]][0])
+        self.assertIn("by unknown · owner unknown", on[made["Jira unsynced"]][0])
+        self.assertNotIn("owner", on[made["Plain one"]][0])
+
+    def test_external_in_the_show_key_turns_it_on_at_load(self):
+        """sd:13784: ?show= keeps External, as it keeps Parked."""
+        made, answers = self.external_answers()
+        out = self.run_view("open('system'); R.html = ELS.queue.html;", search="?show=open,external", answers=answers)
+        self.assertIn(f'data-item="{made["GitHub one"]}"', out["R"]["html"])
+
+    def test_an_issue_row_names_its_creator_and_owner_from_the_shadow_row(self):
+        """sd:13784 ruling #127200: /api/tasks and Details carry `external` from the shadow row the ref names,
+        matched whole (ABC-10 is not ABC-1), the GitHub repository in any case; empty or two rows is unknown."""
+        from sd_dashboard import tasks_screen
+        made, _ = self.external_answers()
+        self.connection.execute(
+            "INSERT INTO shadow (tracker, repo, url, number, kind, author, assignee, first_seen, last_seen)"
+            " VALUES ('jira', 'ABC', 'https://other.example.test/browse/ABC-3', NULL, 'issue', '  ', NULL, ?, ?)",
+            (NOW, NOW))
+        empty = self.item("Jira empty", kind="task", priority=3, repo=str(self.checkout))
+        self.connection.execute("UPDATE item SET source = 'task-ref', external_id = 'jira:ABC-3' WHERE id = ?", (empty,))
+        rows = {r["id"]: r for r in tasks_screen.document(self.connection, now=NOW)["rows"]}
+        self.assertEqual(rows[made["Jira one"]]["external"], {"by": "reporter-a", "owner": "owner-a"})
+        self.assertEqual(rows[made["GitHub one"]]["external"], {"by": "author-g", "owner": "owner-g"})
+        self.assertEqual(rows[made["Jira unsynced"]]["external"], {"by": "unknown", "owner": "unknown"})
+        self.assertEqual(rows[empty]["external"], {"by": "unknown", "owner": "unknown"})
+        self.assertIsNone(rows[made["Plain one"]]["external"])
+        details = tasks_screen.details(self.connection, made["Jira one"], now=NOW)
+        self.assertEqual(details["row"]["external"], {"by": "reporter-a", "owner": "owner-a"})
+        # A ref two shadow rows answer for (two Jira sites) names neither person.
+        self.connection.execute(
+            "INSERT INTO shadow (tracker, repo, url, number, kind, author, assignee, first_seen, last_seen)"
+            " VALUES ('jira', 'ABC', 'https://second.example.test/browse/ABC-1', NULL, 'issue', 'x', 'y', ?, ?)",
+            (NOW, NOW))
+        rows = {r["id"]: r for r in tasks_screen.document(self.connection, now=NOW)["rows"]}
+        self.assertEqual(rows[made["Jira one"]]["external"], {"by": "unknown", "owner": "unknown"})
+
     def test_an_advisory_filed_after_the_now_read_stays_hidden_on_a_tasks_refresh(self):
         """sd:10915 lane review: the hidden set came from /api/now's ids alone, so an advisory item a refresh of
         /api/tasks brought in showed while the filter was off. The task row's own `advisory` flag hides it too."""
@@ -3236,7 +3320,7 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         out = self.run_view("open('system'); R.kids = kids(); R.html = ELS.queue.html; R.filters = ELS['queue-filters'].html;"
                             " press('parked'); R.after = kids(); R.html2 = ELS.queue.html;", answers=answers)
         order = re.findall(r'data-f="qshow" data-v="(\w+)"', out["R"]["filters"])
-        self.assertEqual(order, ["open", "ended", "suggested", "advisory", "parked"])
+        self.assertEqual(order, ["open", "ended", "suggested", "advisory", "parked", "external"])
         self.assertIn('Parked <span class="n">1</span></button>', out["R"]["filters"])
         self.assertNotIn("parked", out["R"]["kids"])
         _, attrs, body = self.repo_detail(out["R"]["html"], "system")

@@ -224,6 +224,46 @@ def _owed_by(item) -> str | None:
     return OWED_BY_OTHERS if isinstance(fields, dict) and fields.get("owed_by") == OWED_BY_OTHERS else None
 
 
+#: What a Jira or GitHub issue row says for a person no shadow row names (sd:13784, ruling #127200).
+UNKNOWN = "unknown"
+
+
+def _issue_people(connection) -> dict:
+    """Each shadow issue's creator and owner by the ref that names it (sd:13784): `("github", "owner/repo#N")`, the
+    repository lowercased as GitHub matches it, or `("jira", "KEY-N")` from the url's `/browse/KEY-N`. A ref two
+    rows share is None: neither is known to be its issue."""
+    from urllib.parse import urlsplit
+
+    out: dict = {}
+    for row in connection.execute("SELECT tracker, repo, url, number, author, assignee FROM shadow"
+                                  " WHERE tracker IN ('github', 'jira') ORDER BY id"):
+        if row["tracker"] == "github":
+            if not isinstance(row["repo"], str) or not isinstance(row["number"], int):
+                continue
+            key = ("github", f"{row['repo'].lower()}#{row['number']}")
+        else:
+            try:
+                found = re.fullmatch(r".*/browse/([A-Z][A-Z0-9_]+-[1-9][0-9]*)", urlsplit(str(row["url"])).path)
+            except ValueError:
+                continue
+            if not found:
+                continue
+            key = ("jira", found[1])
+        person = lambda value: value.strip() if isinstance(value, str) and value.strip() else UNKNOWN  # noqa: E731
+        out[key] = None if key in out else {"by": person(row["author"]), "owner": person(row["assignee"])}
+    return out
+
+
+def issue_people(people: dict, item) -> dict | None:
+    """A Jira or GitHub issue item's creator and owner (`by`, `owner`), "unknown" where no one shadow row says;
+    None for an item whose ref names no such issue."""
+    ref = issue_filing.ref_of(item)
+    if ref is None:
+        return None
+    key = ("github", ref[1].lower()) if ref[0] == "github" else ref
+    return people.get(key) or {"by": UNKNOWN, "owner": UNKNOWN}
+
+
 def _rows(connection, rows, found, *, now: str) -> list[dict]:
     """One Tasks row per item row, in order: the shape `/api/tasks` lists and `details` gives an item it leaves out.
 
@@ -245,6 +285,7 @@ def _rows(connection, rows, found, *, now: str) -> list[dict]:
     rules = found["list"] if found["state"] in ("read", "partial") else None
     out = []
     filing = {}
+    people = _issue_people(connection)
     sources = None
     lane = None  # `reads.lane_entries_by_item`, read once for the page's split rows (sd:12761)
     for row in rows:
@@ -304,6 +345,9 @@ def _rows(connection, rows, found, *, now: str) -> list[dict]:
             # File GitHub issue and File Jira issue (sd:5103): where each would file, or why it is off; and the
             # issue the item's ref names, for the row's link icon.
             "issue_targets": filing[row["repo"]], "issue_link": issue_filing.link_of(state["item"]),
+            # sd:13784: a Jira or GitHub issue item's creator and owner from its shadow row; the Queue's External
+            # filter hides the rows that have one.
+            "external": issue_people(people, state["item"]),
             # sd:10915: an advisory item, so a refresh hides one filed after /api/now's `advisories.ids` read.
             "advisory": row["source"] == "task-ref" and str(row["external_id"] or "").startswith(ADVISORY_REFS),
             # sd:11977: a converted work row keeps its folder's repository, as edit_item refuses the move.
