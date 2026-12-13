@@ -327,6 +327,13 @@ class SliceBuilderChecksEnqueueRules(unittest.TestCase):
         self.assertIn("Fix every FAIL it prints before you report", body)
 
 
+    def test_the_slice_builder_runs_make_precheck_before_the_report(self) -> None:
+        """sd:12840: precheck and the mypy ratchet are a required step, not an example lint target."""
+        _, body = (AGENTS / "sd-slice-builder.md").read_text(encoding="utf-8").split("\n---\n", 1)
+        check = body.index("`make precheck`")
+        self.assertLess(check, body.index("## Report"))
+        self.assertIn("mypy ratchet", body)
+
 class SliceBuilderTestPause(unittest.TestCase):
     """sd:3173. Lane gates timed out while builders ran their focused tests beside them;
     run through `sd gate run`, a builder's tests wait in the machine gate queue.
