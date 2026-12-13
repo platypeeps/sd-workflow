@@ -532,15 +532,13 @@ ORPHAN_CHECK = 'sleep 60 &\necho "$$ $!" > pids\nwait\n'
 #: The group spawn argv[2] names, in a process whose spawn is slowed after the fork, as a loaded
 #: machine deschedules it: `run_group`, `sd-ship`'s `review_process` (sd:5792), `sd writing`'s codex,
 #: `sd gate run` and `sd`'s follow (sd:5801). Each runs `orphan.sh`; the codex stub execs it.
-SLOW_SPAWN = """import importlib.machinery, importlib.util, os, pathlib, subprocess, sys, time
+SLOW_SPAWN = """import os, pathlib, subprocess, sys, time
 sys.path.insert(0, sys.argv[1])
 sys.path.insert(0, str(pathlib.Path(sys.argv[1]).parent / "lib"))
 sys.path.insert(1, str(pathlib.Path(sys.argv[1]).parent / "lib" / "sd_pack"))
 import sd_lib
 if sys.argv[2] == "review_process":
-    loader = importlib.machinery.SourceFileLoader("sd_ship_slow", sys.argv[1] + "/sd-ship")
-    ship = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
-    loader.exec_module(ship)
+    import sd_ship_cli as ship
 real = subprocess.Popen._execute_child
 def slow(self, *args, **kwargs):
     real(self, *args, **kwargs)

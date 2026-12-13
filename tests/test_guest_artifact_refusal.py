@@ -34,6 +34,10 @@ if str(REPO_ROOT / "bin") not in sys.path:
 
 import sd_lib  # noqa: E402
 
+#: bin/sd-ship's body, which sd:11310 split by verb over these modules.
+SHIP_SOURCE = "".join(path.read_text(encoding="utf-8")
+                      for path in sorted((REPO_ROOT / "lib" / "sd_pack").glob("sd_ship_cli*.py")))
+
 from tests import row_seed  # noqa: E402
 
 VIEWER = ({"login": "example"}, "")
@@ -528,7 +532,7 @@ class TheDemotionAnswer(Fixture):
     def test_the_merge_time_check_reads_the_rule_and_does_not_restate_it(self) -> None:
         """sd:854 -- the call site no longer carries its own copy of the rule."""
 
-        source = (REPO_ROOT / "bin" / "sd-ship").read_text(encoding="utf-8")
+        source = SHIP_SOURCE
         start = source.index("    def merge_ownership(")
         body = source[start:source.index("    def note_demotion(", start)]
         self.assertIn("sd_lib.remote_can_lower(", body)
@@ -552,8 +556,7 @@ class ShipMergeFixture(Fixture):
 
     def setUp(self) -> None:
         super().setUp()
-        import importlib.machinery
-        import importlib.util
+        import importlib
 
         try:
             from sd_db import connect, create_item, initialise, upsert_repo
@@ -577,11 +580,7 @@ class ShipMergeFixture(Fixture):
         self.item = create_item(
             self.connection, kind="task", title="a thing", status="in_progress", repo=str(self.root), branch="topic"
         )
-        loader = importlib.machinery.SourceFileLoader("sd_ship_demotion_tested", str(REPO_ROOT / "bin" / "sd-ship"))
-        spec = importlib.util.spec_from_loader(loader.name, loader)
-        assert spec is not None
-        self.ship = importlib.util.module_from_spec(spec)
-        loader.exec_module(self.ship)
+        self.ship = importlib.import_module("sd_ship_cli")  # bin/sd-ship's body (sd:11310)
         self.bindir = self.tmp / "path"
         self.bindir.mkdir()
         for tool in ("git", "python3"):
@@ -795,7 +794,7 @@ class TheDemotionNote(ShipMergeFixture):
         `sd_lib.mode` or, outside the wrapper, to `GitHub.owned`.
         """
 
-        source = (REPO_ROOT / "bin" / "sd-ship").read_text(encoding="utf-8")
+        source = SHIP_SOURCE
         self.assertEqual(source.count("mode = self.resolve_mode()"), 2)
         self.assertEqual(source.count("sd_lib.mode("), 0)
         self.assertEqual(source.count("self.merge_ownership()"), 2)

@@ -918,7 +918,7 @@ class EveryCheckpointWriter(unittest.TestCase):
     WRITE = re.compile(r"record_state\(\s*\w+,\s*[\"']checkpoint[\"']|VALUES\s*\(\s*'checkpoint'|\b(?:ship|store)\.save\(")
     WRITERS = {
         "bin/sd-review": ("review:",),
-        "bin/sd-ship": ("ship:",),
+        "lib/sd_pack/sd_ship_cli_close.py": ("ship:",),  # bin/sd-ship's body (sd:11310)
         "lib/sd_pack/sd_check_receipts.py": ("sd-check-receipt:",),
         "lib/sd_pack/sd_gate_receipts.py": ("sd-gate-receipt:",),
         "lib/sd_pack/sd_ship_dispositions.py": ("ship-adjudication:", "ship-adjudication-no-item:"),

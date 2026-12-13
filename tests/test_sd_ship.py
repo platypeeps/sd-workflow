@@ -32,7 +32,7 @@ import sd_db
 from sd_db import connect, create_build, create_item, initialise, upsert_repo
 from sd_db import ship as receipts
 from sd_db.repos import set_ci, set_declaration, set_runner_merge
-from sd_db.testing.family import patch_family
+from sd_db.testing.family import patch_family, patch_family_multiple
 from sd_db.testing.github import GitHubDouble
 from sd_db.testing.remote import FixtureRemote, RemoteRefusal, _git
 from sd_db.writes import set_setting
@@ -7652,7 +7652,7 @@ roles:
         args = ship.parser().parse_args(["merge", "--item", str(self.item), "--json", "--manual", "--expected-head",
                                          _git(self.root, "rev-parse", "HEAD"), "--branch", "topic"])
         with self.assertRaisesRegex(ship.Refusal, "acceptance scope changed.*nothing merged") as caught:
-            with patch.multiple(ship, **patches) if patches else contextlib.nullcontext():
+            with patch_family_multiple(ship, **patches) if patches else contextlib.nullcontext():
                 ship.Ship(lane, self.connection, self.database, args).merge()
         return re.search(r"`(sd-ship [^`]*)`", str(caught.exception))[1]
 
@@ -11595,12 +11595,10 @@ class ReviewWatchdogTests(unittest.TestCase):
 
 #: A prepare: `review_process` runs `argv[2:]` as `sd-ship prepare` runs `sd-review`.
 STOPPED_PREPARE = """
-import importlib.machinery, importlib.util, pathlib, sys
+import pathlib, sys
 sys.path.insert(0, str(pathlib.Path(sys.argv[1]).parent))
-loader = importlib.machinery.SourceFileLoader("sd_ship_stopped", sys.argv[1])
-spec = importlib.util.spec_from_loader(loader.name, loader)
-ship = importlib.util.module_from_spec(spec)
-loader.exec_module(ship)
+sys.path.insert(1, str(pathlib.Path(sys.argv[1]).parents[1] / "lib" / "sd_pack"))
+import sd_ship_cli as ship
 ship.review_process(pathlib.Path.cwd(), sys.argv[2:], timeout=600)
 """
 
