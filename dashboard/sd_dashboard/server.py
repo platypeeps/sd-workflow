@@ -43,7 +43,7 @@ from datetime import datetime, timezone
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 import sd_db
 from sd_db import workflow
@@ -975,7 +975,9 @@ class Dashboard(BaseHTTPRequestHandler):
         if path == "/ui/sections.js":
             return self._sections(context)
         if path.startswith("/ui/"):
-            return self._v2_asset(path[len("/ui/") :], split.query)
+            # sd:12382: a browser percent-encodes a name with a space or non-ASCII; the lookup is by the exact name.
+            # Bytes that are not UTF-8 decode to U+FFFD, which names no file: a 404.
+            return self._v2_asset(unquote(path[len("/ui/") :]), split.query)
         if path.startswith("/documents/"):
             return self._document(path[len("/documents/") :])
         if path.startswith("/designs/"):
