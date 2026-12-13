@@ -258,7 +258,8 @@ def place_requeued(connection: sqlite3.Connection, repository: str, entries: lis
     cancelled neighbour drops out of it, and an operator's move made before the mark holds (sd:13008).
     An ordinary entry whose mark held goes behind each leading hot entry placed while it ran (`HOTFIX_PASSED`):
     that one was placed among the pending ones, which it was not, so its old position put it ahead (sd:13215).
-    One it was moved ahead of by hand keeps the move. A read that fails raises."""
+    Each such hot entry moves to just ahead of it, so one it was moved ahead of by hand stays behind it, a
+    newer hotfix placed while it ran notwithstanding (sd:13593). A read that fails raises."""
     passed = [row for row in entries if type(row.get(HOTFIX_PASSED)) is list and entry.get("id") in row[HOTFIX_PASSED]]
     item = entry.get("item")
     row = connection.execute("SELECT fields FROM item WHERE id = ?", (item,)).fetchone() if type(item) is int else None
@@ -269,11 +270,13 @@ def place_requeued(connection: sqlite3.Connection, repository: str, entries: lis
     elif not entry.get(HOTFIX):
         rows = _pending_order(entries)
         slots = [row.get("position") for row in rows]
+        rest = [row for row in rows if row is not entry]
+        lead = next((index for index, row in enumerate(rest) if not row.get(HOTFIX)), len(rest))
+        ahead = [row for row in rows[rows.index(entry) + 1:]
+                 if any(row is hot for hot in rest[:lead]) and any(row is held for held in passed)]
+        rows = [row for row in rows if not any(row is hot for hot in ahead)]
         at = rows.index(entry)
-        rows.remove(entry)
-        lead = next((index for index, row in enumerate(rows) if not row.get(HOTFIX)), len(rows))
-        rows.insert(max([at, *(index + 1 for index in range(lead) if any(rows[index] is row for row in passed))]),
-                    entry)
+        rows[at:at] = ahead
         for row, slot in zip(rows, slots, strict=True):
             row["position"] = slot
     for row in passed:
