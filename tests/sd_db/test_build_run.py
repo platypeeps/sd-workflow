@@ -6625,6 +6625,37 @@ class ItemCap(Case):
         self.assertNotIn("did not read", self.latest()["detail"] or "")
         self.assertEqual(ended["step"], "enqueued", ended)
 
+    def test_a_hung_archive_mount_does_not_stall_the_round_file_read(self):
+        """sd:13886 review: the bulk root may be a network mount that hangs; the supervisor's read of the
+        archived round file waited on it with no deadline. It gives up after `BULK_READ_SECONDS`, reads as
+        no blocker (fail closed: the ruling round ends blocked), and asks the mount no second time."""
+        self.answered("FIX 1 and 2", [])
+        supervisor = self.supervisor()
+        supervisor.round_file.unlink()
+        bulk = self.root / "archive"
+        config = self.root / "config"
+        (config / "sd-ai-command-pack").mkdir(parents=True)
+        (config / "sd-ai-command-pack" / "config.json").write_text(
+            json.dumps({"config": {"sd": {"bulk_storage_root": str(bulk)}}}), encoding="utf-8")
+        supervisor.env["XDG_CONFIG_HOME"] = str(config)
+        hung, reads, real = threading.Event(), [], Path.read_text
+
+        def read_text(path, *args, **kwargs):
+            if str(path).startswith(str(bulk)):
+                reads.append(path)
+                hung.wait(10)
+            return real(path, *args, **kwargs)
+
+        self.addCleanup(hung.set)
+        with mock.patch.object(Path, "read_text", read_text), \
+                patch_family(build_run, "BULK_READ_SECONDS", 0.2):
+            started = time.monotonic()
+            self.assertEqual(supervisor.round_blockers(), [])
+            self.assertEqual(supervisor.round_blockers(), [])
+            elapsed = time.monotonic() - started
+        self.assertLess(elapsed, 2, "the read waited on the hung mount")
+        self.assertEqual(len(reads), 1, "the hung mount was asked again")
+
     def test_no_rulings_file_holds_every_blocker(self):
         """A ruling round that writes no file applies nothing: the run ends blocked before a review that
         could omit a ruled-fix blocker, as a run's own ruling round does (sd:10913)."""
