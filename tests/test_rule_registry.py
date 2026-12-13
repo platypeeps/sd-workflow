@@ -1471,8 +1471,8 @@ MUTATIONS: dict[str, Mutation] = {
         test="tests.test_sd_ship_remote.RulesetCase"
              ".test_a_declared_bypass_list_must_equal_the_live_one",
     ),
-    "bin/sd-ship::refuse_unresolved_threads": Mutation(
-        path="bin/sd-ship",
+    "lib/sd_pack/sd_ship_cli_copilot.py::refuse_unresolved_threads": Mutation(
+        path="lib/sd_pack/sd_ship_cli_copilot.py",
         old="        threads = self.api.unresolved_threads(number)",
         new="        threads = []  # leg d: the unresolved-thread gate, defeated",
         test="tests.test_sd_ship.ShipCase"

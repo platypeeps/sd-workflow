@@ -19,6 +19,7 @@ from unittest.mock import patch
 
 from sd_db import connect, initialise
 from sd_db import ship as receipts
+from sd_db.testing.family import patch_family  # noqa: E402
 from sd_db.testing.remote import FixtureRemote, _git
 
 from tests import test_sd_ship as fixture
@@ -114,10 +115,9 @@ class NoItemContracts(unittest.TestCase):
             patch.dict(os.environ, self.environment),
             patch.object(receipts, "identity", side_effect=AssertionError("item lookup")),
             patch.object(ship.Ship, "__init__", side_effect=AssertionError("item-bound constructor")),
-            patch.object(ship, "GitHub", side_effect=AssertionError("publication client")),
+            patch_family(ship, "GitHub", side_effect=AssertionError("publication client")),
             patch("sd_ship_remote.GitHub", side_effect=AssertionError("publication client")),
-            patch.object(
-                ship,
+            patch_family(ship,
                 "review_process",
                 side_effect=reviewer or AssertionError("unexpected provider dispatch"),
             ),

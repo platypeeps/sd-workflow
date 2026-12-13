@@ -29,14 +29,14 @@ The lane closes or refuses items on the wrong evidence, in three ways.
 
 1. **The title closes items.** With `--deliver`, every `sd:N` in the pull request title gets a `Delivers:` trailer
    and closes on merge (`source:lib/sd_pack/sd_ship_body.py::items_closed`, sd:3014). Merge reads the live GitHub title
-   (`source:bin/sd-ship::merge`), so a title edited after review changes what closes. A branch commit's own
-   `Delivers: sd:N` closes nothing: only the no-item path even reads it, as an advisory (`source:bin/sd-ship::dropped_delivery_notes`).
+   (`source:lib/sd_pack/sd_ship_cli_merge.py::merge`), so a title edited after review changes what closes. A branch commit's own
+   `Delivers: sd:N` closes nothing: only the no-item path even reads it, as an advisory (`source:lib/sd_pack/sd_ship_cli_renewal.py::dropped_delivery_notes`).
    In PR #366 of a consumer repo, the commits carried `Delivers: sd:3674` and `Delivers: sd:3690`, the title named
    only sd:3655, and the two stayed open until closed by hand. PR #353 is the other direction: an associate-only
    title closed sd:3331. sd:3365 fixed that case on 2026-10-11 (`test_an_associate_only_merge_closes_no_item_its_title_names`),
    so this design only keeps it fixed.
 2. **A waived criterion cannot be stated.** `acceptance()` refuses any row without `passed: true`
-   (`source:bin/sd-ship::acceptance`). In PR #365 of the same repo, the owner waived one criterion. The file had to say
+   (`source:lib/sd_pack/sd_ship_cli_renewal.py::acceptance`). In PR #365 of the same repo, the owner waived one criterion. The file had to say
    `passed: true` with evidence that opens "Waived, not met", so the record says a criterion passed that did not.
 3. **An umbrella cannot close without a commit of its own.** `sd work deliver` needs `Delivers:` or, with
    `--associated`, `Item:` for that item on one merge (`source:lib/sd_db/progress.py::deliver_work`, `source:lib/sd_db/progress.py::deliver_associated_work`). sd:997's close

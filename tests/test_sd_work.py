@@ -2025,7 +2025,7 @@ class OneItemIdSpelling(unittest.TestCase):
 
         walk(sd.build_parser(), ())
         # `sd-ship lane` builds its own parser (sd:3715).
-        walk(sd_lib.sibling("sd_ship_under_item_ids", "sd-ship").parser(), ("sd-ship",))
+        walk(importlib.import_module("sd_ship_cli").parser(), ("sd-ship",))  # split from bin/sd-ship (sd:11310)
         return found
 
     def test_every_item_positional_takes_item_id(self):

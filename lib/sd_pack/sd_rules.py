@@ -465,7 +465,7 @@ RULES: tuple[Rule, ...] = (
                 "pull request has an unresolved review thread, outdated or "
                 "not, whoever wrote it, and with `review_threads_unread` when "
                 "the threads cannot be read to the last page",
-        checker="bin/sd-ship::refuse_unresolved_threads",
+        checker="lib/sd_pack/sd_ship_cli_copilot.py::refuse_unresolved_threads",
         proof="replace the `self.api.unresolved_threads(number)` call in "
               "`bin/sd-ship` with an empty list; an open thread then merges and "
               "`test_an_unresolved_review_thread_refuses_the_merge_by_name` "

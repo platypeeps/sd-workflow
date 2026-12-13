@@ -16,6 +16,8 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from sd_db.testing.family import patch_family  # noqa: E402
+
 from tests import test_sd_ship as fixture
 
 ship = fixture.ship
@@ -385,8 +387,7 @@ class DispositionTests(unittest.TestCase):
                 )
         with (
             self.assertRaises(ship.Refusal),
-            patch.object(
-                ship,
+            patch_family(ship,
                 "review_process",
                 side_effect=AssertionError("unaccepted dispatch"),
             ),
@@ -414,8 +415,7 @@ class DispositionTests(unittest.TestCase):
         trial.update(operator="fixture", authority_context="fixture")
         self.rejected_proposal(trial)
         self.accepted(proposal)
-        with patch.object(
-            ship,
+        with patch_family(ship,
             "review_process",
             side_effect=AssertionError("risk acceptance dispatched"),
         ):
@@ -435,7 +435,7 @@ class DispositionTests(unittest.TestCase):
             with self.subTest(argv=argv):
                 self.rejected_proposal(self.with_test(argv))
         self.accepted(self.with_test([sys.executable, "-c", "pass"]))
-        with patch.object(ship, "review_process", side_effect=AssertionError("dispatched")):
+        with patch_family(ship, "review_process", side_effect=AssertionError("dispatched")):
             self.prepare()
 
     def test_prepare_reruns_the_test_and_a_failing_one_reopens_the_blocker(self):
@@ -744,8 +744,7 @@ class DispositionTests(unittest.TestCase):
         )
         op.save()
         self.accepted()
-        with patch.object(
-            ship, "review_process", side_effect=AssertionError("fallback dispatched")
+        with patch_family(ship, "review_process", side_effect=AssertionError("fallback dispatched")
         ):
             self.prepare()
 
@@ -839,8 +838,7 @@ class DispositionTests(unittest.TestCase):
         self.accepted(proposal)
         with self.assertRaisesRegex(ship.Refusal, "prepare again"):
             self.merge()
-        with patch.object(
-            ship, "review_process", side_effect=AssertionError("refresh dispatched")
+        with patch_family(ship, "review_process", side_effect=AssertionError("refresh dispatched")
         ):
             self.prepare()
         self.assertNotEqual(self.operation().state["review_clearance"], previous)
@@ -927,7 +925,7 @@ class DispositionTests(unittest.TestCase):
         self.blocked()
         self.accepted()
         self.prepare()
-        with patch.object(ship, "binding", return_value="different review tools"):
+        with patch_family(ship, "binding", return_value="different review tools"):
             with self.assertRaises(ship.Refusal):
                 self.operation().check_review(self.head)
         original_read = pathlib.Path.read_bytes
@@ -1010,8 +1008,7 @@ class DispositionTests(unittest.TestCase):
         self.assertEqual(len(previous), fixture.CAP + 2)
         self.assertIsNone(self.operation().state["reviewed_head"])
         self.accepted()
-        with patch.object(
-            ship,
+        with patch_family(ship,
             "review_process",
             side_effect=AssertionError("a further review dispatched"),
         ):
@@ -1057,8 +1054,7 @@ class DispositionTests(unittest.TestCase):
         result = self.command("--dispositions-file", str(self.proposal_file))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertRegex(json.loads(result.stdout)["proposal_digest"], r"^[0-9a-f]{64}$")
-        with patch.object(
-            ship,
+        with patch_family(ship,
             "review_process",
             side_effect=AssertionError("provider dispatch after adjudication"),
         ):
@@ -1086,7 +1082,7 @@ class DispositionTests(unittest.TestCase):
         leaves the cited file alone carries the pass and its rebuttal; no provider is called."""
         self.rebutted_outside_the_branch()
         self.remote.commit_on("main", "unrelated\n\nAuthored-with: human", files={"lib/other.txt": "main\n"})
-        with patch.object(ship, "review_process", side_effect=AssertionError("re-reviewed after the rebuttal")):
+        with patch_family(ship, "review_process", side_effect=AssertionError("re-reviewed after the rebuttal")):
             result = self.prepare("--catch-up")
         self.assertEqual(result["phase"], "ready_to_send")
         head, state = fixture._git(self.root, "rev-parse", "HEAD"), self.operation().state
@@ -1151,7 +1147,7 @@ class DispositionTests(unittest.TestCase):
         the record a prepare before sd:12765 left, which names no gate of that head."""
         self.rebutted_outside_the_branch(test)
         self.remote.commit_on("main", "unrelated\n\nAuthored-with: human", files={"lib/other.txt": "main\n"})
-        with patch.object(ship, "review_process", side_effect=AssertionError("re-reviewed after the rebuttal")):
+        with patch_family(ship, "review_process", side_effect=AssertionError("re-reviewed after the rebuttal")):
             self.assertEqual(self.prepare("--catch-up")["phase"], "ready_to_send")
         head, operation = fixture._git(self.root, "rev-parse", "HEAD"), self.operation()
         check = operation.state["review_carry_forward"]["check"]
@@ -1186,7 +1182,7 @@ class DispositionTests(unittest.TestCase):
     def test_a_saved_gated_carry_whose_rebuttal_holds_runs_no_gate_and_no_review(self):
         """Held check, rebuttal holds: the next prepare reuses the carry; the gate at this head already passed."""
         head = self.saved_carry(gated=True)
-        with patch.object(ship, "review_process", side_effect=AssertionError("re-reviewed the recorded carry")), \
+        with patch_family(ship, "review_process", side_effect=AssertionError("re-reviewed the recorded carry")), \
                 self.gate_spy() as gate:
             self.assertEqual(self.prepare()["phase"], "ready_to_send")
         self.assertEqual(gate.call_count, 0, "a carry that holds its head's gate ran it again")
@@ -1196,7 +1192,7 @@ class DispositionTests(unittest.TestCase):
         """Missing check, gate passes, rebuttal holds: the next prepare runs the gate at the head and keeps the
         carry, rather than drop it and spend a review pass."""
         head = self.saved_carry(gated=False)
-        with patch.object(ship, "review_process", side_effect=AssertionError("re-reviewed the recorded carry")), \
+        with patch_family(ship, "review_process", side_effect=AssertionError("re-reviewed the recorded carry")), \
                 self.gate_spy() as gate:
             self.assertEqual(self.prepare()["phase"], "ready_to_send")
         self.assertEqual([call.args[1] for call in gate.call_args_list], [head])
@@ -1231,7 +1227,7 @@ class DispositionTests(unittest.TestCase):
                 flag.write_text("x")
             with self.subTest(rebuttal_fails=rebuttal_fails):
                 with self.gate_spy(return_value=self.FAILED_GATE) as gate, \
-                        patch.object(ship, "review_process", side_effect=AssertionError("a failed gate spent a pass")), \
+                        patch_family(ship, "review_process", side_effect=AssertionError("a failed gate spent a pass")), \
                         self.assertRaisesRegex(ship.Refusal, "gate failed at .* the carry's head") as caught:
                     self.prepare()
                 self.assertEqual(caught.exception.workflow["blocker"]["code"], "gate_failed")
@@ -1259,7 +1255,7 @@ class DispositionTests(unittest.TestCase):
         self.assertEqual(state["reviewed_head"], self.head)
         with self.assertRaises(ship.Refusal):  # the new head is neither reviewed nor carried
             self.merge()
-        with patch.object(ship, "review_process", side_effect=AssertionError("re-reviewed after the rebuttal")):
+        with patch_family(ship, "review_process", side_effect=AssertionError("re-reviewed after the rebuttal")):
             self.assertEqual(self.prepare()["phase"], "ready_to_send")
         self.assertEqual(self.operation().state["review_clearance"]["kind"], "adjudicated")
 
@@ -1498,7 +1494,7 @@ class DispositionTests(unittest.TestCase):
         """A cleared rebuttal, then main commits `files`: the catch-up carries with no new review."""
         self.rebutted_and_cleared()
         self.remote.commit_on("main", "main work\n\nAuthored-with: human", files=files)
-        with patch.object(ship, "review_process", side_effect=AssertionError("re-reviewed a merge")):
+        with patch_family(ship, "review_process", side_effect=AssertionError("re-reviewed a merge")):
             self.assertEqual(self.prepare("--catch-up")["phase"], "ready_to_send")
         self.assertEqual(len(self.operation().state["passes"]), 1, "the catch-up head is not reviewed again")
 
@@ -1507,7 +1503,7 @@ class DispositionTests(unittest.TestCase):
         file, so the cleared pass carries across the merge; a caller is still read by name."""
         self.rebutted_and_cleared()
         self.remote.commit_on("main", "beside\n\nAuthored-with: human", files={"beside.py": "value = 1\n"})
-        with patch.object(ship, "review_process", side_effect=AssertionError("re-reviewed a merge beside")):
+        with patch_family(ship, "review_process", side_effect=AssertionError("re-reviewed a merge beside")):
             self.assertEqual(self.prepare("--catch-up")["phase"], "ready_to_send")
         self.assertEqual(len(self.operation().state["passes"]), 1, "the catch-up head is not reviewed again")
 
@@ -1526,7 +1522,7 @@ class DispositionTests(unittest.TestCase):
         self.assertEqual(self.prepare()["phase"], "ready_to_send")
         self.assertEqual(self.operation().state["passes"][-1]["report"]["status"], "clean")
         self.remote.commit_on("main", "caller\n\nAuthored-with: human", files={"far/caller.py": "import src\n"})
-        with patch.object(ship, "review_process", side_effect=AssertionError("re-reviewed a far caller")):
+        with patch_family(ship, "review_process", side_effect=AssertionError("re-reviewed a far caller")):
             self.assertEqual(self.prepare("--catch-up")["phase"], "ready_to_send")
         self.assertEqual(len(self.operation().state["passes"]), 2, "the catch-up head is not reviewed again")
 
@@ -1539,7 +1535,7 @@ class DispositionTests(unittest.TestCase):
         self.findings_reviewed()
         self.assertEqual(self.prepare()["phase"], "ready_to_send")
         self.remote.commit_on("main", "far\n\nAuthored-with: human", files={"far/away.txt": "main\n"})
-        with patch.object(ship, "review_process", side_effect=AssertionError("re-reviewed a far merge")):
+        with patch_family(ship, "review_process", side_effect=AssertionError("re-reviewed a far merge")):
             self.assertEqual(self.prepare("--catch-up")["phase"], "ready_to_send")
         self.assertEqual(len(self.operation().state["passes"]), 2)
 
@@ -1552,7 +1548,7 @@ class DispositionTests(unittest.TestCase):
         self.rebutted_and_cleared()
         self.remote.commit_on("main", "beside\n\nAuthored-with: human", files={"beside.py": "value = 1\n"})
         with patch.object(sd_ship_review.SharedReview, "hot", return_value=True), \
-                patch.object(ship, "review_process", side_effect=AssertionError("re-reviewed a hot clean merge")):
+                patch_family(ship, "review_process", side_effect=AssertionError("re-reviewed a hot clean merge")):
             self.assertEqual(self.prepare("--catch-up")["phase"], "ready_to_send")
         state = self.operation().state
         self.assertEqual(len(state["passes"]), 1, "the catch-up head is not reviewed again")
@@ -1596,7 +1592,7 @@ class DispositionTests(unittest.TestCase):
         self.accepted()
         self.assertEqual(self.prepare()["phase"], "ready_to_send")
         self.remote.commit_on("main", "caller\n\nAuthored-with: human", files={"lib/pkg/caller.py": "from . import target\n"})
-        with patch.object(ship, "review_process", side_effect=AssertionError("re-reviewed a relative caller")):
+        with patch_family(ship, "review_process", side_effect=AssertionError("re-reviewed a relative caller")):
             self.assertEqual(self.prepare("--catch-up")["phase"], "ready_to_send")
 
     def main_brings_after_a_rebuttal(self, files):
@@ -1668,7 +1664,7 @@ class DispositionTests(unittest.TestCase):
         self.branch_shares_a_file_with_main()
         self.rebutted_and_cleared()
         self.main_edits_help()
-        with patch.object(ship, "review_process", side_effect=AssertionError("re-reviewed a shared-file merge")):
+        with patch_family(ship, "review_process", side_effect=AssertionError("re-reviewed a shared-file merge")):
             self.assertEqual(self.prepare("--catch-up")["phase"], "ready_to_send")
         self.assertEqual(len(self.operation().state["passes"]), 1, "the catch-up head is not reviewed again")
 
@@ -1766,7 +1762,7 @@ class DispositionTests(unittest.TestCase):
         self.assertEqual(self.carried_proposal()["bindings"]["head"], self.head, "nothing new is recorded")
 
     def cleared_carries(self):
-        with patch.object(ship, "review_process", side_effect=AssertionError("re-reviewed a ruled head")):
+        with patch_family(ship, "review_process", side_effect=AssertionError("re-reviewed a ruled head")):
             self.assertEqual(self.prepare()["phase"], "ready_to_send")
         self.assertEqual(len(self.operation().state["passes"]), 1, "the new head is not reviewed again")
 
@@ -1974,7 +1970,7 @@ class TheAdjudicatedGate(unittest.TestCase):
         self.blocked()
         self.accepted()
         runs = self.gate_runs()
-        with patch.object(ship, "review_process", side_effect=AssertionError("provider dispatch after adjudication")):
+        with patch_family(ship, "review_process", side_effect=AssertionError("provider dispatch after adjudication")):
             self.assertEqual(self.prepare()["phase"], "ready_to_send")
         state = self.operation().state
         self.assertEqual((state["adjudicated_gate"]["head"], state["adjudicated_gate"]["status"]), (self.head, "pass"))
