@@ -40,10 +40,11 @@ Steps, and what a stop between them leaves:
 3. The model run, in `<state>/runs/<stamp>/`. Followups and drafts land as it goes; a stop leaves them without a brief.
    The next run finds them: a followup's `--ref` names one message or comment (or a file's version) and refuses a
    second add, and a reply a draft already gives gets no other.
-4. The answered waits closed (sd:13023): each id the reply's `ANSWERED:` line names, if it reads as an open
-   followup others owe with this realm's Gmail ref, resolving none of its actions: one with an open action stays
-   open. Any other close sd refuses fails the run before the brief; the next run names the wait again, and a
-   closed one no longer reads open.
+4. The answered waits asked about (sd:13023): each id the reply's `ANSWERED:` line names, if it reads as an open
+   followup others owe with this realm's Gmail ref and holds no question of this sweep's yet, gets one question:
+   close it or keep waiting. The runner closes nothing: the model reads external mail, so its word is no proof
+   the person asked replied; the operator closes the wait from its card (round 5 of build/sd-3728). A note sd
+   refuses fails the run before the brief; the next run names the wait again, and an asked one is not asked again.
    Then the brief filed with `sd reports brief add --replace`. A stop before it leaves the brief in the run folder. Before
    its model, each run reads today's filed brief, if any, and keeps its changes, so a second run in a day replaces it
    with more; a read that failed for another reason than "no brief" stops the run there.
@@ -197,7 +198,7 @@ Open waits. Each open item from that read whose fields say "owed_by": "others" a
 `{realm}-sweep:gmail-` waits on a reply to the message its ref names. Read that message's thread; if a person other
 than the operator, one the message asked, wrote after it, the wait is answered. An out-of-office or vacation note,
 an automatic reply or acknowledgement, a delivery failure or a read receipt is no answer: leave that wait open.
-Name each answered item's id on the `ANSWERED:` line. Close nothing yourself; the runner closes them.
+Name each answered item's id on the `ANSWERED:` line. Close nothing yourself; the runner asks the operator.
 
 Drafts. For each reply the operator owes, save one Gmail draft in {account} with draft_gmail_message, in the
 thread it answers. Search `in:drafts` first and skip a reply a draft already gives; a thread with a draft for
@@ -551,25 +552,32 @@ def answered(log: Path) -> list[str]:
     return [name.strip(" .`") for name in re.split(r"[,;\s]+", found[-1]) if name.strip(" .`")] if found else []
 
 
-def close_waits(realm: str, named: list[str]) -> tuple[list[int], list[str], str]:
-    """Close each named wait that is one (sd:13023): `(closed ids, names not closed, why the run fails or "")`.
+#: The question an answered wait gets, once (sd:13023); its first line marks it as this sweep's.
+WAIT_QUESTION = ("The {realm} sweep read a reply in the thread this wait names. Close the wait if the person you "
+                 "asked answered what you asked.\nOption: Close it (Recommended)\nOption: Keep waiting")
 
-    The model only names ids; this closes an item only when `sd task show` reads it as an open followup others owe
-    whose ref is this realm's Gmail wait ref, so a reply naming any other item closes nothing. It resolves no
-    action: a wait with an open one stays open, named in `not_closed` (review of build/sd-3728). Any other close
-    sd refuses fails the run: the checkpoints stay, and the next run names the wait again.
+
+def ask_waits(realm: str, named: list[str]) -> tuple[list[int], list[str], str]:
+    """Ask about each named wait that is one (sd:13023): `(asked ids, names not asked, why the run fails or "")`.
+
+    The model only names ids, from mail anyone can send, so its word closes nothing (round 5 of build/sd-3728): a
+    wait gets one question, close it or keep waiting, and only when `sd task show` reads it as an open followup
+    others owe whose ref is this realm's Gmail wait ref and no question of this sweep's is on it yet. A note sd
+    refuses fails the run: the checkpoints stay, and the next run names the wait again.
     """
-    closed: list[int] = []
+    asked: list[int] = []
     skipped: list[str] = []
+    question = WAIT_QUESTION.format(realm=realm)
     for name in dict.fromkeys(named):
         digits = name.removeprefix("sd:")
-        item = None
+        shown_json: dict = {}
         if digits.isascii() and digits.isdigit() and len(digits) < 12:
             try:
                 shown = sd("task", "show", digits, "--json")
-                item = json.loads(shown.stdout).get("item") if shown.returncode == 0 else None
-            except (OSError, subprocess.TimeoutExpired, ValueError, AttributeError):
-                item = None
+                shown_json = json.loads(shown.stdout) if shown.returncode == 0 else {}
+            except (OSError, subprocess.TimeoutExpired, ValueError):
+                shown_json = {}
+        item = shown_json.get("item") if isinstance(shown_json, dict) else None
         try:
             fields = json.loads(item.get("fields") or "{}") if isinstance(item, dict) else {}
         except (TypeError, ValueError):
@@ -580,19 +588,23 @@ def close_waits(realm: str, named: list[str]) -> tuple[list[int], list[str], str
                 and isinstance(ref, str) and ref.startswith(f"{realm}-sweep:gmail-")):
             skipped.append(name)
             continue
-        try:
-            done = sd("task", "status", digits, "done", "--reason",
-                      f"the {realm} sweep read a reply in the thread this wait names")
-        except (OSError, subprocess.TimeoutExpired) as error:
-            return closed, skipped, f"the answered wait sd:{digits} did not close: {error}"
-        if done.returncode != 0 and f"item {digits} has open actions; " in done.stderr:
-            skipped.append(f"{digits}: it has open actions")
+        notes = shown_json.get("notes")
+        if not isinstance(notes, list):
+            return asked, skipped, f"the answered wait sd:{digits} read no notes"
+        first = question.split("\n", 1)[0]
+        if any(isinstance(note, dict) and note.get("kind") == "question"
+               and str(note.get("body") or "").startswith(first) for note in notes):
+            skipped.append(f"{digits}: asked already")
             continue
-        if done.returncode != 0:
-            return closed, skipped, (f"the answered wait sd:{digits} did not close: "
-                                     f"{(done.stderr or done.stdout).strip()[:200]}")
-        closed.append(int(digits))
-    return closed, skipped, ""
+        try:
+            noted = sd("task", "note", digits, question, "--kind", "question")
+        except (OSError, subprocess.TimeoutExpired) as error:
+            return asked, skipped, f"the answered wait sd:{digits} was not asked about: {error}"
+        if noted.returncode != 0:
+            return asked, skipped, (f"the answered wait sd:{digits} was not asked about: "
+                                    f"{(noted.stderr or noted.stdout).strip()[:200]}")
+        asked.append(int(digits))
+    return asked, skipped, ""
 
 
 def sweep(realm: str, state: Path, out, err, lock: int) -> int:
@@ -669,7 +681,7 @@ def sweep(realm: str, state: Path, out, err, lock: int) -> int:
                   gaps=[source for source in configured if source not in read])
     if code != EXIT_OK:
         return end(code, reason)
-    record["answered"], record["not_closed"], problem = close_waits(realm, answered(log))
+    record["asked"], record["not_asked"], problem = ask_waits(realm, answered(log))
     if problem:
         return end(EXIT_ERROR, problem)
     if not brief.is_file():

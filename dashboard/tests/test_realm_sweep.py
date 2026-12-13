@@ -91,6 +91,8 @@ case "$1 $2" in
                    "item "*) echo "sd: $STUB_STATUS_FAILS; or close with \`sd task status $3 done --resolve-actions\`" >&2 ;;
                    *) echo "sd: database is locked" >&2 ;; esac; exit 1; }
                  echo "closed" ;;
+  "task note") [ -n "$STUB_NOTE_FAILS" ] && { echo "sd: database is locked" >&2; exit 1; }
+               echo "noted" ;;
 esac
 '''
 #: Verbs a read tool's name carries, and verbs a write tool's name carries, split on `_` and `-`.
@@ -418,57 +420,57 @@ class Run(unittest.TestCase):
         self.assertIn("under Gaps", mail)
 
     def items(self, **rows):
-        """Write each `sd task show N --json` reply the sd stub gives, by id."""
+        """Write each `sd task show N --json` reply the sd stub gives, by id; a fourth value is its notes."""
         folder = self.root / "items"
         folder.mkdir(exist_ok=True)
-        for key, (status, owed, ref) in rows.items():
+        for key, (status, owed, ref, *notes) in rows.items():
             fields = json.dumps({"owed_by": owed} if owed else {})
             item = {"id": int(key[1:]), "kind": "followup", "status": status, "fields": fields, "ref": ref}
-            (folder / f"{key[1:]}.json").write_text(json.dumps({"item": item, "notes": [], "revision": "r"}))
+            (folder / f"{key[1:]}.json").write_text(json.dumps({"item": item, "notes": notes[0] if notes else [],
+                                                                "revision": "r"}))
         return str(folder)
 
-    def test_a_filed_wait_whose_thread_has_a_reply_closes_on_the_next_sweep(self):
+    def test_a_filed_wait_whose_thread_has_a_reply_is_asked_about_once(self):
         """sd:13023: a reply to a filed wait left its followup under Others owe me: the sent-mail read skips an
         answered thread, and the run could only add. The run now reads its open waits' threads and names each
-        answered one on an `ANSWERED:` line; the runner closes only an open followup others owe that this realm's
-        Gmail ref filed, never another item the reply names."""
+        answered one on an `ANSWERED:` line; the runner asks about only an open followup others owe that this
+        realm's Gmail ref filed, never another item the reply names, and one it asked about already not again."""
+        asked = {"kind": "question", "body": realm_sweep.WAIT_QUESTION.format(realm="personal")}
         folder = self.items(i7=("ready", "others", "personal-sweep:gmail-m1"),
                             i8=("ready", None, "personal-sweep:gmail-m2"),
                             i9=("ready", "others", "work-sweep:gmail-m3"),
                             i10=("done", "others", "personal-sweep:gmail-m4"),
-                            i12=("ready", "others", "personal-sweep:drive-f1"))
-        done = self.sweep("run", "personal", STUB_ITEMS=folder, STUB_ANSWERED="7, sd:8, 9, 10, 11, 12, x; 7")
+                            i12=("ready", "others", "personal-sweep:drive-f1"),
+                            i13=("ready", "others", "personal-sweep:gmail-m5", [asked]))
+        done = self.sweep("run", "personal", STUB_ITEMS=folder, STUB_ANSWERED="7, sd:8, 9, 10, 11, 12, 13, x; 7")
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        closes = [call for call in self.sd_calls() if call.startswith("task status")]
-        # Review of build/sd-3728: a close resolves no action the operator left open on the wait.
-        self.assertEqual(closes, ["task status 7 done --reason the personal sweep read a reply "
-                                  "in the thread this wait names"])
+        self.assertEqual([call for call in self.sd_calls() if call.startswith("task note")],
+                         [f"task note 7 {asked['body'].splitlines()[0]}"])  # the stub logs one line per line
+        self.assertIn("Option: Keep waiting --kind question", self.sd_calls())
         record = self.record("personal")
-        self.assertEqual(record["answered"], [7])
-        self.assertEqual(sorted(record["not_closed"]), ["10", "11", "12", "9", "sd:8", "x"])
+        self.assertEqual(record["asked"], [7])
+        self.assertEqual(sorted(record["not_asked"]), ["10", "11", "12", "13: asked already", "9", "sd:8", "x"])
         prompt = self.prompts()[0][self.prompts()[0].index("-p") + 1]
         self.assertIn("ANSWERED:", prompt)
         self.assertIn("personal-sweep:gmail-", prompt.split("Open waits.", 1)[1])
 
-    def test_an_automatic_reply_is_no_answer_and_an_open_action_keeps_the_wait(self):
-        """Review of build/sd-3728 (sd:13023), class: a wait closed on an event that is no person's answer. An
-        out-of-office or other automatic reply is not one, as the prompt says; and a close sd refuses for the
-        wait's open actions leaves it open, named, the run done: the runner resolves no action of the operator's."""
+    def test_a_named_wait_is_never_closed_on_the_model_s_word(self):
+        """Round 5 of build/sd-3728 (sd:13023), class: a wait closed on a reply from anyone. The model reads mail
+        anyone can send, so an automatic reply, a colleague's or a planted line can make it name a wait answered;
+        the runner cannot read who replied. It closes nothing: the operator's answer to its question does."""
         folder = self.items(i7=("ready", "others", "personal-sweep:gmail-m1"))
-        done = self.sweep("run", "personal", STUB_ITEMS=folder, STUB_ANSWERED="7",
-                          STUB_STATUS_FAILS="item 7 has open actions; resolve each first: resolve action 9")
+        done = self.sweep("run", "personal", STUB_ITEMS=folder, STUB_ANSWERED="7")
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        record = self.record("personal")
-        self.assertEqual((record["answered"], record["not_closed"]), ([], ["7: it has open actions"]))
+        self.assertEqual([call for call in self.sd_calls() if call.startswith("task status")], [])
         prompt = self.prompts()[0][self.prompts()[0].index("-p") + 1]
         for words in ("out-of-office", "automatic reply", "delivery failure"):
             self.assertIn(words, prompt.split("Open waits.", 1)[1].split("Drafts.", 1)[0])
 
-    def test_a_wait_close_that_fails_fails_the_run_and_files_no_brief(self):
-        """sd:13023: a close sd refuses is named, never reported done: the checkpoints stay, and the next run reads
+    def test_a_wait_question_that_fails_fails_the_run_and_files_no_brief(self):
+        """sd:13023: a note sd refuses is named, never reported done: the checkpoints stay, and the next run reads
         the wait again."""
         folder = self.items(i7=("ready", "others", "personal-sweep:gmail-m1"))
-        failed = self.sweep("run", "personal", STUB_ITEMS=folder, STUB_ANSWERED="7", STUB_STATUS_FAILS="1")
+        failed = self.sweep("run", "personal", STUB_ITEMS=folder, STUB_ANSWERED="7", STUB_NOTE_FAILS="1")
         self.assertEqual(failed.returncode, 1, failed.stdout)
         record = self.record("personal")
         self.assertEqual(record["state"], "failed")
