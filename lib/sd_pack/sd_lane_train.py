@@ -380,21 +380,33 @@ def run_review(argv: list[str], tree: pathlib.Path) -> str:
     return done.stdout
 
 
-def landing_review_of(root: pathlib.Path, head: str, base: str,
-                    review: Callable[[list[str], pathlib.Path], str]) -> dict[str, Any]:
+def landing_inputs(root: pathlib.Path, head: str, base: str) -> str | tuple[Any, str, str, dict[str, Any], list[str]]:
+    """What an early review needs, (library, repository, branch, binding, trees), or why it cannot run."""
     library = sd_lib.import_sd_db().module
     github = sd_lib.github_head(root)
     branch = lane_git(root, "symbolic-ref", "--quiet", "--short", "HEAD")
     binding = sd_lib.lead_review_binding(root)
     trees = [lane_git(root, "rev-parse", "--verify", "--quiet", f"{commit}^{{tree}}") for commit in (head, base)]
-    for failed, why in ((library is None, "no sd_db library, so no verdict could be recorded"),
-                        (github is None, "origin is not one github.com repository"),
-                        (not branch, "the entry's worktree is on no branch"),
-                        (binding is None, "the review binding does not read"),
-                        (not all(trees), "the predicted commits do not read")):
-        if failed:
-            return {"status": "skipped", "reason": why}
-    repository = f"{github[0]}/{github[1]}"
+    if library is None:
+        return "no sd_db library, so no verdict could be recorded"
+    if github is None:
+        return "origin is not one github.com repository"
+    if not branch:
+        return "the entry's worktree is on no branch"
+    if binding is None:
+        return "the review binding does not read"
+    read = [tree for tree in trees if tree]
+    if len(read) != len(trees):
+        return "the predicted commits do not read"
+    return library, f"{github[0]}/{github[1]}", branch, binding, read
+
+
+def landing_review_of(root: pathlib.Path, head: str, base: str,
+                    review: Callable[[list[str], pathlib.Path], str]) -> dict[str, Any]:
+    inputs = landing_inputs(root, head, base)
+    if isinstance(inputs, str):
+        return {"status": "skipped", "reason": inputs}
+    library, repository, branch, binding, trees = inputs
     key = sd_lib.early_review_key(repository, branch)
     database = library.default_path(os.environ.get("HOME"))
     with contextlib.closing(library.connect(database)) as connection:
