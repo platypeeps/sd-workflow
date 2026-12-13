@@ -350,10 +350,12 @@ The `.github/` files are no longer read.
 
     bin/sd db repo freeze PATH                      # the open window, or not frozen
     bin/sd db repo freeze PATH UNTIL 'reason'       # freeze until UNTIL, at most 31 days
+    bin/sd db repo freeze PATH UNTIL 'reason' --except ITEM  # let ITEM's entry run alone
     bin/sd db repo freeze PATH off                  # lift it
 
 A freeze window is a `freeze` state row keyed by the repository's GitHub `owner/name`, not a declaration: it is short-lived (sd:6879).
 Inside a window the lane claims no entry, so every entry stays pending in order, `sd-ship merge` refuses with `freeze_window`, and the release chain holds its tag and its deploy merge.
+With `--except ITEM` the lane claims only that item's entry, with no train or speculative gate beside it, and `sd-ship merge` lets that item land; every other entry, auto-enqueued ones included, waits pending in order. The window ends at UNTIL or when that item's entry merges (sd:13166).
 
 ## `judgments`: what the judgment models cost, by stage
 

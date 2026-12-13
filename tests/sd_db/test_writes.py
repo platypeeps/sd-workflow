@@ -5,6 +5,7 @@ import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
+from typing import Any
 
 from sd_db import (
     active_trials,
@@ -291,7 +292,7 @@ class TheFreeze(WriteCase):
 
     def test_a_window_holds_until_its_end_and_a_lift_ends_it(self):
         set_freeze(self.connection, "Example/Pack", "2026-10-11T08:00:00-06:00", "release", now=self.NOW)
-        held = {"until": "2026-10-11T14:00:00+00:00", "reason": "release"}
+        held = {"until": "2026-10-11T14:00:00+00:00", "reason": "release", "except": None}
         self.assertEqual(freeze_window(self.connection, "example/pack", now=self.NOW), held)
         self.assertIsNone(freeze_window(self.connection, "example/other", now=self.NOW))
         self.assertIsNone(freeze_window(self.connection, "example/pack", now="2026-10-11T14:00:00Z"))
@@ -307,6 +308,31 @@ class TheFreeze(WriteCase):
                 set_freeze(self.connection, target, until, reason, now=self.NOW)
         record_state(self.connection, "freeze", key="example/pack", body={"until": "soon"})
         self.assertEqual((freeze_window(self.connection, "example/pack", now=self.NOW) or {}).get("until"), "unknown")
+
+
+    def test_a_window_with_an_exception_ends_when_that_item_merges_in_that_repository(self):
+        """sd:13166: `except` names the one item a window lets run; its merged entry in this repository, stored after
+        the window, ends it. A merge in another repository, of another item, or before the window ends nothing."""
+        lane = "lane:v1:{}:{}"
+        record_state(self.connection, "checkpoint", key=lane.format("Example/Pack", "e0"), body={"item": 7, "status": "merged"})
+        set_freeze(self.connection, "example/pack", "2026-10-11T00:00:00Z", "paid round", now=self.NOW, except_item=7)
+        self.assertEqual((freeze_window(self.connection, "example/pack", now=self.NOW) or {}).get("except"), 7)
+        for key, body in ((lane.format("Example/Pack-two", "e1"), {"item": 7, "status": "merged"}),
+                          (lane.format("Example/Pack", "e2"), {"item": 8, "status": "merged"}),
+                          (lane.format("Example/Pack", "e3"), {"item": 7, "status": "running"}),
+                          (lane.format("Example/Pack", "e4"), "not an entry")):
+            record_state(self.connection, "checkpoint", key=key, body=body)
+            self.assertIsNotNone(freeze_window(self.connection, "example/pack", now=self.NOW), key)
+        record_state(self.connection, "checkpoint", key=lane.format("Example/Pack", "e3"), body={"item": 7, "status": "merged"})
+        self.assertIsNone(freeze_window(self.connection, "example/pack", now=self.NOW))
+        bad: Any
+        for bad in (0, -1, "7", 7.0, True):
+            with self.subTest(bad=bad), self.assertRaises(SdDbError):
+                set_freeze(self.connection, "example/pack", "2026-10-11T00:00:00Z", "r", now=self.NOW, except_item=bad)
+        record_state(self.connection, "freeze", key="example/pack", body={"until": "2026-10-11T00:00:00Z", "reason": "r",
+                                                                          "except": "7"})
+        self.assertEqual((freeze_window(self.connection, "example/pack", now=self.NOW) or {}).get("until"), "unknown",
+                         "an exception that does not read freezes everything")
 
 
 class TheSnooze(WriteCase):

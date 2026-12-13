@@ -94,7 +94,8 @@ from sd_lane_train import (
     clock,
     default_gate,
     fetched_tip,
-    freeze_stop,
+    freeze_of,
+    freeze_said,
     held,
     hub_fault_of,
     sent_train_settled,
@@ -202,13 +203,14 @@ def run_lane(root: pathlib.Path, environ: dict[str, str], ship: Ship = default_s
             try:
                 while True:
                     entry, token = next_claim(queue, environ, deadline, answer)
+                    alone = answer.pop("frozen_except", None) is not None
                     if entry is None:
                         break
-                    train = start_train(entry, queue, gate, environ, gates, deadline)
+                    train = None if alone else start_train(entry, queue, gate, environ, gates, deadline)
                     if train is not None:  # beside the prepare, as a speculative gate (sd:9899)
                         gates.append(train)  # held before it starts: a TERM in its start ends it
                         train.start()
-                    for made in speculate(entry, queue, gate, gates, deadline):
+                    for made in () if alone else speculate(entry, queue, gate, gates, deadline):
                         gates.append(made)  # held before it starts: a TERM in its start ends it
                         made.start()
                     row, stopped = run_entry(root, queue, entry, token, environ, ship, note or default_note, deadline)
@@ -234,19 +236,26 @@ def next_claim(queue: Queue, environ: dict[str, str], deadline: float,
         answer["stopped"] = "the run spent its budget; the next run takes the pending entries"
         return None, ""
     try:
-        held = freeze_stop(queue)
+        window = freeze_of(queue)
     except LaneError as error:
         answer["stopped"] = str(error)
         return None, ""
-    if held is not None:
-        answer["stopped"] = held
+    only = window.get("except") if window is not None else None
+    if window is not None and only is None:
+        answer["stopped"] = freeze_said(queue, window)
         return None, ""
     if waiting := refresh_waiting(environ):
         answer["stopped"] = waiting
         return None, ""
     token = secrets.token_hex(16)
     try:
-        return claim_entry(queue, token), token
+        # sd:13166: a window that excepts one item claims that item's entry alone; the rest wait in order.
+        entry = claim_entry(queue, token, only=only)
+        if window is not None:
+            answer["frozen_except"] = only  # `run_lane` pops it: no train or speculation rides a held lane
+            if entry is None:
+                answer["stopped"] = freeze_said(queue, window)
+        return entry, token
     except Stop as error:  # the claim may have landed unseen
         answer["stopped"] = record_hub_stop(queue, token, error)
     except LaneError as error:  # moved, unknown or busy

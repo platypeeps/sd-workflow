@@ -1036,8 +1036,12 @@ def set_freeze(
     reason: str | None = None,
     *,
     now: str | None = None,
+    except_item: int | None = None,
 ) -> int:
     """Freeze `target`, a repository's `owner/name`, until `until`, or lift it (sd:6879).
+
+    `except_item` lets that one item's lane entry run inside the window, so a paid round keeps main still for
+    everything else; the window then ends at `until` or when that item's entry merges (sd:13166).
 
     One `freeze` row per write, through `record_state`, as `snooze` writes:
     the latest row for a key is the answer (`freeze_window`), so a lift is the
@@ -1050,6 +1054,8 @@ def set_freeze(
         return record_state(connection, "freeze", key=target.lower(), body={"until": None, "reason": None})
     if not isinstance(reason, str) or not reason.strip() or len(reason) > FREEZE_REASON_LENGTH:
         raise SdDbError(f"a freeze needs a reason, 1 to {FREEZE_REASON_LENGTH} characters")
+    if except_item is not None and (type(except_item) is not int or except_item <= 0):
+        raise SdDbError(f"a freeze's exception is an item id, not {except_item!r}")
     until = stamp(until)
     moment = datetime.fromisoformat(until)
     start = datetime.fromisoformat(stamp(now)) if now else datetime.now(UTC)
@@ -1057,16 +1063,18 @@ def set_freeze(
         raise SdDbError(f"freeze end {until} is already past; pick a later one")
     if moment - start > timedelta(days=FREEZE_DAYS):
         raise SdDbError(f"freeze end {until} is more than {FREEZE_DAYS} days away; pick a nearer one")
-    return record_state(connection, "freeze", key=target.lower(), body={"until": until, "reason": reason.strip()})
+    body = {"until": until, "reason": reason.strip(), **({"except": except_item} if except_item is not None else {})}
+    return record_state(connection, "freeze", key=target.lower(), body=body)
 
 
-def freeze_window(connection: sqlite3.Connection, target: str, *, now: str | None = None) -> dict[str, str] | None:
-    """`target`'s open freeze window at `now`, `{"until", "reason"}`, or None (sd:6879).
+def freeze_window(connection: sqlite3.Connection, target: str, *, now: str | None = None) -> dict[str, Any] | None:
+    """`target`'s open freeze window at `now`, `{"until", "reason", "except"}`, or None (sd:6879).
 
-    A body this cannot read freezes: a window someone set is not lifted by
-    a reader that cannot parse it.
+    `except` is the one item whose lane entry may run inside it, or None (sd:13166); once that item's entry
+    of `target` merges after the window was set, the window is over. A body this cannot read freezes, with no
+    exception: a window someone set is not lifted by a reader that cannot parse it.
     """
-    row = connection.execute("SELECT body FROM state WHERE id = (SELECT max(id) FROM state "
+    row = connection.execute("SELECT id, body FROM state WHERE id = (SELECT max(id) FROM state "
                              "WHERE kind = 'freeze' AND key = ?)", (target.lower(),)).fetchone()
     if row is None:
         return None
@@ -1076,10 +1084,26 @@ def freeze_window(connection: sqlite3.Connection, target: str, *, now: str | Non
             return None
         moment = datetime.fromisoformat(stamp(body["until"]))
         reason = str(body["reason"])
+        excepted = body.get("except")
+        if excepted is not None and (type(excepted) is not int or excepted <= 0):
+            raise ValueError(excepted)
     except (TypeError, ValueError, AttributeError, KeyError, SdDbError):
-        return {"until": "unknown", "reason": f"an unreadable freeze row: {row['body']!r}"}
+        return {"until": "unknown", "reason": f"an unreadable freeze row: {row['body']!r}", "except": None}
     at = datetime.fromisoformat(stamp(now)) if now else datetime.now(UTC)
-    return {"until": moment.isoformat(timespec="seconds"), "reason": reason} if moment > at else None
+    if moment <= at or excepted is not None and _merged_since(connection, target, excepted, row["id"]):
+        return None
+    return {"until": moment.isoformat(timespec="seconds"), "reason": reason, "except": excepted}
+
+
+def _merged_since(connection: sqlite3.Connection, target: str, item: int, since: int) -> bool:
+    """Whether a lane entry row of `target` for `item`, stored after the state row `since`, reads merged.
+    The lane keys its rows `lane:v1:<owner/name>:<id>` (`workflow.LANE_PREFIX`); the name compares as the
+    freeze keys it, lower case, and exactly: `owner/name` never matches `owner/name-two`."""
+    prefix = f"lane:v1:{target.lower()}:"
+    return connection.execute(
+        "SELECT 1 FROM state WHERE kind = 'checkpoint' AND id > ? AND substr(lower(key), 1, ?) = ? "
+        "AND json_valid(body) AND json_extract(body, '$.item') = ? AND json_extract(body, '$.status') = 'merged' "
+        "LIMIT 1", (since, len(prefix), prefix, item)).fetchone() is not None
 
 
 #: A view key is a Documents root key and a file under it (`system/index.html`).
