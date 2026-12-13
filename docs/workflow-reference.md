@@ -437,6 +437,7 @@ Gates and reviews:
 - **Gates start in the order they queued**. Every `sd-check` run is a lane gate; a builder's `sd gate run` waits its turn beside it.
   No later lane gate overtakes a waiting run, and a run that holds a slot keeps it. `--max-wait` bounds the wait: exit 75, the command not run. `sd gate status --json` lists the lane gates in `lane_gates`.
 - **A repository's `precheck` target runs before the slot wait.** A failure stops the run there.
+  A build run's review runs it at each head, and a builder runs it before its report: keep every fast leg of the gate in it.
 - **Reviews take their own slots** (`sd.review_slots`) before the first reviewer starts.
 
 The merge lane:
