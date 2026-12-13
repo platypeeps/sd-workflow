@@ -2433,15 +2433,18 @@ def run_check(root: pathlib.Path, runner: Runner, env: Mapping[str, str], timeou
 #: because a work item is documentation by path, `docs_skip` routes it to tier
 #: `skip`, and a planning review gates `planning -> ready` on this lane: without the
 #: floor the gate would pass by asking nobody. The tier decides how deep a
-#: change is read; a scope decides that it is read at all, by both readers (sd:7519).
+#: change is read; a scope decides that it is read at all, by one reader at
+#: least (sd:7519; sd:13592: two readers on deep only).
 FLOOR_SCOPES = ("planning",)
 
 
 def review_depth(plan: sd_route.Plan, challenge: bool, scope: str, previous: dict[str, Any] | None = None) -> int:
     """How many reviewers this run takes off the chain; a prior blocker is verified at any tier (pack sd:9769)."""
     held = any(row.get("disposition") == "blocking" for row in (previous or {}).get("findings") or [])
-    if challenge or held or scope in FLOOR_SCOPES:
+    if held:  # both readers verify a held blocker at any tier (pack sd:9769)
         return max(plan.depth, sd_route.DEFAULT_DEPTH)
+    if challenge or scope in FLOOR_SCOPES:
+        return max(plan.depth, 1)
     return plan.depth
 
 
