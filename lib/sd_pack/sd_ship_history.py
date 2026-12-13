@@ -13,11 +13,18 @@ from sd_ship_remote import Refusal
 #: `.claude/rules/sd-planning-adversarial-review.md` states this cap, and
 #: every site that counts passes reads it here rather than spelling a number.
 AUTOMATIC_CODE_REVIEW_PASSES = 8
-#: The cap before pack sd:13602 lowered it. A receipt written under it holds
-#: unrequested passes up to here, and dispatch refuses a new automatic pass
-#: past `AUTOMATIC_CODE_REVIEW_PASSES`, so an unrequested pass below this
-#: bound is such a receipt's: it validates, and an item mid-review goes on.
-UNREQUESTED_PASSES = max(AUTOMATIC_CODE_REVIEW_PASSES, 15)
+#: The cap before pack sd:13602 lowered it, which a pass that records no
+#: `automatic_cap` was dispatched under (`unrequested_below`).
+EARLIER_AUTOMATIC_PASSES = 15
+
+
+def unrequested_below(entry: dict) -> int:
+    """The index below which `entry` may carry no request: the cap it was
+    dispatched under. A pass records it (`automatic_cap`, pack sd:13602); one
+    from before records none and ran under the earlier cap, so a receipt an
+    item was mid-review on still validates."""
+    cap = entry.get("automatic_cap")
+    return cap if type(cap) is int else EARLIER_AUTOMATIC_PASSES
 
 
 def digest(value) -> str:
@@ -128,7 +135,7 @@ def validate_additional_requests(passes: list[dict]) -> None:
     """
     for index, entry in enumerate(passes):
         request = entry.get("additional_review_request")
-        if request is None and index < UNREQUESTED_PASSES:
+        if request is None and index < unrequested_below(entry):
             continue
         if (not isinstance(request, dict) or request.get("head") != entry.get("head")
                 or not isinstance(request.get("reason"), str) or not request["reason"].strip()

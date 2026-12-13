@@ -1714,7 +1714,9 @@ class SharedReview:
         passes.append({"head": head, "started_at": self.runtime.clock(), "base": base, "retry": retry,
                        "requested_provider": requested, "process": reviewer_process(),
                        # sd:13131: the receipt keeps only its newest closing set; `reads.review_costs` reads this.
-                       "closing": list(self.co_delivered())})
+                       "closing": list(self.co_delivered()),
+                       # pack sd:13602: the cap it ran under; a request is read past it (`unrequested_below`).
+                       "automatic_cap": AUTOMATIC_CODE_REVIEW_PASSES})
         if request:
             passes[-1]["additional_review_request"] = request
         if caught_up is not None:

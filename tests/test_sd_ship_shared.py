@@ -162,6 +162,13 @@ class SharedCompatibilityTests(unittest.TestCase):
                 beyond = {"passes": [*older["passes"], {"head": "p" * 40, "report": report}]}
                 with self.assertRaises(ship.Refusal):
                     history.validate_requests(beyond)
+                # A pass this cap dispatched records it: past 8 with no request it is refused.
+                newer = {"passes": [{"head": chr(ord("a") + index) * 40, "report": report, "automatic_cap": 8}
+                                    for index in range(9)]}
+                with self.assertRaises(ship.Refusal):
+                    history.validate_requests(newer)
+                newer["passes"].pop()
+                history.validate_requests(newer)
 
     def test_shared_constructor_never_resolves_item_or_publication_client(self):
         from sd_db import ship as store
