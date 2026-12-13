@@ -234,6 +234,15 @@ class ReviewHistory:
         # is a fresh review, not a fresh budget.
         return len(self._records(state)) + set_aside(state)
 
+    def cap(self, state: dict) -> int:
+        """The automatic cap this receipt runs under: its first pass's (`unrequested_below`), a set-aside one
+        too, so a receipt begun under the cap of 15 keeps it, `--restart-review` included (lead review of pack
+        sd:13602); a receipt with no pass, today's `AUTOMATIC_CODE_REVIEW_PASSES`."""
+        restarts = [restart for restart in state.get("superseded_reviews") or [] if isinstance(restart, dict)]
+        first = next((entry for entry in [*(entry for restart in restarts for entry in restart.get("passes") or []),
+                                          *self.native(state)] if isinstance(entry, dict)), None)
+        return AUTOMATIC_CODE_REVIEW_PASSES if first is None else unrequested_below(first)
+
     def history_digest(self, state: dict) -> str:
         return self._digest(state)
 
