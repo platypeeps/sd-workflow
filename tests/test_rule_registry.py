@@ -396,7 +396,8 @@ def consumer_sources() -> list[tuple[str, str]]:
     that taught it went, and after step 7 deleted the tree it was in.
     """
 
-    return [(relative, text) for relative, text in read_corpus("bin")
+    # bin/ and lib/sd_pack, where the helper modules moved (sd:11310); the registry module itself is not a consumer.
+    return [(relative, text) for relative, text in read_corpus("bin", "lib/sd_pack")
             if relative != "lib/sd_pack/sd_rules.py"]
 
 
