@@ -89,10 +89,15 @@ def build_ended_last(build: dict[str, Any] | None, entry: dict[str, Any] | None)
 
 
 def still_runs(entry: dict[str, Any] | None, build: dict[str, Any] | None) -> bool:
-    """Whether an item's build or newest entry still runs: a build that ended after its entry speaks first."""
+    """Whether an item's build or newest entry still runs: a build that ended after its entry speaks first.
+
+    An entry the lane circuit breaker holds runs nowhere until the lead releases it: every watch that asks here,
+    `--item` and `--mine` alike, ends on it rather than poll (pack sd:13602)."""
     if build and build["status"] in BUILDING:
         return True
     if build is not None and build_ended_last(build, entry):  # before a pending entry: review of sd:10908
+        return False
+    if breaker_holds(entry):
         return False
     return entry is not None and entry.get("status") in ("pending", "running")
 
@@ -103,10 +108,6 @@ def item_end(queue: Queue, item: int, entry: dict[str, Any] | None, build: dict[
     require_sd_db()
     from sd_db.repos import item_ref  # noqa: PLC0415 - sd_db is required above
     status, ref = (entry.get("status") if entry else "none"), item_ref(item, queue.repository)
-    building = build is not None and (build["status"] in BUILDING or build_ended_last(build, entry))
-    if (held := breaker_holds(entry)) and not building:  # the lead's to split or release (pack sd:13602)
-        write(f"{ref} {held}")
-        return False
     if still_runs(entry, build):
         return None
     if held := design_holds(entry, build):  # a done design no code build took: the operator's (sd:11813)
@@ -115,6 +116,9 @@ def item_end(queue: Queue, item: int, entry: dict[str, Any] | None, build: dict[
     if build is not None and build_ended_last(build, entry):
         reason = " ".join(str(build["result"] or "no reason recorded").split())
         write(f"{ref} build {build['status']}: {reason}")
+        return False
+    if held := breaker_holds(entry):  # the lead's to split or release (pack sd:13602)
+        write(f"{ref} {held}")
         return False
     if entry is None:
         write(f"{ref} none: no lane entry that is not cancelled")

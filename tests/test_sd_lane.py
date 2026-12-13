@@ -1329,6 +1329,32 @@ class CircuitBreaker(Lane):
         self.assertIn("held by the lane circuit breaker at round 6", line)
         self.assertIn(f"sd-ship lane release {self.item}", line)
 
+    def test_a_mine_watch_ends_on_a_breaker_hold_and_names_the_override(self) -> None:
+        """Lane review of pack sd:13602: `lane watch --mine` read the held entry as still running, so it polled
+        for ever; the breaker's hold ends it, exit 1, as `--item` ends."""
+        self.fail_rounds(5, by_retry=True)
+        sd_lane.retry(self.repo, self.item, {**self.environ, "CLAUDE_CODE_SESSION_ID": "session-one"})
+        lines: list[str] = []
+        with patch_family(sd_lane, "watch_pause", side_effect=AssertionError("the watch waited on a breaker hold")):
+            self.assertEqual(sd_lane.watch_mine(self.store(), self.repo, "session-one", lines.append), 1, lines)
+        [line] = lines
+        self.assertIn("held by the lane circuit breaker at round 6", line)
+        self.assertIn(f"sd-ship lane release {self.item}", line)
+
+    def test_a_released_entry_runs_again_for_each_watch(self) -> None:
+        """The release ends the hold: both watches wait on the released entry again, as on any pending one."""
+        self.fail_rounds(5, by_retry=True)
+        sd_lane.retry(self.repo, self.item, {**self.environ, "CLAUDE_CODE_SESSION_ID": "session-one"})
+        sd_lane.set_hold(self.repo, self.item, self.environ, held=False)
+        [entry] = [row for row in self.entries() if row["status"] == "pending"]
+        self.assertTrue(sd_lane.still_runs(entry, None))
+        for name, run in (("--item", lambda write: sd_lane.watch_items(self.store(), [self.item], write=write)),
+                          ("--mine", lambda write: sd_lane.watch_mine(self.store(), self.repo, "session-one", write))):
+            lines: list[str] = []
+            with patch_family(sd_lane, "watch_pause", side_effect=TimeoutError), self.assertRaises(TimeoutError):
+                run(lines.append)
+            self.assertEqual(lines, [], name)
+
 
 class Runner(Lane):
     def test_entries_run_in_order_and_a_failure_does_not_stop_the_next(self) -> None:
