@@ -558,8 +558,9 @@ def build_state(connection: sqlite3.Connection, build_id: int) -> dict:
         reason = "a runner attempt still holds this build's lease"
     else:
         reason = ""
+    # `parent` is the bundle lead: a member builds in its lead's run, not a builder of its own (sd:13775).
     result = {key: row[key] for key in ("id", "item", "title", "role", "provider", "status", "started", "ended",
-                                        "scope", "build_run", "cancel_requested")}
+                                        "scope", "parent", "build_run", "cancel_requested")}
     # A queued build lead's cancel parks by `build.parks`, and its confirm names which items park (pack sd:9290):
     # each one's outcome is in the revision, so a park or unpark between preview and confirm refuses.
     parking = []

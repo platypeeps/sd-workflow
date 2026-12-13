@@ -15,6 +15,8 @@ import types
 import unittest
 from unittest.mock import patch
 
+from sd_db.testing.family import patch_family  # noqa: E402
+
 from tests import test_sd_ship as fixture
 from tests.row_seed import seed_declaration
 
@@ -173,7 +175,7 @@ class SharedCompatibilityTests(unittest.TestCase):
     def test_shared_constructor_never_resolves_item_or_publication_client(self):
         from sd_db import ship as store
         with (patch.object(store, "identity", side_effect=AssertionError("item lookup")),
-              patch.object(ship, "GitHub", side_effect=AssertionError("publication client"))):
+              patch_family(ship, "GitHub", side_effect=AssertionError("publication client"))):
             operation = SharedReview(pathlib.Path("/fixture"), None, pathlib.Path("/fixture/db"), object(),
                                      store=store, repository="owner/repo", branch="feature", head="a" * 40,
                                      key="explicit-key", revision=None, state={}, identity=ItemIdentity(7),

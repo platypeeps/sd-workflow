@@ -183,7 +183,7 @@ page being written.
 
 `sd plugin add` and `sd store` are the two verbs a plugin author meets, and
 the registry holds one rule about what they accept.
-Write a kind with keys only from `KIND_KEYS` in `bin/sd` (eight), with
+Write a kind with keys only from `KIND_KEYS` in `lib/sd_pack/sd_main_base.py` (eight), with
 `fields` and `initial-status` required and the other six optional; a ninth key
 is a decision record before it is a commit, and `validate_kind` turns a
 manifest carrying one away by name (R11-D14).

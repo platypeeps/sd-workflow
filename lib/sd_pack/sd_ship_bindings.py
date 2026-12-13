@@ -40,6 +40,10 @@ GATE_FILES = (
     "sd_ship_history.py", "sd_ship_identity.py", "sd_ship_item.py", "sd_ship_no_item.py",
     "sd_ship_bindings.py", "sd_ship_workflow.py", "sd_ship_squash.py", "sd_ship_body.py",
     "sd_ship_hold.py", "sd_protection.py", "sd_local_gate.py", "sd_ship_claims.py", "sd_ship_jenkins.py",
+    # sd:11310: sd-ship's body, split by verb into lib/sd_pack.
+    "sd_ship_cli.py", "sd_ship_cli_base.py", "sd_ship_cli_renewal.py", "sd_ship_cli_copilot.py",
+    "sd_ship_cli_gate.py", "sd_ship_cli_prepare.py", "sd_ship_cli_close.py", "sd_ship_cli_merge.py",
+    "sd_ship_cli_observe.py",
 )
 CHECK_FILES = (
     "sd-check", "sd_check_receipts.py", "sd_gate_slots.py",

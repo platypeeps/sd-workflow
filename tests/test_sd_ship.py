@@ -32,6 +32,7 @@ import sd_db
 from sd_db import connect, create_build, create_item, initialise, upsert_repo
 from sd_db import ship as receipts
 from sd_db.repos import set_ci, set_declaration, set_runner_merge
+from sd_db.testing.family import patch_family, patch_family_multiple
 from sd_db.testing.github import GitHubDouble
 from sd_db.testing.remote import FixtureRemote, RemoteRefusal, _git
 from sd_db.writes import set_setting
@@ -49,10 +50,8 @@ CLI_TIMEOUT = 300
 SITE_PACKAGES = pathlib.Path(sd_db.__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "bin"))
 sys.path.insert(1, str(ROOT / "lib" / "sd_pack"))
-loader = importlib.machinery.SourceFileLoader("sd_ship_tested", str(ROOT / "bin/sd-ship"))
-spec = importlib.util.spec_from_loader(loader.name, loader)
-ship = importlib.util.module_from_spec(spec)
-loader.exec_module(ship)
+# The verbs, split from bin/sd-ship into lib/sd_pack (sd:11310); bin/sd-ship only sets the path and runs main.
+import sd_ship_cli as ship  # noqa: E402
 
 #: The *Development / Code, before merge* cap. Read from the module that
 #: owns it, so these fixtures follow the row instead of restating it.
@@ -2197,7 +2196,7 @@ roles:
         onto = _git(self.root, "merge-base", head, "origin/main")
         operation = self.operation()
         unfinished = ship.Refusal("git could not finish: timed out", code="command_unavailable")
-        with patch.object(ship, "completed_process", side_effect=unfinished):
+        with patch_family(ship, "completed_process", side_effect=unfinished):
             with self.assertRaises(ship.Refusal) as caught:
                 operation.rebase_onto(head, onto, "-i", "--autosquash")
         self.assertEqual(caught.exception.workflow["blocker"]["code"], "command_unavailable")
@@ -3980,7 +3979,7 @@ roles:
                 calls.clear()
                 output, previous = io.StringIO(), pathlib.Path.cwd()
                 try:
-                    with (patch.object(ship, "run_verb", side_effect=error),
+                    with (patch_family(ship, "run_verb", side_effect=error),
                           patch.object(ship.sd_gate_receipts, "hand_over", lambda: calls.append("hand_over")),
                           contextlib.redirect_stdout(output)):
                         code = ship.main(["-C", str(self.root), "prepare", "--item", str(self.item),
@@ -4769,7 +4768,7 @@ roles:
                 _git(self.root, "reset", "-q", "--hard", head)
             return answer
 
-        with patch.object(ship, "git", racing):
+        with patch_family(ship, "git", racing):
             cleanup = ship.clean_up_merged(self.root, "raced", head)
         self.assertNotIn("origin/raced", cleanup.get("removed", []), cleanup)
         self.assertNotEqual("", _git(self.root, "ls-remote", "origin", "refs/heads/raced"), "the late commit stays")
@@ -5657,11 +5656,11 @@ roles:
         with patch("sd_db.workflow.change_status", side_effect=sqlite3.OperationalError("DB write unavailable")):
             self.assertTrue(self.merge()["delivery_pending"])
         refused = ship.sd_lane.LaneError("hub down", code=ship.sd_lane.HUB_UNAVAILABLE)
-        with patch.object(ship.sd_lane, "delivery_settled", side_effect=refused) as settled:
+        with patch_family(ship.sd_lane, "delivery_settled", side_effect=refused) as settled:
             fixed = self.operation("reconcile").reconcile()
         self.assertEqual((fixed["delivery_pending"], fixed.get("lane_unsettled")), (False, "hub down"))
         self.assertEqual(settled.call_args.args[1:3], (self.item, fixed["merge_commit"]))
-        with patch.object(ship.sd_lane, "delivery_settled", return_value=1) as settled:
+        with patch_family(ship.sd_lane, "delivery_settled", return_value=1) as settled:
             again = self.operation("reconcile").reconcile()
         self.assertEqual((again["delivery_pending"], "lane_unsettled" in again, settled.call_count), (False, False, 1))
 
@@ -6675,7 +6674,7 @@ roles:
         self.connection.commit()
         set_item_fields(self.connection, self.item, title="retitled scope")
         renewal = self.lane_evidence("r.json", "renewed")
-        with patch.object(sd_lane, "stored", side_effect=sqlite3.OperationalError("database is locked")), \
+        with patch_family(sd_lane, "stored", side_effect=sqlite3.OperationalError("database is locked")), \
                 self.assertRaisesRegex(ship.Refusal, "lane queue could not be read"):
             self.prepare("--deliver", "--acceptance-file", renewal)
         with contextlib.redirect_stderr(io.StringIO()):
@@ -6924,7 +6923,7 @@ roles:
         lane's own record of the run answers."""
         from sd_db import set_item_fields
         self.task_item("task")
-        with patch.object(ship.sd_lane, "stored", side_effect=ValueError("queue down")):
+        with patch_family(ship.sd_lane, "stored", side_effect=ValueError("queue down")):
             self.assertEqual(self.lane_prepare("Body B.\n", ("queue-dark-1280.png",))["phase"], "ready_to_send")
         state = self.operation().state
         self.assertEqual(list(state["body_bases"].values()), [None])
@@ -7099,7 +7098,7 @@ roles:
                 raise ship.Refusal("push lost")
             return real(root, *args, **kwargs)
 
-        with patch.object(ship, "git", lost_push), \
+        with patch_family(ship, "git", lost_push), \
                 contextlib.redirect_stderr(io.StringIO()), self.assertRaisesRegex(ship.Refusal, "push lost"):
             self.prepare()
         self.assertNotEqual(self.operation().state["head"], opened)
@@ -7653,7 +7652,7 @@ roles:
         args = ship.parser().parse_args(["merge", "--item", str(self.item), "--json", "--manual", "--expected-head",
                                          _git(self.root, "rev-parse", "HEAD"), "--branch", "topic"])
         with self.assertRaisesRegex(ship.Refusal, "acceptance scope changed.*nothing merged") as caught:
-            with patch.multiple(ship, **patches) if patches else contextlib.nullcontext():
+            with patch_family_multiple(ship, **patches) if patches else contextlib.nullcontext():
                 ship.Ship(lane, self.connection, self.database, args).merge()
         return re.search(r"`(sd-ship [^`]*)`", str(caught.exception))[1]
 
@@ -7725,7 +7724,7 @@ roles:
             {"criterion": "actual scope", "passed": True, "evidence": "fixture-check-pass"}]}))
         self.prepare("--deliver", "--acceptance-file", str(acceptance))
         set_item_fields(self.connection, self.item, title="retitled scope")
-        with patch.object(ship.sd_lane, "stored", side_effect=sqlite3.OperationalError("database is locked")):
+        with patch_family(ship.sd_lane, "stored", side_effect=sqlite3.OperationalError("database is locked")):
             with self.assertRaisesRegex(ship.Refusal, r"^the lane queue could not be read \(database is locked\)"):
                 self.prepare("--deliver", "--acceptance-file", str(acceptance))
 
@@ -7846,7 +7845,7 @@ roles:
         with (patch.object(ship.sd_lib, "repo_ci", return_value=ci),
               patch.object(ship.sd_local_gate, "local_gate", return_value={"status": "success"}),
               patch.object(ship.GitHub, "ready", side_effect=stop),
-              patch.object(ship, "run", wraps=ship.run) as calls):
+              patch_family(ship, "run", wraps=ship.run) as calls):
             with self.assertRaises(ship.Refusal) as raised:
                 self.merge("--watch")
         return raised.exception, [call.args[1][:3] for call in calls.call_args_list]
@@ -9413,7 +9412,7 @@ roles:
             if "--explain" in argv:
                 return original(root, argv, **kwargs)
             return subprocess.CompletedProcess([], 1, "partial", "Traceback: boom\n")
-        with patch.object(ship, "review_process", side_effect=crashed):
+        with patch_family(ship, "review_process", side_effect=crashed):
             with self.assertRaisesRegex(ship.Refusal, "no valid receipt.*exit 1"):
                 operation.review(head)
         error = self.operation().state["passes"][0]["execution_error"]
@@ -9433,7 +9432,7 @@ roles:
             return subprocess.CompletedProcess([], 1, "partial", "Traceback: boom\n")
         capture = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory())) / "raw"
         with patch.dict(os.environ, {"SD_REVIEW_RAW_DIR": str(capture)}), \
-                patch.object(ship, "review_process", side_effect=crashed):
+                patch_family(ship, "review_process", side_effect=crashed):
             with self.assertRaisesRegex(ship.Refusal, "no valid receipt"):
                 operation.review(head)
         error = self.operation().state["passes"][0]["execution_error"]
@@ -9462,7 +9461,7 @@ roles:
                                       "captured_report": report})
         capture = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory())) / "raw"
         with patch.dict(os.environ, {"SD_REVIEW_RAW_DIR": str(capture)}), \
-                patch.object(ship, "review_process", side_effect=killed):
+                patch_family(ship, "review_process", side_effect=killed):
             with self.assertRaisesRegex(ship.Refusal, "execution watchdog expired"):
                 operation.review(head)
         error = self.operation().state["passes"][0]["execution_error"]
@@ -9485,7 +9484,7 @@ roles:
                                       "raw_output": {"stdout": "partial model", "stderr": "warn"}})
         capture = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory())) / "raw"
         with patch.dict(os.environ, {"SD_REVIEW_RAW_DIR": str(capture)}), \
-                patch.object(ship, "review_process", side_effect=killed):
+                patch_family(ship, "review_process", side_effect=killed):
             with self.assertRaisesRegex(ship.Refusal, "execution watchdog expired"):
                 operation.review(head)
         error = self.operation().state["passes"][0]["execution_error"]
@@ -9505,7 +9504,7 @@ roles:
                                       "raw_output": {"stdout": "planning out", "stderr": ""}})
         capture = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory())) / "raw"
         with patch.dict(os.environ, {"SD_REVIEW_RAW_DIR": str(capture)}), \
-                patch.object(ship, "review_process", side_effect=killed):
+                patch_family(ship, "review_process", side_effect=killed):
             with self.assertRaisesRegex(ship.Refusal, "planning watchdog expired"):
                 operation.review(head)
         error = self.operation().state["review_preflight_error"]
@@ -9530,7 +9529,7 @@ roles:
         for capture, expected in (("", None), ("/nonexistent-raw-dir", "x" * 10000 + "\n")):
             ready.unlink(missing_ok=True)
             with self.subTest(capture=bool(capture)), patch.dict(os.environ, {"SD_REVIEW_RAW_DIR": capture}), \
-                    patch.object(ship, "REVIEW_CLEANUP_SECONDS", .5), \
+                    patch_family(ship, "REVIEW_CLEANUP_SECONDS", .5), \
                     patch.object(subprocess.Popen, "communicate", after_written):
                 with self.assertRaises(ship.ReviewTimeout) as raised:
                     ship.review_process(self.root, [sys.executable, "-c", script], timeout=.2)
@@ -9543,7 +9542,7 @@ roles:
         original = ship.review_process
         def malformed(root, argv, **kwargs):
             return original(root, argv, **kwargs) if "--explain" in argv else subprocess.CompletedProcess([], 1, "not JSON", "")
-        with patch.object(ship, "review_process", side_effect=malformed):
+        with patch_family(ship, "review_process", side_effect=malformed):
             with self.assertRaisesRegex(ship.Refusal, "no valid receipt"):
                 operation.review(head)
         first = self.operation().state["passes"][0]
@@ -9562,7 +9561,7 @@ roles:
         original = ship.review_process
         def malformed(root, argv, **kwargs):
             return original(root, argv, **kwargs) if "--explain" in argv else subprocess.CompletedProcess([], 0, "{}", "")
-        with patch.object(ship, "review_process", side_effect=malformed):
+        with patch_family(ship, "review_process", side_effect=malformed):
             with self.assertRaises(ship.Refusal):
                 operation.review(head)
         first = self.operation().state["passes"][0]
@@ -9616,7 +9615,7 @@ roles:
                 return result
             report = dict(json.loads(result.stdout), status="refused")
             return subprocess.CompletedProcess(result.args, 3, json.dumps(report), result.stderr)
-        with patch.object(ship, "review_process", side_effect=refused):
+        with patch_family(ship, "review_process", side_effect=refused):
             with self.assertRaisesRegex(ship.Refusal, "local review refused"):
                 self.prepare()
         first = self.operation().state["passes"][0]
@@ -9693,8 +9692,8 @@ roles:
         provider.write_text(working)
         head = _git(self.root, "rev-parse", "HEAD")
         operation = self.operation("prepare")
-        with patch.object(ship, "review_process", side_effect=AssertionError("review dispatched")), \
-                patch.object(ship, "binding", side_effect=AssertionError("review binding read before the cap refusal")):
+        with patch_family(ship, "review_process", side_effect=AssertionError("review dispatched")), \
+                patch_family(ship, "binding", side_effect=AssertionError("review binding read before the cap refusal")):
             with self.assertRaisesRegex(ship.Refusal, "spent"):
                 operation.review(head)
         self.assertEqual(self.operation().state["passes"], prior)
@@ -9868,7 +9867,7 @@ roles:
                              (["--additional-review-for", head, "--request-reason", "reason", "--retry-review"],
                               "--retry-review and --additional-review-for do not combine")):
             operation = self.operation("prepare", *flags)
-            with self.subTest(flags=flags), patch.object(ship, "review_process", side_effect=AssertionError("review dispatched")):
+            with self.subTest(flags=flags), patch_family(ship, "review_process", side_effect=AssertionError("review dispatched")):
                 with self.assertRaisesRegex(ship.Refusal, re.escape(names)):
                     operation.review(head)
             self.assertEqual(self.operation().state["passes"], prior)
@@ -9932,7 +9931,7 @@ roles:
                 raise ship.ReviewTimeout({"kind": "watchdog_expired", "allowed_seconds": kwargs["timeout"]})
             return original_run(root, argv, **kwargs)
 
-        with patch.object(ship, "review_process", side_effect=timed_out), self.assertRaisesRegex(ship.Refusal, "watchdog expired"):
+        with patch_family(ship, "review_process", side_effect=timed_out), self.assertRaisesRegex(ship.Refusal, "watchdog expired"):
             operation.review(head)
         state = self.operation().state
         self.assertEqual(state["passes"][:CAP], prior)
@@ -10001,13 +10000,13 @@ roles:
                       ["--review-history-digest", ship.digest(saved["passes"])],
                       [*prefix, "--review-history-digest", ship.digest(saved["passes"]), "--retry-review"]):
             operation = self.operation("prepare", *flags)
-            with self.subTest(flags=flags), patch.object(ship, "review_process", side_effect=AssertionError("review dispatched")):
+            with self.subTest(flags=flags), patch_family(ship, "review_process", side_effect=AssertionError("review dispatched")):
                 with self.assertRaises(ship.Refusal):
                     operation.review(head)
             self.assertEqual(self.operation().state, saved)
             self.assertEqual(self.operation().revision, revision)
         operation = self.operation("prepare", *prefix, "--review-history-digest", consumed)
-        with patch.object(operation.api, "api", side_effect=AssertionError("remote read attempted")), patch.object(ship, "run", side_effect=AssertionError("check started")):
+        with patch.object(operation.api, "api", side_effect=AssertionError("remote read attempted")), patch_family(ship, "run", side_effect=AssertionError("check started")):
             with self.assertRaisesRegex(ship.Refusal, ship.digest(saved["passes"])):
                 operation.prepare()
         self.assertEqual(self.operation().state, saved)
@@ -10041,7 +10040,7 @@ roles:
             revision = operation.revision
             candidate = self.operation("prepare", "--additional-review-for", head, "--request-reason", "renew",
                                        "--review-history-digest", ship.digest(state["passes"]))
-            with self.subTest(change=change), patch.object(ship, "review_process", side_effect=AssertionError("review dispatched")):
+            with self.subTest(change=change), patch_family(ship, "review_process", side_effect=AssertionError("review dispatched")):
                 with self.assertRaises(ship.Refusal):
                     candidate.review(head)
             self.assertEqual(self.operation().state, state)
@@ -10058,7 +10057,7 @@ roles:
                 return subprocess.CompletedProcess(argv, 1, "not a receipt", "")
             return original_run(root, argv, **kwargs)
 
-        with patch.object(ship, "review_process", side_effect=reportless), self.assertRaises(ship.Refusal):
+        with patch_family(ship, "review_process", side_effect=reportless), self.assertRaises(ship.Refusal):
             operation.review(head)
         prior = self.operation().state["passes"]
         self.assertNotIn("report", prior[-1])
@@ -10070,7 +10069,7 @@ roles:
                 return subprocess.CompletedProcess(argv, 1, '{"status":"gate_failed"}', "")
             return original_run(root, argv, **kwargs)
 
-        with patch.object(ship, "review_process", side_effect=failed), self.assertRaises(ship.Refusal):
+        with patch_family(ship, "review_process", side_effect=failed), self.assertRaises(ship.Refusal):
             self.additional(history_digest=ship.digest(prior))
         saved = self.operation().state["passes"]
         self.assertEqual(saved[:-1], prior)
@@ -10152,7 +10151,7 @@ roles:
         message.write_text("Should never commit")
         commit = ["--path", "src.py", "--message-file", str(message)]
         for extra in ([], ["--additional-review-for", head, "--request-reason", "renew"]):
-            with self.subTest(extra=extra), patch.object(ship, "commit_paths", side_effect=AssertionError("commit attempted")):
+            with self.subTest(extra=extra), patch_family(ship, "commit_paths", side_effect=AssertionError("commit attempted")):
                 with self.assertRaises(ship.Refusal):
                     self.prepare("--review-history-digest", ship.digest(prior), *extra, *commit)
             self.assertEqual(_git(self.root, "rev-parse", "HEAD"), head)
@@ -10166,7 +10165,7 @@ roles:
         head = _git(self.root, "rev-parse", "HEAD")
         operation = self.operation("prepare", "--additional-review-for", head, "--request-reason", "renew",
                                    "--review-history-digest", ship.digest(prior))
-        with patch.object(ship, "review_process", side_effect=AssertionError("review dispatched")), self.assertRaises(ship.Refusal):
+        with patch_family(ship, "review_process", side_effect=AssertionError("review dispatched")), self.assertRaises(ship.Refusal):
             operation.review(head)
         self.assertEqual(self.operation().state["passes"], prior)
 
@@ -10201,7 +10200,7 @@ roles:
             report = sd_review.review(root, args, logical_runner, self.environment)
             return subprocess.CompletedProcess(argv, sd_review.STATUS_EXIT.get(report["status"], 0), json.dumps(report), "")
         # A gate that runs: the fixture's row names no ci, which reads github, whose prepare skips it (sd:13214).
-        with patch.object(ship, "review_process", side_effect=child), \
+        with patch_family(ship, "review_process", side_effect=child), \
                 patch.object(sd_review.sd_lib, "remote_ci", return_value=None):
             self.operation().review(_git(self.root, "rev-parse", "HEAD"))
         state = self.operation().state
@@ -10219,7 +10218,7 @@ roles:
                       "stdout": {"bytes": 8, "tail": "partial", "truncated": False},
                       "cleanup": {"term": "sent", "kill": "absent", "leader_reaped": True},
                       "captured_report": {"completed_reviews": 3, "status": "clean"}}
-        with patch.object(ship, "review_process", side_effect=ship.ReviewTimeout(diagnostic)) as child:
+        with patch_family(ship, "review_process", side_effect=ship.ReviewTimeout(diagnostic)) as child:
             with self.assertRaisesRegex(ship.Refusal, "planning watchdog expired"):
                 self.operation().review(_git(self.root, "rev-parse", "HEAD"))
         state = self.operation().state
@@ -10229,7 +10228,7 @@ roles:
         self.assertIsNone(state.get("reviewed_head"))
 
     def test_invalid_timing_plan_never_starts_execution_or_reserves(self):
-        with patch.object(ship, "review_process", return_value=subprocess.CompletedProcess([], 0, "{}", "")) as child:
+        with patch_family(ship, "review_process", return_value=subprocess.CompletedProcess([], 0, "{}", "")) as child:
             with self.assertRaisesRegex(ship.Refusal, "no valid timing plan"):
                 self.operation().review(_git(self.root, "rev-parse", "HEAD"))
         self.assertEqual(child.call_count, 1)
@@ -10240,7 +10239,7 @@ roles:
 
     def test_a_refused_plan_is_retryable_and_says_prepare_spent_no_pass(self):
         """sd:3478. Five lane entries failed on this refusal as a policy block; each passed when retried by hand."""
-        with patch.object(ship, "review_process", return_value=subprocess.CompletedProcess([], 0, "{}", "")):
+        with patch_family(ship, "review_process", return_value=subprocess.CompletedProcess([], 0, "{}", "")):
             with self.assertRaisesRegex(ship.Refusal, "no valid timing plan") as refused:
                 self.prepare()
         answer = ship.failure("prepare", refused.exception)
@@ -10255,7 +10254,7 @@ roles:
                     if stage == "execution" and "--explain" in argv:
                         return original(root, argv, **kwargs)
                     raise ship.ReviewTimeout({"kind": "watchdog_expired", "allowed_seconds": kwargs["timeout"]})
-                with patch.object(ship, "review_process", side_effect=killed):
+                with patch_family(ship, "review_process", side_effect=killed):
                     with self.assertRaisesRegex(ship.Refusal, f"{stage} watchdog expired") as refused:
                         self.prepare()
                 answer = ship.failure("prepare", refused.exception)
@@ -10268,7 +10267,7 @@ roles:
                   "setup_seconds": 3600, "slot_seconds": 14400}
         explained = json.dumps({"timing": timing, "requested_reviews": 1,
                                 "selection_refusal": "no provider '207'", "status": "explained", "padding": "x" * 10000})
-        with patch.object(ship, "review_process",
+        with patch_family(ship, "review_process",
                           side_effect=lambda root, argv, **kwargs: subprocess.CompletedProcess(argv, 0, explained, "")):
             with self.assertRaisesRegex(ship.Refusal, "no valid timing plan"):
                 self.operation().review(_git(self.root, "rev-parse", "HEAD"))
@@ -10300,7 +10299,7 @@ roles:
             self.assertEqual(len(report["timing"]["candidates"]), count)
             return subprocess.CompletedProcess(argv, 0, json.dumps(report), "")
         operation = self.operation()
-        with patch.object(ship, "review_process", side_effect=child):
+        with patch_family(ship, "review_process", side_effect=child):
             with self.assertRaisesRegex(ship.Refusal, "no valid timing plan"):
                 operation.review(_git(self.root, "rev-parse", "HEAD"))
         self.assertEqual(stages, [True])
@@ -10326,7 +10325,7 @@ roles:
 
     def test_planning_failure_diagnostics_are_bounded_and_hash_original_streams(self):
         stdout, stderr = "x" * 10000, "y" * 10000 + "prior evidence exceeds limit"
-        with patch.object(ship, "review_process", return_value=subprocess.CompletedProcess([], 2, stdout, stderr)):
+        with patch_family(ship, "review_process", return_value=subprocess.CompletedProcess([], 2, stdout, stderr)):
             with self.assertRaises(ship.Refusal):
                 self.operation().review(_git(self.root, "rev-parse", "HEAD"))
         state = self.operation().state
@@ -10363,7 +10362,7 @@ roles:
                 return subprocess.CompletedProcess(argv, 2, "", str(error))
             reports.append(report)
             return subprocess.CompletedProcess(argv, 0, json.dumps(report), "")
-        with patch.object(ship, "review_process", side_effect=child), self.assertRaisesRegex(ship.Refusal, "input_oversized"):
+        with patch_family(ship, "review_process", side_effect=child), self.assertRaisesRegex(ship.Refusal, "input_oversized"):
             operation.review(head)
         self.assertEqual(stages, [True])
         failed = self.operation().state
@@ -10381,7 +10380,7 @@ roles:
                  "timing": {"phase_seconds": 1800, "setup_seconds": 3600,
                  "execution_seconds": 7200, "candidates": [{"name": "fixture", "recipient": "fixture@fixture"}]}}
         answers = [subprocess.CompletedProcess([], 0, json.dumps(valid), ""), subprocess.CompletedProcess([], 2, "", "failed")]
-        with patch.object(ship, "review_process", side_effect=answers), self.assertRaisesRegex(ship.Refusal, "reserved pass remains recorded"):
+        with patch_family(ship, "review_process", side_effect=answers), self.assertRaisesRegex(ship.Refusal, "reserved pass remains recorded"):
             operation.review(head)
         saved = self.operation().state
         self.assertEqual(saved["passes"][:-1], prior)
@@ -10413,7 +10412,7 @@ roles:
                 return sd_review.Completed(0, json.dumps(payload), "")
             report = sd_review.review(root, args, canned, self.environment)
             raise ship.ReviewTimeout({"kind": "watchdog_expired", "allowed_seconds": kwargs["timeout"], "captured_report": report})
-        with patch.object(ship, "review_process", side_effect=expires), self.assertRaisesRegex(ship.Refusal, "watchdog expired"):
+        with patch_family(ship, "review_process", side_effect=expires), self.assertRaisesRegex(ship.Refusal, "watchdog expired"):
             self.operation().review(_git(self.root, "rev-parse", "HEAD"))
         failed = self.operation().state["passes"][0]
         self.assertNotIn("report", failed)
@@ -10432,7 +10431,7 @@ roles:
             if "--resume-report" in argv:
                 observed.append(json.loads(pathlib.Path(argv[argv.index("--resume-report") + 1]).read_text()))
             return original(root, argv, **kwargs)
-        with patch.object(ship, "review_process", side_effect=resumes):
+        with patch_family(ship, "review_process", side_effect=resumes):
             if extra_reviewer:
                 self.prepare("--retry-review")
             else:
@@ -10462,7 +10461,7 @@ roles:
 
     def test_deep_timing_plan_refusal_does_not_reserve(self):
         raw = '{"timing":' + '[' * 10000 + '0' + ']' * 10000 + '}'
-        with patch.object(ship, "review_process", return_value=subprocess.CompletedProcess([], 0, raw, "")):
+        with patch_family(ship, "review_process", return_value=subprocess.CompletedProcess([], 0, raw, "")):
             with self.assertRaises(ship.Refusal):
                 self.operation().review(_git(self.root, "rev-parse", "HEAD"))
         state = self.operation().state
@@ -10933,7 +10932,7 @@ roles:
 
         def ready():  # the operator cancels sd:2 while the second fetch runs
             return "sd:2 was cancelled" if len(fetched) >= 2 else None
-        with patch.object(ship.sd_lane, "base_moved", base_moved):
+        with patch_family(ship.sd_lane, "base_moved", base_moved):
             landed, _ = self.landed_by_lane(tip, ready=ready)
         self.assertEqual(landed["status"], "failed")
         self.assertIn("sd:2 was cancelled", landed["reason"])
@@ -10946,7 +10945,7 @@ roles:
 
         def lane_git(tree, *args):
             return None if args[:1] == (failing,) else real(tree, *args)
-        with patch.object(ship.sd_lane, "lane_git", lane_git):
+        with patch_family(ship.sd_lane, "lane_git", lane_git):
             landed, _ = self.landed_by_lane(tip)
         self.assertEqual(landed["status"], "failed")
         self.assertIn("trailers", landed["reason"])
@@ -11221,7 +11220,7 @@ class ReviewWatchdogTests(unittest.TestCase):
         with subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], start_new_session=True) as unrelated:
             try:
                 started = time.monotonic()
-                with patch.object(subprocess.Popen, "communicate", after_ready), patch.object(ship, "REVIEW_CLEANUP_SECONDS", .05):
+                with patch.object(subprocess.Popen, "communicate", after_ready), patch_family(ship, "REVIEW_CLEANUP_SECONDS", .05):
                     with self.assertRaises(ship.ReviewTimeout) as raised:
                         ship.review_process(self.root, [sys.executable, str(script)], timeout=.05)
                 self.assertLess(time.monotonic() - started, 6)
@@ -11273,8 +11272,8 @@ class ReviewWatchdogTests(unittest.TestCase):
             return original_communicate(process, *args, **kwargs)
         started = time.monotonic()
         # The close comes after 1 s and the drain's bound at 10 s; the rest is slack for a loaded gate (sd:6468).
-        with patch.object(subprocess.Popen, "communicate", after_ready), patch.object(ship, "REVIEW_CLEANUP_SECONDS", .05), \
-                patch.object(ship, "REVIEW_DRAIN_SECONDS", 10):
+        with patch.object(subprocess.Popen, "communicate", after_ready), patch_family(ship, "REVIEW_CLEANUP_SECONDS", .05), \
+                patch_family(ship, "REVIEW_DRAIN_SECONDS", 10):
             with self.assertRaises(ship.ReviewTimeout) as raised:
                 ship.review_process(self.root, [sys.executable, "-c", script], timeout=.05)
         self.assertEqual(raised.exception.diagnostic["cleanup"], {"term": "sent", "kill": "sent", "drained": True, "leader_reaped": True})
@@ -11300,7 +11299,7 @@ class ReviewWatchdogTests(unittest.TestCase):
             except (OSError, ValueError):
                 pass
         self.addCleanup(stop_below)
-        with patch.object(subprocess.Popen, "communicate", after_ready), patch.object(ship, "REVIEW_CLEANUP_SECONDS", .05):
+        with patch.object(subprocess.Popen, "communicate", after_ready), patch_family(ship, "REVIEW_CLEANUP_SECONDS", .05):
             with self.assertRaises(ship.ReviewTimeout):
                 ship.review_process(self.root, [sys.executable, "-c", script], timeout=.3)
         for _ in range(60):
@@ -11367,7 +11366,7 @@ class ReviewWatchdogTests(unittest.TestCase):
             while not (mark.exists() and mark.read_text()) and time.monotonic() < deadline:
                 time.sleep(.005)
             return original_communicate(process, *args, **kwargs)
-        with patch.object(subprocess.Popen, "communicate", after_ready), patch.object(ship, "REVIEW_CLEANUP_SECONDS", .5):
+        with patch.object(subprocess.Popen, "communicate", after_ready), patch_family(ship, "REVIEW_CLEANUP_SECONDS", .5):
             with self.assertRaises(ship.ReviewTimeout) as raised:
                 ship.review_process(self.root, [sys.executable, "-c", script, str(mark)], timeout=.3)
         self.assertEqual(raised.exception.diagnostic["cleanup"]["kill"], "sent")
@@ -11398,7 +11397,7 @@ class ReviewWatchdogTests(unittest.TestCase):
             while not ready.exists() and time.monotonic() < deadline:
                 time.sleep(.005)
             return original_communicate(process, *args, **kwargs)
-        with patch.object(subprocess.Popen, "communicate", after_ready), patch.object(ship, "REVIEW_CLEANUP_SECONDS", 3):
+        with patch.object(subprocess.Popen, "communicate", after_ready), patch_family(ship, "REVIEW_CLEANUP_SECONDS", 3):
             with self.assertRaises(ship.ReviewTimeout) as raised:
                 ship.review_process(self.root, [sys.executable, "-c", script], timeout=.3)
         self.assertTrue(cleaned.exists(), "the TERM handler never reached its cleanup")
@@ -11437,7 +11436,7 @@ class ReviewWatchdogTests(unittest.TestCase):
             while not (ready.exists() and ready.read_text()) and time.monotonic() < deadline:
                 time.sleep(.005)
             return original_communicate(process, *args, **kwargs)
-        with patch.object(subprocess.Popen, "communicate", after_ready), patch.object(ship, "REVIEW_CLEANUP_SECONDS", 4):
+        with patch.object(subprocess.Popen, "communicate", after_ready), patch_family(ship, "REVIEW_CLEANUP_SECONDS", 4):
             with self.assertRaises(ship.ReviewTimeout) as raised:
                 ship.review_process(self.root, [sys.executable, "-c", script], timeout=.3)
         self.assertTrue(cleaned.exists(), "the detached worker was killed inside the grace")
@@ -11609,12 +11608,10 @@ class ReviewWatchdogTests(unittest.TestCase):
 
 #: A prepare: `review_process` runs `argv[2:]` as `sd-ship prepare` runs `sd-review`.
 STOPPED_PREPARE = """
-import importlib.machinery, importlib.util, pathlib, sys
+import pathlib, sys
 sys.path.insert(0, str(pathlib.Path(sys.argv[1]).parent))
-loader = importlib.machinery.SourceFileLoader("sd_ship_stopped", sys.argv[1])
-spec = importlib.util.spec_from_loader(loader.name, loader)
-ship = importlib.util.module_from_spec(spec)
-loader.exec_module(ship)
+sys.path.insert(1, str(pathlib.Path(sys.argv[1]).parents[1] / "lib" / "sd_pack"))
+import sd_ship_cli as ship
 ship.review_process(pathlib.Path.cwd(), sys.argv[2:], timeout=600)
 """
 

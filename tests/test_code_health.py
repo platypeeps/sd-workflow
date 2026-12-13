@@ -634,8 +634,8 @@ COMPLEX = frozenset({
     "bin/sd-review::resolve_subject",  # 26
     "bin/sd-review::review",  # 97
     "bin/sd-review::run_provider",  # 40
-    "bin/sd-ship::Ship.prepare_head",  # 53
-    "bin/sd::validate_kind",  # 28
+    "lib/sd_pack/sd_ship_cli_prepare.py::PrepareSteps.prepare_head",  # 53
+    "lib/sd_pack/sd_main_manifest.py::validate_kind",  # 28
     "bin/sd_install.py::cmd_user",  # 24
     "bin/sd_install.py::main",  # 27
     "bin/sd_install.py::remove_hook",  # 25
@@ -653,8 +653,8 @@ LONG = frozenset({
     "bin/sd-review::render",  # 78
     "bin/sd-review::review",  # 138
     "bin/sd-review::run_provider",  # 69
-    "bin/sd-ship::Ship.prepare_head",  # 80
-    "bin/sd::build_parser",  # 135
+    "lib/sd_pack/sd_ship_cli_prepare.py::PrepareSteps.prepare_head",  # 80
+    "lib/sd_pack/sd_main.py::build_parser",  # 135
     "bin/sd_install.py::cmd_user",  # 64
     "bin/sd_install.py::main",  # 63
     "lib/sd_pack/sd_work.py::register",  # 58

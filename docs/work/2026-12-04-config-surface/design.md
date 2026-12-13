@@ -18,7 +18,7 @@ Settings live in five places today:
 
 A partial surface already exists:
 
-- `sd config get|set|unset|list <prefix>` is in `bin/sd:1265-1491`.
+- `sd config get|set|unset|list <prefix>` is in `lib/sd_pack/sd_main_config.py`.
 - `sd_lib.CORE_CONFIG` is a registry with `pattern` and `description` for each key.
 - `FLEET_KEYS` separates database rows from `config.json`.
 

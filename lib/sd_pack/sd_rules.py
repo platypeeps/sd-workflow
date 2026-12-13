@@ -305,12 +305,14 @@ RULES: tuple[Rule, ...] = (
     Rule(
         id="R11-D14",
         subject="a plugin kind is described with the eight keys `KIND_KEYS` "
-                "in `bin/sd` holds and no other; `validate_kind` refuses a "
+                "in `lib/sd_pack/sd_main_base.py` holds and no other; "
+                "`validate_kind` refuses a "
                 "manifest carrying any further key by name, so a ninth key "
                 "is a decision record and not a commit",
-        checker="bin/sd::validate_kind",
+        checker="lib/sd_pack/sd_main_manifest.py::validate_kind",
         proof="replace the unknown-key guard `if unknown:` in `validate_kind` "
-              "of `bin/sd` with a condition that is never true, so a manifest "
+              "of `lib/sd_pack/sd_main_manifest.py` with a condition that is "
+              "never true, so a manifest "
               "carrying a ninth key registers; `test_a_ninth_key_refuses` in "
               "`tests/test_sd_plugin.py` goes red",
         scope="code",
@@ -465,9 +467,10 @@ RULES: tuple[Rule, ...] = (
                 "pull request has an unresolved review thread, outdated or "
                 "not, whoever wrote it, and with `review_threads_unread` when "
                 "the threads cannot be read to the last page",
-        checker="bin/sd-ship::refuse_unresolved_threads",
+        checker="lib/sd_pack/sd_ship_cli_copilot.py::refuse_unresolved_threads",
         proof="replace the `self.api.unresolved_threads(number)` call in "
-              "`bin/sd-ship` with an empty list; an open thread then merges and "
+              "`lib/sd_pack/sd_ship_cli_copilot.py` with an empty list; an open "
+              "thread then merges and "
               "`test_an_unresolved_review_thread_refuses_the_merge_by_name` "
               "goes red",
         scope="code",
@@ -550,7 +553,7 @@ RULES: tuple[Rule, ...] = (
     #: - `R11-D20`: `kind` as a category and one alert per id;
     #:   `dashboard/now.py` deleted; cited by sd:719's own pages.
     #: - `R11-D21`: Queues as a plugin tab and a declared action in the
-    #:   manifest. The tab is deleted. `validate_actions` in `bin/sd`
+    #:   manifest. The tab is deleted. `validate_actions` in `sd_main_manifest.py`
     #:   survives and refuses a malformed `dashboard.actions` block, but
     #:   it validates the shape of a key no dashboard reads any more
     #:   (sd:719 recorded the actions as staying in the manifest and

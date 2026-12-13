@@ -9,9 +9,12 @@ from __future__ import annotations
 
 import json
 import os
+import threading
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from . import build
+from . import build, pack
+from .backup import BULK_PATTERN
 from .build_run_base import (
     CAP_ASKED,
     CLASS_PASS,
@@ -28,8 +31,13 @@ from .build_run_base import (
     STRONGEST,
     Lost,
 )
+from .build_run_dispatch import log_dir
 from .database import transaction
 from .writes import add_note, record_state
+
+#: How long the supervisor waits on the bulk root for an archived round file: it may be a network mount
+#: that hangs, as the archive's copier waits `ARCHIVE_DEADLINE_SECONDS` at most (sd:13886 review).
+BULK_READ_SECONDS = 20
 
 #: The longest line the round cap's question gives one blocker (pack sd:13825).
 CAP_LINE = 300
@@ -37,6 +45,9 @@ CAP_LINE = 300
 
 class FixSteps:
     """`Supervisor`'s fix steps: the fix rounds, the class pass and the ruling round, and the fix rounds an enqueue refusal starts."""
+
+    #: The bulk root's copy of the round file once `archived_round` read it; None before.
+    _archived_round: str | None = None
 
     if TYPE_CHECKING:
         def __getattr__(self, name: str) -> Any:
@@ -204,12 +215,45 @@ class FixSteps:
             row.get("line") == "-" and row.get("path") != "enqueue check" for row in self.round_blockers())
 
     def round_blockers(self) -> list[dict]:
-        """The last blocking round's findings as `blocked_round` kept them; [] for none or an unreadable file."""
+        """The last blocking round's findings as `blocked_round` kept them; [] for none or an unreadable file.
+
+        Where this run writes them, else the copy `archive` moved under the bulk root once the blocked run was
+        released: the Retry after the round cap rules them, and found none (sd:13886). Every later round
+        writes the local file, so the bulk copy is read only while no newer one exists."""
         try:
-            rows = json.loads(self.round_file.read_text())
-        except (OSError, ValueError):
+            text = self.round_file.read_text()
+        except FileNotFoundError:
+            text = self.archived_round()
+        except OSError:
+            return []
+        try:
+            rows = json.loads(text)
+        except ValueError:
             return []
         return [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
+
+    def archived_round(self) -> str:
+        """The bulk root's copy of the round file, "" for none; read once per supervisor, on a daemon thread
+        waited on `BULK_READ_SECONDS` at most: the bulk root may be a network mount that hangs, and an
+        unanswered read reads as no blocker, so the ruling round ends blocked rather than stalls (sd:13886)."""
+        if self._archived_round is not None:
+            return self._archived_round
+        bulk = pack.machine_value("bulk_storage_root", BULK_PATTERN, self.env)
+        moved = log_dir(Path(bulk).expanduser(), self.row["repo"]) / self.round_file.name if bulk else None
+        found: list[str] = []
+
+        def read(path: Path) -> None:
+            try:
+                found.append(path.read_text())
+            except OSError:
+                pass
+
+        if moved is not None and moved != self.round_file:
+            reader = threading.Thread(target=read, args=(moved,), name="sd-round-file-read", daemon=True)
+            reader.start()
+            reader.join(BULK_READ_SECONDS)
+        self._archived_round = found[0] if found else ""
+        return self._archived_round
 
     def resume_fix(self) -> str | dict:
         """The interrupted fix again, with its own brief: the class pass or the ruling round (`blocked_round`)."""

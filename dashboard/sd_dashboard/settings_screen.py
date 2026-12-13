@@ -55,7 +55,7 @@ CHOICES = re.compile(r"[a-z]+(\|[a-z]+)+")
 #: the row. The prefix is `sd` or a plugin's (sd:12087).
 SET_LINE = re.compile(r"([a-z]{2,5})\.([\w-]+): (.*) -> (.*?)( \(workflow database\))?")
 
-#: A plugin setting's name: a registered prefix, then a key the manifest declares (`bin/sd` FIELD_PATTERN).
+#: A plugin setting's name: a registered prefix, then a key the manifest declares (`sd_main_base` FIELD_PATTERN).
 PLUGIN_KEY = re.compile(r"(?!sd\.)([a-z]{2,5})\.([A-Za-z0-9_-]+)")
 
 

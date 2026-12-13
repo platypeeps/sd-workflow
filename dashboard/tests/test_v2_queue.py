@@ -32,11 +32,13 @@ import unittest
 import urllib.error
 import urllib.parse
 import urllib.request
+from html import unescape
 from pathlib import Path
 from unittest import mock
 
 from sd_dashboard import hoa_screen, now_screen, pack_bin, queue_screen, v2
 from sd_db import ship, upsert_repo
+from sd_db.testing.family import patch_family
 from sd_db.writes import create_item, set_setting
 from support import NOW, ScreenCase
 from test_v2_registry import GROUP_BLOCK
@@ -1943,7 +1945,7 @@ class TheInProcessRead(RealLane):
     def test_a_pack_without_item_rounds_answers_through_lane_list(self):
         # An earlier pack (before sd:3483) has no `item_rounds`; its own `lane list` prints what it has.
         lane_module = queue_screen.pack_module("sd_lane")
-        with mock.patch.object(lane_module, "item_rounds", None), \
+        with patch_family(lane_module, "item_rounds", None), \
                 mock.patch.object(queue_screen, "lane_list", return_value={"ok": False, "error": "listed"}) as listing:
             doc = queue_screen.document(self.connection, now=NOW)
         listing.assert_called_once_with(str(self.checkout))
@@ -1951,7 +1953,7 @@ class TheInProcessRead(RealLane):
 
     def test_a_failed_read_is_a_named_problem_not_an_empty_lane(self):
         lane_module = queue_screen.pack_module("sd_lane")
-        with mock.patch.object(lane_module, "stored", side_effect=sqlite3.OperationalError("database is locked")):
+        with patch_family(lane_module, "stored", side_effect=sqlite3.OperationalError("database is locked")):
             doc = queue_screen.document(self.connection, now=NOW)
         self.assertEqual(doc["lanes"], [])
         self.assertEqual([problem["repo"] for problem in doc["problems"]], [str(self.checkout)])
@@ -2199,24 +2201,25 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
                           r'.*?<td class="detail([^"]*)"([^>]*)>(.*?)</td>', html, re.S)
         return found.group(1, 2, 3)
 
-    BOX = {"merging": "merging: claimed by the lane runner, being merged",
-           "review": "review: pull requests waiting on a review, 0 on you, 0 on reviewers",
-           "building": "building: build runs that hold a builder now, not queued or waiting",
-           "working": "working: live sessions, queued builds and lane gates; a building run counts in building only",
-           "next": "next: queued in the lane, not started",
-           "blocked": "blocked: stopped in the lane or a build until someone acts",
-           "suggested": "suggested: items to do next: ready, due today or overdue, planned or unscheduled",
-           "advisory": "advisory: open advisory items (ref advisory:)",
-           "parked": "parked: tasks set aside (Tasks, Parked); no other box counts them"}
+    # sd:12570: each box's title is its count, then the Detail head's line for it (FLOW).
+    BOX = {"merging": "· Merging: the lane runner claimed it and is merging it into main.",
+           "review": "· Review: the lane&#39;s merge review and gate run on the pull request. 0 on you, 0 on reviewers.",
+           "next": "· Next: built and lead-reviewed, queued in the lane, waiting its turn.",
+           "building": "· Building: a builder is writing the code now.",
+           "working": "· Working: a build queued for a builder slot, a live session or a lane gate.",
+           "blocked": "· Blocked: a failed build or review, or a wait on another item.",
+           "advisory": "· Advisory: a review advisory filed for a later fix.",
+           "suggested": "· Suggested: ready, due or planned, with no build yet.",
+           "parked": "· Parked: set aside by hand or by the nightly prune."}
 
     def test_each_box_says_its_count_and_what_it_counts_on_hover(self):
         # Pack sd:7383: the native title names the count and the meaning; the aria-label stays.
         self.doc["advisories"]["show"] = True
         out = self.run_view("open('system'); R.html = ELS.queue.html;", search="?show=suggested,parked")
         titles = re.findall(r'<span class="pip[^"]*" title="([^"]*)">', self.repo_detail(out["R"]["html"], "system")[2])
-        want = [f"{n} {self.BOX[k]}" for n, k in zip((1, 1, 0, 3, 2, 1, 4, 0, 0), self.BOX, strict=True)]
+        want = [f"{n} {self.BOX[k]}" for n, k in zip((1, 1, 2, 0, 3, 1, 0, 4, 0), self.BOX, strict=True)]
         # sd:12787: item 5, prepared, waits on the operator's review.
-        want[1] = "1 review: pull requests waiting on a review, 1 on you, 0 on reviewers"
+        want[1] = "1 · Review: the lane&#39;s merge review and gate run on the pull request. 1 on you, 0 on reviewers."
         self.assertEqual(titles, want)
 
     def test_each_repo_row_counts_working_merging_next_blocked_review_and_suggested_in_six_boxes(self):
@@ -2233,24 +2236,24 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
                             " R.open = ELS.queue.html; R.tally = ELS['queue-tally'].html;")
         # Pack sd:7383: each box also carries its count and meaning in its title.
         # sd:12787: item 5, prepared, waits on the operator's review: review, not blocked.
-        system = ' aria-label="1 merging, 1 review, 0 building, 3 working, 2 next, 1 blocked, 4 suggested, 0 advisory, 0 parked"', \
+        system = ' aria-label="1 merging, 1 review, 2 next, 0 building, 3 working, 1 blocked, 0 advisory, 4 suggested, 0 parked"', \
             (f'<span class="pip on" title="1 {self.BOX["merging"]}">1</span>'
-             '<span class="pip caution" title="1 review: pull requests waiting on a review, 1 on you, 0 on reviewers">1</span>'
+             '<span class="pip caution" title="1 · Review: the lane&#39;s merge review and gate run on the pull request. 1 on you, 0 on reviewers.">1</span>'
+             f'<span class="pip on" title="2 {self.BOX["next"]}">2</span>'
              f'<span class="pip" title="0 {self.BOX["building"]}">0</span><span class="pip on" title="3 {self.BOX["working"]}">3</span>'
-             f'<span class="pip on" title="2 {self.BOX["next"]}">2</span><span class="pip warn" title="1 {self.BOX["blocked"]}">1</span>'
-             f'<span class="pip on" title="4 {self.BOX["suggested"]}">4</span><span class="pip" title="0 {self.BOX["advisory"]}">0</span>'
+             f'<span class="pip warn" title="1 {self.BOX["blocked"]}">1</span>'
+             f'<span class="pip" title="0 {self.BOX["advisory"]}">0</span><span class="pip on" title="4 {self.BOX["suggested"]}">4</span>'
              f'<span class="pip" title="0 {self.BOX["parked"]}">0</span>')
-        alpha = ' aria-label="0 merging, 0 review, 1 building, 0 working, 0 next, 0 blocked, 0 suggested, 0 advisory, 0 parked"', \
+        alpha = ' aria-label="0 merging, 0 review, 0 next, 1 building, 0 working, 0 blocked, 0 advisory, 0 suggested, 0 parked"', \
             (f'<span class="pip" title="0 {self.BOX["merging"]}">0</span><span class="pip" title="0 {self.BOX["review"]}">0</span>'
-             f'<span class="pip on" title="1 {self.BOX["building"]}">1</span>'
-             f'<span class="pip" title="0 {self.BOX["working"]}">0</span>') + "".join(
-                f'<span class="pip" title="0 {self.BOX[k]}">0</span>' for k in ("next", "blocked", "suggested", "advisory", "parked"))
+             f'<span class="pip" title="0 {self.BOX["next"]}">0</span><span class="pip on" title="1 {self.BOX["building"]}">1</span>') + "".join(
+                f'<span class="pip" title="0 {self.BOX[k]}">0</span>' for k in ("working", "blocked", "advisory", "suggested", "parked"))
         for html in (out["R"]["closed"], out["R"]["open"]):
             # pack sd:8138: each box sits in its toggle button; the boxes themselves are unchanged.
             for key, want in (("system", system), ("alpha", alpha)):
                 extra, attrs, body = self.repo_detail(html, key)
                 self.assertEqual((extra, attrs, re.sub(r"</?button[^>]*>", "", body)), (" pipe", *want))
-        self.assertEqual(re.sub(r"<[^>]*>", "", self.repo_detail(out["R"]["closed"], "system")[2]), "110321400", "the text tally is gone")
+        self.assertEqual(re.sub(r"<[^>]*>", "", self.repo_detail(out["R"]["closed"], "system")[2]), "112031040", "the text tally is gone")
         self.assertRegex(out["R"]["tally"], r"<span>\d+ working</span>", "the page's tally stays")
 
     def test_the_boxes_recount_on_the_30_s_read_and_on_a_read_after_a_build_starts(self):
@@ -2270,14 +2273,14 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
             " refresh(); await flush(); await flush(); await flush(); await flush(); R.reread = label();",
             before="var TICKS = []; setInterval = f => TICKS.push(f);\n")
         self.assertEqual((out["R"]["first"], out["R"]["tick"], out["R"]["reread"]),
-                         tuple(f"0 merging, 0 review, {n} building, 0 working, 0 next, 0 blocked, suggested off, advisory off, parked off" for n in (1, 2, 3)))
+                         tuple(f"0 merging, 0 review, 0 next, {n} building, 0 working, 0 blocked, advisory off, suggested off, parked off" for n in (1, 2, 3)))
 
     def test_a_lane_that_was_not_read_counts_nothing_and_says_so(self):
         # A failed read is not zero (sd:7272): a repo whose lane was not read says so in place of its boxes.
         lanes = queue_screen.document(self.connection, now=NOW)
         lanes["problems"] = [{"repo": "/repos/alpha", "key": "/repos/alpha", "error": "no checkout on this machine"}]
         read = self.run_view("R.html = ELS.queue.html;", answers={"/api/queue": [200, lanes]})["R"]["html"]
-        self.assertIn('<span class="pip warn" title="1 blocked', self.repo_detail(read, "system")[2])
+        self.assertIn('<span class="pip warn" title="1 · Blocked', self.repo_detail(read, "system")[2])
         self.assertEqual(self.repo_detail(read, "alpha")[1:], ("", '<span class="g-unknown" aria-hidden="true">▨</span> lane not read'))
         unread = self.run_view("R.html = ELS.queue.html;", answers={"/api/queue": [502, {"error": "down"}]})["R"]["html"]
         for key in ("system", "alpha"):
@@ -2427,11 +2430,12 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         self.assertIn('Advisories <span class="n">2</span></button>', out["R"]["filters"])
         _, attrs, body = self.repo_detail(out["R"]["html"], "system")
         boxes = re.findall(r'data-tile="(\w+)"', body)
-        self.assertEqual(boxes[boxes.index("suggested") + 1], "advisory", boxes)
-        self.assertIn('title="2 advisory: open advisory items (ref advisory:)">2</span>', body)
-        self.assertIn("4 suggested, 2 advisory, ", attrs)
+        # sd:12570: the flow puts the Adv box right before Sug; the filter still follows Suggested.
+        self.assertEqual(boxes[boxes.index("advisory") + 1], "suggested", boxes)
+        self.assertIn('title="2 · Advisory: a review advisory filed for a later fix.">2</span>', body)
+        self.assertIn("2 advisory, 4 suggested, ", attrs)
         head = (v2.HERE / "today.html").read_text(encoding="utf-8")
-        self.assertIn('<abbr title="suggested">sug</abbr><abbr title="advisory">adv</abbr>', head)
+        self.assertRegex(head, r'>adv<span class="sr">[^<]*</span></abbr><abbr title="[^"]*">sug<')
 
     def test_the_adv_box_opens_exactly_the_rows_it_counts(self):
         """sd:11198 review: the box counted /api/tasks' advisory tasks and opened only rows another filter had
@@ -2458,7 +2462,7 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
                     self.assertNotIn("advisory", out["R"]["kids"])
                     continue
                 self.assertIn("2 advisory, ", attrs)
-                self.assertIn('title="2 advisory: open advisory items (ref advisory:)">2</span>', body)
+                self.assertIn('title="2 · Advisory: a review advisory filed for a later fix.">2</span>', body)
                 self.assertEqual(out["R"]["kids"].count("advisory"), 2, "sd:12211: Advisories on shows its rows")
                 self.assertEqual(out["R"]["tiled"], ["advisory", "advisory"])
                 self.assertIn("Advisory 1", out["R"]["html"])
@@ -2508,7 +2512,7 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
                                     " R.tiled = ELS.queue.html;", answers={**answers, "/api/queue": lanes})
                 cell = self.repo_detail(out["R"]["html"], "system")[2]
                 self.assertIn("lane not read", cell)
-                self.assertIn('title="1 advisory: open advisory items (ref advisory:)">1</span>', cell)
+                self.assertIn('title="1 · Advisory: a review advisory filed for a later fix.">1</span>', cell)
                 self.assertEqual(out["R"]["kids"], ["advisory"])
                 self.assertIn("Lane-free advisory", out["R"]["tiled"])
 
@@ -2530,7 +2534,7 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         out = self.run_view("R.html = ELS.queue.html;", answers={"/api/tasks": [502, {"error": "down"}]})
         _, attrs, body = self.repo_detail(out["R"]["html"], "system")
         self.assertIn(", advisory not read, ", attrs)
-        self.assertNotIn('title="0 advisory', body)
+        self.assertNotIn('title="0 · Advisory', body)
         self.assertRegex(body, r'data-tile="advisory"[^>]* disabled><span class="pip" title="advisory: tasks not read: down">▨</span>')
 
     def test_a_failed_tasks_read_says_not_read_beside_a_lane_not_read(self):
@@ -2616,7 +2620,7 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
                            out["R"]["html"], re.S)
         self.assertEqual(found, [("60", "ready · P1"), ("80", "planned for 2026-09-20 · P2 · planning"),
                                  ("81", "unscheduled P0 · planning"), ("82", "unscheduled · ready")])
-        self.assertIn('aria-label="1 merging, 1 review, 0 building, 3 working, 2 next, 1 blocked, 4 suggested, advisory off, parked off"', out["R"]["html"])
+        self.assertIn('aria-label="1 merging, 1 review, 2 next, 0 building, 3 working, 1 blocked, advisory off, 4 suggested, parked off"', out["R"]["html"])
         self.assertEqual(out["R"]["build"], "a build takes a ready task; this one is planning")
 
     def test_suggested_leaves_out_an_item_with_no_repo_so_no_unassociated_group_shows(self):
@@ -2748,8 +2752,8 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         self.assertIn('<span class="g-warning"', row, "a wait on the operator lights the warning lamp, as a PR row's")
         self.assertIn(f'href="{url}" target="_blank" rel="noopener noreferrer" aria-label="Open the pull request', row)
         self.assertEqual(self.repo_detail(out["R"]["alpha"], "alpha")[1],
-                         ' aria-label="0 merging, 1 review, 0 building, 0 working, 0 next, 0 blocked, suggested off, advisory off, parked off"')
-        self.assertIn('title="1 review: pull requests waiting on a review, 1 on you, 0 on reviewers"', out["R"]["alpha"])
+                         ' aria-label="0 merging, 1 review, 0 next, 0 building, 0 working, 0 blocked, advisory off, suggested off, parked off"')
+        self.assertIn('title="1 · Review: the lane&#39;s merge review and gate run on the pull request. 1 on you, 0 on reviewers."', out["R"]["alpha"])
 
     def test_a_run_whose_every_item_waits_on_its_pr_is_its_pr_row_alone(self):
         """sd:9022: a run in the lane plus its item's PR wait drew two rows; pack sd:7859 makes it the PR row alone."""
@@ -2766,7 +2770,7 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         self.assertNotIn('data-type="working"', out["R"]["alpha"], "its build draws no runner row either")
         self.assertIn("<span>2 PR review: 1 on you, 1 on reviewers</span>", out["R"]["tally"], "item 5's prepared entry too")
         self.assertEqual(self.repo_detail(out["R"]["alpha"], "alpha")[1],
-                         ' aria-label="0 merging, 1 review, 0 building, 0 working, 0 next, 0 blocked, suggested off, advisory off, parked off"')
+                         ' aria-label="0 merging, 1 review, 0 next, 0 building, 0 working, 0 blocked, advisory off, suggested off, parked off"')
         # A run with a member that does not wait on a PR keeps its row, unless its pull is that PR row's (sd:9114).
         both = {**run, "pull": "", "items": [*run["items"], {"item": 8, "build": 8, "status": "running",
                                                          "title": "Eight"}]}
@@ -2980,7 +2984,7 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         out = self.run_view("open('alpha'); R.html = ELS.queue.html;",
                             answers={"/api/queue/builds?show=all": [200, builds], "/api/queue/runner": [200, runner]})
         self.assertEqual(self.repo_detail(out["R"]["html"], "alpha")[1],
-                         ' aria-label="0 merging, 0 review, 1 building, 2 working, 0 next, 0 blocked, suggested off, advisory off, parked off"')
+                         ' aria-label="0 merging, 0 review, 0 next, 1 building, 2 working, 0 blocked, advisory off, suggested off, parked off"')
         # Operator 2026-11-24: a row in building is not also in working; one box mentions it.
         self.assertIn('#7 Seven</a> <span class="via" title="4 rounds ended on blockers: builder reviews, gates and lane reviews; '
                       'the bundle&#39;s builder rounds are noted on this lead item">'
@@ -3012,7 +3016,7 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         self.assertIn('<span class="sr">waiting · </span>blocked', rows["44"])
         self.assertIn("<b>blocked: PR</b> · on reviewers · waited 2h 1m", rows["44"])
         self.assertEqual(out["R"]["kids"].count("working"), 2, "the lane builders stay; the live item is gone")
-        self.assertIn('aria-label="1 merging, 3 review, 0 building, 2 working, 2 next, 1 blocked, 0 suggested, advisory off, parked off"', html)
+        self.assertIn('aria-label="1 merging, 3 review, 2 next, 0 building, 2 working, 1 blocked, advisory off, 0 suggested, parked off"', html)
 
     def test_an_unlinked_pull_request_row_says_approx_and_draft(self):
         """sd:8116: a draft and an approximate wait say so on the row."""
@@ -3047,7 +3051,7 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         out = self.run_view("R.closed = ELS.queue.html; open('solo'); R.open = ELS.queue.html; R.tally = ELS['queue-tally'].html;",
                             answers={"/api/queue": [200, lanes]})
         self.assertEqual(self.repo_detail(out["R"]["closed"], "solo")[1],
-                         ' aria-label="0 merging, 0 review, 0 building, 0 working, 0 next, 0 blocked, suggested off, advisory off, parked off"')
+                         ' aria-label="0 merging, 0 review, 0 next, 0 building, 0 working, 0 blocked, advisory off, suggested off, parked off"')
         self.assertIn("<b>PR not read for a day</b>", out["R"]["open"])
         self.assertIn("<span>1 PR review: 1 on you, 0 on reviewers</span>", out["R"]["tally"], "item 5's prepared entry alone")
         self.assertIn("<span>1 blocked</span>", out["R"]["tally"],
@@ -3067,7 +3071,7 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         out = self.run_view("R.html = ELS.queue.html; R.tally = ELS['queue-tally'].html;", answers={"/api/queue": [200, lanes]})
         self.assertIn("<span>3 PR review: 1 on you, 2 on reviewers</span>", out["R"]["tally"])
         system = re.search(rf'<tr class="repo" data-repo="{re.escape(str(self.checkout))}".*?</tr>', out["R"]["html"], re.S).group(0)
-        self.assertIn('<span class="pip caution" title="3 review: pull requests waiting on a review, 1 on you, 2 on reviewers">3</span>', system)
+        self.assertIn('<span class="pip caution" title="3 · Review: the lane&#39;s merge review and gate run on the pull request. 1 on you, 2 on reviewers.">3</span>', system)
         self.assertIn('<td class="num"></td>', system, "the review box says it; the num cell repeats nothing")
         out = self.run_view("R.tally = ELS['queue-tally'].html;")
         self.assertIn("<span>1 PR review: 1 on you, 0 on reviewers</span>", out["R"]["tally"],
@@ -3091,22 +3095,22 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
 
         # Item 5's PR row stands in for its prepared entry, on you (sd:12787).
         one = system([pr(5, "reviewers", True), pr(44, "reviewers", False)])
-        self.assertIn('<span class="pip on" title="2 review: pull requests waiting on a review, 0 on you, 2 on reviewers,'
-                      ' 1 approved">2<b class="ok">1</b></span>', one)
+        self.assertIn('<span class="pip on" title="2 · Review: the lane&#39;s merge review and gate run on the pull request. 0 on you, 2 on reviewers,'
+                      ' 1 approved.">2<b class="ok">1</b></span>', one)
         self.assertIn("2 review (1 approved)", one)
         self.assertIn('aria-label="Only the 2 review rows, 1 approved"', one)
         none = system([pr(5, "reviewers", False), pr(44, "reviewers", False)])
         self.assertNotIn('class="ok"', none)
         self.assertNotIn("approved", none)
         every = system([pr(5, "reviewers", True), pr(44, "reviewers", True)])
-        self.assertIn('<span class="pip ok" title="2 review: pull requests waiting on a review, 0 on you, 2 on reviewers,'
-                      ' 2 approved">2<b class="ok">2</b></span>', every)
+        self.assertIn('<span class="pip ok" title="2 · Review: the lane&#39;s merge review and gate run on the pull request. 0 on you, 2 on reviewers,'
+                      ' 2 approved.">2<b class="ok">2</b></span>', every)
         mine = system([pr(40, "you", True), pr(44, "reviewers", True)])
         self.assertIn('<span class="pip caution"', mine, "a PR on you keeps the caution lamp over green")
 
     def test_the_tally_counts_in_the_boxes_order_then_pr_waits_then_parked(self):
         """sd:11499 (operator 2026-12-01): the tally above the table reads as a repo row's boxes do, left to right
-        (merging, working, next, blocked), then the PR tally, then parked."""
+        (merging, working, next, blocked), then the PR tally, then parked. sd:12570 moves the PR tally after merging."""
         from sd_dashboard import tasks_screen
         made = self.item("Parked one", kind="task", priority=4, repo=str(self.checkout))
         self.connection.execute("UPDATE item SET status = 'parked', fields = json_set(COALESCE(fields, '{}'), '$.park', json_object('from', status, 'at', ?)) WHERE id = ?", (NOW, made))
@@ -3118,7 +3122,8 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         answers = {"/api/queue": [200, lanes], "/api/tasks": [200, tasks_screen.document(self.connection, now=NOW)]}
         out = self.run_view("R.tally = ELS['queue-tally'].html;", answers=answers)
         words = [text.split()[1] for text in re.findall(r">(\d+ [^<]+)</(?:span|a)>", out["R"]["tally"])]
-        self.assertEqual(words, ["merging", "working", "next", "blocked", "PR", "parked"], out["R"]["tally"])
+        # sd:12570: in the flow's order, the PR waits (the review box) right after merging.
+        self.assertEqual(words, ["merging", "PR", "next", "working", "blocked", "parked"], out["R"]["tally"])
 
     def test_the_tally_counts_parked_tasks_and_opens_the_tasks_parked_chip(self):
         """sd:8953: parked was a flag, a status since sd:11275; the Queue tally counts the parked tasks Tasks reads
@@ -3165,7 +3170,7 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         self.assertTrue(attrs.endswith(', 2 parked"'), attrs)
         boxes = re.findall(r'data-tile="(\w+)"', body)
         self.assertEqual(boxes[-1], "parked", boxes)
-        self.assertIn('title="2 parked: tasks set aside (Tasks, Parked); no other box counts them">2</span>', body)
+        self.assertIn('title="2 · Parked: set aside by hand or by the nightly prune.">2</span>', body)
         self.assertEqual(out["R"]["kids"].count("parked"), 2, "sd:12211: Parked on shows its rows")
         self.assertEqual(out["R"]["parked"], ["parked", "parked"])
         self.assertIn("Parked one", out["R"]["tiled"])
@@ -3186,13 +3191,42 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
                          (v2.HERE / "today.html").read_text(encoding="utf-8"), re.S).group(1)
         keys = re.search(r'<span class="keys"[^>]*>(.*?)</span></th>', head, re.S)
         self.assertIsNotNone(keys, "the Detail head shows no box labels")
-        self.assertEqual(re.findall(r'<abbr title="(\w+)">', keys.group(1)), boxes)
+        self.assertEqual([means.split(":")[0].lower() for means in re.findall(r'<abbr title="([^"]*)">', keys.group(1))], boxes)
+
+    FLOW = (("merging", "mrg", "Merging: the lane runner claimed it and is merging it into main."),
+            ("review", "rev", "Review: the lane's merge review and gate run on the pull request."),
+            ("next", "nxt", "Next: built and lead-reviewed, queued in the lane, waiting its turn."),
+            ("building", "bld", "Building: a builder is writing the code now."),
+            ("working", "wrk", "Working: a build queued for a builder slot, a live session or a lane gate."),
+            ("blocked", "blk", "Blocked: a failed build or review, or a wait on another item."),
+            ("advisory", "adv", "Advisory: a review advisory filed for a later fix."),
+            ("suggested", "sug", "Suggested: ready, due or planned, with no build yet."),
+            ("parked", "prk", "Parked: set aside by hand or by the nightly prune."))
+
+    def test_the_boxes_head_and_help_follow_the_flow_each_label_explained(self):
+        """sd:12570 (operator 2026-12-05): the boxes run in the flow's order; each Detail head label explains its
+        box on hover and to a screen reader, in the box's own title's words, and Help lists the same lines."""
+        self.doc["advisories"]["show"] = True
+        out = self.run_view("R.html = ELS.queue.html;", search="?show=suggested,parked")
+        _, _, body = self.repo_detail(out["R"]["html"], "system")
+        self.assertEqual(re.findall(r'data-tile="(\w+)"', body), [box for box, _, _ in self.FLOW])
+        titles = re.findall(r'<span class="pip[^"]*" title="([^"]*)">', body)
+        head = (v2.HERE / "today.html").read_text(encoding="utf-8")
+        keys = re.search(r'<span class="keys">(.*?)</span></th>', head, re.S)
+        assert keys is not None, "the head labels are hidden from screen readers"
+        abbrs = re.findall(r'<abbr title="([^"]*)">(\w+)<span class="sr"> ([^<]*)</span></abbr>', keys.group(1))
+        self.assertEqual([(label, means) for _, label, means in self.FLOW], [(a[1], a[0]) for a in abbrs])
+        self.assertEqual([a[0] for a in abbrs], [a[2] for a in abbrs], "hover and screen reader differ")
+        for (_, _, means), title in zip(self.FLOW, titles, strict=True):
+            self.assertRegex(unescape(title), rf"^\d+ · {re.escape(means)}")
+        help_md = (v2.HERE / "help.md").read_text(encoding="utf-8")
+        self.assertIn("\n".join(f"  - `{label}` {means}" for _, label, means in self.FLOW), help_md)
 
     def test_the_box_labels_are_as_narrow_as_the_boxes_and_sit_over_them(self):
         """pack sd:9569: the labels ran wider than the seven boxes under them, sat over no box and squeezed What."""
         head = (v2.HERE / "today.html").read_text(encoding="utf-8")
         keys = re.search(r'<span class="keys"[^>]*>(.*?)</span></th>', head, re.S).group(1)
-        shown = re.findall(r'<abbr title="\w+">([^<]*)</abbr>', keys)
+        shown = re.findall(r'<abbr title="[^"]*">([^<]*)<span class="sr">', keys)
         self.assertEqual(len(shown), 9, keys)
         self.assertTrue(all(len(label) <= 3 for label in shown), shown)
         self.assertNotRegex(keys, r">\s+<", "a space between two labels moves every later label off its box")
@@ -3239,15 +3273,15 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         self.assertIn('Parked <span class="n">1</span></button>', out["R"]["filters"])
         self.assertNotIn("parked", out["R"]["kids"])
         _, attrs, body = self.repo_detail(out["R"]["html"], "system")
-        self.assertTrue(attrs.endswith(', suggested off, advisory off, parked off"'), attrs)
+        self.assertTrue(attrs.endswith(', advisory off, suggested off, parked off"'), attrs)
         for box, label in (("suggested", "Suggested"), ("advisory", "Advisories"), ("parked", "Parked")):
             self.assertRegex(body, rf'data-tile="{box}" aria-pressed="false" aria-label="{label} off" disabled>'
                                    rf'<span class="pip" title="{box}: Show {label} is off">–</span>')
         self.assertEqual(out["R"]["after"].count("parked"), 1)
         self.assertEqual(out["urls"][-1], {"show": "parked"})
         _, attrs, body = self.repo_detail(out["R"]["html2"], "system")
-        self.assertTrue(attrs.endswith(', suggested off, advisory off, 1 parked"'), attrs)
-        self.assertIn('title="1 parked: tasks set aside (Tasks, Parked); no other box counts them">1</span>', body)
+        self.assertTrue(attrs.endswith(', advisory off, suggested off, 1 parked"'), attrs)
+        self.assertIn('title="1 · Parked: set aside by hand or by the nightly prune.">1</span>', body)
         kept = self.run_view("open('system'); R.kids = kids();", search="?show=parked", answers=answers)
         self.assertEqual(kept["R"]["kids"].count("parked"), 1)
 
@@ -3416,7 +3450,7 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         keys = out["R"]["keys"]
         for path in (self.checkout, twin):
             self.assertIn(str(path), keys)
-            self.assertIn('title="1 parked:', self.repo_detail(out["R"]["html"], re.escape(str(path)))[2], path)
+            self.assertIn('title="1 · Parked:', self.repo_detail(out["R"]["html"], re.escape(str(path)))[2], path)
 
     def test_suggested_caps_each_checkout_not_each_name_before_queue_reads(self):
         # Lane review of sd:9258: Suggested capped by folder name at the Today read, before Queue's reads split two
@@ -3444,7 +3478,7 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         out = self.run_view("R.html = ELS.queue.html; R.keys = keys();", answers=self.homes(), search="?show=parked")
         for home in self.HOMES:
             self.assertIn(str(home), out["R"]["keys"])
-            self.assertIn('title="1 parked:', self.repo_detail(out["R"]["html"], re.escape(str(home)))[2], home)
+            self.assertIn('title="1 · Parked:', self.repo_detail(out["R"]["html"], re.escape(str(home)))[2], home)
 
     def test_a_lane_not_read_marks_only_its_own_repository(self):
         answers = self.homes()
@@ -3496,7 +3530,7 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         out = self.run_view("R.html = ELS.queue.html;", answers={"/api/tasks": [502, {"error": "down"}]}, search="?show=parked")
         _, attrs, body = self.repo_detail(out["R"]["html"], "system")
         self.assertTrue(attrs.endswith(', parked not read"'), attrs)
-        self.assertNotIn('title="0 parked', body)
+        self.assertNotIn('title="0 · Parked', body)
         self.assertRegex(body, r'data-tile="parked"[^>]* disabled><span class="pip" title="parked: tasks not read: down">▨</span>')
 
     def test_a_repo_whose_only_rows_are_parked_is_not_listed_with_parked_off(self):
@@ -3794,10 +3828,10 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
              "lane": "awaiting_you", "on": "you", "since": "2026-09-06T11:00:00+00:00", "waited": 3600}]}
         out = self.run_view("R.html = ELS.queue.html;", answers={"/api/queue": [200, lanes]}, search="?show=suggested,parked")
         extra, attrs, body = self.repo_detail(out["R"]["html"], "solo")
-        self.assertEqual(attrs, ' aria-label="0 merging, 1 review, 0 building, 0 working, 0 next, 0 blocked, 0 suggested, 0 advisory, 0 parked"')
+        self.assertEqual(attrs, ' aria-label="0 merging, 1 review, 0 next, 0 building, 0 working, 0 blocked, 0 advisory, 0 suggested, 0 parked"')
         boxes = re.findall(r'<span class="pip([^"]*)" title="([^"]*)">(\d+)</span>', body)
         self.assertEqual([(c, n) for c, _, n in boxes], [("", "0"), (" caution", "1"), ("", "0"), ("", "0"), ("", "0"), ("", "0"), ("", "0"), ("", "0"), ("", "0")])
-        self.assertEqual(boxes[1][1], "1 review: pull requests waiting on a review, 1 on you, 0 on reviewers")
+        self.assertEqual(boxes[1][1], "1 · Review: the lane&#39;s merge review and gate run on the pull request. 1 on you, 0 on reviewers.")
         solo = re.search(r'<tr class="repo" data-repo="~/repos/example/solo".*?</tr>', out["R"]["html"], re.S).group(0)
         self.assertIn('<td class="num"></td>', solo, "the box says it; the num cell repeats nothing")
 
@@ -3814,10 +3848,11 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
                 lanes["prs"] = {"error": "", "rows": [wait(on)]}
                 html = self.run_view("R.html = ELS.queue.html;", answers={"/api/queue": [200, lanes]}, search="?show=suggested,parked")["R"]["html"]
                 extra, attrs, body = self.repo_detail(html, "solo")
-                self.assertEqual(attrs, ' aria-label="0 merging, 1 review, 0 building, 0 working, 0 next, 0 blocked, 0 suggested, 0 advisory, 0 parked"')
-                boxes = re.findall(r'<span class="pip([^"]*)" title="\d+ (\w+):', body)
-                self.assertEqual(boxes, [("", "merging"), (lamp, "review"), ("", "building"), ("", "working"), ("", "next"), ("", "blocked"),
-                                         ("", "suggested"), ("", "advisory"), ("", "parked")])
+                self.assertEqual(attrs, ' aria-label="0 merging, 1 review, 0 next, 0 building, 0 working, 0 blocked, 0 advisory, 0 suggested, 0 parked"')
+                boxes = re.findall(r'<span class="pip([^"]*)" title="\d+ · (\w+):', body)
+                # sd:12570: in the flow's order.
+                self.assertEqual(boxes, [("", "Merging"), (lamp, "Review"), ("", "Next"), ("", "Building"), ("", "Working"), ("", "Blocked"),
+                                         ("", "Advisory"), ("", "Suggested"), ("", "Parked")])
 
     # pack sd:8138 (operator 2026-11-08): a repo row's count tiles filter its sub-rows.
     TILE = ("const tile = (repo, t, disabled = false) => ELS.queue.listeners.click[0]({ target: { closest: s =>"
@@ -3836,7 +3871,7 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
 
     def test_each_tiles_line_counts_its_own_rows_beside_the_repos(self):
         """sd:8565 fault 5 (#53336): 'Showing blocked: 0 of 180' read as 180 blocked; every tile says '<n> <box> (<N> rows)'."""
-        boxes = ["merging", "review", "building", "working", "next", "blocked", "suggested", "advisory", "parked"]
+        boxes = ["merging", "review", "next", "building", "working", "blocked", "advisory", "suggested", "parked"]
         out = self.run_view(self.TILE + " R.lines = {}; for (const b of " + json.dumps(boxes) + ") { tile('system', b);"
                             " const m = ELS.queue.html.match(/data-tile-clear=\"[^\"]*\\/system\">([^<]*)</); R.lines[b] = m ? m[1] : null;"
                             " tile('system', b); }", search="?show=suggested")
@@ -3861,7 +3896,7 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         out = self.run_view(self.TILE + " R.before = pressed('system'); tile('system', 'working'); R.working = pressed('system');"
                             " tile('system', 'next'); R.next = pressed('system'); open('system'); R.closed = pressed('system');"
                             " open('system'); R.reopened = kids();")
-        boxes = ["merging", "review", "building", "working", "next", "blocked", "suggested", "advisory", "parked"]
+        boxes = ["merging", "review", "next", "building", "working", "blocked", "advisory", "suggested", "parked"]
         self.assertEqual(out["R"]["before"], [f"{b}:false" for b in boxes])
         self.assertEqual(out["R"]["working"], [f"{b}:{str(b == 'working').lower()}" for b in boxes])
         self.assertEqual(out["R"]["next"], [f"{b}:{str(b == 'next').lower()}" for b in boxes], "another tile switches")
@@ -3894,7 +3929,7 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         out = self.run_view(self.TILE + " tile('solo', 'review'); R.html = ELS.queue.html; R.kids = kids();",
                             answers={"/api/queue": [200, lanes]})
         self.assertRegex(out["R"]["html"], r'data-repo="~/repos/example/solo" data-tile="review" aria-pressed="true"[^>]*>'
-                                           r'<span class="pip caution" title="1 review:')
+                                           r'<span class="pip caution" title="1 · Review:')
         self.assertEqual(out["R"]["kids"], ["blocked"])
         css = (Path(__file__).resolve().parents[1] / "sd_dashboard/v2/static/today.css").read_text()
         self.assertIn('.queue .tile[aria-pressed="true"] .pip { box-shadow: 0 0 0 2px var(--color-ink); }', css)
@@ -3946,8 +3981,8 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
                             " R.adv = kids();", search="?show=suggested,open", answers=answers)
         _, attrs, _ = self.repo_detail(out["R"]["html"], "system")
         # Review's one is item 5, the fixture's prepared entry; the item adds one to next and nothing else.
-        self.assertEqual(attrs, ' aria-label="1 merging, 1 review, 0 building, 3 working, 3 next, 1 blocked,'
-                                ' 4 suggested, 0 advisory, parked off"')
+        self.assertEqual(attrs, ' aria-label="1 merging, 1 review, 3 next, 0 building, 3 working, 1 blocked,'
+                                ' 0 advisory, 4 suggested, parked off"')
         rows = [tr.split('"')[1] for tr in out["R"]["html"].split('<tr class="child" data-type=')[1:]
                 if f'>#{item} Once only</a>' in tr]
         self.assertEqual(rows, ["next"])
@@ -4007,7 +4042,7 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
                                  named: (None, "example/anvil", "you")})
         out = self.run_view("open('anvil'); R.html = ELS.queue.html; R.tally = ELS['queue-tally'].html;")
         extra, attrs, body = self.repo_detail(out["R"]["html"], "anvil")
-        self.assertEqual(attrs, ' aria-label="0 merging, 3 review, 0 building, 0 working, 0 next, 0 blocked, suggested off, advisory off, parked off"')
+        self.assertEqual(attrs, ' aria-label="0 merging, 3 review, 0 next, 0 building, 0 working, 0 blocked, advisory off, suggested off, parked off"')
         row = re.search(r'<tr class="child" data-type="blocked" data-pr="' + re.escape(named) + r'">(.*?)</tr>',
                         out["R"]["html"], re.S).group(1)
         self.assertIn(f'<a href="{named}" target="_blank" rel="noopener noreferrer">example/anvil#3 Pull 3</a>', row)

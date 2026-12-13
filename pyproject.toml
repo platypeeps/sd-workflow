@@ -44,6 +44,9 @@ select = ["E4", "E7", "E9", "F", "I", "B"]
 [tool.ruff.lint.per-file-ignores]
 # E701, E702: the suite puts short fixture steps on one line (142 sites at sd:3485); a style, no defect.
 "tests/sd_db/**" = ["E701", "E702"]
+# F402: its gate loops name each gate `held`, the land helper this module imports; it
+# shadowed the same module global before the split (sd:11310), and moved code keeps its bytes.
+"lib/sd_pack/sd_lane_run.py" = ["F402"]
 
 [tool.mypy]
 python_version = "3.13"

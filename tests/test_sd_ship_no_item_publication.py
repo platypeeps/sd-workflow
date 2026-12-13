@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 from sd_db import connect, create_build, create_item, initialise, upsert_repo
 from sd_db import ship as receipts
+from sd_db.testing.family import patch_family  # noqa: E402
 from sd_db.testing.remote import _git
 
 from tests import test_sd_ship as fixture
@@ -53,7 +54,7 @@ class NoItemPublication(unittest.TestCase):
         if hasattr(self, "review_id"):
             args += ["--review-id", self.review_id]
         with (contextlib.redirect_stdout(output),
-              patch.object(ship, "review_process", side_effect=AssertionError("reused review dispatched a provider")),
+              patch_family(ship, "review_process", side_effect=AssertionError("reused review dispatched a provider")),
               patch.object(receipts, "identity", side_effect=AssertionError("item lookup")),
               patch.object(receipts, "note_merge", side_effect=AssertionError("item completion"))):
             try:
