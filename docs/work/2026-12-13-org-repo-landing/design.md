@@ -49,30 +49,43 @@ In keep-head mode prepare does this, in order:
    `rebase_merge_commit`. GitHub's rebase drops its own edits.
 2. Refuse every commit, the tip too, that names no item or fails the
    commit convention (`refuse_landing_commit`).
-3. Refuse a tip whose trailer block lacks `Delivers: sd:N` (or
-   `Closes: sd:N` once sd:13137 lands) for each item the claim closes,
-   code `keep_head_trailers`. The next action asks for a new commit
-   that carries them. Prepare writes no commit.
+3. Refuse a tip whose trailer block lacks `Delivers: sd:N` for each
+   item the claim closes, code `keep_head_trailers`. Only `Delivers:`
+   counts here, not `Closes:`: `close_task`
+   (`source:lib/sd_pack/sd_ship_cli_close.py::close_task`) reads `Delivers:` after
+   GitHub lands the PR, so prepare accepts exactly what reconcile
+   accepts. The next action asks for a new commit that carries them.
+   Prepare writes no commit.
 4. Refuse a base whose required checks are strict, code
    `strict_checks_keep_head`. GitHub then needs the branch up to date,
    which only a push can give.
-5. Build the local merge tree: `git merge-tree --write-tree
-   origin/<base> head`, then `git commit-tree` with both parents,
-   dated by its parents as `join_train` does. A conflict refuses as
-   `merge_conflict`. This commit goes to no ref and no remote.
-6. Review `head` as today. Run the gate on the merge tree's commit.
-   Save `keep_head = {head, onto, merge}` on the receipt.
-7. Push only when the remote branch is missing (a first publish), as
-   a plain push with no lease. A remote at `head` pushes nothing. A
-   remote anywhere else refuses as `head_moved`.
+5. Replay the branch the way GitHub's rebase merge does: in a
+   disposable worktree at `origin/<base>`, cherry-pick each commit of
+   `origin/<base>..head` in order. A conflict at any commit refuses
+   as `rebase_conflict`, naming that commit. A clean endpoint merge
+   does not prove a clean replay (a value set A to B to C on the
+   branch, C on main), so the replay is the test. The replayed tip
+   goes to no ref and no remote; the worktree is removed.
+6. Review `head` as today. Run the gate on the replayed tip's tree.
+   Save `keep_head = {head, onto, replay_tree}` on the receipt.
+7. Push without force, and only forward:
+   - remote branch missing (first publish): plain push;
+   - remote at `head`: push nothing;
+   - remote an ancestor of `head` (a trailer or review commit the
+     builder added): plain fast-forward push, no lease. A push
+     dismisses any approval, so the PR needs approval of the new
+     head before merge, as any push does today;
+   - remote anywhere else (not an ancestor): refuse `head_moved`.
 
 Merge in keep-head mode:
 
 - `landing_message` reads the tip's own message; `prepared_tip` is
   not called, since no `rebase_tip` exists.
-- `merge_local_gate` builds the merge tree again on the fetched base
-  and gates it; it posts `sd/local-gate` on `head`, the PR head
-  GitHub checks. A receipt whose `onto` and tree match is reused.
+- `merge_local_gate` replays the branch again on the fetched base
+  (step 5) and gates that tree; it posts `sd/local-gate` on `head`,
+  the PR head GitHub checks. A receipt whose `onto` and
+  `replay_tree` match is reused. A replay conflict refuses as
+  `rebase_conflict` before the `PUT`.
 - The `PUT` uses `merge_method: rebase` at `sha: head`.
 
 Reconcile in keep-head mode:
@@ -105,7 +118,7 @@ any prepare. No answer queues the entry; merge asks again.
 
 - No change to repositories whose rebase policy allows force pushes:
   `rebase_branch` stays their path.
-- No catch-up on keep-head branches. The gate covers the merge with
+- No catch-up on keep-head branches. The gate covers the replay onto
   the base; GitHub's rebase lands the same tree when nothing moved.
 - No new command or flag. Keep-head is read from the rules each run.
 
@@ -117,11 +130,15 @@ any prepare. No answer queues the entry; merge asks again.
 | 1 rules read | none | head-branch rules unanswered | treat as banned; keep-head pushes nothing | test_keep_head_when_branch_rules_unread |
 | 2 merge-commit check | none | branch holds a merge commit | refuse rebase_merge_commit; branch unchanged | test_keep_head_refuses_a_merge_commit |
 | 3 trailer check | none | tip lacks Delivers for a closed item | refuse keep_head_trailers; builder adds a commit | test_keep_head_needs_the_tip_trailers |
+| 3 trailer check | none | tip has Closes but no Delivers | refuse keep_head_trailers before any push | test_keep_head_refuses_closes_without_delivers |
 | 4 strict check | none | base requires strict checks | refuse strict_checks_keep_head; nothing pushed | test_keep_head_refuses_strict_checks |
-| 5 merge tree | objects only, no ref | conflict with origin/base | refuse merge_conflict; no ref moved | test_keep_head_merge_tree_conflict |
-| 6 gate | receipt keep_head, gate result | gate fails or is killed | receipt holds no pass; next prepare reruns | test_keep_head_gates_the_merge_tree |
-| 6 gate | receipt keep_head | base moves after the gate | merge rebuilds the tree on the new base | test_keep_head_merge_regates_a_moved_base |
-| 7 push | remote branch (first publish only) | remote at another head | refuse head_moved; nothing pushed | test_keep_head_refuses_a_moved_remote |
+| 5 replay | disposable worktree, no ref | a commit conflicts in replay, endpoint merge clean | refuse rebase_conflict naming the commit; worktree removed | test_keep_head_replay_conflict_with_clean_merge |
+| 5 replay | disposable worktree | crash mid-replay | worktree left under the lane temp root; next prepare removes it | test_keep_head_replay_leftover_removed |
+| 6 gate | receipt keep_head, gate result | gate fails or is killed | receipt holds no pass; next prepare reruns | test_keep_head_gates_the_replayed_tree |
+| 6 gate | receipt keep_head | base moves after the gate | merge replays and gates on the new base | test_keep_head_merge_regates_a_moved_base |
+| 7 push | remote branch (first publish) | push refused | nothing moved; rerun prepare | test_keep_head_first_publish |
+| 7 push | remote branch fast-forward | builder added a trailer commit | plain push, approval of the new head needed | test_keep_head_fast_forwards_a_trailer_commit |
+| 7 push | none | remote not an ancestor of head | refuse head_moved; nothing pushed | test_keep_head_refuses_a_moved_remote |
 | 7 push | none | remote already at head | no push; PR opens or binds | test_keep_head_pushes_nothing |
 | 8 merge PUT | GitHub base | lost answer after merge | reconcile reads the PR once (today) | test_keep_head_merge_lost_answer |
 | 9 reconcile | item row | base moved between gate and PUT | hold base_advanced_at_merge | test_keep_head_hold_when_base_moved |
@@ -131,21 +148,22 @@ any prepare. No answer queues the entry; merge asks again.
 Each test lives in `tests/test_sd_ship.py`. Each must fail on main
 before its fix. The row 7 test is the item's check: on a rebase-only
 base with force pushes banned, prepare leaves the remote branch head
-unchanged and the gate ran on the merge tree.
+unchanged and the gate ran on the replayed tree.
 
 ## Slices
 
 1. This page (sd:13039, associate-only).
 2. Bundle 3463: sd:13137 and sd:13125.
 3. sd:13039 build: keep-head in prepare, merge and reconcile, with
-   the failure-table tests. It waits on slice 2 for `Closes:` delivery
-   and the picked method.
+   the failure-table tests. It waits on slice 2 for the picked
+   method; keep-head delivery reads `Delivers:` only.
 
 ## Acceptance criteria
 
 - [ ] On a fixture repo with linear history, rebase only, force
       pushes banned and a branch behind main, prepare leaves the
-      remote branch head unchanged and the gate ran on the merge tree.
+      remote branch head unchanged and the gate ran on the replayed
+      tree.
       Fails on main: prepare force-pushes a rewritten tip.
 - [ ] Each failure-table row has its named test, and each failed
       before its fix.
@@ -154,9 +172,9 @@ unchanged and the gate ran on the merge tree.
 ## Risks
 
 - GitHub's rebase lands commits whose tree can differ from the local
-  merge tree when the base moves after the gate. Reconcile holds that
+  replay when the base moves after the gate. Reconcile holds that
   case; the race is the same as a squash today.
-- The gate pass is tied to the merge tree's commit and its `onto`. The
+- The gate pass is tied to the replayed tree and its `onto`. The
   status goes on `head`, so a reader of `sd/local-gate` sees a pass
   for a tree that is not `head`'s own. The receipt names both.
 - A tip carrying `Delivers:` before review means the builder writes
