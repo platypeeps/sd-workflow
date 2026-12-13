@@ -86,6 +86,15 @@ class OperationsCLI(unittest.TestCase):
         self.connect.assert_called_once_with(sd_db, write=False)
         self.connection.close.assert_called_once()
 
+    def test_builds_list_names_a_members_bundle_lead(self):
+        """sd:13775: a bundle of four listed as four `running` lines read as four builders; a member names its lead."""
+        self.service.inventory.return_value = {"jobs": [], "builds": [
+            {"id": 8, "status": "running", "role": "author", "title": "Lead", "parent": None},
+            {"id": 9, "status": "running", "role": "author", "title": "Member", "parent": 8}]}
+        code, output = self.call("builds", "list")
+        self.assertEqual((code, output.splitlines()),
+                         (0, ["#8  running  author  Lead", "#9  running  author  in #8  Member"]))
+
     def test_explicit_revision_is_preserved_for_backend_stale_check(self):
         self.service.retry_job.side_effect = sd_db.SdDbError("state changed")
         with self.assertRaisesRegex(cli.WorkRefusal, "state changed"):
