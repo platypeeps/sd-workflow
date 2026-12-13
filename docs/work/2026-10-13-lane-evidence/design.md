@@ -63,7 +63,7 @@ Shape:
 - `sd-ship lane enqueue --item A --item B --item C` stores `closes: [B, C]` on the entry; the runner calls
   `sd-ship prepare --item A --item B --item C`. Prepare's first `--item` is the claim; the rest are its closing set.
 - Prepare checks each item (`source:lib/sd_pack/sd_ship_body.py::refuse_unclosable`): an item of this repository, and only
-  with `--deliver`. Enqueue makes the same check (`source:lib/sd_pack/sd_lane.py::check_item`).
+  with `--deliver`. Enqueue makes the same check (`source:lib/sd_pack/sd_lane_checks.py::check_item`).
 - Prepare stores `closing = {"head": <head>, "items": [...]}`, prints "this merge closes sd:A, sd:B, sd:C" and
   returns the list as `closes`. A delivering title that names other ids gets one warning line.
 - **Every reader takes the stored set**: `squash_body`, `hold_at_merge`, `deliver_closes`, `close_items` and
