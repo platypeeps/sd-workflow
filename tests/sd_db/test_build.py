@@ -5343,6 +5343,29 @@ class OpenPullBundle(Case):
                                                   side_effect=lambda repo, branch, base: changed.get(branch)):
                 self.assertEqual(list(build.lane_holds(self.db, self.rows(touching))), [900] if holds else [])
 
+    def test_a_breaker_held_entry_of_a_build_run_holds_no_split_build(self):
+        """The class pass of the split: a build's own enqueue leaves its runner run at `enqueued` while its entry
+        is live, and that run listed the branch apart from the entry. A breaker-held entry's run holds nothing
+        either; an operator's hold of it still does."""
+        self.observed("closed")
+        touching = create_item(self.db, kind="task", title="Split part", repo=A, status="ready",
+                               body={"text": "Files: lib/sd_pack/sd_lane.py:12."})
+        build.queue(self.db, [self.item()], who="operator")
+        enqueued = self.claim()
+        with self.db:
+            self.db.execute("UPDATE runner_run SET step = 'enqueued', branch = 'build/sd-1' WHERE id = ?",
+                            (enqueued["id"],))
+        changed = {self.HEAD: {"lib/sd_pack/sd_lane.py"}, "build/sd-1": {"lib/sd_pack/sd_lane.py"}}
+        breaker = {"round": 6, "held": "held by the lane circuit breaker at round 6"}
+        for name, fields, holds in (("breaker", {"held": True, "breaker": breaker}, False),
+                                    ("operator", {"held": True}, True)):
+            with self.subTest(name), self.db:
+                self.db.execute("DELETE FROM state WHERE key LIKE 'lane:%'")
+            self.lane("pending", **fields)
+            with self.subTest(name), patch_family(build, "changed_paths",
+                                                  side_effect=lambda repo, branch, base: changed.get(branch)):
+                self.assertEqual(list(build.lane_holds(self.db, self.rows(touching))), [900] if holds else [])
+
     def test_only_a_files_or_check_section_cites_a_path_the_lane_holds_by(self):
         """sd:13585: a P1 hotfix waited 4 days because its body cited a historical failure line in prose,
         and another item waited on an example commit file. Only a `Files:` or `Check:` section names what an
