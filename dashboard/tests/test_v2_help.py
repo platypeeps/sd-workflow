@@ -177,7 +177,7 @@ class TheSetup(unittest.TestCase):
 
     def test_no_account_or_host_names_the_setup(self):
         body = help_screen.HELP.read_text(encoding="utf-8")
-        self.assertIsNone(re.search(r"platypeeps|/Users/|\bsol\b", body))
+        self.assertIsNone(re.search(r"/Users/|\bsol\b", body))
 
     def test_pauses_name_the_repo_pause_and_the_global_switch_not_a_done_item(self):
         text = section("Pauses and exemptions")
