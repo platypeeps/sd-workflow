@@ -87,6 +87,7 @@ from .build_base import _block as _block
 from .build_base import _free as _free
 from .build_base import _hand_back as _hand_back
 from .build_base import _held as _held
+from .build_base import _holding as _holding
 from .build_base import _inside as _inside
 from .build_base import _kept_host as _kept_host
 from .build_base import _lead_age as _lead_age
@@ -250,6 +251,7 @@ from .build_queue import split_left as split_left
 from .build_queue import waits_on_operator as waits_on_operator
 from .build_reap import DOUBTS as DOUBTS
 from .build_reap import GONE as GONE
+from .build_reap import HELD as HELD
 from .build_reap import UNSURE as UNSURE
 from .build_reap import Probe as Probe
 from .build_reap import _blocked as _blocked

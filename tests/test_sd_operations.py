@@ -130,8 +130,15 @@ class OperationsCLI(unittest.TestCase):
         queue = Mock(return_value=[{"id": 31, "item": 7, "status": "queued"}, {"id": 32, "item": 9, "status": "queued"}])
         builds = types.ModuleType("sd_db.build")
         builds.queue_again = queue
-        with patch.dict(sys.modules, {"sd_db.build": builds}), patch.object(sd_db, "build", builds, create=True):
+        # sd:13404: the press settles the ended runs that hold its items first, as a tick would.
+        runs = types.ModuleType("sd_db.build_run")
+        order: list[str] = []
+        runs.settle_pressed = Mock(side_effect=lambda *args, **kwargs: order.append("settle"))
+        queue.side_effect = lambda *args, **kwargs: order.append("queue") or queue.return_value
+        with patch.dict(sys.modules, {"sd_db.build": builds, "sd_db.build_run": runs}), \
+                patch.object(sd_db, "build", builds, create=True), patch.object(sd_db, "build_run", runs, create=True):
             code, output = self.call("builds", "build", "sd:7", "9")
+            self.assertEqual((runs.settle_pressed.call_args.args[1:], order), (([7, 9],), ["settle", "queue"]))
             self.call("builds", "build", "7", "--finding", "check the parser")
             self.assertEqual(queue.call_args.kwargs, {"who": "operator", "finding": "check the parser",
                                                       "expected_branch": None})
