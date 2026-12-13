@@ -457,6 +457,22 @@ def settled_lead(record: dict) -> dict:
     return record
 
 
+def research_lens(root: pathlib.Path, base: str | None, head: str = "HEAD") -> str | None:
+    """The lens the review declaration names, when it stands for this branch's review (sd:13401), else None.
+
+    Every path the branch changes from its fork from `origin/<base>` to `head` must be research prose
+    (`sd_lib.lens_covers`); a declaration or a git that does not read is no lens: the code review runs.
+    """
+    try:
+        declared = sd_lib.repo_declaration(root, "review")
+    except Exception:  # noqa: BLE001 - unknown is the code review
+        return None
+    lens = declared.get("lens") if isinstance(declared, dict) else None
+    fork = sd_lib.git_output(["merge-base", head, f"refs/remotes/origin/{base}"], root) if lens and base else None
+    changed = sd_lib.git_output(["diff", "--name-only", "--no-renames", fork, head], root) if fork else None
+    return lens if changed and sd_lib.lens_covers(declared, lens, changed.splitlines()) else None
+
+
 def lead_review(connection: Any, root: pathlib.Path, repository: str, branch: str, head: str, base: str,
                 binding: dict | None, *, hot: bool = False) -> tuple[dict | None, str]:
     """sd:5988. The passing `sd-review --scope branch` pass recorded for `branch` that covers `head`, and why.
@@ -499,6 +515,9 @@ def lead_review(connection: Any, root: pathlib.Path, repository: str, branch: st
         return None, f"git could not compare {reviewed[:12]} with origin/{base}"
     if record.get("base") != fork:
         return None, f"it reviewed from {str(record.get('base'))[:12]}, not the fork from origin/{base}"
+    if record.get("lens") is not None and research_lens(root, base, head) != record["lens"]:
+        return None, (f"its {record['lens']} lens pass stands only for research prose in a repository whose "
+                      "review declaration names that lens")
     if reviewed == head:
         return record, f"the {record['status']} pass of {head[:12]} covers it"
     # Its rulings judged that tree alone (sd:10919): main's merge may add the caller one said was missing,
@@ -1296,7 +1315,8 @@ class SharedReview:
         """The request digest `--explain` gives now for the last pass; None when it cannot be rebuilt."""
         last = passes[-1]
         argv = sd_review_request.review_argv(self.runtime.bin_dir, self.database,
-                                             SimpleNamespace(provider=last.get("requested_provider")), last.get("base"))
+                                             SimpleNamespace(provider=last.get("requested_provider")), last.get("base"),
+                                             lens=research_lens(self.root, self.state.get("base")))
         wanted = request.get("verify") or request.get("resume")
         through = request.get("rebutted_through")
         if type(through) is int:  # the receipts the pass read, not those recorded since (pack sd:9973)
@@ -1709,7 +1729,8 @@ class SharedReview:
         full = whole or (moved and not fix_only) or caught_up is not None
         prior = self.dispatch_prior(passes, prior, full, additional)
         base = self.verified_pass(passes, additional)["head"] if passes and not (retry or full) else None
-        argv = sd_review_request.review_argv(self.runtime.bin_dir, self.database, self.args, base, gate_check=self.gate_check_base())
+        argv = sd_review_request.review_argv(self.runtime.bin_dir, self.database, self.args, base, gate_check=self.gate_check_base(),
+                                             lens=research_lens(self.root, self.state.get("base")))
         requested = getattr(self.args, "provider", None)
         passes.append({"head": head, "started_at": self.runtime.clock(), "base": base, "retry": retry,
                        "requested_provider": requested, "process": reviewer_process(),

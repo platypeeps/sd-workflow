@@ -231,7 +231,7 @@ DEFAULT_POLICY: dict[str, Any] = {
     "severity_floor": "high", "copilot_review": {"automatic_deep": None},
 }
 
-POLICY_KEYS = frozenset(DEFAULT_POLICY) | {"$schema"}
+POLICY_KEYS = frozenset(DEFAULT_POLICY) | {"$schema", "lens"}  # `lens`: a research repo's (sd:13401)
 
 #: Keys this file used to carry, and what to do instead. Criterion 6 moves every
 #: provider name out of repository policy and into the registry, so a repository
@@ -311,6 +311,7 @@ def validate_policy(value: object, source: str) -> dict[str, Any]:
         f"{source}: large_change_lines must be a non-negative integer",
     )
 
+    _require(policy.get("lens") in (None, *sd_lib.REVIEW_LENSES), f"{source}: lens must be one of {', '.join(sd_lib.REVIEW_LENSES)}")
     floor = policy["severity_floor"]
     _require(isinstance(floor, str) and floor in BLOCKING_ORDER, f"{source}: severity_floor must be one of {', '.join(SEVERITIES)}")
 
@@ -2539,9 +2540,11 @@ def metered_bills(
     return lines, faults
 
 
-def covers_from(subject: Subject, args: argparse.Namespace, previous: dict[str, Any] | None, binding: Any) -> str | None:
-    """The base a passing run stands for (pack sd:9769): a full branch pass its own; a verify pass its prior's, under one binding."""
-    if binding is not None and subject.scope == "branch" and not any(getattr(args, name, None) for name in UNRECORDED_OPTIONS[2:]):  # an unread binding is none
+def covers_from(subject: Subject, args: argparse.Namespace, previous: dict[str, Any] | None, binding: Any, policy: Any = None) -> str | None:
+    """The base a passing run stands for (pack sd:9769): a full branch pass its own; a verify pass its prior's, under one binding.
+    A lens pass stands for a prose branch where the review declaration names its lens (`sd_lib.lens_covers`, sd:13401)."""
+    lensed = sd_lib.lens_covers(policy, getattr(args, "lens", None), subject.paths)
+    if binding is not None and subject.scope == "branch" and not any(getattr(args, name, None) for name in UNRECORDED_OPTIONS[2:] if not (lensed and name == "lens")):  # an unread binding is none
         if not getattr(args, "base", None):
             return subject.base
         chained = (previous or {}).get("covers_from") if sd_lib.same_review_binding((previous or {}).get("binding"), binding) and not (previous or {}).get("lens") else None  # no chain through a lens pass (sd:13072)
@@ -2792,7 +2795,7 @@ def review(
               "candidates": [{"name": provider.name, "recipient": str(sd_registry.recipient(provider))}
                              for provider in chosen]}
     timing["execution_seconds"] = SETUP_TIMEOUT_SECONDS + timing["slot_seconds"] + timing["check_seconds"] + phase * len(chosen)
-    cover = covers_from(subject, args, previous, binding := sd_lib.lead_review_binding(root))
+    cover = covers_from(subject, args, previous, binding := sd_lib.lead_review_binding(root), policy)
     branch_plan = plan
     if verify and cover:  # the pass stands for the whole branch, so Copilot routes it, not the delta (sd:9769)
         whole = resolve_subject(root, "branch", base=cover)
@@ -3431,6 +3434,14 @@ def _blockers(result: dict[str, Any]) -> dict[str, Any]:
     return {"findings" if result.get("status") == "blocking" else "held": rows}  # `held` always: no list reads as unknown
 
 
+def _recordable_options(args: argparse.Namespace, result: dict[str, Any]) -> tuple[tuple[str, ...], bool]:
+    """The `UNRECORDED_OPTIONS` this pass may carry and still be recorded, and whether it is a lens pass that
+    stands for a declared research repo's prose (`covers_from`, sd:13401)."""
+    verified = ("base", "verify_report") if getattr(args, "verify_report", None) and getattr(args, "base", None) else ()
+    lensed = bool(getattr(args, "lens", None) and result.get("covers_from"))
+    return verified + (("lens",) if lensed else ()), lensed
+
+
 def record_lead_review(root: pathlib.Path, args: argparse.Namespace, result: dict[str, Any],
                        env: Mapping[str, str]) -> None:
     """Record a plain `--scope branch` review of HEAD, so lane prepare can skip its own (sd:5988).
@@ -3440,14 +3451,14 @@ def record_lead_review(root: pathlib.Path, args: argparse.Namespace, result: dic
     A record that cannot be written is said on stderr; the exit code stands.
     """
     status = result.get("status")
-    verified = bool(getattr(args, "verify_report", None) and getattr(args, "base", None))
-    if args.scope == "branch" and getattr(args, "lens", None) and status in ("clean", "advisory"):
+    verified, lensed = _recordable_options(args, result)
+    if args.scope == "branch" and getattr(args, "lens", None) and status in ("clean", "advisory") and not lensed:
         # sd:13072: a lens reads the change as an argument, so no reader of the lead record may take it as a code review.
         print(f"sd-review: the {args.lens} lens pass is not recorded for lane prepare, which reviews the branch "
               "as code; run a plain `sd-review --scope branch` before enqueue for the pass the lane reuses",
               file=sys.stderr)
     if (args.scope != "branch" or status not in ("clean", "advisory", "blocking") or any(
-            getattr(args, name, None) for name in UNRECORDED_OPTIONS if not (verified and name in ("base", "verify_report")))):
+            getattr(args, name, None) for name in UNRECORDED_OPTIONS if name not in verified)):
         return
     try:
         head = result["subject"]["head"]
@@ -3457,13 +3468,14 @@ def record_lead_review(root: pathlib.Path, args: argparse.Namespace, result: dic
         library = imported.module
         if reason := unrecorded_reason(result, head, current, branch, imported, binding):
             raise Refusal(reason)
-        base = recorded_base(root, result, head, verified)
+        base = recorded_base(root, result, head, "verify_report" in verified)
         copilot = (result.get("remote_reviews") or {}).get("copilot") or {}
         with contextlib.closing(library.connect(args.database or library.default_path(env.get("HOME")))) as connection:
             library.record_state(connection, "checkpoint", key=sd_lib.lead_review_key(f"{owner}/{name}", branch), body={
                 "repository": f"{owner}/{name}", "branch": branch, "head": head, "base": base,
                 "status": status, "binding": result["binding"], "reviewed_by": result.get("reviewed_by", []),
-                "challenge": bool(args.challenge), "copilot_automatic": copilot.get("automatic"), "rebuttals": result.get("rebuttals"), **_blockers(result)})  # sd:13110
+                "challenge": bool(args.challenge), "copilot_automatic": copilot.get("automatic"), "rebuttals": result.get("rebuttals"), **_blockers(result),  # sd:13110
+                **({"lens": args.lens} if lensed else {})})
     except Exception as error:  # any failure: the review stands, and the lane reviews in full
         print(f"sd-review: the {status} pass was not recorded for lane prepare: {type(error).__name__}: {error}",
               file=sys.stderr)

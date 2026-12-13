@@ -4791,6 +4791,32 @@ def reader_prompt(prompt: str, reader: str | None) -> str:
     return prompt + READER_PROMPTS.get(reader or "", "")
 
 
+#: File names and top folders a lens never stands for (sd:13401, note #123040 on sd:13072): agent-steering files,
+#: skills, specs and designs keep the code review in a research repository too. Matched lower-cased.
+LENS_KEPT_NAMES = ("agents.md", "claude.md", "gemini.md", "skill.md", "design.md")
+LENS_KEPT_TOPS = (".claude", ".codex", ".agents", ".github", "skills")
+
+
+def lens_covers(declared: Any, lens: str | None, paths: Any) -> bool:
+    """Whether a `lens` pass stands for the review of the changed `paths` (sd:13401).
+
+    Only where the repository's review declaration names that lens (`{"lens": ...}`), and only when every path
+    is research prose: a `.md` file, relative, outside `docs/spec/` and `LENS_KEPT_TOPS`, and none of
+    `LENS_KEPT_NAMES`. No path, a git-quoted or control-character name, or anything else: the code review.
+    """
+    if not (isinstance(lens, str) and lens in REVIEW_LENSES and isinstance(declared, dict)
+            and declared.get("lens") == lens and isinstance(paths, (list, tuple)) and paths):
+        return False
+    for path in paths:
+        if not isinstance(path, str) or any(ord(char) < 32 or char in '"\\' for char in path):
+            return False
+        parts = path.lower().split("/")
+        if (not parts[-1].endswith(".md") or parts[-1] in LENS_KEPT_NAMES or parts[0] in LENS_KEPT_TOPS
+                or parts[:2] == ["docs", "spec"] or any(part in ("", ".", "..") for part in parts)):
+            return False
+    return True
+
+
 def review_lens(name: str | None) -> str:
     """The text a named lens appends to a review prompt; empty without one."""
     return f"\n\n{REVIEW_LENSES[name]}" if name else ""

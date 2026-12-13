@@ -8322,6 +8322,70 @@ roles:
         self.assertEqual(result["review_skipped"], "lead-review", said.getvalue())
         self.assertFalse(calls.exists(), "a reader was called for a head the lead's plain pass covers")
 
+    def test_a_declared_research_repo_records_a_prose_lens_pass_and_the_lane_reuses_it(self):
+        """sd:13401: a repository whose review declaration names the research-brief lens records a lens pass of
+        a prose-only branch, and lane prepare reuses it as the lead's review."""
+        calls = self.tiered_branch({"briefs/brief.md": "A claim.\n"},
+                                   policy='{"docs_skip": [], "lens": "research-brief"}')
+        said = self.lens_review()
+        self.assertEqual((self.lead_record() or {}).get("lens"), "research-brief", said)
+        calls.unlink()
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            result = self.prepare()
+        self.assertEqual(result.get("review_skipped"), "lead-review", said.getvalue())
+        self.assertFalse(calls.exists(), "a reader was called for a head the lead's lens pass covers")
+
+    def test_a_declared_research_repo_s_lens_pass_never_stands_for_a_steering_or_code_file(self):
+        """sd:13401: an agent-steering or executable file in the branch keeps the code review, declared or not."""
+        calls = self.tiered_branch({"briefs/brief.md": "A claim.\n", "AGENTS.md": "Do this.\n"},
+                                   policy='{"docs_skip": [], "lens": "research-brief"}')
+        said = self.lens_review()
+        self.assertIsNone(self.lead_record(), "a lens pass of a steering file was recorded")
+        self.assertIn("sd-review: the research-brief lens pass is not recorded for lane prepare", said)
+        calls.unlink()
+        self.assert_full_review(calls, "none recorded for tiered")
+
+    def lane_lenses(self, files: dict[str, str], policy: str) -> set:
+        """The `--lens` each sd-review run lane prepare starts names, None for none (sd:13401)."""
+        module = sys.modules["sd_ship_review"]
+        self.tiered_branch(files, policy=policy)
+        seen: list[list[str]] = []
+        real = module.sd_review_request.review_argv
+        with patch.object(module.sd_review_request, "review_argv",
+                          side_effect=lambda *a, **k: seen.append(real(*a, **k)) or seen[-1]), \
+                contextlib.redirect_stderr(io.StringIO()):
+            self.prepare()
+        self.assertTrue(seen, "prepare ran no review")
+        return {argv[argv.index("--lens") + 1] if "--lens" in argv else None for argv in seen}
+
+    def test_lane_prepare_in_a_declared_research_repo_reviews_a_prose_branch_through_the_lens(self):
+        """sd:13401: prepare's own review of a prose branch in a declared research repo runs the lens."""
+        self.assertEqual(self.lane_lenses({"briefs/brief.md": "A claim.\n"},
+                                          '{"docs_skip": [], "lens": "research-brief"}'), {"research-brief"})
+
+    def test_lane_prepare_reviews_a_code_file_in_a_research_repo_as_code(self):
+        """sd:13401: a branch with a code file in a declared research repo gets the plain code review."""
+        self.assertEqual(self.lane_lenses({"briefs/brief.md": "A claim.\n", "src.py": "value = 2\n"},
+                                          '{"docs_skip": [], "lens": "research-brief"}'), {None})
+
+    def test_lane_prepare_reviews_prose_as_code_where_no_lens_is_declared(self):
+        """sd:13401: an undeclared repo's prose branch keeps the plain review."""
+        self.assertEqual(self.lane_lenses({"briefs/brief.md": "A claim.\n"}, '{"docs_skip": []}'), {None})
+
+    def test_a_lens_stands_for_research_prose_alone(self):
+        """sd:13401, the rule of note #123040 on sd:13072: a declared lens covers markdown prose only."""
+        lib, declared = sys.modules["sd_ship_review"].sd_lib, {"lens": "research-brief"}
+        self.assertTrue(lib.lens_covers(declared, "research-brief", ["briefs/a.md", "README.md", "docs/x/notes.md"]))
+        for paths in ([], ["a.py"], ["AGENTS.md"], ["sub/agents.MD"], ["CLAUDE.md"], [".claude/rules/r.md"],
+                      ["skills/s/SKILL.md"], ["docs/work/x/design.md"], ["docs/spec/a.md"], [".github/a.md"],
+                      ["../a.md"], ["a/./b.md"], ["a\nb.md"], ['"q\\303.md"'], ["a.md", "Makefile"], ["bin/run.md.sh"]):
+            with self.subTest(paths=paths):
+                self.assertFalse(lib.lens_covers(declared, "research-brief", paths))
+        for held, lens in (({}, "research-brief"), (None, "research-brief"), ({"lens": "other"}, "other"),
+                           (declared, None), ({"lens": ["research-brief"]}, "research-brief")):
+            with self.subTest(held=held, lens=lens):
+                self.assertFalse(lib.lens_covers(held, lens, ["a.md"]))
+
     def test_a_lens_pass_covers_no_branch_and_no_chain_passes_through_one(self):
         """Review of sd:13072: `covers_from` names no base for a lens pass, so a plain verify round after a
         lensed report chains to nothing and is not recorded as a review of the whole branch."""
