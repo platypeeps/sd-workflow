@@ -1325,3 +1325,52 @@ class TheRerunRunsAtTheReviewedHead(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ReviewKindSwitch(unittest.TestCase):
+    """Review of build/sd-3728 at dc9ec1cb2: a lane pass that switched review kind, plain to a lens or back, ran
+    full with `--resume-report` but carried no full-branch marker, so the history read it as a fix verification
+    and refused its clean report: the branch could never land. The pass is marked, and the history accepts it."""
+
+    context = provider_tests.ProviderSelection.context
+
+    def switched(self, before, after, history=None):
+        first, _process = self.context(report_changes={"lens": before})
+        first.history = history or first.history
+        with unittest.mock.patch("sd_ship_review.research_lens", return_value=before):
+            first.review(HEAD)
+        fixed = "c" * 40
+        second, process = self.context(state=first.state, head=fixed, report_changes={"lens": after})
+        second.history = history or second.history
+        with unittest.mock.patch("sd_ship_review.research_lens", return_value=after), \
+                unittest.mock.patch("sd_ship_review.is_ancestor", return_value=True):
+            second.review(fixed)
+        argv = process.call_args_list[-1].args[1]
+        return second, argv
+
+    def test_a_pass_that_switches_to_the_lens_is_a_full_branch_review_the_history_accepts(self):
+        review, argv = self.switched(None, "research-brief")
+        self.assertIn("--resume-report", argv)
+        self.assertNotIn("--base", argv)
+        self.assertEqual(review.state["passes"][-1]["review_kind_switch"]["to"], "research-brief")
+        self.assertEqual(review.state["passes"][-1]["report"]["status"], "clean")
+
+    def test_a_pass_that_switches_back_to_the_plain_review_is_accepted_too(self):
+        review, argv = self.switched("research-brief", None)
+        self.assertIn("--resume-report", argv)
+        self.assertEqual(review.state["passes"][-1]["review_kind_switch"]["from"], "research-brief")
+        self.assertEqual(review.state["passes"][-1]["report"]["status"], "clean")
+
+    def test_a_no_item_review_that_switches_kind_is_accepted_both_ways(self):
+        no_item = importlib.import_module("sd_ship_no_item").NoItemHistory
+        for before, after in ((None, "research-brief"), ("research-brief", None)):
+            with self.subTest(before=before, after=after):
+                review, argv = self.switched(before, after, no_item())
+                self.assertIn("--resume-report", argv)
+                self.assertIn("review_kind_switch", review.state["passes"][-1])
+                self.assertEqual(review.state["passes"][-1]["report"]["status"], "clean")
+
+    def test_one_kind_still_verifies_the_fix(self):
+        review, argv = self.switched("research-brief", "research-brief")
+        self.assertIn("--verify-report", argv)
+        self.assertNotIn("review_kind_switch", review.state["passes"][-1])

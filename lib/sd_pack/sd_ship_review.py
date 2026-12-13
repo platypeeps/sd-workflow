@@ -1617,11 +1617,26 @@ class SharedReview:
                 and completed_depth(prior) and passes[-1].get("head") != head
                 and self.tools_only_change() is not None)
 
+    def mark_full(self, passes: list[dict], caught_up: dict | None, switched: bool, additional: bool,
+                  lens: str | None) -> None:
+        """Mark the reserved last pass full for the history: a catch-up merge (sd:2023), or a switch of review kind
+        that `switches_kind` found (review of build/sd-3728 at dc9ec1cb2)."""
+        if caught_up is not None:
+            passes[-1]["catch_up"] = caught_up
+        if switched:
+            verified = self.verified_pass(passes[:-1], additional).get("report")
+            passes[-1]["review_kind_switch"] = {
+                "head": passes[-1]["head"], "recorded_at": self.runtime.clock(), "to": lens,
+                "from": verified.get("lens") if isinstance(verified, dict) else None}
+
     @classmethod
-    def switches_kind(cls, passes: list[dict], additional: bool, lens: str | None) -> bool:
+    def switches_kind(cls, passes: list[dict], additional: bool, lens: str | None, retry: bool = False) -> bool:
         """Round 5 of build/sd-3728: whether this pass reviews as another kind, plain or a lens, than the pass it
         would verify. A fix range then reads only the delta through a reading the branch never had, so the pass
-        is full, resuming every earlier finding (`dispatch_prior`). A pass whose report names no kind is plain."""
+        is full, resuming every earlier finding (`dispatch_prior`). A pass whose report names no kind is plain.
+        A retry resumes its own pass, of that pass's kind, so it switches nothing."""
+        if retry:
+            return False
         report = cls.verified_pass(passes, additional).get("report") if passes else None
         return bool(passes) and (report.get("lens") if isinstance(report, dict) else None) != lens
 
@@ -1774,8 +1789,10 @@ class SharedReview:
         # pass, the fix delta is verified under the new tools instead.
         moved, caught_up, fix_only = self.dispatch_scope(passes, prior, head, whole, retry, additional)
         lens = research_lens(self.root, self.state.get("base"))
-        full = (whole or (moved and not fix_only) or caught_up is not None
-                or self.switches_kind(passes, additional, lens))
+        # A retry resumes its own pass's kind; any other switch of kind is a full pass, marked so the history
+        # checks it as one (`review_kind_switch`, review of build/sd-3728 at dc9ec1cb2).
+        switched = self.switches_kind(passes, additional, lens, retry)
+        full = whole or (moved and not fix_only) or caught_up is not None or switched
         prior = self.dispatch_prior(passes, prior, full, additional)
         base = self.verified_pass(passes, additional)["head"] if passes and not (retry or full) else None
         argv = sd_review_request.review_argv(self.runtime.bin_dir, self.database, self.args, base, gate_check=self.gate_check_base(),
@@ -1787,8 +1804,7 @@ class SharedReview:
                        "closing": list(self.co_delivered())})
         if request:
             passes[-1]["additional_review_request"] = request
-        if caught_up is not None:
-            passes[-1]["catch_up"] = caught_up
+        self.mark_full(passes, caught_up, switched, additional, lens)
         if moved:
             # `review_binding_change` marks a full-branch pass (`full_branch_coverage`); a fix verification is not one.
             passes[-1]["review_binding_fix" if fix_only else "review_binding_change"] = {
