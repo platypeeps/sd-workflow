@@ -235,8 +235,7 @@ def _issue_people(connection) -> dict:
     from urllib.parse import urlsplit
 
     out: dict = {}
-    for row in connection.execute("SELECT tracker, repo, url, number, author, assignee FROM shadow"
-                                  " WHERE tracker IN ('github', 'jira') ORDER BY id"):
+    for row in reads.issue_shadows(connection):
         if row["tracker"] == "github":
             if not isinstance(row["repo"], str) or not isinstance(row["number"], int):
                 continue
