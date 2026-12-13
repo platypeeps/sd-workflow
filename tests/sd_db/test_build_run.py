@@ -7632,6 +7632,26 @@ class Tick(Case):
         self.assertEqual(len(self.tick()["claimed"]), 1, "the next tick takes the next")
         self.assertEqual(self.tick(load=50.0)["claimed"], [], "a load above the cap starts none")
 
+    def test_pressed_builds_start_within_the_machine_and_repo_caps(self):
+        """sd:13775: five presses in each of three repositories, a bundle of one each, start at most
+        `sd.repo_cap` (2) in a repository and `sd.machine_cap` (4) on the machine, however many ticks run."""
+        repos = [str(self.repo)]
+        for name in ("second", "third"):
+            other = support.repository(self.root / name, bare=self.root / f"{name}.git")
+            upsert_repo(self.db, str(other), remote=f"https://github.com/fixture/{name}.git", managed=1)
+            repos.append(str(other))
+        for repo in repos:
+            for _ in range(5):  # one `sd builds build N` each
+                build.queue(self.db, [create_item(self.db, kind="task", title="Pressed", repo=repo,
+                                                  status="ready")], who="operator")
+        with (patch_family(build, "bundle_max", return_value=1), patch_family(build, "bundle_max_low", return_value=1),
+              patch_family(build, "machine_cap", return_value=4), patch_family(build, "repo_cap", return_value=2)):
+            started = [ident for _ in range(10) for ident in self.tick()["claimed"]]
+        per_repo = self.db.execute("SELECT repo, COUNT(*) FROM runner_lease WHERE released_at IS NULL "
+                                   "GROUP BY repo").fetchall()
+        self.assertEqual(len(started), 4, "the machine cap")
+        self.assertLessEqual(max(count for _, count in per_repo), 2, "the repository cap")
+
     def test_an_unread_load_says_why(self):
         """Pack sd:7933, failure table Claim, load unread: no claim, and the tick names the unread input."""
         build.queue(self.db, [create_item(self.db, kind="task", title="Built", repo=str(self.repo),

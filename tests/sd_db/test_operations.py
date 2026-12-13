@@ -637,6 +637,12 @@ class Operations(unittest.TestCase):
         self.assertFalse(off_lane(self.db, loose))
         self.assertFalse(off_lane(self.db, item + 999))
 
+    def test_build_state_names_a_members_bundle_lead(self):
+        """sd:13775: `sd builds list` shows a member under its lead, so the state carries `parent`."""
+        lead = create_build(self.db, role="author", status="running")
+        member = create_build(self.db, role="author", status="running", parent=lead)
+        self.assertEqual((build_state(self.db, lead)["parent"], build_state(self.db, member)["parent"]), (None, lead))
+
     def test_build_cancel_is_queued_only_atomic_and_does_not_complete_item(self):
         item = capture_task(self.db, title="Task", who="operator")["item"]["id"]
         aid = create_build(self.db, role="author", status="queued", item=item)
