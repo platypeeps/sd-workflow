@@ -31,6 +31,8 @@ import unittest
 import unittest.mock
 from pathlib import Path
 
+from sd_db.testing.family import patch_family_multiple
+
 from tests.clean_env import clean_environment
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -2548,7 +2550,7 @@ class HookTriggerTests(unittest.TestCase):
         # DOCS is empty, so nothing is converted: an empty module stands in
         # for python-markdown, which the kit re-executes to find.
         with unittest.mock.patch.dict(os.environ, dict(clean, **env), clear=True), \
-                unittest.mock.patch.multiple(
+                patch_family_multiple(  # sd_research_publish is split by verb (sd:11310)
                     publish, trust_conf=spy, register_root=register,
                     ignore_dashboard=unittest.mock.Mock(return_value=""),
                     enqueue=unittest.mock.Mock(return_value=[]),
