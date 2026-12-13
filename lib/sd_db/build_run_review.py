@@ -667,12 +667,13 @@ class ReviewSteps:
             return f" (evidence, a JSON string{cut}: {json.dumps(text[:EVIDENCE_MAX], ensure_ascii=False)})"
         return "\n".join(f"{at}. {self.summary([row], None)[2:]}{evidence(row)}" for at, row in enumerate(blockers, 1))
 
-    def read_rulings(self, count: int) -> tuple[dict[int, tuple[str, str]], str]:
+    def read_rulings(self, count: int, capped: bool = False) -> tuple[dict[int, tuple[str, str]], str]:
         """The rulings file as {blocker number: (ruling, reason)} and what did not read, "" for nothing.
 
         External input: a row counts only as an object with an int `blocker` in 1..count, a known `ruling` and a
         `reason` that is text; the reason is folded to one line and cut. Two rulings for one blocker rule
-        neither: no order says which the builder meant."""
+        neither: no order says which the builder meant. `capped`: the round copies a round-cap answer, which
+        has no `ask` (round 2 of pack sd:13825), so an `ask` row does not read."""
         try:
             rows = json.loads(self.rulings.read_text(encoding="utf-8"))
         except OSError:
@@ -687,7 +688,8 @@ class ReviewSteps:
             number, ruling, reason = (row.get(key) for key in ("blocker", "ruling", "reason")) if isinstance(
                 row, dict) else (None, None, None)
             reason = " ".join(reason.split())[:REASON_MAX] if isinstance(reason, str) else ""
-            if type(number) is not int or not 1 <= number <= count or ruling not in RULINGS or not reason:
+            if (type(number) is not int or not 1 <= number <= count or ruling not in RULINGS or not reason
+                    or capped and ruling == "ask"):
                 bad += 1
             elif number in found or number in twice:
                 twice.add(number)
@@ -722,7 +724,8 @@ class ReviewSteps:
             return self.finish("blocked", f"the ruling round wrote no rulings file at {head[:12]}, so its "
                                           f"blockers stand unruled: {' '.join(self.summary(self.round_blockers()).split())}")
         blockers = self.round_blockers()
-        found, unread = self.read_rulings(len(blockers))
+        # A round-cap answer rules every blocker (round 2 of pack sd:13825): an `ask` there is no copy of it.
+        found, unread = self.read_rulings(len(blockers), (self.fresh()["review_round"] or 0) == 0)
         if not blockers:  # a ruling round follows a blocking round: none that read is a round file lost
             unread = "the round's blockers did not read"
         if unread:

@@ -18,6 +18,7 @@ from .build_run_base import (
     ADJUDICATE,
     BLOCKER_CLASSES,
     BRIEF,
+    CAP_ASKED,
     CAP_RULING,
     CHECKLIST_DAYS,
     CHECKLIST_TOP,
@@ -387,9 +388,12 @@ class BuildSteps:
                             if line.strip() and not line.startswith("Option:")) if question else ""
             return f" (question: {text})" if text else ""
 
-        # The lead's answer to the round cap's question is this run's ruling round (pack sd:13825), briefed as one
-        # below and applied by `ruled`, never as a ruling the builder carries out on its own.
+        # The lead's answer to a round cap's question is a ruling round (pack sd:13825), briefed as one below and
+        # applied by `ruled`, never a ruling the builder carries out on its own: not before it, not after it.
         cap = self.cap_ruling()
+        capped = {row["id"] for row in self.db.execute(
+            f"SELECT id FROM note WHERE item IN ({', '.join('?' for _ in items)}) AND kind = 'question' "
+            f"AND body LIKE 'Build run %: {CAP_ASKED}%'", items)}
         # An older park's blockers, with their class pass, are a fix round the cap stopped: the lead's ruling on
         # the newest round's blockers replaces them (round 1 review of pack sd:13825).
         reviewed = "" if cap else reviewed
@@ -397,7 +401,8 @@ class BuildSteps:
                           for note in standing_rulings(self.db.execute(
                               f"SELECT id, item, body, timestamp FROM note WHERE item IN "
                               f"({', '.join('?' for _ in items)}) AND kind = 'decision' ORDER BY id",
-                              items).fetchall()) if inside(note) and not (cap and note["id"] == cap["id"]))
+                              items).fetchall()) if inside(note) and not (
+                              (answer := needs_sweep.RULING.match(note["body"])) and int(answer[1]) in capped))
         if not sent and not reviewed and not ruled and not cap:
             return ""
         # Only an earlier run of this branch left commits; a first run with a standing ruling has none (lane

@@ -80,7 +80,10 @@ class FixSteps:
         together, as the review-round rule counts them and `untabled_rounds` does (`reads.review_costs`, pack
         sd:13825); sd:13543's last rounds were the lane's. This run's round counts: `count_round` wrote it first."""
         from . import reads  # noqa: PLC0415 - `reads` imports the build family
-        members = [self.lead, *self.others]
+        # Only the members this run delivers (round 2 review): a member the builder skipped leaves the bundle at
+        # this block (`finish`), so its rounds, the lane's on an earlier branch too, must not park the rest.
+        skipped = set(self.skipped())
+        members = [item for item in [self.lead, *self.others] if item not in skipped]
         costs = reads.review_costs(self.db, members)
         counted = {item: costs[item]["blocking"] + costs[item]["lane_blocking"] for item in members if item in costs}
         return {item: count for item, count in counted.items() if count > ITEM_ROUNDS}
@@ -94,8 +97,8 @@ class FixSteps:
         does not read as `REVIEW_PARKED`: a Retry must not send the reviewer's class pass against the ruling."""
         counted = ", ".join(f"sd:{item} {count}" for item, count in sorted(capped.items()))
         head = (f"Build run {self.ident}: {CAP_ASKED}{ITEM_ROUNDS} blocking review rounds per item "
-                f"({counted}), so no fix round runs. Rule each open blocker fix, file or reject in a decision "
-                f"note that answers this question, then Retry:")
+                f"({counted}), so no fix round runs. Rule every blocker below by number, FIX, FILE or REJECT "
+                f"(`FIX 1; REJECT 2, <reason>`), in a decision note that answers this question, then Retry:")
         options = "\nOption: Fix each blocker in the next build (Recommended)\nOption: Reject each blocker and deliver"
         room = build.FINDING_MAX - len(head) - len(options) - 80
         lines: list[str] = []

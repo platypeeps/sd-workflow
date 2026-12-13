@@ -250,15 +250,14 @@ your report: each blocker, its ruling and reason, and the test of each fix.
 # the fixes, FILE filed as an item.
 CAP_RULING = """
 These blockers stopped the last run past the item's round cap (pack sd:13825), and the lead ruled them
-in note #{answer}, the answer to question #{question}. This is a ruling round: copy the lead's ruling
-for each blocker, and add no ruling of your own.
+in note #{answer}, the answer to question #{question}. The ruling is complete: it rules every blocker
+fix, file or reject. This is a ruling round: copy the lead's ruling for each blocker, and add none.
 - fix: fix it fail-first as a new commit, its item's `Closes: sd:N` trailer on it.
 - reject or file: add no commit; the supervisor rebuts it at your last commit, and files each file.
-- ask: a blocker the lead's ruling does not name; leave it as it is, and the build asks again.
 Record nothing yourself: run no `sd` command for a ruling. Write the rulings as a JSON list to `{rulings}`,
 the one more file outside the worktree you may write, one object per blocker, every blocker ruled, the
 lead's reason as each reason:
-{{"blocker": <its number>, "ruling": "fix" | "reject" | "file" | "ask", "reason": "<one line>"}}
+{{"blocker": <its number>, "ruling": "fix" | "reject" | "file", "reason": "<one line>"}}
 
 The lead's ruling:
 {ruling}

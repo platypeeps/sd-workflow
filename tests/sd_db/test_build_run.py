@@ -41,6 +41,7 @@ from sd_db import (
     draft,
     follow,
     hub,
+    needs_sweep,
     operations,
     paths,
     reads,
@@ -6488,7 +6489,7 @@ class ItemCap(Case):
         self.assertIn("past the cap of 3 blocking review rounds per item", detail)
         self.assertEqual(build.parked_finding(detail), "", "a Retry sends no class pass against the ruling")
         [question] = self.questions()
-        self.assertIn("Rule each open blocker fix, file or reject", question["body"])
+        self.assertIn("Rule every blocker below by number, FIX, FILE or REJECT", question["body"])
         self.assertIn("\n1. work.txt:1 a blocker", question["body"])
         self.assertIn("\nOption: Fix each blocker in the next build (Recommended)", question["body"])
 
@@ -6634,6 +6635,88 @@ class ItemCap(Case):
         self.plan(claude=["pass", "fix1"], sd_review=["blocking", "clean"])
         self.assertEqual(self.supervisor().run()["outcome"], "blocked")
         self.assertEqual(len(self.questions()), 1)
+
+    def test_a_skipped_members_lane_rounds_do_not_cap_the_bundle(self):
+        """Round 2 review: a member the builder skipped leaves the bundle at the block, yet its 4 blocking lane
+        passes on an earlier branch tripped the cap and parked the lead, whose own count was 1."""
+        self.press(2)
+        self.write_pr()
+        record_state(self.db, "checkpoint", key=f"ship:fixture/repo:old:{self.items[1]}", body={
+            "item": self.items[1], "passes": [{"head": "a" * 40, "report": {"status": "blocking"}}] * 4})
+        self.plan(claude=["skip", "fix1"], sd_review=["blocking", "clean"])
+        ended = self.supervisor().run()
+        self.assertEqual(len(self.calls("claude")), 2, "the lead's fix round runs")
+        self.assertEqual(ended.get("step"), "enqueued", ended)
+        self.assertEqual(self.questions(), [])
+
+    def test_an_incomplete_cap_answer_leaves_the_question_open(self):
+        """Round 2 review: an answer that rules only some blockers led the ruling round to `ask`; the follow-up
+        answer was never read, as `cap_answer` kept the first, so Retry looped. Now the CLI and Decisions
+        refuse it and the question stays open; one written another way does not stand: Retry refuses and
+        names the blockers left, and the whole follow-up is the one the next run carries out."""
+        self.capped_run("blocking2")
+        self.release()
+        [question] = self.questions()
+        with self.assertRaisesRegex(workflow.WorkflowError, r"leaves blocker\(s\) 2 unruled"):
+            workflow.add_item_note(self.db, self.items[0], kind="decision", who="operator",
+                                   body=f"Ruling on note #{question['id']}: FIX 1")
+        self.assertIsNone(self.db.execute("SELECT resolved_at FROM note WHERE id = ?", (question["id"],)).fetchone()[0])
+        add_note(self.db, self.items[0], "decision", f"Ruling on note #{question['id']}: FIX 1")
+        with self.assertRaisesRegex(build.BuildRefused, r"leaves blocker\(s\) 2 unruled"):
+            build.retry(self.db, self.bundle["build"], who="operator")
+        add_note(self.db, self.items[0], "decision", f"Ruling on note #{question['id']}: FIX 1; FILE 2, it predates")
+        build.retry(self.db, self.bundle["build"], who="operator")
+        self.claim_again()
+        prompt = build_run.BRIEF.format(**self.supervisor().brief())
+        self.assertIn("FIX 1; FILE 2, it predates", prompt)
+        self.assertNotIn("Ruling on note #%d: FIX 1\n" % question["id"], prompt)
+
+    def test_a_cap_ruling_round_takes_no_ask(self):
+        """Round 2 review: a cap answer is whole, so its ruling round offers no `ask`, and an `ask` row in its
+        file does not read: the run ends blocked with no per-member question (sd:13852)."""
+        self.answered("FIX 1 and 2", [{"blocker": 1, "ruling": "fix", "reason": "a failing input"},
+                                      {"blocker": 2, "ruling": "ask", "reason": "unsure"}])
+        prompt = build_run.BRIEF.format(**self.supervisor().brief())
+        self.assertIn("The ruling is complete", prompt)
+        self.assertNotIn('"ask"', prompt)
+        self.plan(claude=["rule_apart"], sd_review=["clean"])
+        ended = self.supervisor().run()
+        self.assertEqual(ended["outcome"], "blocked", ended)
+        self.assertIn("do not rule every blocker", self.latest()["detail"])
+        self.assertEqual(len(self.questions()), 1, "no ask question")
+
+    def test_an_applied_cap_ruling_is_no_standing_ruling_after(self):
+        """Round 2 review, the other reader of an answer: once its ruling round applied it, a later brief
+        listed the cap answer as a standing ruling for the builder to carry out again."""
+        self.answered("FIX 1; REJECT 2, the pin is checked in b.py:9", [
+            {"blocker": 1, "ruling": "fix", "reason": "a failing input"},
+            {"blocker": 2, "ruling": "reject", "reason": "the pin is checked in b.py:9"}])
+        self.plan(claude=["rule_apart"], sd_review=["clean"])
+        self.assertEqual(self.supervisor().run()["step"], "enqueued")
+        prompt = build_run.BRIEF.format(**self.supervisor().brief())
+        self.assertNotIn("REJECT 2, the pin", prompt)
+
+    def test_a_cap_answer_rules_each_blocker_once(self):
+        """The parser over extreme answers: an answer rules a blocker only once, by number or `each`."""
+        asked = ("Build run " + "a" * 32 + ": past the cap of 3 blocking review rounds per item (sd:1 4)\n"
+                 "1. a.py:1 one\n2. a.py:2 two\n3 more in the `Review round blockers:` note\nOption: x (Recommended)")
+        cases = {
+            "FIX 1, 2 and 3; REJECT 4 & 5": [],
+            "Fix each blocker in the next build (Recommended)": [],
+            "reject all": [],
+            "FIX 1; REJECT 1": [1, 2, 3, 4, 5],  # ruled two ways
+            "FIX blockers 1+2+3+4+5": [],
+            "": [1, 2, 3, 4, 5],
+            "FIX 0 and 99999999999999999999999": [1, 2, 3, 4, 5],
+            "fixes 1, files 2": [1, 2, 3, 4, 5],
+            "FIX \u0661": [1, 2, 3, 4, 5],  # a non-ASCII digit is no number
+            "FIX 1\nREJECT 2\nFILE 3 4 5": [4, 5],
+        }
+        for ruling, missing in cases.items():
+            with self.subTest(ruling):
+                self.assertEqual(needs_sweep.cap_unruled(asked, f"Ruling on note #9: {ruling}"), missing)
+        self.assertEqual(needs_sweep.cap_unruled("Which store?\nOption: a (Recommended)\nOption: b", ""), [])
+        self.assertEqual(needs_sweep.cap_unruled(asked.split("\n")[0], "FIX 1"), [], "no blocker lines")
 
     def test_a_blocking_round_after_the_ruling_asks_again(self):
         """Every blocking round past the cap goes to the lead: the run after a ruling starts no fix either."""

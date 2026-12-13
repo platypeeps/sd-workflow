@@ -257,13 +257,62 @@ RULING = re.compile(r"\ARuling on note #([0-9]+): ")
 UNDONE = re.compile(r"\A(?:Reversed ruling #([0-9]+)\b|Withdrawn: ruling #([0-9]+) on note #([0-9]+)(?:;|\Z))")
 
 
+#: A build run's round-cap question (`FixSteps.capped_end`, pack sd:13825): its numbered lines are the blockers,
+#: and an answer stands only once it rules each of them (`cap_unruled`).
+CAP_QUESTION = re.compile(r"\ABuild run [0-9a-f]{32}: past the cap of ")
+_CAP_EACH = re.compile(r"\b(fix|file|reject)\s+(?:each|every|all)\b", re.I)
+_CAP_NUMBERS = re.compile(r"\b(fix|file|reject)\s+(?:blockers?\s+)?([0-9]+(?:\s*(?:,|and|&|\+)\s*[0-9]+)*)", re.I)
+
+
+def cap_unruled(question: str, ruling: str) -> list[int]:
+    """The blocker numbers of round-cap `question` that `ruling` does not rule exactly once FIX, FILE or REJECT
+    (lead ruling, round 2 of pack sd:13825); [] for any other question. The blockers are its numbered lines and
+    the count its overflow line names. `fix each blocker` rules all of them, as the question's options say; a
+    number ruled two ways is unruled: no order says which the lead meant."""
+    if not CAP_QUESTION.match(question or ""):
+        return []
+    numbers = [int(found) for found in re.findall(r"^([0-9]+)\. ", question, re.M)]
+    more = re.search(r"^([0-9]+) more in the ", question, re.M)
+    count = max(numbers, default=0) + (int(more[1]) if more else 0)
+    text = RULING.sub("", ruling or "", count=1)
+    ruled: dict[int, set[str]] = {}
+    for word in _CAP_EACH.findall(text):
+        for number in range(1, count + 1):
+            ruled.setdefault(number, set()).add(word.lower())
+    for word, listed in _CAP_NUMBERS.findall(text):
+        for number in re.findall(r"[0-9]+", listed):
+            ruled.setdefault(int(number), set()).add(word.lower())
+    return [number for number in range(1, count + 1) if len(ruled.get(number, ())) != 1]
+
+
+def cap_waits(connection: sqlite3.Connection, question: int) -> str:
+    """Why round-cap `question` still waits though a ruling answers it: the blockers its newest ruling leaves
+    unruled, for a refusal to name; "" for another question or none."""
+    asked = connection.execute("SELECT item, body FROM note WHERE id = ?", (question,)).fetchone()
+    if asked is None or not CAP_QUESTION.match(asked["body"] or ""):
+        return ""
+    ruling = connection.execute("SELECT id, body FROM note WHERE item = ? AND kind = 'decision' AND id > ? AND "
+                                "body LIKE ? ORDER BY id DESC LIMIT 1",
+                                (asked["item"], question, f"Ruling on note #{question}: %")).fetchone()
+    missing = cap_unruled(asked["body"], ruling["body"]) if ruling else []
+    return (f"; its ruling #{ruling['id']} leaves blocker(s) {', '.join(map(str, missing))} unruled: rule every "
+            f"blocker FIX, FILE or REJECT" if missing else "")
+
+
 def standing_ruling(connection: sqlite3.Connection, question) -> int | None:
-    """The newest ruling on `question` that no later reversal or withdrawal took back, or None."""
+    """The newest ruling on `question` that no later reversal or withdrawal took back, or None. A round-cap
+    question's ruling that leaves a blocker unruled never stands (`cap_unruled`): the question still waits."""
+    keys = question.keys()
+    asked = question["body"] if "body" in keys else (connection.execute(
+        "SELECT body FROM note WHERE id = ?", (question["id"],)).fetchone() or {"body": ""})["body"]
+    capped = bool(CAP_QUESTION.match(asked or ""))
     standing = None
     for decision in connection.execute("SELECT id, body FROM note WHERE item = ? AND kind = 'decision' AND id > ?"
                                        " ORDER BY id", (question["item"], question["id"])).fetchall():
         body = decision["body"] or ""
         if (ruled := RULING.match(body)) and int(ruled[1]) == question["id"]:
+            if capped and cap_unruled(asked, body):
+                continue
             standing = decision["id"]
         elif ((undone := UNDONE.match(body)) and standing is not None and int(undone[1] or undone[2]) == standing
               and (undone[3] is None or int(undone[3]) == question["id"])):
