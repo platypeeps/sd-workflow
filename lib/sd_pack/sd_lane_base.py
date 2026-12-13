@@ -611,10 +611,20 @@ def trip_breaker(connection: Any, entry: dict[str, Any], round_: int) -> None:
 
 def breaker_holds(entry: dict[str, Any] | None) -> str | None:
     """The breaker's reason while it holds `entry` pending (`trip_breaker`), else None: a release ends it."""
-    if not entry or entry.get("status") != "pending" or not entry.get("held"):
+    require_sd_db()
+    from sd_db.reads import breaker_hold  # noqa: PLC0415
+    return breaker_hold(entry)
+
+
+def breaker_way_out(row: dict[str, Any]) -> str | None:
+    """What frees a breaker-held entry's branch and item for other work, for a refusal that would else say to
+    wait on it: it runs only once released (pack sd:13602)."""
+    if not breaker_holds(row):
         return None
-    breaker = entry.get("breaker")
-    return str(breaker.get("held")) if isinstance(breaker, dict) and breaker.get("held") else None
+    item = row.get("item")
+    return (f"nothing was queued; it is held by the lane circuit breaker, so it runs only once released: run "
+            f"`sd-ship lane release {item}` to run it, or `sd-ship lane cancel {item}` to free its branch and "
+            f"items for a split")
 
 
 def _members(row: dict[str, Any]) -> set[int]:
@@ -638,7 +648,8 @@ def refuse_live(entries: list[dict[str, Any]], item: int, branch: object, closes
         if row.get("status") not in ("pending", "running"):
             continue
         held = f"entry {row.get('id')} (sd:{row.get('item')}, enqueued {row.get('enqueued_at')})"
-        watch = f"nothing was queued; watch it with `sd-ship lane watch --item {row.get('item')}`"
+        watch = (breaker_way_out(row)
+                 or f"nothing was queued; watch it with `sd-ship lane watch --item {row.get('item')}`")
         if row.get("item") == item:
             raise LaneError(f"sd:{item} is already queued in this lane as {held}; {watch}")
         if branch and row.get("branch") == branch:

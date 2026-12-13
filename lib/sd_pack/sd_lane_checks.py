@@ -36,6 +36,7 @@ from sd_lane_base import (
     LaneError,
     Queue,
     add_entry,
+    breaker_holds,
     enqueue_order,
     entry_id,
     hub_database,
@@ -538,8 +539,11 @@ def refuse_stacked(worktree: pathlib.Path, branch: str, base: str, head: str, en
     for row in entries:
         if (row.get("status") in ("pending", "running") and row.get("branch") != branch
                 and row.get("expected_head") != head and row.get("expected_head") in commits):
+            # A breaker-held entry lands only once released: the way out names that step (pack sd:13602).
+            freed = f" It lands only once released: `sd-ship lane release {row.get('item')}`." \
+                if breaker_holds(row) else ""
             raise LaneError(f"{branch} is stacked on {row.get('branch')}, the open entry of sd:{row.get('item')}: "
-                            f"it holds {row.get('expected_head')}. Nothing was queued or pushed. Let that entry "
+                            f"it holds {row.get('expected_head')}. Nothing was queued or pushed.{freed} Let that entry "
                             f"land, then move {branch} with `git rebase --onto origin/{base} "
                             f"{row.get('expected_head')}` (a merge of origin/{base} can restore lines "
                             f"{branch} deleted) and enqueue again.", code=STACKED)

@@ -569,7 +569,8 @@ def _lane_branches(connection, repo: str, lanes: dict, listed: set) -> list[tupl
     for _first, entry in sorted(found.values(), key=lambda each: each[0]):
         branch_name = entry.get("branch")
         if (entry.get("status") in ("pending", "running") and isinstance(branch_name, str) and branch_name
-                and str(entry.get("repository") or "").lower() == name and branch_name not in listed):
+                and str(entry.get("repository") or "").lower() == name and branch_name not in listed
+                and not reads.breaker_hold(entry)):  # it runs only once released: a split builds (pack sd:13602)
             head = entry.get("expected_head")
             head = head if isinstance(head, str) and re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", head) else ""
             members = branches.get(branch_name, ("", []))[1]

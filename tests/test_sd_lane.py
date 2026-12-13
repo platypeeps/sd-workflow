@@ -1352,6 +1352,26 @@ class CircuitBreaker(Lane):
         self.assertEqual((entry.get("held"), entry.get("breaker"), sd_lane.breaker_holds(entry)), (True, None, None))
         self.assertTrue(sd_lane.still_runs(entry, None))
 
+    def test_a_held_entrys_branch_refuses_new_work_naming_the_way_out(self) -> None:
+        """Lead review of pack sd:13602: a split that reuses the held entry's branch was refused with a watch,
+        which ends at once on the hold. The refusal names the release and the cancel that free the branch,
+        and a cancel lets the split's entry in."""
+        self.fail_rounds(5, by_retry=True)
+        sd_lane.retry(self.repo, self.item, self.environ)
+        with self.assertRaises(sd_lane.LaneError) as caught:
+            sd_lane.enqueue_entry(self.feature, 99, "fix: split", self.body, self.environ, claim="deliver")
+        said = str(caught.exception)
+        self.assertIn("circuit breaker", said)
+        self.assertIn(f"sd-ship lane release {self.item}", said)
+        self.assertIn(f"sd-ship lane cancel {self.item}", said)
+        self.assertNotIn("lane watch", said)
+        with self.assertRaises(sd_lane.LaneError) as again:
+            sd_lane.retry(self.repo, self.item, self.environ)
+        self.assertIn(f"sd-ship lane release {self.item}", str(again.exception))
+        sd_lane.cancel(self.repo, self.item, self.environ)
+        added = sd_lane.enqueue_entry(self.feature, 99, "fix: split", self.body, self.environ, claim="deliver")
+        self.assertEqual((added["item"], added.get("held")), (99, None))
+
     def test_a_released_entry_runs_again_for_each_watch(self) -> None:
         """The release ends the hold: both watches wait on the released entry again, as on any pending one."""
         self.fail_rounds(5, by_retry=True)

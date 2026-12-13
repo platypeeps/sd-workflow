@@ -636,10 +636,8 @@ def lane_state(connection: sqlite3.Connection, item: int, since: str | None = No
         return None
     last = found[-1]
     held: dict[str, object] = {"delivery_pending": True} if last.get("delivery_pending") is True else {}  # pack sd:9923
-    breaker = last.get("breaker")
-    if last.get("status") == "pending" and last.get("held") and isinstance(breaker, dict) and breaker.get("held"):
-        # The lane circuit breaker holds it until the lead releases it: no end comes by waiting (pack sd:13602).
-        held["breaker"] = str(breaker["held"])
+    if breaker := reads.breaker_hold(last):  # held until the lead releases it: no end comes by waiting
+        held["breaker"] = breaker
     return {**{key: last.get(key) for key in ("id", "status", "reason", "merge_commit")}, **held}
 
 

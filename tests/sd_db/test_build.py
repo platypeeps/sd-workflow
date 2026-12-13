@@ -5228,9 +5228,9 @@ class OpenPullBundle(Case):
                             (f"contribution:github:{url or self.PULL}", build.clock(),
                              json.dumps({"observation": {"state": state, "observed_at": build.clock()}})))
 
-    def lane(self, status):
+    def lane(self, status, **fields):
         body = {"id": status, "item": self.pulled, "closes": [self.pulled], "status": status,
-                "branch": "build/sd-1", "repository": "example/repo", "expected_head": self.HEAD}
+                "branch": "build/sd-1", "repository": "example/repo", "expected_head": self.HEAD, **fields}
         with self.db:
             self.db.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
                             (f"lane:v1:example/repo:{status}", build.clock(), json.dumps(body)))
@@ -5323,6 +5323,25 @@ class OpenPullBundle(Case):
         shared = {"id": 901, "item": apart, "repo": A, "fields": json.dumps({"area": "lane"})}
         with patch_family(build, "changed_paths", return_value=set()):
             self.assertIn("it shares area lane", build.lane_holds(self.db, [shared]).get(901, ""))
+
+    def test_a_breaker_held_entry_holds_no_split_build(self):
+        """Lead review of pack sd:13602: the lane's circuit breaker holds an item's 6th entry until the lead
+        releases it or splits the item, so it runs nowhere. Its branch held the split's build, which cites a
+        file that branch changes, until that branch merged: never. An operator's hold, with no breaker, and a
+        released one still hold, as any live entry does."""
+        touching = create_item(self.db, kind="task", title="Split part", repo=A, status="ready",
+                               body={"text": "Files: lib/sd_pack/sd_lane.py:12."})
+        changed = {self.HEAD: {"lib/sd_pack/sd_lane.py"}}
+        breaker = {"round": 6, "held": "held by the lane circuit breaker at round 6"}
+        for name, fields, holds in (("breaker", {"held": True, "breaker": breaker}, False),
+                                    ("operator", {"held": True}, True),
+                                    ("released", {"held": False, "breaker": breaker}, True)):
+            with self.subTest(name), self.db:
+                self.db.execute("DELETE FROM state WHERE key LIKE 'lane:%'")
+            self.lane("pending", **fields)
+            with self.subTest(name), patch_family(build, "changed_paths",
+                                                  side_effect=lambda repo, branch, base: changed.get(branch)):
+                self.assertEqual(list(build.lane_holds(self.db, self.rows(touching))), [900] if holds else [])
 
     def test_only_a_files_or_check_section_cites_a_path_the_lane_holds_by(self):
         """sd:13585: a P1 hotfix waited 4 days because its body cited a historical failure line in prose,

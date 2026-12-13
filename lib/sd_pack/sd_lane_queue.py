@@ -37,6 +37,7 @@ from sd_lane_base import (
     Queue,
     _key_range,
     add_entry,
+    breaker_way_out,
     enqueue_order,
     entry_id,
     hub_database,
@@ -886,7 +887,8 @@ def retry(root: pathlib.Path, item: int, environ: dict[str, str], *, manual: boo
     queue = queue_for(root, environ)
     last = on_hub(queue, newest_at_expected_head, write=False)
     if last.get("status") in ("pending", "running"):
-        raise LaneError(f"sd:{item} is already queued in this lane")
+        way_out = breaker_way_out(last)  # it waits on the lead, not the runner (pack sd:13602)
+        raise LaneError(f"sd:{item} is already queued in this lane" + (f"; {way_out}" if way_out else ""))
     cancelled = last.get("status") == "cancelled"
     if not cancelled and last.get("status") not in BLOCKED:
         raise LaneError(f"sd:{item}'s last entry is {last.get('status')}; retry takes a failed, skipped, "
