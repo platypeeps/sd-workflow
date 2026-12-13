@@ -61,18 +61,25 @@ In keep-head mode prepare does this, in order:
      trailer for an item the claim dropped, and a trailer with no
      hold, from landing in a parent;
    - the tip carries `Delivers: sd:N` for each item the claim closes
-     and for no other. `Closes:` does not count: `close_task`
+     and for no other, and no `Closes:` at all: `close_task`
      (`source:lib/sd_pack/sd_ship_cli_close.py::close_task`) reads
-     `Delivers:`, so prepare accepts what reconcile accepts;
+     `Delivers:`, while `_closed_by` reads both, so a tip `Closes:`
+     could deliver an item outside the claim;
    - the tip carries `Reviewed-base: <origin/base> ~N`, N the number
      of commits in the range, the form `held_at_merge`
      (`source:lib/sd_pack/sd_lib.py::held_at_merge`) reads after a
      rebase merge. Every Git reader then sees the hold, not only the
      receipt.
-   The next action names each missing or stale trailer and asks for
-   a new tip commit; a range already published with a closing
-   trailer on an earlier commit needs a fresh branch. Prepare writes
-   no commit.
+   The tip that carries these trailers is the landing commit. The
+   next action names each missing or stale trailer. While no
+   published commit carries a closing trailer, the builder adds a
+   landing commit and prepare pushes it forward (step 7). Once a
+   landing commit is published, any later change (a review fix, a
+   moved base) needs a fresh branch: the commits below the landing
+   commit, then a new landing commit, published under a new branch
+   name and PR; the old PR closes unmerged. Appending above a
+   published landing commit would put its `Delivers:` below the tip,
+   which this step refuses. Prepare writes no commit.
 4. Refuse strict required checks only when `head` is behind
    `origin/<base>` (the behind check `merge` already runs), code
    `strict_checks_keep_head`. A head that contains the base needs no
@@ -89,10 +96,12 @@ In keep-head mode prepare does this, in order:
 7. Push without force, and only forward:
    - remote branch missing (first publish): plain push;
    - remote at `head`: push nothing;
-   - remote an ancestor of `head` (a trailer or review commit the
-     builder added): plain fast-forward push, no lease. A push
-     dismisses any approval, so the PR needs approval of the new
-     head before merge, as any push does today;
+   - remote an ancestor of `head` and no remote commit carries a
+     closing trailer (the builder added the landing commit): plain
+     fast-forward push, no lease. A push dismisses any approval, so
+     the PR needs approval of the new head before merge, as any push
+     does today. A remote that already holds a landing commit cannot
+     reach here: step 3 refuses the range first;
    - remote anywhere else (not an ancestor): refuse `head_moved`.
 
 Merge in keep-head mode:
@@ -102,9 +111,9 @@ Merge in keep-head mode:
 - Refuse the merge when the fetched `origin/<base>` is not the tip's
   `Reviewed-base:` sha, code `keep_head_base_moved`, before any
   `PUT`. The gated proof no longer matches the base, and keep-head
-  cannot rewrite the tip's trailer. Recovery: a new tip commit with
-  the current `Reviewed-base:`, then prepare again (replay, gate,
-  forward push, fresh approval).
+  cannot rewrite the tip's trailer. Recovery: a fresh branch (step
+  3) whose new landing commit names the current base, then prepare
+  (replay, gate, first publish, approval).
 - `merge_local_gate` reuses a receipt whose `onto` and `replay_tree`
   match; otherwise it replays (step 5) and gates. It posts
   `sd/local-gate` on `head`, the PR head GitHub checks. A replay
@@ -157,13 +166,16 @@ any prepare. No answer queues the entry; merge asks again.
 | 3 trailer check | none | tip has Closes but no Delivers | refuse keep_head_trailers before any push | test_keep_head_refuses_closes_without_delivers |
 | 3 trailer check | none | earlier commit carries a closing trailer (dropped item, or no hold) | refuse keep_head_trailers naming the commit; fresh branch if published | test_keep_head_refuses_a_closing_trailer_below_the_tip |
 | 3 trailer check | none | tip Delivers an item the claim does not close | refuse keep_head_trailers | test_keep_head_refuses_delivers_outside_the_claim |
+| 3 trailer check | none | tip carries Closes for any item | refuse keep_head_trailers | test_keep_head_refuses_a_tip_closes |
+| 3 trailer check | none | commit added above a published landing commit | refuse keep_head_trailers; fresh branch | test_keep_head_refuses_a_commit_above_a_published_landing_commit |
 | 3 trailer check | none | tip lacks Reviewed-base or names the wrong base or N | refuse keep_head_trailers | test_keep_head_needs_reviewed_base |
 | 4 strict check | none | strict checks and head behind base | refuse strict_checks_keep_head; nothing pushed | test_keep_head_refuses_strict_checks_when_behind |
 | 4 strict check | none | strict checks, head contains base | goes on | test_keep_head_strict_checks_up_to_date_goes_on |
 | 5 replay | disposable worktree, no ref | a commit conflicts in replay, endpoint merge clean | refuse rebase_conflict naming the commit; worktree removed | test_keep_head_replay_conflict_with_clean_merge |
 | 5 replay | disposable worktree | crash mid-replay | worktree left under the lane temp root; next prepare removes it | test_keep_head_replay_leftover_removed |
 | 6 gate | receipt keep_head, gate result | gate fails or is killed | receipt holds no pass; next prepare reruns | test_keep_head_gates_the_replayed_tree |
-| 8 merge check | none | base moved past the tip's Reviewed-base | refuse keep_head_base_moved before the PUT; new tip commit | test_keep_head_merge_refuses_a_moved_base |
+| 8 merge check | none | base moved past the tip's Reviewed-base | refuse keep_head_base_moved before the PUT; fresh branch | test_keep_head_merge_refuses_a_moved_base |
+| 8 merge check | new branch and PR, old PR closed | recovery after a moved base | fresh branch prepares clean and lands | test_keep_head_fresh_branch_after_a_moved_base_lands |
 | 7 push | remote branch (first publish) | push refused | nothing moved; rerun prepare | test_keep_head_first_publish |
 | 7 push | remote branch fast-forward | builder added a trailer commit | plain push, approval of the new head needed | test_keep_head_fast_forwards_a_trailer_commit |
 | 7 push | none | remote not an ancestor of head | refuse head_moved; nothing pushed | test_keep_head_refuses_a_moved_remote |
