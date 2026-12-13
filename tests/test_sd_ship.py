@@ -8335,6 +8335,19 @@ roles:
         self.assertEqual(result.get("review_skipped"), "lead-review", said.getvalue())
         self.assertFalse(calls.exists(), "a reader was called for a head the lead's lens pass covers")
 
+    def test_a_plain_lead_pass_never_stands_for_a_declared_lens_review(self):
+        """Round 5 of build/sd-3728 (sd:13401), class: a receipt of one review kind that another kind's branch
+        reuses. A plain lead pass of a prose branch in a repository that declares the research-brief lens
+        cleared the lane, and no reader read the prose through the lens. The receipt's kind must match the
+        branch's review: the lane reviews it, through the lens."""
+        calls = self.tiered_branch({"briefs/brief.md": "A claim.\n"},
+                                   policy='{"docs_skip": [], "lens": "research-brief"}')
+        self.assertEqual(self.lead_review()["status"], "clean")
+        self.assertNotIn("lens", self.lead_record() or {"lens": "unrecorded"})
+        calls.unlink()
+        self.assert_full_review(calls, "it is a plain pass, and this branch's review is the declared "
+                                       "research-brief lens")
+
     def test_a_declared_research_repo_s_lens_pass_never_stands_for_a_steering_or_code_file(self):
         """sd:13401: an agent-steering or executable file in the branch keeps the code review, declared or not."""
         calls = self.tiered_branch({"briefs/brief.md": "A claim.\n", "AGENTS.md": "Do this.\n"},

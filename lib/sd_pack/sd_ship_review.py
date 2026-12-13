@@ -476,12 +476,38 @@ def research_lens(root: pathlib.Path, base: str | None, head: str = "HEAD") -> s
     `never_skip`. The names are listed unquoted (`-z`), as `review_tier` lists them, so the two rules judge one
     list (round 3 of build/sd-3728). A policy or a git that does not read is no lens: the code review runs.
     """
+    return branch_lens(root, base, head)[1]
+
+
+def branch_lens(root: pathlib.Path, base: str | None, head: str = "HEAD") -> tuple[bool, str | None]:
+    """`(known, lens)`: `research_lens`, and whether it read. A declared lens whose branch diff did not list is
+    unknown, so no receipt of either kind stands for it (review of build/sd-3728, round 5)."""
     lens, policy, route = declared_lens(root)
-    fork = sd_lib.git_output(["merge-base", head, f"refs/remotes/origin/{base}"], root) if lens and base else None
+    if not lens:
+        return True, None
+    fork = sd_lib.git_output(["merge-base", head, f"refs/remotes/origin/{base}"], root) if base else None
     changed = sd_lib.git_output(["diff", "--name-only", "--no-renames", "-z", fork, head], root) if fork else None
-    paths = sorted(set(filter(None, (changed or "").split("\0"))))
-    return lens if (sd_lib.lens_covers(policy, lens, paths)
-                    and route._first_match(paths, policy.get("never_skip")) is None) else None
+    if changed is None:
+        return False, None
+    paths = sorted(set(filter(None, changed.split("\0"))))
+    return True, (lens if (sd_lib.lens_covers(policy, lens, paths)
+                           and route._first_match(paths, policy.get("never_skip")) is None) else None)
+
+
+def other_review_kind(root: pathlib.Path, base: str, head: str, lens: Any) -> str | None:
+    """Why a receipt of review kind `lens` (None, a plain pass) does not stand for `head`, or None when it does.
+
+    Round 5 of build/sd-3728: the kind must be the review the branch asks for, both ways: a lens pass stands only
+    for the prose its declared lens covers, and a plain pass never for a branch that lens reads. A branch git
+    cannot list is unknown, and no kind stands for it."""
+    known, wanted = branch_lens(root, base, head)
+    if not known:
+        return "git could not list the branch to tell which review it asks for"
+    if lens == wanted:
+        return None
+    return (f"its {lens} lens pass stands only for research prose in a repository whose review declaration "
+            "names that lens" if lens is not None else
+            f"it is a plain pass, and this branch's review is the declared {wanted} lens")
 
 
 def lead_review(connection: Any, root: pathlib.Path, repository: str, branch: str, head: str, base: str,
@@ -526,9 +552,8 @@ def lead_review(connection: Any, root: pathlib.Path, repository: str, branch: st
         return None, f"git could not compare {reviewed[:12]} with origin/{base}"
     if record.get("base") != fork:
         return None, f"it reviewed from {str(record.get('base'))[:12]}, not the fork from origin/{base}"
-    if record.get("lens") is not None and research_lens(root, base, head) != record["lens"]:
-        return None, (f"its {record['lens']} lens pass stands only for research prose in a repository whose "
-                      "review declaration names that lens")
+    if other := other_review_kind(root, base, head, record.get("lens")):
+        return None, other
     if reviewed == head:
         return record, f"the {record['status']} pass of {head[:12]} covers it"
     # Its rulings judged that tree alone (sd:10919): main's merge may add the caller one said was missing,
