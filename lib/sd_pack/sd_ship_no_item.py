@@ -20,7 +20,7 @@ from datetime import datetime, timezone
 import sd_lib
 import sd_ship_dispositions
 from sd_ship_history import (
-    AUTOMATIC_CODE_REVIEW_PASSES,
+    UNREQUESTED_PASSES,
     ItemHistory,
     digest,
     full_branch_coverage,
@@ -623,7 +623,7 @@ class NoItemHistory(ItemHistory):
         """
         imported = len(state.get("historical_passes") or [])
         passes = self.native(state)
-        start = 0 if imported else AUTOMATIC_CODE_REVIEW_PASSES
+        start = 0 if imported else UNREQUESTED_PASSES  # a receipt kept from the earlier cap (pack sd:13602)
         for index, entry in enumerate(passes):
             request = entry.get("additional_review_request")
             # A request below `start` is not required, and is still read: a

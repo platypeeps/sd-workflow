@@ -129,17 +129,39 @@ class SharedCompatibilityTests(unittest.TestCase):
         # A request is required only past the automatic cap, so the prefix it
         # binds is the whole automatic run. The digest is literal: a changed
         # derivation, or a changed cap, cannot validate this stored request.
-        automatic = [{"head": chr(ord("a") + index) * 40, "report": report} for index in range(CAP)]
-        extra = chr(ord("a") + CAP) * 40
-        request = {"head": extra, "reason": "explicit continuation", "allowed_passes": 1,
-                   "prior_history_digest": "568aba84953c369768e8e41cc7432c5a2dc160a3f27c4c5fa5976a910fadd211"}
-        state = {"passes": [*automatic, {"head": extra, "additional_review_request": request}]}
-        ItemHistory().validate_requests(state)
-        self.assertEqual(ItemHistory().aggregate(state, before_last=True),
-                         ItemHistory().aggregate({"passes": automatic}))
-        request["prior_history_digest"] = "0" * 64
-        with self.assertRaises(ship.Refusal):
+        # 15 is the cap before pack sd:13602: a receipt it wrote still reads.
+        for count, prefix in ((CAP, "59d1ab6ef69d04fc55b4d16ba65813e3bd4a2efb9d0430d1a0116b1e32a34543"),
+                              (15, "568aba84953c369768e8e41cc7432c5a2dc160a3f27c4c5fa5976a910fadd211")):
+            automatic = [{"head": chr(ord("a") + index) * 40, "report": report} for index in range(count)]
+            extra = chr(ord("a") + count) * 40
+            request = {"head": extra, "reason": "explicit continuation", "allowed_passes": 1,
+                       "prior_history_digest": prefix}
+            state = {"passes": [*automatic, {"head": extra, "additional_review_request": request}]}
             ItemHistory().validate_requests(state)
+            self.assertEqual(ItemHistory().aggregate(state, before_last=True),
+                             ItemHistory().aggregate({"passes": automatic}))
+            request["prior_history_digest"] = "0" * 64
+            with self.assertRaises(ship.Refusal):
+                ItemHistory().validate_requests(state)
+
+    def test_automatic_passes_stop_at_eight_and_an_older_receipt_still_reads(self):
+        """pack sd:13602 (ruling #125202): the automatic cap went from 15 to 8.
+
+        A receipt written under 15 holds unrequested passes past 8. They still
+        validate in both modes, so an item mid-review is not refused; a pass
+        past 15 with no request is refused as before.
+        """
+        self.assertEqual(ship_history.AUTOMATIC_CODE_REVIEW_PASSES, 8)
+        no_item = importlib.import_module("sd_ship_no_item")
+        report = {"status": "blocking", "requested_reviews": 1, "completed_reviews": 1, "findings": []}
+        older = {"passes": [{"head": chr(ord("a") + index) * 40, "report": report} for index in range(15)]}
+        for history in (ItemHistory(), no_item.NoItemHistory()):
+            with self.subTest(history=type(history).__name__):
+                history.validate_requests(older)
+                self.assertEqual(history.spent(older), 15)
+                beyond = {"passes": [*older["passes"], {"head": "p" * 40, "report": report}]}
+                with self.assertRaises(ship.Refusal):
+                    history.validate_requests(beyond)
 
     def test_shared_constructor_never_resolves_item_or_publication_client(self):
         from sd_db import ship as store

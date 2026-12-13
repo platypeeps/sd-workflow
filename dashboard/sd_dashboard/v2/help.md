@@ -119,6 +119,8 @@ Resolve the one that holds it on the Reports page; `--resolve-actions` closes ev
 - Data loss or a leaked secret always blocks.
 - From an item's 2nd blocking round, `lane enqueue` refuses `no_failure_table` for a body with no failure table.
 - Past round 3 the lead rules each blocker FIX, REJECT or FILE, with a decision note. A build counts an item's blocking rounds over all its runs and lane passes: past 3 it runs no fix round, asks that question, and Retry waits for the answer.
+- From an item's 6th lane entry, the lane's circuit breaker adds each new entry held, with a note on the item, and `lane watch --item` ends on it. Split the item, or run `sd-ship lane release N` to run that one entry.
+- `sd-ship` runs at most 8 automatic review passes on a branch; a 9th needs `--additional-review-for`.
 - An advisory gets a one-line note, a filed item (`--ref advisory:<date>:<slug>`), or the Sunday advisory sweep. The Queue on [Today](/today) has a Show advisories toggle.
 
 ## Load and capacity
