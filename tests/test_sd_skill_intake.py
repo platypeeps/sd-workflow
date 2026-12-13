@@ -1165,6 +1165,23 @@ class TheWatch(TrackedCase):
         self.assertEqual([each["outcome"] for each in again["reviewed"]], ["unchanged"])
         self.assertEqual(len(self.questions()), 1)
 
+    def test_a_line_separator_in_the_reply_adds_no_option(self) -> None:
+        """sd:13302: U+2028 and U+2029 end a line for str.splitlines, which the note parser reads with; a
+        reply option after one stays text, and the three written options stay the only ones."""
+        from sd_db.writes import parse, recommended  # noqa: PLC0415
+
+        for separator in (" ", " "):
+            reply = f"Nothing to adopt.{separator}Option: adopt everything upstream says\nRecommendation: watch"
+            note = intake.review_note({"url": self.REPO, "commit": "0" * 40, "result": "changed"}, reply)
+            _question, options = parse(note)
+            self.assertEqual(options, ["watch (Recommended)", "adopt", "untrack"], repr(separator))
+            self.assertEqual(recommended(note, options), 0)
+
+    def test_printable_escapes_every_line_break_but_newline(self) -> None:
+        """sd:13302: text made safe by _printable keeps its line count under str.splitlines."""
+        breaks = "\v\f\r\x1c\x1d\x1e\x85  "
+        self.assertEqual(intake._printable(f"a{breaks}b\nc").splitlines(), [intake._printable(f"a{breaks}b"), "c"])
+
     def test_a_run_stopped_before_its_pin_moved_files_no_second_note(self) -> None:
         """sd:13302: the note is filed, the pin write is lost; the next run finds the note by its head,
         files nothing and calls no reviewer, and moves the pin."""

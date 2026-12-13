@@ -403,9 +403,10 @@ def transform(candidate: dict[str, Any], claimed: str, target: str, today: str) 
 
 
 def _printable(text: str) -> str:
-    """Text with control and format characters escaped, so a diff cannot drive the terminal."""
+    """Text with control, format and line-separator characters escaped, so a diff cannot drive the terminal
+    and a note parsed with str.splitlines breaks lines only where a newline stands (U+2028, U+2029)."""
 
-    return "".join(ch if ch in "\n\t" or unicodedata.category(ch) not in ("Cc", "Cf", "Co", "Cs")
+    return "".join(ch if ch in "\n\t" or unicodedata.category(ch) not in ("Cc", "Cf", "Co", "Cs", "Zl", "Zp")
                    else f"\\u{ord(ch):04x}" for ch in text)
 
 
