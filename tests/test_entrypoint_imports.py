@@ -48,7 +48,7 @@ def helper_names() -> set[str]:
 def entrypoints() -> list[pathlib.Path]:
     """Every tracked Python script outside the suites: a `.py` under `.github/scripts/`, or a file whose
     first line runs python."""
-    tracked = subprocess.run(["git", "ls-files", "-z"], cwd=ROOT, capture_output=True, text=True,
+    tracked = subprocess.run(["git", "ls-files", "-z", "--deduplicate"], cwd=ROOT, capture_output=True, text=True,
                              env=clean_environment(), check=True).stdout.split("\0")
     found = []
     for relative in filter(None, tracked):
