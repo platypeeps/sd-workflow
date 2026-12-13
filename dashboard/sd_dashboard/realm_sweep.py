@@ -40,7 +40,10 @@ Steps, and what a stop between them leaves:
 3. The model run, in `<state>/runs/<stamp>/`. Followups and drafts land as it goes; a stop leaves them without a brief.
    The next run finds them: a followup's `--ref` names one message or comment (or a file's version) and refuses a
    second add, and a reply a draft already gives gets no other.
-4. The brief filed with `sd reports brief add --replace`. A stop before it leaves the brief in the run folder. Before
+4. The answered waits closed (sd:13023): each id the reply's `ANSWERED:` line names, if it reads as an open
+   followup others owe with this realm's Gmail ref. A close sd refuses fails the run before the brief; the next run
+   names the wait again, and a closed one no longer reads open.
+   Then the brief filed with `sd reports brief add --replace`. A stop before it leaves the brief in the run folder. Before
    its model, each run reads today's filed brief, if any, and keeps its changes, so a second run in a day replaces it
    with more; a read that failed for another reason than "no brief" stops the run there.
 5. `last.json` as `done` or `failed`, with the exit code, the reason, and the sources read (`read`) and not (`gaps`).
@@ -153,6 +156,8 @@ WITH_TOKEN = SHELL_ENV + 'exec "$@"'
 RESULT_OK = re.compile(r"^RESULT: ok\s*$")
 #: The reply's line naming the sources it read in full, as `READ: mail, drive`.
 READ_LINE = re.compile(r"^READ:(.*)$")
+#: The reply's line naming the filed waits whose thread has a reply, as `ANSWERED: 7, 12` (sd:13023).
+ANSWERED_LINE = re.compile(r"^ANSWERED:(.*)$")
 
 PROMPT = """You run the operator's {label} for them, unattended. Nobody answers questions. Do the steps in order.
 
@@ -187,6 +192,11 @@ Followups. For each action the operator owns, keep one sd item:
   that asked; Decide lists it under Others owe me (sd:11218):
   `{wait} --priority 3 --ref {realm}-sweep:gmail-<id> "<title>"`
 
+Open waits. Each open item from that read whose fields say "owed_by": "others" and whose ref starts
+`{realm}-sweep:gmail-` waits on a reply to the message its ref names. Read that message's thread; if someone other
+than the operator wrote after it, the wait is answered. Name each answered item's id on the `ANSWERED:` line. Close
+nothing yourself; the runner closes them.
+
 Drafts. For each reply the operator owes, save one Gmail draft in {account} with draft_gmail_message, in the
 thread it answers. Search `in:drafts` first and skip a reply a draft already gives; a thread with a draft for
 another message still gets this one. Never send.
@@ -200,8 +210,10 @@ time above), `## Followups` (each sd item filed or noted, with its id), `## Draf
 `## Gaps` (each source not read, and why). If today's brief so far is a file, read it and keep its changes. Plain
 sentences, no tables, no message bodies quoted at length.
 
-Reply with a short report. Its second-last line is `READ: ` and the sources you read in full, comma-separated (for
-example `READ: mail, drive`); leave out every source you skipped or read only in part. Its last line is `RESULT: ok`,
+Reply with a short report. Its third-last line is `ANSWERED: ` and the ids of the answered waits, comma-separated
+(`ANSWERED: 7, 12`; empty when none). Its second-last line is `READ: ` and the sources you read in full,
+comma-separated (for example `READ: mail, drive`); leave out every source you skipped or read only in part. Its last
+line is `RESULT: ok`,
 or `RESULT: failed, <step>: <reason>` when a step could not finish. A source that could not be read is a gap in the
 brief, not a failure.
 """
@@ -527,6 +539,56 @@ def checkpoints(realm: str, previous: dict) -> dict:
     return {source: previous.get("started") if source in read else before.get(source) for source in SOURCES[realm]}
 
 
+def answered(log: Path) -> list[str]:
+    """The ids the reply's last `ANSWERED:` line names, as written; none without one or when the log does not read."""
+    try:
+        lines = log.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return []
+    found = [m[1] for m in map(ANSWERED_LINE.match, lines) if m]
+    return [name.strip(" .`") for name in re.split(r"[,;\s]+", found[-1]) if name.strip(" .`")] if found else []
+
+
+def close_waits(realm: str, named: list[str]) -> tuple[list[int], list[str], str]:
+    """Close each named wait that is one (sd:13023): `(closed ids, names not closed, why the run fails or "")`.
+
+    The model only names ids; this closes an item only when `sd task show` reads it as an open followup others owe
+    whose ref is this realm's Gmail wait ref, so a reply naming any other item closes nothing. A close sd refuses
+    fails the run: the checkpoints stay, and the next run names the wait again.
+    """
+    closed: list[int] = []
+    skipped: list[str] = []
+    for name in dict.fromkeys(named):
+        digits = name.removeprefix("sd:")
+        item = None
+        if digits.isascii() and digits.isdigit() and len(digits) < 12:
+            try:
+                shown = sd("task", "show", digits, "--json")
+                item = json.loads(shown.stdout).get("item") if shown.returncode == 0 else None
+            except (OSError, subprocess.TimeoutExpired, ValueError, AttributeError):
+                item = None
+        try:
+            fields = json.loads(item.get("fields") or "{}") if isinstance(item, dict) else {}
+        except (TypeError, ValueError):
+            fields = {}
+        ref = (item.get("ref") or item.get("external_id")) if isinstance(item, dict) else None
+        if not (isinstance(item, dict) and item.get("kind") == "followup" and item.get("status") not in ("done", "cancelled")
+                and isinstance(fields, dict) and fields.get("owed_by") == "others"
+                and isinstance(ref, str) and ref.startswith(f"{realm}-sweep:gmail-")):
+            skipped.append(name)
+            continue
+        try:
+            done = sd("task", "status", digits, "done", "--resolve-actions", "--reason",
+                      f"the {realm} sweep read a reply in the thread this wait names")
+        except (OSError, subprocess.TimeoutExpired) as error:
+            return closed, skipped, f"the answered wait sd:{digits} did not close: {error}"
+        if done.returncode != 0:
+            return closed, skipped, (f"the answered wait sd:{digits} did not close: "
+                                     f"{(done.stderr or done.stdout).strip()[:200]}")
+        closed.append(int(digits))
+    return closed, skipped, ""
+
+
 def sweep(realm: str, state: Path, out, err, lock: int) -> int:
     """Steps 2 to 5 above, under `lock`, the descriptor of step 1's lock, which the model run inherits."""
     try:
@@ -601,6 +663,9 @@ def sweep(realm: str, state: Path, out, err, lock: int) -> int:
                   gaps=[source for source in configured if source not in read])
     if code != EXIT_OK:
         return end(code, reason)
+    record["answered"], record["not_closed"], problem = close_waits(realm, answered(log))
+    if problem:
+        return end(EXIT_ERROR, problem)
     if not brief.is_file():
         return end(EXIT_ERROR, f"the run ended {reason!r} but wrote no brief at {brief}")
     try:

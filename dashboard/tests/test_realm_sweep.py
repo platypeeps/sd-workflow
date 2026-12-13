@@ -63,6 +63,9 @@ print("did the steps")
 read = os.environ.get("STUB_READ", "mail, drive, notion, jira, github")
 if read != "-":
     print(f"READ: {read}")
+# STUB_ANSWERED names the filed waits whose thread has a reply (sd:13023).
+if os.environ.get("STUB_ANSWERED"):
+    print(f"ANSWERED: {os.environ['STUB_ANSWERED']}")
 print("RESULT: failed, Mail: the stub says so" if mode == "fail" else "RESULT: ok")
 '''
 
@@ -80,6 +83,12 @@ case "$1 $2 $3" in
                         echo "sd: no brief has the stem '$4'" >&2; exit 1 ;;
   "reports brief add") [ -n "$STUB_ADD_FAILS" ] && { echo "sd: example.test is not a registered repository" >&2; exit 1; }
                        echo "filed brief" ;;
+esac
+case "$1 $2" in
+  "task show") [ -f "$STUB_ITEMS/$3.json" ] || { echo "sd: no item $3" >&2; exit 1; }
+               cat "$STUB_ITEMS/$3.json" ;;
+  "task status") [ -n "$STUB_STATUS_FAILS" ] && { echo "sd: database is locked" >&2; exit 1; }
+                 echo "closed" ;;
 esac
 '''
 #: Verbs a read tool's name carries, and verbs a write tool's name carries, split on `_` and `-`.
@@ -405,6 +414,49 @@ class Run(unittest.TestCase):
         self.assertNotIn("in:sent", mail)
         self.assertIn("Read no sent mail this run", mail)
         self.assertIn("under Gaps", mail)
+
+    def items(self, **rows):
+        """Write each `sd task show N --json` reply the sd stub gives, by id."""
+        folder = self.root / "items"
+        folder.mkdir(exist_ok=True)
+        for key, (status, owed, ref) in rows.items():
+            fields = json.dumps({"owed_by": owed} if owed else {})
+            item = {"id": int(key[1:]), "kind": "followup", "status": status, "fields": fields, "ref": ref}
+            (folder / f"{key[1:]}.json").write_text(json.dumps({"item": item, "notes": [], "revision": "r"}))
+        return str(folder)
+
+    def test_a_filed_wait_whose_thread_has_a_reply_closes_on_the_next_sweep(self):
+        """sd:13023: a reply to a filed wait left its followup under Others owe me: the sent-mail read skips an
+        answered thread, and the run could only add. The run now reads its open waits' threads and names each
+        answered one on an `ANSWERED:` line; the runner closes only an open followup others owe that this realm's
+        Gmail ref filed, never another item the reply names."""
+        folder = self.items(i7=("ready", "others", "personal-sweep:gmail-m1"),
+                            i8=("ready", None, "personal-sweep:gmail-m2"),
+                            i9=("ready", "others", "work-sweep:gmail-m3"),
+                            i10=("done", "others", "personal-sweep:gmail-m4"),
+                            i12=("ready", "others", "personal-sweep:drive-f1"))
+        done = self.sweep("run", "personal", STUB_ITEMS=folder, STUB_ANSWERED="7, sd:8, 9, 10, 11, 12, x; 7")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        closes = [call for call in self.sd_calls() if call.startswith("task status")]
+        self.assertEqual(closes, ["task status 7 done --resolve-actions --reason the personal sweep read a reply "
+                                  "in the thread this wait names"])
+        record = self.record("personal")
+        self.assertEqual(record["answered"], [7])
+        self.assertEqual(sorted(record["not_closed"]), ["10", "11", "12", "9", "sd:8", "x"])
+        prompt = self.prompts()[0][self.prompts()[0].index("-p") + 1]
+        self.assertIn("ANSWERED:", prompt)
+        self.assertIn("personal-sweep:gmail-", prompt.split("Open waits.", 1)[1])
+
+    def test_a_wait_close_that_fails_fails_the_run_and_files_no_brief(self):
+        """sd:13023: a close sd refuses is named, never reported done: the checkpoints stay, and the next run reads
+        the wait again."""
+        folder = self.items(i7=("ready", "others", "personal-sweep:gmail-m1"))
+        failed = self.sweep("run", "personal", STUB_ITEMS=folder, STUB_ANSWERED="7", STUB_STATUS_FAILS="1")
+        self.assertEqual(failed.returncode, 1, failed.stdout)
+        record = self.record("personal")
+        self.assertEqual(record["state"], "failed")
+        self.assertIn("sd:7", record["reason"])
+        self.assertFalse([call for call in self.sd_calls() if call.startswith("reports brief add")])
 
     def test_a_reply_without_a_read_line_moves_no_checkpoint(self):
         """A reply that names nothing it read is unknown: every source keeps its checkpoint, and the record says so."""
