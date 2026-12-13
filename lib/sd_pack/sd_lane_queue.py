@@ -58,6 +58,7 @@ from sd_lane_checks import (
     check_revision,
     newest_entry,
     pending_entry,
+    refuse_unowned_manual,
     refuse_unruled,
     refuse_untabled,
     session_field,
@@ -862,7 +863,11 @@ def retry(root: pathlib.Path, item: int, environ: dict[str, str], *, manual: boo
     `check_unmerged`. The new entry joins the queue last, as any enqueue
     does. A branch that moves after these reads leaves the entry pending;
     the runner's head check (`checkout_for`) then skips it `HEAD_MOVED`.
+    A new `manual` grant the merge would refuse refuses first (`refuse_unowned_manual`).
     """
+    if manual:
+        refuse_unowned_manual(root)
+
     def newest_at_expected_head(connection: Any) -> dict[str, Any]:
         latest = newest_entry(connection, queue.repository, item)
         if latest is None:

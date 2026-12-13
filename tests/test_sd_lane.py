@@ -39,6 +39,7 @@ from sd_db.testing.family import patch_family  # noqa: E402
 #: The real writer, before a fixture replaces it: the round trip below runs it.
 REAL_NOTE = sd_lane.default_note
 real_scratch_git = sd_lane.scratch_git
+import sd_lib  # noqa: E402
 import sd_ship_body  # noqa: E402
 
 from tests.clean_env import clean_environment  # noqa: E402
@@ -196,6 +197,10 @@ class Lane(unittest.TestCase):
         self.notes: list[tuple[int, str, pathlib.Path]] = []
         self.note_kinds: list[str] = []
         patcher = patch_family(sd_lane, "default_note", self.note)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        # No test asks GitHub who owns the fixture's origin; the ownership tests set their own answer.
+        patcher = patch_family(sd_lane, "default_ownership", lambda root: None)
         patcher.start()
         self.addCleanup(patcher.stop)
         if self.runner_merge is not None:
@@ -385,6 +390,31 @@ class Enqueue(Lane):
             json.dumps({"config": {"sd": {"lane_root": str(self.tmp / "storage")}}}), encoding="utf-8")
         environ = {"XDG_CONFIG_HOME": str(config), "HOME": str(self.tmp)}
         self.assertEqual(sd_lane.queue_path(self.repo, environ), self.tmp / "storage" / self.repo_name / "lane/queue/queue.json")
+
+    def test_a_manual_enqueue_on_a_coowned_repository_refuses_before_any_push(self) -> None:
+        """sd:13125. A `--manual` entry on a repository others may push to ran a full prepare, then its
+        merge refused as ownership_refused. Enqueue now asks the same question and refuses first."""
+        others = sd_lib.RemoteAnswer(False, True, "operator-two may push to example/pack",
+                                     sd_lib.COOWNED_QUESTION, ("operator-two",))
+        with patch_family(sd_lane, "default_ownership", lambda root: others):
+            with self.assertRaises(sd_lane.LaneError) as caught:
+                sd_lane.enqueue_entry(self.feature, 3, "fix: t", self.body, self.environ, manual=True,
+                                      claim="deliver")
+            self.assertEqual(caught.exception.code, "ownership_refused")
+            self.assertIn("operator-two may push", str(caught.exception))
+            self.assertEqual(self.entries(), [])
+            # A row that says auto lets the co-owned merge go (`merge_ownership`), so it queues.
+            with patch_family(sd_lane, "default_runner_merge", lambda root: "auto"):
+                sd_lane.enqueue_entry(self.feature, 3, "fix: t", self.body, self.environ, manual=True,
+                                      claim="deliver")
+        self.assertEqual([row["item"] for row in self.entries()], [3])
+
+    def test_an_unanswered_ownership_question_queues_a_manual_entry(self) -> None:
+        """sd:13125: a remote nobody could ask is not a no; merge asks again."""
+        unasked = sd_lib.RemoteAnswer(False, False, "the remote did not say who you are")
+        with patch_family(sd_lane, "default_ownership", lambda root: unasked):
+            sd_lane.enqueue_entry(self.feature, 3, "fix: t", self.body, self.environ, manual=True, claim="deliver")
+        self.assertEqual([row["item"] for row in self.entries()], [3])
 
     def test_an_item_already_queued_is_refused(self) -> None:
         sd_lane.enqueue_entry(self.feature, 3, "fix: t", self.body, self.environ, claim="deliver")
