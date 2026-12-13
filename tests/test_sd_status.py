@@ -3483,6 +3483,37 @@ class RowWorkItemInventoryTests(InventoryFixture):
         self.assertEqual([argv[-1] for argv in walks], ["main", "origin/main"])
         self.assertEqual([row["key"] for row in self.by_check(rows, "branch-already-merged")], ["item-0"])
 
+    def test_a_closing_trailer_on_the_declared_base_contradicts_an_open_row(self) -> None:
+        """sd:13040 review, round 3: the closing scan read the default branch alone."""
+        self.git("branch", "nightly")
+        self.git("checkout", "-q", "nightly")
+        self.git("commit", "-q", "--allow-empty", "-m", "Delivered item\n\nCloses: item-0")
+        self.git("checkout", "-q", "main")
+        work = {"items": [{"path": "docs/work/item-0", "slug": "item-0", "status": "in_progress",
+                           "branch": "main", "archived": False}]}
+        with mock.patch.object(status.sd_lib, "policy_base", return_value="nightly"):
+            rows = status._work_rows(self.repo, work, self.TODAY)
+        self.assertEqual([row["key"] for row in self.by_check(rows, "branch-already-merged")], ["item-0"])
+
+    def test_an_unread_policy_base_does_not_abort_the_work_rows(self) -> None:
+        """sd:13040 review: `upstream` read `policy.base` and raised past `_work_rows` on an unread store."""
+        work = {"items": [{"path": "docs/work/item-0", "slug": "item-0", "status": "in_progress",
+                           "branch": "main", "archived": False}]}
+        unread = status.sd_lib.DatabaseUnreadable("the policy declaration was not read")
+        with mock.patch.object(status.sd_lib, "policy_base", side_effect=unread):
+            rows = status._work_rows(self.repo, work, self.TODAY)
+        self.assertIsInstance(rows, list)
+
+    def test_an_absent_library_still_reads_closing_trailers_on_the_default_branch(self) -> None:
+        """Class pass of the f9945fe2 shard failure: with no `sd_db` the real `policy_base` raises, and the
+        closing scan keeps the default branch, as git alone answers on the revision-history path."""
+        self.git("commit", "-q", "--allow-empty", "-m", "Delivered item\n\nCloses: item-0")
+        work = {"items": [{"path": "docs/work/item-0", "slug": "item-0", "status": "in_progress",
+                           "branch": "main", "archived": False}]}
+        with mock.patch.dict(sys.modules, {"sd_db": None}):
+            rows = status._work_rows(self.repo, work, self.TODAY)
+        self.assertEqual([row["key"] for row in self.by_check(rows, "branch-already-merged")], ["item-0"])
+
     def test_quoted_closing_line_is_not_a_default_branch_trailer(self) -> None:
         self.branch("feature", land=True)
         self.row_item()

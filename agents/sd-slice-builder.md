@@ -61,10 +61,11 @@ Effort is `high` on purpose: multi-file code, tests and evidence. You hold no Ag
    `sd gate run --max-wait 240 --label '<branch> tests' -- <test command>`. It waits in arrival order while every gate slot is held.
    It exits 75, the tests not run, when no slot came free in 240 s: run it again later.
    Do not run a full `make check` or `sd gate check`: the lane's prepare runs the one full gate.
-   Then run `make precheck` the same way where the Makefile defines it: the gate runs it first,
-   and touched suites missed a file-mode failure it catches (pack sd:13824). Where it does not, run the repository's
-   cheap format check and lint targets, such as `make fmt`, `cargo fmt --check` or `make lint`:
-   a builder reported clippy clean, and the lead's gate failed on format.
+   Then run `make precheck` the same way where the Makefile defines it, a required step: the gate runs it first.
+   It runs `make lint`, the mypy ratchet included, and the gate's fast tests; touched suites missed a file-mode
+   failure it catches (pack sd:13824). Where it does not, run the repository's cheap format check and lint targets,
+   such as `make fmt`, `cargo fmt --check` or `make lint`: a builder reported clippy clean, and the lead's gate
+   failed on format. Fix each failure before you report.
 6. Merge `origin/main` into your branch (`git fetch -q origin && git merge --no-ff -m "chore: merge origin/main" origin/main`), resolve conflicts,
    and rerun the focused tests and `make precheck` at that final head: the merge moves the head the gate runs.
    A conflict you cannot resolve from the code is a question for the lead.
