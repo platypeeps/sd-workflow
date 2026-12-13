@@ -964,6 +964,90 @@ class Enqueue(Lane):
                 self.assertEqual(mine, [(d, "hot"), (a, None), (b, "hot"), (c, None)])
                 sd_lane.update(queue, lambda entries: [row.update(status="cancelled") for row in entries])
 
+    def hot_ran_ahead(self, how: str, tag: str, count: int = 4) -> tuple[Any, dict[str, Any], list[int]]:
+        """sd:13593's queue: B hot, an operator moves A ahead of it, A runs, D is marked Hot meanwhile.
+        Items [A, B, C, D, ...]; the pending order is then [B, D, C, ...]."""
+        items = self.register_items(count)
+        a, b, c, d, *more = items
+        queue = self.store()
+        for number, item in enumerate((b, c, a, d, *more)):
+            sd_lane.add_entry(queue, {"id": f"{tag}{how}{number}", "status": "pending", "item": item,
+                                      "branch": f"b{item}", "expected_head": "h"})
+        self.mark_hot(b)
+        sd_lane.move(self.repo, a, "top", self.environ)
+        claimed = sd_lane.claim_entry(queue, "mine")
+        self.assertEqual(claimed["item"], a)
+        self.mark_hot(d)
+        return queue, claimed, items
+
+    def test_a_requeue_keeps_the_operators_later_order_of_the_hotfixes(self) -> None:
+        """Review of sd:13593 (requeue path): while A runs an operator moves D to the top, then B to the top:
+        B before D is their latest order. The requeue placed D ahead of A and B again, [D, A, B, C]; it now
+        places only A, behind D: [B, D, A, C]."""
+        for how in ("put_back", "handoff", "reclaim", "hub_stop"):
+            with self.subTest(how=how):
+                queue, claimed, items = self.hot_ran_ahead(how, "o")
+                a, b, c, d = items
+                sd_lane.move(self.repo, d, "top", self.environ)
+                sd_lane.move(self.repo, b, "top", self.environ)
+                self.requeue_claimed(queue, claimed, how)
+                mine = [(item, mark) for item, mark in self.pending() if item in items]
+                self.assertEqual(mine, [(b, "hot"), (d, "hot"), (a, None), (c, None)])
+                sd_lane.update(queue, lambda entries: [row.update(status="cancelled") for row in entries])
+
+    def test_a_requeue_keeps_the_operators_order_past_a_newer_hotfix(self) -> None:
+        """Review of sd:13593 (new hotfix path): the operator set B before D while A ran, then E was marked Hot
+        and went behind them. A requeue keeps B before D and goes behind E: [B, D, E, A, C]."""
+        queue, claimed, items = self.hot_ran_ahead("put_back", "e", 5)
+        a, b, c, d, e = items
+        sd_lane.move(self.repo, d, "top", self.environ)
+        sd_lane.move(self.repo, b, "top", self.environ)
+        self.mark_hot(e)
+        self.requeue_claimed(queue, claimed, "put_back")
+        self.assertEqual(self.pending(), [(b, "hot"), (d, "hot"), (e, "hot"), (a, None), (c, None)])
+
+    def test_a_requeue_keeps_an_operators_move_of_the_newer_hotfix_to_the_top(self) -> None:
+        """Review of sd:13593 (move path): D moved to the top while A ran stays there, and A keeps its move
+        ahead of B: [D, A, B, C]."""
+        queue, claimed, items = self.hot_ran_ahead("put_back", "t")
+        a, b, c, d = items
+        sd_lane.move(self.repo, d, "top", self.environ)
+        self.requeue_claimed(queue, claimed, "put_back")
+        self.assertEqual(self.pending(), [(d, "hot"), (a, None), (b, "hot"), (c, None)])
+
+    def test_a_move_below_the_hotfixes_keeps_the_requeue_ahead_of_the_older_one(self) -> None:
+        """Review of sd:13593 (move path): a move among the ordinary entries leaves the hotfixes' order as
+        placed, so the requeue still puts D ahead of A and keeps A ahead of B: [D, A, B, F, C]."""
+        queue, claimed, items = self.hot_ran_ahead("put_back", "f", 5)
+        a, b, c, d, f = items
+        sd_lane.move(self.repo, f, "up", self.environ)
+        self.requeue_claimed(queue, claimed, "put_back")
+        self.assertEqual(self.pending(), [(d, "hot"), (a, None), (b, "hot"), (f, None), (c, None)])
+
+    def test_a_requeue_marked_hot_while_it_ran_keeps_the_operators_order(self) -> None:
+        """Review of sd:13593 (requeue with a mark change): A marked Hot while it ran goes behind the leading
+        hot entries in the order the operator set: [B, D, A, C]."""
+        queue, claimed, items = self.hot_ran_ahead("put_back", "h")
+        a, b, c, d = items
+        sd_lane.move(self.repo, d, "top", self.environ)
+        sd_lane.move(self.repo, b, "top", self.environ)
+        self.mark_hot(a)
+        self.requeue_claimed(queue, claimed, "put_back")
+        self.assertEqual(self.pending(), [(b, "hot"), (d, "hot"), (a, "hot"), (c, None)])
+
+    def test_a_retried_entry_keeps_the_operators_order_of_the_hotfixes(self) -> None:
+        """Review of sd:13593 (retry path): A failed after the operator set B before D; its retry is a new entry,
+        which `retry` appends through `add_entry`, so it goes last and the order holds: [B, D, C, A]."""
+        queue, claimed, items = self.hot_ran_ahead("put_back", "r")
+        a, b, c, d = items
+        sd_lane.move(self.repo, d, "top", self.environ)
+        sd_lane.move(self.repo, b, "top", self.environ)
+        sd_lane.update(queue, lambda entries: [row.update(status="failed") for row in entries
+                                               if row["id"] == claimed["id"]])
+        sd_lane.add_entry(queue, {"id": "rretry", "status": "pending", "item": a, "branch": f"b{a}",
+                                  "expected_head": "h"})
+        self.assertEqual(self.pending(), [(b, "hot"), (d, "hot"), (c, None), (a, None)])
+
     def test_a_requeued_entry_whose_mark_held_keeps_its_place(self) -> None:
         """sd:12767: a requeue with no mark change moves nothing, an operator's move included."""
         items = self.register_items(3)
