@@ -669,8 +669,10 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
   // Each repo's children, from the four reads, each with the rows the filters show; queueView draws a repo that shows one.
   function qGroups() {
     // sd:12922: `items`, the items the row stands for, so a rider's row folds under its lead's.
-    const G = new Map(), add = (repo, [type, s, tr, pr, build, approved], items = []) => {
-      if (LISTED.includes(type) && extOff(items)) return;
+    // sd:13784 review, class: External must not drop a row other rows folded into. `carries` is a Parked row holding
+    // its item's blocked build or lane entry (`aside`), their reasons and controls: it stays, External on or off.
+    const G = new Map(), add = (repo, [type, s, tr, pr, build, approved], items = [], carries = false) => {
+      if (LISTED.includes(type) && !carries && extOff(items)) return;
       const k = repoKey(repo);
       if (!G.has(k)) G.set(k, { key: k, host: '', rows: [] });
       G.get(k).rows.push({ type, s, tr, pr, build, approved: !!approved, items: items.filter(i => i != null).map(Number) });
@@ -728,7 +730,7 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     prs.filter(p => !drawn.has(p) && (p.item == null || untaken(p.item))).forEach(p => { own([p.item]); add(p.repo, prRow(p), [p.item]); });
     // sd:9247: each repo's parked tasks (no idea kind); hidden until their box is pressed. sd:12787: an item a state
     // row drew is that row alone. A task with no repo is no row (pack sd:7731), as in Suggested; the tally counts it.
-    parkedTasks().filter(t => t.repo_path && untaken(t.id)).forEach(t => { own([t.id]); add(t.repo_path, openRow(t, 'parked', why.get(Number(t.id))), [t.id]); });
+    parkedTasks().filter(t => t.repo_path && untaken(t.id)).forEach(t => { own([t.id]); add(t.repo_path, openRow(t, 'parked', why.get(Number(t.id))), [t.id], why.has(Number(t.id))); });
     // sd:9761: an item with an open lane entry is that row alone: no suggested, open or ended-run row beside it.
     // openItems already leaves out a suggested item while Suggested shows, so the open rows come before suggested takes.
     // The All items count leaves out these same items (sd:12787 review).
