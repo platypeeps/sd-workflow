@@ -8540,6 +8540,28 @@ roles:
         _git(self.root, "merge", "-q", "--no-ff", "-m", "Merge origin/main\n\nAuthored-with: human", "origin/main")
         self.assert_full_review(calls, "none recorded for tiered; no early reader read the whole files")
 
+    def test_an_early_blocker_on_the_landing_outranks_an_older_lead_pass(self):
+        """Ruling #130665, blocker 2: a clean lead pass carries across a disjoint merge of main, but the
+        early review of that landing, recorded after it, blocks: the early blocker wins, a full review."""
+        import sd_lane_train
+        from sd_db.writes import record_state
+        calls = self.tiered_branch({"src.py": "value = 2\n"})
+        self.assertEqual(self.lead_review()["status"], "clean")
+        calls.unlink()
+        self.remote.commit_on("main", "caller\n\nAuthored-with: human", files={"far/caller.py": "call(2)\n"})
+        _git(self.root, "fetch", "-q", "origin")
+        verdict = sd_lane_train.review_landing(self.root, *self.predicted_landing())
+        self.assertEqual(verdict["status"], "clean", verdict)
+        calls.unlink()
+        key = self.LEAD_KEY + ":early"
+        [body] = self.connection.execute("SELECT body FROM state WHERE id = (SELECT MAX(id) FROM state "
+                                         "WHERE key = ?)", (key,)).fetchone()
+        finding = {"disposition": "blocking", "summary": "caller passes an input the branch refuses"}
+        record_state(self.connection, "checkpoint", key=key,
+                     body={**json.loads(body), "status": "blocking", "findings": [finding]})
+        _git(self.root, "merge", "-q", "--no-ff", "-m", "Merge origin/main\n\nAuthored-with: human", "origin/main")
+        self.assert_full_review(calls, "the early review of the landing blocks, recorded after the lead pass")
+
     def test_an_early_review_answer_of_the_wrong_shape_records_nothing(self):
         """sd:13935: `sd-review`'s answer is checked before any field is used; a bad one records nothing."""
         import sd_lane_train

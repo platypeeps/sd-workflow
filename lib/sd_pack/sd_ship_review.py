@@ -462,12 +462,38 @@ def lead_review(connection: Any, root: pathlib.Path, repository: str, branch: st
     """The branch's lead pass that covers `head` (`branch_lead_review`), else the lane's early pass (`early_review`).
 
     A lead pass that blocks with a blocker no ruling answers, or one of another subject, lets no early pass stand.
+    An early pass that blocks, recorded after the lead pass, lets no lead pass stand: the early blocker wins
+    until a newer lead pass clears it (ruling #130665). A read that fails is unknown, so the full review runs.
     """
     record, why, early_ok = branch_lead_review(connection, root, repository, branch, head, base, binding, hot=hot)
+    if record is not None and early_blocks(connection, repository, branch):
+        return None, "the early review of the landing blocks, recorded after the lead pass"
     if record is not None or not early_ok:
         return record, why
     early, said = early_review(connection, root, repository, branch, head, base, binding)
     return (early, said) if early is not None else (None, f"{why}; {said}" if said else why)
+
+
+def early_blocks(connection: Any, repository: str, branch: str) -> bool:
+    """Whether the lane's newest early record for `branch` is not a pass and is newer than its lead record.
+
+    Any status but a pass counts, as does a body that does not read: either leaves the landing unproven.
+    A read that fails counts too."""
+    keys = (sd_lib.lead_review_key(repository, branch), sd_lib.early_review_key(repository, branch))
+    try:
+        rows = {row["key"]: (row["id"], row["body"]) for row in connection.execute(
+            "SELECT key, id, body FROM state WHERE id IN (SELECT MAX(id) FROM state WHERE kind = 'checkpoint' "
+            "AND key IN (?, ?) GROUP BY key)", keys)}
+    except Exception:  # unknown, so the full review runs
+        return True
+    lead, early = rows.get(keys[0]), rows.get(keys[1])
+    if early is None or (lead is not None and lead[0] > early[0]):
+        return False
+    try:
+        record = json.loads(early[1])
+    except (TypeError, ValueError, RecursionError):
+        return True
+    return not isinstance(record, dict) or record.get("status") not in PASSING_LEAD_REVIEWS
 
 
 def tree_of(root: pathlib.Path, commit: str) -> str | None:
