@@ -37,6 +37,7 @@ from unittest import mock
 
 from sd_dashboard import metrics_screen, server, v2
 from sd_db import provider_controls, reads, transition, upsert_repo, usage, workflow
+from sd_db.testing.family import patch_family
 from support import NOW, ScreenCase, before_5648, record_cost
 from test_v2_queue import RealLane
 from test_v2_read import READ_SHELL
@@ -3066,7 +3067,7 @@ class TheLaneTimes(RealLane):
 
     def test_a_failed_times_read_is_named_on_its_lane(self):
         lane_module = metrics_screen.pack_module("sd_lane")
-        with mock.patch.object(lane_module, "lane_times", side_effect=sqlite3.OperationalError("database is locked")):
+        with patch_family(lane_module, "lane_times", side_effect=sqlite3.OperationalError("database is locked")):
             times = self.lanes()["lanes"][0]["times"]
         self.assertEqual(times, {"error": "the lane times were not read: OperationalError: database is locked"})
 
