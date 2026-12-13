@@ -565,6 +565,32 @@ class PolicyBaseTests(GitFixture):
         self.assertEqual(answer, "unknown")
         self.assertIn("sd-db repo list", answer.repair)
 
+    def test_an_absent_library_leaves_git_answering_from_the_default_branch(self) -> None:
+        """The lane's shard failure at f9945fe2: with no `sd_db`, the real `policy_base` raises, and
+        `delivered` said `unknown` for every item of a fresh clone. No library is the revision-history
+        path (`_from_git`, `tests.test_status_source`), which names the library itself: git answers."""
+        work = self.nightly_delivery()
+        with mock.patch.dict(sys.modules, {"sd_db": None}):
+            self.assertEqual(sd_lib.delivered(work, ITEM), "no")
+
+    def test_an_absent_library_still_sees_a_delivery_on_the_default_branch(self) -> None:
+        work = self.main_delivery()
+        with mock.patch.dict(sys.modules, {"sd_db": None}):
+            self.assertEqual(sd_lib.delivered(work, ITEM), "yes")
+
+    def test_an_absent_library_keeps_the_writers_strict(self) -> None:
+        """Class pass: the receipt reader and the hand delivery read `policy.base` through
+        `landing_branches` too. A row brought each of them there, so an unread base stays unknown
+        for them: a commit only the declared base reaches is never called unreachable or recorded."""
+        work = self.nightly_delivery()
+        nightly = self.git(work, "rev-parse", "origin/nightly")
+        main = self.git(work, "rev-parse", "origin/main")
+        with mock.patch.dict(sys.modules, {"sd_db": None}):
+            self.assertIn("could not be checked", sd_lib._receipt_gap(work, nightly, ITEM))
+            with self.assertRaisesRegex(sd_work.WorkRefusal, "policy.base was not read"):
+                sd_work._landing_ref(work, nightly)
+            self.assertEqual(sd_work._landing_ref(work, main), "origin/main")
+
     def test_a_receipt_on_the_declared_base_has_no_gap(self) -> None:
         work = self.nightly_delivery()
         commit = self.git(work, "rev-parse", "origin/nightly")

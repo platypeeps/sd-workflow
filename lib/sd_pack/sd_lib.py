@@ -3260,7 +3260,8 @@ def upstream(root: pathlib.Path) -> tuple[str, str]:
 def landing_branches(root: pathlib.Path, default: str) -> tuple[list[str], str]:
     """Every branch a delivery may sit on: the row's `policy.base` (sd:13040), then `default`; and `""`, or why
     the policy did not read. Both, since a delivery made before the base was declared stays one. An unread
-    policy leaves `default` alone, so a reader answers yes from it and never no (`delivered`)."""
+    policy leaves `default` alone, so a reader answers yes from it and never no (`delivered`, which lets
+    git say no when the library is absent: the revision-history path)."""
     try:
         declared = policy_base(root)
     except ConfigError as error:
@@ -3325,8 +3326,10 @@ def delivered(root: pathlib.Path, item: "str | tuple[str, ...]") -> Answer:
         return Answer(UNKNOWN, "git fetch --unshallow")
     remote, default = upstream(root)
     landing, unread = landing_branches(root, default)
-    # An unread policy.base may hold the trailer: unknown, never no.
-    absent = Answer(UNKNOWN, "sd-db repo list") if unread else Answer(NO)
+    # An unread policy.base may hold the trailer: unknown, never no. No library is the exception: that is
+    # the revision-history path (`_from_git`), whose report names the library, so git alone answers, as it
+    # did before policy.base; unknown there made every item of a fresh clone unknown. Writers stay strict.
+    absent = Answer(UNKNOWN, "sd-db repo list") if unread and import_sd_db().module else Answer(NO)
     if not remote:
         return Answer(YES) if any(_closed_by(root, r, item) for r in ("HEAD", *landing)) else absent
     unfetched = ""

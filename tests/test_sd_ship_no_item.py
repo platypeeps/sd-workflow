@@ -13,6 +13,7 @@ import pathlib
 import shutil
 import sqlite3
 import subprocess
+import sys
 import tempfile
 import types
 import unittest
@@ -1416,6 +1417,20 @@ class NoItemContracts(unittest.TestCase):
         state = {"phase": "merged", "lifecycle": "active", "branch": "topic"}
         with patch.object(no_item.sd_lib, "policy_base", return_value="nightly"):
             self.assertEqual(no_item.reconciles_from_default(self.root, args, state), "nightly")
+
+    def test_an_absent_library_reconciles_from_the_default_branch_alone(self):
+        """Class pass of the f9945fe2 shard failure: with no `sd_db` the real `policy_base` raises, and
+        the reconcile keeps the default branch, never a guessed base, nor a raise."""
+        _git(self.remote.path, "update-ref", "refs/heads/nightly", self.base)
+        with patch.dict(os.environ, self.environment):
+            _git(self.root, "fetch", "-q", "origin")
+        args = types.SimpleNamespace(command="reconcile")
+        state = {"phase": "merged", "lifecycle": "active", "branch": "topic"}
+        with patch.dict(sys.modules, {"sd_db": None}):
+            _git(self.root, "checkout", "-q", "-B", "main", "origin/main")
+            self.assertEqual(no_item.reconciles_from_default(self.root, args, state), "main")
+            _git(self.root, "checkout", "-q", "-b", "nightly", "origin/nightly")
+            self.assertIsNone(no_item.reconciles_from_default(self.root, args, state))
 
     def test_a_claim_landing_under_the_lock_refuses_creation_and_rebinding(self):
         """Creation and rebinding recheck inside the lock and orphan nothing.

@@ -3504,6 +3504,16 @@ class RowWorkItemInventoryTests(InventoryFixture):
             rows = status._work_rows(self.repo, work, self.TODAY)
         self.assertIsInstance(rows, list)
 
+    def test_an_absent_library_still_reads_closing_trailers_on_the_default_branch(self) -> None:
+        """Class pass of the f9945fe2 shard failure: with no `sd_db` the real `policy_base` raises, and the
+        closing scan keeps the default branch, as git alone answers on the revision-history path."""
+        self.git("commit", "-q", "--allow-empty", "-m", "Delivered item\n\nCloses: item-0")
+        work = {"items": [{"path": "docs/work/item-0", "slug": "item-0", "status": "in_progress",
+                           "branch": "main", "archived": False}]}
+        with mock.patch.dict(sys.modules, {"sd_db": None}):
+            rows = status._work_rows(self.repo, work, self.TODAY)
+        self.assertEqual([row["key"] for row in self.by_check(rows, "branch-already-merged")], ["item-0"])
+
     def test_quoted_closing_line_is_not_a_default_branch_trailer(self) -> None:
         self.branch("feature", land=True)
         self.row_item()
