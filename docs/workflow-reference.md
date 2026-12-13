@@ -536,7 +536,7 @@ sentence.
 The provider registry maps roles to providers.
 Reusable skill procedures name roles; operator policy owns preferred entries.
 
-Deep changes ask two local reviews, run at once; cheap and standard changes ask one (sd:13592).
+Deep changes ask two local reviews, run at once; cheap and standard changes ask one: a second reader pays off only on the riskiest tier.
 The readers are the first eligible entries on the reviewer order: with the shipped order, codex, then agy.
 Depth is best effort: the findings are unioned, and the review passes when every reader that answered passes.
 A reader that fails gives its slot to the next entry; the receipt keeps the registry order.
