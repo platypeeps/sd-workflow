@@ -1852,6 +1852,17 @@ class DropMemberReads(LaneFailedRepo):
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM build WHERE item = ? AND status = 'queued'",
                                          (items[1],)).fetchone()[0], 0)
 
+    def test_a_dropped_item_parked_on_its_question_builds_alone_once_answered(self):
+        """Ruling round of sd:13170 (build.py:1541): the parked dropped item skipped the solo mark, so its
+        Build after the answer queued an ordinary fresh row, which a claim bundles with other fresh rows."""
+        items, run = self.lane_failed_bundle()
+        asked = add_note(self.db, items[1], "question", "Which?\nOption: A (Recommended)\nOption: B")
+        self.drop(run, items[1])
+        add_note(self.db, items[1], "decision", f"Ruling on note #{asked}: A")
+        queued = build.queue_again(self.db, [items[1]], who="operator")
+        self.assertEqual(self.db.execute("SELECT parent, run_count FROM build WHERE id = ?",
+                                         (queued[0]["id"],)).fetchone()[:], (None, 1))
+
     def builds_fresh(self, run, item):
         """Build of `item` queues a fresh build, none of the old bundle's rows on its old branch."""
         old = {row[0] for row in self.db.execute("SELECT id FROM build WHERE id = ? OR parent = ?",

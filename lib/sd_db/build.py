@@ -226,6 +226,9 @@ SKIPPED = "skipped by run "
 SKIPPED_ALONE = f"{ALONE}build: {SKIPPED}"
 #: The result a member bundle drop took out ends with, after `ALONE` (pack sd:9709).
 DROPPED = "dropped from build run "
+#: The result the dropped item's own row ends with: its next build, queued now or after a question it
+#: parked on is answered, builds alone (`queue_row`, sd:13170).
+DROPPED_ALONE = "left to build alone, " + DROPPED
 #: The scope of the row a bundle drop reserves its new lead's id with (`drop_reserve`): no build reader reads it.
 RESERVED = "build-drop"
 #: The keys `drop_reserve` adds to a drop plan.
@@ -961,10 +964,16 @@ def queue_row(connection, item: int, *, who: str, riding: Collection[int] = ()) 
     """One queued build of `item`, with its note, or the Build's refusal (`_item`): the one writer of
     a queued build, so the ride a design run queues passes every check a press does (class pass of sd:10096)."""
     _item(connection, item, riding=riding)
+    # An item a bundle drop took out builds alone, as the drop promises, also once a question it parked on is
+    # answered (sd:13170): a claim bundles only fresh rows (no parent, `run_count` 0) together, and takes a row
+    # that counts a run as its own bundle, its lead (`_bundle`). No run row backs the count.
+    last = connection.execute("SELECT result FROM build WHERE item = ? AND scope = ? ORDER BY id DESC LIMIT 1",
+                              (item, SCOPE)).fetchone()
+    alone = last is not None and (last["result"] or "").rpartition(": ")[2].startswith(DROPPED_ALONE)
     ident = create_build(connection, item=item, role="author", status="queued", lane="parallel",
                               budget_minutes=BUDGET_MINUTES)
-    connection.execute("UPDATE build SET scope = ?, queued_at = ?, started = NULL WHERE id = ?",
-                       (SCOPE, clock(), ident))
+    connection.execute("UPDATE build SET scope = ?, queued_at = ?, started = NULL, run_count = ? WHERE id = ?",
+                       (SCOPE, clock(), int(alone), ident))
     add_note(connection, item, "comment", f"Build {ident} queued by {who}",
              harness_session=sessions.harness())  # `lane watch --mine` follows it (sd:11249)
     return ident
@@ -1456,7 +1465,7 @@ def drop_writes(connection, plan: dict, *, who: str, note: str, left: str) -> li
             _hand_back(connection, *_failed_entry(connection, run(connection, plan["run"])), plan["run"], who=who,
                        by="Drop", stamp=stamp)
         connection.execute("UPDATE build SET status = 'cancelled', ended = ?, result = ? WHERE id = ?",
-                           (stamp, f"{ALONE}{who}: {DROPPED}{plan['run']}", gone))
+                           (stamp, f"{ALONE}{who}: {DROPPED_ALONE}{plan['run']}", gone))
         # The old rows stay in the ended run's bundle, cancelled out of it (`ALONE`) at the count of its last run,
         # which `run` and the sweep read; fresh rows queue under the reserved lead, and a claim takes a lead that
         # counts a run as its own bundle (`_bundle`). No run row backs the count.
@@ -1545,10 +1554,7 @@ def drop_writes(connection, plan: dict, *, who: str, note: str, left: str) -> li
         if connection.execute("SELECT status FROM item WHERE id = ?", (plan["item"],)).fetchone()[0] == "blocked":
             transition(connection, plan["item"], "ready", who=who, reason=how)
         add_note(connection, plan["item"], "comment", left)
-        alone = queue(connection, [plan["item"]], who=who)
-        # Built alone, as the drop promises: a claim bundles only fresh rows (no parent, `run_count` 0) together,
-        # and takes a row that counts a run as its own bundle, its lead (`_bundle`). No run row backs the count.
-        connection.execute("UPDATE build SET run_count = 1 WHERE id = ?", (alone[0]["id"],))
+        alone = queue(connection, [plan["item"]], who=who)  # alone: `queue_row` reads `DROPPED_ALONE`
         return queued + [{"id": row["id"], "item": row["item"], "status": row["status"]} for row in alone]
 
 
@@ -1565,7 +1571,7 @@ def drop_committed(connection, plan: dict) -> bool:
     interrupt after the commit must keep the branch the queued builds read (round 7)."""
     row = connection.execute("SELECT status, result FROM build WHERE id = ?", (plan["build"],)).fetchone()
     return (row is not None and row["status"] == "cancelled"
-            and (row["result"] or "").endswith(f": {DROPPED}{plan['run']}"))
+            and (row["result"] or "").endswith(f"{DROPPED}{plan['run']}"))
 
 
 def left(connection, branch: str, items) -> set[int]:
