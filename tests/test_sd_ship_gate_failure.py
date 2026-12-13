@@ -1370,6 +1370,28 @@ class ReviewKindSwitch(unittest.TestCase):
                 self.assertIn("review_kind_switch", review.state["passes"][-1])
                 self.assertEqual(review.state["passes"][-1]["report"]["status"], "clean")
 
+    def test_no_carry_or_reuse_stands_for_a_head_that_asks_for_another_review_kind(self):
+        """Review of build/sd-3728 at 25710d813: a lens pass of a prose branch, its blocker ruled, carried to a
+        head that added src.py without touching the cited file: `reusable_review` reached `carried_review`
+        before any kind check, and `review_inputs` took the carried lens report, so src.py cleared with no
+        plain review. The kind check runs first, in reuse, carry and the merge's read alike."""
+        reviewed, _process = self.context(report_changes={"lens": "research-brief"})
+        with unittest.mock.patch("sd_ship_review.research_lens", return_value="research-brief"):
+            reviewed.review(HEAD)
+        fixed = "c" * 40
+        later, _process = self.context(state=reviewed.state, head=fixed)
+        carry = unittest.mock.Mock(return_value=True)
+        with unittest.mock.patch("sd_ship_review.research_lens", return_value=None), \
+                unittest.mock.patch.object(later, "carried_review", carry):
+            self.assertFalse(later.reusable_review(fixed, later.history.prior(later.state), False, False))
+            self.assertFalse(later.reusable_review(HEAD, later.history.prior(later.state), False, False))
+        carry.assert_not_called()
+        later.state["review_carry_forward"] = {"from": HEAD, "to": fixed}
+        later.state["reviewed_head"] = fixed
+        with unittest.mock.patch("sd_ship_review.research_lens", return_value=None), \
+                self.assertRaisesRegex(sd_ship_review.Refusal, "review kind"):
+            later.review_inputs(fixed)
+
     def test_one_kind_still_verifies_the_fix(self):
         review, argv = self.switched("research-brief", "research-brief")
         self.assertIn("--verify-report", argv)

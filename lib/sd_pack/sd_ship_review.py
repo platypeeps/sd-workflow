@@ -842,6 +842,9 @@ class SharedReview:
                     "subject": {"base": skipped["base"], "head": head, "paths": []}}
         if not passes:
             raise Refusal("no completed local review receipt for this head")
+        if self.other_kind(head):
+            raise Refusal(f"the last review pass is of another review kind than {head[:12]} asks for "
+                          "(plain or a declared lens); prepare reviews it again")
         if not self.binding_holds():
             raise self.binding_refusal()
         subject = self.carried_from(head, passes[-1])
@@ -1383,9 +1386,15 @@ class SharedReview:
                 return None
 
     def reusable_review(self, head: str, prior: dict, retry: bool, additional: bool) -> bool:
+        """Whether a recorded pass stands for `head`: never for a request, nor for a head that asks for another
+        review kind than that pass ran (`other_kind`), checked before any reuse or carry."""
         self.drop_lapsed_hotfix_carry()
-        if additional:
+        if additional or self.other_kind(head):
             return False
+        return self.reused_review(head, prior, retry)
+
+    def reused_review(self, head: str, prior: dict, retry: bool) -> bool:
+        """`reusable_review` past its request and kind checks: a same-head receipt, a kept gate, or a carry."""
         requested = getattr(self.args, "provider", None)
         # A carried head is covered by the receipt of the head it came from (sd:1485).
         passes = self.history.native(self.state)
@@ -1616,6 +1625,12 @@ class SharedReview:
         return (bool(passes) and not self.history.requires_continuation(self.state)
                 and completed_depth(prior) and passes[-1].get("head") != head
                 and self.tools_only_change() is not None)
+
+    def other_kind(self, head: str) -> bool:
+        """Whether `head` asks for another review kind, plain or a declared lens, than the last pass ran: then no
+        reuse, carry or merge read of that pass stands for it (review of build/sd-3728 at 25710d813)."""
+        return self.switches_kind(self.history.native(self.state), False,
+                                  research_lens(self.root, self.state.get("base"), head))
 
     def mark_full(self, passes: list[dict], caught_up: dict | None, switched: bool, additional: bool,
                   lens: str | None) -> None:
