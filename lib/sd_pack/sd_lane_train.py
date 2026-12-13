@@ -344,8 +344,9 @@ def default_gate(root: pathlib.Path, head: str, base: str) -> dict[str, Any]:
     return result
 
 
-#: What an early review records of `sd-review`'s answer beside the verdict: who read it, and what it held back.
-EARLY_FIELDS = ("reviewed_by", "rebuttals")
+#: What an early review records of `sd-review`'s answer beside the verdict: who read it, what it held back, and
+#: the base a reader that read the checkout stands for (ruling #129933).
+EARLY_FIELDS = ("reviewed_by", "rebuttals", "covers_from")
 
 
 def review_landing(root: pathlib.Path, head: str, base: str,
@@ -450,6 +451,8 @@ def early_refusal(result: Any, head: str, base: str, binding: dict[str, Any]) ->
         return "the review binding moved during the review"
     if not isinstance(result.get("findings"), list):
         return "the review named no findings list"
+    if result.get("covers_from") != base:  # only readers handed patches, so none read a whole file (ruling #129933)
+        return "no reader read the whole files"
     return None
 
 

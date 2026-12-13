@@ -8513,6 +8513,33 @@ roles:
         _git(self.root, "merge", "-q", "--no-ff", "-m", "Merge origin/main\n\nAuthored-with: human", "origin/main")
         self.assert_full_review(calls, "none recorded for tiered; the early review's trees are not this head's")
 
+    def test_an_early_review_no_reader_read_whole_files_for_records_nothing(self):
+        """Ruling #129933, blocker 1: a pass whose only readers got patches (`covers_from` None) read no
+        whole file, so it records no early verdict that could waive the full review at the entry's turn."""
+        import sd_lane_train
+        self.remote.commit_on("main", "shared\n\nAuthored-with: human", files={"shared.py": self.SHARED})
+        self.tiered_branch({"shared.py": self.SHARED.replace("top = 1", "top = 2")})
+        head, landing = self.predicted_landing()
+
+        def patch_only(argv: list[str], tree: pathlib.Path) -> str:
+            return json.dumps({**json.loads(sd_lane_train.run_review(argv, tree)), "covers_from": None})
+        verdict = sd_lane_train.review_landing(self.root, head, landing, review=patch_only)
+        self.assertEqual(verdict["status"], "skipped", verdict)
+        self.assertIsNone(self.connection.execute("SELECT 1 FROM state WHERE key = ?",
+                                                  (self.LEAD_KEY + ":early",)).fetchone())
+
+    def test_an_early_record_no_reader_read_whole_files_for_covers_nothing(self):
+        """Ruling #129933, blocker 1: a recorded early pass with no `covers_from` is no cover at prepare."""
+        from sd_db.writes import record_state
+        calls, _verdict = self.early_reviewed_branch()
+        key = self.LEAD_KEY + ":early"
+        [body] = self.connection.execute("SELECT body FROM state WHERE id = (SELECT MAX(id) FROM state "
+                                         "WHERE key = ?)", (key,)).fetchone()
+        self.assertTrue(json.loads(body).get("covers_from"), "the early record names no whole-file reader")
+        record_state(self.connection, "checkpoint", key=key, body={**json.loads(body), "covers_from": None})
+        _git(self.root, "merge", "-q", "--no-ff", "-m", "Merge origin/main\n\nAuthored-with: human", "origin/main")
+        self.assert_full_review(calls, "none recorded for tiered; no early reader read the whole files")
+
     def test_an_early_review_answer_of_the_wrong_shape_records_nothing(self):
         """sd:13935: `sd-review`'s answer is checked before any field is used; a bad one records nothing."""
         import sd_lane_train

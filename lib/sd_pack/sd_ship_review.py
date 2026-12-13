@@ -504,6 +504,8 @@ def early_review(connection: Any, root: pathlib.Path, repository: str, branch: s
         return None, "the review tools or policy changed since the early review, or do not read"
     if record.get("copilot_automatic") is not False:
         return None, "the early review selects an automatic Copilot review"
+    if not record.get("covers_from") or record.get("covers_from") != record.get("base"):  # ruling #129933
+        return None, "no early reader read the whole files"
     fork = sd_lib.git_output(["merge-base", head, f"refs/remotes/origin/{base}"], root)
     trees = (tree_of(root, head), tree_of(root, fork) if fork else None)
     if None in trees or not isinstance(record.get("head"), str) \
