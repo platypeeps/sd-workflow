@@ -135,7 +135,7 @@ Resolve the one that holds it on the Reports page; `--resolve-actions` closes ev
 - No new builder starts while raw load1 or load5 is above {live:load_cap} (sd:11491). load5 now: {live:load5}.
 - Gate slots (`sd gate status`): {live:gate_slots}.
 - The usual heavy hitters: gates, builds, and the Docker VM (an end-to-end test database). See [Health](/health).
-- Auto-pickup claims ready items for builds on its own. `sd builds pickup on|off` switches it for every repository; bare `sd builds pickup` shows its state and the paused repositories. A repository pause, under Pauses below, holds one repository and leaves this switch as it is.
+- Auto-pickup queues ready items as builds on its own. `sd builds pickup on|off` switches it for every repository; bare `sd builds pickup` shows its state and the paused repositories. It turns itself off after two builds in a row end blocked. A repository pause, under Pauses below, holds one repository and leaves this switch as it is.
 
 ## Hub and satellites
 
@@ -150,7 +150,7 @@ Resolve the one that holds it on the Reports page; `--resolve-actions` closes ev
 ## Pauses and exemptions
 
 - Pause one repository's builds with Pause builds on its Queue row, or `sd builds pickup off --belongs-to PATH` (sd:11820). Its queued builds wait unclaimed and auto-pickup skips its ready items; Resume builds, or `sd builds pickup on --belongs-to PATH`, claims them.
-- Pause every repository with `sd builds pickup off`, the global switch under Load and capacity; `sd builds pickup on` resumes.
+- `sd builds pickup off`, the global switch under Load and capacity, stops auto-pickup queuing ready items in every repository; builds already queued still start. To hold those too, pause each repository. `sd builds pickup on` turns auto-pickup back on.
 - Say "queue after the batch" to make an item wait on the open batch (blocked-by).
 
 ## Where answers live

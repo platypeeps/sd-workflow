@@ -188,6 +188,16 @@ class TheSetup(unittest.TestCase):
         self.assertIn("`sd builds pickup on|off`", load)
         self.assertIn("bare `sd builds pickup`", load.lower())
 
+    def test_the_global_switch_is_not_called_a_pause_of_queued_builds(self):
+        # Review of sd:13918: `pickup` (build_claim) only queues ready items while on; the claim still starts
+        # queued builds with it off. Only a repository pause holds queued builds (`is_paused` in the claim).
+        for title in ("Pauses and exemptions", "Load and capacity"):
+            text = section(title)
+            self.assertNotIn("Pause every repository", text, title)
+            self.assertNotIn("claims ready items", text, title)
+        self.assertIn("builds already queued still start", section("Pauses and exemptions"))
+        self.assertIn("queues ready items", section("Load and capacity"))
+
     def test_the_lane_names_precheck_and_the_teammate_run(self):
         text = section("The lane and gates")
         for word in ("`make precheck`", "`sd builds beat --start", "--worktree PATH", "--branch NAME",
