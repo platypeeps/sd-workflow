@@ -1024,6 +1024,20 @@ class Enqueue(Lane):
         self.requeue_claimed(queue, claimed, "put_back")
         self.assertEqual(self.pending(), [(d, "hot"), (a, None), (b, "hot"), (f, None), (c, None)])
 
+    def test_a_hotfix_marked_again_after_a_move_is_placed_anew_for_the_requeue(self) -> None:
+        """Review of sd:13593 (new hotfix path, a re-mark): the operator set B before D while A ran, then D was set
+        Off and Hot again, which places it anew behind B. No move set that order, so the requeue moves D ahead
+        of A again and A keeps its move ahead of B: [D, A, B, C]."""
+        queue, claimed, items = self.hot_ran_ahead("put_back", "m")
+        a, b, c, d = items
+        sd_lane.move(self.repo, d, "top", self.environ)
+        sd_lane.move(self.repo, b, "top", self.environ)
+        self.mark_hot(d, mark="off")
+        self.mark_hot(d)
+        self.assertEqual(self.pending(), [(b, "hot"), (d, "hot"), (c, None)])
+        self.requeue_claimed(queue, claimed, "put_back")
+        self.assertEqual(self.pending(), [(d, "hot"), (a, None), (b, "hot"), (c, None)])
+
     def test_a_requeue_marked_hot_while_it_ran_keeps_the_operators_order(self) -> None:
         """Review of sd:13593 (requeue with a mark change): A marked Hot while it ran goes behind the leading
         hot entries in the order the operator set: [B, D, A, C]."""
