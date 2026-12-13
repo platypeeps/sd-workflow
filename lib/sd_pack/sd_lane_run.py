@@ -203,14 +203,13 @@ def run_lane(root: pathlib.Path, environ: dict[str, str], ship: Ship = default_s
             try:
                 while True:
                     entry, token = next_claim(queue, environ, deadline, answer)
-                    alone = answer.pop("frozen_except", None) is not None
                     if entry is None:
                         break
-                    train = None if alone else start_train(entry, queue, gate, environ, gates, deadline)
+                    train = start_train(entry, queue, gate, environ, gates, deadline)
                     if train is not None:  # beside the prepare, as a speculative gate (sd:9899)
                         gates.append(train)  # held before it starts: a TERM in its start ends it
                         train.start()
-                    for made in () if alone else speculate(entry, queue, gate, gates, deadline):
+                    for made in speculate(entry, queue, gate, gates, deadline):
                         gates.append(made)  # held before it starts: a TERM in its start ends it
                         made.start()
                     row, stopped = run_entry(root, queue, entry, token, environ, ship, note or default_note, deadline)
@@ -251,10 +250,8 @@ def next_claim(queue: Queue, environ: dict[str, str], deadline: float,
     try:
         # sd:13166: a window that excepts one item claims that item's entry alone; the rest wait in order.
         entry = claim_entry(queue, token, only=only)
-        if window is not None:
-            answer["frozen_except"] = only  # `run_lane` pops it: no train or speculation rides a held lane
-            if entry is None:
-                answer["stopped"] = freeze_said(queue, window)
+        if window is not None and entry is None:
+            answer["stopped"] = freeze_said(queue, window)
         return entry, token
     except Stop as error:  # the claim may have landed unseen
         answer["stopped"] = record_hub_stop(queue, token, error)

@@ -3526,6 +3526,41 @@ class TrainLanding(Trees):
         self.assert_gate_change_lands_nothing(
             lambda: sd_lane.update(self.store(), lambda rows: rows[2].update(status="cancelled")), "sd:3")
 
+    def test_a_freeze_except_one_item_trains_and_prepares_no_frozen_entry(self) -> None:
+        """sd:13166 review class pass: inside a window that excepts sd:1, its claim runs no train, no
+        `--train-onto` join and no catch-up prepare of sd:2 or sd:3; sd:1 merges alone, then the others run."""
+        import sd_db
+        self.queue_three()
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            sd_db.set_freeze(connection, self.store().repository, "2099-01-01T00:00:00Z", "paid round",
+                             now="2098-12-31T00:00:00Z", except_item=1)
+        finally:
+            connection.close()
+        sd_lane.run_lane(self.repo, self.environ, self.ship, self.gate)
+        items = [int(argv[argv.index("--item") + 1]) for argv in self.calls]
+        first_merge = next(index for index, argv in enumerate(self.calls)
+                           if argv[2] == "merge" and "--train-onto" not in argv)
+        self.assertEqual(set(items[:first_merge + 1]), {1}, self.calls[:first_merge + 1])
+        self.assertNotIn(1, [item for item, _ in self.joins], "sd:1 joined no train")
+        self.assertNotIn(1, [row for *_, members in self.landed for row in members])
+
+    def test_a_freeze_except_one_item_starts_no_train_gate_and_no_speculation(self) -> None:
+        """sd:13166 review class pass: `start_train` and `speculate` read the window themselves, so no caller
+        gates a frozen entry beside the excepted one; with the window lifted both set up as before."""
+        import sd_db
+        self.queue_three()
+        entry, queue = self.entries()[0], self.store()
+        self.assertTrue(sd_lane.speculate(entry, queue, self.gate))
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            sd_db.set_freeze(connection, queue.repository, "2099-01-01T00:00:00Z", "paid round",
+                             now="2098-12-31T00:00:00Z", except_item=1)
+        finally:
+            connection.close()
+        self.assertEqual(sd_lane.speculate(entry, queue, self.gate), [])
+        self.assertIsNone(sd_lane.start_train(entry, queue, self.gate, self.environ, []))
+
     def test_a_freeze_that_starts_during_the_train_gate_lands_nothing(self) -> None:
         def freeze() -> None:
             import sd_db

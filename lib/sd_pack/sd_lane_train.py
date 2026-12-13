@@ -470,6 +470,8 @@ def speculate(entry: dict[str, Any], queue: Queue, gate: Gate,
     if clock() >= deadline:
         return []
     try:
+        if freeze_of(queue) is not None:  # sd:13166: a freeze lets one entry run, so nothing is gated beside it
+            return []
         rows = read_queue(queue)
     except LaneError:  # a hub fault here left the claimed entry running under a runner that raised (sd:4184)
         return []
@@ -734,6 +736,8 @@ def start_train(entry: dict[str, Any], queue: Queue, gate: Gate, environ: dict[s
     counts the train in turn once it starts.
     """
     try:
+        if freeze_of(queue) is not None:  # sd:13166: a freeze lets one entry run alone, with no train gate
+            return None
         members = train_members(entry, queue, lane_train(environ))
     except LaneError:  # a hub fault: the claimed entry ships alone
         return None
@@ -783,6 +787,8 @@ def land_as_train(entry: dict[str, Any], queue: Queue, ship: Ship, head: str, lo
     it went; the answer goes on `entry`.
     """
     try:
+        if freeze_of(queue) is not None:  # sd:13166: inside a freeze the excepted entry merges alone; no
+            return None  # member is prepared or joined, so no frozen entry moves
         members = train_members(entry, queue, lane_train(queue.environ))
     except LaneError:  # a hub fault: the claimed entry merges alone
         return None
