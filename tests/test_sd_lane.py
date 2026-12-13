@@ -1237,6 +1237,96 @@ class FailureTableAfterBlocking(Lane):
                                                claim="deliver")["status"], "pending")
 
 
+class CircuitBreaker(Lane):
+    """pack sd:13602, ruling #125202. An item's 6th lane entry and every later one, its round as `lane list`
+    prints it, is added held: it runs only once the lead splits the item or releases it (`lane release`)."""
+
+    FAILED = {"ok": False, "phase": "review_blocked", "error": "a blocking finding"}
+
+    def setUp(self) -> None:
+        super().setUp()
+        [self.item] = self.register_items(1)
+        self.answers[(self.item, "prepare")] = self.FAILED
+
+    def fail_rounds(self, count: int, *, by_retry: bool) -> None:
+        """`count` entries of the item, each run and failed: the first enqueued, the rest by retry or enqueue."""
+        for round_ in range(1, count + 1):
+            if round_ == 1 or not by_retry:
+                added = sd_lane.enqueue_entry(self.feature, self.item, "fix: one", self.body, self.environ,
+                                              claim="deliver")
+            else:
+                added = sd_lane.retry(self.repo, self.item, self.environ)
+            self.assertFalse(added.get("held"), f"round {round_} was held")
+            sd_lane.run_lane(self.repo, self.environ, self.ship)
+            self.assertEqual(self.entries()[-1]["status"], "failed")
+
+    def breaker_notes(self) -> list[str]:
+        import sd_db
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            return [row[0] for row in connection.execute(
+                "SELECT body FROM note WHERE item = ? AND kind = 'comment' AND body LIKE '%circuit breaker%'",
+                (self.item,))]
+        finally:
+            connection.close()
+
+    def test_the_sixth_retry_is_held_and_runs_only_once_released(self) -> None:
+        self.fail_rounds(5, by_retry=True)
+        self.assertEqual(self.breaker_notes(), [])
+        held = sd_lane.retry(self.repo, self.item, self.environ)
+        self.assertEqual((held["status"], held.get("held"), (held.get("breaker") or {}).get("round")),
+                         ("pending", True, 6))
+        self.assertIn(f"sd-ship lane release {self.item}", held["breaker"]["held"])
+        [note] = self.breaker_notes()
+        self.assertIn("round 6", note)
+        prepares = len(self.calls)
+        sd_lane.run_lane(self.repo, self.environ, self.ship)
+        self.assertEqual((len(self.calls), self.entries()[-1]["status"]), (prepares, "pending"))
+        del self.answers[(self.item, "prepare")]
+        sd_lane.set_hold(self.repo, self.item, self.environ, held=False)  # the explicit override
+        sd_lane.run_lane(self.repo, self.environ, self.ship)
+        self.assertEqual(self.entries()[-1]["status"], "prepared")  # prepared: this suite's merge is manual
+
+    def test_the_sixth_enqueue_is_held_and_so_is_the_seventh(self) -> None:
+        self.fail_rounds(5, by_retry=False)
+        sixth = sd_lane.enqueue_entry(self.feature, self.item, "fix: one", self.body, self.environ, claim="deliver")
+        self.assertEqual((sixth.get("held"), (sixth.get("breaker") or {}).get("round")), (True, 6))
+        sd_lane.set_hold(self.repo, self.item, self.environ, held=False)
+        sd_lane.run_lane(self.repo, self.environ, self.ship)
+        self.assertEqual(self.entries()[-1]["status"], "failed")
+        seventh = sd_lane.retry(self.repo, self.item, self.environ)
+        self.assertEqual((seventh.get("held"), (seventh.get("breaker") or {}).get("round")), (True, 7))
+        self.assertEqual(len(self.breaker_notes()), 2)
+
+    def test_a_note_that_fails_queues_nothing(self) -> None:
+        """The hold and its note are one hub write: a failed note leaves no entry held unsaid."""
+        from sd_db import writes
+        self.fail_rounds(5, by_retry=True)
+        with mock.patch.object(writes, "add_note", side_effect=sqlite3.OperationalError("disk I/O error")), \
+                self.assertRaises((sqlite3.Error, sd_lane.LaneError)):
+            sd_lane.retry(self.repo, self.item, self.environ)
+        self.assertEqual([row["status"] for row in self.entries()], ["failed"] * 5)
+        self.assertEqual(self.breaker_notes(), [])
+        self.assertTrue(sd_lane.retry(self.repo, self.item, self.environ)["held"])
+
+    def test_another_items_entry_is_not_held(self) -> None:
+        self.fail_rounds(5, by_retry=True)
+        other = self.worktree("other")
+        added = sd_lane.enqueue_entry(other, 99, "fix: two", self.body, self.environ, claim="deliver")
+        self.assertFalse(added.get("held"))
+
+    def test_a_watch_ends_on_a_breaker_hold_and_names_the_override(self) -> None:
+        """The lead's `lane watch --item` would wait on a held entry for ever; the breaker's hold is an end."""
+        self.fail_rounds(5, by_retry=True)
+        sd_lane.retry(self.repo, self.item, self.environ)
+        lines: list[str] = []
+        with mock.patch.object(sd_lane, "watch_pause", lambda: self.fail("the watch waited on a breaker hold")):
+            self.assertEqual(sd_lane.watch_items(self.store(), [self.item], write=lines.append), 1)
+        [line] = lines
+        self.assertIn("held by the lane circuit breaker at round 6", line)
+        self.assertIn(f"sd-ship lane release {self.item}", line)
+
+
 class Runner(Lane):
     def test_entries_run_in_order_and_a_failure_does_not_stop_the_next(self) -> None:
         first, second = self.worktree("first"), self.worktree("second")

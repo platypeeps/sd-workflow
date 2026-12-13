@@ -388,6 +388,10 @@ HANDED_BACK = "handed_back"
 #: sd:10287. Past `ROUND_CAP` counted review rounds of an item (`reads.review_costs`: build and lane rounds
 #: together), a re-prepare of the head a lane review blocked waits on the lead's rulings: refused `UNRULED`.
 ROUND_CAP, UNRULED = 3, "unruled_blockers"
+#: pack sd:13602 (ruling #125202). An entry at this round of its item or later, its place among the item's entries
+#: as `lane list` prints it (`item_rounds`), is added held (`trip_breaker`): the lead splits the item, or overrides
+#: with `sd-ship lane release`, which runs that one entry.
+BREAKER_ROUND = 6
 #: sd:12832. From `build_run.TABLE_ROUNDS` blocking review rounds of an item, enqueue and retry refuse a body with
 #: no failure table.
 UNTABLED = "no_failure_table"  # `build_run.UNTABLED` is the same word: a build's enqueue reads it
@@ -847,6 +851,8 @@ def add_entry(queue: Queue, entry: dict[str, Any],
         for row in entries:  # an unsettled train of the item's earlier entry guards this one now (sd:9923)
             if row.get("item") == entry["item"] and TRAIN_SENT in row:
                 entry[TRAIN_SENT] = row.pop(TRAIN_SENT)
+        # Its round as `item_rounds` counts it: every entry of the item the hub holds, this one last.
+        trip_breaker(hub["connection"], entry, 1 + sum(row.get("item") == entry["item"] for row in entries))
         entries.append(entry)
         require_sd_db()
         from sd_db.workflow import place_marked  # noqa: PLC0415
@@ -854,6 +860,31 @@ def add_entry(queue: Queue, entry: dict[str, Any],
         place_marked(hub["connection"], entries, entry, enqueue_order(hub["connection"], queue.repository))
         return entry
     return update(queue, append_last, read_mark)
+
+
+def trip_breaker(connection: Any, entry: dict[str, Any], round_: int) -> None:
+    """Hold `entry`, the `round_`th of its item, from `BREAKER_ROUND` on, with a comment note on the item that says
+    why and what releases it (pack sd:13602). Both go in the caller's hub transaction: no entry is held unsaid,
+    and no note names an entry the queue does not hold. An item the hub lacks gets no note; the hold stands."""
+    if round_ < BREAKER_ROUND:
+        return
+    item = entry["item"]
+    held = (f"held by the lane circuit breaker at round {round_} (from round {BREAKER_ROUND}): split the item, "
+            f"or run `sd-ship lane release {item}` to run this entry once")
+    entry.update(held=True, held_at=stamp_now(), breaker={"round": round_, "held": held})
+    if connection.execute("SELECT 1 FROM item WHERE id = ?", (item,)).fetchone() is None:
+        return
+    require_sd_db()
+    from sd_db import writes  # noqa: PLC0415
+    writes.add_note(connection, item, "comment", f"Lane entry {entry['id']} on {entry.get('branch')} is {held}.")
+
+
+def breaker_holds(entry: dict[str, Any] | None) -> str | None:
+    """The breaker's reason while it holds `entry` pending (`trip_breaker`), else None: a release ends it."""
+    if not entry or entry.get("status") != "pending" or not entry.get("held"):
+        return None
+    breaker = entry.get("breaker")
+    return str(breaker.get("held")) if isinstance(breaker, dict) and breaker.get("held") else None
 
 
 def enqueue_entry(worktree: pathlib.Path, item: int, title: str, body_file: pathlib.Path, environ: dict[str, str], *,
@@ -7906,6 +7937,10 @@ def item_end(queue: Queue, item: int, entry: dict[str, Any] | None, build: dict[
     require_sd_db()
     from sd_db.repos import item_ref  # noqa: PLC0415 - sd_db is required above
     status, ref = (entry.get("status") if entry else "none"), item_ref(item, queue.repository)
+    building = build is not None and (build["status"] in BUILDING or build_ended_last(build, entry))
+    if (held := breaker_holds(entry)) and not building:  # the lead's to split or release (pack sd:13602)
+        write(f"{ref} {held}")
+        return False
     if still_runs(entry, build):
         return None
     if held := design_holds(entry, build):  # a done design no code build took: the operator's (sd:11813)
