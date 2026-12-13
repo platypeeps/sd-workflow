@@ -427,3 +427,18 @@ class TheRoute(Isolated, BrowserSession):
         status, _, body = self.post("/api/health/cleanup", {"row": f"br:{repo}", "revision": "0" * 64})
         self.assertEqual((status, body["reload"]), (409, True))
         self.assertIn("feat/one", git("-C", str(repo), "branch", "--list", "feat/one"))
+
+
+class OwnFolder(ScreenCase):
+    """sd:12907: `sd-ship -C <tree> lane watch` works in the tree it reaps; its own folder and its lsof's
+    are not another process working there."""
+
+    def test_the_listing_leaves_out_this_process_and_the_lsof_it_ran(self):
+        me = os.getpid()
+        out = (f"p{me}\nR1\ncpython\nfcwd\nn/tree\n"
+               f"p{me + 1}\nR{me}\nclsof\nfcwd\nn/tree\n"
+               f"p{me + 2}\nR{me}\ncmake\nfcwd\nn/tree/sub\n"
+               f"p{me + 3}\nR1\ncnode\nfcwd\nn/other\n")
+        done = subprocess.CompletedProcess([], 0, stdout=out, stderr="")
+        with patch.object(Walk, "run", return_value=done):
+            self.assertEqual(health_collectors._cwds(Walk(5, "test")), ["/tree/sub", "/other"])

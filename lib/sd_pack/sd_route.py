@@ -11,10 +11,10 @@ and which tier each category starts at are per-repository choices; the rules for
 combining them are not.
 
 **It does not say who reviews.** The registry names the ordered provider chain;
-the tier records the change's risk classification. Every reviewing tier asks
-two local reviews, the chain's first two ready readers, run at once (sd:7519,
-sd:12530; `TIER_DEPTH`), cut to the eligible ones by `reader_depth`; skip
-requires none.
+the tier records the change's risk classification. Deep asks two local
+reviews, the chain's first two ready readers, run at once; standard and cheap
+ask one (sd:13592, amends sd:12530; `TIER_DEPTH`), cut to the eligible ones by
+`reader_depth`; skip requires none.
 
 Policy shape (every key optional unless noted)::
 
@@ -40,14 +40,14 @@ from typing import Any, Mapping, NamedTuple, Sequence
 DEFAULT_TIER_ORDER: tuple[str, ...] = ("skip", "cheap", "standard", "deep")
 DEFAULT_LARGE_CHANGE_LINES = 800
 
-#: Every reviewing tier asks two readers at once, the chain's first two
-#: ready ones: codex and agy on the shipped order. Depth is best effort:
+#: Deep asks two readers at once, the chain's first two ready ones: codex
+#: and agy on the shipped order; standard and cheap ask the first ready one
+#: (operator 2026-12-11, sd:13592; amends sd:12530). Depth is best effort:
 #: findings are unioned and the review passes when every reader that
-#: answered passes (operator 2026-12-05, sd:12530; replaces 2026-11-23's one
-#: reader). A failed reader gives its slot to the next entry; with one ready,
-#: or one left after a runtime failure, that one is the review.
-#: Unknown tiers still require a local review rather than silently skip it.
-TIER_DEPTH: dict[str, int] = {"skip": 0, "cheap": 2, "standard": 2, "deep": 2}
+#: answered passes. A failed reader gives its slot to the next entry; with
+#: one ready, or one left after a runtime failure, that one is the review.
+#: Unknown tiers ask `DEFAULT_DEPTH` rather than read less.
+TIER_DEPTH: dict[str, int] = {"skip": 0, "cheap": 1, "standard": 1, "deep": 2}
 DEFAULT_DEPTH = 2
 
 
