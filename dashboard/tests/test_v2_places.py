@@ -1749,6 +1749,7 @@ C.run(cmd('realm-sweep.run'), C.get('sweep:personal')); await flush();""", answe
 
 PLACE_JS = (STATIC / "place.js").read_text(encoding="utf-8")
 SHELL_PLACES = re.search(r"^  // places:start\n(.*?)^  // places:end$", (STATIC / "shell.js").read_text(encoding="utf-8"), re.S | re.M)
+SHELL_ATTENTION = re.search(r"^  // attention:start\n(.*?)^  // attention:end$", (STATIC / "shell.js").read_text(encoding="utf-8"), re.S | re.M)
 SHELL_PLUGINS = re.search(r"^  // plugins:start\n(.*?)^  // plugins:end$", (STATIC / "shell.js").read_text(encoding="utf-8"), re.S | re.M)
 
 
@@ -1861,6 +1862,31 @@ function run() {{ OUT.R = R; return JSON.stringify(OUT); }}
         self.assertEqual(r["groups"], [["Fleet", []]], "no plugin page, no Plugins group")
         shell = (STATIC / "shell.js").read_text(encoding="utf-8")
         self.assertLess(shell.index("// plugins:end"), shell.index("const hrefOf = name => PAGES[name];"))
+
+    def test_a_live_badge_on_a_rail_link_without_a_g_key_draws_and_does_not_throw(self):
+        """Lead review of build/sd-3735 (sd:12383): attention() put the badge before the link's <kbd>, and a plugin
+        page's or realm place's link has none, so a page badge threw a TypeError when the shell started. The badge
+        goes last on such a link, as the rail draws it, and before the <kbd> on a link with a g key."""
+        assert SHELL_ATTENTION is not None, "shell.js has no attention:start block"
+        block = SHELL_ATTENTION.group(1)
+        r = self.run_script(f"""var window = globalThis, OUT = {{ error: null }}, R = {{ puts: [], titles: [] }};
+const link = kbd => ({{ querySelector: s => s === 'kbd' ? kbd : null, name: 'link' }});
+const LINKS = {{ Example: link(null), Tasks: link({{ name: 'kbd' }}) }};
+var page = 'Example';
+const rail = {{ querySelector: s => LINKS[s.match(/"(.*)"/)[1]] || null }};
+const put = (el, m, where) => R.puts.push([el.name, m, where]);
+const badge = a => 'badge ' + a.n;
+const titleCount = n => R.titles.push(n);
+try {{
+{block}
+attention({{ state: 'warning', n: 3, what: 'stale' }});
+page = 'Tasks'; attention({{ state: 'caution', n: 2, what: 'due' }});
+page = 'Nowhere'; attention({{ state: 'warning', n: 1, what: 'x' }});
+}} catch (e) {{ OUT.error = String(e) + ' ' + e.stack; }}
+function run() {{ OUT.R = R; return JSON.stringify(OUT); }}
+""")
+        self.assertEqual(r["puts"], [["link", "badge 3", "append"], ["kbd", "badge 2", "before"]])
+        self.assertEqual(r["titles"], [3, 0])
 
     def test_place_js_sets_the_views_before_places_js_reads_them(self):
         text = (STATIC.parent / "place.html").read_text(encoding="utf-8")
