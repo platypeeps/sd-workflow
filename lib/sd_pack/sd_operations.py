@@ -245,7 +245,8 @@ def run(args: argparse.Namespace) -> int:
                 elif jobs:
                     print(f"{entry['name']}  {entry['state']}")
                 else:
-                    print(f"#{entry['id']}  {entry['status']}  {entry['role']}  {entry['title']}")
+                    lead = f"in #{entry['parent']}  " if entry.get("parent") else ""
+                    print(f"#{entry['id']}  {entry['status']}  {entry['role']}  {lead}{entry['title']}")
         else:
             print(json.dumps(result, ensure_ascii=False, indent=2))
         return 1 if isinstance(result, dict) and result.get("request", {}).get("status") in {"failed", "unknown"} else 0
