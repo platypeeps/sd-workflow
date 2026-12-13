@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 
 from . import build
 from .build_run_base import (
+    CAP_ASKED,
     CLASS_PASS,
     CONFLICT_FIX,
     ESCALATE_AFTER,
@@ -27,6 +28,7 @@ from .build_run_base import (
     STRONGEST,
     Lost,
 )
+from .database import transaction
 from .writes import add_note, record_state
 
 #: The longest line the round cap's question gives one blocker (pack sd:13825).
@@ -85,11 +87,13 @@ class FixSteps:
 
     def capped_end(self, capped: dict[int, int]) -> dict:
         """The blocked end past the item cap: one question on each member names every open blocker and asks the
-        lead to rule each fix, file or reject (pack sd:13825). Retry and Build refuse until a decision answers
-        it, and the next run's brief carries that ruling. The detail does not read as `REVIEW_PARKED`: a Retry
-        must not send the reviewer's class pass against the lead's ruling."""
+        lead to rule each fix, file or reject (pack sd:13825). It is asked once, on the lead: Retry refuses the
+        whole bundle while it waits, and a copy on each member stayed open once the lead's was answered, so
+        Retry left those members out (round 1 review). The answer feeds the next run's ruling round
+        (`cap_answer`, `ruled`), which fixes, rebuts and files as the run's own ruling round does. The detail
+        does not read as `REVIEW_PARKED`: a Retry must not send the reviewer's class pass against the ruling."""
         counted = ", ".join(f"sd:{item} {count}" for item, count in sorted(capped.items()))
-        head = (f"Build run {self.ident}: past the cap of {ITEM_ROUNDS} blocking review rounds per item "
+        head = (f"Build run {self.ident}: {CAP_ASKED}{ITEM_ROUNDS} blocking review rounds per item "
                 f"({counted}), so no fix round runs. Rule each open blocker fix, file or reject in a decision "
                 f"note that answers this question, then Retry:")
         options = "\nOption: Fix each blocker in the next build (Recommended)\nOption: Reject each blocker and deliver"
@@ -103,10 +107,21 @@ class FixSteps:
                 lines.append(f"{len(self.blockers) - at + 1} more in the `{build.ROUND_BLOCKERS.strip()}` note")
                 break
             lines.append(line)
+        question = "\n".join([head, *lines]) + options
+        mark = f"Build run {self.ident}: {CAP_ASKED}"
+
+        def ask() -> None:
+            # Found by its opening, as `rule` finds its note: a supervisor that walks here again without its marks
+            # (a new image, a lost answer) asks nothing twice.
+            with transaction(self.db):
+                if not self.db.execute("SELECT 1 FROM note WHERE item = ? AND kind = 'question' AND substr(body, 1, ?) "
+                                       "= ?", (self.lead, len(mark), mark)).fetchone():
+                    add_note(self.db, self.lead, "question", question)
+
+        self.once("cap-question", ask)
         return self.finish(
-            "blocked", f"past the cap of {ITEM_ROUNDS} blocking review rounds per item ({counted}): review rounds "
-                       f"left blockers for the lead to rule fix, file or reject: {self.summary(self.blockers)}",
-            question="\n".join([head, *lines]) + options)
+            "blocked", f"{CAP_ASKED}{ITEM_ROUNDS} blocking review rounds per item ({counted}): review rounds "
+                       f"left blockers for the lead to rule fix, file or reject: {self.summary(self.blockers)}")
 
     def conflict_fix(self, reason: str, head: str) -> str | dict:
         """One fix round for a head enqueue refused `MERGE_CONFLICT` (sd:12837), or the blocked end past its bound.

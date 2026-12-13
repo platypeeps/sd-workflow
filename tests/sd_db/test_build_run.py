@@ -6455,10 +6455,10 @@ class ItemCap(Case):
         assert bundle is not None
         self.bundle = bundle
 
-    def runs_before(self, *rounds):
-        """One item's build blocked in earlier runs, `rounds` blocking review rounds each, each run its own
-        builder session; then the Retry's run, claimed."""
-        self.press()
+    def runs_before(self, *rounds, members=1):
+        """A build of `members` items blocked in earlier runs, `rounds` blocking review rounds each, each run its
+        own builder session; then the Retry's run, claimed."""
+        self.press(members)
         for at, count in enumerate(rounds):
             self.db.execute("UPDATE runner_run SET review_round = ?, session_id = ? WHERE id = ?",
                             (count, f"session-{at}", self.bundle["id"]))
@@ -6472,9 +6472,9 @@ class ItemCap(Case):
         return [dict(row) for row in self.db.execute(
             "SELECT id, body FROM note WHERE item = ? AND kind = 'question' ORDER BY id", (self.items[0],))]
 
-    def capped_run(self, review="blocking"):
+    def capped_run(self, review="blocking", members=1):
         """A run after 3 blocking rounds over 2 runs whose first review blocks: past the cap."""
-        self.runs_before(2, 1)
+        self.runs_before(2, 1, members=members)
         self.plan(claude=["pass", "fix1"], sd_review=[review, "clean"])
         return self.supervisor().run()
 
@@ -6526,34 +6526,120 @@ class ItemCap(Case):
         self.assertIn("past the cap", self.latest()["detail"])
         self.assertEqual(len(self.questions()), 1)
 
-    def test_a_retry_after_the_cap_waits_for_the_ruling_then_follows_it(self):
-        """A later press runs only once a decision answers the question; its brief carries the ruling, the
-        question it answers and the steps to record a rejection."""
-        self.capped_run()
+    def answered(self, ruling, rulings, *, review="blocking2", members=1):
+        """A capped run whose question the lead answers with `ruling`, then the Retry's run, claimed; its
+        builder writes `rulings` as the ruling round's file."""
+        self.capped_run(review, members=members)
         self.release()
-        item = self.items[0]
         [question] = self.questions()
         with self.assertRaisesRegex(build.BuildRefused, f"waits on question note #{question['id']}"):
             build.retry(self.db, self.bundle["build"], who="operator")
-        add_note(self.db, item, "decision", f"Ruling on note #{question['id']}: REJECT 1, the pin is checked in b.py:9")
+        add_note(self.db, self.items[0], "decision", f"Ruling on note #{question['id']}: {ruling}")
         build.retry(self.db, self.bundle["build"], who="operator")
         self.claim_again()
-        prompt = build_run.BRIEF.format(**self.supervisor().brief())
-        self.assertIn("REJECT 1, the pin is checked in b.py:9", prompt)
-        self.assertIn("(question: Build run", prompt)
-        self.assertIn(f"adjudicate --item {item} --expected-head <HEAD> --json", prompt)
-        self.plan(claude=["pass"], sd_review=["clean"])
-        self.assertEqual(self.supervisor().run()["step"], "enqueued")
+        (self.plans / "rulings.txt").write_text(json.dumps(rulings))
+        return question
 
-    def test_a_blocking_round_after_the_ruling_asks_again(self):
-        """Every blocking round past the cap goes to the lead: the run after a ruling starts no fix either."""
-        self.capped_run()
+    def test_a_mixed_ruling_fixes_one_then_rebuts_the_other_at_the_fixed_head(self):
+        """Round 1 review, instance 1: FIX 1 and REJECT 2 in one answer. The ruling round fixes 1; the
+        supervisor rebuts 2 at the head after that fix, where the brief's adjudicate step could not."""
+        question = self.answered("FIX 1; REJECT 2, the pin is checked in b.py:9", [
+            {"blocker": 1, "ruling": "fix", "reason": "a failing input"},
+            {"blocker": 2, "ruling": "reject", "reason": "the pin is checked in b.py:9"}])
+        prompt = build_run.BRIEF.format(**self.supervisor().brief())
+        self.assertIn(f"the answer to question #{question['id']}", prompt)
+        self.assertIn("FIX 1; REJECT 2, the pin is checked in b.py:9", prompt)
+        self.assertIn("1. work.txt:1 a blocker", prompt)
+        self.assertIn("2. work.txt:2 a later", prompt)
+        self.assertNotIn("adjudicate", prompt, "the supervisor records the reject, not the builder")
+        self.plan(claude=["rule_apart"], sd_review=["clean"])
+        self.assertEqual(self.supervisor().run()["step"], "enqueued")
+        head = support.git(Path(self.bundle["work_path"]), "rev-parse", "HEAD").strip()
+        rulings = [body for (body,) in self.db.execute(
+            "SELECT body FROM note WHERE item = ? AND body GLOB 'Build run * ruling [0-9]* at *' ORDER BY id",
+            (self.items[0],))]
+        self.assertEqual(len(rulings), 2, rulings)
+        self.assertIn(f"ruling 1 at {head[:12]}: FIX", rulings[0])
+        self.assertIn(f"ruling 2 at {head[:12]}: REJECT", rulings[1])
+        [proposal] = [json.loads(body)["proposal"] for (body,) in self.db.execute(
+            "SELECT body FROM state WHERE kind = 'checkpoint' AND key LIKE 'ship-adjudication:build-run:%'")]
+        self.assertEqual(proposal["bindings"]["head"], head, "the rebuttal is at the head after the fix")
+
+    def test_the_ruling_round_sends_no_older_review_blockers(self):
+        """Round 1 review, other bypass: the brief listed an older park's blockers with a class pass beside the
+        lead's ruling, a fix round the cap stopped."""
+        self.answered("FIX 1 and 2", [])
+        prompt = build_run.BRIEF.format(**self.supervisor().brief())
+        self.assertIn("This is a ruling round", prompt)
+        self.assertNotIn("a.py:2 pin check", prompt)
+        self.assertNotIn("Class pass", prompt)
+
+    def test_a_file_ruling_files_an_item(self):
+        """Round 1 review, instance 3: a FILE answer files the blocker as an item; it never came back filed."""
+        self.answered("FILE 1 and 2, both predate this change", [
+            {"blocker": 1, "ruling": "file", "reason": "it predates this change"},
+            {"blocker": 2, "ruling": "file", "reason": "it predates this change"}])
+        self.plan(claude=["rule_apart"], sd_review=["clean"])
+        self.assertEqual(self.supervisor().run()["step"], "enqueued")
+        filed = [row[0] for row in self.db.execute(
+            "SELECT title FROM item WHERE title LIKE 'Review follow-up from build %' ORDER BY id")]
+        self.assertEqual(len(filed), 2, filed)
+        self.assertIn("work.txt:1 a blocker", filed[0])
+
+    def test_a_ruled_blocker_the_first_review_repeats_clears(self):
+        """Round 1 review, other bypass: the review after the cap's ruling round settles a repeat of a
+        rejected blocker, as the review after a run's own ruling round does."""
+        self.answered("FIX 1; REJECT 2, the pin is checked in b.py:9", [
+            {"blocker": 1, "ruling": "fix", "reason": "a failing input"},
+            {"blocker": 2, "ruling": "reject", "reason": "the pin is checked in b.py:9"}])
+        self.plan(claude=["rule_apart"], sd_review=["repeat2"])
+        self.assertEqual(self.supervisor().run()["step"], "enqueued")
+        self.assertEqual(len(self.questions()), 1, "no question asked again")
+
+    def test_no_rulings_file_holds_every_blocker(self):
+        """A ruling round that writes no file applies nothing: the run ends blocked before a review that
+        could omit a ruled-fix blocker, as a run's own ruling round does (sd:10913)."""
+        self.answered("FIX 1 and 2", [])
+        (self.plans / "rulings.txt").unlink()
+        self.plan(claude=["pass"], sd_review=["clean"])
+        ended = self.supervisor().run()
+        self.assertEqual(ended["outcome"], "blocked", ended)
+        self.assertIn("wrote no rulings file", self.latest()["detail"])
+        self.assertEqual([call for call in self.calls("sd-review") if "--precheck-only" not in call["argv"]], [],
+                         "no review spent past an unruled blocker")
+
+    def test_a_bundle_asks_its_lead_alone_and_retry_keeps_every_member(self):
+        """Round 1 review, instance 2: the cap asks once, on the lead. A copy on a member stayed open after the
+        lead's answer, so Retry left that member out with its commits on the branch."""
+        self.capped_run(members=2)
+        other = self.items[1]
+        self.assertEqual([row[0] for row in self.db.execute(
+            "SELECT id FROM note WHERE item = ? AND kind = 'question'", (other,))], [], "one question per bundle")
         self.release()
         [question] = self.questions()
         add_note(self.db, self.items[0], "decision", f"Ruling on note #{question['id']}: FIX 1")
         build.retry(self.db, self.bundle["build"], who="operator")
         self.claim_again()
+        built = {row[0] for row in self.db.execute(
+            "SELECT item FROM build WHERE (id = ? OR parent = ?) AND status = 'running'",
+            (self.bundle["build"], self.bundle["build"]))}
+        self.assertEqual(built, set(self.items), "Retry keeps every member")
+
+    def test_an_asked_question_is_not_asked_twice(self):
+        """A walk that starts again without its marks (a new image) finds the question by its opening."""
+        self.runs_before(2, 1)
+        add_note(self.db, self.items[0], "question",
+                 f"Build run {self.bundle['id']}: past the cap of 3 blocking review rounds per item (sd:1 4)"
+                 "\nOption: Fix (Recommended)\nOption: Reject")
         self.plan(claude=["pass", "fix1"], sd_review=["blocking", "clean"])
+        self.assertEqual(self.supervisor().run()["outcome"], "blocked")
+        self.assertEqual(len(self.questions()), 1)
+
+    def test_a_blocking_round_after_the_ruling_asks_again(self):
+        """Every blocking round past the cap goes to the lead: the run after a ruling starts no fix either."""
+        self.answered("FIX 1 and 2", [{"blocker": 1, "ruling": "fix", "reason": "a failing input"},
+                                      {"blocker": 2, "ruling": "fix", "reason": "a failing input"}])
+        self.plan(claude=["rule_apart", "fix1"], sd_review=["blocking", "clean"])
         self.assertEqual(self.supervisor().run()["outcome"], "blocked")
         self.assertEqual(len(self.calls("claude")), 2, "one builder per run, no fix round")
         self.assertEqual(len(self.questions()), 2)

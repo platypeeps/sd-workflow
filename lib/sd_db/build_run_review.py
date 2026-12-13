@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any
 
 from . import build, paths, repos
 from .build_run_base import (
+    CAP_ASKED,
     EVIDENCE_MAX,
     GATE_NOT_STARTED,
     HELD_NOTES,
@@ -79,7 +80,7 @@ class ReviewSteps:
         self.enter("reviewing")
         self.conflict_file.unlink(missing_ok=True)  # the conflict fix, if one ran, is over: review its head
         head = self.head()
-        if (self.fresh()["review_round"] or 0) == REVIEW_ROUNDS + 1:
+        if self.ruling_round():
             asked = self.ruled(head)  # the ruling round ran: its rulings, before the review that reads them
             if asked is not None:
                 return asked
@@ -146,7 +147,7 @@ class ReviewSteps:
             if isinstance(checked, dict):
                 return checked
         # A short or uncovered report proves nothing else clean: a cleared ruling must not pass it (sd:10286).
-        if whole and answer["status"] == "blocking" and (self.fresh()["review_round"] or 0) == REVIEW_ROUNDS + 1:
+        if whole and answer["status"] == "blocking" and self.ruling_round():
             answer = self.settled(answer, head)
         if answer.get("held") and not whole:  # `sd-review` held a repeat back in a report that proves no rest clean
             return self.blocked_round(answer["held"], head)
@@ -161,6 +162,31 @@ class ReviewSteps:
             self.reviewed = head
             return "enqueuing"
         return self.blocked_round(answer["blockers"], head)
+
+    def ruling_round(self) -> bool:
+        """Whether this review follows a ruling round, whose rulings `ruled` applies before it and `settled`
+        reads after: the run's own, after the class pass (sd:10286), or, before this run's first review, the
+        one that carried out the lead's answer to the item round cap's question (`cap_answer`, pack sd:13825)."""
+        rounds = self.fresh()["review_round"] or 0
+        return rounds == REVIEW_ROUNDS + 1 or rounds == 0 and self.cap_answer() is not None
+
+    def cap_answer(self) -> dict | None:
+        """The lead's standing answer to this build's newest round-cap question (`capped_end`, pack sd:13825),
+        as `{"question", "id", "body"}`; None for no such question, one this run asked, or one still waiting.
+        Only the newest counts: every blocking round past the cap asks again, so an older one is settled."""
+        from .needs_sweep import standing_ruling  # noqa: PLC0415 - needs_sweep imports the build family
+        for row in self.db.execute("SELECT id, item, body FROM note WHERE item = ? AND kind = 'question' "
+                                   "AND body LIKE ? ORDER BY id DESC", (self.lead, f"Build run %: {CAP_ASKED}%")):
+            asker = re.match(r"Build run ([0-9a-f]{32}): ", row["body"] or "")
+            if asker is None or not self.db.execute("SELECT 1 FROM runner_run WHERE id = ? AND build = ?",
+                                                    (asker[1], self.row["build"])).fetchone():
+                continue  # another build's question: a hand split moved the item
+            ruling = standing_ruling(self.db, row) if asker[1] != self.ident else None
+            if ruling is None:
+                return None
+            answer = self.db.execute("SELECT id, body FROM note WHERE id = ?", (ruling,)).fetchone()
+            return {"question": row["id"], "id": answer["id"], "body": answer["body"] or ""} if answer else None
+        return None
 
     def review_plan(self, head: str) -> tuple[list[str], dict | None]:
         """This round's `sd-review` argv and the prior report it verifies, if any.
