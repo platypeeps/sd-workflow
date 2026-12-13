@@ -4,7 +4,7 @@ Two sources, both read on each request, so nothing here goes stale:
 
 * the phrase table, from the "Operator runs" list in `skills/sd-next/SKILL.md`, each run's budget read from the
   reference file the list names: a new run shows with no page edit;
-* the prose, from `v2/help.md` beside the page: `## ` sections of paragraphs and `- ` bullets, with `code`,
+* the prose, from `v2/help.md` beside the page: `# ` groups of `## ` sections of paragraphs and `- ` bullets, with `code`,
   `[text](/path)` links to dashboard views, and three tokens. `{live:<name>}` is a value read now from its source
   (`LIVE`); `{item:<n>}` is that item's status and title from the database; `{count:<kind>}` is how many items of
   that kind are open. A value that does not read says why and the document lists it under `problems`; it is never
@@ -209,11 +209,12 @@ def _inline(text: str, value) -> list[dict]:
 
 
 def sections(text: str, value) -> list[dict]:
-    """help.md as `[{title, blocks: [{kind: p|li, parts} | {kind: img, src, alt}]}]`.
+    """help.md as `[{title, group?, blocks: [{kind: p|li, parts} | {kind: img, src, alt}]}]`.
 
+    A `# ` line names the group of each `## ` section after it (sd:12649); a section before the first has none.
     `value(token, name)` answers each token's part.
     """
-    out, lines, kind = [], [], None
+    out, lines, kind, group = [], [], None, None
 
     def flush():
         nonlocal lines, kind
@@ -223,9 +224,12 @@ def sections(text: str, value) -> list[dict]:
 
     for raw in text.splitlines():
         line = raw.strip()
-        if raw.startswith("## "):
+        if raw.startswith("# "):
             flush()
-            out.append({"title": raw[3:].strip(), "blocks": []})
+            group = raw[2:].strip()
+        elif raw.startswith("## "):
+            flush()
+            out.append({"title": raw[3:].strip(), "blocks": []} | ({"group": group} if group else {}))
         elif not line:
             flush()
         elif not out:

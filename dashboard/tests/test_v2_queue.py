@@ -3504,6 +3504,18 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
                             " R.only = kids();", search="?show=parked", answers=answers)
         self.assertEqual(out["R"]["only"], ["parked"])
 
+    def test_a_tile_pressed_after_a_count_keeps_to_the_counts_type(self):
+        """sd:12382: a Working tile pressed after a press on Parked's count showed Working rows, so the tile
+        overrode the count's one-type view; the tile now shows only its rows of that type."""
+        made, answers = self.parked_answers(self.checkout)
+        count = ("const count = v => ELS['queue-filters'].listeners.click[0]({ target: { closest: s =>"
+                 " s === 'button[data-f=\"qshow\"]' ? { dataset: { v } } : s === '.n' ? {} : null } });")
+        out = self.run_view(self.TILE + " " + count + " open('system'); count('parked'); tile('system', 'working');"
+                            " R.only = kids(); tile('system', 'parked'); R.parked = kids();",
+                            search="?show=parked", answers=answers)
+        self.assertEqual(out["R"]["only"], [])
+        self.assertEqual(out["R"]["parked"], ["parked"])
+
     def test_a_count_press_never_writes_the_advisories_setting(self):
         """Lane review of sd:12211, class: a view-local filter press that writes the fleet-wide Advisories row.
         Instances: another filter's count with the row on; Advisories' count with the row off; a label press

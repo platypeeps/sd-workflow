@@ -536,13 +536,13 @@ sentence.
 The provider registry maps roles to providers.
 Reusable skill procedures name roles; operator policy owns preferred entries.
 
-Cheap, standard, and deep changes ask two local reviews, run at once.
-The readers are the first two eligible entries on the reviewer order: with the shipped order, codex and agy.
+Deep changes ask two local reviews, run at once; cheap and standard changes ask one: a second reader pays off only on the riskiest tier.
+The readers are the first eligible entries on the reviewer order: with the shipped order, codex, then agy.
 Depth is best effort: the findings are unioned, and the review passes when every reader that answered passes.
 A reader that fails gives its slot to the next entry; the receipt keeps the registry order.
 With one ready reader, or one left after a runtime failure, that reader is the review.
 Claude's reader also gets the ranked addition: trace callers and config readers, rank by production impact.
-Skip requires none; planning, lensed and challenged reviews ask the same two readers.
+Skip requires none; planning, lensed and challenged reviews ask at least one reader at any tier.
 A head whose only new commits merge main into branch files asks one reader, the two primaries in turn.
 Tier selection still follows repository policy; the tier never adds a third reader.
 Complete local review before any Copilot request; [Standing authorization](#standing-authorization) holds the policy.
