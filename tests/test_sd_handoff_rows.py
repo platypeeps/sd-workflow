@@ -685,7 +685,7 @@ class TheLister(RowCase):
 
 def run_sd(argv: list[str]) -> tuple[int, str, str]:
     """`bin/sd`'s own `main`, with what it printed."""
-    module = load("sd_cli", "sd")
+    module = load("sd_main")  # bin/sd's body (sd:11310)
     out, err = io.StringIO(), io.StringIO()
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
         code = module.main(argv)

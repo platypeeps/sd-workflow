@@ -42,6 +42,7 @@ from unittest import mock
 
 import sd_db
 from sd_db import writes as sd_writes
+from sd_db.testing.family import patch_family
 
 from tests.clean_env import clean_environment
 
@@ -74,13 +75,13 @@ WELL_FORMED_KIND: dict[str, object] = {
 
 
 def load_sd():
-    """`bin/sd` as a module. It has no suffix, so import needs the long way."""
+    """`bin/sd`'s body, `lib/sd_pack/sd_main.py` since sd:11310. Loading `bin/sd` sets the path it uses."""
 
     spec = importlib.util.spec_from_loader(
         "sd_cli", importlib.machinery.SourceFileLoader("sd_cli", str(SD)))
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    return module
+    return importlib.import_module("sd_main")
 
 
 class PluginFixture(unittest.TestCase):
@@ -365,7 +366,9 @@ class ManifestVocabularyTests(PluginFixture):
         manifest may carry -- fail here instead of passing.
         """
 
-        read = set(re.findall(r'manifest\.get\(\s*"([^"]+)"', SD.read_text(encoding="utf-8")))
+        source = "".join(path.read_text(encoding="utf-8")  # bin/sd's body, split by verb (sd:11310)
+                         for path in sorted((SD.parents[1] / "lib" / "sd_pack").glob("sd_main*.py")))
+        read = set(re.findall(r'manifest\.get\(\s*"([^"]+)"', source))
         self.assertEqual(set(load_sd().MANIFEST_KEYS), read)
 
     def test_every_key_in_the_vocabulary_is_validated(self) -> None:
@@ -1089,8 +1092,8 @@ class StalledRootTests(PluginFixture):
 
     def test_a_root_silent_past_the_bound_is_skipped_with_a_warning(self) -> None:
         sd = load_sd()
-        sd.ROOT_READ_SECONDS = 0.3
-        sd.root_read_seconds = lambda: sd.ROOT_READ_SECONDS  # the message names the bound; load must not move it
+        self.enterContext(patch_family(sd, "ROOT_READ_SECONDS", 0.3))
+        self.enterContext(patch_family(sd, "root_read_seconds", lambda: sd.ROOT_READ_SECONDS))  # the message names the bound; load must not move it
         stalled, owner = str(self.stalled()), str(self.owner())
         said, found = io.StringIO(), {}
 
@@ -1110,8 +1113,8 @@ class StalledRootTests(PluginFixture):
         """sd:2555: `plugin list` read each root in turn, so the stalled one held the whole list."""
 
         sd = load_sd()
-        sd.ROOT_READ_SECONDS = 0.3
-        sd.root_read_seconds = lambda: sd.ROOT_READ_SECONDS  # the message names the bound; load must not move it
+        self.enterContext(patch_family(sd, "ROOT_READ_SECONDS", 0.3))
+        self.enterContext(patch_family(sd, "root_read_seconds", lambda: sd.ROOT_READ_SECONDS))  # the message names the bound; load must not move it
         stalled, owner = str(self.stalled()), str(self.owner())
         said, shown, done = io.StringIO(), io.StringIO(), []
         args = argparse.Namespace(json=True)
@@ -1135,7 +1138,7 @@ class StalledRootTests(PluginFixture):
         """A gate at load 3 per core read a local manifest past 5 s and skipped it: starved, not hung."""
 
         sd = load_sd()
-        sd.ROOT_READ_SECONDS = 1.0
+        self.enterContext(patch_family(sd, "ROOT_READ_SECONDS", 1.0))
         owner = str(self.owner())
         read = sd.read_manifest
 
@@ -1143,7 +1146,7 @@ class StalledRootTests(PluginFixture):
             time.sleep(1.5)
             return read(path)
 
-        sd.read_manifest = starved_read
+        self.enterContext(patch_family(sd, "read_manifest", starved_read))
         cores = os.cpu_count() or 1
         with mock.patch.object(sd.os, "getloadavg", return_value=(3.0 * cores, 0.0, 0.0)), \
                 contextlib.redirect_stderr(io.StringIO()):
@@ -1182,7 +1185,7 @@ class SharedPrefixTests(PluginFixture):
             time.sleep(delays[path.parent.name])
             return read(path)
 
-        sd.read_manifest = slow_read
+        self.enterContext(patch_family(sd, "read_manifest", slow_read))
         found = sd.scan([first, second], wanted=wanted)
         return found["pp"][0].parent
 
@@ -1197,7 +1200,7 @@ class SharedPrefixTests(PluginFixture):
         """Review round 3: the earlier root timed out, so it may own the prefix; refuse, never promote."""
 
         sd = load_sd()
-        sd.ROOT_READ_SECONDS = 0.3
+        self.enterContext(patch_family(sd, "ROOT_READ_SECONDS", 0.3))
         first, second = str(self.kinded("first")), str(self.kinded("second"))
         read = sd.read_manifest
 
@@ -1205,14 +1208,14 @@ class SharedPrefixTests(PluginFixture):
             time.sleep(2.0 if path.parent.name == "first" else 0.0)
             return read(path)
 
-        sd.read_manifest = slow_read
+        self.enterContext(patch_family(sd, "read_manifest", slow_read))
         lookups = {
             "scan for pp": lambda: sd.scan([first, second], wanted="pp"),
             "full scan": lambda: sd.scan([first, second]),
             "declared_config": lambda: sd.declared_config("pp"),
             "resolve_kind": lambda: sd.resolve_kind("pp.tip"),
         }
-        with mock.patch.object(sd, "registry", return_value=[first, second]), \
+        with patch_family(sd, "registry", return_value=[first, second]), \
                 mock.patch.object(sd.sd_lib, "machine_config", return_value={}), \
                 contextlib.redirect_stderr(io.StringIO()):
             for name, lookup in lookups.items():
@@ -1533,7 +1536,7 @@ class LifecycleTests(PluginFixture):
     def cut_off(self, name: str | None = None) -> None:
         """An update that stops after its checkout, before it validates."""
         sd = load_sd()
-        with mock.patch.dict(os.environ, self.environ()), mock.patch.object(sd, "roll_back",
+        with mock.patch.dict(os.environ, self.environ()), patch_family(sd, "roll_back",
                                                                             side_effect=KeyboardInterrupt), \
                 contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             with self.assertRaises(KeyboardInterrupt):
@@ -1663,7 +1666,7 @@ class LifecycleTests(PluginFixture):
             return real(checkout, *args, **kwargs)
 
         roots = [str(self.alpha), str(self.beta)]
-        with mock.patch.dict(os.environ, self.environ()), mock.patch.object(sd, "plugin_git", flaky):
+        with mock.patch.dict(os.environ, self.environ()), patch_family(sd, "plugin_git", flaky):
             members = [sd.describe(root) for root in roots]
             with self.assertRaises(sd.Refusal) as refused:
                 sd.update_checkout(self.checkout, members, None, roots)
@@ -1764,7 +1767,7 @@ class LifecycleTests(PluginFixture):
         self.with_rows()
         self.with_file_key()
         sd = load_sd()
-        with mock.patch.dict(os.environ, self.environ()), mock.patch.object(sd, "write_config",
+        with mock.patch.dict(os.environ, self.environ()), patch_family(sd, "write_config",
                                                                             side_effect=OSError("disk full")), \
                 mock.patch.object(sys, "stdin", io.StringIO("y\n")), contextlib.redirect_stderr(io.StringIO()), \
                 contextlib.redirect_stdout(io.StringIO()):

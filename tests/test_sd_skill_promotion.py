@@ -446,6 +446,7 @@ class SkillHelpText(SkillFixture):
         module = importlib.util.module_from_spec(spec)
         sys.modules["sd_cli_under_test"] = module
         loader.exec_module(module)
+        module = importlib.import_module("sd_main")  # bin/sd's body (sd:11310)
         for action in module.build_parser()._subparsers._group_actions:
             for name, parser in action.choices.items():
                 if name != "skill":
@@ -484,7 +485,7 @@ class SkillHelpText(SkillFixture):
     def parser_comment(self) -> str:
         """The comment lines inside `bin/sd`'s `sd skill` parser block."""
 
-        source = (ROOT / "bin/sd").read_text()
+        source = (ROOT / "lib/sd_pack/sd_main.py").read_text()  # bin/sd's parser (sd:11310)
         start = source.index("trying = skill.add_subparsers")
         end = source.index("scanner = trying.add_parser(")
         self.assertLess(start, end, "the `sd skill` block's anchors inverted")
