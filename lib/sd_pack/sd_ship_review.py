@@ -1617,6 +1617,14 @@ class SharedReview:
                 and completed_depth(prior) and passes[-1].get("head") != head
                 and self.tools_only_change() is not None)
 
+    @classmethod
+    def switches_kind(cls, passes: list[dict], additional: bool, lens: str | None) -> bool:
+        """Round 5 of build/sd-3728: whether this pass reviews as another kind, plain or a lens, than the pass it
+        would verify. A fix range then reads only the delta through a reading the branch never had, so the pass
+        is full, resuming every earlier finding (`dispatch_prior`). A pass whose report names no kind is plain."""
+        report = cls.verified_pass(passes, additional).get("report") if passes else None
+        return bool(passes) and (report.get("lens") if isinstance(report, dict) else None) != lens
+
     @staticmethod
     def verified_pass(passes: list[dict], additional: bool) -> dict:
         """The pass a fix verification continues: for a request, the one `request_verifies_fix` read."""
@@ -1765,11 +1773,13 @@ class SharedReview:
         # (`verified_index`). sd:10222: at a moved head after a completed
         # pass, the fix delta is verified under the new tools instead.
         moved, caught_up, fix_only = self.dispatch_scope(passes, prior, head, whole, retry, additional)
-        full = whole or (moved and not fix_only) or caught_up is not None
+        lens = research_lens(self.root, self.state.get("base"))
+        full = (whole or (moved and not fix_only) or caught_up is not None
+                or self.switches_kind(passes, additional, lens))
         prior = self.dispatch_prior(passes, prior, full, additional)
         base = self.verified_pass(passes, additional)["head"] if passes and not (retry or full) else None
         argv = sd_review_request.review_argv(self.runtime.bin_dir, self.database, self.args, base, gate_check=self.gate_check_base(),
-                                             lens=research_lens(self.root, self.state.get("base")))
+                                             lens=lens)
         requested = getattr(self.args, "provider", None)
         passes.append({"head": head, "started_at": self.runtime.clock(), "base": base, "retry": retry,
                        "requested_provider": requested, "process": reviewer_process(),

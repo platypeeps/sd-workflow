@@ -8478,6 +8478,47 @@ roles:
         self.assertIsNone(review.covers_from(review.Subject("branch", head, "n" * 40, ("brief.md",), 1, ""),
                                              verify, forged, {}))
 
+    def test_a_verify_chain_links_only_passes_of_one_review_kind_judged_on_the_whole_branch(self):
+        """Round 5 of build/sd-3728 (sd:13401), class: coverage one review kind inherits from another. A research
+        fix review of a declared repo's branch chained to a plain pass's base when its delta was prose alone,
+        though the plain pass never read the prose through the lens; and a lens fix review of a lens pass chained
+        to nothing. A chain links one kind only, and the lens is judged on the whole branch from its fork."""
+        review = ship.sd_lib.sibling("sd_review_lead_record", "sd-review")
+        parse = review.build_parser().parse_args
+        base, head, fork = "b" * 40, "h" * 40, "f" * 40
+        lens = parse(["--scope", "branch", "--verify-report", "prior.json", "--base", head, "--lens", "research-brief"])
+        declared = {"lens": "research-brief"}
+        delta = review.Subject("branch", head, "n" * 40, ("briefs/summary.md",), 1, "", fork)
+        for whole, prior_lens, wanted in (
+                (("briefs/argument.md", "briefs/summary.md"), None, None),  # plain round 1: no chain
+                (("briefs/argument.md", "briefs/summary.md"), "research-brief", base),  # lens to lens
+                (("briefs/summary.md", "src.py"), "research-brief", None),  # the whole branch holds code
+                (None, "research-brief", None)):  # a branch git cannot list is no cover
+            with self.subTest(whole=whole, prior=prior_lens):
+                listed = None if whole is None else "\0".join(whole)
+                with patch.object(review.sd_lib, "git_output", return_value=listed):
+                    self.assertEqual(review.covers_from(delta, lens, {"covers_from": base, "binding": {},
+                                                                      "lens": prior_lens}, {}, declared,
+                                                        pathlib.Path("/repo")), wanted)
+
+    def test_a_lane_pass_of_another_review_kind_reviews_the_whole_branch(self):
+        """Round 5 of build/sd-3728 (sd:13401), same class: the lane's fix review switched to the research lens
+        after a plain pass and still sent a fix range, so the lens read the delta alone. A switch of kind, either
+        way, is a full pass; one kind verifies the fix as before."""
+        review = sys.modules["sd_ship_review"].SharedReview
+        plain, lensed = {"head": "a" * 40, "report": {"lens": None}}, {"head": "a" * 40, "report": {"lens": "research-brief"}}
+        for passes, lens, wanted in (([plain], "research-brief", True), ([lensed], None, True),
+                                     ([plain], None, False), ([lensed], "research-brief", False),
+                                     ([{"head": "a" * 40}], "research-brief", True), ([], "research-brief", False)):
+            with self.subTest(passes=passes, lens=lens):
+                self.assertEqual(review.switches_kind(passes, False, lens), wanted)
+        # The lane's history check refuses a verify link across kinds, so a stored one cannot clear either.
+        history = sys.modules["sd_ship_history"]
+        earlier = {"head": "a" * 40, "report": {"lens": None}}
+        report = {"subject": {"base": "a" * 40}, "verification_report_digest": history.digest({"lens": None})}
+        self.assertTrue(history.verification_link(earlier, report))
+        self.assertFalse(history.verification_link(earlier, {**report, "lens": "research-brief"}))
+
     def test_a_clean_catch_up_merge_after_the_lead_review_is_carried(self):
         calls = self.lead_reviewed_branch()
         reviewed = _git(self.root, "rev-parse", "HEAD")

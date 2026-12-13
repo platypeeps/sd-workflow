@@ -158,9 +158,13 @@ def full_branch_pass(entry: dict) -> bool:
 
 
 def verification_link(previous: dict, report: dict) -> bool:
-    """`report` verifies `previous`: same head reviewed, same evidence carried."""
+    """`report` verifies `previous`: same head reviewed, same evidence carried, one review kind (plain or one
+    lens): a pass of another kind is full (`switches_kind`, round 5 of build/sd-3728)."""
+    earlier = previous.get("report") or {}
     return (report.get("subject", {}).get("base") == previous.get("head")
-            and report.get("verification_report_digest") == digest(previous.get("report") or {}))
+            and report.get("verification_report_digest") == digest(earlier)
+            and (report.get("lens") if isinstance(report, dict) else None)
+            == (earlier.get("lens") if isinstance(earlier, dict) else None))
 
 
 def carries(stored, prior: dict) -> bool:
