@@ -85,7 +85,8 @@ case "$1 $2 $3" in
                        echo "filed brief" ;;
 esac
 case "$1 $2" in
-  "task show") [ -f "$STUB_ITEMS/$3.json" ] || { echo "sd: no item $3" >&2; exit 1; }
+  "task show") [ -n "$STUB_SHOW_ITEM_FAILS" ] && { echo "sd: database is locked" >&2; exit 1; }
+               [ -f "$STUB_ITEMS/$3.json" ] || { echo "sd: no item $3" >&2; exit 1; }
                cat "$STUB_ITEMS/$3.json" ;;
   "task status") [ -n "$STUB_STATUS_FAILS" ] && { case "$STUB_STATUS_FAILS" in
                    "item "*) echo "sd: $STUB_STATUS_FAILS; or close with \`sd task status $3 done --resolve-actions\`" >&2 ;;
@@ -471,6 +472,18 @@ class Run(unittest.TestCase):
         the wait again."""
         folder = self.items(i7=("ready", "others", "personal-sweep:gmail-m1"))
         failed = self.sweep("run", "personal", STUB_ITEMS=folder, STUB_ANSWERED="7", STUB_NOTE_FAILS="1")
+        self.assertEqual(failed.returncode, 1, failed.stdout)
+        record = self.record("personal")
+        self.assertEqual(record["state"], "failed")
+        self.assertIn("sd:7", record["reason"])
+        self.assertFalse([call for call in self.sd_calls() if call.startswith("reports brief add")])
+
+    def test_a_wait_lookup_that_fails_fails_the_run(self):
+        """Review of build/sd-3728 at dc9ec1cb2: a lookup sd could not answer (a locked database, a timeout,
+        a reply that does not parse) dropped the question and the run reported success. Only `no item` is a
+        named id that is no wait; any other failed read fails the run, and the next run asks again."""
+        folder = self.items(i7=("ready", "others", "personal-sweep:gmail-m1"))
+        failed = self.sweep("run", "personal", STUB_ITEMS=folder, STUB_ANSWERED="7", STUB_SHOW_ITEM_FAILS="1")
         self.assertEqual(failed.returncode, 1, failed.stdout)
         record = self.record("personal")
         self.assertEqual(record["state"], "failed")

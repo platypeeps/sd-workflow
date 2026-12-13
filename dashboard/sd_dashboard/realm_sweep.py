@@ -557,6 +557,24 @@ WAIT_QUESTION = ("The {realm} sweep read a reply in the thread this wait names. 
                  "asked answered what you asked.\nOption: Close it (Recommended)\nOption: Keep waiting")
 
 
+def wait_shown(digits: str) -> tuple[dict, str]:
+    """`sd task show` of a named wait id: `(reply, "")`; `({}, "")` for a name that is no id or no item; else
+    `({}, why)`: a read sd could not answer is unknown, never "no wait", so it fails the run (review of
+    build/sd-3728 at dc9ec1cb2), and the next run names the wait again."""
+    if not (digits.isascii() and digits.isdigit() and len(digits) < 12):
+        return {}, ""
+    try:
+        shown = sd("task", "show", digits, "--json")
+        if shown.returncode != 0 and shown.stderr.strip() == f"sd: no item {digits}":
+            return {}, ""
+        if shown.returncode != 0:
+            return {}, f"the answered wait sd:{digits} did not read: {(shown.stderr or shown.stdout).strip()[:200]}"
+        reply = json.loads(shown.stdout)
+    except (OSError, subprocess.TimeoutExpired, ValueError) as error:
+        return {}, f"the answered wait sd:{digits} did not read: {error}"
+    return (reply, "") if isinstance(reply, dict) else ({}, f"the answered wait sd:{digits} did not read: not an object")
+
+
 def ask_waits(realm: str, named: list[str]) -> tuple[list[int], list[str], str]:
     """Ask about each named wait that is one (sd:13023): `(asked ids, names not asked, why the run fails or "")`.
 
@@ -570,13 +588,9 @@ def ask_waits(realm: str, named: list[str]) -> tuple[list[int], list[str], str]:
     question = WAIT_QUESTION.format(realm=realm)
     for name in dict.fromkeys(named):
         digits = name.removeprefix("sd:")
-        shown_json: dict = {}
-        if digits.isascii() and digits.isdigit() and len(digits) < 12:
-            try:
-                shown = sd("task", "show", digits, "--json")
-                shown_json = json.loads(shown.stdout) if shown.returncode == 0 else {}
-            except (OSError, subprocess.TimeoutExpired, ValueError):
-                shown_json = {}
+        shown_json, problem = wait_shown(digits)
+        if problem:
+            return asked, skipped, problem
         item = shown_json.get("item") if isinstance(shown_json, dict) else None
         try:
             fields = json.loads(item.get("fields") or "{}") if isinstance(item, dict) else {}
