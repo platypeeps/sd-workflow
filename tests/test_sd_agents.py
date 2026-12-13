@@ -370,6 +370,17 @@ class SliceBuilderFormatCheck(unittest.TestCase):
         report = body.split("## Report", 1)[1]
         self.assertIn("format check", report)
 
+    def test_the_slice_builder_runs_the_precheck_at_its_final_head(self) -> None:
+        """Pack sd:13824: the focused suites missed a file-mode failure the repository's precheck catches; the
+        lead ran it by hand before each enqueue. The builder runs `make precheck` where the Makefile has one."""
+        _, body = (AGENTS / "sd-slice-builder.md").read_text(encoding="utf-8").split("\n---\n", 1)
+        step = body.split("\n5. ", 1)[1].split("\n6. ", 1)[0]
+        self.assertIn("`make precheck`", step)
+        # After the merge of origin/main, not before it: the merge moves the head the gate runs (lead review).
+        merge = body.split("\n6. ", 1)[1].split("\n7. ", 1)[0]
+        self.assertIn("`make precheck` at that final head", merge)
+        self.assertIn("precheck", body.split("## Report", 1)[1])
+
 
 class RenderTests(unittest.TestCase):
     def setUp(self) -> None:
