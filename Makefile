@@ -499,16 +499,19 @@ lint:
 	fi
 	@STRICT="$(STRICT)" bash .github/scripts/check-bash32-syntax.sh
 
-# `precheck` is `lint` plus the always-run test modules, about a minute
-# (sd:2604). `sd-check` runs it before it waits for a gate slot and runs
-# nothing more when it fails, so a lint error or a broken whole-tree module
-# costs a minute rather than the slot wait and a full suite. The modules are
+# `precheck` is `lint`, `audit` and `docs-lint` plus the always-run test
+# modules, about a minute (sd:2604). `sd-check` runs it before it waits for a
+# gate slot and runs nothing more when it fails, so a lint error or a broken
+# whole-tree module costs a minute rather than the slot wait and a full suite.
+# A build run's review runs it at each head too (`--precheck-only`, sd:11147),
+# so it holds every fast leg of `check`: the lead ran `make lint audit
+# docs-lint` by hand before each enqueue (pack sd:13824). The modules are
 # the ones select-tests.py reads as the always-run set; run-precheck.py runs
-# each on its own and names every one that fails. A lint failure stops make
-# at `lint`, and make's own error line names it. `check` does not run
+# each on its own and names every one that fails. A failing target stops make
+# there, and make's own error line names it. `check` does not run
 # `precheck`: under `sd-check` it has already run, and `check` still runs
 # `lint` first and every module in `test`.
-precheck: lint
+precheck: lint audit docs-lint
 	"$(VENV_PYTHON)" .github/scripts/run-precheck.py
 
 # A scanner found on PATH is whatever version happens to be installed, while

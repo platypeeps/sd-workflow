@@ -33,6 +33,13 @@ BEAT_SECONDS = 30
 #: Reviews with blockers before the class pass: 2, then one ruling round (`RULING`, sd:10286), so a park
 #: comes after 4 reviews (operator 2026-11-23, sd:10128; sd:10111 had set 4).
 REVIEW_ROUNDS = 2
+#: An item's blocking review rounds, over all its build runs and lane passes (`reads.review_costs`), past which
+#: a run starts no fix round: the lead rules each blocker in a decision note first. `REVIEW_ROUNDS` reset with
+#: each run, so sd:13543 reached 17 rounds over 4 runs (pack sd:13825).
+ITEM_ROUNDS = 3
+#: The words after `Build run <id>: ` that open the round cap's question on the lead (pack sd:13825): the next
+#: run finds the question, and the lead's answer to it, by them (`cap_answer`).
+CAP_ASKED = "past the cap of "
 #: Fix rounds past this many blocked reviews run on the strongest model at medium effort (operator
 #: 2026-11-23, sd:10192), the brief asking for the blockers' class (pack sd:9264); the park stays.
 ESCALATE_AFTER = 1  # with REVIEW_ROUNDS 2, the class-pass fix escalates (sd:10128)
@@ -236,6 +243,26 @@ reject and file as a rebuttal at the final head, files the items and asks the qu
 ruling it can read stays a blocker. Then update the body at {body}. Never push. Your final message is
 your report: each blocker, its ruling and reason, and the test of each fix.
 
+{blockers}
+"""
+# Pack sd:13825: past the item's round cap, the lead's answer to its question is the next run's ruling round, the
+# rulings file `ruled` applies as it does `RULING`'s: FIX fixed here, REJECT and FILE rebutted at the head after
+# the fixes, FILE filed as an item.
+CAP_RULING = """
+These blockers stopped the last run past the item's round cap (pack sd:13825), and the lead ruled them
+in note #{answer}, the answer to question #{question}. The ruling is complete: it rules every blocker
+fix, file or reject. This is a ruling round: copy the lead's ruling for each blocker, and add none.
+- fix: fix it fail-first as a new commit, its item's `Closes: sd:N` trailer on it.
+- reject or file: add no commit; the supervisor rebuts it at your last commit, and files each file.
+Record nothing yourself: run no `sd` command for a ruling. Write the rulings as a JSON list to `{rulings}`,
+the one more file outside the worktree you may write, one object per blocker, every blocker ruled, the
+lead's reason as each reason:
+{{"blocker": <its number>, "ruling": "fix" | "reject" | "file", "reason": "<one line>"}}
+
+The lead's ruling:
+{ruling}
+
+The blockers:
 {blockers}
 """
 #: The checkpoint key prefix of a blocker a REJECT or FILE ruling cleared, by run, head and number.

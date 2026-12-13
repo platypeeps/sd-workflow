@@ -13,12 +13,14 @@ from typing import TYPE_CHECKING, Any
 
 from . import build
 from .build_run_base import (
+    CAP_ASKED,
     CLASS_PASS,
     CONFLICT_FIX,
     ESCALATE_AFTER,
     ESCALATED,
     ESCALATED_EFFORT,
     FIX,
+    ITEM_ROUNDS,
     PRECHECK_FIX,
     REVIEW_ROUNDS,
     ROUND_HEAD,
@@ -26,7 +28,11 @@ from .build_run_base import (
     STRONGEST,
     Lost,
 )
+from .database import transaction
 from .writes import add_note, record_state
+
+#: The longest line the round cap's question gives one blocker (pack sd:13825).
+CAP_LINE = 300
 
 
 class FixSteps:
@@ -53,6 +59,10 @@ class FixSteps:
         self.once(f"blockers:{child}", lambda: add_note(
             self.db, self.lead, "comment",
             (build.ROUND_BLOCKERS + self.summary(blockers, limit=None))[:build.FINDING_MAX]))
+        # Past the item's cap over all its runs, no fix round of any kind: the lead rules (pack sd:13825).
+        capped = self.capped()
+        if capped:
+            return self.capped_end(capped)
         rounds = self.fresh()["review_round"] or 0
         if rounds < REVIEW_ROUNDS:
             return self.fix()
@@ -64,6 +74,57 @@ class FixSteps:
         if rounds <= REVIEW_ROUNDS + 1 and unasked:
             return self.fix(self.late_brief(rounds), rounds=rounds)
         return self.finish("blocked", f"{rounds} review rounds left blockers: {self.summary(self.blockers)}")
+
+    def capped(self) -> dict[int, int]:
+        """Each member past `ITEM_ROUNDS`, with its blocking review rounds: its build runs' and its lane passes'
+        together, as the review-round rule counts them and `untabled_rounds` does (`reads.review_costs`, pack
+        sd:13825); sd:13543's last rounds were the lane's. This run's round counts: `count_round` wrote it first."""
+        from . import reads  # noqa: PLC0415 - `reads` imports the build family
+        # Only the members this run delivers (round 2 review): a member the builder skipped leaves the bundle at
+        # this block (`finish`), so its rounds, the lane's on an earlier branch too, must not park the rest.
+        skipped = set(self.skipped())
+        members = [item for item in [self.lead, *self.others] if item not in skipped]
+        costs = reads.review_costs(self.db, members)
+        counted = {item: costs[item]["blocking"] + costs[item]["lane_blocking"] for item in members if item in costs}
+        return {item: count for item, count in counted.items() if count > ITEM_ROUNDS}
+
+    def capped_end(self, capped: dict[int, int]) -> dict:
+        """The blocked end past the item cap: one question on each member names every open blocker and asks the
+        lead to rule each fix, file or reject (pack sd:13825). It is asked once, on the lead: Retry refuses the
+        whole bundle while it waits, and a copy on each member stayed open once the lead's was answered, so
+        Retry left those members out (round 1 review). The answer feeds the next run's ruling round
+        (`cap_answer`, `ruled`), which fixes, rebuts and files as the run's own ruling round does. The detail
+        does not read as `REVIEW_PARKED`: a Retry must not send the reviewer's class pass against the ruling."""
+        counted = ", ".join(f"sd:{item} {count}" for item, count in sorted(capped.items()))
+        head = (f"Build run {self.ident}: {CAP_ASKED}{ITEM_ROUNDS} blocking review rounds per item "
+                f"({counted}), so no fix round runs. Rule every blocker below by number, FIX, FILE or REJECT "
+                f"(`FIX 1; REJECT 2, <reason>`), in a decision note that answers this question, then Retry:")
+        options = "\nOption: Fix each blocker in the next build (Recommended)\nOption: Reject each blocker and deliver"
+        room = build.FINDING_MAX - len(head) - len(options) - 80
+        lines: list[str] = []
+        for at, row in enumerate(self.blockers, 1):
+            # One line each, cut, so a long one leaves room to name the rest; the blockers note holds them whole.
+            line = f"{at}. {' '.join(self.summary([row], None)[2:].split())}"
+            line = line if len(line) <= CAP_LINE else line[:CAP_LINE - 3] + "..."
+            if sum(len(each) + 1 for each in lines) + len(line) + 1 > room:
+                lines.append(f"{len(self.blockers) - at + 1} more in the `{build.ROUND_BLOCKERS.strip()}` note")
+                break
+            lines.append(line)
+        question = "\n".join([head, *lines]) + options
+        mark = f"Build run {self.ident}: {CAP_ASKED}"
+
+        def ask() -> None:
+            # Found by its opening, as `rule` finds its note: a supervisor that walks here again without its marks
+            # (a new image, a lost answer) asks nothing twice.
+            with transaction(self.db):
+                if not self.db.execute("SELECT 1 FROM note WHERE item = ? AND kind = 'question' AND substr(body, 1, ?) "
+                                       "= ?", (self.lead, len(mark), mark)).fetchone():
+                    add_note(self.db, self.lead, "question", question)
+
+        self.once("cap-question", ask)
+        return self.finish(
+            "blocked", f"{CAP_ASKED}{ITEM_ROUNDS} blocking review rounds per item ({counted}): review rounds "
+                       f"left blockers for the lead to rule fix, file or reject: {self.summary(self.blockers)}")
 
     def conflict_fix(self, reason: str, head: str) -> str | dict:
         """One fix round for a head enqueue refused `MERGE_CONFLICT` (sd:12837), or the blocked end past its bound.

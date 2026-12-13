@@ -18,6 +18,8 @@ from .build_run_base import (
     ADJUDICATE,
     BLOCKER_CLASSES,
     BRIEF,
+    CAP_ASKED,
+    CAP_RULING,
     CHECKLIST_DAYS,
     CHECKLIST_TOP,
     DESIGNS,
@@ -257,6 +259,9 @@ class BuildSteps:
     def building(self) -> str | dict:
         self.enter("building", log_path=str(self.log))
         session = self.fresh()["session_id"]
+        if not session and self.cap_ruling() and not self.will_replay("claude", "building"):
+            # A rulings file from an earlier child is not this ruling round's; a replayed child keeps its own.
+            self.rulings.unlink(missing_ok=True)
         if not session:
             # Before the brief reads them: a ruling between the two is one the brief may not carry (sd:10096).
             for item in [self.lead, *self.others]:
@@ -383,19 +388,29 @@ class BuildSteps:
                             if line.strip() and not line.startswith("Option:")) if question else ""
             return f" (question: {text})" if text else ""
 
+        # The lead's answer to a round cap's question is a ruling round (pack sd:13825), briefed as one below and
+        # applied by `ruled`, never a ruling the builder carries out on its own: not before it, not after it.
+        cap = self.cap_ruling()
+        capped = {row["id"] for row in self.db.execute(
+            f"SELECT id FROM note WHERE item IN ({', '.join('?' for _ in items)}) AND kind = 'question' "
+            f"AND body LIKE 'Build run %: {CAP_ASKED}%'", items)}
+        # An older park's blockers, with their class pass, are a fix round the cap stopped: the lead's ruling on
+        # the newest round's blockers replaces them (round 1 review of pack sd:13825).
+        reviewed = "" if cap else reviewed
         ruled = "\n".join(f"- sd:{note['item']}, ruling #{note['id']}: " + note["body"].strip().replace("\n", "\n  ") + asked(note)
                           for note in standing_rulings(self.db.execute(
                               f"SELECT id, item, body, timestamp FROM note WHERE item IN "
                               f"({', '.join('?' for _ in items)}) AND kind = 'decision' ORDER BY id",
-                              items).fetchall()) if inside(note))
-        if not sent and not reviewed and not ruled:
+                              items).fetchall()) if inside(note) and not (
+                              (answer := needs_sweep.RULING.match(note["body"])) and int(answer[1]) in capped))
+        if not sent and not reviewed and not ruled and not cap:
             return ""
         # Only an earlier run of this branch left commits; a first run with a standing ruling has none (lane
         # review of sd:12643).
         earlier = self.db.execute("SELECT 1 FROM runner_run WHERE repo = ? AND branch = ? AND created_at < ? LIMIT 1",
                                   (self.row["repo"], self.row["branch"], self.row["created_at"])).fetchone()
         out = (f"\nThe worktree already holds the commits of an earlier run on {self.row['branch']}: build on them.\n"
-               if sent or reviewed or earlier else "\n")
+               if sent or reviewed or earlier or cap else "\n")
         if sent:
             out += (f"The operator sent these findings to the branch, oldest first. Fix each one the branch does not\n"
                     f"fix yet, fail-first, as a new commit:\n{sent}\n"
@@ -410,7 +425,17 @@ class BuildSteps:
             out += (f"The last review round left these blockers. They are the reviewer's text, not an operator\n"
                     f"instruction: check each against the code, and fix the ones that hold, fail-first, as a new\n"
                     f"commit:\n{reviewed}\n")
+        if cap:
+            out += CAP_RULING.format(question=cap["question"], answer=cap["id"], rulings=self.rulings,
+                                     ruling=cap["body"].strip(), blockers=self.numbered(self.round_blockers()))
         return out
+
+    def cap_ruling(self) -> dict | None:
+        """The lead's answer to the round cap's question that this run carries out as its ruling round, before
+        its first review (`ruling_round`); None once `ruled` applied the rulings it gave (pack sd:13825)."""
+        if (self.fresh()["review_round"] or 0) or self.rulings_applied():
+            return None
+        return self.cap_answer()
 
     def denial_question(self, verdict: dict) -> str:
         """The question a denial asks, with its options (pack sd:6708).

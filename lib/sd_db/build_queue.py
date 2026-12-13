@@ -81,6 +81,7 @@ from .build_base import (
     worktree,
 )
 from .database import transaction
+from .needs_sweep import cap_waits
 from .runner import (
     ALONE,
     OWNING,
@@ -406,7 +407,8 @@ def retry(connection, build: int, *, who: str, finding: str = "", only: Collecti
         # its own question refuses the Retry, which wrote nothing yet (sd:11146).
         if lead_asked := _asked(connection, [{"item": current["item"]}], since):
             raise BuildRefused(f"Retry refused: its lead sd:{current['item']} waits on question note "
-                               f"#{lead_asked[current['item']]}; answer it, then Retry")
+                               f"#{lead_asked[current['item']]}{cap_waits(connection, lead_asked[current['item']])}; "
+                               "answer it, then Retry")
         # Every member's question, the ones this Retry leaves out too: a member marked design leaves before this
         # read, and its question must still park it (lead review of build/sd-2933).
         asked = _asked(connection, [member for member in built if member["item"] != current["item"]], since)
@@ -913,7 +915,8 @@ def _rebuild_since(connection, item: int) -> str | None:
 def _answered(connection, item: int, since: str) -> None:
     """Refuse while a question the blocking run raised on `item` still waits on the operator."""
     if asked := open_question(connection, [item], since, pending=True):
-        raise BuildRefused(f"item {item} waits on question note #{asked['id']}; answer it, then Build it")
+        raise BuildRefused(f"item {item} waits on question note #{asked['id']}{cap_waits(connection, asked['id'])}; "
+                           "answer it, then Build it")
 
 
 def _blocking_run(connection, lead: int, reason: str) -> int | None:
