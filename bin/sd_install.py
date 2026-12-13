@@ -215,17 +215,14 @@ class PlatformHome:
 
 
 def platform_homes(home: Path, environ: dict[str, str]) -> list[PlatformHome]:
-    """The three rendered platforms, in a stable order.
+    """The rendered platforms, in a stable order.
 
-    OpenCode is flat because its command surface is one file per command; the
-    P1 checklist counts them with `grep -c '^sd-'`, which only works if the
-    names are the filenames.
+    OpenCode is no longer one (sd:13613): `prune_stale` removes the commands an
+    earlier install wrote there, by the receipt, on the next run.
     """
-    config_root = config_home(home, environ)
     return [
         PlatformHome("claude", home / ".claude" / "skills", "directory"),
         PlatformHome("codex", home / ".codex" / "skills", "directory"),
-        PlatformHome("opencode", config_root / "opencode" / "commands", "flat"),
     ]
 
 

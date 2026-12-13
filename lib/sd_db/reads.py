@@ -2397,3 +2397,61 @@ def last_status_changes(connection: sqlite3.Connection, items: Iterable[int]) ->
 
 
 __all__ += ["last_status_changes"]
+
+
+#: sd:13613. A reader whose last `PROVIDER_STREAK` counted answers were unusable sits out `PROVIDER_COOLDOWN` after
+#: the last of them, then is tried again; `PROVIDER_DAYS` is the window Health's failure rate and the streak read.
+PROVIDER_STREAK, PROVIDER_COOLDOWN, PROVIDER_DAYS = 3, timedelta(hours=1), 14
+#: An answer that counts: usable (`clean`, `findings`) or not (`unavailable`). A rate limit, refusal or skip is no
+#: answer, so it neither breaks a streak nor adds to one.
+PROVIDER_COUNTED = {"clean": False, "findings": False, "unavailable": True}
+#: Every review pass's outcomes in each ship receipt's newest checkpoint, the lead's and the lane's (sd:13613).
+PROVIDER_QUERY = (
+    "SELECT json_extract(o.value, '$.backend'), json_extract(o.value, '$.status'), json_extract(o.value, '$.finished')"
+    " FROM state AS s JOIN (SELECT max(id) AS id FROM state WHERE kind = 'checkpoint' AND (key LIKE 'ship:%' OR key"
+    " LIKE 'ship-review-no-item:%') GROUP BY key) AS latest ON latest.id = s.id, json_each(CASE WHEN json_valid(s.body)"
+    " THEN s.body END, '$.passes') AS p, json_each(CASE WHEN p.type = 'object' THEN p.value END, '$.report.outcomes')"
+    " AS o WHERE s.timestamp >= ? AND o.type = 'object' ORDER BY s.id DESC LIMIT 20000")
+
+
+def _aware(value: Any) -> datetime | None:
+    """An ISO stamp with its zone as an aware time, else None."""
+    try:
+        found = datetime.fromisoformat(value) if isinstance(value, str) else None
+    except ValueError:
+        return None
+    return found if found is not None and found.tzinfo is not None else None
+
+
+def provider_answers(connection: sqlite3.Connection, *, since: str) -> list[tuple[str, bool, datetime]]:
+    """sd:13613: each counted answer since `since`, `(provider, unusable, finished)`, newest first; a row of another
+    shape, status or stamp is skipped."""
+    start = _aware(since)
+    rows = []
+    for name, status, finished in connection.execute(PROVIDER_QUERY, (since,)):
+        at = _aware(finished)
+        if isinstance(name, str) and name and status in PROVIDER_COUNTED and at is not None and (start is None or at >= start):
+            rows.append((name, PROVIDER_COUNTED[status], at))
+    return sorted(rows, key=lambda row: row[2], reverse=True)
+
+
+def provider_health(answers: Iterable[tuple[str, bool, datetime]], *, now: str) -> dict[str, dict[str, Any]]:
+    """Per provider: `answers`, `unusable`, `streak` (unusable answers since its last usable one) and `cooling_until`,
+    an ISO stamp while it sits out, else None. A stamp after `now` (another clock) counts as `now`, so no skew cools a
+    reader longer than one cooldown from now."""
+    moment = _aware(now) or datetime.now(timezone.utc)
+    out: dict[str, dict[str, Any]] = {}
+    for name, unusable, at in sorted(answers, key=lambda row: row[2], reverse=True):
+        row = out.setdefault(name, {"answers": 0, "unusable": 0, "streak": 0, "broken": False, "last": at})
+        row["answers"] += 1
+        row["unusable"] += unusable
+        row["broken"] = row["broken"] or not unusable
+        row["streak"] += unusable and not row["broken"]
+    for row in out.values():
+        del row["broken"]
+        until = min(row.pop("last"), moment) + PROVIDER_COOLDOWN
+        row["cooling_until"] = until.isoformat() if row["streak"] >= PROVIDER_STREAK and until > moment else None
+    return out
+
+
+__all__ += ["PROVIDER_COOLDOWN", "PROVIDER_DAYS", "PROVIDER_STREAK", "provider_answers", "provider_health"]
