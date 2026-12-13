@@ -991,6 +991,8 @@ def set_hold(root: pathlib.Path, item: int, environ: dict[str, str], *, held: bo
         if bool(row.get("held")) == held:
             raise LaneError(f"sd:{item} is {'already' if held else 'not'} held")
         row.update(held=held, held_at=stamp_now() if held else None)
+        if not held:  # the release ends the breaker's hold: a later hold is the operator's (pack sd:13602)
+            row.pop("breaker", None)
         return row
     return update(queue_for(root, environ), toggle_hold)
 #: The row of an entry whose sent train GitHub read merged: only a reconcile ends it, so no failure fails it

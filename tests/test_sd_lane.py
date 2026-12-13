@@ -1341,6 +1341,17 @@ class CircuitBreaker(Lane):
         self.assertIn("held by the lane circuit breaker at round 6", line)
         self.assertIn(f"sd-ship lane release {self.item}", line)
 
+    def test_a_release_clears_the_breaker_so_a_later_hold_is_the_operators(self) -> None:
+        """Lead review of pack sd:13602: a release kept `breaker`, so a later manual hold of the same pending
+        entry read as the breaker's, and a watch ended on it. The release clears it; a manual hold then waits."""
+        self.fail_rounds(5, by_retry=True)
+        sd_lane.retry(self.repo, self.item, {**self.environ, "CLAUDE_CODE_SESSION_ID": "session-one"})
+        sd_lane.set_hold(self.repo, self.item, self.environ, held=False)
+        sd_lane.set_hold(self.repo, self.item, self.environ, held=True)
+        [entry] = [row for row in self.entries() if row["status"] == "pending"]
+        self.assertEqual((entry.get("held"), entry.get("breaker"), sd_lane.breaker_holds(entry)), (True, None, None))
+        self.assertTrue(sd_lane.still_runs(entry, None))
+
     def test_a_released_entry_runs_again_for_each_watch(self) -> None:
         """The release ends the hold: both watches wait on the released entry again, as on any pending one."""
         self.fail_rounds(5, by_retry=True)
