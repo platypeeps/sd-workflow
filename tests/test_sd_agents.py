@@ -376,7 +376,9 @@ class SliceBuilderFormatCheck(unittest.TestCase):
         _, body = (AGENTS / "sd-slice-builder.md").read_text(encoding="utf-8").split("\n---\n", 1)
         step = body.split("\n5. ", 1)[1].split("\n6. ", 1)[0]
         self.assertIn("`make precheck`", step)
-        self.assertIn("final head", step)
+        # After the merge of origin/main, not before it: the merge moves the head the gate runs (lead review).
+        merge = body.split("\n6. ", 1)[1].split("\n7. ", 1)[0]
+        self.assertIn("`make precheck` at that final head", merge)
         self.assertIn("precheck", body.split("## Report", 1)[1])
 
 
