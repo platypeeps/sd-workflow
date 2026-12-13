@@ -71,7 +71,7 @@ VARIANTS = {
     "lib/sd_pack/sd_research_render.py": "reads a --follow log for dates; wants the lines, not the strip",
     "lib/sd_pack/sd_gate_run.py": "raises git's stderr as the gate's reason, and `worktree add` of a large tree outlasts 15 s",
     "lib/sd_pack/sd_ship_review.py": "pipes a byte-exact `git diff --binary` into `git patch-id` on stdin (sd:1485)",
-    "lib/sd_pack/sd_lane.py": "publish_git tells git's exit 1 (no such commit, not an ancestor) from a failure, which "
+    "lib/sd_pack/sd_lane_base.py": "publish_git tells git's exit 1 (no such commit, not an ancestor) from a failure, which "
                       "git_output folds into one None, and a fetch or push outlasts 15 s (sd:3282)",
     "lib/sd_pack/sd_skill_intake.py": "reads untrusted blobs as bytes, raises git's stderr as the refusal, and a "
                               "fetch from GitHub outlasts 15 s (sd:3560)",

@@ -32,6 +32,7 @@ import sd_db
 from sd_db import connect, create_build, create_item, initialise, upsert_repo
 from sd_db import ship as receipts
 from sd_db.repos import set_ci, set_declaration, set_runner_merge
+from sd_db.testing.family import patch_family
 from sd_db.testing.github import GitHubDouble
 from sd_db.testing.remote import FixtureRemote, RemoteRefusal, _git
 from sd_db.writes import set_setting
@@ -5657,11 +5658,11 @@ roles:
         with patch("sd_db.workflow.change_status", side_effect=sqlite3.OperationalError("DB write unavailable")):
             self.assertTrue(self.merge()["delivery_pending"])
         refused = ship.sd_lane.LaneError("hub down", code=ship.sd_lane.HUB_UNAVAILABLE)
-        with patch.object(ship.sd_lane, "delivery_settled", side_effect=refused) as settled:
+        with patch_family(ship.sd_lane, "delivery_settled", side_effect=refused) as settled:
             fixed = self.operation("reconcile").reconcile()
         self.assertEqual((fixed["delivery_pending"], fixed.get("lane_unsettled")), (False, "hub down"))
         self.assertEqual(settled.call_args.args[1:3], (self.item, fixed["merge_commit"]))
-        with patch.object(ship.sd_lane, "delivery_settled", return_value=1) as settled:
+        with patch_family(ship.sd_lane, "delivery_settled", return_value=1) as settled:
             again = self.operation("reconcile").reconcile()
         self.assertEqual((again["delivery_pending"], "lane_unsettled" in again, settled.call_count), (False, False, 1))
 
@@ -6675,7 +6676,7 @@ roles:
         self.connection.commit()
         set_item_fields(self.connection, self.item, title="retitled scope")
         renewal = self.lane_evidence("r.json", "renewed")
-        with patch.object(sd_lane, "stored", side_effect=sqlite3.OperationalError("database is locked")), \
+        with patch_family(sd_lane, "stored", side_effect=sqlite3.OperationalError("database is locked")), \
                 self.assertRaisesRegex(ship.Refusal, "lane queue could not be read"):
             self.prepare("--deliver", "--acceptance-file", renewal)
         with contextlib.redirect_stderr(io.StringIO()):
@@ -6924,7 +6925,7 @@ roles:
         lane's own record of the run answers."""
         from sd_db import set_item_fields
         self.task_item("task")
-        with patch.object(ship.sd_lane, "stored", side_effect=ValueError("queue down")):
+        with patch_family(ship.sd_lane, "stored", side_effect=ValueError("queue down")):
             self.assertEqual(self.lane_prepare("Body B.\n", ("queue-dark-1280.png",))["phase"], "ready_to_send")
         state = self.operation().state
         self.assertEqual(list(state["body_bases"].values()), [None])
@@ -7725,7 +7726,7 @@ roles:
             {"criterion": "actual scope", "passed": True, "evidence": "fixture-check-pass"}]}))
         self.prepare("--deliver", "--acceptance-file", str(acceptance))
         set_item_fields(self.connection, self.item, title="retitled scope")
-        with patch.object(ship.sd_lane, "stored", side_effect=sqlite3.OperationalError("database is locked")):
+        with patch_family(ship.sd_lane, "stored", side_effect=sqlite3.OperationalError("database is locked")):
             with self.assertRaisesRegex(ship.Refusal, r"^the lane queue could not be read \(database is locked\)"):
                 self.prepare("--deliver", "--acceptance-file", str(acceptance))
 
@@ -10920,7 +10921,7 @@ roles:
 
         def ready():  # the operator cancels sd:2 while the second fetch runs
             return "sd:2 was cancelled" if len(fetched) >= 2 else None
-        with patch.object(ship.sd_lane, "base_moved", base_moved):
+        with patch_family(ship.sd_lane, "base_moved", base_moved):
             landed, _ = self.landed_by_lane(tip, ready=ready)
         self.assertEqual(landed["status"], "failed")
         self.assertIn("sd:2 was cancelled", landed["reason"])
@@ -10933,7 +10934,7 @@ roles:
 
         def lane_git(tree, *args):
             return None if args[:1] == (failing,) else real(tree, *args)
-        with patch.object(ship.sd_lane, "lane_git", lane_git):
+        with patch_family(ship.sd_lane, "lane_git", lane_git):
             landed, _ = self.landed_by_lane(tip)
         self.assertEqual(landed["status"], "failed")
         self.assertIn("trailers", landed["reason"])

@@ -34,6 +34,7 @@ sys.path.insert(0, str(REPO_ROOT / "bin"))
 sys.path.insert(1, str(REPO_ROOT / "lib" / "sd_pack"))
 
 import sd_lane  # noqa: E402
+from sd_db.testing.family import patch_family  # noqa: E402
 
 #: The real writer, before a fixture replaces it: the round trip below runs it.
 REAL_NOTE = sd_lane.default_note
@@ -83,7 +84,9 @@ from unittest import mock
 sys.path.insert(0, {bin!r})
 sys.path.insert(1, {pack!r})
 import sd_lane, sd_lib
-sd_lane.TRAIN = 1  # the lane before trains (sd:9899), as `Lane` patches it
+sys.path.append(str(pathlib.Path({pack!r}).parent))
+from sd_db.testing.family import patch_family
+patch_family(sd_lane, "TRAIN", 1).start()  # the lane before trains (sd:9899), as `Lane` patches it
 repo, environ, marks = pathlib.Path(sys.argv[1]), json.loads(sys.argv[2]), pathlib.Path(sys.argv[3])
 CHILD = "import os, pathlib, sys, time; pathlib.Path(sys.argv[1]).write_text(str(os.getpid())); time.sleep(60)"
 end_group = sd_lane.end_group
@@ -110,9 +113,9 @@ def ship(argv, log):
         (marks / "prepare-ended").write_text(str(time.monotonic()))
     return {{"ok": False, "error": "not reached"}}
 
-with mock.patch.object(sd_lane, "end_group", noted), \\
-        mock.patch.object(sd_lane, "default_note", lambda *args, **kwargs: "written"), \\
-        mock.patch.object(sd_lane, "default_runner_merge", lambda root: "manual"), \\
+with patch_family(sd_lane, "end_group", noted), \\
+        patch_family(sd_lane, "default_note", lambda *args, **kwargs: "written"), \\
+        patch_family(sd_lane, "default_runner_merge", lambda root: "manual"), \\
         mock.patch("sd_db.database.served_by", lambda target, home=None: None, create=True):
     sd_lane.run_lane(repo, environ, ship, gate)
 """
@@ -192,23 +195,23 @@ class Lane(unittest.TestCase):
         # A landing notes its item (sd:2568); no test writes to a real workflow database.
         self.notes: list[tuple[int, str, pathlib.Path]] = []
         self.note_kinds: list[str] = []
-        patcher = mock.patch.object(sd_lane, "default_note", self.note)
+        patcher = patch_family(sd_lane, "default_note", self.note)
         patcher.start()
         self.addCleanup(patcher.stop)
         if self.runner_merge is not None:
-            patcher = mock.patch.object(sd_lane, "default_runner_merge", lambda root: self.runner_merge)
+            patcher = patch_family(sd_lane, "default_runner_merge", lambda root: self.runner_merge)
             patcher.start()
             self.addCleanup(patcher.stop)
         if not self.checks_item:
-            patcher = mock.patch.object(sd_lane, "check_item", lambda *args: None)
+            patcher = patch_family(sd_lane, "check_item", lambda *args: None)
             patcher.start()
             self.addCleanup(patcher.stop)
         if not self.lints_docs:
-            patcher = mock.patch.object(sd_lane, "check_docs", lambda *args: None)
+            patcher = patch_family(sd_lane, "check_docs", lambda *args: None)
             patcher.start()
             self.addCleanup(patcher.stop)
         # A train of one is the lane before trains (sd:9899); the Train suite sets its own size.
-        patcher = mock.patch.object(sd_lane, "TRAIN", self.train)
+        patcher = patch_family(sd_lane, "TRAIN", self.train)
         patcher.start()
         self.addCleanup(patcher.stop)
         # And each runs as the hub would, which hosts every lane whose `repo.lane_host` is NULL (sd:3003).
@@ -430,7 +433,7 @@ class Enqueue(Lane):
         other = self.worktree("other")
         git(other, "commit", "-q", "--allow-empty", "-m", "fix: cites sd:5")
         cited = [{"item": 5, "source": "commit"}]
-        with mock.patch.object(sd_lane, "cited_closes", lambda *args: cited), \
+        with patch_family(sd_lane, "cited_closes", lambda *args: cited), \
                 self.assertRaisesRegex(sd_lane.LaneError, "sd:5 already live"):
             sd_lane.enqueue_entry(other, 6, "fix: t", self.body, self.environ, claim="deliver")
         self.assertFalse(self.pushed("other"))
@@ -445,7 +448,7 @@ class Enqueue(Lane):
         def stale_first(queue: sd_lane.Queue) -> list[dict]:
             reads[0] += 1
             return [] if reads[0] == 1 else real(queue)
-        with mock.patch.object(sd_lane, "read_queue", stale_first), \
+        with patch_family(sd_lane, "read_queue", stale_first), \
                 self.assertRaisesRegex(sd_lane.LaneError, "sd:3 already live"):
             sd_lane.enqueue_entry(other, 4, "fix: t", self.body, self.environ, claim="deliver", closes=(3,))
         self.assertFalse(self.pushed("other"))
@@ -456,7 +459,7 @@ class Enqueue(Lane):
         sd_lane.enqueue_entry(self.feature, 3, "fix: t", self.body, self.environ, claim="deliver")
         sd_lane.run_lane(self.repo, self.environ, self.ship)
         sd_lane.enqueue_entry(self.feature, 4, "fix: t", self.body, self.environ, claim="deliver")
-        with mock.patch.object(sd_lane, "require_published", side_effect=AssertionError("pushed")), \
+        with patch_family(sd_lane, "require_published", side_effect=AssertionError("pushed")), \
                 self.assertRaisesRegex(sd_lane.LaneError, "feature is already live"):
             sd_lane.retry(self.repo, 3, self.environ)
         self.assertEqual([row["status"] for row in self.entries()], ["failed", "pending"])
@@ -475,7 +478,7 @@ class Enqueue(Lane):
             set_declaration(connection, str(self.repo), "policy", {"contribution": {"via": "fork"}})
         finally:
             connection.close()
-        with mock.patch.object(sd_lane, "require_published", side_effect=AssertionError("pushed")), \
+        with patch_family(sd_lane, "require_published", side_effect=AssertionError("pushed")), \
                 self.assertRaises(sd_lane.LaneError) as refused:
             sd_lane.retry(self.repo, 3, self.environ)
         self.assertEqual(refused.exception.code, "fork_unsupported")
@@ -1372,7 +1375,7 @@ class Runner(Lane):
             sd_lane.update(self.store(), lambda entries: entries.append(
                 {**entries[0], "id": "later", "position": 2, "expected_head": moved}))
             return caught_up(worktree, expected)
-        with mock.patch.object(sd_lane, "caught_up", another_run_ends_first):
+        with patch_family(sd_lane, "caught_up", another_run_ends_first):
             with self.assertRaises(sd_lane.LaneError) as refused:
                 sd_lane.retry(self.repo, 1, self.environ, manual=True, expected_head=shown)
         self.assertEqual(refused.exception.code, sd_lane.STALE_HEAD)
@@ -1447,7 +1450,7 @@ class Runner(Lane):
             real(*args)
             sd_lane.update(self.store(), lambda rows: rows.insert(
                 0, {**rows[0], "id": "later", "position": 0, "status": "skipped"}))
-        with mock.patch.object(sd_lane, "require_published", another_entry_ends_first):
+        with patch_family(sd_lane, "require_published", another_entry_ends_first):
             with self.assertRaises(sd_lane.LaneError) as refused:
                 sd_lane.retry(self.repo, 1, self.environ)
         self.assertEqual(refused.exception.code, sd_lane.SUPERSEDED)
@@ -1456,7 +1459,7 @@ class Runner(Lane):
     def test_a_queue_write_that_fails_changes_nothing_and_says_hub_unavailable(self) -> None:
         """sd:3282: a write is one hub transaction; a fault in it leaves the entry as it was."""
         sd_lane.enqueue_entry(self.feature, 1, "fix: t", self.body, self.environ, manual=True, claim="deliver")
-        with mock.patch.object(sd_lane, "store", side_effect=sqlite3.OperationalError("disk I/O error")):
+        with patch_family(sd_lane, "store", side_effect=sqlite3.OperationalError("disk I/O error")):
             with self.assertRaises(sd_lane.LaneError) as refused:
                 sd_lane.cancel(self.repo, 1, self.environ)
         self.assertEqual((refused.exception.code, self.entries()[0]["status"]), (sd_lane.HUB_UNAVAILABLE, "pending"))
@@ -1542,7 +1545,7 @@ class Runner(Lane):
         fake.mkdir()
         (fake / "sd-ship").write_text(FAKE_PREPARE.format(bin=str(REPO_ROOT / "bin"), pack=str(REPO_ROOT / "lib" / "sd_pack")), encoding="utf-8")
         sd_lane.enqueue_entry(self.feature, 1, "fix: one", self.body, self.environ, claim="deliver")
-        with mock.patch.object(sd_lane, "BIN", fake), mock.patch.dict(os.environ, self.environ):
+        with patch_family(sd_lane, "BIN", fake), mock.patch.dict(os.environ, self.environ):
             sd_lane.run_lane(self.repo, self.environ)
         entry = self.entries()[0]
         self.assertEqual((entry["status"], entry["head"]), ("prepared", "head-1"), entry.get("reason"))
@@ -1882,7 +1885,7 @@ class Runner(Lane):
             now[0] += 30 * 60  # one entry on a busy lane
             return self.ship(argv, log)
 
-        with mock.patch.object(sd_lane, "clock", lambda: now[0]):
+        with patch_family(sd_lane, "clock", lambda: now[0]):
             answer = sd_lane.run_lane(self.repo, self.environ, slow)
             self.assertEqual([call[4] for call in self.calls], ["1", "2"])
             self.assertEqual([row["status"] for row in self.entries()], ["prepared", "prepared", "pending"])
@@ -1906,7 +1909,7 @@ class Runner(Lane):
             now[0] += 30 * 60
             return self.ship(argv, log)
 
-        with mock.patch.object(sd_lane, "clock", lambda: now[0]):
+        with patch_family(sd_lane, "clock", lambda: now[0]):
             sd_lane.run_lane(self.repo, self.environ, slow)
         self.assertEqual([call[4] for call in self.calls], ["1"])
 
@@ -2000,7 +2003,7 @@ class Runner(Lane):
         """pack sd:7412, failure table row 2: an unbounded slot wait ran into the job's TERM, which spends a reclaim."""
         sd_lane.enqueue_entry(self.feature, 1, "fix: one", self.body, self.environ, claim="deliver")
         now = [1000.0]
-        with mock.patch.object(sd_lane, "clock", lambda: now[0]):
+        with patch_family(sd_lane, "clock", lambda: now[0]):
             sd_lane.run_lane(self.repo, self.environ, self.ship, deadline=1000.0 + 600.5)
         prepare = self.calls[0]
         self.assertEqual(prepare[prepare.index("--slot-timeout") + 1], "600")
@@ -2192,7 +2195,7 @@ class Reorder(Lane):
         sd_lane.set_hold(self.repo, 2, self.environ, held=True)
         sd_lane.update(self.store(), lambda rows: rows[0].update(status="running"))
         followers: list[int] = []
-        with mock.patch.object(sd_lane, "predict", lambda entry, following, deadline: followers.append(following["item"]) or
+        with patch_family(sd_lane, "predict", lambda entry, following, deadline: followers.append(following["item"]) or
                                {"skipped": "recorded"}):
             sd_lane.speculate(self.entries()[0], self.store(), lambda *a: {})
         self.assertEqual(followers, [3])
@@ -2529,7 +2532,7 @@ class Speculation(Trees):
             return Runner.HUB_FAULT
 
         started = time.monotonic()
-        with mock.patch.object(sd_lane, "WRITE_RETRY_SECONDS", 600), mock.patch.object(sd_lane, "WRITE_PAUSE", 30), \
+        with patch_family(sd_lane, "WRITE_RETRY_SECONDS", 600), patch_family(sd_lane, "WRITE_PAUSE", 30), \
                 mock.patch("sd_db.database.connect", hub):
             answer = sd_lane.run_lane(self.repo, self.environ, prepare_then_upgrade, endless)
         self.assertLess(time.monotonic() - started, 30)
@@ -2744,7 +2747,7 @@ class Train(Trees):
         self.commit_files(self.second, {"one.txt": "not 1\n"}, "conflicts with first")
         self.hold_train = True
         self.queue_three()
-        with mock.patch.object(sd_lane, "queue_rows", lambda queue: None):
+        with patch_family(sd_lane, "queue_rows", lambda queue: None):
             sd_lane.run_lane(self.repo, self.environ, self.ship, self.gate)
         self.assertTrue(self.seen["sd:2 prepared beside sd:3's gate"])
 
@@ -2771,7 +2774,7 @@ class Train(Trees):
                 now[0] = deadline + 1
             return real(root, *argv)
         self.queue_three()
-        with mock.patch.object(sd_lane, "clock", lambda: now[0]), mock.patch.object(sd_lane, "scratch_git", scratch):
+        with patch_family(sd_lane, "clock", lambda: now[0]), patch_family(sd_lane, "scratch_git", scratch):
             sd_lane.run_lane(self.repo, self.environ, self.ship, self.gate, deadline=deadline)
         return calls
 
@@ -2794,8 +2797,8 @@ class Train(Trees):
             if on_read:
                 now[0] = deadline + 1
             return rows
-        with mock.patch.object(sd_lane, "clock", lambda: now[0]), mock.patch.object(sd_lane, "scratch_git", scratch), \
-                mock.patch.object(sd_lane, "read_queue", read):
+        with patch_family(sd_lane, "clock", lambda: now[0]), patch_family(sd_lane, "scratch_git", scratch), \
+                patch_family(sd_lane, "read_queue", read):
             self.assertFalse(setup(entry, deadline))
         return calls
 
@@ -2842,7 +2845,7 @@ class Train(Trees):
 
     def test_a_speculation_whose_worktree_add_crosses_the_deadline_runs_no_more_git(self) -> None:
         """Review of sd:9899: past the deadline, landings still checked out, merged and committed."""
-        with mock.patch.object(sd_lane, "TRAIN", 1):
+        with patch_family(sd_lane, "TRAIN", 1):
             self.assertEqual(self.git_after_crossing(("worktree", "add")), [])
         self.assertEqual(self.gates, [])
         self.assertIn("budget", self.entries()[1]["speculation"]["reason"])
@@ -2875,7 +2878,7 @@ class Train(Trees):
             now[0] = max(now[0], deadline + 1)
             start(thread)
         self.queue_three()
-        with mock.patch.object(sd_lane, "clock", lambda: now[0]), \
+        with patch_family(sd_lane, "clock", lambda: now[0]), \
                 mock.patch.object(sd_lane.SpeculativeGate, "start", late):
             sd_lane.run_lane(self.repo, self.environ, self.ship, self.gate, deadline=deadline)
         self.assertEqual((self.trains, self.gates), ([], []))
@@ -2889,7 +2892,7 @@ class Train(Trees):
 
     def test_a_speculation_launched_past_the_deadline_runs_no_gate(self) -> None:
         """Review of sd:9899: with no train, sd:2's gate set up in time but launched past the deadline ran."""
-        with mock.patch.object(sd_lane, "TRAIN", 1):
+        with patch_family(sd_lane, "TRAIN", 1):
             entries = self.launch_past_deadline()
         self.assertEqual(entries[1]["speculation"]["status"], "skipped")
         self.assertIn("budget", entries[1]["speculation"]["reason"])
@@ -2903,7 +2906,7 @@ class Train(Trees):
             built.append(threading.current_thread().name)
             return real(members, deadline)
         self.queue_three()
-        with mock.patch.object(sd_lane, "train_stack", recorded):
+        with patch_family(sd_lane, "train_stack", recorded):
             sd_lane.run_lane(self.repo, self.environ, self.ship, self.gate)
         self.assertEqual(len(built), 1)
         self.assertFalse(built[0].startswith("sd-lane-train-"), built)
@@ -2929,13 +2932,13 @@ class Train(Trees):
         running = [sd_lane.SpeculativeGate(lambda: hold.wait(30), f"held-{n}", (f"other-{n}", "h")) for n in (1, 2)]
         for held in running:
             held.start()
-        with mock.patch.object(sd_lane, "train_stack", side_effect=AssertionError("stacked")):
+        with patch_family(sd_lane, "train_stack", side_effect=AssertionError("stacked")):
             self.assertIsNone(sd_lane.start_train(entry, self.store(), self.gate, self.environ, running))
         self.assertEqual({row["train"]["status"] for row in self.entries()}, {"skipped"})
         self.assertIn(f"{sd_lane.DEPTH} earlier", self.entries()[0]["train"]["reason"])
 
     def test_a_train_of_one_gates_nothing_extra(self) -> None:
-        with mock.patch.object(sd_lane, "TRAIN", 1):
+        with patch_family(sd_lane, "TRAIN", 1):
             self.queue_three()
             sd_lane.run_lane(self.repo, self.environ, super().ship, self.gate)
         self.assertEqual(self.trains, [])
@@ -2999,8 +3002,8 @@ class TrainChecks(unittest.TestCase):
 
             connect(database, create=True).close()
             for gate, red in ((TIMED_OUT_GATE, False), (RED_GATE, True)):
-                with (mock.patch.object(sd_lane, "scratch_git", return_value=""),
-                      mock.patch.object(sd_lane, "lane_git", return_value="https://github.com/example/repo.git"),
+                with (patch_family(sd_lane, "scratch_git", return_value=""),
+                      patch_family(sd_lane, "lane_git", return_value="https://github.com/example/repo.git"),
                       mock.patch.object(sd_ship_remote, "GitHub", lambda root, slug: mock.Mock()),
                       mock.patch.object(sd_local_gate, "local_gate", return_value=gate)):
                     outcome = sd_lane.land_train(pathlib.Path(folder), "a" * 40, "main", [1, 2], database=database)
@@ -3030,13 +3033,13 @@ class TrainChecks(unittest.TestCase):
             from sd_db.database import connect
 
             connect(database, create=True).close()
-            with (mock.patch.object(sd_lane, "scratch_git", return_value=""),
-                  mock.patch.object(sd_lane, "lane_git", return_value="https://github.com/example/repo.git"),
+            with (patch_family(sd_lane, "scratch_git", return_value=""),
+                  patch_family(sd_lane, "lane_git", return_value="https://github.com/example/repo.git"),
                   mock.patch.object(sd_ship_remote, "GitHub", lambda root, slug: Api()),
                   mock.patch.object(sd_local_gate, "local_gate", return_value={"status": "success"}),
-                  mock.patch.object(sd_lane, "base_moved", return_value=None),
-                  mock.patch.object(sd_lane, "train_pull", return_value=7),
-                  mock.patch.object(sd_lane, "train_message", return_value=None),
+                  patch_family(sd_lane, "base_moved", return_value=None),
+                  patch_family(sd_lane, "train_pull", return_value=7),
+                  patch_family(sd_lane, "train_message", return_value=None),
                   mock.patch.object(sd_lane.sd_lib, "repo_ci", lambda connection, root: "local")):
                 outcome = sd_lane.land_train(pathlib.Path(folder), "a" * 40, "main", [1, 2], database=database)
         self.assertEqual((outcome["status"], seen), ("failed", ["local"]), outcome)
@@ -3093,7 +3096,7 @@ class TrainState(unittest.TestCase):
                 return answer
         with mock.patch.object(sd_ship_remote, "GitHub", Api), \
                 mock.patch.object(sd_ship_remote, "slug", lambda url: "example/pack"), \
-                mock.patch.object(sd_lane, "lane_git", lambda *args: "git@example.test:example/pack.git"):
+                patch_family(sd_lane, "lane_git", lambda *args: "git@example.test:example/pack.git"):
             return sd_lane.train_state(pathlib.Path("."), "sd-train/abc")
 
     def test_each_state_is_read_and_any_other_shape_is_unknown(self) -> None:
@@ -3133,14 +3136,14 @@ class TrainLanding(Trees):
         self.after_ready: Callable[[], None] = lambda: None
         self.red: set[str] = set()  # tips whose gate fails, as `train_gate` and `land` answer them
         self.gated: list[str] = []  # each tip a bisection gated, in order
-        patcher = mock.patch.object(sd_lane, "land_train", self.land)
+        patcher = patch_family(sd_lane, "land_train", self.land)
         patcher.start()
         self.addCleanup(patcher.stop)
         self.train_states: list[str] = []  # what GitHub shows of a sent train's pull request, read by read
         self.deleted: list[str] = []
         for name, fake in (("train_state", self.train_state), ("scratch_git", self.scratch_git),
                            ("train_api", lambda root, database: object()), ("train_gate", self.train_gate)):
-            patcher = mock.patch.object(sd_lane, name, fake, create=True)
+            patcher = patch_family(sd_lane, name, fake, create=True)
             patcher.start()
             self.addCleanup(patcher.stop)
 
@@ -3339,14 +3342,14 @@ class TrainLanding(Trees):
 
     def test_a_landed_trains_recovery_claim_whose_checkout_refuses_is_kept(self) -> None:
         self.recovering()
-        with mock.patch.object(sd_lane, "checkout_for", side_effect=sd_lane.LaneError("cannot make the worktree")):
+        with patch_family(sd_lane, "checkout_for", side_effect=sd_lane.LaneError("cannot make the worktree")):
             sd_lane.run_lane(self.repo, self.environ, self.ship, self.gate)
         self.assertIn("cannot make the worktree", self.assert_lead_kept()["retryable_fault"]["reason"])
 
     def test_a_raise_after_the_train_landed_puts_the_lead_back(self) -> None:
         """Class pass of sd:9923: any raise at `step: train` skipped the put-back and failed the lead."""
         self.queue_three()
-        with mock.patch.object(sd_lane, "merge_step", side_effect=RuntimeError("broke after the landing")):
+        with patch_family(sd_lane, "merge_step", side_effect=RuntimeError("broke after the landing")):
             sd_lane.run_lane(self.repo, self.environ, self.ship, self.gate)
         lead = self.entries()[0]
         self.assertEqual((lead["status"], lead["retryable_fault"]["step"]), ("pending", "train"))
@@ -3463,7 +3466,7 @@ class TrainLanding(Trees):
                 self.setUp()
                 self.red = {"3" * 40}
                 self.queue_three()
-                with mock.patch.object(sd_lane, "train_gate", lambda *args, answer=unproven: answer):
+                with patch_family(sd_lane, "train_gate", lambda *args, answer=unproven: answer):
                     sd_lane.run_lane(self.repo, self.environ, self.ship, self.gate)
                 entries = self.entries()
                 self.assertIn("its bisection stopped", entries[0]["train_landing"]["reason"])
@@ -3474,7 +3477,7 @@ class TrainLanding(Trees):
         def broken(*args: object) -> dict:
             raise KeyError("number")
         self.queue_three()
-        with mock.patch.object(sd_lane, "land_train", broken):
+        with patch_family(sd_lane, "land_train", broken):
             sd_lane.run_lane(self.repo, self.environ, self.ship, self.gate)
         entries = self.entries()
         self.assertEqual(entries[0]["train_landing"]["status"], "error")
@@ -3573,7 +3576,7 @@ class TrainLanding(Trees):
                 seen.append(self.lead_step())  # the PUT goes out after this
                 return why
             return real(root, tip, base, items, then, checks, database=database)
-        with mock.patch.object(sd_lane, "land_train", land):
+        with patch_family(sd_lane, "land_train", land):
             self.queue_three()
             sd_lane.run_lane(self.repo, self.environ, self.ship, self.gate)
         self.assertEqual(seen, [("train", "pending")])
@@ -3606,7 +3609,7 @@ class TrainLanding(Trees):
         """Review of sd:9923: `repo.runner_merge` turned manual during the gate, and the lead was not read again."""
         setting = ["auto"]
         self.during_gate = lambda: setting.__setitem__(0, "manual")
-        with mock.patch.object(sd_lane, "default_runner_merge", lambda root: setting[0]):
+        with patch_family(sd_lane, "default_runner_merge", lambda root: setting[0]):
             for item, tree, by_hand in zip((1, 2, 3), (self.first, self.second, self.third), manual, strict=True):
                 sd_lane.enqueue_entry(tree, item, f"fix: {item}", self.body, self.environ, manual=by_hand,
                                       claim="deliver")
@@ -3648,7 +3651,7 @@ class TrainLanding(Trees):
             if entry["item"] == 3 and len(self.joins) >= 5:  # the final read, after every rejoin
                 sd_lane.update(self.store(), lambda rows: rows[1].update(held=True))
             return answer
-        with mock.patch.object(sd_lane, "left_stop", left_stop):
+        with patch_family(sd_lane, "left_stop", left_stop):
             self.queue_three()
             sd_lane.run_lane(self.repo, self.environ, self.ship, self.gate)
         landing = self.entries()[0]["train_landing"]
@@ -3666,7 +3669,7 @@ class TrainLanding(Trees):
                     train: Any = None) -> None:
             steps.append(step)
             real(queue, entry, token, step, members, train)
-        with mock.patch.object(sd_lane, "advance", advance):
+        with patch_family(sd_lane, "advance", advance):
             self.queue_three()
             sd_lane.run_lane(self.repo, self.environ, self.ship, self.gate)
         self.assertNotIn(1, self.merges())  # no lone merge of the lead
@@ -3704,7 +3707,7 @@ class TrainLanding(Trees):
         def requeue(queue: Any, entry: dict, token: str, outcome: dict) -> str | None:
             real(queue, entry, token, outcome)
             raise SystemExit("stop after the lead")
-        with mock.patch.object(sd_lane, "requeue", requeue), self.assertRaises(SystemExit):
+        with patch_family(sd_lane, "requeue", requeue), self.assertRaises(SystemExit):
             sd_lane.run_lane(self.repo, self.environ, ship, self.gate)
         return done[0]
 
@@ -3785,7 +3788,7 @@ class TrainLanding(Trees):
         git(self.first, "commit", "-q", "--amend", "-m", "first\n\nDelivers: sd:1")
         git(self.first, "push", "-q", "--force", "origin", "HEAD:refs/heads/first")
         head = git(self.first, "rev-parse", "HEAD")
-        with mock.patch.object(sd_lane, "publish_git", lambda *args: None):  # both ls-remote reads fail
+        with patch_family(sd_lane, "publish_git", lambda *args: None):  # both ls-remote reads fail
             sd_lane.advance(self.store(), {**lead, "status": "running"}, "dead", "train", self.entries()[1:],
                             {"head": head, "branch": "sd-train/abc"})
         sd_lane.put_back(self.store(), lead, "dead", lead["expected_head"], retryable_retries=1)
@@ -3809,7 +3812,7 @@ class TrainLanding(Trees):
         git(self.first, "commit", "-q", "--amend", "-m", "first\n\nDelivers: sd:1")
         git(self.first, "push", "-q", "--force", "origin", "HEAD:refs/heads/first")
         head = git(self.first, "rev-parse", "HEAD")
-        with mock.patch.object(sd_lane, "publish_git", lambda *args: None):
+        with patch_family(sd_lane, "publish_git", lambda *args: None):
             sd_lane.advance(self.store(), {**lead, "status": "running"}, "dead", "train", self.entries()[1:],
                             {"head": head, "branch": "sd-train/abc"})
         return lead, lead["expected_head"], head
@@ -3835,7 +3838,7 @@ class TrainLanding(Trees):
         lead, old, head = self.unread_fence()
         sd_lane.put_back(self.store(), lead, "dead", old, retryable_retries=1)
         sd_lane.set_hold(self.repo, 1, self.environ, held=False)
-        with mock.patch.object(sd_lane, "rebase_of", lambda *args: False):
+        with patch_family(sd_lane, "rebase_of", lambda *args: False):
             settled = sd_lane.settle_mark(self.store(), self.claimed_again(), "next", self.repo)
         self.assertEqual((settled["expected_head"], self.entries()[0]["expected_head"]), (head, head))
         self.assertNotIn(sd_lane.TRAIN_PLACED, self.entries()[0])
@@ -3873,7 +3876,7 @@ class TrainLanding(Trees):
 
     def test_a_lone_merge_put_back_after_a_failed_train_keeps_the_fenced_head(self) -> None:
         """Class pass of sd:9923: the claim's copy kept the pre-rebase head after the fence moved the row."""
-        with mock.patch.object(sd_lane, "merge_step", lambda *args: {
+        with patch_family(sd_lane, "merge_step", lambda *args: {
                 "status": "failed", "step": "merge", "retryable": True, "reason": "a transient refusal"}):
             head = self.lead_rebased_requeued("failed")
         lead = self.entries()[0]
@@ -4019,7 +4022,7 @@ class TrainLanding(Trees):
                 armed.clear()
                 raise sd_lane.LaneError("the hub did not answer", code=sd_lane.HUB_UNAVAILABLE)
             return real(queue, change, check)
-        with mock.patch.object(sd_lane, "update", update):
+        with patch_family(sd_lane, "update", update):
             head = self.rebased_in_the_train("failed", after_push=lambda: armed.append(True))
         second = self.entries()[1]
         self.assertNotEqual(second.get("code"), sd_lane.HEAD_MOVED, second.get("reason"))
@@ -4037,7 +4040,7 @@ class TrainLanding(Trees):
         git(self.second, "rebase", "-q", "origin/main")
         git(self.second, "commit", "-q", "--amend", "-m", "second\n\nDelivers: sd:2")
         git(self.second, "push", "-q", "--force", "origin", "HEAD:refs/heads/second")
-        with mock.patch.object(sd_lane, "publish_git", lambda *args: None):  # both ls-remote reads fail
+        with patch_family(sd_lane, "publish_git", lambda *args: None):  # both ls-remote reads fail
             followed = sd_lane.follow_prepare(self.store(), self.entries()[1], None)
         second = self.entries()[1]
         self.assertEqual((followed, second["expected_head"], second.get(sd_lane.TRAIN_PREPARING)), (None, old, old))
@@ -4054,10 +4057,10 @@ class TrainLanding(Trees):
         git(self.second, "commit", "-q", "--amend", "-m", "second\n\nDelivers: sd:2")
         git(self.second, "push", "-q", "--force", "origin", "HEAD:refs/heads/second")
         head = git(self.second, "rev-parse", "HEAD")
-        with mock.patch.object(sd_lane, "publish_git", lambda *args: None):
+        with patch_family(sd_lane, "publish_git", lambda *args: None):
             self.assertIsNone(sd_lane.follow_prepare(self.store(), self.entries()[1], head))
         sd_lane.update(self.store(), lambda rows: rows[1].update(status="running", holder={"token": "next"}))
-        with mock.patch.object(sd_lane, "rebase_of", lambda *args: False):
+        with patch_family(sd_lane, "rebase_of", lambda *args: False):
             settled = sd_lane.settle_mark(self.store(), self.entries()[1], "next", self.repo)
         self.assertEqual(settled["expected_head"], head)
 
@@ -4084,7 +4087,7 @@ class TrainLanding(Trees):
             logs.append(log.name)
             return real_ship(argv, log)
         self.queue_three()
-        with mock.patch.object(sd_lane, "update", update), mock.patch.object(sd_lane, "left_stop", left_stop):
+        with patch_family(sd_lane, "update", update), patch_family(sd_lane, "left_stop", left_stop):
             sd_lane.run_lane(self.repo, self.environ, ship, self.gate)
         self.assertFalse([name for name in logs if name.startswith("train-prepare-2-")])
         self.assertEqual(self.entries()[1]["status"], "merged")  # its own claim prepares it
@@ -4200,7 +4203,7 @@ class SettleReordered(unittest.TestCase):
         gate.start()
         self.addCleanup(gate.cancel_gate)
         gates = [gate]
-        with mock.patch.object(sd_lane, "read_queue", lambda queue: rows):
+        with patch_family(sd_lane, "read_queue", lambda queue: rows):
             rows[0]["status"] = "merged"
             sd_lane.settle_gates(gates, {"id": "A", "item": 1}, {"status": "merged"}, sd_lane.clock() + 3, object())
             rows[1]["status"] = "failed"
@@ -4232,7 +4235,7 @@ class SettlePrerequisite(unittest.TestCase):
 
     def settle(self, gates: list, rows: list[dict], entry: dict, status: str) -> float:
         started = time.monotonic()
-        with mock.patch.object(sd_lane, "read_queue", lambda queue: rows):
+        with patch_family(sd_lane, "read_queue", lambda queue: rows):
             sd_lane.settle_gates(gates, entry, {"status": status}, sd_lane.clock() + 3, object())
         return time.monotonic() - started
 
@@ -4865,7 +4868,7 @@ class Landing(Lane):
         self.merge_lands(tree, 1, head)
         other = self.root / "system/lane/queue/runner.lock"
         other.parent.mkdir(parents=True)
-        with open(other, "a", encoding="utf-8") as held, mock.patch.object(sd_lane, "BIN", self.repo / "bin"):
+        with open(other, "a", encoding="utf-8") as held, patch_family(sd_lane, "BIN", self.repo / "bin"):
             fcntl.flock(held, fcntl.LOCK_EX)
             started = time.monotonic()
             self.drain()
@@ -4874,7 +4877,7 @@ class Landing(Lane):
         self.assertIn("the system lane is running from this checkout", self.entries()[0]["fast_forward"])
         tree, head = self.topic("later")
         self.merge_lands(tree, 2, head)
-        with mock.patch.object(sd_lane, "BIN", self.repo / "bin"):
+        with patch_family(sd_lane, "BIN", self.repo / "bin"):
             self.drain()  # the other lane is idle now: the next landing catches up
         self.assertEqual(git(self.repo, "rev-parse", "HEAD"), git(self.origin, "rev-parse", "main"))
 
@@ -5007,7 +5010,7 @@ class Landing(Lane):
         self.post_merge("sleep 60")
         self.merge_lands(tree, 2, head)
         started = time.monotonic()
-        with mock.patch.object(sd_lane, "POST_MERGE_SECONDS", 1):
+        with patch_family(sd_lane, "POST_MERGE_SECONDS", 1):
             answer = self.drain()
         self.assertLess(time.monotonic() - started, 30)
         self.assertEqual((self.entries()[-1]["status"], answer["post_merge"]),
@@ -5122,8 +5125,7 @@ class Landing(Lane):
         with contextlib.ExitStack() as stack:
             stack.enter_context(mock.patch.object(sd_lane.sd_lib, "repo_declaration", declared))
             if ruled is not None:
-                stack.enter_context(mock.patch.object(
-                    sd_lane, "release_ruling", lambda queue, item, main: lambda tag, step, question: ruled.get(step)))
+                stack.enter_context(patch_family(sd_lane, "release_ruling", lambda queue, item, main: lambda tag, step, question: ruled.get(step)))
             return self.drain()
 
     def feat_on_origin_main(self) -> str:
@@ -5254,7 +5256,7 @@ class SharedQueue(Lane):
     def setUp(self) -> None:
         super().setUp()
         for name, value in (("WRITE_RETRY_SECONDS", 0), ("WRITE_PAUSE", 0)):
-            patcher = mock.patch.object(sd_lane, name, value)
+            patcher = patch_family(sd_lane, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
         self.git_verbs: list[str] = []
@@ -5263,7 +5265,7 @@ class SharedQueue(Lane):
         def recorded(root: pathlib.Path, *args: str) -> subprocess.CompletedProcess | None:
             self.git_verbs.append(args[0])
             return real(root, *args)
-        patcher = mock.patch.object(sd_lane, "publish_git", recorded)
+        patcher = patch_family(sd_lane, "publish_git", recorded)
         patcher.start()
         self.addCleanup(patcher.stop)
 
@@ -5309,7 +5311,7 @@ class SharedQueue(Lane):
             if args[0] == verb:
                 return subprocess.CompletedProcess(["git", *args], 1, "", "remote: refused")
             return real(root, *args)
-        return mock.patch.object(sd_lane, "publish_git", answer)
+        return patch_family(sd_lane, "publish_git", answer)
 
     def repo_row(self, host: str | None = None) -> None:
         import sd_db
@@ -5327,7 +5329,7 @@ class SharedQueue(Lane):
             if when(entry):
                 raise sqlite3.OperationalError("the hub went away")
             real(connection, repository, entry)
-        return mock.patch.object(sd_lane, "store", store)
+        return patch_family(sd_lane, "store", store)
 
     def make_dead(self) -> None:
         """The runner that holds the running entry exits, as a stopped or killed one does."""
@@ -5445,7 +5447,7 @@ class Publishing(SharedQueue):
     def test_a_rerun_after_a_kill_between_push_and_row_writes_one_entry_and_pushes_nothing(self) -> None:
         """Failure table, enqueue: killed between the push and the row write."""
         tree, [head] = self.committed("topic", "work")
-        with mock.patch.object(sd_lane, "add_entry", side_effect=Killed), self.assertRaises(Killed):
+        with patch_family(sd_lane, "add_entry", side_effect=Killed), self.assertRaises(Killed):
             sd_lane.enqueue_entry(tree, 1, "fix: t", self.body, self.environ, claim="deliver")
         self.assertEqual((self.remote_tip("topic"), self.rows()), (head, []))
         self.git_verbs.clear()
@@ -5463,7 +5465,7 @@ class Publishing(SharedQueue):
             if self.rows() == before:  # a read, such as enqueue's check before it publishes (sd:3283)
                 return answer
             raise sd_lane.LaneError("the session dropped", code=sd_lane.HUB_UNAVAILABLE)
-        with mock.patch.object(sd_lane, "on_hub", landed_then_lost), self.assertRaises(sd_lane.LaneError) as lost:
+        with patch_family(sd_lane, "on_hub", landed_then_lost), self.assertRaises(sd_lane.LaneError) as lost:
             sd_lane.enqueue_entry(self.feature, 1, "fix: t", self.body, self.environ, claim="deliver")
         self.assertEqual(lost.exception.code, sd_lane.HUB_UNAVAILABLE)
         with self.assertRaisesRegex(sd_lane.LaneError, "already queued"):
@@ -5501,7 +5503,7 @@ class HubReads(SharedQueue):
         """sd:8819: `lane watch` and the runner's freeze check read while a hub writer holds the lock."""
         writer, queue = self.held(), self.store()
         # A read that waited would fail HUB_UNAVAILABLE and pause; the pause ends the writer, so the test ends.
-        released = mock.patch.object(sd_lane, "watch_pause", lambda: writer.execute("ROLLBACK"))
+        released = patch_family(sd_lane, "watch_pause", lambda: writer.execute("ROLLBACK"))
         started = time.monotonic()
         with released:
             sd_lane.watch_items(queue, [7], write=lambda line: None)
@@ -5811,7 +5813,7 @@ class EnqueuePrechecks(SharedQueue):
             if args[0] == "merge-tree":
                 return subprocess.CompletedProcess(["git", *args], 128, "", "fatal: broken")
             return real(root, *args)
-        with mock.patch.object(sd_lane, "publish_git", broken):
+        with patch_family(sd_lane, "publish_git", broken):
             refused = self.refused(tree)
         self.assertEqual(refused.code, sd_lane.PUBLISH_UNKNOWN)
 
@@ -6131,7 +6133,7 @@ class WatchMine(SharedQueue):
         finally:
             connection.close()
         lines: list[str] = []
-        with mock.patch.object(sd_lane, "watch_pause", side_effect=AssertionError("polled a ride nothing leads")):
+        with patch_family(sd_lane, "watch_pause", side_effect=AssertionError("polled a ride nothing leads")):
             code = sd_lane.watch_mine(self.queue, self.repo, "session-one", lines.append)
         self.assertEqual(code, 0, lines)
         self.assertIn(f"pack sd:{item} design written; its build waits for the repository's next code build, "
@@ -6162,7 +6164,7 @@ class WatchMine(SharedQueue):
         finally:
             connection.close()
         lines: list[str] = []
-        with mock.patch.object(sd_lane, "watch_pause", side_effect=AssertionError("polled a parked ride")):
+        with patch_family(sd_lane, "watch_pause", side_effect=AssertionError("polled a parked ride")):
             code = sd_lane.watch_mine(self.queue, self.repo, "session-one", lines.append)
         self.assertEqual(code, 1, lines)
         self.assertTrue(any(line.startswith(f"pack sd:{item} design is parked: Parked by operator")
@@ -6261,7 +6263,7 @@ class WatchMine(SharedQueue):
                  lambda: sd_lane.update(self.queue, lambda rows: [row.update(status="failed", reason="gate red")
                                                                   for row in rows])]
         lines: list[str] = []
-        with mock.patch.object(sd_lane, "watch_pause", lambda: steps.pop(0)()):
+        with patch_family(sd_lane, "watch_pause", lambda: steps.pop(0)()):
             code = sd_lane.watch_mine(self.queue, self.repo, "session-one", lines.append)
         self.assertEqual((code, steps), (1, []))
         self.assertEqual(len(lines), 1, lines)
@@ -6279,7 +6281,7 @@ class WatchMine(SharedQueue):
 
         def flaky(queue: sd_lane.Queue, work: Any, **options: Any) -> Any:
             raise faults.pop()
-        with mock.patch.object(sd_lane, "on_hub", flaky), mock.patch.object(sd_lane, "watch_pause", lambda: None), \
+        with patch_family(sd_lane, "on_hub", flaky), patch_family(sd_lane, "watch_pause", lambda: None), \
                 self.assertRaises(sd_lane.BuildRefused) as raised:
             sd_lane.watch_mine(self.queue, self.repo, "session-one", lines.append)
         self.assertEqual((raised.exception.code, faults, lines),
@@ -6305,7 +6307,7 @@ class WatchMine(SharedQueue):
         finally:
             connection.close()
         stream = Flushes()
-        with mock.patch.object(sd_lane, "watch_pause", side_effect=Waited), contextlib.redirect_stdout(stream):
+        with patch_family(sd_lane, "watch_pause", side_effect=Waited), contextlib.redirect_stdout(stream):
             try:
                 sd_lane.watch_mine(self.queue, self.repo, "session-one")
             except Waited:
@@ -6324,7 +6326,7 @@ class WatchMine(SharedQueue):
         finally:
             connection.close()
         lines: list[str] = []
-        with mock.patch.object(sd_lane, "watch_pause", side_effect=AssertionError("waited on the running build")):
+        with patch_family(sd_lane, "watch_pause", side_effect=AssertionError("waited on the running build")):
             code = sd_lane.watch_mine(self.queue, self.repo, "session-one", lines.append)
         self.assertEqual((code, lines), (1, [f"pack sd:{self.items[0]} build blocked: a test blocker"]))
 
@@ -6425,7 +6427,7 @@ class WatchMine(SharedQueue):
         steps = [lambda: sd_lane.update(self.queue, lambda rows: [
             row.update(status="merged", merge_commit="m" * 40) for row in rows])]
         lines: list[str] = []
-        with mock.patch.object(sd_lane, "watch_pause", lambda: steps.pop(0)()):
+        with patch_family(sd_lane, "watch_pause", lambda: steps.pop(0)()):
             code = sd_lane.watch_mine(self.queue, self.repo, "session-one", lines.append)
         return code, lines, len(steps)
 
@@ -6589,7 +6591,7 @@ class WatchMine(SharedQueue):
             self.hand_entry(self.items[2], "merged", None, merge_commit="m" * 40)
         steps = [lands]
         lines: list[str] = []
-        with mock.patch.object(sd_lane, "watch_pause", lambda: steps.pop(0)()):
+        with patch_family(sd_lane, "watch_pause", lambda: steps.pop(0)()):
             code = sd_lane.watch_mine(self.queue, self.repo, "session-one", lines.append)
         self.assertEqual((code, steps), (0, []), lines)
         self.assertTrue(lines[-1].endswith(f"sd:{self.items[2]} merged at {'m' * 12}"), lines)
@@ -6613,7 +6615,7 @@ class WatchMine(SharedQueue):
         steps = [lambda: sd_lane.update(self.queue, lambda rows: [
             row.update(status="merged", merge_commit="m" * 40) for row in rows if row["status"] == "pending"])]
         lines: list[str] = []
-        with mock.patch.object(sd_lane, "watch_pause", lambda: steps.pop(0)()):
+        with patch_family(sd_lane, "watch_pause", lambda: steps.pop(0)()):
             code = sd_lane.watch_mine(self.queue, self.repo, "session-one", lines.append)
         self.assertEqual((code, steps), (0, []), lines)
         self.assertEqual(lines, [f"pack sd:{self.items[0]} lane entry cancelled: cancelled by the operator; "
@@ -6739,7 +6741,7 @@ class WatchMine(SharedQueue):
         finally:
             connection.close()
         lines: list[str] = []
-        with mock.patch.object(sd_lane, "watch_pause", side_effect=AssertionError("it waits on another's build")):
+        with patch_family(sd_lane, "watch_pause", side_effect=AssertionError("it waits on another's build")):
             self.assertEqual(sd_lane.watch_mine(self.queue, self.repo, "session-three", lines.append), 0)
         self.assertEqual(lines, [f"nothing session session-three started runs in {self.queue.repository}"])
 
@@ -6749,7 +6751,7 @@ class WatchMine(SharedQueue):
         steps = [self.end_builds]
         lines: list[str] = []
         roots = iter([self.repo])
-        with mock.patch.object(sd_lane, "watch_pause", lambda: steps.pop(0)()), \
+        with patch_family(sd_lane, "watch_pause", lambda: steps.pop(0)()), \
                 mock.patch.object(sd_lane.sd_lib, "main_worktree_root",
                                   lambda _root: next(roots, self.tmp / "gone")):
             code = sd_lane.watch_mine(self.queue, self.repo, "session-one", lines.append)
@@ -6793,7 +6795,7 @@ class WatchMine(SharedQueue):
                 connection.close()
         steps = [build_again, block_it]
         lines: list[str] = []
-        with mock.patch.object(sd_lane, "watch_pause", lambda: steps.pop(0)()):
+        with patch_family(sd_lane, "watch_pause", lambda: steps.pop(0)()):
             code = sd_lane.watch_mine(self.queue, self.repo, "session-four", lines.append)
         self.assertEqual(code, 1, (steps, lines))
         self.assertEqual(steps, [], lines)
@@ -7016,7 +7018,7 @@ class CitedCloses(SharedQueue):
         a, *_ = self.open
         self.enqueue("## Summary\n\nWords.\n", f"fix(lane): the slice\n\nCloses: sd:{a}")
         self.answers[(self.own, "merge")] = DELIVERY_HELD
-        with mock.patch.object(sd_lane, "default_runner_merge", lambda root: "auto"):
+        with patch_family(sd_lane, "default_runner_merge", lambda root: "auto"):
             sd_lane.run_lane(self.repo, self.environ, self.ship)
         self.assertEqual(self.entries()[-1].get("delivery_pending"), True)
         self.assertEqual([body for _, body, _ in self.notes if body.startswith("Closed by citation")], [])
@@ -7042,7 +7044,7 @@ class CitedCloses(SharedQueue):
             if argv[2] == "prepare":
                 bodies.append(pathlib.Path(argv[argv.index("--body-file") + 1]).read_text(encoding="utf-8"))
             return self.ship(argv, log)
-        with mock.patch.object(sd_lane, "default_runner_merge", lambda root: "auto"):
+        with patch_family(sd_lane, "default_runner_merge", lambda root: "auto"):
             sd_lane.run_lane(self.repo, self.environ, ship)
         self.assertEqual(bodies, [entry["body"]])
         cited = {item: body for item, body, _ in self.notes if item in (a, b)}
@@ -9007,7 +9009,7 @@ class CitedCloses(SharedQueue):
 
     def test_a_failed_hub_read_queues_and_pushes_nothing(self) -> None:
         """Failures: the cited items' read did not answer; that is no "nothing to close"."""
-        unanswered = mock.patch.object(sd_lane, "cited_closes", side_effect=sqlite3.OperationalError("disk I/O error"))
+        unanswered = patch_family(sd_lane, "cited_closes", side_effect=sqlite3.OperationalError("disk I/O error"))
         with unanswered, self.assertRaises(sd_lane.LaneError) as refused:
             self.enqueue("Words.\n", f"fix: the slice\n\nCloses: sd:{self.open[0]}")
         self.assertEqual((refused.exception.code, self.rows(), "push" in self.git_verbs),
@@ -9410,7 +9412,7 @@ class LineLimits(SharedQueue):
 
         def shallow(root: pathlib.Path, *args: str) -> str | None:
             return "true" if args == ("rev-parse", "--is-shallow-repository") else real(root, *args)
-        with mock.patch.object(sd_lane, "lane_git", shallow):
+        with patch_family(sd_lane, "lane_git", shallow):
             self.assertIn("is 415 characters", str(self.refused(tree, "feat: import poc")))
 
     def test_an_unknown_merge_base_imports_nothing(self) -> None:
@@ -9421,7 +9423,7 @@ class LineLimits(SharedQueue):
 
         def failing(root: pathlib.Path, *args: str) -> subprocess.CompletedProcess | None:
             return None if args[0] == "merge-base" else real(root, *args)
-        with mock.patch.object(sd_lane, "publish_git", failing):
+        with patch_family(sd_lane, "publish_git", failing):
             self.assertIn("is 415 characters", str(self.refused(tree, "feat: import poc")))
 
     def test_commits_main_already_has_are_not_the_branchs(self) -> None:
@@ -9436,7 +9438,7 @@ class LineLimits(SharedQueue):
         (sd:12837), so a deleted local ref no longer stands for the unreadable range."""
         tree, _ = self.committed("topic", "fine")
         real = sd_lane.lane_git
-        with mock.patch.object(sd_lane, "lane_git",
+        with patch_family(sd_lane, "lane_git",
                                lambda root, *args: None if args[0] == "log" else real(root, *args)):
             self.assertEqual(self.refused(tree, "t").code, sd_lane.PUBLISH_UNKNOWN)
 
@@ -9491,7 +9493,7 @@ class ClaimAndLease(SharedQueue):
             if any(body["status"] == "running" for _, body in self.rows()):
                 raise sd_lane.LaneError("the session dropped", code=sd_lane.HUB_UNAVAILABLE)
             return answer
-        with mock.patch.object(sd_lane, "on_hub", claim_lands_then_hub_goes):
+        with patch_family(sd_lane, "on_hub", claim_lands_then_hub_goes):
             answer = sd_lane.run_lane(self.repo, self.environ, self.ship)
         self.assertIn("session dropped", answer["stopped"])
         self.assertEqual((self.calls, self.entries()[0]["status"]), ([], "running"))
@@ -9509,7 +9511,7 @@ class ClaimAndLease(SharedQueue):
         def then_moved(root: pathlib.Path, queue: sd_lane.Queue) -> dict:
             self.repo_row("build-2")
             return settle(root, queue)
-        with mock.patch.object(sd_lane, "settle_checkout", then_moved):
+        with patch_family(sd_lane, "settle_checkout", then_moved):
             answer = sd_lane.run_lane(self.repo, self.environ, self.ship)
         self.assertIn("runs on build-2", answer["stopped"])
         self.assertEqual((self.calls, self.entries()[0]["status"]), ([], "pending"))
@@ -9743,7 +9745,7 @@ class ClaimAndLease(SharedQueue):
         """The 10-minute write retry: two faults, then the write lands and the entry merges."""
         sd_lane.enqueue_entry(self.feature, 1, "fix: one", self.body, self.environ, manual=True, claim="deliver")
         faults = [1, 1]
-        with mock.patch.object(sd_lane, "WRITE_RETRY_SECONDS", 600), \
+        with patch_family(sd_lane, "WRITE_RETRY_SECONDS", 600), \
                 self.failing_store(lambda entry: entry.get("step") == "merge" and faults and faults.pop()):
             sd_lane.run_lane(self.repo, self.environ, self.ship)
         self.assertEqual((faults, self.entries()[0]["status"]), ([], "merged"))
@@ -9777,8 +9779,8 @@ class ClaimAndLease(SharedQueue):
 
         clock = mock.Mock(wraps=time)
         clock.sleep.side_effect = Slept
-        with mock.patch.object(sd_lane, "WRITE_RETRY_SECONDS", 600), mock.patch.object(sd_lane, "WRITE_PAUSE", 30), \
-                mock.patch.object(sd_lane, "time", clock), mock.patch("sd_db.database.connect", hub):
+        with patch_family(sd_lane, "WRITE_RETRY_SECONDS", 600), patch_family(sd_lane, "WRITE_PAUSE", 30), \
+                patch_family(sd_lane, "time", clock), mock.patch("sd_db.database.connect", hub):
             answer = sd_lane.run_lane(self.repo, self.environ, prepare_then_upgrade)
         self.assertEqual(clock.sleep.call_count, 0)
         self.assertIn("BuildMismatch", answer["stopped"])
@@ -9941,7 +9943,7 @@ class HubSkew(RefusingHub):
             self.refusing.append(True)
             return claimed
         self.answers[(1, "prepare")] = self.refused("prepare")
-        with mock.patch.object(sd_lane, "claim_entry", then_upgraded):
+        with patch_family(sd_lane, "claim_entry", then_upgraded):
             answer = sd_lane.run_lane(self.repo, self.environ, self.ship)
         self.assertIn("BuildMismatch", answer["stopped"])
         del self.answers[(1, "prepare")]
@@ -10002,9 +10004,9 @@ class HubSkew(RefusingHub):
                 drops.clear()
                 return real_read(self.dropped(connection), *args)
             return real_read(connection, *args)
-        with mock.patch.object(sd_lane, "on_hub", claim_lands_answer_lost), \
+        with patch_family(sd_lane, "on_hub", claim_lands_answer_lost), \
                 mock.patch.object(sd_lane.sd_lib, "lane_elsewhere", lane_elsewhere), \
-                mock.patch.object(sd_lane, "WRITE_RETRY_SECONDS", 600):
+                patch_family(sd_lane, "WRITE_RETRY_SECONDS", 600):
             answer = sd_lane.run_lane(self.repo, self.environ, self.ship)
         [entry] = self.entries()
         self.assertEqual((answer.get("stopped"), drops, entry["status"], entry.get("reclaims")),
@@ -10013,12 +10015,12 @@ class HubSkew(RefusingHub):
     def test_a_merge_authority_read_the_hub_refused_puts_the_entry_back(self) -> None:
         """Failure table, authority: `repo.runner_merge` met the refusal, and the entry stopped `prepared`."""
         sd_lane.update(self.store(), lambda rows: rows[0].pop("authority", None))
-        with mock.patch.object(sd_lane, "default_runner_merge", self.authority), \
+        with patch_family(sd_lane, "default_runner_merge", self.authority), \
                 mock.patch.dict(os.environ, {"HOME": str(self.tmp)}):
             answer = sd_lane.run_lane(self.repo, self.environ, self.upgrade_after("prepare"))
         self.assertIn("BuildMismatch", answer["stopped"])
         self.follow()
-        with mock.patch.object(sd_lane, "default_runner_merge", lambda root: "auto"):
+        with patch_family(sd_lane, "default_runner_merge", lambda root: "auto"):
             sd_lane.run_lane(self.repo, self.environ, self.ship)
         [entry] = self.entries()
         self.assertEqual((entry["status"], entry["hub_retries"], entry["hub_fault"]["step"], entry.get("reclaims")),
@@ -10032,7 +10034,7 @@ class HubSkew(RefusingHub):
             if self.records():
                 raise Killed
             return real(*args)
-        with mock.patch.object(sd_lane, "pushed_catch_up", killed_once_recorded), self.assertRaises(Killed):
+        with patch_family(sd_lane, "pushed_catch_up", killed_once_recorded), self.assertRaises(Killed):
             sd_lane.run_lane(self.repo, self.environ, self.upgrade_after("prepare", self.refused("prepare")))
         self.follow()
         answer = sd_lane.run_lane(self.repo, self.environ, self.ship)
@@ -10068,7 +10070,7 @@ class HubSkew(RefusingHub):
         def then_upgraded(*args: Any) -> Any:
             host(*args)
             self.refusing.append(True)  # the hub moves between the host read and the reclaim
-        with mock.patch.object(sd_lane, "refuse_elsewhere", then_upgraded), self.assertRaises(sd_lane.Stop) as stopped:
+        with patch_family(sd_lane, "refuse_elsewhere", then_upgraded), self.assertRaises(sd_lane.Stop) as stopped:
             sd_lane.run_lane(self.repo, self.environ, self.ship)
         self.assertEqual((stopped.exception.code, len(self.records())), (sd_lane.HUB_UNAVAILABLE, 1))
         self.follow()
@@ -10082,7 +10084,7 @@ class HubSkew(RefusingHub):
         sd_lane.run_lane(self.repo, self.environ, self.upgrade_after("prepare", self.refused("prepare")))
         self.follow()
         [record] = self.records()
-        with mock.patch.object(sd_lane, "drop_hub_stops", side_effect=Killed), self.assertRaises(Killed):
+        with patch_family(sd_lane, "drop_hub_stops", side_effect=Killed), self.assertRaises(Killed):
             sd_lane.run_lane(self.repo, self.environ, self.ship)
         self.assertEqual((self.entries()[0]["status"], self.entries()[0]["hub_retries"], record.exists()),
                          ("pending", 1, True))
@@ -10146,7 +10148,7 @@ class PostMergeOwed(RefusingHub):
 
     def killed_before_the_target(self, ship: Any = None) -> None:
         """A run that merges, then dies before `post_merge`: the last step `run_lane` takes before it."""
-        with mock.patch.object(sd_lane, "finish_speculation", side_effect=Killed), self.assertRaises(Killed):
+        with patch_family(sd_lane, "finish_speculation", side_effect=Killed), self.assertRaises(Killed):
             sd_lane.run_lane(self.repo, self.environ, ship or self.ship)
 
     def claim_dead(self) -> None:
@@ -10169,7 +10171,7 @@ class PostMergeOwed(RefusingHub):
 
     def test_a_kill_in_the_landing_leaves_the_target_owed_on_the_reclaimed_entry(self) -> None:
         """Failure table, landing: the merge landed, the outcome write never came; reclaim fails the entry."""
-        with mock.patch.object(sd_lane, "land", side_effect=Killed), self.assertRaises(Killed):
+        with patch_family(sd_lane, "land", side_effect=Killed), self.assertRaises(Killed):
             sd_lane.run_lane(self.repo, self.environ, self.ship)
         self.make_dead()
         answer = sd_lane.run_lane(self.repo, self.environ, self.ship)
@@ -10179,7 +10181,7 @@ class PostMergeOwed(RefusingHub):
 
     def test_a_kill_in_the_target_runs_it_again_once_its_runner_is_gone_and_not_before(self) -> None:
         """Failure table, target: the claim's runner died mid-target; a live claim is another run's, left alone."""
-        with mock.patch.object(sd_lane, "make_post_merge", side_effect=Killed), self.assertRaises(Killed):
+        with patch_family(sd_lane, "make_post_merge", side_effect=Killed), self.assertRaises(Killed):
             sd_lane.run_lane(self.repo, self.environ, self.ship)
         sd_lane.run_lane(self.repo, self.environ, self.ship)  # this process holds the claim: it is alive
         self.assertEqual(self.runs(), 0)
@@ -10193,7 +10195,7 @@ class PostMergeOwed(RefusingHub):
             if body.startswith("Post-merge: "):
                 raise Killed
             return self.note(item, body, *args)
-        with mock.patch.object(sd_lane, "default_note", killed_at_the_post_merge_note), self.assertRaises(Killed):
+        with patch_family(sd_lane, "default_note", killed_at_the_post_merge_note), self.assertRaises(Killed):
             sd_lane.run_lane(self.repo, self.environ, self.ship)
         self.claim_dead()
         sd_lane.run_lane(self.repo, self.environ, self.ship)
@@ -10228,7 +10230,7 @@ class PostMergeOwed(RefusingHub):
     def git_cannot(self, *verb: str) -> Any:
         """`publish_git` with no answer for `git <verb> ...`, as a timeout gives; every other read is real."""
         real = sd_lane.publish_git
-        return mock.patch.object(sd_lane, "publish_git", lambda root, *args: (
+        return patch_family(sd_lane, "publish_git", lambda root, *args: (
             None if args[:len(verb)] == verb else real(root, *args)))
 
     def test_a_git_that_cannot_say_what_a_pass_holds_keeps_the_settle_for_the_next_run(self) -> None:
@@ -10265,7 +10267,7 @@ class PostMergeOwed(RefusingHub):
         failed = self.an_earlier_failure()
         self.assertEqual(self.open_followups(), [failed])
         real, out = sd_lane.publish_git, self.repo / "post-merge.out"
-        with mock.patch.object(sd_lane, "publish_git", lambda root, *args: (
+        with patch_family(sd_lane, "publish_git", lambda root, *args: (
                 None if args[:1] == ("rev-parse",) and out.exists() else real(root, *args))):
             sd_lane.run_lane(self.repo, self.environ, self.ship)
         (self.repo / "Makefile").write_text("post-merge:\n\t@echo ran >> post-merge.out; exit 2\n", encoding="utf-8")
@@ -10303,7 +10305,7 @@ class PostMergeOwed(RefusingHub):
                                                                if isinstance(row.get("post_merge"), dict)])
             return real(tree, *args, **kwargs)
 
-        with mock.patch.object(sd_lane, "read_git", git_free_of_the_lock):
+        with patch_family(sd_lane, "read_git", git_free_of_the_lock):
             answer = sd_lane.run_lane(self.repo, self.environ, self.ship)
         self.assertEqual(locked, [False, False])
         self.assertIn(f"resolved earlier post-merge followups #{failed}", answer["post_merge"])
@@ -10331,7 +10333,7 @@ class PostMergeOwed(RefusingHub):
                     connection.close()
             return real(tree, *args, **kwargs)
 
-        with mock.patch.object(sd_lane, "read_git", a_followup_lands_meanwhile):
+        with patch_family(sd_lane, "read_git", a_followup_lands_meanwhile):
             answer = sd_lane.run_lane(self.repo, self.environ, self.ship)
         self.assertIn(f"resolved earlier post-merge followups #{failed}", answer["post_merge"])
         self.assertEqual((self.open_followups(), "settle" in self.entries()[0]["post_merge"]), (late, True))
@@ -10392,7 +10394,7 @@ class PostMergeOwed(RefusingHub):
             if self.runs():
                 raise sd_lane.LaneError("the hub went away", code=sd_lane.HUB_UNAVAILABLE)
             return real(queue, change, check)
-        with mock.patch.object(sd_lane, "update", refused_after_the_target):
+        with patch_family(sd_lane, "update", refused_after_the_target):
             answer = sd_lane.run_lane(self.repo, self.environ, self.ship)
         self.assertIn("could not be recorded", answer["post_merge"])
         self.assertEqual((self.runs(), self.noted()), (1, [1]))
@@ -10408,8 +10410,8 @@ class PostMergeOwed(RefusingHub):
             if self.calls and self.calls[-1][2] == "merge":
                 raise sd_lane.LaneError("the hub went away", code=sd_lane.HUB_UNAVAILABLE)
             return real(queue, change, check)
-        with mock.patch.object(sd_lane, "update", refused_after_the_merge), \
-                mock.patch.object(sd_lane, "land", side_effect=Killed), self.assertRaises(Killed):
+        with patch_family(sd_lane, "update", refused_after_the_merge), \
+                patch_family(sd_lane, "land", side_effect=Killed), self.assertRaises(Killed):
             sd_lane.run_lane(self.repo, self.environ, self.ship)
         self.make_dead()
         sd_lane.run_lane(self.repo, self.environ, self.ship)
@@ -10419,7 +10421,7 @@ class PostMergeOwed(RefusingHub):
     def test_a_target_that_could_not_start_stays_owed_and_only_its_first_try_notes(self) -> None:
         """Failure table, unknown: the Makefile or origin could not be read; that is no run, so the mark stays."""
         unknown = "make post-merge unknown: the Makefile could not be read"
-        with mock.patch.object(sd_lane, "make_post_merge", return_value=unknown):
+        with patch_family(sd_lane, "make_post_merge", return_value=unknown):
             answer = sd_lane.run_lane(self.repo, self.environ, self.ship)
             self.assertEqual((answer["post_merge"], self.entries()[0]["post_merge"], self.noted(), self.note_kinds[-1]),
                              (unknown, sd_lane.POST_MERGE_OWED, [1], "action"))
@@ -10615,8 +10617,8 @@ class AnyHost(SharedQueue):
         self.assertEqual(sd_lane.prepared_head(tree, "unit", queued, extra), queued)  # answered, not pushed
         git(tree, "push", "-q", "--force", "origin", "HEAD:refs/heads/unit")
         self.assertEqual(sd_lane.prepared_head(tree, "unit", queued, extra), extra)  # the head prepare answered
-        with mock.patch.object(sd_lane, "catch_up_of", mock.Mock(side_effect=sd_lane.LaneError("no read"))), \
-                mock.patch.object(sd_lane, "rebase_of", lambda *args: False):
+        with patch_family(sd_lane, "catch_up_of", mock.Mock(side_effect=sd_lane.LaneError("no read"))), \
+                patch_family(sd_lane, "rebase_of", lambda *args: False):
             self.assertIsNone(sd_lane.prepared_head(tree, "unit", queued, None))  # unread is not "did not move"
         git(tree, "reset", "-q", "--hard", head)
         self.assertFalse(sd_lane.rebase_of(tree, self.foreign_merge(tree), queued))  # a merge in the chain
@@ -10848,7 +10850,7 @@ class AnyHost(SharedQueue):
             if len(calls) == 2:
                 raise sd_lane.LaneError("git rev-parse failed", code=sd_lane.PUBLISH_UNKNOWN)
             return real(*args)
-        with mock.patch.object(sd_lane, "checkout_for", checkout_for):
+        with patch_family(sd_lane, "checkout_for", checkout_for):
             sd_lane.run_lane(self.repo, self.environ, self.ship)
         entry = self.entries()[0]
         self.assertEqual((entry["status"], entry["expected_head"], self.calls), ("pending", rewrite, []))
@@ -10861,7 +10863,7 @@ class AnyHost(SharedQueue):
 
         def unread(*args: Any) -> bool:
             raise sd_lane.LaneError("the hub database did not answer", code=sd_lane.HUB_UNAVAILABLE)
-        with mock.patch.object(sd_lane, "prepared_rebase", unread):
+        with patch_family(sd_lane, "prepared_rebase", unread):
             sd_lane.run_lane(self.repo, self.environ, self.ship)
         entry = self.entries()[0]
         self.assertEqual((entry["status"], "holder" in entry, self.calls), ("pending", False, []))
@@ -10956,7 +10958,7 @@ class AnyHost(SharedQueue):
 
         def publish_git(root: pathlib.Path, *args: str) -> subprocess.CompletedProcess | None:
             return None if parents_read(args) else real_publish(root, *args)
-        with mock.patch.object(sd_lane, "lane_git", lane_git), mock.patch.object(sd_lane, "publish_git", publish_git):
+        with patch_family(sd_lane, "lane_git", lane_git), patch_family(sd_lane, "publish_git", publish_git):
             answer = sd_lane.run_lane(self.repo, self.environ, self.ship)
         entry = self.entries()[0]
         self.assertEqual((entry["status"], "holder" in entry, self.calls), ("pending", False, []))
@@ -11011,7 +11013,7 @@ class AnyHost(SharedQueue):
         """Class pass of sd:9923: a hub stop after the merge returned no row, and the worktree went."""
         self.enqueued_elsewhere(1, "topic", "work")
         self.answers[(1, "merge")] = DELIVERY_HELD
-        with mock.patch.object(sd_lane, "owe_post_merge", side_effect=sd_lane.Stop("the hub went away")):
+        with patch_family(sd_lane, "owe_post_merge", side_effect=sd_lane.Stop("the hub went away")):
             sd_lane.run_lane(self.repo, self.environ, self.ship)
         self.assertTrue(self.made().exists())
 
@@ -11076,7 +11078,7 @@ class AnyHost(SharedQueue):
 
         def unknown(tree: pathlib.Path, expected: str) -> bool:
             raise sd_lane.LaneError("git rev-parse failed; the entry is not skipped.", code=sd_lane.PUBLISH_UNKNOWN)
-        with mock.patch.object(sd_lane, "at_head", unknown):
+        with patch_family(sd_lane, "at_head", unknown):
             answer = sd_lane.run_lane(self.repo, self.environ, self.ship)
         entry = self.entries()[0]
         self.assertEqual((entry["status"], "holder" in entry, self.calls), ("pending", False, []))
@@ -11348,7 +11350,7 @@ class Retrying(SharedQueue):
         """Failure table, retry: killed between the push and the row write."""
         tree, [head] = self.committed("topic", "work")
         self.imported_blocked(tree, head)
-        with mock.patch.object(sd_lane, "add_entry", side_effect=Killed), self.assertRaises(Killed):
+        with patch_family(sd_lane, "add_entry", side_effect=Killed), self.assertRaises(Killed):
             sd_lane.retry(self.repo, 1, self.environ)
         self.assertEqual(self.remote_tip("topic"), head)
         self.git_verbs.clear()
@@ -11457,7 +11459,7 @@ class RetryCancelled(SharedQueue):
             real(*args)
             git(tree, "commit", "-q", "--allow-empty", "-m", "more")
             git(tree, "push", "-q", "origin", "topic-1")
-        with mock.patch.object(sd_lane, "require_published", builder_pushes_after):
+        with patch_family(sd_lane, "require_published", builder_pushes_after):
             self.assertEqual(sd_lane.retry(self.repo, 1, self.environ, expected_head=head)["expected_head"], head)
         sd_lane.run_lane(self.repo, self.environ, self.ship)
         self.assertEqual((self.entries()[-1]["status"], self.entries()[-1]["code"], self.calls),
@@ -11481,7 +11483,7 @@ class RetryCancelled(SharedQueue):
             real(*args)
             sd_lane.update(self.store(), hand_back)
         before = self.rows()
-        with mock.patch.object(sd_lane, "require_published", fix_lands_first), \
+        with patch_family(sd_lane, "require_published", fix_lands_first), \
                 self.assertRaises(sd_lane.LaneError) as refused:
             sd_lane.retry(self.repo, 1, self.environ, expected_head=head)
         self.assertEqual(refused.exception.code, "handed_back")
@@ -11519,7 +11521,7 @@ class RetryCancelled(SharedQueue):
             real(*args)
             sd_lane.update(self.store(), lambda rows: rows.append(
                 {**rows[0], "id": "later", "position": 9, "status": "merged", "merge_commit": "merged-1"}))
-        with mock.patch.object(sd_lane, "require_published", another_entry_lands_first):
+        with patch_family(sd_lane, "require_published", another_entry_lands_first):
             with self.assertRaises(sd_lane.LaneError) as refused:
                 sd_lane.retry(self.repo, 1, self.environ, expected_head=head)
         self.assertEqual(refused.exception.code, sd_lane.SUPERSEDED)
@@ -11538,7 +11540,7 @@ class RetryCancelled(SharedQueue):
         """Failure table, publish: origin lost the branch after the cancel; killed after the push, before the row."""
         tree, head = self.cancelled()
         git(tree, "push", "-q", "origin", "--delete", "topic-1")
-        with mock.patch.object(sd_lane, "add_entry", side_effect=Killed), self.assertRaises(Killed):
+        with patch_family(sd_lane, "add_entry", side_effect=Killed), self.assertRaises(Killed):
             sd_lane.retry(self.repo, 1, self.environ, expected_head=head)
         self.assertEqual((self.remote_tip("topic-1"), [row["status"] for row in self.entries()]), (head, ["cancelled"]))
         self.git_verbs.clear()
@@ -11955,7 +11957,7 @@ class CancelEnded(SharedQueue):
                 raise sqlite3.OperationalError("the hub went away")
             written.append(entry["id"])
             real(connection, repository, entry)
-        with mock.patch.object(sd_lane, "store", store), self.assertRaises(sd_lane.LaneError) as refused:
+        with patch_family(sd_lane, "store", store), self.assertRaises(sd_lane.LaneError) as refused:
             sd_lane.cancel(self.repo, 1, self.environ)
         self.assertEqual((refused.exception.code, len(written), [row["status"] for row in self.entries()]),
                          (sd_lane.HUB_UNAVAILABLE, 1, ["failed", "failed"]))
@@ -12060,7 +12062,7 @@ class ShipProcess(Lane):
             "print('started', flush=True)\n"
             "time.sleep(60)\n", encoding="utf-8")
         log = self.tmp / "logs/step.log"
-        with mock.patch.object(sd_lane, "BIN", fake):
+        with patch_family(sd_lane, "BIN", fake):
             answer = sd_lane.ship_process(["prepare", "--json"], log, 2)
         pid = int(child.read_text(encoding="utf-8"))
         alive = True
@@ -12091,8 +12093,8 @@ class ShipProcess(Lane):
             f"pathlib.Path({str(child)!r}).write_text(str(spawned.pid))\n"
             "time.sleep(60)\n", encoding="utf-8")
         started = time.monotonic()
-        with mock.patch.object(sd_lane, "BIN", fake), mock.patch.object(sd_lane, "HUB_PROBE_SECONDS", 0.2), \
-                mock.patch.object(sd_lane, "build_refused", lambda: "BuildMismatch: hub build cced8d43"):
+        with patch_family(sd_lane, "BIN", fake), patch_family(sd_lane, "HUB_PROBE_SECONDS", 0.2), \
+                patch_family(sd_lane, "build_refused", lambda: "BuildMismatch: hub build cced8d43"):
             answer = sd_lane.ship_process(["prepare", "--json"], self.tmp / "logs/step.log", 50)
         self.assertLess(time.monotonic() - started, 30)
         self.assertTrue(sd_lane.answered_hub_fault(answer), answer)
@@ -12109,8 +12111,8 @@ class ShipProcess(Lane):
             self.fail("the gate's child outlived the stop")
 
     def test_a_hub_that_answers_lets_the_prepare_run(self) -> None:
-        with mock.patch.object(sd_lane, "HUB_PROBE_SECONDS", 0.05), \
-                mock.patch.object(sd_lane, "build_refused", lambda: None), mock.patch.dict(os.environ, self.environ):
+        with patch_family(sd_lane, "HUB_PROBE_SECONDS", 0.05), \
+                patch_family(sd_lane, "build_refused", lambda: None), mock.patch.dict(os.environ, self.environ):
             answer = sd_lane.ship_process(["-C", str(self.repo), "lane", "list"], self.tmp / "logs/step.log", 120)
         self.assertEqual((answer["ok"], answer["entries"]), (True, []))
 
@@ -12166,7 +12168,7 @@ class Watch(Lane):
             pauses.append(len(pauses))
             sd_lane.run_lane(self.repo, self.environ, self.ship)
             git(self.repo, "worktree", "remove", "--force", str(one))
-        with mock.patch.object(sd_lane, "watch_pause", pause):
+        with patch_family(sd_lane, "watch_pause", pause):
             code, lines = self.watch_items(one, 1, 2)
         self.assertEqual((code, pauses), (1, [0]))
         self.assertEqual(lines, ["pack sd:1 merged at merged-1", "pack sd:2 failed: a blocking finding"])
@@ -12184,7 +12186,7 @@ class Watch(Lane):
         sd_lane.run_lane(self.repo, self.environ, self.ship)
         sd_lane.enqueue_entry(self.feature, 2, "fix: two", self.body, self.environ, manual=True, claim="deliver")
         stream = Flushes()
-        with mock.patch.object(sd_lane, "watch_pause", side_effect=AssertionError("waited")), \
+        with patch_family(sd_lane, "watch_pause", side_effect=AssertionError("waited")), \
                 contextlib.redirect_stdout(stream):
             code = sd_lane.watch_items(sd_lane.queue_for(self.repo, self.environ), [1, 2])
         self.assertEqual((code, stream.seen.splitlines()), (1, ["pack sd:1 failed: a blocking finding"]))
@@ -12215,7 +12217,7 @@ class Watch(Lane):
         sd_lane.cancel(self.repo, 3, self.environ)
         sd_lane.enqueue_entry(self.feature, 4, "fix: four", self.body, self.environ, manual=True, claim="deliver")
         sd_lane.cancel(self.repo, 4, self.environ)
-        with mock.patch.object(sd_lane, "watch_pause", side_effect=AssertionError("waited")):
+        with patch_family(sd_lane, "watch_pause", side_effect=AssertionError("waited")):
             code, lines = self.watch_items(self.repo, 3, 4, 5)
         self.assertEqual(code, 1)
         self.assertEqual(lines, ["pack sd:3 merged at merged-3", "pack sd:4 none: no lane entry that is not cancelled",
@@ -12253,7 +12255,7 @@ class Watch(Lane):
             pauses.append(len(pauses))
             if len(pauses) == 2:
                 self.end_build(build, "blocked", "3 review rounds left blockers:\nround 3")
-        with mock.patch.object(sd_lane, "watch_pause", pause):
+        with patch_family(sd_lane, "watch_pause", pause):
             code, lines = self.watch_items(self.repo, item)
         self.assertEqual((code, pauses), (1, [0, 1]))
         self.assertEqual(lines, [f"pack sd:{item} build blocked: 3 review rounds left blockers: round 3"])
@@ -12267,7 +12269,7 @@ class Watch(Lane):
             sd_lane.enqueue_entry(self.feature, item, "fix: one", self.body, self.environ, manual=True,
                                   claim="deliver")
             sd_lane.run_lane(self.repo, self.environ, self.ship)
-        with mock.patch.object(sd_lane, "watch_pause", pause):
+        with patch_family(sd_lane, "watch_pause", pause):
             code, lines = self.watch_items(self.repo, item)
         self.assertEqual((code, lines), (0, [f"pack sd:{item} merged at merged-{item}"]))
 
@@ -12282,7 +12284,7 @@ class Watch(Lane):
             sd_lane.enqueue_entry(self.feature, lead, "fix: both", self.body, self.environ, manual=True,
                                   claim="deliver", closes=(member,))
             sd_lane.run_lane(self.repo, self.environ, self.ship)
-        with mock.patch.object(sd_lane, "watch_pause", pause):
+        with patch_family(sd_lane, "watch_pause", pause):
             code, lines = self.watch_items(self.repo, member)
         self.assertEqual((code, lines), (0, [f"pack sd:{member} merged at merged-{lead}"]))
 
@@ -12295,7 +12297,7 @@ class Watch(Lane):
             sd_lane.run_lane(self.repo, self.environ, self.ship)
         self.build(one, "blocked", "a retried build blocked", "2999-01-01T00:00:00+00:00")
         self.build(two, "blocked", "an older build blocked", "2000-01-01T00:00:00+00:00")
-        with mock.patch.object(sd_lane, "watch_pause", side_effect=AssertionError("waited")):
+        with patch_family(sd_lane, "watch_pause", side_effect=AssertionError("waited")):
             code, lines = self.watch_items(self.repo, one, two)
         self.assertEqual(code, 1)
         self.assertEqual(lines, [f"pack sd:{one} build blocked: a retried build blocked",
@@ -12313,7 +12315,7 @@ class Watch(Lane):
                 self.end_build(build, "blocked", "round 3 left blockers")
             if len(pauses) > 3:
                 raise AssertionError("waited on the other item")
-        with mock.patch.object(sd_lane, "watch_pause", pause):
+        with patch_family(sd_lane, "watch_pause", pause):
             code, lines = self.watch_items(self.repo, one, two)
         self.assertEqual((code, lines), (1, [f"pack sd:{one} build blocked: round 3 left blockers"]))
 
@@ -12323,7 +12325,7 @@ class Watch(Lane):
         sd_lane.enqueue_entry(self.feature, item, "fix: it", self.body, self.environ, manual=True,
                               claim="deliver")
         self.build(item, "blocked", "a fix round blocked", "2999-01-01T00:00:00+00:00")
-        with mock.patch.object(sd_lane, "watch_pause", side_effect=AssertionError("waited")):
+        with patch_family(sd_lane, "watch_pause", side_effect=AssertionError("waited")):
             code, lines = self.watch_items(self.repo, item)
         self.assertEqual((code, lines), (1, [f"pack sd:{item} build blocked: a fix round blocked"]))
 
@@ -12335,7 +12337,7 @@ class Watch(Lane):
                                   claim="deliver")
             sd_lane.run_lane(self.repo, self.environ, self.ship)
             self.build(item, "cancelled", "the item merged", "2999-01-01T00:00:00+00:00")
-        with mock.patch.object(sd_lane, "watch_pause", side_effect=AssertionError("waited")):
+        with patch_family(sd_lane, "watch_pause", side_effect=AssertionError("waited")):
             code, lines = self.watch_items(self.repo, one, two)
         self.assertEqual((code, lines), (0, [f"pack sd:{one} merged at merged-{one}",
                                              f"pack sd:{two} merged at merged-{two}"]))
@@ -12347,7 +12349,7 @@ class Watch(Lane):
         sd_lane.enqueue_entry(self.feature, item, "fix: it", self.body, self.environ, manual=True,
                               claim="deliver")
         self.build(item, "cancelled", "", "2999-01-01T00:00:00+00:00")
-        with mock.patch.object(sd_lane, "watch_pause", lambda: sd_lane.run_lane(self.repo, self.environ, self.ship)):
+        with patch_family(sd_lane, "watch_pause", lambda: sd_lane.run_lane(self.repo, self.environ, self.ship)):
             code, lines = self.watch_items(self.repo, item)
         self.assertEqual((code, lines), (0, [f"pack sd:{item} merged at merged-{item}"]))
 
@@ -12359,7 +12361,7 @@ class Watch(Lane):
                                   claim="associate-only")
             sd_lane.run_lane(self.repo, self.environ, self.ship)
         self.build(one, "blocked", "the last part blocked", "2999-01-01T00:00:00+00:00")
-        with mock.patch.object(sd_lane, "watch_pause", side_effect=AssertionError("waited")):
+        with patch_family(sd_lane, "watch_pause", side_effect=AssertionError("waited")):
             code, lines = self.watch_items(self.repo, one, two)
         self.assertEqual((code, lines), (1, [f"pack sd:{one} build blocked: the last part blocked",
                                              f"pack sd:{two} merged at merged-{two}"]))
@@ -12367,11 +12369,11 @@ class Watch(Lane):
     def test_watch_item_names_a_build_blocked_in_the_second_of_the_enqueue(self) -> None:
         """Review of sd:10908: stamps hold whole seconds; a tie waited on the pending entry."""
         [item] = self.register_items(1)
-        with mock.patch.object(sd_lane, "stamp_now", return_value="2030-01-01T00:00:00Z"):
+        with patch_family(sd_lane, "stamp_now", return_value="2030-01-01T00:00:00Z"):
             sd_lane.enqueue_entry(self.feature, item, "fix: it", self.body, self.environ, manual=True,
                                   claim="deliver")
         self.build(item, "blocked", "blocked that second", "2030-01-01T00:00:00+00:00")
-        with mock.patch.object(sd_lane, "watch_pause", side_effect=AssertionError("waited")):
+        with patch_family(sd_lane, "watch_pause", side_effect=AssertionError("waited")):
             code, lines = self.watch_items(self.repo, item)
         self.assertEqual((code, lines), (1, [f"pack sd:{item} build blocked: blocked that second"]))
 
@@ -12384,8 +12386,7 @@ class Watch(Lane):
             if faults:
                 raise faults.pop()
             return on_hub(queue, work, **options)
-        with mock.patch.object(sd_lane, "on_hub", flaky), mock.patch.object(
-                sd_lane, "watch_pause", lambda: sd_lane.run_lane(self.repo, self.environ, self.ship)):
+        with patch_family(sd_lane, "on_hub", flaky), patch_family(sd_lane, "watch_pause", lambda: sd_lane.run_lane(self.repo, self.environ, self.ship)):
             code, lines = self.watch_items(self.repo, 1)
         self.assertEqual(code, 0)
         self.assertEqual(lines, ["hub unavailable: down; reading again", "pack sd:1 merged at merged-1"])
@@ -12413,7 +12414,7 @@ class HostedOrder(Lane):
         def recorded(checkout: pathlib.Path, *args: Any) -> dict:
             order.append(checkout)
             return {"ran": []}
-        with mock.patch.object(sd_lane, "run_lane", recorded):
+        with patch_family(sd_lane, "run_lane", recorded):
             sd_lane.run_hosted(self.environ, self.ship)
         self.assertEqual(order, [later, self.repo])
 
@@ -12440,7 +12441,7 @@ class HostedOrder(Lane):
         def recorded(checkout: pathlib.Path, *args: Any) -> dict:
             order.append(checkout)
             return {"ran": []}
-        with mock.patch.object(sd_lane, "run_lane", recorded):
+        with patch_family(sd_lane, "run_lane", recorded):
             answer = sd_lane.run_hosted(self.environ, self.ship, skip=[self.repo])
         self.assertEqual(order, [later])
         self.assertIn({"path": str(self.repo), "skipped": "its own job runs this lane (--skip)"}, answer["lanes"])
@@ -12455,7 +12456,7 @@ class HostedOrder(Lane):
         finally:
             connection.close()
         typo = self.tmp / "no-such-checkout"
-        with mock.patch.object(sd_lane, "run_lane", return_value={"ran": []}):
+        with patch_family(sd_lane, "run_lane", return_value={"ran": []}):
             answer = sd_lane.run_hosted(self.environ, self.ship, skip=[typo])
         self.assertIn({"path": str(typo.resolve()), "skipped": "--skip names no managed checkout",
                        "code": "skip_unknown"}, answer["lanes"])
@@ -12475,7 +12476,7 @@ class HostedOrder(Lane):
             settled.extend(checkout for _, checkout in others)
             return []
         with mock.patch.object(sd_lane.sd_lib, "hosts_lane", return_value=False), \
-                mock.patch.object(sd_lane, "settle_others", recorded):
+                patch_family(sd_lane, "settle_others", recorded):
             sd_lane.run_hosted(self.environ, self.ship, skip=[self.repo])
         self.assertEqual([path.resolve() for path in settled], [self.repo.resolve()])
 
@@ -12485,7 +12486,7 @@ class HostedOrder(Lane):
         parser = argparse.ArgumentParser()
         sd_lane.add_lane_verbs(parser.add_subparsers(dest="command"))
         with contextlib.chdir(self.repo), mock.patch.dict(os.environ, self.environ), \
-                mock.patch.object(sd_lane, "run_lane", side_effect=AssertionError("ran a lane")), \
+                patch_family(sd_lane, "run_lane", side_effect=AssertionError("ran a lane")), \
                 contextlib.redirect_stdout(io.StringIO()) as said, contextlib.redirect_stderr(said):
             code = sd_lane.lane_main(parser.parse_args(["lane", "run", "--skip", str(self.repo)]))
         self.assertNotEqual(code, 0)
@@ -12555,7 +12556,7 @@ class LaneParallel(unittest.TestCase):
                 return {"ran": []}
             return sd_lane.StartedLane(answer)
         order = [(f"lane{n}", self.home / f"lane{n}") for n in range(lanes)]
-        with mock.patch.object(sd_lane, "START_POLL_SECONDS", 0):
+        with patch_family(sd_lane, "START_POLL_SECONDS", 0):
             rows = sd_lane.run_parallel(order, start, sd_lane.clock() + 60, lambda: None, cap=cap)
         self.assertEqual(len(rows), lanes)
         return most[0]
@@ -12607,7 +12608,7 @@ class HostedParallel(Lane):
         sd_lane.enqueue_entry(self.feature, 1, "fix: one", self.body, self.environ, manual=True, claim="deliver")
         sd_lane.enqueue_entry(self.zeta_feature, 2, "fix: two", self.body, self.environ, manual=True, claim="deliver")
         for name, value in (("START_POLL_SECONDS", 0.01), ("load_stop", lambda environ: None)):
-            patcher = mock.patch.object(sd_lane, name, value, create=True)  # create: the suite fails first, not its setUp
+            patcher = patch_family(sd_lane, name, value, create=True)  # create: the suite fails first, not its setUp
             patcher.start()
             self.addCleanup(patcher.stop)
         self.slots(free=True)
@@ -12656,7 +12657,7 @@ class HostedParallel(Lane):
                     late.set()
                 seen.append(f"end {argv[4]}")
             return self.ship(argv, log)
-        with mock.patch.object(sd_lane, "RESCAN_SECONDS", 0.01, create=True):
+        with patch_family(sd_lane, "RESCAN_SECONDS", 0.01, create=True):
             answer = sd_lane.run_hosted(self.environ, ship, start=self.threaded(ship))
         self.assertEqual(seen, ["start 1", "start 3", "end 3", "end 1"], answer)
         zeta = [[ran["item"] for ran in row["ran"]] for row in answer["lanes"] if row["path"] == str(self.zeta)]
@@ -12675,7 +12676,7 @@ class HostedParallel(Lane):
         timer = threading.Timer(0.3, ended.set)
         timer.start()
         self.addCleanup(timer.cancel)
-        with mock.patch.object(sd_lane, "RESCAN_SECONDS", 0.01, create=True):
+        with patch_family(sd_lane, "RESCAN_SECONDS", 0.01, create=True):
             sd_lane.run_hosted(self.environ, self.ship, start=start)
         self.assertEqual(sorted(starts), sorted([self.repo, self.zeta]))
 
@@ -12697,7 +12698,7 @@ class HostedParallel(Lane):
 
         def pending(seen: dict[pathlib.Path, frozenset[str]]) -> dict[pathlib.Path, frozenset[str]]:
             return {lane: queues[lane] for lane, ids in seen.items() if queues[lane] - ids}
-        with mock.patch.object(sd_lane, "RESCAN_SECONDS", 0.0, create=True):
+        with patch_family(sd_lane, "RESCAN_SECONDS", 0.0, create=True):
             sd_lane.run_parallel([("a", a), ("b", b)], start, sd_lane.clock() + 60, lambda: None, pending)
         self.assertEqual(starts, ["a", "b", "b", "a"])
 
@@ -12764,7 +12765,7 @@ class HostedParallel(Lane):
 
         def pending(seen: dict[pathlib.Path, frozenset[str]]) -> dict[pathlib.Path, frozenset[str]]:
             return {lane: queues[lane] for lane, ids in seen.items() if queues[lane] - ids}
-        with mock.patch.object(sd_lane, "RESCAN_SECONDS", 0.0, create=True):
+        with patch_family(sd_lane, "RESCAN_SECONDS", 0.0, create=True):
             sd_lane.run_parallel([("a", a), ("b", b), ("d", d)], start, sd_lane.clock() + 60,
                                  lambda: None if len(gating) < limit[0] else "busy", pending)
         self.assertEqual(starts[:3], ["a", "b", "b"], starts)
@@ -12793,7 +12794,7 @@ class HostedParallel(Lane):
         builders = [{"slot": slot} for slot in (1, 2)]
         found = {"slots": 2, "holders": builders, "waiters": [{"place": 1}], "lane_gates": []}
         with mock.patch.object(sd_gate_slots, "machine_snapshot", lambda environ: found), \
-                mock.patch.object(sd_lane, "load_stop", lambda environ: None):
+                patch_family(sd_lane, "load_stop", lambda environ: None):
             self.assertIsNone(sd_lane.lane_room(self.environ))
             found["lane_gates"] = [{"state": "holding", "slot": 1}, {"state": "waiting", "place": 1}]
             self.assertIn("2 lane gates", sd_lane.lane_room(self.environ))
@@ -12808,7 +12809,7 @@ class HostedParallel(Lane):
         def ship(argv: list[str], log: pathlib.Path) -> dict:
             now[0] += sd_lane.run_budget_seconds() + 1
             return self.ship(argv, log)
-        with mock.patch.object(sd_lane, "clock", lambda: now[0]):
+        with patch_family(sd_lane, "clock", lambda: now[0]):
             answer = sd_lane.run_hosted(self.environ, ship, start=self.threaded(ship))
         self.assertEqual(self.statuses(), ["merged", "pending"])
         later = next(row for row in answer["lanes"] if row["path"] == str(self.zeta))
@@ -12843,7 +12844,7 @@ class HostedParallel(Lane):
         folder = self.tmp / ".config" / "sd-ai-command-pack"
         folder.mkdir(parents=True, exist_ok=True)
         (folder / "config.json").write_text(json.dumps({"config": {"sd": {"lane_parallel": "2"}}}))
-        with mock.patch.object(sd_lane, "run_parallel", return_value=[]) as ran:
+        with patch_family(sd_lane, "run_parallel", return_value=[]) as ran:
             sd_lane.run_hosted(self.environ, self.ship)
         self.assertEqual(ran.call_args.kwargs["cap"], 2)
 
@@ -13035,7 +13036,7 @@ class HostedParallel(Lane):
         alarms: list[int] = []
         with contextlib.chdir(self.repo), mock.patch.dict(os.environ, self.environ), \
                 mock.patch.object(sd_lane.signal, "alarm", alarms.append), \
-                mock.patch.object(sd_lane, "run_lane", return_value={"ran": []}), \
+                patch_family(sd_lane, "run_lane", return_value={"ran": []}), \
                 contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(sd_lane.lane_main(args), 0)
         self.assertEqual(alarms, [sd_lane.JOB_SECONDS, 0])
@@ -13146,7 +13147,7 @@ class Bounds(unittest.TestCase):
             time.sleep(0.01)
         time.sleep(0.5)  # the child has installed its handler
         started = time.monotonic()
-        with mock.patch.object(sd_lane, "CANCEL_SECONDS", 1):
+        with patch_family(sd_lane, "CANCEL_SECONDS", 1):
             self.assertTrue(gate.cancel_gate())
         self.assertLess(time.monotonic() - started, 10)
         self.assertEqual(answers[0][0], -signal.SIGKILL)
@@ -13230,7 +13231,7 @@ class Bounds(unittest.TestCase):
                     break
                 time.sleep(0.01)
             time.sleep(max(0.0, began + 1.5 - time.monotonic()))
-        with mock.patch.object(sd_lane, "CANCEL_SECONDS", 3):
+        with patch_family(sd_lane, "CANCEL_SECONDS", 3):
             _, answers = self.late_gate([sys.executable, "-c", code, str(mark)], until)
         self.assertEqual(answers[0][0], 3, "the late group was KILLed inside its TERM grace")
 
@@ -13287,7 +13288,7 @@ class Bounds(unittest.TestCase):
                                        "deaf")
         gate.start()
         below = self.below_of(mark)
-        with mock.patch.object(sd_lane, "CANCEL_SECONDS", 1):
+        with patch_family(sd_lane, "CANCEL_SECONDS", 1):
             self.assertTrue(gate.cancel_gate())
         self.assert_gone(below, "the session below the gate's group")
 
@@ -13299,7 +13300,7 @@ class Bounds(unittest.TestCase):
         gate.start()
         try:
             started = time.monotonic()
-            with mock.patch.object(sd_lane, "CANCEL_SECONDS", 0.2):
+            with patch_family(sd_lane, "CANCEL_SECONDS", 0.2):
                 answer = sd_lane.finish_speculation([gate], {}, sd_lane.clock() + 0.5)
             self.assertLess(time.monotonic() - started, 10)
             self.assertEqual(answer["speculative_gate"], "still ending 0.4s after SIGKILL; the lock is freed anyway")
@@ -13316,7 +13317,7 @@ class Bounds(unittest.TestCase):
         gate = sd_lane.SpeculativeGate(lambda: release.wait(60), "stuck")
         gate.start()
         try:
-            with mock.patch.object(sd_lane, "CANCEL_SECONDS", 0.2):
+            with patch_family(sd_lane, "CANCEL_SECONDS", 0.2):
                 answer = sd_lane.finish_speculation([gate], {"stopped": "BuildMismatch"})
             self.assertEqual(answer["speculative_gate"], "still ending 0.4s after SIGKILL; the lock is freed anyway")
         finally:
@@ -13660,7 +13661,7 @@ class FailureNotes(SharedQueue):
         [item] = self.register_items(1)
         row = {"status": "failed", "step": "runner", "reason": "runner pid 7 is gone", "item": item}
         with mock.patch.dict(os.environ, {"HOME": str(self.tmp)}), \
-                mock.patch.object(sd_lane, "ended_kind", lambda queue: "action"):
+                patch_family(sd_lane, "ended_kind", lambda queue: "action"):
             self.assertEqual(sd_lane.note_ended(row, self.repo, REAL_NOTE, queue=None), {f"sd:{item}": "written"})
         connection = sd_db.connect(home=self.tmp)
         try:
@@ -13683,7 +13684,7 @@ class FailureNotes(SharedQueue):
         row = {"status": "failed", "step": "merge", "item": item, "code": "approval_required",
                "expected_head": "a" * 40, "reason": "1 human approval of aaaa required; 0 approve it"}
         with mock.patch.dict(os.environ, {"HOME": str(self.tmp)}), \
-                mock.patch.object(sd_lane, "ended_kind", lambda queue: "action"):
+                patch_family(sd_lane, "ended_kind", lambda queue: "action"):
             self.assertEqual(sd_lane.note_ended(row, self.repo, REAL_NOTE, queue=None), {f"sd:{item}": "written"})
         connection = sd_db.connect(home=self.tmp)
         try:
@@ -13850,8 +13851,8 @@ class ShotsEnd(unittest.TestCase):
             raise PermissionError(1, "Operation not permitted")  # macOS for an exiting group (sd:7900)
 
         answer: list[dict[str, Any]] = []
-        with mock.patch.object(sd_lane, "SHOTS_SECONDS", 0.5), mock.patch.object(sd_lane.sd_lib, "GROUP_CLEANUP_SECONDS", 0.5), \
-                mock.patch.object(sd_lane, "origin_tip", lambda tree: "base"), \
+        with patch_family(sd_lane, "SHOTS_SECONDS", 0.5), mock.patch.object(sd_lane.sd_lib, "GROUP_CLEANUP_SECONDS", 0.5), \
+                patch_family(sd_lane, "origin_tip", lambda tree: "base"), \
                 mock.patch.object(sd_lane.subprocess, "Popen", popen), mock.patch.object(os, "killpg", refused):
             worker = threading.Thread(target=lambda: answer.append(sd_lane.draw_shots(tree, tree / "out")), daemon=True)
             worker.start()
@@ -13887,7 +13888,7 @@ class HandlerReentry(unittest.TestCase):
         with mock.patch.object(sd_lane.sd_lib, "read_after", return_value=({}, None)), \
                 mock.patch.object(sd_lane.sd_lib, "process_table", return_value={}), \
                 mock.patch.object(sd_lane.sd_lib, "kill_below", side_effect=kill_below), \
-                mock.patch.object(sd_lane, "end_group"):
+                patch_family(sd_lane, "end_group"):
             gate.kill_left()
         self.assertEqual(walked[:2], [100, 101])
 

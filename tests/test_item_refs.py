@@ -32,6 +32,7 @@ import sd_notes  # noqa: E402
 import sd_views  # noqa: E402
 import sd_work  # noqa: E402
 from sd_db import brief, today  # noqa: E402
+from sd_db.testing.family import patch_family  # noqa: E402
 from sd_db.writes import add_note, transition  # noqa: E402
 
 from tests.clean_env import clean_environment  # noqa: E402
@@ -189,7 +190,7 @@ class ItemRefs(unittest.TestCase):
         def read(queue: object, work: object, *, write: bool = True) -> dict:
             modes.append(write)
             return ended
-        with unittest.mock.patch.object(sd_lane, "on_hub", read):
+        with patch_family(sd_lane, "on_hub", read):
             self.assertEqual(sd_lane.watch_items(queue, [stuck, planned], lines.append), 1)
         self.assertEqual(modes, [False], "the watch poll reads without the write lock (sd:8819)")
         self.assertNamed("\n".join(lines))

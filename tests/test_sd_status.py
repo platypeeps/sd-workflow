@@ -5565,16 +5565,17 @@ class RulesetProtectionCase(unittest.TestCase):
         the setting, not a gap. A runner-merge read that cannot tell keeps the gap.
         """
         import sd_lane  # noqa: PLC0415
+        from sd_db.testing.family import patch_family  # noqa: PLC0415
 
         rules = self.gating_rules()
         rules[1]["parameters"]["required_approving_review_count"] = 0
-        with mock.patch.object(sd_lane, "default_runner_merge", return_value="auto"):
+        with patch_family(sd_lane, "default_runner_merge", return_value="auto"):
             result = self.section(rules)
         self.assertNotIn("reviews", [gap["id"] for gap in result["gaps"]])
         self.assertIn({"id": "reviews", "value": "0 approvals; repo.runner_merge is auto, the runner merges",
                        "flagged": False, "gap": ""}, result["merge_settings"])
         for answer in ({"return_value": "manual"}, {"side_effect": sd_lane.LaneError("the hub is down")}):
-            with mock.patch.object(sd_lane, "default_runner_merge", **answer):
+            with patch_family(sd_lane, "default_runner_merge", **answer):
                 result = self.section(rules)
             self.assertIn("reviews", [gap["id"] for gap in result["gaps"]], answer)
 

@@ -1,6 +1,6 @@
 """Patch a name in every module of a split family (pack sd:11310).
 
-`build` and `build_run` split into sibling modules behind a facade. A
+`build`, `build_run` and the pack's `sd_lane` split into sibling modules behind a facade. A
 function that moved reads its globals from its new module, so
 `mock.patch.object(build, "clock")` would patch the facade alone and the
 moved caller would read the real clock: a silent no-op. `patch_family`
@@ -29,6 +29,9 @@ FAMILIES: dict[str, tuple[str, ...]] = {
     "sd_db.build_run": ("sd_db.build_run_base", "sd_db.build_run_judge", "sd_db.build_run_dispatch",
                         "sd_db.build_run_build", "sd_db.build_run_review", "sd_db.build_run_fix",
                         "sd_db.build_run_lane"),
+    # The pack's flat helper folder, lib/sd_pack: top-level modules, no package (sd:11310).
+    "sd_lane": ("sd_lane_base", "sd_lane_git", "sd_lane_checks", "sd_lane_queue", "sd_lane_train",
+                "sd_lane_process", "sd_lane_land", "sd_lane_prune", "sd_lane_run", "sd_lane_watch"),
 }
 
 
