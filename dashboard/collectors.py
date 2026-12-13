@@ -1064,7 +1064,11 @@ def read_drift(log):
 def collect_toolbox():
     """The local-* fleet: cron health from launchd's own last-exit record,
     docker state, and machine-setup's drift count."""
-    logs_dir = SYSTEM / "local-cron-jobs" / "logs"
+    # system sd:13544 moved the logs under HOME; the checkout folder is read
+    # only while the new one does not exist (a machine not yet moved).
+    logs_dir = pathlib.Path.home() / ".local" / "state" / "system" / "cron-jobs" / "logs"
+    if not logs_dir.is_dir():
+        logs_dir = SYSTEM / "local-cron-jobs" / "logs"
 
     loaded = {}
     for line in run(["launchctl", "list"]).split("\n"):
