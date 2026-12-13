@@ -72,6 +72,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import dataclasses
 import json
 import os
 import pathlib
@@ -855,7 +856,7 @@ def node_lint_applies(root: pathlib.Path, args: argparse.Namespace) -> tuple[lis
     if (args.only is not None or (scope is not None and scope.mode == sd_check_scope.DOCS_ONLY)
             or args.json or args.record_receipt or os.environ.get(NODE_GATE_VARIABLE) == "1"
             or not (root / "package.json").is_file() or (root / "node_modules").exists()):
-        return [], {}  # a dangling link a killed run left reads as missing, and is replaced
+        return [], {}  # a dangling link reads as missing here; `node_lint_entered` keeps it
     policy = node_policy(root)
     if node_ci_provider(policy) not in NODE_CI_PROVIDERS:
         return [], {}
@@ -914,8 +915,8 @@ def node_lint_detection(root: pathlib.Path, packages: list[str], args: argparse.
 
     The lint takes the `check` slot, the one it replaces; the repository's `test`, `lint` and precheck
     still run, each in its own slot, so a failing one is no pass (review of sd:13223, rounds 5 and 6). The link is removed when the run
-    ends; one a killed run left dangles, reads as missing and is replaced. A failed install is a failing
-    check, never a pass.
+    ends. An existing node_modules, even a dangling link, is never replaced (ruling #129933): the
+    caller skips the lint for it. A failed install is a failing check, never a pass.
     """
     reason = f"scratch lint: {root.name} declares its CI elsewhere and has no node_modules"
     warned = (*detection.warnings, NODE_LINT_WARNING)
@@ -934,9 +935,7 @@ def node_lint_detection(root: pathlib.Path, packages: list[str], args: argparse.
         if failed:
             yield with_lint(["sh", "-c", NODE_LINT_FAILED, "sd-check", failed])
             return
-        if link.is_symlink():
-            link.unlink()
-        link.symlink_to(scratch / "node_modules", target_is_directory=True)
+        link.symlink_to(scratch / "node_modules", target_is_directory=True)  # raises where any entry is
         try:
             command = node_lint_command(root, scratch / "node_modules", node_lint_base(root, args, policy), packages)
             yield with_lint(command)
@@ -949,6 +948,11 @@ def node_lint_entered(outputs: contextlib.ExitStack, root: pathlib.Path, detecti
                       args: argparse.Namespace) -> sd_lib.Detection:
     """The scratch lint's detection, held open on `outputs`, where it applies; else `detection` (sd:13223)."""
     packages, policy = node_lint_applies(root, args)
+    link = root / "node_modules"
+    if packages and link.is_symlink():  # dangling: its target may come back, so it is never replaced (ruling #129933)
+        return dataclasses.replace(detection, warnings=(*detection.warnings, (
+            f"scratch lint skipped: node_modules links to the missing {os.readlink(link)!r}; "
+            "restore its target or remove the link")))
     return outputs.enter_context(node_lint_detection(root, packages, args, policy, detection)) if packages else detection
 
 

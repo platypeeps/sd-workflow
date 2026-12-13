@@ -923,5 +923,18 @@ class NodeLintTests(CheckFixture):
         self.assertNotEqual(result["source"], "node-lint")
 
 
+    def test_an_existing_node_modules_link_is_never_replaced(self) -> None:
+        """Ruling #129933, blocker 2: a link to a shared install that is absent for now dangles; the scratch
+        lint unlinked it and the checkout lost its target. It is kept, and a line says why no lint ran."""
+        root = self.node_repo("const value = 1;", "fix: the change\n\nWhy it changed.")
+        shared = root.parent / "shared-install" / "node_modules"
+        (root / "node_modules").symlink_to(shared, target_is_directory=True)
+        result, installed = self.check(root)
+        self.assertEqual(os.readlink(root / "node_modules"), str(shared), "the operator's link was replaced")
+        self.assertEqual(installed, [])
+        self.assertNotEqual(result["source"], "node-lint")
+        self.assertTrue(any("node_modules" in line and "scratch lint skipped" in line for line in result["warnings"]),
+                        result["warnings"])
+
 if __name__ == "__main__":
     unittest.main()
