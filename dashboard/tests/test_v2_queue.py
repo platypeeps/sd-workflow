@@ -3304,6 +3304,35 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         rows = {r["id"]: r for r in tasks_screen.document(self.connection, now=NOW)["rows"]}
         self.assertEqual(rows[made["Jira one"]]["external"], {"by": "unknown", "owner": "unknown"})
 
+    def test_a_pull_request_task_is_no_external_issue_row(self):
+        """sd:13784 re-review: GitHub Merge files a pull request's task under github:owner/repo#N, the form an
+        issue's ref has (pr_merge.py); a failed enqueue leaves it open. Its shadow row is kind pull, so it is no
+        issue: no `external`, and its row shows with External off. A ref an issue row names too stays an issue,
+        unknown; a ref no shadow row names stays an issue, unknown (ruling #127200)."""
+        from sd_dashboard import tasks_screen
+        made, _ = self.external_answers()
+        for title, number, kinds in (("Merge PR", 8, ("pull",)), ("Both kinds", 9, ("pull", "issue"))):
+            made[title] = self.item(title, kind="task", priority=3, repo=str(self.checkout))
+            self.connection.execute("UPDATE item SET source = 'task-ref', external_id = ? WHERE id = ?",
+                                    (f"github:example/widget#{number}", made[title]))
+            for kind in kinds:
+                self.connection.execute(
+                    "INSERT INTO shadow (tracker, repo, url, number, kind, author, assignee, first_seen, last_seen)"
+                    " VALUES ('github', 'example/widget', ?, ?, ?, 'author-p', 'owner-p', ?, ?)",
+                    (f"https://github.com/example/widget/{'pull' if kind == 'pull' else 'issues'}/{number}", number,
+                     kind, NOW, NOW))
+        document = tasks_screen.document(self.connection, now=NOW)
+        rows = {r["id"]: r for r in document["rows"]}
+        self.assertIsNone(rows[made["Merge PR"]]["external"])
+        self.assertIsNone(tasks_screen.details(self.connection, made["Merge PR"], now=NOW)["row"]["external"])
+        self.assertEqual(rows[made["Both kinds"]]["external"], {"by": "unknown", "owner": "unknown"})
+        self.assertEqual(rows[made["GitHub one"]]["external"], {"by": "author-g", "owner": "owner-g"})
+        out = self.run_view("open('system'); R.html = ELS.queue.html;", search="?show=open",
+                            answers={"/api/tasks": [200, document]})
+        self.assertIn(f'data-type="open" data-item="{made["Merge PR"]}"', out["R"]["html"])
+        for title in ("Both kinds", "GitHub one"):
+            self.assertNotIn(f'data-item="{made[title]}"', out["R"]["html"], title)
+
     def test_an_advisory_filed_after_the_now_read_stays_hidden_on_a_tasks_refresh(self):
         """sd:10915 lane review: the hidden set came from /api/now's ids alone, so an advisory item a refresh of
         /api/tasks brought in showed while the filter was off. The task row's own `advisory` flag hides it too."""

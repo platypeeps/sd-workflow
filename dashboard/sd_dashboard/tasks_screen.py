@@ -226,15 +226,19 @@ def _owed_by(item) -> str | None:
 
 #: What a Jira or GitHub issue row says for a person no shadow row names (sd:13784, ruling #127200).
 UNKNOWN = "unknown"
+#: `_issue_people`'s value for a GitHub ref only pull request rows name: no issue (sd:13784 re-review).
+PULL = "pull"
 
 
 def _issue_people(connection) -> dict:
     """Each shadow issue's creator and owner by the ref that names it (sd:13784): `("github", "owner/repo#N")`, the
     repository lowercased as GitHub matches it, or `("jira", "KEY-N")` from the url's `/browse/KEY-N`. A ref two
-    rows share is None: neither is known to be its issue."""
+    rows share is None: neither is known to be its issue. A GitHub ref only pull request rows name is PULL: GitHub
+    Merge files a pull request's task under the same `github:owner/repo#N` form (pr_merge), and it is no issue."""
     from urllib.parse import urlsplit
 
-    out: dict = {}
+    issues: dict = {}
+    pulls: set = set()
     for row in reads.issue_shadows(connection):
         if row["tracker"] == "github":
             if not isinstance(row["repo"], str) or not isinstance(row["number"], int):
@@ -248,19 +252,26 @@ def _issue_people(connection) -> dict:
             if not found:
                 continue
             key = ("jira", found[1])
+        if row["tracker"] == "github" and row["kind"] == "pull":
+            pulls.add(key)
+            continue
         person = lambda value: value.strip() if isinstance(value, str) and value.strip() else UNKNOWN  # noqa: E731
-        out[key] = None if key in out else {"by": person(row["author"]), "owner": person(row["assignee"])}
+        issues.setdefault(key, []).append({"by": person(row["author"]), "owner": person(row["assignee"])})
+    out: dict = {key: PULL for key in pulls - issues.keys()}
+    # A ref an issue row and a pull request row both name is still an issue, but neither row is known to be it.
+    out.update({key: rows[0] if len(rows) == 1 and key not in pulls else None for key, rows in issues.items()})
     return out
 
 
 def issue_people(people: dict, item) -> dict | None:
     """A Jira or GitHub issue item's creator and owner (`by`, `owner`), "unknown" where no one shadow row says;
-    None for an item whose ref names no such issue."""
+    None for an item whose ref names no such issue, or a pull request only (sd:13784 re-review)."""
     ref = issue_filing.ref_of(item)
     if ref is None:
         return None
     key = ("github", ref[1].lower()) if ref[0] == "github" else ref
-    return people.get(key) or {"by": UNKNOWN, "owner": UNKNOWN}
+    found = people.get(key)
+    return None if found == PULL else found or {"by": UNKNOWN, "owner": UNKNOWN}
 
 
 def _rows(connection, rows, found, *, now: str) -> list[dict]:

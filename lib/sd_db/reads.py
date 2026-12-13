@@ -1279,9 +1279,10 @@ def ready_to_send(connection: sqlite3.Connection) -> list[sqlite3.Row]:
 
 
 def issue_shadows(connection: sqlite3.Connection) -> list[sqlite3.Row]:
-    """Every GitHub and Jira shadow row's tracker, repo, url, number, author and assignee, oldest first (sd:13784)."""
+    """Every GitHub and Jira shadow row's tracker, repo, url, number, kind, author and assignee, oldest first
+    (sd:13784): a GitHub row's kind tells an issue from a pull request, whose numbers share one series."""
     return list(connection.execute(
-        "SELECT tracker, repo, url, number, author, assignee FROM shadow"
+        "SELECT tracker, repo, url, number, kind, author, assignee FROM shadow"
         " WHERE tracker IN ('github', 'jira') ORDER BY id"))
 
 
