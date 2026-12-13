@@ -1210,7 +1210,7 @@ DECLARATION_KINDS = ("review", "gate_reuse", "check_scope", "status", "experimen
 DECLARATION_BYTES = 16384
 #: The word `repo declare` takes to remove a kind; the kind leaves the object.
 DECLARATION_OFF = "off"
-#: A Notion id, dashed or not, spelled as `bin/sd_lib.NOTION_ID` spells it for the publish settings.
+#: A Notion id, dashed or not, spelled as `lib/sd_pack/sd_lib.NOTION_ID` spells it for the publish settings.
 _NOTION_ID = r"[0-9a-fA-F]{8}-?(?:[0-9a-fA-F]{4}-?){3}[0-9a-fA-F]{12}"
 #: The `experiment` declaration's required fields and their spelling (sd:5302): the Notion page,
 #: by id or URL, and the data source that page is a row of, bare or as `collection://<id>`.

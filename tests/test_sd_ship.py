@@ -6133,9 +6133,10 @@ roles:
         """
         pack = self.directory / f"pack-{library}"
         shutil.copytree(ROOT / "bin", pack / "bin")
+        # The helper modules beside it, as a checkout has them (sd:11310).
+        shutil.copytree(ROOT / "lib" / "sd_pack", pack / "lib" / "sd_pack", ignore=shutil.ignore_patterns("__pycache__"))
         # The pack's own `lib/` is where `import_sd_db` looks, and the only place (sd:3280).
         site = pack / "lib"
-        site.mkdir()
         # A real copy of the package, and deliberately NOT a symlink to
         # `SITE_PACKAGES`. Symlinking the whole directory worked -- the only
         # writes below are in the `broken` arm, which never symlinks -- but it

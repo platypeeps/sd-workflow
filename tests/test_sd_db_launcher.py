@@ -67,6 +67,8 @@ class LauncherTree(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
         shutil.copytree(REPO_ROOT / "bin", self.root / "bin",
                         ignore=shutil.ignore_patterns("__pycache__", "fonts"))
+        shutil.copytree(REPO_ROOT / "lib" / "sd_pack", self.root / "lib" / "sd_pack",
+                        ignore=shutil.ignore_patterns("__pycache__"))
         self.write("lib/sd_db/__init__.py", "")
         self.write("lib/sd_db/jobs/__init__.py", "")
         self.write("lib/sd_db/jobs/cli.py", FAKE_CLI)

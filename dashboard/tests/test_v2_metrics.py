@@ -2022,8 +2022,9 @@ class TheGateRuns(Fixture):
 
     def test_the_gate_phrases_and_codes_are_the_pinned_packs_refusals(self):
         # A pack that rewords a gate refusal would file every gate failure as "other": the pinned source must say each.
-        bin_dir = Path(reads.__file__).resolve().parents[2] / "bin"
-        source = "\n".join(p.read_text(encoding="utf-8") for p in sorted(bin_dir.glob("sd_*.py")))
+        pack = Path(reads.__file__).resolve().parents[2]
+        source = "\n".join(p.read_text(encoding="utf-8")
+                           for folder in (pack / "bin", pack / "lib" / "sd_pack") for p in sorted(folder.glob("sd_*.py")))
         self.assertIn('return "the repository gate failed"', source)  # gate_failed_words (sd:13239)
         self.assertIn('raise Refusal(f"repo.ci is local and {CONTEXT} is failure on', source)
         self.assertIn('LOCAL_GATE_CONTEXT = "sd/local-gate"', source)

@@ -157,8 +157,10 @@ class HookFixture(unittest.TestCase):
         stub = self.root / "hooks" / "pre-commit"
         stub.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
         stub.chmod(0o755)
-        # The hook imports from the pack's bin/ beside its real path, as an installed pack has it whole.
+        # The hook imports from the pack's lib/sd_pack/ beside its real path, as an installed pack has it whole.
         shutil.copytree(REPO_ROOT / "bin", self.root / "bin", ignore=shutil.ignore_patterns("__pycache__"))
+        shutil.copytree(REPO_ROOT / "lib" / "sd_pack", self.root / "lib" / "sd_pack",
+                        ignore=shutil.ignore_patterns("__pycache__"))
         shutil.copy2(REPO_ROOT / "Makefile", self.root / "Makefile")
         made = subprocess.run(["make", "hooks"], cwd=self.root, env=clean_environment(),
                               capture_output=True, text=True, check=False)

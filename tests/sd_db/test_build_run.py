@@ -6561,7 +6561,8 @@ class Unmanaged(Case):
         self.plan(claude=["pass"], sd_review=["clean"])
         script = self.root / "supervise.py"
         script.write_text(SUPERVISE, encoding="utf-8")
-        spec = {"path": [str(Path(build_run.__file__).resolve().parents[1]), str(BIN)], "db": str(self.database),
+        spec = {"path": [str(Path(build_run.__file__).resolve().parents[1]), str(BIN), str(BIN.parent / "lib" / "sd_pack")],
+                "db": str(self.database),
                 "ident": self.bundle["id"], "tools": dataclasses.asdict(self.tools), "logs": str(self.logs),
                 "check": hang}
         with open(self.root / "supervise.err", "wb") as errors:
