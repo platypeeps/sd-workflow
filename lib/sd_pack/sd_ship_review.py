@@ -461,16 +461,21 @@ def research_lens(root: pathlib.Path, base: str | None, head: str = "HEAD") -> s
     """The lens the review declaration names, when it stands for this branch's review (sd:13401), else None.
 
     Every path the branch changes from its fork from `origin/<base>` to `head` must be research prose
-    (`sd_lib.lens_covers`); a declaration or a git that does not read is no lens: the code review runs.
+    (`sd_lib.lens_covers`: no design record, nothing that steers agents) and outside the policy's
+    `never_skip`, read through `sd-review`'s validated loader as the docs-only tier reads it. A policy or a
+    git that does not read is no lens: the code review runs.
     """
+    review = sd_lib.sibling("sd_review_policy_ship_gate", "sd-review")
     try:
-        declared = sd_lib.repo_declaration(root, "review")
+        policy, _source = review.load_policy(root)
     except Exception:  # noqa: BLE001 - unknown is the code review
         return None
-    lens = declared.get("lens") if isinstance(declared, dict) else None
+    lens = policy.get("lens")
     fork = sd_lib.git_output(["merge-base", head, f"refs/remotes/origin/{base}"], root) if lens and base else None
     changed = sd_lib.git_output(["diff", "--name-only", "--no-renames", fork, head], root) if fork else None
-    return lens if changed and sd_lib.lens_covers(declared, lens, changed.splitlines()) else None
+    paths = changed.splitlines() if changed else []
+    return lens if (sd_lib.lens_covers(policy, lens, paths)
+                    and review.sd_route._first_match(paths, policy.get("never_skip")) is None) else None
 
 
 def lead_review(connection: Any, root: pathlib.Path, repository: str, branch: str, head: str, base: str,

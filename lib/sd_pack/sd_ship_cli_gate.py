@@ -30,6 +30,7 @@ from sd_ship_review import (
     gate_failed_words,
     is_ancestor,
     lead_review,
+    research_lens,
     ruled_findings,
     unruled_lead_blockers,
 )
@@ -150,6 +151,9 @@ class GateSteps(ShipState):
                           or steers_agents(path)] or sorted(
                               set(paths) - self.repository_skippable(paths)):
             tier, reason = "code", f"{doubtful[0]} is not prose the review may skip"
+        elif lens := research_lens(self.root, self.state["base"], head):
+            # sd:13401: a declared lens is a request to be read, as in sd-review: docs_skip does not answer it.
+            tier, reason = "code", f"the repository's {lens} lens reads its prose"
         return {"tier": tier, "reason": reason, "base": fork}
 
     def gate_only(self, head: str) -> bool:

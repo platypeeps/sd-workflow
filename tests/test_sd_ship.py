@@ -8372,13 +8372,32 @@ roles:
         """sd:13401: an undeclared repo's prose branch keeps the plain review."""
         self.assertEqual(self.lane_lenses({"briefs/brief.md": "A claim.\n"}, '{"docs_skip": []}'), {None})
 
+    def test_a_declared_lens_reads_prose_the_docs_tier_would_skip(self):
+        """Review of build/sd-3728 (sd:13401), class: a declared lens that no reviewer ever reads. Under the
+        default `docs_skip` a prose branch was docs-only, so the lane gated it and called no reader, lens or not.
+        A declared lens is a request to be read, as in sd-review: the lane reviews it through the lens."""
+        self.assertEqual(self.lane_lenses({"brief.md": "A claim.\n"}, '{"lens": "research-brief"}'),
+                         {"research-brief"})
+
+    def test_a_never_skip_path_keeps_the_code_review_under_a_declared_lens(self):
+        """Review of build/sd-3728 (sd:13401), class: a path the lane keeps for the code review that the lens
+        cleared. The policy's `never_skip` holds under a lens too, in the lane's pass and the lead's record."""
+        policy = '{"docs_skip": [], "lens": "research-brief", "never_skip": ["briefs/**"]}'
+        self.assertEqual(self.lane_lenses({"briefs/brief.md": "A claim.\n"}, policy), {None})
+        self.lens_review()
+        self.assertIsNone(self.lead_record(), "a lens pass of a never_skip path was recorded")
+
     def test_a_lens_stands_for_research_prose_alone(self):
         """sd:13401, the rule of note #123040 on sd:13072: a declared lens covers markdown prose only."""
         lib, declared = sys.modules["sd_ship_review"].sd_lib, {"lens": "research-brief"}
         self.assertTrue(lib.lens_covers(declared, "research-brief", ["briefs/a.md", "README.md", "docs/x/notes.md"]))
         for paths in ([], ["a.py"], ["AGENTS.md"], ["sub/agents.MD"], ["CLAUDE.md"], [".claude/rules/r.md"],
                       ["skills/s/SKILL.md"], ["docs/work/x/design.md"], ["docs/spec/a.md"], [".github/a.md"],
-                      ["../a.md"], ["a/./b.md"], ["a\nb.md"], ['"q\\303.md"'], ["a.md", "Makefile"], ["bin/run.md.sh"]):
+                      ["../a.md"], ["a/./b.md"], ["a\nb.md"], ['"q\\303.md"'], ["a.md", "Makefile"], ["bin/run.md.sh"],
+                      # Review of build/sd-3728: every shape the lane's `steers_agents` and design records keep.
+                      [".cursor/rules/r.md"], ["notes/.hidden.md"], ["bin/notes.md"], ["tests/README.md"],
+                      ["hooks/h.md"], ["scripts/s.md"], ["docs/work/x/notes.md"], ["a/x.instructions.md"],
+                      ["CLAUDE.local.md"], ["sub/copilot-instructions.md"], ["a.mdc"]):
             with self.subTest(paths=paths):
                 self.assertFalse(lib.lens_covers(declared, "research-brief", paths))
         for held, lens in (({}, "research-brief"), (None, "research-brief"), ({"lens": "other"}, "other"),
