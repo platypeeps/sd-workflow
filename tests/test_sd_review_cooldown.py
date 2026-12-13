@@ -54,6 +54,21 @@ class CooldownOrderTests(ReviewRunFixture):
         read.assert_not_called()
 
 
+class CooldownKeepsTheDepthTests(ReviewRunFixture):
+    """Review round 1: a cooldown reorders readers; it never cuts the asked depth, so a held blocker or a deep tier
+    still gets both readers' verification."""
+
+    reviewing_depth = 2
+    review = CooldownOrderTests.review
+
+    def test_two_asked_readers_both_read_when_one_is_cooling(self) -> None:
+        root = self.prepare()
+        result, _ = self.review(root, FakeRunner(), {"codex": UNTIL})
+        self.assertEqual((result["requested_reviews"], result["completed_reviews"]), (2, 2))
+        self.assertEqual(sorted(row["backend"] for row in result["outcomes"]), ["codex", "second"])
+        self.assertEqual(result["providers"], ["second", "codex"])
+
+
 class CooldownReadTests(ReviewRunFixture):
     def database(self) -> pathlib.Path:
         library = sd_review.sd_lib.import_sd_db().module

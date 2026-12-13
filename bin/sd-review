@@ -2809,13 +2809,14 @@ def review(
     )
     if merge_only and len(chosen) > 1 and (previous or {}).get("reviewed_by") == [chosen[0].name]:
         chosen = [chosen[1], chosen[0], *chosen[2:]]  # the other primary's turn (sd:12661)
-    # sd:13613: a cooling reader falls back behind a ready one, and is read alone only when no other is ready.
+    # sd:13613: a cooling reader sorts behind the ready ones; it is read when the asked depth needs it or one fails.
     cooling = provider_cooling(getattr(args, "database", None), env) if asked and chosen and not args.provider else {}
     sitting_out = set(cooling) if any(not unready(provider) and provider.name not in cooling for provider in chosen) else set()
     def sits_behind(provider: sd_registry.Provider) -> bool:
         return unready(provider) or provider.name in sitting_out
     chosen = sorted(chosen, key=sits_behind)  # an unready reader falls back (sd:10231)
-    depth = sd_route.reader_depth(asked, ready := sum(not sits_behind(provider) for provider in chosen))  # cut to the ready readers (#43332, sd:12530)
+    # A cooldown only reorders: the depth counts every ready reader, so a held blocker or a deep tier keeps both (sd:13613).
+    depth = sd_route.reader_depth(asked, ready := sum(not unready(provider) for provider in chosen))  # cut to the ready readers (#43332, sd:12530)
     providers = [provider.name for provider in chosen[:depth]]
     phase, check_seconds, gated = phase_seconds(args), gate_seconds(args, env), not (args.scope == "branch" and not any(getattr(args, name, None) for name in ("gate_check", "challenge", "precheck_only", "remote_ci", *UNRECORDED_OPTIONS)))  # sd:11422, sd:11530: a lead's plain branch review runs and plans no gate; sd-ship passes --challenge
     timing: dict[str, Any] = {"setup_seconds": SETUP_TIMEOUT_SECONDS, "phase_seconds": phase,
