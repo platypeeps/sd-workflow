@@ -6599,6 +6599,32 @@ class ItemCap(Case):
         self.assertEqual(self.supervisor().run()["step"], "enqueued")
         self.assertEqual(len(self.questions()), 1, "no question asked again")
 
+    def test_a_round_file_the_archive_moved_still_rules(self):
+        """sd:13886: the capped run ended and was released, so `archive` moved its round file to the bulk
+        root; the Retry's ruling round read none locally and ended "the round's blockers did not read",
+        though the lead had ruled every blocker. The round file reads from the bulk copy too."""
+        question = self.answered("FIX 1; REJECT 2, the pin is checked in b.py:9", [
+            {"blocker": 1, "ruling": "fix", "reason": "a failing input"},
+            {"blocker": 2, "ruling": "reject", "reason": "the pin is checked in b.py:9"}])
+        local = self.supervisor().round_file
+        bulk = self.root / "archive"
+        moved = build_run.log_dir(bulk, self.bundle["repo"]) / local.name
+        moved.parent.mkdir(parents=True)
+        local.rename(moved)
+        config = self.root / "config"
+        (config / "sd-ai-command-pack").mkdir(parents=True)
+        (config / "sd-ai-command-pack" / "config.json").write_text(
+            json.dumps({"config": {"sd": {"bulk_storage_root": str(bulk)}}}), encoding="utf-8")
+        self.env["XDG_CONFIG_HOME"] = str(config)
+        prompt = build_run.BRIEF.format(**self.supervisor().brief())
+        self.assertIn(f"the answer to question #{question['id']}", prompt)
+        self.assertIn("1. work.txt:1 a blocker", prompt)
+        self.assertIn("2. work.txt:2 a later", prompt)
+        self.plan(claude=["rule_apart"], sd_review=["clean"])
+        ended = self.supervisor().run()
+        self.assertNotIn("did not read", self.latest()["detail"] or "")
+        self.assertEqual(ended["step"], "enqueued", ended)
+
     def test_no_rulings_file_holds_every_blocker(self):
         """A ruling round that writes no file applies nothing: the run ends blocked before a review that
         could omit a ruled-fix blocker, as a run's own ruling round does (sd:10913)."""

@@ -9,9 +9,11 @@ from __future__ import annotations
 
 import json
 import os
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from . import build
+from . import build, pack
+from .backup import BULK_PATTERN
 from .build_run_base import (
     CAP_ASKED,
     CLASS_PASS,
@@ -28,6 +30,7 @@ from .build_run_base import (
     STRONGEST,
     Lost,
 )
+from .build_run_dispatch import log_dir
 from .database import transaction
 from .writes import add_note, record_state
 
@@ -204,10 +207,25 @@ class FixSteps:
             row.get("line") == "-" and row.get("path") != "enqueue check" for row in self.round_blockers())
 
     def round_blockers(self) -> list[dict]:
-        """The last blocking round's findings as `blocked_round` kept them; [] for none or an unreadable file."""
+        """The last blocking round's findings as `blocked_round` kept them; [] for none or an unreadable file.
+
+        Where this run writes them, else the copy `archive` moved under the bulk root once the blocked run was
+        released: the Retry after the round cap rules them, and found none (sd:13886). Every later round
+        writes the local file, so the bulk copy is read only while no newer one exists."""
         try:
-            rows = json.loads(self.round_file.read_text())
-        except (OSError, ValueError):
+            text = self.round_file.read_text()
+        except FileNotFoundError:
+            bulk = pack.machine_value("bulk_storage_root", BULK_PATTERN, self.env)
+            moved = log_dir(Path(bulk).expanduser(), self.row["repo"]) / self.round_file.name if bulk else None
+            try:
+                text = moved.read_text() if moved and moved != self.round_file else ""
+            except OSError:
+                return []
+        except OSError:
+            return []
+        try:
+            rows = json.loads(text)
+        except ValueError:
             return []
         return [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
 
