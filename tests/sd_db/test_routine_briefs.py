@@ -445,7 +445,7 @@ class TheImport(Briefs):
                          ["its mirror-hash does not match: a hand edit"])
 
     def restore(self, text):
-        """What `sd-db restore` leaves: the row as an older backup held it."""
+        """What `sd db restore` leaves: the row as an older backup held it."""
         fields = self.row()["fields"]
         fields["brief"]["sha256"] = sha(text)
         self.db.execute("UPDATE item SET body = ?, fields = ? WHERE id = ?",

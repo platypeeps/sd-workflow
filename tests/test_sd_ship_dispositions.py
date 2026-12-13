@@ -16,6 +16,8 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from sd_db.testing.family import patch_family  # noqa: E402
+
 from tests import test_sd_ship as fixture
 
 ship = fixture.ship
@@ -385,8 +387,7 @@ class DispositionTests(unittest.TestCase):
                 )
         with (
             self.assertRaises(ship.Refusal),
-            patch.object(
-                ship,
+            patch_family(ship,
                 "review_process",
                 side_effect=AssertionError("unaccepted dispatch"),
             ),
@@ -414,8 +415,7 @@ class DispositionTests(unittest.TestCase):
         trial.update(operator="fixture", authority_context="fixture")
         self.rejected_proposal(trial)
         self.accepted(proposal)
-        with patch.object(
-            ship,
+        with patch_family(ship,
             "review_process",
             side_effect=AssertionError("risk acceptance dispatched"),
         ):
@@ -435,7 +435,7 @@ class DispositionTests(unittest.TestCase):
             with self.subTest(argv=argv):
                 self.rejected_proposal(self.with_test(argv))
         self.accepted(self.with_test([sys.executable, "-c", "pass"]))
-        with patch.object(ship, "review_process", side_effect=AssertionError("dispatched")):
+        with patch_family(ship, "review_process", side_effect=AssertionError("dispatched")):
             self.prepare()
 
     def test_prepare_reruns_the_test_and_a_failing_one_reopens_the_blocker(self):
@@ -744,8 +744,7 @@ class DispositionTests(unittest.TestCase):
         )
         op.save()
         self.accepted()
-        with patch.object(
-            ship, "review_process", side_effect=AssertionError("fallback dispatched")
+        with patch_family(ship, "review_process", side_effect=AssertionError("fallback dispatched")
         ):
             self.prepare()
 
@@ -839,8 +838,7 @@ class DispositionTests(unittest.TestCase):
         self.accepted(proposal)
         with self.assertRaisesRegex(ship.Refusal, "prepare again"):
             self.merge()
-        with patch.object(
-            ship, "review_process", side_effect=AssertionError("refresh dispatched")
+        with patch_family(ship, "review_process", side_effect=AssertionError("refresh dispatched")
         ):
             self.prepare()
         self.assertNotEqual(self.operation().state["review_clearance"], previous)
@@ -927,7 +925,7 @@ class DispositionTests(unittest.TestCase):
         self.blocked()
         self.accepted()
         self.prepare()
-        with patch.object(ship, "binding", return_value="different review tools"):
+        with patch_family(ship, "binding", return_value="different review tools"):
             with self.assertRaises(ship.Refusal):
                 self.operation().check_review(self.head)
         original_read = pathlib.Path.read_bytes
@@ -1010,8 +1008,7 @@ class DispositionTests(unittest.TestCase):
         self.assertEqual(len(previous), fixture.CAP + 2)
         self.assertIsNone(self.operation().state["reviewed_head"])
         self.accepted()
-        with patch.object(
-            ship,
+        with patch_family(ship,
             "review_process",
             side_effect=AssertionError("a further review dispatched"),
         ):
@@ -1057,8 +1054,7 @@ class DispositionTests(unittest.TestCase):
         result = self.command("--dispositions-file", str(self.proposal_file))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertRegex(json.loads(result.stdout)["proposal_digest"], r"^[0-9a-f]{64}$")
-        with patch.object(
-            ship,
+        with patch_family(ship,
             "review_process",
             side_effect=AssertionError("provider dispatch after adjudication"),
         ):
@@ -1086,7 +1082,7 @@ class DispositionTests(unittest.TestCase):
         leaves the cited file alone carries the pass and its rebuttal; no provider is called."""
         self.rebutted_outside_the_branch()
         self.remote.commit_on("main", "unrelated\n\nAuthored-with: human", files={"lib/other.txt": "main\n"})
-        with patch.object(ship, "review_process", side_effect=AssertionError("re-reviewed after the rebuttal")):
+        with patch_family(ship, "review_process", side_effect=AssertionError("re-reviewed after the rebuttal")):
             result = self.prepare("--catch-up")
         self.assertEqual(result["phase"], "ready_to_send")
         head, state = fixture._git(self.root, "rev-parse", "HEAD"), self.operation().state
@@ -1151,7 +1147,7 @@ class DispositionTests(unittest.TestCase):
         the record a prepare before sd:12765 left, which names no gate of that head."""
         self.rebutted_outside_the_branch(test)
         self.remote.commit_on("main", "unrelated\n\nAuthored-with: human", files={"lib/other.txt": "main\n"})
-        with patch.object(ship, "review_process", side_effect=AssertionError("re-reviewed after the rebuttal")):
+        with patch_family(ship, "review_process", side_effect=AssertionError("re-reviewed after the rebuttal")):
             self.assertEqual(self.prepare("--catch-up")["phase"], "ready_to_send")
         head, operation = fixture._git(self.root, "rev-parse", "HEAD"), self.operation()
         check = operation.state["review_carry_forward"]["check"]
@@ -1186,7 +1182,7 @@ class DispositionTests(unittest.TestCase):
     def test_a_saved_gated_carry_whose_rebuttal_holds_runs_no_gate_and_no_review(self):
         """Held check, rebuttal holds: the next prepare reuses the carry; the gate at this head already passed."""
         head = self.saved_carry(gated=True)
-        with patch.object(ship, "review_process", side_effect=AssertionError("re-reviewed the recorded carry")), \
+        with patch_family(ship, "review_process", side_effect=AssertionError("re-reviewed the recorded carry")), \
                 self.gate_spy() as gate:
             self.assertEqual(self.prepare()["phase"], "ready_to_send")
         self.assertEqual(gate.call_count, 0, "a carry that holds its head's gate ran it again")
@@ -1196,7 +1192,7 @@ class DispositionTests(unittest.TestCase):
         """Missing check, gate passes, rebuttal holds: the next prepare runs the gate at the head and keeps the
         carry, rather than drop it and spend a review pass."""
         head = self.saved_carry(gated=False)
-        with patch.object(ship, "review_process", side_effect=AssertionError("re-reviewed the recorded carry")), \
+        with patch_family(ship, "review_process", side_effect=AssertionError("re-reviewed the recorded carry")), \
                 self.gate_spy() as gate:
             self.assertEqual(self.prepare()["phase"], "ready_to_send")
         self.assertEqual([call.args[1] for call in gate.call_args_list], [head])
@@ -1231,7 +1227,7 @@ class DispositionTests(unittest.TestCase):
                 flag.write_text("x")
             with self.subTest(rebuttal_fails=rebuttal_fails):
                 with self.gate_spy(return_value=self.FAILED_GATE) as gate, \
-                        patch.object(ship, "review_process", side_effect=AssertionError("a failed gate spent a pass")), \
+                        patch_family(ship, "review_process", side_effect=AssertionError("a failed gate spent a pass")), \
                         self.assertRaisesRegex(ship.Refusal, "gate failed at .* the carry's head") as caught:
                     self.prepare()
                 self.assertEqual(caught.exception.workflow["blocker"]["code"], "gate_failed")
@@ -1259,7 +1255,7 @@ class DispositionTests(unittest.TestCase):
         self.assertEqual(state["reviewed_head"], self.head)
         with self.assertRaises(ship.Refusal):  # the new head is neither reviewed nor carried
             self.merge()
-        with patch.object(ship, "review_process", side_effect=AssertionError("re-reviewed after the rebuttal")):
+        with patch_family(ship, "review_process", side_effect=AssertionError("re-reviewed after the rebuttal")):
             self.assertEqual(self.prepare()["phase"], "ready_to_send")
         self.assertEqual(self.operation().state["review_clearance"]["kind"], "adjudicated")
 
@@ -1498,7 +1494,7 @@ class DispositionTests(unittest.TestCase):
         """A cleared rebuttal, then main commits `files`: the catch-up carries with no new review."""
         self.rebutted_and_cleared()
         self.remote.commit_on("main", "main work\n\nAuthored-with: human", files=files)
-        with patch.object(ship, "review_process", side_effect=AssertionError("re-reviewed a merge")):
+        with patch_family(ship, "review_process", side_effect=AssertionError("re-reviewed a merge")):
             self.assertEqual(self.prepare("--catch-up")["phase"], "ready_to_send")
         self.assertEqual(len(self.operation().state["passes"]), 1, "the catch-up head is not reviewed again")
 
@@ -1507,7 +1503,7 @@ class DispositionTests(unittest.TestCase):
         file, so the cleared pass carries across the merge; a caller is still read by name."""
         self.rebutted_and_cleared()
         self.remote.commit_on("main", "beside\n\nAuthored-with: human", files={"beside.py": "value = 1\n"})
-        with patch.object(ship, "review_process", side_effect=AssertionError("re-reviewed a merge beside")):
+        with patch_family(ship, "review_process", side_effect=AssertionError("re-reviewed a merge beside")):
             self.assertEqual(self.prepare("--catch-up")["phase"], "ready_to_send")
         self.assertEqual(len(self.operation().state["passes"]), 1, "the catch-up head is not reviewed again")
 
@@ -1519,27 +1515,27 @@ class DispositionTests(unittest.TestCase):
         """sd:12672, note #114855: a clean pass that rests on a rebuttal is held as a ruled pass is.
         Since sd:13323 that hold is the cited file alone: main's far caller carries it."""
         self.rebutted_and_cleared()
-        (self.root / "notes.txt").write_text("more\n")
+        (self.root / "notes.txt").write_text("see src\n")  # names src: reviewed (sd:13442)
         fixture._git(self.root, "add", "notes.txt")
         fixture._git(self.root, "commit", "-q", "-m", "notes\n\nAuthored-with: human")
         self.findings_reviewed()
         self.assertEqual(self.prepare()["phase"], "ready_to_send")
         self.assertEqual(self.operation().state["passes"][-1]["report"]["status"], "clean")
         self.remote.commit_on("main", "caller\n\nAuthored-with: human", files={"far/caller.py": "import src\n"})
-        with patch.object(ship, "review_process", side_effect=AssertionError("re-reviewed a far caller")):
+        with patch_family(ship, "review_process", side_effect=AssertionError("re-reviewed a far caller")):
             self.assertEqual(self.prepare("--catch-up")["phase"], "ready_to_send")
         self.assertEqual(len(self.operation().state["passes"]), 2, "the catch-up head is not reviewed again")
 
     def test_a_clean_pass_after_a_rebuttal_carries_past_a_far_file_that_names_nothing(self):
         """sd:12672 bound: a far file that names no cited file leaves the rebuttal's ground alone."""
         self.rebutted_and_cleared()
-        (self.root / "notes.txt").write_text("more\n")
+        (self.root / "notes.txt").write_text("see src\n")  # names src: reviewed (sd:13442)
         fixture._git(self.root, "add", "notes.txt")
         fixture._git(self.root, "commit", "-q", "-m", "notes\n\nAuthored-with: human")
         self.findings_reviewed()
         self.assertEqual(self.prepare()["phase"], "ready_to_send")
         self.remote.commit_on("main", "far\n\nAuthored-with: human", files={"far/away.txt": "main\n"})
-        with patch.object(ship, "review_process", side_effect=AssertionError("re-reviewed a far merge")):
+        with patch_family(ship, "review_process", side_effect=AssertionError("re-reviewed a far merge")):
             self.assertEqual(self.prepare("--catch-up")["phase"], "ready_to_send")
         self.assertEqual(len(self.operation().state["passes"]), 2)
 
@@ -1552,7 +1548,7 @@ class DispositionTests(unittest.TestCase):
         self.rebutted_and_cleared()
         self.remote.commit_on("main", "beside\n\nAuthored-with: human", files={"beside.py": "value = 1\n"})
         with patch.object(sd_ship_review.SharedReview, "hot", return_value=True), \
-                patch.object(ship, "review_process", side_effect=AssertionError("re-reviewed a hot clean merge")):
+                patch_family(ship, "review_process", side_effect=AssertionError("re-reviewed a hot clean merge")):
             self.assertEqual(self.prepare("--catch-up")["phase"], "ready_to_send")
         state = self.operation().state
         self.assertEqual(len(state["passes"]), 1, "the catch-up head is not reviewed again")
@@ -1596,7 +1592,7 @@ class DispositionTests(unittest.TestCase):
         self.accepted()
         self.assertEqual(self.prepare()["phase"], "ready_to_send")
         self.remote.commit_on("main", "caller\n\nAuthored-with: human", files={"lib/pkg/caller.py": "from . import target\n"})
-        with patch.object(ship, "review_process", side_effect=AssertionError("re-reviewed a relative caller")):
+        with patch_family(ship, "review_process", side_effect=AssertionError("re-reviewed a relative caller")):
             self.assertEqual(self.prepare("--catch-up")["phase"], "ready_to_send")
 
     def main_brings_after_a_rebuttal(self, files):
@@ -1668,7 +1664,7 @@ class DispositionTests(unittest.TestCase):
         self.branch_shares_a_file_with_main()
         self.rebutted_and_cleared()
         self.main_edits_help()
-        with patch.object(ship, "review_process", side_effect=AssertionError("re-reviewed a shared-file merge")):
+        with patch_family(ship, "review_process", side_effect=AssertionError("re-reviewed a shared-file merge")):
             self.assertEqual(self.prepare("--catch-up")["phase"], "ready_to_send")
         self.assertEqual(len(self.operation().state["passes"]), 1, "the catch-up head is not reviewed again")
 
@@ -1733,6 +1729,160 @@ class DispositionTests(unittest.TestCase):
             self.prepare("--restart-review", "the head was reworded")
         self.assertIn("findings", caught.exception.details)
         self.assertEqual(self.carried_proposal()["bindings"]["head"], self.head, "nothing new is recorded")
+
+    def branch_commits(self, files):
+        """A branch commit writing `files`, as a fix build's lint commit does (sd:13442)."""
+        for name, text in files.items():
+            (self.root / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.root / name).write_text(text)
+        fixture._git(self.root, "add", *files)
+        fixture._git(self.root, "commit", "-q", "-m", "branch work\n\nAuthored-with: human")
+
+    def hand_resolved_merge(self, files):
+        """Main edits help.md's first line against the branch's: the topic merges it, conflicted, and
+        resolves it by hand, writing `files` too (sd:13442)."""
+        self.remote.commit_on("main", "help top\n\nAuthored-with: human", files={"help.md": "Z" + self.help[1:]})
+        fixture._git(self.root, "fetch", "-q", "origin", "main:refs/remotes/origin/main")
+        with self.assertRaises(RuntimeError, msg="the merge conflicts"):
+            fixture._git(self.root, "merge", "-q", "--no-ff", "origin/main")
+        for name, text in {"help.md": "AZ" + self.help[1:], **files}.items():
+            (self.root / name).write_text(text)
+        fixture._git(self.root, "add", "help.md", *files)
+        fixture._git(self.root, "commit", "-q", "--no-edit")
+
+    def rejection_carries(self):
+        self.assertEqual(self.prepare()["phase"], "ready_to_send")
+        [row] = self.carried_proposal()["findings"]
+        self.assertTrue(row["reason"].startswith(f"Carried from the review of {self.head[:12]}"), row["reason"])
+
+    def rejection_blocks(self):
+        with self.assertRaises(ship.Refusal) as caught:
+            self.prepare()
+        self.assertIn("findings", caught.exception.details)
+        self.assertEqual(self.carried_proposal()["bindings"]["head"], self.head, "nothing new is recorded")
+
+    def cleared_carries(self):
+        with patch_family(ship, "review_process", side_effect=AssertionError("re-reviewed a ruled head")):
+            self.assertEqual(self.prepare()["phase"], "ready_to_send")
+        self.assertEqual(len(self.operation().state["passes"]), 1, "the new head is not reviewed again")
+
+    def cleared_reviewed_again(self):
+        with contextlib.suppress(ship.Refusal):  # the fresh review's verdict is the fixture's
+            self.prepare()
+        self.assertEqual(len(self.operation().state["passes"]), 2, "the new head is reviewed again")
+
+    def test_a_rejection_carries_past_a_branch_commit_to_an_uncited_file(self):
+        """sd:13442: a one-line lint commit to a file the ruling does not cite dropped the ruling."""
+        self.blocked()
+        self.accepted()
+        self.branch_commits({"notes.txt": "lint\n"})
+        self.rejection_carries()
+
+    def test_a_cleared_rejection_carries_past_a_branch_commit_to_an_uncited_file(self):
+        """sd:13442: the cleared pass carries too; its rebuttal test runs at the new head."""
+        self.rebutted_and_cleared()
+        self.branch_commits({"notes.txt": "lint\n"})
+        self.cleared_carries()
+
+    def test_a_rejection_carries_past_a_hand_resolved_merge_in_an_uncited_file(self):
+        """sd:13442: the fix build resolved main's conflict in help.md; the ruling cites src.py alone."""
+        self.branch_shares_a_file_with_main()
+        self.blocked()
+        self.accepted()
+        self.hand_resolved_merge({})
+        self.rejection_carries()
+
+    def test_a_cleared_rejection_carries_past_a_hand_resolved_merge_in_an_uncited_file(self):
+        """sd:13442: the cleared pass carries past the same resolved merge."""
+        self.branch_shares_a_file_with_main()
+        self.rebutted_and_cleared()
+        self.hand_resolved_merge({})
+        self.cleared_carries()
+
+    def test_a_cleared_rejection_does_not_carry_past_a_branch_commit_to_the_cited_file(self):
+        """sd:13442 bound: the rebuttal answered src.py as it stood."""
+        self.rebutted_and_cleared()
+        self.branch_commits({"src.py": "changed = 1\n"})
+        self.cleared_reviewed_again()
+
+    def test_a_cleared_rejection_does_not_carry_past_a_branch_caller_by_name(self):
+        """sd:13442 bound: the branch's own new caller had no review, unlike main's (sd:13323)."""
+        self.rebutted_and_cleared()
+        self.branch_commits({"far/caller.py": "import src\n"})
+        self.cleared_reviewed_again()
+
+    def test_a_rejection_does_not_carry_past_a_resolved_merge_that_edits_the_cited_file(self):
+        """sd:13442 bound: a resolution that also edits src.py moved the rebuttal's ground."""
+        self.branch_shares_a_file_with_main()
+        self.blocked()
+        self.accepted()
+        self.hand_resolved_merge({"src.py": "changed = 1\n"})
+        self.rejection_blocks()
+
+    def test_a_rejection_does_not_carry_past_a_resolved_merge_that_adds_a_caller(self):
+        """sd:13442 bound: a caller written into the resolution is the branch's, so it is read by name."""
+        self.branch_shares_a_file_with_main()
+        self.blocked()
+        self.accepted()
+        self.hand_resolved_merge({"caller.py": "import src\n"})
+        self.rejection_blocks()
+
+    def test_a_cleared_rejection_does_not_carry_past_a_resolved_merge_that_edits_the_cited_file(self):
+        """sd:13442 bound: the cleared pass is reviewed again once the resolution edits src.py."""
+        self.branch_shares_a_file_with_main()
+        self.rebutted_and_cleared()
+        self.hand_resolved_merge({"src.py": "changed = 1\n"})
+        self.cleared_reviewed_again()
+
+    def ruled_in_a_reexporting_package(self):
+        """lib/pkg/impl.py holds the ruled finding; lib/pkg/__init__.py re-exports it (sd:13442 review)."""
+        self.branch_commits({"lib/pkg/__init__.py": "from .impl import thing\n",
+                             "lib/pkg/impl.py": "def thing():\n    return 1\n"})
+        self.blocked("lib/pkg/impl.py")
+        self.accepted()
+
+    def test_a_rejection_does_not_carry_past_a_branch_caller_through_a_reexport(self):
+        """sd:13442 review: `from lib.pkg import thing` names the package, never `impl`."""
+        self.ruled_in_a_reexporting_package()
+        self.branch_commits({"far/caller.py": "from lib.pkg import thing\n"})
+        self.rejection_blocks()
+
+    def test_a_cleared_rejection_does_not_carry_past_a_branch_caller_through_a_reexport(self):
+        """sd:13442 review: the cleared pass's carry reads the re-exporting package's name too."""
+        self.ruled_in_a_reexporting_package()
+        self.assertEqual(self.prepare()["phase"], "ready_to_send")
+        self.branch_commits({"far/caller.py": "from lib.pkg import thing\n"})
+        self.cleared_reviewed_again()
+
+    def test_a_cleared_rejection_does_not_carry_past_a_sibling_reaching_a_reexport(self):
+        """sd:13442 review: a sibling's `from . import thing` names neither the package nor `impl`."""
+        self.ruled_in_a_reexporting_package()
+        self.assertEqual(self.prepare()["phase"], "ready_to_send")
+        self.branch_commits({"lib/pkg/user.py": "from . import thing\n"})
+        self.cleared_reviewed_again()
+
+    def test_a_reexport_is_read_in_each_language_the_entry_files_name(self):
+        """sd:13442 review: an index.js, mod.rs or lib.rs re-exports a module under another name."""
+        names_any = sd_ship_dispositions.names_any
+        for entry, cited, caller, named in (
+                ("web/widget/index.js", "web/widget/impl.js", "app.js", "import {x} from './web/widget'\n"),
+                ("src/net/mod.rs", "src/net/impl_tcp.rs", "src/app.rs", "use crate::net::Conn;\n"),
+                ("src/lib.rs", "src/core.rs", "tools/bin.rs", "use mycrate::Conn;\n")):
+            with self.subTest(entry=entry):
+                repo = self.directory / entry.replace("/", "_")
+                repo.mkdir()
+                fixture._git(repo, "init", "-q")
+                for path, text in ((entry, "pub use self::x;\n"), (cited, "x\n"), (caller, "none\n")):
+                    (repo / path).parent.mkdir(parents=True, exist_ok=True)
+                    (repo / path).write_text(text)
+                fixture._git(repo, "add", ".")
+                fixture._git(repo, "-c", "user.name=operator", "-c", "user.email=operator@example.test",
+                             "commit", "-q", "-m", "one")
+                (repo / caller).write_text(named)
+                fixture._git(repo, "-c", "user.name=operator", "-c", "user.email=operator@example.test",
+                             "commit", "-q", "-am", "two")
+                self.assertTrue(names_any(repo, ("HEAD~1", "HEAD"), {caller}, [cited]))
+                self.assertFalse(names_any(repo, ("HEAD~1", "HEAD"), {"notes.txt"}, [cited]), "an unrelated file")
 
     def test_a_kept_citation_of_the_wrong_shape_matches_no_file(self):
         """sd:13044: a stored `cited` that is not a list of plain relative paths fails closed."""
@@ -1820,7 +1970,7 @@ class TheAdjudicatedGate(unittest.TestCase):
         self.blocked()
         self.accepted()
         runs = self.gate_runs()
-        with patch.object(ship, "review_process", side_effect=AssertionError("provider dispatch after adjudication")):
+        with patch_family(ship, "review_process", side_effect=AssertionError("provider dispatch after adjudication")):
             self.assertEqual(self.prepare()["phase"], "ready_to_send")
         state = self.operation().state
         self.assertEqual((state["adjudicated_gate"]["head"], state["adjudicated_gate"]["status"]), (self.head, "pass"))

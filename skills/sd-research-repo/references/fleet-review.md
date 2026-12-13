@@ -8,7 +8,7 @@ Budget: about 90 minutes. Follow `references/decide-ask-record.md` to decide, as
 
 ## 0. Scope
 
-- Repos: the rows of `sd-db repo list` whose checkout is a research repo (it carries a `research.conf.py`).
+- Repos: the rows of `sd db repo list` whose checkout is a research repo (it carries a `research.conf.py`).
   `<name>` below is a repo's short name, as `sd today` prints it; `<repo>` is its checkout path.
 - Report what the previous run's items became, as that file says.
 - Read only until every agent reports. Start no experiment, paid model run or upload, and publish no mirror, without the operator's answer.

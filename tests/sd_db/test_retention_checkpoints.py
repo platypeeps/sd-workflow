@@ -28,6 +28,7 @@ from . import support
 from .test_retention import NOW, PruneCase, ago
 
 sys.path.insert(0, str(support.PACK / "bin"))
+sys.path.insert(1, str(support.PACK / "lib" / "sd_pack"))
 import sd_lane  # type: ignore[import-not-found]  # noqa: E402
 
 QUEUE = contribution_sync.QUEUE
@@ -314,7 +315,7 @@ class TheJob(CheckpointCase):
         shutil.copy2(stubs.bin / "local-notify", stubs.bin / "notify")
         environment = stubs.environment(base=dict(os.environ))
         environment.update({"PYTHON": sys.executable, **self.env()})
-        completed = subprocess.run([sys.executable, str(support.SD_DB), "backup"], capture_output=True, text=True,
+        completed = subprocess.run([sys.executable, str(support.SD), "db", "backup"], capture_output=True, text=True,
                                    input="", env=environment, check=False)
         output = completed.stdout + completed.stderr
         self.assertEqual(completed.returncode, 0, output)

@@ -18,6 +18,7 @@ import unittest.mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bin"))
+sys.path.insert(1, str(Path(__file__).resolve().parents[1] / "lib" / "sd_pack"))
 
 import sd_db  # noqa: E402
 import sd_db.repos  # noqa: E402
@@ -1669,7 +1670,7 @@ class TaskCLI(unittest.TestCase):
             "import importlib.machinery as m, importlib.util as u; "
             "loader = m.SourceFileLoader('sd', sys.argv[2]); "
             "spec = u.spec_from_loader('sd', loader); "
-            "sd = u.module_from_spec(spec); loader.exec_module(sd); "
+            "sd = u.module_from_spec(spec); loader.exec_module(sd); import sd_main as sd; "
             "sd.build_parser(); "
             "print(sorted(name for name in sys.modules if name.split('.')[0] == 'sd_db'))"
         )
@@ -1987,7 +1988,7 @@ def load_cli():
     loader = importlib.machinery.SourceFileLoader("sd_cli_for_replay", str(ROOT / "bin" / "sd"))
     module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
     loader.exec_module(module)
-    return module
+    return importlib.import_module("sd_main")  # bin/sd's body (sd:11310)
 
 
 class NoSelfInstall(unittest.TestCase):
@@ -2011,7 +2012,7 @@ class OneItemIdSpelling(unittest.TestCase):
     call = TaskCLI.call
 
     def item_positionals(self):
-        sd = sd_lib.sibling("sd_under_item_ids", "sd")
+        sd = importlib.import_module("sd_main")  # bin/sd's body (sd:11310)
         found = []
 
         def walk(parser, path):
@@ -2024,7 +2025,7 @@ class OneItemIdSpelling(unittest.TestCase):
 
         walk(sd.build_parser(), ())
         # `sd-ship lane` builds its own parser (sd:3715).
-        walk(sd_lib.sibling("sd_ship_under_item_ids", "sd-ship").parser(), ("sd-ship",))
+        walk(importlib.import_module("sd_ship_cli").parser(), ("sd-ship",))  # split from bin/sd-ship (sd:11310)
         return found
 
     def test_every_item_positional_takes_item_id(self):

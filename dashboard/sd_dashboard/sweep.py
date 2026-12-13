@@ -62,7 +62,7 @@ def _place(connection) -> Path:
     if problems:
         raise ValueError(problems[0])
     if place is None:
-        raise ValueError("No repo named hoa is registered, so there is no sweep to run (sd-db repo add).")
+        raise ValueError("No repo named hoa is registered, so there is no sweep to run (sd db repo add).")
     if not (place / SCRIPT).is_file():
         raise ValueError(f"{SCRIPT} is not in the hoa checkout {place}; pull its main first.")
     return place

@@ -1,4 +1,4 @@
-"""Table-driven fixtures for the pure review router in bin/sd_route.py."""
+"""Table-driven fixtures for the pure review router in lib/sd_pack/sd_route.py."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ from typing import Any
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 if str(REPO_ROOT / "bin") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "bin"))
+    sys.path.insert(1, str(REPO_ROOT / "lib" / "sd_pack"))
 
 import sd_route  # noqa: E402
 

@@ -153,6 +153,7 @@ class TheSections(TodayCase):
         # sd_views imports its bin/ neighbours lazily, so bin/ stays on the path, as tests/test_item_refs.py has it.
         if (bin_dir := str(Path(__file__).resolve().parents[2] / "bin")) not in sys.path:
             sys.path.insert(0, bin_dir)
+            sys.path.insert(1, str(Path(bin_dir).parent / "lib" / "sd_pack"))
         import sd_views  # noqa: PLC0415
         text = sd_views.render_sections(today.sections(self.connection, now=NOW), keys=["landing"],
                                         now=datetime.datetime(2026, 9, 6, 12, tzinfo=datetime.timezone.utc))
@@ -864,7 +865,7 @@ class TheHubRequests(TodayCase):
         self.request()
         self.state = "elsewhere"
         self.assertEqual(self.listed(), [])
-        # `sd-db fence`'s first answer: a home with `hub.json` is a satellite, whatever the setting says.
+        # `sd db fence`'s first answer: a home with `hub.json` is a satellite, whatever the setting says.
         self.state = "holder"
         with mock.patch.object(hub, "read", return_value=hub.Hub("hub.example.test", 8765, Path("hub.json"))):
             self.assertEqual(self.listed(), [])

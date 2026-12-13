@@ -13,13 +13,13 @@ from pathlib import Path
 def _checkout() -> Path | None:
     """The git checkout this package runs from, or None for an installed copy.
 
-    The pack keeps the package in `lib/` and its entrypoint in `bin/sd-db`
+    The pack keeps the package in `lib/` and its entrypoint in `bin/sd`
     (sd:3370); a wheel ships the package alone. The checkout is the folder
     above `lib/`, when git owns it (a worktree's `.git` is a file, so `exists`
     and not `is_dir`).
     """
     root = Path(__file__).resolve().parent.parent.parent
-    if not (root / "bin" / "sd-db").is_file():
+    if not (root / "bin" / "sd").is_file():
         return None
     return root if (root / ".git").exists() else None
 
@@ -49,7 +49,7 @@ class SchemaTooNew(SdDbError):
     not understand reads wrong answers silently, which is worse than not
     starting.
 
-    `bin/sd-db` runs the package from the checkout, so there the usual cause
+    `bin/sd db` runs the package from the checkout, so there the usual cause
     is a checkout behind the code that migrated the database (sd:1664). The
     remedy names the pull; reinstalling a virtualenv the script never reads,
     or restoring an older snapshot over live rows, would be the wrong advice.
@@ -103,7 +103,7 @@ class SchemaTooOld(SdDbError):
         self.built_for = built_for
         super().__init__(
             f"the database is at schema version {found} and this library is "
-            f"built for {built_for}; run `bin/sd-db migrate` from the command pack after a "
+            f"built for {built_for}; run `bin/sd db migrate` from the command pack after a "
             f"backup, with the dashboard, the runner and sd-serve stopped, then "
             f"start all three again"
         )

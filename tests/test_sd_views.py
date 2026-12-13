@@ -21,6 +21,7 @@ import unittest.mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bin"))
+sys.path.insert(1, str(Path(__file__).resolve().parents[1] / "lib" / "sd_pack"))
 
 import sd_db  # noqa: E402
 import sd_views  # noqa: E402

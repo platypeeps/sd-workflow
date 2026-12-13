@@ -44,6 +44,9 @@ select = ["E4", "E7", "E9", "F", "I", "B"]
 [tool.ruff.lint.per-file-ignores]
 # E701, E702: the suite puts short fixture steps on one line (142 sites at sd:3485); a style, no defect.
 "tests/sd_db/**" = ["E701", "E702"]
+# F402: its gate loops name each gate `held`, the land helper this module imports; it
+# shadowed the same module global before the split (sd:11310), and moved code keeps its bytes.
+"lib/sd_pack/sd_lane_run.py" = ["F402"]
 
 [tool.mypy]
 python_version = "3.13"
@@ -67,7 +70,7 @@ ignore_missing_imports = true
 # `sd_db` is the one database's library. It lives in `lib/`, outside mypy's
 # path, and `make setup` builds a copy from it into this virtualenv, so
 # whether mypy can see it depends on whether that ran. Declared
-# here for the same reason `markdown` is -- an inline ignore in bin/sd_restore.py
+# here for the same reason `markdown` is -- an inline ignore in lib/sd_pack/sd_restore.py
 # was correct on a machine without the library and, with `warn_unused_ignores`
 # above, a lint failure on every machine with it.
 [[tool.mypy.overrides]]

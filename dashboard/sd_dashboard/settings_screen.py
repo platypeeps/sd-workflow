@@ -55,7 +55,7 @@ CHOICES = re.compile(r"[a-z]+(\|[a-z]+)+")
 #: the row. The prefix is `sd` or a plugin's (sd:12087).
 SET_LINE = re.compile(r"([a-z]{2,5})\.([\w-]+): (.*) -> (.*?)( \(workflow database\))?")
 
-#: A plugin setting's name: a registered prefix, then a key the manifest declares (`bin/sd` FIELD_PATTERN).
+#: A plugin setting's name: a registered prefix, then a key the manifest declares (`sd_main_base` FIELD_PATTERN).
 PLUGIN_KEY = re.compile(r"(?!sd\.)([a-z]{2,5})\.([A-Za-z0-9_-]+)")
 
 
@@ -292,10 +292,10 @@ def rows(connection) -> dict:
     return out
 
 
-#: An owner's policy preset row (sd:11412): what `sd-db repo declare owner:LOGIN policy JSON` writes.
+#: An owner's policy preset row (sd:11412): what `sd db repo declare owner:LOGIN policy JSON` writes.
 OWNER_KEY = re.compile(r"policy\.owner\.[a-z][a-z0-9_]*")
 OWNER_TEXT = ("The policy preset of GitHub owner {owner}: a JSON object of commit_convention, under each of its "
-              "repositories' own policy. `sd-db repo declare owner:LOGIN policy JSON` writes it too.")
+              "repositories' own policy. `sd db repo declare owner:LOGIN policy JSON` writes it too.")
 
 
 def owner_rows(connection) -> list[dict]:

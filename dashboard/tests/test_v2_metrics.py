@@ -37,6 +37,7 @@ from unittest import mock
 
 from sd_dashboard import metrics_screen, server, v2
 from sd_db import provider_controls, reads, transition, upsert_repo, usage, workflow
+from sd_db.testing.family import patch_family
 from support import NOW, ScreenCase, before_5648, record_cost
 from test_v2_queue import RealLane
 from test_v2_read import READ_SHELL
@@ -1924,7 +1925,7 @@ class TheHealth(Fixture):
         self.assertEqual(found["now"]["lead_minutes"], {"merged": 1, "median": 10, "p90": 10})
 
     def test_sd_reports_health_prints_the_document(self):
-        with mock.patch.object(sys, "path", [str(V2.parents[2] / "bin"), *sys.path]):
+        with mock.patch.object(sys, "path", [str(V2.parents[2] / "bin"), str(V2.parents[2] / "lib" / "sd_pack"), *sys.path]):
             import sd_controls
         found = {"days": 14, "unreadable": 0, "now": {}, "last_week": {}}
         parser = argparse.ArgumentParser()
@@ -2022,8 +2023,9 @@ class TheGateRuns(Fixture):
 
     def test_the_gate_phrases_and_codes_are_the_pinned_packs_refusals(self):
         # A pack that rewords a gate refusal would file every gate failure as "other": the pinned source must say each.
-        bin_dir = Path(reads.__file__).resolve().parents[2] / "bin"
-        source = "\n".join(p.read_text(encoding="utf-8") for p in sorted(bin_dir.glob("sd_*.py")))
+        pack = Path(reads.__file__).resolve().parents[2]
+        source = "\n".join(p.read_text(encoding="utf-8")
+                           for folder in (pack / "bin", pack / "lib" / "sd_pack") for p in sorted(folder.glob("sd_*.py")))
         self.assertIn('return "the repository gate failed"', source)  # gate_failed_words (sd:13239)
         self.assertIn('raise Refusal(f"repo.ci is local and {CONTEXT} is failure on', source)
         self.assertIn('LOCAL_GATE_CONTEXT = "sd/local-gate"', source)
@@ -2841,7 +2843,7 @@ press('30d', 'off'); press('7d'); await flush(); R.back = ELS['months-block'].hi
         self.assertIn("No lane entry ended since 2026-04-01.", r["ci"])
         self.assertIn('data-cell="ci" data-ev="ci" data-view="flow" data-state="unknown"', r["lamps"])
         self.assertIn("<h2>2026-04 · no rows</h2>", r["empty"])
-        self.assertIn("<code>sd-db usage --month 2026-07</code>", r["july"])
+        self.assertIn("<code>sd db usage --month 2026-07</code>", r["july"])
         self.assertIn("<dt>plan</dt><dd>window, not dollars</dd><dt>No bill</dt><dd>$2.00</dd>", r["july"])
         self.assertEqual(out["toasts"], [["off", False]], "a range that is off says why and reads nothing")
 
@@ -3065,7 +3067,7 @@ class TheLaneTimes(RealLane):
 
     def test_a_failed_times_read_is_named_on_its_lane(self):
         lane_module = metrics_screen.pack_module("sd_lane")
-        with mock.patch.object(lane_module, "lane_times", side_effect=sqlite3.OperationalError("database is locked")):
+        with patch_family(lane_module, "lane_times", side_effect=sqlite3.OperationalError("database is locked")):
             times = self.lanes()["lanes"][0]["times"]
         self.assertEqual(times, {"error": "the lane times were not read: OperationalError: database is locked"})
 

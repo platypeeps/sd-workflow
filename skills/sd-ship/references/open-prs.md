@@ -12,7 +12,7 @@ The PR's owner acts on the report: the build dispatcher for a `build/sd-*` branc
    Keep each PR's head branch, full head commit and base branch (`base.ref`) from that read.
    A PR whose head repo (`head.repo.full_name`) is not its base repo, or is absent, is a fork PR: report it and act on nothing.
    A branch name matches only inside one repo, so a fork's branch never names a lane entry here.
-   A PR in a repo the operator does not manage (no row in `sd-db repo list`): report it, and act on nothing there.
+   A PR in a repo the operator does not manage (no row in `sd db repo list`): report it, and act on nothing there.
 2. For each other PR, find what holds it: a failed `sd/local-gate`, open review findings, a merge conflict, or a lane entry.
    Its lane entries are every entry in `sd-ship -C <checkout> lane list` whose `branch` equals the PR's head branch exactly, at any `expected_head` and in any `status`:
    prepare's catch-up push moves the PR's head past its own entry's, so a head match would hide a failed entry.

@@ -388,7 +388,7 @@ def _labels(detail):
     return [label["name"] for label in labels]
 
 
-#: A trailer block line and the item a `Closes:` trailer names, as `bin/sd_lib.trailer_block` reads them.
+#: A trailer block line and the item a `Closes:` trailer names, as `lib/sd_pack/sd_lib.trailer_block` reads them.
 _TRAILER = re.compile(r"[A-Za-z0-9-]+[ \t]*:.*|[ \t]+\S.*")
 _CLOSES = re.compile(r"Closes:[ \t]*sd:([1-9][0-9]*)[ \t]*")
 

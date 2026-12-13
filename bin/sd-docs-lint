@@ -51,6 +51,10 @@ import sys
 _BIN = str(pathlib.Path(__file__).resolve().parent)
 if _BIN not in sys.path:
     sys.path.insert(0, _BIN)
+# The helper modules, beside bin/ since sd:11310.
+_PACK = str(pathlib.Path(_BIN).parent / "lib" / "sd_pack")
+if _PACK not in sys.path:
+    sys.path.insert(sys.path.index(_BIN) + 1, _PACK)
 
 import sd_lib  # noqa: E402
 from sd_lib import ITEM_STATUSES, parse_frontmatter, repo_root  # noqa: E402

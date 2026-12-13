@@ -1557,7 +1557,7 @@ class LaneNoteTests(ContributionCase):
         """`sd-ship --deliver` closes task and followup items; an idea rides only as an associated slice."""
         import ast
 
-        script = (Path(__file__).resolve().parents[2] / "bin" / "sd-ship").read_text()
+        script = (Path(__file__).resolve().parents[2] / "lib" / "sd_pack" / "sd_ship_cli_base.py").read_text()
         delivering = next(ast.literal_eval(node.value) for node in ast.parse(script).body
                           if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", "") == "DELIVERING_KINDS")
         self.observe()

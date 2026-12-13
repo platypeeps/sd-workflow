@@ -26,6 +26,7 @@ REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 SD_REVIEW = REPO_ROOT / "bin" / "sd-review"
 if str(REPO_ROOT / "bin") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "bin"))
+    sys.path.insert(1, str(REPO_ROOT / "lib" / "sd_pack"))
 
 
 def load_module() -> Any:
@@ -381,7 +382,7 @@ class PolicyTests(ReviewFixture):
 
     def test_malformed_policies_name_what_is_wrong(self) -> None:
         # Not JSON and not an object no longer reach a reader: the row holds an object or nothing
-        # (`TheDeclarationsSetting`), and `sd-db repo declare` refuses both before writing.
+        # (`TheDeclarationsSetting`), and `sd db repo declare` refuses both before writing.
         self.assert_rejects({"nonsense": 1}, "unknown key(s) nonsense")
         self.assert_rejects({"tiers": {"cheap": []}}, "unknown key(s) tiers")
         self.assert_rejects({"default_tier": "gold"}, "default_tier must be one of")

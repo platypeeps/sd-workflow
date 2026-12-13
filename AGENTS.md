@@ -7,7 +7,7 @@ Instructions for AI assistants working in this repository.
 - Follow [.claude/rules/sd-operator-defaults.md](.claude/rules/sd-operator-defaults.md) for reviewer selection and report content.
   These defaults apply to both Claude and Codex.
   Writing style and diagram tooling come from each agent's global instructions.
-- Merge permission is one setting, `repo.runner_merge` on the repository row (`bin/sd-db repo list`, last field).
+- Merge permission is one setting, `repo.runner_merge` on the repository row (`bin/sd db repo list`, last field).
   `auto`: merge active, in-scope PR work without asking, through `sd-ship prepare` then `sd-ship merge`,
   unless the user says wait. `manual` or no row: ask the operator first.
   No value permits a merge that skips `sd-ship`, such as `gh pr merge` or a web squash; an `sd-ship` refusal is a stop.
@@ -52,7 +52,8 @@ Shared contributors do not revoke merge permission; ownership gates still apply.
 
 ## Calling Convention
 
-The pack's executables live in `bin/`. `python3 bin/sd_install.py --user` links each
+The pack's executables live in `bin/`; the helper modules they import live in the flat
+`lib/sd_pack/` folder, imported by bare name (sd:11310). `python3 bin/sd_install.py --user` links each
 of them into `~/.local/bin` (`--bin-dir DIR` for another directory) and records
 every link in `installed.json`, so once `--user` has run on a machine a bare
 `sd`, `sd-status` or `sd-review` resolves from any directory, provided that

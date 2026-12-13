@@ -16,6 +16,8 @@ import pathlib
 import subprocess
 from unittest import mock
 
+from sd_db.testing.family import patch_family
+
 from tests import test_sd_lane as lane_suite
 from tests.clean_env import clean_environment
 
@@ -164,7 +166,7 @@ class Prune(lane_suite.Lane):
         """Before git 2.40 `merge-tree` has no `--merge-base`: a squashed builder branch stays, a merged one goes."""
         _, head = self.landed_bundle()
         git(self.repo, "branch", "merged-by-fast-forward", "main")
-        with mock.patch.object(sd_lane, "merges_from_a_base", lambda main, commit: False):
+        with patch_family(sd_lane, "merges_from_a_base", lambda main, commit: False):
             result = sd_lane.prune_landed(self.repo, [head])
         kept = {row["branch"]: row["reason"] for row in result["kept"]}
         self.assertEqual(kept["b1"], f"2 commits {NOT_HELD}; this git has no merge-tree --merge-base, so only a "
@@ -235,7 +237,7 @@ class Prune(lane_suite.Lane):
                             git(self.repo, "rev-parse", f"{made[-1]}^{{tree}}"))
                 git(self.repo, "update-ref", "refs/heads/b1", later)
             return held(main)
-        with mock.patch.object(sd_lane, "held_branches", move_b1_then_read):
+        with patch_family(sd_lane, "held_branches", move_b1_then_read):
             result = sd_lane.prune_landed(self.repo, [head])
         kept = {row["branch"]: row["reason"] for row in result["kept"]}
         self.assertTrue(kept["b1"].startswith("the delete failed"), kept["b1"])
@@ -249,7 +251,7 @@ class Prune(lane_suite.Lane):
         def check_out_b1_then_read(main: pathlib.Path) -> dict[str, str]:
             reads.append(main)
             return {**held(main), **({"b1": "checked out in elsewhere"} if len(reads) == 2 else {})}
-        with mock.patch.object(sd_lane, "held_branches", check_out_b1_then_read):
+        with patch_family(sd_lane, "held_branches", check_out_b1_then_read):
             result = sd_lane.prune_landed(self.repo, [head])
         self.assertEqual({row["branch"]: row["reason"] for row in result["kept"]}["b1"], "checked out in elsewhere")
         self.assertIn("b1", self.branches())
@@ -263,7 +265,7 @@ class Prune(lane_suite.Lane):
         def check_out_b1_during_its_delete(main: pathlib.Path) -> dict[str, str]:
             reads.append(main)
             return {**held(main), **({"b1": "checked out in elsewhere"} if len(reads) == 3 else {})}
-        with mock.patch.object(sd_lane, "held_branches", check_out_b1_during_its_delete):
+        with patch_family(sd_lane, "held_branches", check_out_b1_during_its_delete):
             result = sd_lane.prune_landed(self.repo, [head])
         kept = {row["branch"]: row["reason"] for row in result["kept"]}
         self.assertEqual(kept["b1"], "checked out in elsewhere during the delete; put back at its tip")
@@ -278,7 +280,7 @@ class Prune(lane_suite.Lane):
             if len(reads) == 3:
                 raise sd_lane.LaneError("no answer", code=sd_lane.PUBLISH_UNKNOWN)
             return held(main)
-        with mock.patch.object(sd_lane, "held_branches", fail_after_the_delete):
+        with patch_family(sd_lane, "held_branches", fail_after_the_delete):
             result = sd_lane.prune_landed(self.repo, [head])
         kept = {row["branch"]: row["reason"] for row in result["kept"]}
         self.assertEqual(kept["b1"], "unknown after the delete: no answer; put back at its tip")
@@ -292,7 +294,7 @@ class Prune(lane_suite.Lane):
             if args[0] == "merge-tree" and args[-1] == git(self.repo, "rev-parse", "b1"):
                 raise sd_lane.LaneError("no answer", code=sd_lane.PUBLISH_UNKNOWN)
             return read(tree, *args, **options)
-        with mock.patch.object(sd_lane, "read_git", merge_tree_fails_for_b1):
+        with patch_family(sd_lane, "read_git", merge_tree_fails_for_b1):
             result = sd_lane.prune_landed(self.repo, [head])
         self.assertEqual({row["branch"]: row["reason"] for row in result["kept"]}["b1"], "unknown: no answer")
         self.assertEqual([row["branch"] for row in result["deleted"]], ["bundle"])
@@ -309,7 +311,7 @@ class Prune(lane_suite.Lane):
             if len(calls) == 2:
                 raise Killed
             return delete(main, branch, tip)
-        with mock.patch.object(sd_lane, "delete_branch", killed_at_the_second), self.assertRaises(Killed):
+        with patch_family(sd_lane, "delete_branch", killed_at_the_second), self.assertRaises(Killed):
             sd_lane.prune_landed(self.repo, [head])
         self.assertEqual(self.branches(), ["bundle", "feature", "main"])
         result = sd_lane.prune_landed(self.repo, [head])

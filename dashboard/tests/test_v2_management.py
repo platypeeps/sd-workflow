@@ -2,10 +2,10 @@
 
 What this slice promises: `/management` answers under the shared policy and
 loads its script before `shell.js`; `/api/management` is one document built
-from the reads v1 already makes (the sd-db repo table with each row's review
+from the reads v1 already makes (the sd db repo table with each row's review
 declaration and protection reading, the fleet's git state and
 sessions, services and jobs), where a source that fails is
-a reason and never an empty list; `/api/repos/<verb>` runs the two sd-db repo
+a reason and never an empty list; `/api/repos/<verb>` runs the two sd db repo
 verbs and refuses a stale `before`.
 
 `management.js` runs under JavaScriptCore (osascript, as `test_v2_tasks`
@@ -1381,9 +1381,9 @@ class TheScript(PageScript):
             ["repo.adversarial-pr", "repo", "safe", None, True, False],
             ["repo.deep-review", "repo", "safe", None, True, False],
             ["repo.land", "repo", "confirm", "n", True, False],
-            ["sddb.run", "sd-db change", "undo", "u", True, True],
+            ["sddb.run", "sd db change", "undo", "u", True, True],
             ["declaration.write", "declaration change", "undo", "p", True, True],
-            ["sddb.withdraw", "sd-db change", "safe", None, False, False],
+            ["sddb.withdraw", "sd db change", "safe", None, False, False],
             ["declaration.withdraw", "declaration change", "safe", None, False, False],
             ["wt.prune", "worktrees", "confirm", "p", None, False],
             ["repos.refresh", "git state", "safe", None, True, False],
@@ -1489,7 +1489,7 @@ R.got = await cmd('repo.standard').run(C.get('repo:{path}'));""", doc=doc, searc
         repos = out["R"]["repos"]
         self.assertIn("2 registered", repos)
         self.assertIn("+0/−2", repos)
-        self.assertIn("busy", repos)  # a checkout sd-db does not list joins the list
+        self.assertIn("busy", repos)  # a checkout sd db does not list joins the list
         self.assertIn("not registered", repos)
         # The badge still counts failed scheduled jobs, which Health > Jobs lists (sd:11304).
         self.assertEqual(out["attention"][-1], {"state": "warning", "n": 1, "what": "scheduled jobs failed"})
@@ -1735,7 +1735,7 @@ R.toast = lastToast().msg; const undo = lastToast().undo; await undo(); await fl
 R.off = cmd('repo.adversarial-review').when(busy); selectRow('repo:{path}');
 C.run(cmd('repo.adversarial-review'), C.get('repo:{path}')); await flush(); await flush(); R.det = ELS.details.html;""", answer=answer)
         self.assertEqual(out["posts"], [["/api/adversarial", {"kind": "repo", "target": path}, 64]])
-        self.assertEqual(out["R"]["off"], "register this repo first (sd-db repo add)")
+        self.assertEqual(out["R"]["off"], "register this repo first (sd db repo add)")
         self.assertIn('<a href="/items/77">brief sd:77</a>', out["R"]["det"])
 
     def github_doc(self, pulls):
@@ -1788,7 +1788,7 @@ selectRow('repo:{path}'); C.run(c, o); await flush(); await flush(); R.end = ELS
         self.assertTrue(out["R"]["asks"])
         self.assertEqual(out["confirms"], ["repo.deep-review"])
         self.assertIn("up to 8 read-only helpers, for up to 90 minutes", out["R"]["says"])
-        self.assertEqual(out["R"]["off"], "register this repo first (sd-db repo add)")
+        self.assertEqual(out["R"]["off"], "register this repo first (sd db repo add)")
         self.assertEqual(out["posts"], [["/api/adversarial", {"kind": "deep", "target": path}, 64]])
         self.assertIn("<h3>Deep review</h3>", out["R"]["det"])
         self.assertIn("Run d1 is running, 10 of at most 90 min.", out["R"]["det"])
@@ -1825,7 +1825,7 @@ C.run(cmd('sddb.run'), pending[0]); await flush(); R.toast = lastToast().msg; aw
         self.assertIn('data-key="lane_host"', page)
         self.assertIn('data-set="lane_host"', page)
         self.assertEqual(re.findall(r'<option value="([^"]+)"></option>', page.split('id="lane-hosts"')[1]), ["hub", "build-3"])
-        self.assertEqual(out["R"]["cmd"], f"sd-db repo lane-host '{path}' 'build-2'")
+        self.assertEqual(out["R"]["cmd"], f"sd db repo lane-host '{path}' 'build-2'")
         # sd:3284: the queue lives in the hub database, so the move takes the pending entries with it.
         self.assertIn("Queued changes follow", out["R"]["note"])
         self.assertEqual([(p, b) for p, b, _ in out["posts"]],
@@ -1844,7 +1844,7 @@ const pageQuery = document.querySelector; document.querySelector = sel => FORM[s
 
     def test_the_channels_form_shows_the_defaults_proposes_the_verb_runs_it_and_undoes(self):
         """sd:3465: a repo with no setting shows the defaults; a checkbox and a folder per channel propose the
-        `sd-db repo channels` line; Run posts the value with the setting the page showed and toasts the render remedy;
+        `sd db repo channels` line; Run posts the value with the setting the page showed and toasts the render remedy;
         Undo writes the old setting back; a form with no channel checked proposes nothing."""
         path = self.ids["checkout"]
         name = Path(path).name
@@ -1862,14 +1862,14 @@ fill('notion', false, ''); fill('drive', false, ''); propose('channels', 'on'); 
         self.assertEqual(len(re.findall(r'<input type="checkbox" data-set="channels" data-ch="\w+" checked>', page)), 2)
         self.assertIn(f'data-chf="drive" value="" placeholder="Briefs/{name}"', page)
         self.assertNotIn("data-ch-clear", page, "no setting, nothing to clear")
-        self.assertEqual(out["R"]["cmd"], f"sd-db repo channels '{path}' 'notion=' 'drive=Briefs/x'")
+        self.assertEqual(out["R"]["cmd"], f"sd db repo channels '{path}' 'notion=' 'drive=Briefs/x'")
         self.assertEqual(out["R"]["title"], "Publishing: none → notion= drive=Briefs/x")
         self.assertIn("sd-research-kit render", out["R"]["note"])
         self.assertEqual([(p, b) for p, b, _ in out["posts"]],
                          [("/api/repos/channels", {"path": path, "value": {"notion": {}, "drive": {"folder": "Briefs/x"}}, "before": "none"}),
                           ("/api/repos/channels", {"path": path, "value": None, "before": '{"drive":{"folder":"Briefs/x"},"notion":{}}'})])
         self.assertEqual(out["R"]["toast"], f"Ran locally · Publishing: none → notion= drive=Briefs/x · {remedy}")
-        self.assertEqual(out["R"]["left"], [f"sd-db repo channels '{path}' off"], "no box checked turns publishing off")
+        self.assertEqual(out["R"]["left"], [f"sd db repo channels '{path}' off"], "no box checked turns publishing off")
 
     FEED = '{"url":"https://example.test/feed.xml"}'
 
@@ -1936,7 +1936,7 @@ C.run(cmd('sddb.run'), pending[0]); await flush();""",
                             doc=self.stored_doc(old), search=f"?repo={path}",
                             answer="(p, b) => [200, { value: " + json.dumps('{"feed":' + self.FEED + ',"off":{}}') + " }]")
         self.assertEqual(out["R"]["n"], 1)
-        self.assertEqual(out["R"]["cmd"], f"sd-db repo channels '{path}' off")
+        self.assertEqual(out["R"]["cmd"], f"sd db repo channels '{path}' off")
         self.assertEqual(out["R"]["title"], "Publishing: drive= → off")
         self.assertEqual([(p, b) for p, b, _ in out["posts"]],
                          [("/api/repos/channels", {"path": path, "value": {"off": {}}, "before": old})])
@@ -1984,7 +1984,7 @@ propose('mail_aliases', 'acme'); R.same = pending.length; propose('mail_aliases'
         self.assertIn('data-key="mail_aliases"', page)
         self.assertIn('data-set="mail_aliases" value="acme"', page)
         self.assertNotIn("Inbound email", page)
-        self.assertEqual(out["R"]["cmd"], f"sd-db repo channels '{path}' 'email=acme,kiln'")
+        self.assertEqual(out["R"]["cmd"], f"sd db repo channels '{path}' 'email=acme,kiln'")
         self.assertEqual(out["R"]["title"], "Email aliases: acme → acme,kiln")
         self.assertEqual([(p, b) for p, b, _ in out["posts"]],
                          [("/api/repos/channels", {"path": path, "value": {"email": {"aliases": ["acme", "kiln"]}}, "before": old}),
@@ -2024,13 +2024,13 @@ C.run(cmd('sddb.run'), pending[0]); await flush(); R.toast = lastToast().msg; aw
         self.assertEqual(out["toasts"][-1], ['Run not undone · Publishing: {"site":{}} → none: nothing to reverse', False])
 
     def test_the_repo_page_shows_github_issues_and_the_toggle_runs_the_verb_and_undoes(self):
-        """sd:4840: off, read or ask, written through `sd-db repo github-issues`; an unread setting shows no toggle."""
+        """sd:4840: off, read or ask, written through `sd db repo github-issues`; an unread setting shows no toggle."""
         path = self.ids["checkout"]
         out = self.run_page("""R.page = ELS['view-repos'].html; propose('github_issues', 'ask'); R.cmd = pending[0].cmd;
 C.run(cmd('sddb.run'), pending[0]); await flush(); R.toast = lastToast().msg; await lastToast().undo(); await flush();""",
                             search=f"?repo={path}", answer="(p, b) => [200, {}]")
         self.assertIn('data-set="github_issues"', out["R"]["page"])
-        self.assertEqual(out["R"]["cmd"], f"sd-db repo github-issues '{path}' ask")
+        self.assertEqual(out["R"]["cmd"], f"sd db repo github-issues '{path}' ask")
         self.assertEqual([(p, b) for p, b, _ in out["posts"]],
                          [("/api/repos/github-issues", {"path": path, "value": "ask", "before": "off"}),
                           ("/api/repos/github-issues", {"path": path, "value": "off", "before": "ask"})])
@@ -2053,7 +2053,7 @@ R.before = OUT.gets.length; await lastToast().undo(); await flush(); R.after = O
         self.assertEqual(out["toasts"][-1], ["Run undo outcome not known · GitHub issues: off → ask: offline", False])
 
     def test_the_repo_page_shows_the_issues_scope_and_the_toggle_runs_the_verb_and_undoes(self):
-        """pack sd:7672: all or mine, written through `sd-db repo issues-scope`; an unread setting shows no toggle."""
+        """pack sd:7672: all or mine, written through `sd db repo issues-scope`; an unread setting shows no toggle."""
         path = self.ids["checkout"]
         doc = json.loads(json.dumps(self.doc))
         next(r for r in doc["repos"] if r["path"] == path)["issues_scope"] = "all"
@@ -2062,7 +2062,7 @@ R.note = pending[0].note; C.run(cmd('sddb.run'), pending[0]); await flush(); R.t
 await lastToast().undo(); await flush();""", doc=doc, search=f"?repo={path}", answer="(p, b) => [200, {}]")
         cell = out["R"]["page"].split('data-key="issues_scope"')[1].split('<div class="row"')[0]
         self.assertIn('data-set="issues_scope"', cell)
-        self.assertEqual(out["R"]["cmd"], f"sd-db repo issues-scope '{path}' mine")
+        self.assertEqual(out["R"]["cmd"], f"sd db repo issues-scope '{path}' mine")
         self.assertIn("assigned to you", out["R"]["note"])
         self.assertEqual([(p, b) for p, b, _ in out["posts"]],
                          [("/api/repos/issues-scope", {"path": path, "value": "mine", "before": "all"}),
@@ -2075,7 +2075,7 @@ await lastToast().undo(); await flush();""", doc=doc, search=f"?repo={path}", an
         self.assertNotIn('data-set="issues_scope"', cell)
 
     def test_the_repo_page_shows_jira_project_beside_github_issues_and_the_field_runs_the_verb_and_undoes(self):
-        """sd:5103: a key or off, written through `sd-db repo jira-project`; an empty field is off, a lower-case key is
+        """sd:5103: a key or off, written through `sd db repo jira-project`; an empty field is off, a lower-case key is
         upper-cased, the shown value proposes nothing, and an unread setting shows no field. Both issue settings sit
         just before the publish channels."""
         path = self.ids["checkout"]
@@ -2090,7 +2090,7 @@ C.run(cmd('sddb.run'), pending[0]); await flush(); R.toast = lastToast().msg; aw
         keys = re.findall(r'data-key="(\w+)"', page)
         self.assertEqual(keys[keys.index("github_issues"):keys.index("channels") + 1], ["github_issues", "issues_scope", "jira_project", "channels"])
         self.assertEqual(out["R"]["same"], 0)
-        self.assertEqual(out["R"]["cmd"], f"sd-db repo jira-project '{path}' 'EXAMPLE'")
+        self.assertEqual(out["R"]["cmd"], f"sd db repo jira-project '{path}' 'EXAMPLE'")
         self.assertIn("Jira project EXAMPLE", out["R"]["note"])
         self.assertEqual([(p, b) for p, b, _ in out["posts"]],
                          [("/api/repos/jira-project", {"path": path, "value": "EXAMPLE", "before": "off"}),
@@ -2109,7 +2109,7 @@ C.run(cmd('sddb.run'), pending[0]); await flush(); R.toast = lastToast().msg; aw
 C.run(cmd('sddb.run'), pending[0]); await flush(); R.toast = lastToast().msg; await lastToast().undo(); await flush();""",
                             search=f"?repo={path}", answer="(p, b) => [200, {}]")
         self.assertIn('data-set="dependabot"', out["R"]["page"])
-        self.assertEqual(out["R"]["cmd"], f"sd-db repo dependabot '{path}' yes")
+        self.assertEqual(out["R"]["cmd"], f"sd db repo dependabot '{path}' yes")
         self.assertEqual([(p, b) for p, b, _ in out["posts"]],
                          [("/api/repos/dependabot", {"path": path, "value": "yes", "before": "no"}),
                           ("/api/repos/dependabot", {"path": path, "value": "no", "before": "yes"})])
@@ -2207,14 +2207,14 @@ R.parsed = R.texts.map(t => { try { return JSON.parse(t); } catch (e) { return '
         self.assertEqual(out["toasts"][-1][0], "Not proposed: the review declaration is not a JSON object")
 
     def test_a_floor_change_gives_the_sd_db_declare_line_not_a_pull_request(self):
-        """sd:5159: the policy lives on the repo row; the page drafts `sd-db repo declare`, the pack's one writer."""
+        """sd:5159: the policy lives on the repo row; the page drafts `sd db repo declare`, the pack's one writer."""
         out = self.proposal(self.LAST, "propose('severity_floor', 'low'); R.p = [pending[0].type, cmd('declaration.write').cli(pending[0])];")
         path = self.ids["checkout"]
-        self.assertEqual(out["R"]["p"], ["declaration change", "sd-db repo declare "
+        self.assertEqual(out["R"]["p"], ["declaration change", "sd db repo declare "
                                          f"'{path}' review '{{\"copilot_review\":{{\"automatic_deep\":false}},\"severity_floor\":\"low\"}}'"])
 
     def test_write_posts_the_declaration_with_the_reading_it_changes_and_undo_writes_the_reading_back(self):
-        """sd:5887: Write runs what the sd-db repo declare line does; the server refuses a row that changed since `before`."""
+        """sd:5887: Write runs what the sd db repo declare line does; the server refuses a row that changed since `before`."""
         out = self.proposal(self.LAST, """propose('severity_floor', 'low'); C.run(cmd('declaration.write'), pending[0]); await flush();
 R.toast = lastToast().msg; R.left = pending.length; await lastToast().undo(); await flush();""".replace("C.run", "OUT.posts.length = 0; C.run"))
         path, after = self.ids["checkout"], {"copilot_review": {"automatic_deep": False}, "severity_floor": "low"}

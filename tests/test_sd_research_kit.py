@@ -31,6 +31,8 @@ import unittest
 import unittest.mock
 from pathlib import Path
 
+from sd_db.testing.family import patch_family_multiple
+
 from tests.clean_env import clean_environment
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -254,7 +256,7 @@ class InlinedStylesheetTests(unittest.TestCase):
 
 #: SHA-256 of ui-design's `foundation/tokens.css` and `foundation/theme.js`,
 #: which the renderer carries verbatim (sd:3584). When the foundation changes,
-#: paste the new file into `bin/sd_research_tokens.py` and re-pin here with
+#: paste the new file into `lib/sd_pack/sd_research_tokens.py` and re-pin here with
 #: `shasum -a 256 tokens.css theme.js` in that folder.
 FOUNDATION_TOKENS_SHA256 = "3c2b8c08778582910c59f0e37d2cca84446e00a248a454314853d1ae5a586f60"
 FOUNDATION_THEME_SHA256 = "3d4cf4fc4b54c168212325d12c5d60b5487feee78329131c9e4ea17d029b3a24"
@@ -1584,9 +1586,10 @@ class BuildFreshness(unittest.TestCase):
         bin_dir = str(REPO_ROOT / "bin")
         if bin_dir not in sys.path:
             sys.path.insert(0, bin_dir)
+            sys.path.insert(1, str(REPO_ROOT / "lib" / "sd_pack"))
         review = load_kit().load("sd_research_review")
         spec = importlib.util.spec_from_file_location(
-            "sd_research_publish", REPO_ROOT / "bin" / "sd_research_publish.py"
+            "sd_research_publish", REPO_ROOT / "lib" / "sd_pack" / "sd_research_publish.py"
         )
         publish = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(publish)
@@ -2001,7 +2004,7 @@ class InitHookInstallTests(unittest.TestCase):
 
         These digests are of the `HOOK` value at every revision that has
         carried one, read out with
-        `git rev-list --all --full-history -- bin/sd_research_publish.py`.
+        `git rev-list --all --full-history -- lib/sd_pack/sd_research_publish.py`.
         Recorded rather than recomputed from the file: the point is to catch
         the day a reformat, a stripped trailing space or a tidy-up edits a
         body here, which would leave the constant self-consistent and stop it
@@ -2547,7 +2550,7 @@ class HookTriggerTests(unittest.TestCase):
         # DOCS is empty, so nothing is converted: an empty module stands in
         # for python-markdown, which the kit re-executes to find.
         with unittest.mock.patch.dict(os.environ, dict(clean, **env), clear=True), \
-                unittest.mock.patch.multiple(
+                patch_family_multiple(  # sd_research_publish is split by verb (sd:11310)
                     publish, trust_conf=spy, register_root=register,
                     ignore_dashboard=unittest.mock.Mock(return_value=""),
                     enqueue=unittest.mock.Mock(return_value=[]),

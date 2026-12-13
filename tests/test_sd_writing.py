@@ -17,11 +17,12 @@ from unittest.mock import Mock, patch
 import sd_db
 import sd_db.publication
 import sd_db.writing as writing
+from sd_db.testing.family import patch_family
 
 from tests.clean_env import GIT_ISOLATION
 
 ROOT = Path(__file__).resolve().parents[1]
-with patch.object(sys, "path", [str(ROOT / "bin"), *sys.path]):
+with patch.object(sys, "path", [str(ROOT / "bin"), str(ROOT / "lib" / "sd_pack"), *sys.path]):
     cli = importlib.import_module("sd_writing")
 
 
@@ -364,6 +365,7 @@ class WritingReview(unittest.TestCase):
         self.stub("codex", 'cat > "$STUBS/codex.stdin"\nprintf "r\\303\\251sum\\303\\251\\n" >&2\nexit 3\n')
         script = ("import sys\n"
                   f"sys.path.insert(0, {str(ROOT / 'bin')!r})\n"
+                  f"sys.path.insert(1, {str(ROOT / 'lib' / 'sd_pack')!r})\n"
                   "import sd_writing\n"
                   "try:\n"
                   "    sd_writing._codex('.', 'caf\\u00e9', model=None, timeout=30)\n"
@@ -503,7 +505,7 @@ class WritingMirror(unittest.TestCase):
         self.parser = argparse.ArgumentParser()
         cli.register(self.parser.add_subparsers(required=True))
         self.connection = Mock()
-        with patch.object(sys, "path", [str(ROOT / "bin"), *sys.path]):
+        with patch.object(sys, "path", [str(ROOT / "bin"), str(ROOT / "lib" / "sd_pack"), *sys.path]):
             self.publish = importlib.import_module("sd_research_publish")
         self.enqueue = Mock(return_value=["mirror: queued 2026-a-draft -> Briefs/repo"])
         for patcher in (
@@ -516,7 +518,7 @@ class WritingMirror(unittest.TestCase):
             patch.object(writing, "record_gate", autospec=True, return_value=self.GATE),
             patch.object(writing, "piece_state", autospec=True, return_value={"item": {"id": 7}}),
             patch.object(writing, "promote", autospec=True, return_value={"item": {"piece": "2026/a"}}),
-            patch.object(self.publish, "enqueue_pieces", self.enqueue),
+            patch_family(self.publish, "enqueue_pieces", self.enqueue),
         ):
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -565,7 +567,7 @@ class WritingMirror(unittest.TestCase):
 
     def test_a_pack_without_the_producer_changes_neither_exit_nor_json(self):
         expected = self.gate()[:2]
-        with patch.object(self.publish, "enqueue_pieces", None):
+        with patch_family(self.publish, "enqueue_pieces", None):
             code, output, errors = self.gate()
         self.assertEqual((code, output), expected)
         self.assertIn("mirror: piece not queued", errors)

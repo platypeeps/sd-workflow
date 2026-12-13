@@ -32,16 +32,16 @@ cd "$HOME/sd-workflow"
 python3 bin/sd_install.py --user
 python3 bin/sd_install.py --repo "$HOME/repos/my-project"
 export PATH="$HOME/.local/bin:$PATH"
-sd-db init
+sd db init
 cd "$HOME/repos/my-project"
-sd-db repo add "$PWD"
+sd db repo add "$PWD"
 sd task add "My first task" --priority 2
 sd-check
 ```
 
-`sd-db init` creates the workflow database; every `sd` command needs it.
+`sd db init` creates the workflow database; every `sd` command needs it.
 `--repo` writes the untracked `CLAUDE.local.md` block and asks which reviewers may see the code.
-`sd-db repo add` registers the checkout, so the task belongs to it.
+`sd db repo add` registers the checkout, so the task belongs to it.
 `--user` links each command into `~/.local/bin`; add the `export` line to your shell profile to keep them on `PATH`.
 
 A pull request body is public, so before the first ship say what one must never hold.
@@ -97,7 +97,7 @@ After that operator explicitly grants permission, record it:
 
 ```sh
 sd config set sd.external_reviews configured
-bin/sd-db repo runner-merge <path> auto
+bin/sd db repo runner-merge <path> auto
 ```
 
 Merge permission is one setting, `repo.runner_merge` on the repository row; the runner and the assistant both read it.

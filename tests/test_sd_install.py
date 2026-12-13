@@ -637,6 +637,7 @@ class TheSeamToTheReader(InstallerHarness):
 
     def read_back(self, repo: Path) -> dict:
         sys.path.insert(0, str(REPO_ROOT / "bin"))
+        sys.path.insert(1, str(REPO_ROOT / "lib" / "sd_pack"))
         import sd_lib
 
         return sd_lib.local_block(repo)
@@ -724,6 +725,7 @@ class TheSeamToTheReader(InstallerHarness):
         a setting the reader had already retired (codex review of sd:1340).
         """
         sys.path.insert(0, str(REPO_ROOT / "bin"))
+        sys.path.insert(1, str(REPO_ROOT / "lib" / "sd_pack"))
         import sd_lib
 
         for body, expected in (
@@ -872,12 +874,14 @@ class ConsentPromptTests(InstallerHarness):
 
     def registry(self):
         sys.path.insert(0, str(REPO_ROOT / "bin"))
+        sys.path.insert(1, str(REPO_ROOT / "lib" / "sd_pack"))
         import sd_registry
 
         return sd_registry
 
     def consent_line(self, repo: Path) -> str | None:
         sys.path.insert(0, str(REPO_ROOT / "bin"))
+        sys.path.insert(1, str(REPO_ROOT / "lib" / "sd_pack"))
         import sd_lib
 
         return sd_lib.local_block(repo).get(sd_install.CONSENT_KEY)
@@ -1143,6 +1147,7 @@ class OldBlockAnswersTests(InstallerHarness):
         self.assertNotIn(self.OLD[0], text)
         self.assertEqual(text.count(sd_install.BLOCK_BEGIN), 1, "a second block")
         sys.path.insert(0, str(REPO_ROOT / "bin"))
+        sys.path.insert(1, str(REPO_ROOT / "lib" / "sd_pack"))
         import sd_lib
 
         expected = {key: "" if value == '""' else value for key, value in self.ANSWERS.items()}
@@ -1210,6 +1215,7 @@ class OldBlockRefreshTests(InstallerHarness):
 
     def read_back(self, repo: Path) -> dict:
         sys.path.insert(0, str(REPO_ROOT / "bin"))
+        sys.path.insert(1, str(REPO_ROOT / "lib" / "sd_pack"))
         import sd_lib
 
         return sd_lib.local_block(repo)
@@ -3004,12 +3010,12 @@ class ProviderRegistrySeedTests(InstallerHarness):
     def test_the_constants_agree_with_the_reader_that_reads_the_file(self):
         """Restated in two files, so the restatement is asserted.
 
-        `bin/sd_registry.py` reads this file and the installer places it. The
+        `lib/sd_pack/sd_registry.py` reads this file and the installer places it. The
         installer may not import a sibling -- it runs before anything else in
         `bin/` is importable -- so the names are stated twice and pinned here.
         """
         spec = importlib.util.spec_from_file_location(
-            "sd_registry_for_install_tests", REPO_ROOT / "bin" / "sd_registry.py"
+            "sd_registry_for_install_tests", REPO_ROOT / "lib" / "sd_pack" / "sd_registry.py"
         )
         module = importlib.util.module_from_spec(spec)
         sys.modules[spec.name] = module

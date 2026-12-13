@@ -123,7 +123,7 @@ Each reason, with why it exists:
   not in it and its `0` was being read as though it were.
 * **`line-past-end`** -- the line, or the end of the range, is past the last
   line of the file. Asked of every citation whose path is a file, anchored or
-  not, and **red**: `bin/sd_skill.py:217` into an 89-line file passed every
+  not, and **red**: `lib/sd_pack/sd_skill.py:217` into an 89-line file passed every
   gate for a week because the three "not a claim about a symbol" buckets each
   returned before anything opened the target (sd:811). An insertion cannot
   reach it, since a file only grows. A deletion can: shortening a cited code
@@ -250,7 +250,7 @@ is the claim: no symbol stands beside them to check one against.
 **sd:525: the symbol is authoritative and a line into code is not.** Every
 insertion above a cited line used to turn this gate red for a lane that was
 not editing documentation, and the gate had begun deciding where code went:
-`bin/sd_lib.py` grew two sections appended at the end of the file with comments
+`lib/sd_pack/sd_lib.py` grew two sections appended at the end of the file with comments
 saying why, and a docstring was held to one line to keep a count fixed. The
 owner's ruling was to remove the incentive rather than tolerate it.
 
@@ -613,7 +613,7 @@ def within_file(target: pathlib.Path, start: int, end: int,
     """Does this file have the lines `start`-`end` a citation claims it has?
 
     The one question no gate asked of an unanchored citation, which is why
-    `bin/sd_skill.py:217` into an 89-line file passed every gate (sd:811).
+    `lib/sd_pack/sd_skill.py:217` into an 89-line file passed every gate (sd:811).
     It is asked of the *larger* of the two lines, so `a-b` is caught when
     `b` is past the end even though `a` is not, and so is `b-a` written
     backwards. Files start at line 1, so `:0` is past the end as well.
@@ -955,7 +955,7 @@ def classify(docs: list[pathlib.Path] | None = None) -> list[Citation]:
             # anchor-not-a-symbol -- never opened their target, so a citation
             # in prose could name any line at all and land in one of them
             # counted as "not a claim about a symbol" rather than as wrong.
-            # `bin/sd_skill.py:217` into an 89-line file spent a week there.
+            # `lib/sd_pack/sd_skill.py:217` into an 89-line file spent a week there.
             # The question is asked of the file, not of the anchor, so the
             # answer does not depend on how the prose around it is shaped.
             # Nor on a marker: `[absent: ...]` claims the file is gone, and a
@@ -2480,7 +2480,7 @@ class ACitationPastTheEndOfItsFile(unittest.TestCase):
     about a symbol", and each of them returned before anything opened the
     cited file -- so a citation in prose could name any line at all, including
     one the file does not have, and be counted as classified.
-    `bin/sd_skill.py:217` into an 89-line file passed `make check` green.
+    `lib/sd_pack/sd_skill.py:217` into an 89-line file passed `make check` green.
 
     The census said so and nobody could read it: `line-into-code 0 0 0` looks
     like "no citations into code" and means "no *symbol-anchored* ones". The
@@ -2654,7 +2654,7 @@ class ACitationPastTheEndOfItsFile(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             doc = pathlib.Path(tmp) / "doc.md"
-            doc.write_text("`frontmatter` (`bin/sd_skill.py:217`)\n",
+            doc.write_text("`frontmatter` (`lib/sd_pack/sd_skill.py:217`)\n",
                            encoding="utf-8")
             self.assertEqual([row.reason for row in classify([doc])],
                              ["line-past-end"])
@@ -2771,14 +2771,10 @@ class TheHistoricalNumbersInThisModule(unittest.TestCase):
     def test_they_are_stale_against_the_tree_which_is_the_whole_point(self) -> None:
         """The control. Green here would mean the ruling is about nothing."""
 
-        self.assertNotIn(
-            "status_filter",
-            numbered_lines((REPO_ROOT / "bin" / "sd").read_text(
-                encoding="utf-8", errors="replace"))[1377])
-        self.assertNotIn(
-            "def frontmatter",
-            numbered_lines((REPO_ROOT / "bin" / "sd").read_text(
-                encoding="utf-8", errors="replace"))[1230])
+        # `bin/sd` is a 20-line executable since sd:11310: a cited line past its end holds nothing.
+        sd = numbered_lines((REPO_ROOT / "bin" / "sd").read_text(encoding="utf-8", errors="replace"))
+        self.assertNotIn("status_filter", sd[1377] if len(sd) > 1377 else "")
+        self.assertNotIn("def frontmatter", sd[1230] if len(sd) > 1230 else "")
         # The third record, which the two above do not reach. The claim it
         # carries is that those lines are "a docstring that does not happen to
         # repeat the key name"; they are a `#:` comment block today, so the
@@ -2967,7 +2963,7 @@ SKILLS_DIR = "skills"
 #: predecessor's test and is wrong the moment it leaves one skill. Run broadly
 #: it flags `.github/sd-review.json`, `.github/workflows/sd-review-route.yml`
 #: and `.github/sd-status.json` -- per-repository configuration that the
-#: *reader's* checkout is supposed to carry, which `bin/sd_setup_github.py`
+#: *reader's* checkout is supposed to carry, which `lib/sd_pack/sd_setup_github.py`
 #: writes there. Those are correct unqualified, and rewriting them to name the
 #: pack would be the worse bug.
 #:
@@ -3391,7 +3387,7 @@ class ForeignCheckoutCitationTests(unittest.TestCase):
         * `references/x.md` ships beside the installed skill.
         * `.github/sd-review.json`, `.github/workflows/sd-review-route.yml`
           and `.github/sd-status.json` are per-repository configuration
-          written into the reader's checkout by `bin/sd_setup_github.py`; the
+          written into the reader's checkout by `lib/sd_pack/sd_setup_github.py`; the
           reader's copy is the one that governs. A draft of this class that
           flagged every path resolving in this checkout reported all of them.
           The fixture carries all three (sd:999, review-836): one left out is

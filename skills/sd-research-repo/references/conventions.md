@@ -87,7 +87,7 @@ The parser ignores examples inside triple-backtick fences.
 
 `review` prints each accepted override, its reason, and the count of suppressed drift findings.
 The opening declaration follows the same rules as section declarations.
-The parser and filtering logic live in `source:bin/sd_research_review.py::declared_overrides` and `source:bin/sd_research_review.py::apply_overrides`.
+The parser and filtering logic live in `source:lib/sd_pack/sd_research_review.py::declared_overrides` and `source:lib/sd_pack/sd_research_review.py::apply_overrides`.
 
 A repo with no `CLAUDE.md` at all, and a pack install whose `skills/` is missing
 from beside its `bin/`, both fail the review rather than passing quietly: a gate
@@ -445,7 +445,7 @@ sd-research-kit review
 ```
 
 Under *The second reader* it prints the pass for both cases, and the fallback.
-`CHECKLIST` in `bin/sd_research_review.py` owns that text. Do not copy it into
+`CHECKLIST` in `lib/sd_pack/sd_research_review.py` owns that text. Do not copy it into
 a repository guide, and do not name a provider there either: the registry
 chooses.
 
@@ -514,7 +514,7 @@ reads that file and never writes it, so the repo keeps owning its own output.
 
 The Documents tab serves under `default-src 'none'; style-src 'unsafe-inline';
 img-src data:; font-src data:`. The renderer already meets it — fonts are
-embedded as data: URIs by `bin/sd_research_fonts.py`, styles are inline, and
+embedded as data: URIs by `lib/sd_pack/sd_research_fonts.py`, styles are inline, and
 the one script, the foundation's theme control, degrades to the reader's OS
 scheme where it is blocked. Do not add a `<link>`, another `<script>` or a
 remote image to a rendered page: it will not load, and the page will render

@@ -2,7 +2,7 @@
 """Provision the local gate's own virtualenv (sd:1918, sd:3280).
 
 `sd-ship merge` runs `sd-check` for a `repo.ci = local` repository in a fresh
-detached worktree and exports `SD_LOCAL_GATE=1` (`bin/sd_local_gate.py`). In
+detached worktree and exports `SD_LOCAL_GATE=1` (`lib/sd_pack/sd_local_gate.py`). In
 that mode the Makefile never borrows the main checkout's `.venv`: a borrowed
 environment is the operator's state, and its requirements are whatever
 `make setup` last installed, not the commit under test's. So `make check`

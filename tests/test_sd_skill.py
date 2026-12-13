@@ -26,7 +26,10 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 
 def load(name: str):
     """Import a `bin/` module by path -- `bin/` is not a package."""
-    spec = importlib.util.spec_from_file_location(name, REPO_ROOT / "bin" / f"{name}.py")
+    # `bin/` keeps the installer; the helper modules moved to `lib/sd_pack/` (sd:11310).
+    path = next(path for path in (REPO_ROOT / "bin" / f"{name}.py", REPO_ROOT / "lib" / "sd_pack" / f"{name}.py")
+                if path.is_file())
+    spec = importlib.util.spec_from_file_location(name, path)
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
@@ -395,7 +398,7 @@ class TheLibraryDoor(unittest.TestCase):
         connection, reason = sd_install.open_library(self.context())
         self.assertIsNone(connection)
         self.assertIn("no database at", reason)
-        self.assertIn("bin/sd-db init", reason)
+        self.assertIn("bin/sd db init", reason)
 
 
 if __name__ == "__main__":

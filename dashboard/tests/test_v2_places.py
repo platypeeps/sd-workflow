@@ -64,7 +64,7 @@ def brief(case, stem, repo):
 def report(case, job, run, attention=False):
     return reporting.ingest(case.connection, job=job, run_id=run, started="2026-09-05T08:00:00Z",
                             ended="2026-09-05T08:01:00Z", exit_code=1 if attention else 0, text="ran\n",
-                            source_path="sd-db scan", attention=attention,
+                            source_path="sd db scan", attention=attention,
                             attention_basis="job exited 1" if attention else "")["item"]["id"]
 
 

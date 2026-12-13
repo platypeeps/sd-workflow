@@ -405,8 +405,8 @@ class FoundationPage(unittest.TestCase):
     def pack(self, body: str) -> Path:
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        (Path(tmp.name) / "bin").mkdir()
-        (Path(tmp.name) / "bin" / "sd_research_tokens.py").write_text(body)
+        (Path(tmp.name) / "lib" / "sd_pack").mkdir(parents=True)
+        (Path(tmp.name) / "lib" / "sd_pack" / "sd_research_tokens.py").write_text(body)
         return Path(tmp.name)
 
     def page(self, theme_js: str = THEME_JS) -> str:

@@ -97,9 +97,9 @@ def seed(case):
                                      attention=True, attention_basis="job exited 7")["item"]["id"]
     ids["clean"] = reporting.ingest(case.connection, job="weekly-scan", run_id="r2", started="2026-09-06T13:00:00Z",
                                     ended="2026-09-06T13:01:00Z", exit_code=0, text="x" * 2000,
-                                    source_path="sd-db scan")["item"]["id"]
+                                    source_path="sd db scan")["item"]["id"]
     done = reporting.ingest(case.connection, job="weekly-scan", run_id="r0", started="2026-09-05T13:00:00Z",
-                            ended="2026-09-05T13:01:00Z", exit_code=0, text="old", source_path="sd-db scan")
+                            ended="2026-09-05T13:01:00Z", exit_code=0, text="old", source_path="sd db scan")
     ids["done"] = done["item"]["id"]
     # `ingest` stamps the real clock; backdate each report to its run, as the store would hold it (seeding, not a writer).
     for key, at in (("failed", "2026-09-08T08:16:00+00:00"), ("clean", "2026-09-06T13:01:00+00:00"), ("done", "2026-09-05T13:01:00+00:00")):
@@ -157,7 +157,7 @@ class TheDocument(ScreenCase):
         # sd:10432: 200 newer quiet reports pushed the open one out of the list, its badge and its filter.
         for n in range(200):
             reporting.ingest(self.connection, job=f"quiet-{n}", run_id="q", started="2026-09-09T00:00:00Z",
-                             ended="2026-09-09T00:01:00Z", exit_code=0, text="fine", source_path="sd-db scan",
+                             ended="2026-09-09T00:01:00Z", exit_code=0, text="fine", source_path="sd db scan",
                              attention=False)
         doc = self.doc()
         ids = [r["id"] for r in doc["reports"]]
@@ -1039,7 +1039,7 @@ R.p = ['job:weekly-scan', 'job:nightly-sync'].map(id => [C.get(id).failed, !!c.p
     def late(self):
         """A weekly-scan report at 02:00 UTC on 9 September: 20:00 on 8 September in the cadence's zone."""
         n = reporting.ingest(self.connection, job="weekly-scan", run_id="r9", started="2026-09-09T01:59:00Z",
-                             ended="2026-09-09T02:00:00Z", exit_code=0, text="late", source_path="sd-db scan")["item"]["id"]
+                             ended="2026-09-09T02:00:00Z", exit_code=0, text="late", source_path="sd db scan")["item"]["id"]
         self.connection.execute("UPDATE item SET created_at = ? WHERE id = ?", ("2026-09-09T02:00:00+00:00", n))
         self.connection.commit()
         return n

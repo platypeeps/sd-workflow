@@ -1,6 +1,6 @@
 """The README's one-machine quick start runs as written (sd:11286).
 
-No page said to run `sd-db init`, so a newcomer's first `sd task add` failed.
+No page said to run `sd db init`, so a newcomer's first `sd task add` failed.
 This test reads the quick start's command block out of `README.md` and runs it
 in a fresh `HOME`, so the page cannot name a step the pack does not take.
 The one substitution is the clone: the test links this checkout instead of
@@ -107,11 +107,8 @@ class QuickStartTests(unittest.TestCase):
 def ship_parser():
     if str(ROOT / "bin") not in sys.path:
         sys.path.insert(0, str(ROOT / "bin"))
-    loader = importlib.machinery.SourceFileLoader("sd_ship_quick_start", str(ROOT / "bin" / "sd-ship"))
-    spec = importlib.util.spec_from_loader(loader.name, loader)
-    assert spec is not None
-    module = importlib.util.module_from_spec(spec)
-    loader.exec_module(module)
+        sys.path.insert(1, str(ROOT / "lib" / "sd_pack"))
+    module = importlib.import_module("sd_ship_cli")  # the verbs, split from bin/sd-ship (sd:11310)
     return module.parser()
 
 
@@ -263,7 +260,7 @@ class ShipRunTests(unittest.TestCase):
         self.assertEqual([command.split()[1] for command in commands], ["prepare", "merge"])
         # Setup alone publishes nothing: prepare refuses until the operator's own step wrote the patterns.
         patterns = self.home / ".config/system/privacy-patterns"
-        self.assertFalse(patterns.exists(), "`sd-db init` writes no pattern file")
+        self.assertFalse(patterns.exists(), "`sd db init` writes no pattern file")
         with self.assertRaises(self.fixture.ship.Refusal) as refused:
             self.run_documented(commands[0])
         self.assertEqual(refused.exception.workflow["blocker"]["code"], "docs_lint_failed")

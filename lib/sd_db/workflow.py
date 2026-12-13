@@ -400,7 +400,7 @@ def item_urgent(item: Any) -> bool:
     return isinstance(fields, dict) and fields.get(URGENT) is True
 
 #: The item kinds a person may set by hand: the four the pack's `sd task add`
-#: files (`ADD_KINDS`, `bin/sd_work.py`), for the reason that list gives. Each
+#: files (`ADD_KINDS`, `lib/sd_pack/sd_work.py`), for the reason that list gives. Each
 #: other kind in `item.kind`'s CHECK has a producer -- `report` the job that
 #: ran -- or is `idea`, which `writing.list_pieces` reads as a draft article
 #: only when it carries a `piece` (pack sd:7064). A hand edit that made one would be a second way to
@@ -1754,10 +1754,29 @@ def add_item_note(
         raise WorkflowError(f"note kind must be one of {', '.join(NOTE_KINDS)}")
     with transaction(connection):
         _checked_state(connection, item, expected_revision)
+        if kind == "decision":
+            _whole_cap_ruling(connection, body)
         note = add_note(connection, item, kind, body, session=session or who, harness_session=harness_session)
         state = item_state(connection, item)
         state["note"] = next(row for row in state["notes"] if row["id"] == note)
         return state
+
+
+def _whole_cap_ruling(connection: sqlite3.Connection, body: str) -> None:
+    """Refuse an answer to a build's round-cap question that leaves a blocker unruled (round 2 of pack
+    sd:13825), before the CLI or Decisions resolves the question: it stays open, and the refusal names the
+    blockers. Its ruling round carries out a whole ruling, so no blocker goes back to the lead as an `ask`."""
+    from . import needs_sweep  # noqa: PLC0415 - needs_sweep imports this module
+    ruled = needs_sweep.RULING.match(body)
+    if ruled is None:
+        return
+    asked = connection.execute("SELECT body FROM note WHERE id = ? AND kind = 'question'",
+                               (int(ruled[1]),)).fetchone()
+    missing = needs_sweep.cap_unruled(asked["body"] or "", body) if asked else []
+    if missing:
+        raise WorkflowError(f"note #{ruled[1]} is a build's round-cap question: rule every blocker FIX, FILE or "
+                            f"REJECT by number (`FIX 1; REJECT 2, <reason>`); this leaves blocker(s) "
+                            f"{', '.join(map(str, missing))} unruled")
 
 
 def resolve_item_note(

@@ -18,8 +18,10 @@ from unittest import mock
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "bin"))
+sys.path.insert(1, str(REPO_ROOT / "lib" / "sd_pack"))
 
 import sd_lane  # noqa: E402
+from sd_db.testing.family import patch_family  # noqa: E402
 
 REPOSITORY = "example/pack"
 NOW = calendar.timegm(time.strptime("2026-09-10T12:00:00", "%Y-%m-%dT%H:%M:%S"))
@@ -399,8 +401,8 @@ class TheQuestion(Times):
 
     def test_a_hub_that_does_not_answer_is_named_and_stops_nothing(self):
         refused = sd_lane.LaneError("The hub database did not answer", code=sd_lane.HUB_UNAVAILABLE)
-        with mock.patch.object(sd_lane, "queue_for", return_value=mock.Mock(repository=REPOSITORY)), \
-                mock.patch.object(sd_lane, "on_hub", side_effect=refused):
+        with patch_family(sd_lane, "queue_for", return_value=mock.Mock(repository=REPOSITORY)), \
+                patch_family(sd_lane, "on_hub", side_effect=refused):
             asked = sd_lane.ask_wait(pathlib.Path("/repos/pack"), "/repos/pack", {})
         self.assertEqual(asked, {"path": "/repos/pack", "wait_question": None,
                                  "error": "The hub database did not answer"})
@@ -487,8 +489,8 @@ class TheFlakes(TheQuestion):
 
     def test_a_hub_that_does_not_answer_is_named_and_stops_nothing(self):
         refused = sd_lane.LaneError("The hub database did not answer", code=sd_lane.HUB_UNAVAILABLE)
-        with mock.patch.object(sd_lane, "queue_for", return_value=mock.Mock(repository=REPOSITORY)), \
-                mock.patch.object(sd_lane, "on_hub", side_effect=refused):
+        with patch_family(sd_lane, "queue_for", return_value=mock.Mock(repository=REPOSITORY)), \
+                patch_family(sd_lane, "on_hub", side_effect=refused):
             filed = sd_lane.file_flakes(pathlib.Path("/repos/pack"), "/repos/pack", {})
         self.assertEqual(filed, {"path": "/repos/pack", "flakes": None, "error": "The hub database did not answer"})
 

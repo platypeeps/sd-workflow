@@ -29,7 +29,7 @@ adds no collector:
   left out of Health's views and lamps (sd:11202); its Dependabot view
   (`dependabot_document`) holds the Dependabot alerts, once.
 - Credentials (sd:2203): the latest `credentials:nightly` heartbeat that
-  `sd-db credentials` writes each night: presence, validity and expiry,
+  `sd db credentials` writes each night: presence, validity and expiry,
   never a value. Expiry is judged against the request's time.
 - Services (sd:3707): `sd_db.services.inventory`, what `sd services list`
   and Operations > Services read, cut to the long-running user LaunchAgents.
@@ -91,7 +91,7 @@ __all__ = ["AREAS", "VIEWS", "document", "part", "summary"]
 AREAS = (
     ("disk", "Disk", "df -kPl · du -k -d 1 per dashboard.disk_storage folder · git worktree list per registered repo",
      ("build output sizes (its presence is read, not its size)", "build output in worktrees not yet merged")),
-    ("cred", "Credentials", "sd-db credentials (nightly) → state heartbeat credentials:nightly", ()),
+    ("cred", "Credentials", "sd db credentials (nightly) → state heartbeat credentials:nightly", ()),
     ("wt", "Worktrees", "the fleet's .git/worktrees registrations", ()),
     ("br", "Branches", "git for-each-ref --merged=origin/HEAD refs/heads per registered repo · "
      "git worktree list against the lane entries that merged", ()),
@@ -101,7 +101,7 @@ AREAS = (
     ("svc", "Services", "sd services list · launchctl print per user LaunchAgent · the dashboard's /health commit", ()),
     ("ctr", "Containers", "collect_ports · machine-setup.sh candidates service · docker ps", ()),
     ("doc", "Doctor", "machine-setup.sh doctor · its ok, WARN and FAIL lines", ()),
-    ("aws", "AWS", "sd-db credentials (nightly) → heartbeat credentials:nightly · aws ec2 describe-instances and "
+    ("aws", "AWS", "sd db credentials (nightly) → heartbeat credentials:nightly · aws ec2 describe-instances and "
      "cloudformation describe-stacks per SD_AWS_READ profile and region", ()),
     ("stat", "Service status", "agent-meter.py services (every 5 min) → state heartbeat service-status:<name> per "
      "dashboard.status_services line", ()),
@@ -327,9 +327,9 @@ def _protection_rows(found: list[dict]) -> tuple[list[dict], dict]:
         # An empty registry is not a protected fleet.
         rows.append({"id": "prot:none", "state": "unknown", "type": "check",
                      "what": "No repository registered: protection has nothing to read",
-                     "detail": "register one with sd-db repo add PATH, then run sd shadow sync",
+                     "detail": "register one with sd db repo add PATH, then run sd shadow sync",
                      "kind": "Branch protection", "facts": {"Registered": "0"},
-                     "cli": "sd-db repo add PATH && sd shadow sync"})
+                     "cli": "sd db repo add PATH && sd shadow sync"})
         return rows, {"counts": dict.fromkeys(ORDER, 0), "checks": [label for _, label in CHECKS], "columns": [],
                       "reasons": [], "at": None}
     order = sorted(rows, key=lambda row: (ORDER[row["status"]], -row["gaps"], row["name"]))
@@ -403,8 +403,8 @@ def _branch_rows(scan: dict) -> list[dict]:
         # An empty registry is not a fleet with nothing to delete.
         rows.append({"id": "br:none", "state": "unknown", "type": "check",
                      "what": "No repository registered: Branches has nothing to read",
-                     "detail": "register one with sd-db repo add PATH", "kind": "Branches",
-                     "facts": {"Registered": "0"}, "cli": "sd-db repo add PATH"})
+                     "detail": "register one with sd db repo add PATH", "kind": "Branches",
+                     "facts": {"Registered": "0"}, "cli": "sd db repo add PATH"})
     return rows
 
 
@@ -721,7 +721,7 @@ def _security_rows(found: list[dict], *, now: str) -> tuple[list[dict], dict]:
 EXPIRY_CAUTION, EXPIRY_WARNING = 30, 7
 #: A heartbeat older than this means the nightly job has stopped.
 CREDENTIALS_STALE_HOURS = 48
-CREDENTIALS_CLI = "sd-db credentials"
+CREDENTIALS_CLI = "sd db credentials"
 
 
 def read_credentials(connection: sqlite3.Connection) -> tuple[str, dict] | None:

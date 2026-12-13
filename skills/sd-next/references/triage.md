@@ -34,7 +34,7 @@ Budget: about 45 minutes. Follow `references/decide-ask-record.md` to decide, as
      Each write moves the revision: take `--if-revision` from the `revision:` line the last write printed.
      In a repository step 0 holds, set nothing ready until step 4's answers: auto-pickup takes a ready item without that hold.
      A build can finish it when it has a concrete acceptance check, a runnable kind (code or docs in a repository, not a chore or an outside party's step), no open question and no new spend,
-     and its repository runs on this machine's lanes, is not paused by the operator, and its `runner_merge` is not `manual` (`sd-db repo list`).
+     and its repository runs on this machine's lanes, is not paused by the operator, and its `runner_merge` is not `manual` (`sd db repo list`).
      One that lacks only the acceptance check: draft one from its title, its notes and the code it names, a falsifiable test a builder can write fail-first,
      record it with `sd task note N $'Check: <the check>\nReason: <reason>' --kind decision` as a routine ruling for the report's veto table, then set it ready.
      The note moves the item's revision: take `--if-revision` from the `revision:` line the note write prints, not the earlier read.
@@ -46,6 +46,7 @@ Budget: about 45 minutes. Follow `references/decide-ask-record.md` to decide, as
      Past round 3, or parked or blocked by the round cap, record fix, file or reject for each build or review blocker with `sd task note N "<fix, file or reject: reason>" --kind decision`,
      name the blockers' class in a note the retried builder reads with `sd task show N`, and ask in it for a class pass: every instance of that class, enumerated from the code.
      A note alone does not reach the next review: for each reject, ask in that note that the builder record it with `sd-ship adjudicate` at the reviewed head.
+     A build past round 3, counted over all its runs and lane passes, files a round-cap question and Retry refuses until it is answered: record the ruling as that question's answer, as `references/decide-ask-record.md` says.
      A lane blocker, found by the lane's prepare review, is yours to fix or reject: never file it or retry the build, as the next prepare finds it again.
      Reject it with `sd-ship adjudicate` at the head the lane reviewed, as `skills/sd-ship/references/adjudication.md` in the sd-workflow checkout says, then run `sd-ship lane retry N`:
      the lane reads that record, not a note, and refuses `unruled_blockers` until each blocker has one.

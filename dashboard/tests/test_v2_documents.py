@@ -1163,7 +1163,7 @@ class TheVideos(ScreenCase):
 
 
 class TheMovedRows(ScreenCase):
-    """pack sd:6262: a row `sd-db records documents` moved is in its own view and no other, whatever its content type."""
+    """pack sd:6262: a row `sd db records documents` moved is in its own view and no other, whatever its content type."""
 
     def test_a_moved_row_shows_only_in_its_own_view(self):
         ids = seed_learning(self.connection)

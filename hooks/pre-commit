@@ -135,7 +135,7 @@ def main_checkout(root: pathlib.Path) -> pathlib.Path | None:
     and the caller falls back to `python3`, which is the legible refusal this
     whole change exists to make. The `.git` name test stays for the bare
     clone, whose `worktrees/` entries hang off a directory with no checkout
-    beside it at all. `source:bin/sd_lib.py::main_worktree_root` guards the
+    beside it at all. `source:lib/sd_pack/sd_lib.py::main_worktree_root` guards the
     same call the same way and is the shape copied here; the hook cannot
     import it, because it must run under whatever interpreter git hands it.
     """

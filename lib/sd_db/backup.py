@@ -1049,7 +1049,7 @@ def passed(connection: sqlite3.Connection, snapshot: Snapshot) -> bool:
 
 
 def migration_backup(home: Path | str) -> Path | None:
-    """The snapshot that lets `sd-db migrate` run, or None when nothing is pending (sd:3507).
+    """The snapshot that lets `sd db migrate` run, or None when nothing is pending (sd:3507).
 
     The newest dated directory under `backup_root` must pass the checks
     retention and `restore_newest` make -- every file hashes to its manifest,
@@ -1103,7 +1103,7 @@ def migration_backup(home: Path | str) -> Path | None:
     return newest
 
 
-_MIGRATE_REMEDY = (f"run this pack's `bin/sd-db backup` first, or set {ROOT_VARIABLE} to the folder "
+_MIGRATE_REMEDY = (f"run this pack's `bin/sd db backup` first, or set {ROOT_VARIABLE} to the folder "
                    "that holds the backup")
 
 

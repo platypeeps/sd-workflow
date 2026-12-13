@@ -991,7 +991,7 @@ class AcknowledgementTests(unittest.TestCase):
         entries, problems = self.written(json.dumps({"accepted_gap": []}))
         self.assertEqual(entries, [])
         self.assertTrue(any("unknown key(s) accepted_gap" in problem for problem in problems))
-        # `sd-db repo declare` drops `$schema` before writing (sd:5109), so a row never carries it.
+        # `sd db repo declare` drops `$schema` before writing (sd:5109), so a row never carries it.
         self.assertTrue(any("known keys are accepted_gaps" in p for p in problems))
 
 
@@ -2220,15 +2220,19 @@ class ReadOnlyTests(StatusFixture):
         where a tool that writes its own directory would go unnoticed. So this
         one runs a copy of bin/ and watches the copy.
         """
-        tools = self.base / "tools"
+        tools = self.base / "pack" / "bin"
         shutil.copytree(BIN, tools, ignore=shutil.ignore_patterns("__pycache__"))
+        # And the helper modules it imports, beside bin/ since sd:11310.
+        helpers = self.base / "pack" / "lib" / "sd_pack"
+        shutil.copytree(BIN.parent / "lib" / "sd_pack", helpers, ignore=shutil.ignore_patterns("__pycache__"))
         self.with_github(pulls=[])
-        before = tree_digest(tools)
+        before = tree_digest(tools), tree_digest(helpers)
         for tool in ("sd-status", "sd-pr-state"):
             completed = self.run_tool(tools / tool)
             self.assertEqual(completed.returncode, 0, completed.stderr)
-        self.assertEqual(tree_digest(tools), before)
+        self.assertEqual((tree_digest(tools), tree_digest(helpers)), before)
         self.assertFalse((tools / "__pycache__").exists())
+        self.assertFalse((helpers / "__pycache__").exists())
 
 
 class InventoryFixture(StatusFixture):
@@ -3290,8 +3294,8 @@ class LowYieldProducerTests(InventoryFixture):
         """`_DISCLOSED_RE` stops at the `.`, so the suffix has to be restored.
 
         This is two of the six findings the literal test produced in this
-        repository: `skills/sd-handoff` writes `bin/sd_handoff_rows.py` and
-        `skills/sd-review` writes `bin/sd_setup_github.py`, both of which are
+        repository: `skills/sd-handoff` writes `lib/sd_pack/sd_handoff_rows.py` and
+        `skills/sd-review` writes `lib/sd_pack/sd_setup_github.py`, both of which are
         the true paths of files that are on disk.
         """
         self.disclose("Rows come from `bin/sd_rows.py`.")
@@ -3312,7 +3316,7 @@ class LowYieldProducerTests(InventoryFixture):
         """A hyphenated tool is not built by an underscored module beside it.
 
         The regression guard. An earlier revision of `_tool_candidates` also
-        tried `-` respelled `_`, on the theory that `bin/sd_suggest.py` builds
+        tried `-` respelled `_`, on the theory that `lib/sd_pack/sd_suggest.py` builds
         `bin/sd-suggest`. It does not: such a module is an implementation
         detail `bin/sd` imports, and the command is a `sd <verb>` subcommand.
         The transform therefore gave two identically-worded disclosures
@@ -5582,16 +5586,17 @@ class RulesetProtectionCase(unittest.TestCase):
         the setting, not a gap. A runner-merge read that cannot tell keeps the gap.
         """
         import sd_lane  # noqa: PLC0415
+        from sd_db.testing.family import patch_family  # noqa: PLC0415
 
         rules = self.gating_rules()
         rules[1]["parameters"]["required_approving_review_count"] = 0
-        with mock.patch.object(sd_lane, "default_runner_merge", return_value="auto"):
+        with patch_family(sd_lane, "default_runner_merge", return_value="auto"):
             result = self.section(rules)
         self.assertNotIn("reviews", [gap["id"] for gap in result["gaps"]])
         self.assertIn({"id": "reviews", "value": "0 approvals; repo.runner_merge is auto, the runner merges",
                        "flagged": False, "gap": ""}, result["merge_settings"])
         for answer in ({"return_value": "manual"}, {"side_effect": sd_lane.LaneError("the hub is down")}):
-            with mock.patch.object(sd_lane, "default_runner_merge", **answer):
+            with patch_family(sd_lane, "default_runner_merge", **answer):
                 result = self.section(rules)
             self.assertIn("reviews", [gap["id"] for gap in result["gaps"]], answer)
 

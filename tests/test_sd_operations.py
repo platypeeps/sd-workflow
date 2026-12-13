@@ -22,7 +22,7 @@ import sd_db
 from tests.clean_env import clean_environment
 
 ROOT = Path(__file__).resolve().parents[1]
-with patch.object(sys, "path", [str(ROOT / "bin"), *sys.path]):
+with patch.object(sys, "path", [str(ROOT / "bin"), str(ROOT / "lib" / "sd_pack"), *sys.path]):
     cli = importlib.import_module("sd_operations")
 #: The wrapper itself, before a test patches it: a tick's outage must pass through it (pack sd:9541).
 CONNECT = cli.sd_handoff_rows.connect
@@ -85,6 +85,15 @@ class OperationsCLI(unittest.TestCase):
         self.assertEqual((code, json.loads(output)), (0, []))
         self.connect.assert_called_once_with(sd_db, write=False)
         self.connection.close.assert_called_once()
+
+    def test_builds_list_names_a_members_bundle_lead(self):
+        """sd:13775: a bundle of four listed as four `running` lines read as four builders; a member names its lead."""
+        self.service.inventory.return_value = {"jobs": [], "builds": [
+            {"id": 8, "status": "running", "role": "author", "title": "Lead", "parent": None},
+            {"id": 9, "status": "running", "role": "author", "title": "Member", "parent": 8}]}
+        code, output = self.call("builds", "list")
+        self.assertEqual((code, output.splitlines()),
+                         (0, ["#8  running  author  Lead", "#9  running  author  in #8  Member"]))
 
     def test_explicit_revision_is_preserved_for_backend_stale_check(self):
         self.service.retry_job.side_effect = sd_db.SdDbError("state changed")
@@ -1166,11 +1175,12 @@ class OperationsCLI(unittest.TestCase):
         """pack sd:10001: a value that moved after the read is SettingStale, exit 1, and no row."""
         build = importlib.import_module("sd_db.build")  # the module the CLI imports: setUp resets sys.modules
         from sd_db.database import connect
+        from sd_db.testing.family import patch_family
         database = self.pickup_database()
         stale = {"on": True, "value": "on", "since": None}
         kick = Mock()
         with patch.object(cli, "kickstart_dispatch", kick, create=True), \
-                patch.object(build, "pickup_state", side_effect=[stale]), redirect_stderr(io.StringIO()) as error:
+                patch_family(build, "pickup_state", side_effect=[stale]), redirect_stderr(io.StringIO()) as error:
             code, _ = self.call("builds", "pickup", "off")
         self.assertEqual(code, 1)
         self.assertIn("changed since", error.getvalue())
@@ -1192,6 +1202,23 @@ class OperationsCLI(unittest.TestCase):
                     self.parser.parse_args(arguments)
                 self.assertEqual(error.exception.code, 2)
         self.connect.assert_not_called()
+
+
+class DropLoadsItsHelper(unittest.TestCase):
+    def test_drop_loads_sd_bundle_drop_for_a_caller_without_the_helpers_on_its_path(self):
+        """sd:11310: `builds build --drop` loads sd_bundle_drop by name from the folder beside sd_operations,
+        now lib/sd_pack, so a caller with neither bin/ nor lib/sd_pack on its path (the dashboard) still finds it."""
+        reached = RuntimeError("past the import")
+        args = argparse.Namespace(drop=True, items=[1], finding=None, expected_branch=None)
+        bare = [p for p in sys.path if Path(p).resolve() not in (ROOT / "bin", ROOT / "lib" / "sd_pack")]
+        with patch.object(sys, "path", bare), patch.dict(sys.modules), \
+                patch.object(cli.sd_handoff_rows, "library", lambda: sd_db), \
+                patch.object(cli.sd_handoff_rows, "connect", Mock(side_effect=reached)):
+            sys.modules.pop("sd_bundle_drop", None)
+            with self.assertRaises(RuntimeError) as raised:
+                cli.queue_builds(args)
+            self.assertIs(raised.exception, reached)
+            self.assertIn("sd_bundle_drop", sys.modules)
 
 
 if __name__ == "__main__":

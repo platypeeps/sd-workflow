@@ -15,6 +15,8 @@ import types
 import unittest
 from unittest.mock import patch
 
+from sd_db.testing.family import patch_family  # noqa: E402
+
 from tests import test_sd_ship as fixture
 from tests.row_seed import seed_declaration
 
@@ -144,7 +146,7 @@ class SharedCompatibilityTests(unittest.TestCase):
     def test_shared_constructor_never_resolves_item_or_publication_client(self):
         from sd_db import ship as store
         with (patch.object(store, "identity", side_effect=AssertionError("item lookup")),
-              patch.object(ship, "GitHub", side_effect=AssertionError("publication client"))):
+              patch_family(ship, "GitHub", side_effect=AssertionError("publication client"))):
             operation = SharedReview(pathlib.Path("/fixture"), None, pathlib.Path("/fixture/db"), object(),
                                      store=store, repository="owner/repo", branch="feature", head="a" * 40,
                                      key="explicit-key", revision=None, state={}, identity=ItemIdentity(7),
@@ -208,21 +210,21 @@ class SharedBindingTests(unittest.TestCase):
     def test_each_verdict_member_mutation_refuses_stale_review(self):
         self.assertEqual(self.operation.review_inputs(self.head), self.report)
         for name in bindings.VERDICT_FILES:
-            with self.subTest(name=name), self.edited(bindings.BIN / name):
+            with self.subTest(name=name), self.edited(bindings.tool_path(name)):
                 with self.assertRaisesRegex(ship.Refusal, f"tools or repository policy changed after review: {name} \\(verdict\\)"):
                     self.operation.review_inputs(self.head)
 
     def test_a_comment_on_a_verdict_member_keeps_the_review(self):
         """sd:1834. The reviewer was asked the same thing; a comment cannot change a verdict."""
         for name in bindings.VERDICT_FILES:
-            with self.subTest(name=name), self.edited(bindings.BIN / name, b"\n# a comment moves no verdict\n"):
+            with self.subTest(name=name), self.edited(bindings.tool_path(name), b"\n# a comment moves no verdict\n"):
                 self.assertEqual(self.operation.review_inputs(self.head), self.report)
 
     def test_each_gate_and_check_member_mutation_keeps_the_review(self):
         """sd:1834. Gate code runs live on every prepare and merge, and the merge
         gate runs the check again; binding them spent a pass for no evidence."""
         for name in bindings.GATE_FILES + bindings.CHECK_FILES:
-            with self.subTest(name=name), self.edited(bindings.BIN / name):
+            with self.subTest(name=name), self.edited(bindings.tool_path(name)):
                 self.assertEqual(self.operation.review_inputs(self.head), self.report)
 
     def test_a_moved_binding_names_what_moved_and_marks_what_does_not_bind(self):
@@ -269,7 +271,7 @@ class SharedBindingTests(unittest.TestCase):
         # Isolate the adjudicator manifest from the earlier review-binding check.
         self.operation.review_inputs = types.MethodType(lambda operation, head: self.report, self.operation)
         original = pathlib.Path.read_bytes
-        targets = [bindings.BIN / name for name in bindings.VERDICT_FILES]
+        targets = [bindings.tool_path(name) for name in bindings.VERDICT_FILES]
         targets += [bindings.BIN.parent / name for name in bindings.ADJUDICATOR_POLICY_FILES]
         targets.append(pathlib.Path(self.operation.store.__file__))
         for target in targets:
@@ -278,10 +280,10 @@ class SharedBindingTests(unittest.TestCase):
                     dispositions.validate(self.operation, self.head, proposal)
         # sd:1834. Tool files bind by class; the library and policy above stay byte-exact.
         for name in bindings.GATE_FILES + bindings.CHECK_FILES:
-            with self.subTest(gate=name), self.edited(bindings.BIN / name):
+            with self.subTest(gate=name), self.edited(bindings.tool_path(name)):
                 self.assertEqual(dispositions.validate(self.operation, self.head, proposal), dispositions.digest(proposal))
         for name in bindings.VERDICT_FILES:
-            with self.subTest(comment=name), self.edited(bindings.BIN / name, b"\n# a comment moves no verdict\n"):
+            with self.subTest(comment=name), self.edited(bindings.tool_path(name), b"\n# a comment moves no verdict\n"):
                 self.assertEqual(dispositions.validate(self.operation, self.head, proposal), dispositions.digest(proposal))
 
     def replaying(self, answer: str, exit_code: int = 0) -> list[list[str]]:
@@ -303,7 +305,7 @@ class SharedBindingTests(unittest.TestCase):
         """sd:1397, option E. A pack landing that leaves the reviewers' question unchanged spends no pass."""
         self.operation.state["passes"][-1]["review_request"] = {"sha256": "asked", "verify": None, "resume": None}
         calls = self.replaying("asked")
-        with self.edited(bindings.BIN / "sd_route.py"):
+        with self.edited(bindings.tool_path("sd_route.py")):
             self.assertEqual(self.operation.review_inputs(self.head), self.report)
             self.assertEqual(self.operation.state["binding"], ship.binding(self.root))
             self.assertEqual(self.operation.review_inputs(self.head), self.report)
@@ -323,7 +325,7 @@ class SharedBindingTests(unittest.TestCase):
             self.operation.state["passes"][-1]["review_request"] = {"sha256": "asked", "verify": None, "resume": None,
                                                                     "rebutted_through": through}
             calls = self.replaying("asked")
-            with self.subTest(through=through), self.edited(bindings.BIN / "sd_route.py"):
+            with self.subTest(through=through), self.edited(bindings.tool_path("sd_route.py")):
                 self.operation.review_inputs(self.head)
             argv = calls[0]
             found = argv[argv.index("--rebutted-through"):argv.index("--rebutted-through") + 2] \
@@ -334,7 +336,7 @@ class SharedBindingTests(unittest.TestCase):
         self.operation.state["passes"][-1]["review_request"] = {"sha256": "asked", "verify": None, "resume": None}
         for answer, exit_code in (("asked differently", 0), ("asked", 1)):
             calls = self.replaying(answer, exit_code)
-            with self.subTest(answer=answer, exit_code=exit_code), self.edited(bindings.BIN / "sd_route.py"):
+            with self.subTest(answer=answer, exit_code=exit_code), self.edited(bindings.tool_path("sd_route.py")):
                 with self.assertRaisesRegex(ship.Refusal, "changed after review: sd_route.py \\(verdict\\)$"):
                     self.operation.review_inputs(self.head)
                 self.assertEqual(len(calls), 1)
@@ -348,7 +350,7 @@ class SharedBindingTests(unittest.TestCase):
         for name in ("sd-review", "sd_opencode.py", "sd_registry.py"):
             self.operation.state.update(stored)
             calls = self.replaying("asked")
-            with self.subTest(name=name), self.edited(bindings.BIN / name):
+            with self.subTest(name=name), self.edited(bindings.tool_path(name)):
                 with self.assertRaisesRegex(ship.Refusal, f"changed after review: {name} \\(verdict\\)$"):
                     self.operation.review_inputs(self.head)
             self.assertEqual(calls, [], name)
@@ -372,7 +374,7 @@ class SharedBindingTests(unittest.TestCase):
         self.operation.state["passes"] = [{"head": "b" * 40, "report": first, "exit_code": 1}, verified]
         stored = {name: self.operation.state[name] for name in ("binding", "binding_manifest")}
         calls = self.replaying("asked")
-        with self.edited(bindings.BIN / "sd_route.py"):
+        with self.edited(bindings.tool_path("sd_route.py")):
             self.assertFalse(self.operation.binding_moved())
         argv = calls[0]
         self.assertEqual(argv[argv.index("--base") + 1], "b" * 40)
@@ -383,13 +385,13 @@ class SharedBindingTests(unittest.TestCase):
         self.operation.state.update(stored)
         del self.operation._binding_moved
         calls.clear()
-        with self.edited(bindings.BIN / "sd_route.py"):
+        with self.edited(bindings.tool_path("sd_route.py")):
             self.assertTrue(self.operation.binding_moved())
         self.assertEqual(calls, [])
 
     def retired(self, kind: str):
         """sd:3272. The item was reviewed while `sd_retired.py` was a `kind` member; the file is now gone."""
-        name, target = "sd_retired.py", bindings.BIN / "sd_retired.py"
+        name, target = "sd_retired.py", bindings.tool_path("sd_retired.py")
         original, present = pathlib.Path.read_bytes, [True]
 
         def read(path):
@@ -428,7 +430,7 @@ class SharedBindingTests(unittest.TestCase):
         full = ship.binding(self.root)
         adjudicator = bindings.adjudicator_binding(self.operation.store.__file__)
         for name in bindings.REVIEW_TOOL_FILES:
-            target = bindings.BIN / name
+            target = bindings.tool_path(name)
 
             def missing(path, target=target):
                 if path == target:
@@ -447,7 +449,7 @@ class SharedBindingTests(unittest.TestCase):
         """A failed read is no answer: only a missing file reads `absent`."""
         original = pathlib.Path.read_bytes
         for name in bindings.REVIEW_TOOL_FILES:
-            target = bindings.BIN / name
+            target = bindings.tool_path(name)
 
             def unreadable(path, target=target):
                 if path == target:
@@ -785,7 +787,7 @@ class ToolChangesKeepReviewTests(unittest.TestCase):
         self.operation.runtime = dataclasses.replace(
             self.operation.runtime, process=lambda *a, **k: self.fail("no replay is asked"))
         for name in ("sd-review", "sd_route.py", "sd_registry.py"):
-            with self.subTest(name=name), self.edited(bindings.BIN / name):
+            with self.subTest(name=name), self.edited(bindings.tool_path(name)):
                 self.assertEqual(self.operation.review_inputs(self.head), self.report)
                 self.assertEqual(self.operation.state["binding"], ship.binding(self.root))
         kept = self.operation.state["review_binding_kept"]

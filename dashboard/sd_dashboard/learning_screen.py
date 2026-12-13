@@ -5,7 +5,7 @@ The page is `v2/documents.html`; it holds no rows. Each view reads one JSON docu
 the `sdw.learning` kind). Nothing here writes: a row's stage and kind stay as the store holds them.
 
 **Which rows.** A row moved to a view (`fields.document-type`, pack sd:6262) is in that view and no other, whatever
-its content type: `sd-db records documents` moves it, and it then leaves Tasks and Today. Of the rest, Books are the
+its content type: `sd db records documents` moves it, and it then leaves Tasks and Today. Of the rest, Books are the
 rows whose `content-type` is `book`, `article` or `course` (sd:10634: a course had no view). Videos are the rows whose
 `content-type` is `youtube` or `video`, and any learning row titled `YYYY-MM-DD - YouTube - <channel> - <title>`, the
 name the vault's video notes carry. Other learning rows are in neither.

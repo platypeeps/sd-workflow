@@ -92,7 +92,7 @@ HUB_WHY = "hub request: claim it, answer in a note, close it"
 def _hub_rows(connection: sqlite3.Connection, keep: set[str | None] | None) -> list[tuple[Any, str]]:
     """Each open hub request, with its `why`, when this machine holds the hub role (pack sd:7358).
 
-    The role is `sd-db fence`'s (`hub.machine_role`), asked only when a
+    The role is `sd db fence`'s (`hub.machine_role`), asked only when a
     request is open: `holder` and `off` (one machine, no hub named) list
     them, `elsewhere` (a satellite) lists none, and `unknown` lists them
     with the reason, as a failed read is no satellite.

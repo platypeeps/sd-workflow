@@ -25,6 +25,7 @@ from . import support
 
 REPO = Path(support.LIB).parent
 sys.path.insert(0, str(REPO / "bin"))
+sys.path.insert(1, str(REPO / "lib" / "sd_pack"))
 import sd_lib  # type: ignore[import-not-found]  # noqa: E402 - bin/ is not a package
 
 SD = REPO / "bin" / "sd"

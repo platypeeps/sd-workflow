@@ -26,6 +26,7 @@ from unittest import mock
 from sd_dashboard import fix_session, hoa_screen, server, v2, writing_screen
 from sd_dashboard.v2.pages import writing as writing_page
 from sd_db import upsert_repo, writes, writing
+from sd_db.testing.family import patch_family
 from test_run_actions import Run
 from test_v2_read import READ_SHELL
 from test_v2_registry import Registers
@@ -205,7 +206,7 @@ class TheDocument(Pieces):
         from sd_db import paths
 
         queue = Path(self.enterContext(tempfile.TemporaryDirectory())) / "pending-mirror-syncs"
-        self.enterContext(mock.patch.object(publishing.kit(), "QUEUE", queue))
+        self.enterContext(patch_family(publishing.kit(), "QUEUE", queue))
         url = "https://docs.google.com/document/d/example-doc/edit"
         fields = {"published": {f"{paths.key(str(self.root))}::2026-fixture-research": {"drive": url}}}
         self.connection.execute("UPDATE item SET fields = ?, stage = 'review' WHERE id = ?",
@@ -510,7 +511,7 @@ class ThePage(Pieces):
         ids = self.seed()
         cookie = {"Cookie": self.cookie}
         queued = []
-        enqueue = self.enterContext(mock.patch.object(publishing.kit(), "enqueue_pieces",
+        enqueue = self.enterContext(patch_family(publishing.kit(), "enqueue_pieces",
                                                       side_effect=lambda connection, items: queued.append(items) or []))
         piece = next(p for p in json.loads(self.request("/api/writing", headers=cookie)[2])["pieces"] if p["id"] == ids["fixture"])
         self.assertEqual(self.post(f"/api/items/{piece['id']}/stage", {"revision": piece["revision"], "stage": "review"})[0], 200)

@@ -35,16 +35,16 @@ dashboard: it reads plugins once, at its start (sd:12087).
 
 `add` validates the whole manifest and appends the checkout to `plugins` in the
 machine config — `$XDG_CONFIG_HOME/sd-ai-command-pack/config.json`, else
-`~/.config/…` (`source:bin/sd_lib.py::machine_config_path`). Nothing else is
+`~/.config/…` (`source:lib/sd_pack/sd_lib.py::machine_config_path`). Nothing else is
 written, and nothing is copied.
 
 Two consequences worth knowing before you go looking for a re-register verb:
 
-- **`list` re-reads the manifest every time** (`source:bin/sd::describe`), so an
+- **`list` re-reads the manifest every time** (`source:lib/sd_pack/sd_main_plugin.py::describe`), so an
   edit to `sd-plugin.json` takes effect with no second command. A manifest that
   has gone bad since registration is reported as a row with an error, not
   dropped silently.
-- **A root already registered refuses** (`source:bin/sd::add`), as does a prefix
+- **A root already registered refuses** (`source:lib/sd_pack/sd_main_plugin.py::add`), as does a prefix
   another root holds. A root leaves with `sd plugin remove`, which keeps a
   setting the core reads and a prefix another root names. It deletes only
   the settings of the prefix the root registered with, as `add` recorded it
@@ -75,7 +75,7 @@ run — `sd config get <prefix>.<key>`.
 | `vendor` | no | upstream content this checkout carries a copy of, named and hashed | `validate_vendor` |
 | `workflow` | no | the kinds kept as rows, each ladder word mapped to a row status | `validate_workflow` |
 
-All validators are in `bin/sd`. An empty block is refused rather than treated as
+All validators are in `lib/sd_pack/sd_main_manifest.py`. An empty block is refused rather than treated as
 absent — `"kinds": {}` is a block somebody meant to fill.
 
 ### `kinds`
@@ -130,7 +130,7 @@ that read a setting are told to show that output rather than paraphrase it.
 wait for the first `set` to be discovered.
 
 Values are not in the manifest. They live in the machine config under
-`config.<prefix>` (`source:bin/sd::SETTINGS_KEY`), namespaced so a plugin cannot
+`config.<prefix>` (`source:lib/sd_pack/sd_main_plugin.py::SETTINGS_KEY`), namespaced so a plugin cannot
 shadow a root key, and are read back with `sd config get <prefix>.<key>`.
 
 **This is where a machine fact goes.** Anything carrying a home directory, a
@@ -149,7 +149,7 @@ logic and stays with the plugin.
 Each key is a declared kind, and the block needs a `store`. `status` is required and
 maps every word the kind's ladder can hold — `initial-status`, every
 `transitions` key and every target — to one of the row statuses in
-`ROW_STATUSES` (`source:bin/sd_lib.py::ROW_STATUSES`). A word the map misses and a mapped
+`ROW_STATUSES` (`source:lib/sd_pack/sd_lib.py::ROW_STATUSES`). A word the map misses and a mapped
 word the ladder cannot hold each refuse. `due-field` is optional and must be
 one of the kind's `fields`. A plugin without the block imports nothing.
 

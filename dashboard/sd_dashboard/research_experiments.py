@@ -154,12 +154,12 @@ def linked(connection, place: Path) -> tuple[dict | None, str]:
     except (OSError, ValueError, sqlite3.Error, SdDbError) as error:
         return None, f"not read: {error}"
     if held is None:
-        return None, f"{place} is not a registered repository (sd-db repo add)"
+        return None, f"{place} is not a registered repository (sd db repo add)"
     value = held.get(KIND)
     if value is None:
         return None, ""
     if not isinstance(value, dict) or not page_id(value.get("page")) or not source_id(value.get("data_source")):
-        return None, f"the {KIND} declaration does not read as a page and a data source; clear it with sd-db repo declare"
+        return None, f"the {KIND} declaration does not read as a page and a data source; clear it with sd db repo declare"
     return value, ""
 
 

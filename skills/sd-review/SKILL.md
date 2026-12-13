@@ -152,7 +152,7 @@ Neither these arguments nor protocol fixtures prove OS read confinement.
 
 ## Policy
 
-Read the repo row's review declaration (`sd-db repo declare PATH review`), or use the built-in policy when it has none.
+Read the repo row's review declaration (`sd db repo declare PATH review`), or use the built-in policy when it has none.
 A database that does not answer refuses; it never falls back to the default.
 Policy names paths, risk, and severity; it names no provider chain.
 The `never_skip` deny-list overrides docs-skip rules.

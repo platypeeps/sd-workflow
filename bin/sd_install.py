@@ -96,7 +96,8 @@ PULL_TIMEOUT = 120
 
 
 def sibling(name: str):
-    """A module out of this file's own `bin/`, which is not a package.
+    """A module out of this file's own `bin/`, or the `lib/sd_pack/` beside it
+    where the helper modules moved (sd:11310); neither is a package.
 
     The installer is loaded by path as often as it is run as a script, so a
     plain `import` finds a neighbour only when the process happened to start
@@ -105,7 +106,8 @@ def sibling(name: str):
     used to keep its own copy of both -- which is why it spent its life
     writing a block the reader parsed as `{}`.
     """
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    here = Path(__file__).resolve().parent
+    sys.path[:0] = [str(here), str(here.parent / "lib" / "sd_pack")]
     return importlib.import_module(name)
 
 
@@ -1679,7 +1681,7 @@ def repo_consent(ctx: Context, repo: Path, answer: str | None, out) -> str | Non
 
 # ------------------------------------------------------------- the library
 
-# The provider registry. `bin/sd_registry.py` reads it and states the same two
+# The provider registry. `lib/sd_pack/sd_registry.py` reads it and states the same two
 # constants; they are restated here rather than imported for the reason
 # `state_home` is -- the installer is loaded by path and must run on a machine
 # where nothing else in `bin/` is importable yet, and importing a sibling would
@@ -1752,7 +1754,7 @@ def open_library(ctx: Context):
     sd_db = imported.module
     path = sd_db.default_path(ctx.home)
     if not path.exists():
-        return None, f"no database at {path}; run `bin/sd-db init` for trials"
+        return None, f"no database at {path}; run `bin/sd db init` for trials"
     try:
         return sd_db.connect(path), ""
     except Exception as problem:  # pragma: no cover - a corrupt file
@@ -1997,7 +1999,7 @@ def cmd_user(ctx: Context, out) -> int:
 
         # Seeded here because the registry is what a machine with no library
         # still needs: the file-only reader answers
-        # from it, and `sd-db init` seeds its rows from it when the library does
+        # from it, and `sd db init` seeds its rows from it when the library does
         # arrive. Not recorded in `owned`: the installer removes what it owns on
         # uninstall, and this file is the operator's the moment it lands.
         seeded_registry, registry_report = seed_registry(ctx)

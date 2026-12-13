@@ -205,7 +205,7 @@ def start(connection, checkout: Path, out: str, *, brief: bool = False, now: dat
         if record.exists():
             return 409, {"error": f"Run {run_id} started this second; press Publish now again in a moment."}
         bin_dir = pack_bin()
-        sd_db, script = str(bin_dir / "sd-db"), f"{sys.executable} {bin_dir / 'sd-research-kit'}"
+        sd_db, script = f"{bin_dir / 'sd'} db", f"{sys.executable} {bin_dir / 'sd-research-kit'}"
         contract = bin_dir.parent / "skills" / "_shared" / "references" / "publication-contract.md"
         prompt = runs / f"{run_id}.prompt.md"
         trash = any(r["trash"] for r in requests)

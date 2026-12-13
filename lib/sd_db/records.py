@@ -474,7 +474,7 @@ def move_documents(connection: sqlite3.Connection, *, books: Iterable[int], plan
             set_item_fields(connection, move.id, fields={**held, DOCUMENT_TYPE: move.view})
             add_note(connection, move.id, "comment",
                      f"Moved to Documents > {DOCUMENT_VIEWS[move.view]} by {who} (pack sd:6262): it leaves Tasks "
-                     f"and Today; `sd-db records documents --undo {move.id}` moves it back", session=who)
+                     f"and Today; `sd db records documents --undo {move.id}` moves it back", session=who)
     return found
 
 

@@ -35,7 +35,7 @@ import unittest
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-MODULE = REPO_ROOT / "bin" / "sd_research_pins.py"
+MODULE = REPO_ROOT / "lib" / "sd_pack" / "sd_research_pins.py"
 
 #: Two names no real `~/repos` carries, so a run that reached one would be
 #: telling on itself rather than quietly agreeing with the seeded tree.
@@ -44,7 +44,7 @@ SEEDED_OWNER = "sd-pins-probe-owner"
 
 
 def load():
-    """Import `bin/sd_research_pins.py` by path -- `bin/` is not a package."""
+    """Import `lib/sd_pack/sd_research_pins.py` by path -- `bin/` is not a package."""
     name = "sd_research_pins_under_test"
     loader = importlib.machinery.SourceFileLoader(name, str(MODULE))
     spec = importlib.util.spec_from_file_location(name, str(MODULE), loader=loader)

@@ -30,7 +30,7 @@ from sd_db.testing import Stubs, surface
 from . import support
 
 HERE = support.LIB
-SD_DB = support.SD_DB
+SD = support.SD
 
 
 def environment(root: Path) -> dict[str, str]:
@@ -51,7 +51,7 @@ class Served:
                  program: tuple[str, ...] = (sys.executable, "-m", "sd_db.serve"), port: int = 0) -> None:
         """`build` is the folder holding the `sd_db` the server runs; another
         one is another `sd_db` build (step 3). `program` is what runs there,
-        `sd-db serve` without the launcher. A database already there is
+        `sd db serve` without the launcher. A database already there is
         served as it is. `port` 0 takes a free one; a hub restarted in place
         takes the port it had."""
         self.database = root / name
@@ -252,7 +252,7 @@ class TheWire(ServedCase):
                 self.served.connect(token=token)
 
     def test_a_session_cannot_create_a_database(self):
-        with self.assertRaisesRegex(remote.RemoteError, "cannot create a database; run `bin/sd-db init`"):
+        with self.assertRaisesRegex(remote.RemoteError, "cannot create a database; run `bin/sd db init`"):
             self.served.connect(self.root / "new.db", create=True)
         self.assertFalse((self.root / "new.db").exists())
 
@@ -603,7 +603,7 @@ class TheHandshake(ServedCase):
 class TheServer(ServedCase):
     def test_a_second_server_over_the_same_file_is_refused_and_the_first_keeps_serving(self):
         second = subprocess.run(
-            [sys.executable, str(SD_DB), "serve", "--loopback", "--port", "0", "--database", str(self.served.database)],
+            [sys.executable, str(SD), "db", "serve", "--loopback", "--port", "0", "--database", str(self.served.database)],
             capture_output=True, text=True, env=environment(self.root), timeout=60,
         )
         self.assertNotEqual(second.returncode, 0)
@@ -631,7 +631,7 @@ class TheServer(ServedCase):
             holder.listen()
             port = holder.getsockname()[1]
             done = subprocess.run(
-                [sys.executable, str(SD_DB), "serve", "--loopback", "--port", str(port), "--database", str(busy)],
+                [sys.executable, str(SD), "db", "serve", "--loopback", "--port", str(port), "--database", str(busy)],
                 capture_output=True, text=True, env=environment(self.root), timeout=60,
             )
         self.assertEqual(done.returncode, 1, done.stderr)
@@ -649,16 +649,16 @@ class TheServer(ServedCase):
     def test_serve_never_creates_a_database(self):
         """Without `--loopback` too: the missing file refuses before Tailscale is asked."""
         stubs = Stubs(self.root / "stubs", names=("tailscale",))
-        bare = subprocess.run([sys.executable, str(SD_DB), "serve"], capture_output=True, text=True,
+        bare = subprocess.run([sys.executable, str(SD), "db", "serve"], capture_output=True, text=True,
                               env=stubs.environment(environment(self.root)), timeout=60)
         self.assertEqual(bare.returncode, 1)
         self.assertIn("no database at", bare.stderr)
-        self.assertIn("`bin/sd-db init` from the command pack", bare.stderr)
+        self.assertIn("`bin/sd db init` from the command pack", bare.stderr)
         self.assertEqual(stubs.calls("tailscale"), [])
         self.assertFalse((self.root / "home" / ".local" / "share" / "sd").exists())
         absent = self.root / "nothing" / "sd.db"
         missing = subprocess.run(
-            [sys.executable, str(SD_DB), "serve", "--loopback", "--port", "0", "--database", str(absent)],
+            [sys.executable, str(SD), "db", "serve", "--loopback", "--port", "0", "--database", str(absent)],
             capture_output=True, text=True, env=environment(self.root), timeout=60,
         )
         self.assertEqual(missing.returncode, 1)

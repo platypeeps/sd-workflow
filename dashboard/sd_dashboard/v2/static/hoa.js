@@ -605,7 +605,7 @@ let polling = 0;
       SWEEP = doc.sweep || null;
       if (SWEEP) objects.push({ id: 'sweep', type: 'sweep', label: 'HOA sweep' });
       if (SRC.some(r => r.job?.state === 'running') || SWEEP?.running || Object.values(DL).some(d => d.running)) poll();
-      const st = c.state === 'missing' ? { kind: 'empty', title: 'No HOA checkout', text: `No HOA folder is registered. Add the repo whose folder is named hoa (sd-db repo add).`, source: c.source }
+      const st = c.state === 'missing' ? { kind: 'empty', title: 'No HOA checkout', text: `No HOA folder is registered. Add the repo whose folder is named hoa (sd db repo add).`, source: c.source }
         : c.problems.length ? { kind: 'partial', text: `${c.source}: ${c.problems.join(' · ')}.`, source: c.source }
         : failed.length ? { kind: 'partial', text: `${failed.join(' · ')}. The other parts are current.`, source: '/api/hoa' } : null;
       return { objects, state: st };

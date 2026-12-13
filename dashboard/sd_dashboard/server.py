@@ -234,7 +234,7 @@ def _reused(ref) -> bool:
 def capture_ref(connection, *, ref, who, **values):
     """A task filed under `ref`, as `sd task add --ref` files one (sd:4840, Today's issue intake).
 
-    The pack's verb (`_capture` in its `bin/sd_work.py`) refuses a ref a row already carries, then runs
+    The pack's verb (`_capture` in its `lib/sd_pack/sd_work.py`) refuses a ref a row already carries, then runs
     `workflow.capture_task` and `writes.set_item_fields(source="task-ref", external_id=ref)` in one transaction; the
     same calls here. The intake read already leaves out an issue an item carries in any letter case, so this refusal
     is for a second click or an agent that filed the same ref first.
@@ -608,7 +608,7 @@ def action_route(path, payload, *, principal, operations_backend=None, services_
                 raise ValueError("Provide the repository path, the new channels object or null, and the value the page showed.")
             return lambda connection: set_repo(connection, "channels", values["path"], values["value"], values["before"])
 
-        # The sd-db repo verbs Management runs (sd:2118); `before` is what the page showed, refused when stale.
+        # The sd db repo verbs Management runs (sd:2118); `before` is what the page showed, refused when stale.
         # A lane host is `hub` or a typed host name (sd:3075): `repos.set_lane_host` refuses a bad one by its rule.
         def word(value) -> bool:
             if match[1] in ("lane-host", "jira-project"):

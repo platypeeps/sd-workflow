@@ -61,12 +61,14 @@ Effort is `high` on purpose: multi-file code, tests and evidence. You hold no Ag
    `sd gate run --max-wait 240 --label '<branch> tests' -- <test command>`. It waits in arrival order while every gate slot is held.
    It exits 75, the tests not run, when no slot came free in 240 s: run it again later.
    Do not run a full `make check` or `sd gate check`: the lane's prepare runs the one full gate.
-   Then run `make precheck` the same way, a required step: it runs `make lint`, the mypy ratchet included,
-   and the gate's fast tests; the lane failed on precheck tests builders never ran.
-   With no `precheck` target, run its format check and lint targets (`make fmt`, `cargo fmt --check`):
-   a builder reported clippy clean, and the lead's gate failed on format. Fix each failure before you report.
+   Then run `make precheck` the same way where the Makefile defines it, a required step: the gate runs it first.
+   It runs `make lint`, the mypy ratchet included, and the gate's fast tests; touched suites missed a file-mode
+   failure it catches (pack sd:13824). Where it does not, run the repository's cheap format check and lint targets,
+   such as `make fmt`, `cargo fmt --check` or `make lint`: a builder reported clippy clean, and the lead's gate
+   failed on format. Fix each failure before you report.
 6. Merge `origin/main` into your branch (`git fetch -q origin && git merge --no-ff -m "chore: merge origin/main" origin/main`), resolve conflicts,
-   and rerun the focused tests. A conflict you cannot resolve from the code is a question for the lead.
+   and rerun the focused tests and `make precheck` at that final head: the merge moves the head the gate runs.
+   A conflict you cannot resolve from the code is a question for the lead.
    Where the repository's policy says `merge=rebase` (the session start's `Repository policy` line), rebase instead:
    `git fetch -q origin && git rebase origin/main`. GitHub refuses to rebase-merge a branch with merge commits.
    A change to a page a browser shows: capture each page it touches, dark and light, at desktop and phone width.
@@ -132,7 +134,7 @@ Check each class your change touches before you commit.
 ## Report
 
 Return: branch, head SHA, whether the worktree is clean, each item's outcome (built, already fixed, or skipped and why),
-the origin/main commit merged, fail-first lines, focused test lines, the `make precheck` (or format check) pass line, any page shots, the body and title file paths, the lint's clean line, and the primary item, each item as `<repo> sd:N`.
+the origin/main commit merged, fail-first lines, focused test lines, the precheck's or format check's pass line, any page shots, the body and title file paths, the lint's clean line, and the primary item, each item as `<repo> sd:N`.
 A partial pass is not a pass; "not verified" is a valid report.
 The `sd-builder-guard` hook blocks a final report that quotes no test runner's result line, such as `Ran 12 tests` and `OK`.
 After a code edit it also wants the fail-first line; `not verified: <reason>` ends the turn without either.

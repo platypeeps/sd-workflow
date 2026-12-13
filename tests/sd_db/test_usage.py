@@ -21,14 +21,14 @@ from .test_ledger import ME, REGISTRY, LedgerCase, dead_pid
 
 REGISTRY_WITH_EXTRA_BILL = REGISTRY.replace("  open:   { cost: subscription }\n", "  open:   { cost: subscription }\n  extra:  { cost: subscription }\n")
 
-ENTRYPOINT = support.SD_DB
+ENTRYPOINT = support.SD
 
 
 class UsageCase(LedgerCase):
     def sd_db(self, *args, expect=0):
         environment = {**os.environ, "HOME": str(self.home), "PYTHONPATH": str(support.LIB)}
         environment.pop("XDG_STATE_HOME", None)
-        completed = subprocess.run([sys.executable, str(ENTRYPOINT), *args], capture_output=True, text=True,
+        completed = subprocess.run([sys.executable, str(ENTRYPOINT), "db", *args], capture_output=True, text=True,
                                    input="", env=environment)
         self.assertEqual(completed.returncode, expect, completed.stdout + completed.stderr)
         return completed

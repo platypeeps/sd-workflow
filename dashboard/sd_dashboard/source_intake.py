@@ -245,7 +245,7 @@ def add(connection, *, target: str, urls: list, files: list, who: str) -> dict:
         raise workflow.WorkflowError(f"{target} is not a research checkout under {research_screen._shown(root)}")
     home = repos.row_for(connection, checkout)
     if home is None:
-        raise workflow.WorkflowError(f"{target} is not a registered repository (see sd-db repo list), so its ledger "
+        raise workflow.WorkflowError(f"{target} is not a registered repository (see sd db repo list), so its ledger "
                                      f"cannot land through the lane")
     staged = _state() / "staged"
     for one in files:

@@ -17,6 +17,7 @@ import unittest
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 HOOK = REPO_ROOT / "bin" / "sd-session-trail"
 sys.path.insert(0, str(REPO_ROOT / "bin"))
+sys.path.insert(1, str(REPO_ROOT / "lib" / "sd_pack"))
 
 import sd_db  # noqa: E402 - the checkout's lib/, through tests/__init__
 import sd_db.workflow as workflow  # noqa: E402

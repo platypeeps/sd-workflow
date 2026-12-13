@@ -58,6 +58,7 @@ import unittest
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 if str(REPO_ROOT / "bin") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "bin"))
+    sys.path.insert(1, str(REPO_ROOT / "lib" / "sd_pack"))
 
 import sd_registry  # noqa: E402
 
@@ -678,7 +679,7 @@ class TheReviewedHead(unittest.TestCase):
 
         import sd_ship_history
 
-        runner = (REPO_ROOT / "lib/sd_db/build_run.py").read_text(encoding="utf-8")
+        runner = (REPO_ROOT / "lib/sd_db/build_run_base.py").read_text(encoding="utf-8")
         rounds = int(re.search(r"^REVIEW_ROUNDS = (\d+)$", runner, re.MULTILINE).group(1))
         caps = {line.split("|")[2].strip(): line.rsplit("|", 2)[1].strip()
                 for line in RULE.read_text(encoding="utf-8").splitlines() if line.startswith("| Development | Code")}

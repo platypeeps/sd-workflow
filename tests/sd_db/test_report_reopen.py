@@ -1,7 +1,7 @@
 """`reporting.reopen` undoes an acknowledgement (sd:2395).
 
 The dashboard's Reports page asked before every Acknowledge and offered no
-Undo, because nothing in sd-db moved a report back out of `done` (sd:2121).
+Undo, because nothing in sd db moved a report back out of `done` (sd:2121).
 These tests hold the verb to what an Undo needs: the report returns to the
 status it was acknowledged from, the history names who reopened it, and a
 stale or wrong request moves nothing.

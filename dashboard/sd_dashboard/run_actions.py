@@ -13,7 +13,7 @@ mounted volume, a port number, a Home Assistant tile, a registered repo row, a c
 | storage.du         | a configured storage folder or one inside it | `du -k -d 1 <folder>`, largest first          |
 | volume.df          | a mount point or a configured storage folder | `df -h <path>`                                |
 | port.lsof          | an integer port                              | `lsof -nP -iTCP:<port> -sTCP:LISTEN`          |
-| credentials.probe  | nothing                                      | `credentials.check`, as `sd-db credentials`   |
+| credentials.probe  | nothing                                      | `credentials.check`, as `sd db credentials`   |
 | credentials.signin | a probe `credentials.signin` finds on disk   | its consent URL, or its login in herdr        |
 | check.run          | a Health check row id this module knows      | the row's read, see `CHECKS`                  |
 | sensor.read        | a tile in Home's tile list                   | `GET /api/states/<entity>`                    |
@@ -29,13 +29,13 @@ mounted volume, a port number, a Home Assistant tile, a registered repo row, a c
 | watch.add          | an http(s) URL, an optional name             | `sd store add sdw.market <name> ...`          |
 | watch.remove       | a market row not declined                    | `records.edit_row`, stage declined            |
 | watch.restore      | a declined market row                        | `records.edit_row`, stage candidate           |
-| watch.delete       | a market row                                 | `sd-db item remove <id>`, preview then apply  |
+| watch.delete       | a market row                                 | `sd db item remove <id>`, preview then apply  |
 | idea.restore       | a declined blog-idea row                     | `records.edit_row`, stage inbox               |
 | tip.restore        | a declined tip row                           | `records.edit_row`, stage inbox               |
 | topic.add          | a topic title                                | `sd store add sdw.topic <title> ...`          |
 | topic.remove       | a topic row not retired                      | `records.edit_row`, stage retired             |
 | topic.restore      | a retired topic row                          | `records.edit_row`, stage candidate           |
-| topic.delete       | a topic row                                  | `sd-db item remove <id>`, preview then apply  |
+| topic.delete       | a topic row                                  | `sd db item remove <id>`, preview then apply  |
 | learning.add       | books or videos, an http(s) URL, a title     | `sd store add sdw.learning <title> ...`       |
 | studio.check       | a Studio project the server finds again      | `make check` in its checkout                  |
 | studio.episode     | an episode project, a verb in its list       | `tools/episode.py <verb> <folder>`            |
@@ -271,7 +271,7 @@ def _credentials(connection, only: str | None = None) -> Callable[[], tuple[int,
 
 def credentials_probe(connection, values, jobs=None) -> Step:
     _fields(values, set())
-    return Step(line="sd-db credentials", call=_credentials(connection), seconds=60)
+    return Step(line="sd db credentials", call=_credentials(connection), seconds=60)
 
 
 def _google_consent(account: str) -> Callable[[], tuple]:
@@ -356,7 +356,7 @@ def _credential_check(connection, row: str) -> Step:
 
     probe = row.removeprefix("cred:")
     only = probe if probe.split(":")[0] in credentials.FAMILIES else None
-    return Step(line="sd-db credentials", call=_credentials(connection, only), seconds=60)
+    return Step(line="sd db credentials", call=_credentials(connection, only), seconds=60)
 
 
 #: Health check rows whose read this module runs, by the id's prefix; every other check's Re-check reads Health again.
@@ -423,10 +423,10 @@ def idea_capture(connection, values, jobs=None) -> Step:
 
 
 def declaration_write(connection, values, jobs=None):
-    """`sd-db repo declare <path> review <json>`, on the database this server serves.
+    """`sd db repo declare <path> review <json>`, on the database this server serves.
 
     `before` is the declaration text the page showed (`""` for none); a row that changed since refuses (409). The
-    pack reader's own validator (`sd_lib.declaration_problems`) judges the value, as `bin/sd-db` asks before it writes.
+    pack reader's own validator (`sd_lib.declaration_problems`) judges the value, as `bin/sd db` asks before it writes.
     `value` null removes the kind, as `repo declare ... off` does: that is the Undo of a first declaration."""
     import shlex
 
@@ -459,7 +459,7 @@ def declaration_write(connection, values, jobs=None):
         target, was = repos.set_declaration(connection, paths.disk(path), "review", value)
         return 0, f"{target}: review {'none' if was is None else 'declared'} -> {'none' if value is None else 'declared'}"
 
-    return Step(line=f"sd-db repo declare {shlex.quote(given['path'])} review {shlex.quote(word)}", call=call)
+    return Step(line=f"sd db repo declare {shlex.quote(given['path'])} review {shlex.quote(word)}", call=call)
 
 
 def _skill_on_disk(name: str) -> bool:
@@ -823,7 +823,7 @@ def _move(kind: str, restore: bool = False):
 
 
 def _delete(kind: str):
-    """Delete: the row, its notes and its builds go for good, through `sd-db item remove`. Its preview's
+    """Delete: the row, its notes and its builds go for good, through `sd db item remove`. Its preview's
     fingerprint is handed to its apply at once, and only when the verb's default store is the database the row was read
     from. The verb files its removal record and backs the store up first, and
     refuses a row another one still needs (an open question, a running build)."""
@@ -832,14 +832,14 @@ def _delete(kind: str):
         from sd_db import database
 
         row = _store_row(connection, values, kind)
-        # `sd-db item remove` opens the default store, and the dashboard may serve another (`--database`): the same id
+        # `sd db item remove` opens the default store, and the dashboard may serve another (`--database`): the same id
         # there is another row, so Delete runs only when both are one file (review of build/sd-206).
         served = next((r[2] for r in connection.execute("PRAGMA database_list") if r[1] == "main"), "")
         target = Path(str(database.default_path(Path.home())))
         if not served or Path(served).resolve() != target.resolve():
-            raise ValueError(f"sd-db item remove opens {target}, another database than the one this dashboard serves "
-                             f"({served or 'no file'}); nothing ran. Delete #{row['id']} with sd-db on its own store.")
-        verb = [_command("sd-db"), "item", "remove", str(row["id"]), "--who", "dashboard",
+            raise ValueError(f"sd db item remove opens {target}, another database than the one this dashboard serves "
+                             f"({served or 'no file'}); nothing ran. Delete #{row['id']} with sd db on its own store.")
+        verb = [_command("sd"), "db", "item", "remove", str(row["id"]), "--who", "dashboard",
                 "--reason", f"Deleted on the dashboard: sdw.{kind} {row['title']}"]
 
         def call():
@@ -855,11 +855,11 @@ def _delete(kind: str):
                 said.append((done.stdout + done.stderr).strip())
                 return done.returncode, "\n".join(said)
             except subprocess.TimeoutExpired:
-                return None, "\n".join([*said, f"sd-db item remove gave no answer, so whether #{row['id']} is gone is not known."])
+                return None, "\n".join([*said, f"sd db item remove gave no answer, so whether #{row['id']} is gone is not known."])
             except OSError as error:
                 return 1, f"{verb[0]} did not start: {error}; nothing ran."
 
-        return Step(line=" ".join(shlex.quote(a) for a in ["sd-db", *verb[1:]]), call=call, seconds=120)
+        return Step(line=" ".join(shlex.quote(a) for a in ["sd", *verb[1:]]), call=call, seconds=120)
 
     return check
 

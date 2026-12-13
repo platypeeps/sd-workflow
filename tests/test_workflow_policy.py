@@ -542,7 +542,7 @@ class BareVendorTokens(unittest.TestCase):
 #: bare backticked reviewer that a verb runs, "Run `sd-review`"; or a command
 #: line of a code block that begins with the reviewer. The reviewers are
 #: `sd-review` and `sd-research-kit review`, the front of
-#: `bin/sd_research_review.py`, and the same three shapes apply to both: a
+#: `lib/sd_pack/sd_research_review.py`, and the same three shapes apply to both: a
 #: bare reviewer with no verb before it names the tool, its lane or its
 #: report and is not an invocation. The reviewer's name ends at a backtick,
 #: a space or the line: `sd-review-other` stands for another tool, and `\b` reads its

@@ -43,6 +43,7 @@ from tests.test_sd_status import status
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "bin"))
+sys.path.insert(1, str(ROOT / "lib" / "sd_pack"))
 import sd_work  # noqa: E402
 
 #: Every key the library's `_projection_row` adds for an issue, filed or drafted.

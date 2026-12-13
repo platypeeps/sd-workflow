@@ -3,7 +3,7 @@
 Management reads `GET /api/repos/standard/preview?path=<key>` (`preview`): the pack verb's plan, one step per setting,
 with its `digest` and `used_before`. Nothing moves on a read. The operator confirms, and the page posts
 `/api/repos/standard` with that digest (`request`); the verb rebuilds the plan, refuses a changed one, and runs only
-the steps the digest covers, the sd-db `managed` and `runner_merge` writes last. The verb holds the rules and the
+the steps the digest covers, the sd db `managed` and `runner_merge` writes last. The verb holds the rules and the
 GitHub writes; this module only runs it in the registered checkout, against the database the dashboard serves.
 
 Answers: a plan is 200, also when a step failed (its `result` says so and the verb held the lane steps). Exit 3, or

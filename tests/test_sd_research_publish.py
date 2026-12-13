@@ -2,7 +2,7 @@
 
 `.coveragerc` keeps the non-installer `bin/` tools out of the 100% gate and
 covers them with focused tests instead. This is that file for
-`bin/sd_research_publish.py`.
+`lib/sd_pack/sd_research_publish.py`.
 
 What is worth pinning is the part that would fail silently. Registration writes
 into a config file this repository does not own, so the cases that matter are
@@ -40,8 +40,9 @@ BIN = REPO_ROOT / "bin"
 def load():
     if str(BIN) not in sys.path:
         sys.path.insert(0, str(BIN))
+        sys.path.insert(1, str(BIN.parent / "lib" / "sd_pack"))
     spec = importlib.util.spec_from_file_location(
-        "sd_research_publish", BIN / "sd_research_publish.py"
+        "sd_research_publish", BIN.parent / "lib" / "sd_pack" / "sd_research_publish.py"
     )
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
@@ -51,6 +52,7 @@ def load():
 
 PUBLISH = load()
 import sd_lib  # noqa: E402 - on the path once `load` ran
+from sd_db.testing.family import FAMILIES, patch_family  # noqa: E402 - sd_research_publish is split by verb (sd:11310)
 
 #: `mirror_targets` resolves a destination's default container from the
 #: repo name, so every call needs a repo even when the designation names
@@ -82,16 +84,16 @@ class Configured(unittest.TestCase):
                         or setattr(PUBLISH, "DATABASE_HOME", original[1]))
         empty = tempfile.TemporaryDirectory()
         self.addCleanup(empty.cleanup)
-        PUBLISH.DATABASE_HOME = Path(empty.name)
+        self.enterContext(patch_family(PUBLISH, "DATABASE_HOME", Path(empty.name)))
         self.configure(private=PRIVATE_FOLDER, team=TEAM_FOLDER)
 
     def configure(self, **folders: str) -> None:
         """Set these `SD_NOTION_<SCOPE>_FOLDER` variables, and only these."""
-        PUBLISH.ENVIRON = {
+        self.enterContext(patch_family(PUBLISH, "ENVIRON", {
             "SD_NOTION_%s_FOLDER" % scope.upper(): value
             for scope, value in folders.items()
             if value
-        }
+        }))
 
 
 class Fixture(Configured):
@@ -110,12 +112,12 @@ class Fixture(Configured):
         self.vault = self.root / "vault"
         original = (PUBLISH.DASHBOARD_CONFIG, PUBLISH.QUEUE,
                     getattr(PUBLISH, "DATABASE_HOME", None))
-        PUBLISH.DASHBOARD_CONFIG = self.dashboard
-        PUBLISH.QUEUE = self.root / "queue"
+        self.enterContext(patch_family(PUBLISH, "DASHBOARD_CONFIG", self.dashboard))
+        self.enterContext(patch_family(PUBLISH, "QUEUE", self.root / "queue"))
         # A home with no database until a test makes one, so no test records
         # a URL on the items of the machine running it.
         self.home = self.root / "home"
-        PUBLISH.DATABASE_HOME = self.home
+        self.enterContext(patch_family(PUBLISH, "DATABASE_HOME", self.home))
 
         def restore() -> None:
             (PUBLISH.DASHBOARD_CONFIG, PUBLISH.QUEUE,
@@ -234,7 +236,7 @@ class RegisterTests(Fixture):
         self.assertEqual(self.rows(), [])
 
     def test_the_default_directory_needs_no_dashboard_config(self) -> None:
-        PUBLISH.DASHBOARD_CONFIG = self.root / "absent"
+        self.enterContext(patch_family(PUBLISH, "DASHBOARD_CONFIG", self.root / "absent"))
         said = PUBLISH.register_root(self.repo, "MINE", self.repo / "docs" / "dashboard")
         self.assertIn("finds my-research by itself", said)
         self.assertFalse((self.root / "absent").exists(), "nothing created either")
@@ -270,7 +272,7 @@ class RegisterTests(Fixture):
         self.assertIn(str(self.conf), said)
 
     def test_no_dashboard_is_reported_not_raised(self) -> None:
-        PUBLISH.DASHBOARD_CONFIG = self.root / "absent"
+        self.enterContext(patch_family(PUBLISH, "DASHBOARD_CONFIG", self.root / "absent"))
         said = PUBLISH.register_root(self.repo, "MINE", self.repo / "build")
         self.assertIn("not registered", said)
         # sd:3515: the refusal names the next step.
@@ -301,7 +303,12 @@ class DashboardConfigTests(unittest.TestCase):
         """The module as a render with `env` in its environment loads it."""
         clean = {k: v for k, v in os.environ.items()
                  if k not in ("SYSTEM_TOOLS_CONFIG", "XDG_CONFIG_HOME")}
-        with unittest.mock.patch.dict(os.environ, dict(clean, **env), clear=True):
+        # Its verb modules too, fresh, since sd:11310 split it: they read the environment at import.
+        # `patch.dict` puts the shared copies back in `sys.modules` after.
+        with unittest.mock.patch.dict(os.environ, dict(clean, **env), clear=True), \
+                unittest.mock.patch.dict(sys.modules):
+            for name in FAMILIES["sd_research_publish"]:
+                sys.modules.pop(name, None)
             return load()
 
     def test_system_tools_config_names_the_file_the_dashboard_reads(self) -> None:
@@ -1116,7 +1123,7 @@ class ReceiptTests(ReceiptFixture):
         self.source("first\n")
         PUBLISH.enqueue(self.repo, self.doc())
         self.drain()
-        PUBLISH.ENVIRON = dict(PUBLISH.ENVIRON, SD_MIRROR_REQUEUE="1")
+        self.enterContext(patch_family(PUBLISH, "ENVIRON", dict(PUBLISH.ENVIRON, SD_MIRROR_REQUEUE="1")))
         said = PUBLISH.enqueue(self.repo, self.doc())
         self.assertTrue((PUBLISH.QUEUE / "my-research.a.notion.json").is_file())
         self.assertTrue(any("queued a" in line for line in said), said)
@@ -1260,7 +1267,7 @@ class DeliveredItemTests(DeliveredItemFixture):
 
     def test_no_database_leaves_the_request_and_exits_1(self) -> None:
         self.connection.close()
-        PUBLISH.DATABASE_HOME = self.root / "no-home"
+        self.enterContext(patch_family(PUBLISH, "DATABASE_HOME", self.root / "no-home"))
         before = self.request()
         status, said = self.deliver("--url", self.URL)
         self.assertEqual(status, 1, said)
@@ -1317,7 +1324,7 @@ class DeliveredItemTests(DeliveredItemFixture):
 
     def test_a_request_without_an_item_touches_no_database(self) -> None:
         self.connection.close()
-        PUBLISH.DATABASE_HOME = self.root / "no-home"
+        self.enterContext(patch_family(PUBLISH, "DATABASE_HOME", self.root / "no-home"))
         PUBLISH.enqueue(self.repo, self.doc())
         status, said = self.deliver("--url", self.URL)
         self.assertEqual(status, 0, said)
@@ -1472,7 +1479,7 @@ class MirrorDryRunTests(ReceiptFixture):
 
     def setUp(self) -> None:
         super().setUp()
-        PUBLISH.ENVIRON = dict(PUBLISH.ENVIRON, SD_MIRROR_DRY_RUN="1")
+        self.enterContext(patch_family(PUBLISH, "ENVIRON", dict(PUBLISH.ENVIRON, SD_MIRROR_DRY_RUN="1")))
 
     def test_a_dry_run_reports_the_request_and_writes_nothing(self) -> None:
         self.source("first\n")
@@ -1483,12 +1490,12 @@ class MirrorDryRunTests(ReceiptFixture):
 
     def test_a_dry_run_leaves_a_pending_request_as_it_was(self) -> None:
         self.source("first\n")
-        PUBLISH.ENVIRON = dict(PUBLISH.ENVIRON, SD_MIRROR_DRY_RUN="")
+        self.enterContext(patch_family(PUBLISH, "ENVIRON", dict(PUBLISH.ENVIRON, SD_MIRROR_DRY_RUN="")))
         PUBLISH.enqueue(self.repo, self.doc())
         path = PUBLISH.QUEUE / "my-research.a.notion.json"
         before = path.read_bytes()
         self.source("second\n")
-        PUBLISH.ENVIRON = dict(PUBLISH.ENVIRON, SD_MIRROR_DRY_RUN="1")
+        self.enterContext(patch_family(PUBLISH, "ENVIRON", dict(PUBLISH.ENVIRON, SD_MIRROR_DRY_RUN="1")))
         said = PUBLISH.enqueue(self.repo, self.doc())
         self.assertTrue(any("would queue a" in line for line in said), said)
         self.assertEqual(path.read_bytes(), before)
@@ -1508,7 +1515,7 @@ class MirrorHoldTests(ReceiptFixture):
 
     def test_a_held_render_queues_nothing_and_says_why(self) -> None:
         self.source("stale\n")
-        PUBLISH.ENVIRON = dict(PUBLISH.ENVIRON, SD_SKIP_MIRROR=self.REASON)
+        self.enterContext(patch_family(PUBLISH, "ENVIRON", dict(PUBLISH.ENVIRON, SD_SKIP_MIRROR=self.REASON)))
         said = PUBLISH.enqueue(self.repo, self.doc())
         self.assertEqual(list(PUBLISH.QUEUE.glob("*.json")), [], said)
         self.assertTrue(any(self.REASON in line for line in said), said)
@@ -1518,7 +1525,7 @@ class MirrorHoldTests(ReceiptFixture):
         PUBLISH.enqueue(self.repo, self.doc())
         before = (PUBLISH.QUEUE / self.NAME).read_text()
         self.source("stale\n")
-        PUBLISH.ENVIRON = dict(PUBLISH.ENVIRON, SD_SKIP_MIRROR=self.REASON)
+        self.enterContext(patch_family(PUBLISH, "ENVIRON", dict(PUBLISH.ENVIRON, SD_SKIP_MIRROR=self.REASON)))
         PUBLISH.enqueue(self.repo, self.doc())
         self.assertEqual((PUBLISH.QUEUE / self.NAME).read_text(), before)
 
@@ -1644,7 +1651,7 @@ class AcknowledgementRaceTests(ReceiptFixture):
                     progress.set()  # at the lock, and so not yet past it
                 with real_lock():
                     yield
-            PUBLISH.queue_locked = announced
+            self.enterContext(patch_family(PUBLISH, "queue_locked", announced))
             self.addCleanup(setattr, PUBLISH, "queue_locked", real_lock)
 
         real_load = PUBLISH.load_record
@@ -1660,7 +1667,7 @@ class AcknowledgementRaceTests(ReceiptFixture):
                 progress.wait()
             return record
 
-        PUBLISH.load_record = hooked
+        self.enterContext(patch_family(PUBLISH, "load_record", hooked))
         self.addCleanup(setattr, PUBLISH, "load_record", real_load)
 
         said = PUBLISH.mirror_delivered(self.NAME, read["fingerprint"])[1]  # drain step 6
@@ -2222,7 +2229,7 @@ class WorktreeIdentityTests(Fixture):
     def test_with_the_opt_in_a_worktree_publishes_under_the_repositorys_name(self) -> None:
         """`SD_PUBLISH_FROM_WORKTREE=1` is the operator saying, on the
         invocation, that this branch's content is the canonical copy."""
-        PUBLISH.ENVIRON = dict(PUBLISH.ENVIRON, SD_PUBLISH_FROM_WORKTREE="1")
+        self.enterContext(patch_family(PUBLISH, "ENVIRON", dict(PUBLISH.ENVIRON, SD_PUBLISH_FROM_WORKTREE="1")))
         PUBLISH.enqueue(self.wt, self.DOC)
         self.assertEqual(
             sorted(p.name for p in PUBLISH.QUEUE.iterdir()),
@@ -2285,7 +2292,7 @@ class BranchCheckoutTests(Fixture):
 
     def test_with_the_opt_in_a_feature_branch_queues(self) -> None:
         self.switch("-b", "feature")
-        PUBLISH.ENVIRON = dict(PUBLISH.ENVIRON, SD_PUBLISH_FROM_WORKTREE="1")
+        self.enterContext(patch_family(PUBLISH, "ENVIRON", dict(PUBLISH.ENVIRON, SD_PUBLISH_FROM_WORKTREE="1")))
         said = PUBLISH.enqueue(self.repo, self.DOC)
         self.assertTrue(any("queued a" in line for line in said), said)
         self.assertNotEqual((PUBLISH.QUEUE / self.NAME).read_text(), self.pending)
@@ -2721,7 +2728,7 @@ class ChannelsTests(Fixture):
         said = self.publish(doc)
         self.assertNotIn(name, self.queued())
         self.assertTrue(any("unchanged since it was last mirrored" in line for line in said), said)
-        PUBLISH.ENVIRON = dict(PUBLISH.ENVIRON, SD_MIRROR_REQUEUE="1")
+        self.enterContext(patch_family(PUBLISH, "ENVIRON", dict(PUBLISH.ENVIRON, SD_MIRROR_REQUEUE="1")))
         self.publish(doc)
         self.assertIn(name, self.queued())
 
@@ -2833,7 +2840,7 @@ class ChannelsTests(Fixture):
         repo = research_repo(self.root, "held-research")
         (repo / "research.conf.py").write_text("PROJECT = 'MINE'\nDOCS = []\n", encoding="utf-8")
         self.hold("unreadable file")
-        spec = importlib.util.spec_from_file_location("sd_research_render", BIN / "sd_research_render.py")
+        spec = importlib.util.spec_from_file_location("sd_research_render", BIN.parent / "lib" / "sd_pack" / "sd_research_render.py")
         assert spec and spec.loader
         render = importlib.util.module_from_spec(spec)
         # This module's publisher, so the render reads the fixture's home and
@@ -2874,7 +2881,7 @@ class ChannelsTests(Fixture):
 
     def test_a_worktree_render_reads_no_setting(self) -> None:
         """A linked worktree publishes nothing, so nothing is held for it."""
-        with unittest.mock.patch.object(PUBLISH, "publish_refusal", return_value="refused"):
+        with patch_family(PUBLISH, "publish_refusal", return_value="refused"):
             self.hold("unreadable file")
             said = self.publish()
         self.assertFalse(any(line.startswith(PUBLISH.HELD) for line in said), said)
@@ -3073,7 +3080,7 @@ class PieceTests(Fixture):
         self.retired = (self.folder / "index.md").read_text(encoding="utf-8")
         self.stage("review")
         self.account = (self.WORK, "")
-        patcher = unittest.mock.patch.object(PUBLISH, "piece_accounts",
+        patcher = patch_family(PUBLISH, "piece_accounts",
                                              lambda connection: lambda repo: self.account)
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -3188,7 +3195,7 @@ class PieceTests(Fixture):
             written.append(path.name)
             real(path, request, digest)
 
-        with unittest.mock.patch.object(PUBLISH, "write_request", stop_after_two):
+        with patch_family(PUBLISH, "write_request", stop_after_two):
             with self.assertRaises(SystemExit):
                 PUBLISH.enqueue_pieces(self.connection)
         self.assertEqual(len(self.queued()), 2)
@@ -3278,7 +3285,7 @@ class PieceTests(Fixture):
             if len(calls) == 1:
                 raise OSError(63, "File name too long")
             real(path, request, digest)
-        with unittest.mock.patch.object(PUBLISH, "write_request", write):
+        with patch_family(PUBLISH, "write_request", write):
             reports = PUBLISH.enqueue_pieces(self.connection)
         self.assertEqual(len(self.queued()), 3, reports)
         self.assertTrue(any(calls[0].split(".")[1] in line and "File name too long" in line and "not queued" in line
@@ -3289,7 +3296,7 @@ class PieceTests(Fixture):
         other = self.root / "other-repo"
         other.mkdir()
         upsert_repo(self.connection, str(other))
-        with unittest.mock.patch.object(PUBLISH, "enqueue", side_effect=[OSError("disk full"), ["mirror: queued b"]]):
+        with patch_family(PUBLISH, "enqueue", side_effect=[OSError("disk full"), ["mirror: queued b"]]):
             reports = PUBLISH.enqueue_rows(self.connection, {self.key: [{}], str(other): [{}]}, [], "piece")
         self.assertIn("mirror: queued b", reports)
         self.assertTrue(any("disk full" in line and "no piece of it queued" in line for line in reports), reports)
@@ -3392,7 +3399,7 @@ class ArchifyImageTests(ReceiptFixture):
             png.write_bytes(PNG)
             return ""
 
-        self.enterContext(unittest.mock.patch.object(PUBLISH, "render_png", render))
+        self.enterContext(patch_family(PUBLISH, "render_png", render))
 
     def request(self, name: str = NAME) -> dict:
         return json.loads((PUBLISH.QUEUE / name).read_text())
@@ -3453,7 +3460,7 @@ class ArchifyImageTests(ReceiptFixture):
 
     def test_a_failed_render_queues_nothing_and_says_why(self) -> None:
         self.source(ARCHIFY)
-        with unittest.mock.patch.object(PUBLISH, "render_png", lambda svg, png: "no Chrome found"):
+        with patch_family(PUBLISH, "render_png", lambda svg, png: "no Chrome found"):
             reports = PUBLISH.enqueue(self.repo, self.doc())
         self.assertFalse((PUBLISH.QUEUE / self.NAME).exists())
         self.assertTrue(any("no Chrome found" in line and "not queued" in line for line in reports), reports)
@@ -3629,14 +3636,14 @@ class RenderPngTests(unittest.TestCase):
         return str(fake)
 
     def test_no_browser_is_a_reason(self) -> None:
-        with unittest.mock.patch.object(PUBLISH, "chrome", lambda: ""):
+        with patch_family(PUBLISH, "chrome", lambda: ""):
             self.assertIn("Chrome", PUBLISH.render_png(self.svg, self.png))
         self.assertFalse(self.png.exists())
 
     def test_the_screenshot_lands_whole(self) -> None:
         script = ('for a; do case "$a" in --screenshot=*) printf \'\\211PNG\\r\\n\\032\\nx\' > "${a#--screenshot=}";; '
                   '--window-size=*) echo "$a" > "%s";; esac; done\n' % (self.root / "size"))
-        with unittest.mock.patch.object(PUBLISH, "chrome", lambda: self.browser(script)):
+        with patch_family(PUBLISH, "chrome", lambda: self.browser(script)):
             self.assertEqual(PUBLISH.render_png(self.svg, self.png), "")
         self.assertTrue(self.png.read_bytes().startswith(b"\x89PNG"))
         self.assertEqual((self.root / "size").read_text().strip(), "--window-size=40,20")
@@ -3651,7 +3658,7 @@ class RenderPngTests(unittest.TestCase):
                 '<title id="archify-diagram-title">Parts</title></svg>')
         script = ('for a; do case "$a" in --screenshot=*) printf \'\\211PNG\\r\\n\\032\\nx\' > "${a#--screenshot=}";; '
                   'file://*) cp "${a#file://}" "%s";; esac; done\n' % (self.root / "page.html"))
-        with unittest.mock.patch.object(PUBLISH, "chrome", lambda: self.browser(script)):
+        with patch_family(PUBLISH, "chrome", lambda: self.browser(script)):
             self.assertEqual(PUBLISH.render_png(dark, self.png), "")
         page = (self.root / "page.html").read_text(encoding="utf-8")
         tag = page[page.index("<svg"):page.index(">", page.index("<svg")) + 1]
@@ -3659,12 +3666,12 @@ class RenderPngTests(unittest.TestCase):
         self.assertNotIn('data-theme="dark"', tag)
 
     def test_a_browser_that_writes_no_png_is_a_reason(self) -> None:
-        with unittest.mock.patch.object(PUBLISH, "chrome", lambda: self.browser("exit 0\n")):
+        with patch_family(PUBLISH, "chrome", lambda: self.browser("exit 0\n")):
             self.assertTrue(PUBLISH.render_png(self.svg, self.png))
         self.assertFalse(self.png.exists())
 
     def test_an_svg_with_no_size_is_a_reason(self) -> None:
-        with unittest.mock.patch.object(PUBLISH, "chrome", lambda: self.browser("exit 0\n")):
+        with patch_family(PUBLISH, "chrome", lambda: self.browser("exit 0\n")):
             self.assertIn("size", PUBLISH.render_png("<svg></svg>", self.png))
 
 

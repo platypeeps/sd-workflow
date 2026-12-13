@@ -72,7 +72,7 @@ It does not create a Serve route or expose a LAN listener.
 Each request resolves its TCP peer through `tailscale whois --json --proto=tcp`.
 Only the configured operator can access the dashboard.
 Tagged devices, forwarded identity headers, and unavailable identity evidence are refused.
-The peer rules live in `sd_db.tailnet`, which `sd-db serve` shares; the installed library must carry that module.
+The peer rules live in `sd_db.tailnet`, which `sd db serve` shares; the installed library must carry that module.
 The current node address and absence of a conflicting Serve listener are checked on each remote request.
 Session expiry, operator and origin binding, CSRF, HttpOnly, and SameSite remain enforced.
 The IP origin uses HTTP, so its cookie omits the browser's Secure attribute.
@@ -113,7 +113,7 @@ Operations is gone, and its addresses answer 404.
 `/api/usage` (`usage_screen.py`) and Metrics' month (`/api/metrics?month=`, pack sd:7524) read
 `sd_db.usage.read` -- `reads.usage_month` under the registry's merged caps, so
 a legacy row cap on a `start` bill is no cap there (sd:234 slice 12h) -- on the request's read-only
-connection and write nothing; the orphan sweep that `sd-db usage` runs is the verb's alone. Metrics'
+connection and write nothing; the orphan sweep that `sd db usage` runs is the verb's alone. Metrics'
 Configure saves provider enabled flags and both role orders together, after the
 complete proposal passes the author/reviewer guard. The machine and vault views reuse bounded
 read-only collectors; research configuration is parsed as data, never executed.
@@ -196,7 +196,7 @@ Publish to on Briefs writes `fields.publish.<channel>` on the item and calls the
 Unticking either calls the pack's `enqueue_trash` first, then drops the key or field; the next drain moves that one copy to the trash.
 A document has no Obsidian box: the vault copy is gone.
 Publish now answers 202 with a run id; the run takes Adversarial review's shape under `~/.local/state/system/publish-drain/`, one at a time, bounded at 900 seconds.
-It runs `claude -p` on Sonnet, `--restricted`, allowing Notion and Drive read and write tools, Edit on the queue, and Bash on `sd-db repo channels` and `sd-research-kit delivered` only.
+It runs `claude -p` on Sonnet, `--restricted`, allowing Notion and Drive read and write tools, Edit on the queue, and Bash on `sd db repo channels` and `sd-research-kit delivered` only.
 A drain holding a trash request also gets `notion-delete-pages` and `update_drive_file`; both trash recoverably.
 A drain holding a Drive update, a Drive request that names its `file`, also gets `get_doc_as_markdown`, `update_drive_file`,
 the kit's `highlight` and Write to `sd-<run id>-*` names at the top of the workspace-mcp attachments folder, to mark what

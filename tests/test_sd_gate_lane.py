@@ -33,6 +33,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 if str(REPO_ROOT / "bin") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "bin"))
+    sys.path.insert(1, str(REPO_ROOT / "lib" / "sd_pack"))
 
 import sd_gate_slots  # noqa: E402
 import sd_lib  # noqa: E402
@@ -63,6 +64,7 @@ with open(mark, "a") as handle:
 ENTERING = """
 import pathlib, sys
 sys.path.insert(0, sys.argv[2])
+sys.path.insert(1, sys.argv[2].rpartition("/")[0] + "/lib/sd_pack")
 import sd_gate_slots
 ticket = sd_gate_slots.Queue(pathlib.Path(sys.argv[1])).enter("together", "/")
 print(ticket.seq, flush=True)

@@ -3,7 +3,7 @@
 A gate start reaps day-old leftovers from the temp dir, so a suite that starts a gate outside the gate reaped the
 operator's real `$TMPDIR`, and the reaper's stderr line broke `test_rule_registry` leg d's `-v` verdicts. Set here,
 `TMPDIR` reaches every module this package loads and every child they start; a child that imports the package
-nests its own. A killed run leaves its folder behind; its name holds the run's pid, so `OWNED` in `bin/sd_tmpdisk.py`
+nests its own. A killed run leaves its folder behind; its name holds the run's pid, so `OWNED` in `lib/sd_pack/sd_tmpdisk.py`
 removes it once that pid is gone, never while the run lives.
 
 `SD_LANE_ROOT` points into that folder too: a review a fixture finishes in-process is held in the lane folder until
@@ -26,10 +26,14 @@ from tests.clean_env import GIT_ISOLATION
 
 
 def _tmpdisk() -> types.ModuleType:
-    """`bin/sd_tmpdisk.py`, the one RAM-disk probe the gate uses too (sd:7557); loaded by path, so `bin/` stays
+    """`lib/sd_pack/sd_tmpdisk.py`, the one RAM-disk probe the gate uses too (sd:7557); loaded by path, so `bin/` stays
     off `sys.path` here, and once: a test that patches it patches what this package read."""
     if "sd_tmpdisk" not in sys.modules:
-        path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "bin", "sd_tmpdisk.py")
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        # `bin/` first, then `lib/sd_pack/`, where the helper modules moved (sd:11310).
+        path = next((path for path in (os.path.join(root, "lib", "sd_pack", "sd_tmpdisk.py"),
+                                       os.path.join(root, "lib", "sd_pack", "sd_tmpdisk.py")) if os.path.isfile(path)),
+                    os.path.join(root, "lib", "sd_pack", "sd_tmpdisk.py"))
         spec = importlib.util.spec_from_file_location("sd_tmpdisk", path)
         assert spec is not None and spec.loader is not None, path
         sys.modules["sd_tmpdisk"] = module = importlib.util.module_from_spec(spec)

@@ -518,7 +518,7 @@ class AnAcknowledgementNamesItsOperator(unittest.TestCase):
         self.assertIs(who.kind, beneath.kind)
 
     def test_both_shipped_callers_still_acknowledge_under_their_own_name(self):
-        """`server.py` sends `"dashboard"`; `bin/sd_controls.py` sends the login account.
+        """`server.py` sends `"dashboard"`; `lib/sd_pack/sd_controls.py` sends the login account.
 
         Neither passes through the removed default, so neither changes; the
         names they send are what the history has to read back.
@@ -679,7 +679,7 @@ class NoVerbNamesItsOperatorForTheCaller(unittest.TestCase):
     It refuses three shapes of the same thing: a default on the parameter; a
     fallback in the body (`who = who or "user"`); and a literal `"user"` handed
     to a `who=` argument, including one hidden as the default of a lookup
-    (`os.environ.get("SD_SESSION", "user")`, which the retired `sd-db work register` used).
+    (`os.environ.get("SD_SESSION", "user")`, which the retired `sd db work register` used).
     Every function is read, private helpers and nested ones included: a
     default on `_import_piece` writes the same row as one on `import_piece`.
     """

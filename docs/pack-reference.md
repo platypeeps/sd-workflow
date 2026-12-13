@@ -121,7 +121,7 @@ and the workflow each selects is stated in [WORKFLOW.md](../WORKFLOW.md):
 
 - `full` — planning artifacts live in `docs/work/` in the repository, and the
   whole path runs; an unattended merge additionally needs `runner_merge: auto`
-  on the repository row, set with `bin/sd-db repo runner-merge <path> auto`.
+  on the repository row, set with `bin/sd db repo runner-merge <path> auto`.
 - `minimal` — no work items anywhere, and the small-change path only.
 - `guest` — planning artifacts stay out of the repository, a fork's branches
   included; the loop stops at pull-request-ready, and nothing is posted upstream.
@@ -349,9 +349,9 @@ pushes, require a pull request with no required approvals, and require the stric
 The pack's `status` declaration accepts one gap, `reviews`: the approval count is 0
 because the sole maintainer cannot approve their own pull request. `sd-ship merge`
 reads the protection object before it reads the pull request's checks and
-refuses a missing or weaker one (`bin/sd_ship_remote.py`, `gate()`). The
+refuses a missing or weaker one (`lib/sd_pack/sd_ship_remote.py`, `gate()`). The
 object is the classic one or, when classic answers 404, the branch's active
-rulesets reduced to the same shape (`bin/sd_protection.py`); this repository
+rulesets reduced to the same shape (`lib/sd_pack/sd_protection.py`); this repository
 answers with the ruleset. An `unprotected`
 entry in that file is the documented way to accept a branch without
 protection; `WORKFLOW.md` describes how the merge gate honours it.

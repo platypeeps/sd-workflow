@@ -13,6 +13,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from sd_db import connect, initialise, read_registry, record_cost, seed
+from sd_db.testing.family import patch_family  # noqa: E402
 
 from tests import test_sd_ship as fixture
 from tests import test_sd_ship_no_item_publication as publication
@@ -585,7 +586,7 @@ class ProviderEligibility(unittest.TestCase):
             self.assertIn("--explain", argv, "an ineligible selection must not reach execution")
             return original_process(root, argv, **kwargs)
 
-        with patch.object(ship, "review_process", side_effect=explain_only) as process:
+        with patch_family(ship, "review_process", side_effect=explain_only) as process:
             with self.assertRaises(ship.Refusal):
                 review.review(fixture._git(self.root, "rev-parse", "HEAD"))
         self.assertEqual(process.call_count, 1)
@@ -648,7 +649,7 @@ class ProviderItemless(unittest.TestCase):
     def assert_selected_dispatch(self, command):
         args = ship.parser().parse_args([command, "--no-item", "--review-id", self.review_id,
                                          "--provider", "reviewer2", "--database", str(self.database)])
-        with patch.object(ship, "review_process", wraps=ship.review_process) as process:
+        with patch_family(ship, "review_process", wraps=ship.review_process) as process:
             result = ship.dispatch(self.root, self.connection, self.database, args, fixture.receipts, False)
         self.assertEqual(process.call_count, 2)
         self.assertEqual(result["review_selection"], {"requested_provider": "reviewer2", "reviewed_by": ["reviewer2"]})
@@ -672,7 +673,7 @@ class ProviderAdjudicated(unittest.TestCase):
         args = ship.parser().parse_args(["prepare", "--no-item", "--review-id", self.review_id, "--provider", "other"])
         review = publication.no_item.open_review(self.root, self.connection, self.database, args,
                                                  fixture.receipts, ship.review_runtime())
-        with patch.object(ship, "review_process", side_effect=AssertionError("no dispatch")):
+        with patch_family(ship, "review_process", side_effect=AssertionError("no dispatch")):
             with self.assertRaisesRegex(ship.Refusal, "requested reviewer"):
                 review.review(self.head)
         self.assertEqual(list(self.connection.iterdump()), before)

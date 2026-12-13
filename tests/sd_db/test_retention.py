@@ -68,7 +68,7 @@ from sd_db.writes import (
 from . import support
 
 PACKAGE_ROOT = support.LIB
-ENTRYPOINT = support.SD_DB
+ENTRYPOINT = support.SD
 
 NOW = datetime(2026, 9, 12, 2, 10, tzinfo=UTC)
 
@@ -307,7 +307,7 @@ class TheRefusal(PruneCase):
         environment = stubs.environment(base=dict(os.environ))
         environment.update({"HOME": str(self.home), "PYTHON": sys.executable})
         environment.pop("SD_NOTIFY", None)
-        completed = subprocess.run([sys.executable, str(ENTRYPOINT), "backup"], capture_output=True, text=True,
+        completed = subprocess.run([sys.executable, str(ENTRYPOINT), "db", "backup"], capture_output=True, text=True,
                                    input="", env=environment, check=False)
         self.assertEqual(completed.returncode, 1, completed.stdout + completed.stderr)
         self.assertNotIn("pruned:", completed.stdout + completed.stderr)
@@ -321,7 +321,7 @@ class TheJob(PruneCase):
         shutil.copy2(stubs.bin / "local-notify", stubs.bin / "notify")
         environment = stubs.environment(base=dict(os.environ))
         environment.update({"HOME": str(self.home), "PYTHON": sys.executable})
-        completed = subprocess.run([sys.executable, str(ENTRYPOINT), "backup"], capture_output=True, text=True,
+        completed = subprocess.run([sys.executable, str(ENTRYPOINT), "db", "backup"], capture_output=True, text=True,
                                    input="", env=environment, check=False)
         self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
         self.assertIn("pruned: 0 exec output(s) expired, 2 stale heartbeat row(s) removed, "
@@ -574,7 +574,7 @@ class AnUnreadableReport(PruneCase):
         snapshot = self.backup()
         pruned = prune(self.db, snapshot, now=NOW)
         row = self.db.execute("SELECT * FROM item WHERE id=?", (pruned.report,)).fetchone()
-        text = (f"sd-db prune after backup {snapshot.directory.name} ({snapshot.run_id}): 0 exec output(s) expired, "
+        text = (f"sd db prune after backup {snapshot.directory.name} ({snapshot.run_id}): 0 exec output(s) expired, "
                 f"0 stale heartbeat row(s) removed, 0 superseded checkpoint row(s) removed, 1 clean report(s) settled, 0 untouched item(s) parked, 0 old build log file(s) removed, 0 old runner journal file(s) rewritten; "
                 f"cost rows and exec notes are never pruned.\n")
         stamp = NOW.isoformat(timespec="seconds")
@@ -699,7 +699,7 @@ class TheCheckpointRows(PruneCase):
         grants a fresh budget. A receipt with `passes` or `superseded_reviews` keeps its newest row; only its
         superseded rows go. One whose history is empty still ages out."""
         # The bin module the review cap reads, found as `make test` and the gate run it, with bin on the path.
-        with mock.patch("sys.path", [str(Path(__file__).resolve().parents[2] / "bin"), *sys.path]):
+        with mock.patch("sys.path", [str(Path(__file__).resolve().parents[2] / "bin"), str(Path(__file__).resolve().parents[2] / "lib" / "sd_pack"), *sys.path]):
             history = importlib.import_module("sd_ship_history").ItemHistory()
         passes = [{"head": "a" * 40, "report": {"status": "blocking"}}, {"head": "b" * 40, "report": {}}]
         restart = {"reason": "privacy amend", "passes": [{"head": "c" * 40}]}
@@ -918,16 +918,16 @@ class EveryCheckpointWriter(unittest.TestCase):
     WRITE = re.compile(r"record_state\(\s*\w+,\s*[\"']checkpoint[\"']|VALUES\s*\(\s*'checkpoint'|\b(?:ship|store)\.save\(")
     WRITERS = {
         "bin/sd-review": ("review:",),
-        "bin/sd-ship": ("ship:",),
-        "bin/sd_check_receipts.py": ("sd-check-receipt:",),
-        "bin/sd_gate_receipts.py": ("sd-gate-receipt:",),
-        "bin/sd_ship_dispositions.py": ("ship-adjudication:", "ship-adjudication-no-item:"),
-        "bin/sd_ship_no_item.py": ("ship:", "ship-review-no-item:", "ship-review-no-item-index:",
+        "lib/sd_pack/sd_ship_cli_close.py": ("ship:",),  # bin/sd-ship's body (sd:11310)
+        "lib/sd_pack/sd_check_receipts.py": ("sd-check-receipt:",),
+        "lib/sd_pack/sd_gate_receipts.py": ("sd-gate-receipt:",),
+        "lib/sd_pack/sd_ship_dispositions.py": ("ship-adjudication:", "ship-adjudication-no-item:"),
+        "lib/sd_pack/sd_ship_no_item.py": ("ship:", "ship-review-no-item:", "ship-review-no-item-index:",
                                    "ship-adjudication-no-item:"),
-        "bin/sd_ship_review.py": ("ship:", "ship-review-no-item:"),
+        "lib/sd_pack/sd_ship_review.py": ("ship:", "ship-review-no-item:"),
         "lib/sd_db/backup.py": ("<backup run id>",),
         # Fix hands a failed lane entry back to its builder, in the build's own transaction (pack sd:8584).
-        "lib/sd_db/build.py": ("lane:",),
+        "lib/sd_db/build_base.py": ("lane:",),
         "lib/sd_db/contribution_sync.py": ("contribution-refresh-queue",),
         "lib/sd_db/contributions.py": ("contribution:",),
         "lib/sd_db/jira_moves.py": ("jira-moves",),
@@ -938,7 +938,7 @@ class EveryCheckpointWriter(unittest.TestCase):
         "lib/sd_db/ship.py": ("ship:",),
         # Closing an item cancels its stale failed lane entry (pack sd:8850).
         "lib/sd_db/writes.py": ("lane:",),
-        # The lane queue's own rows, which `bin/sd_lane.py` and a hotfix edit share (pack sd:12719).
+        # The lane queue's own rows, which `lib/sd_pack/sd_lane.py` and a hotfix edit share (pack sd:12719).
         "lib/sd_db/workflow.py": ("lane:",),
     }
 

@@ -19,6 +19,7 @@ from tests.clean_env import clean_environment
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "bin"))
+sys.path.insert(1, str(ROOT / "lib" / "sd_pack"))
 
 import sd_ship_hotfix  # noqa: E402
 from sd_ship_remote import Refusal  # noqa: E402
@@ -414,18 +415,13 @@ class Command(unittest.TestCase):
     """`sd-ship hotfix pin`'s JSON: a fault of the machine's set-up is a refusal like any other, not a trace."""
 
     def test_a_config_error_is_reported_as_json(self):
-        import importlib.machinery  # noqa: PLC0415
-        import importlib.util  # noqa: PLC0415
         import io  # noqa: PLC0415
         import json  # noqa: PLC0415
         from contextlib import redirect_stdout  # noqa: PLC0415
         from types import SimpleNamespace  # noqa: PLC0415
 
         import sd_lib  # noqa: PLC0415
-
-        loader = importlib.machinery.SourceFileLoader("sd_ship_hotfix_command", str(ROOT / "bin/sd-ship"))
-        ship = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
-        loader.exec_module(ship)
+        import sd_ship_cli as ship  # noqa: PLC0415 - the verbs, split from bin/sd-ship (sd:11310)
         printed = io.StringIO()
         with patch.object(sd_ship_hotfix, "pin", side_effect=sd_lib.GitUnavailable("git timed out")), \
                 redirect_stdout(printed):

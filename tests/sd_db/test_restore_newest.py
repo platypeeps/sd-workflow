@@ -125,7 +125,7 @@ class Case(unittest.TestCase):
 
     def job(self, *argv):
         # SD_NOTIFY: a failing job mails through it, and no test sends a mail.
-        return subprocess.run([sys.executable, str(support.SD_DB), "backup", *argv], capture_output=True,
+        return subprocess.run([sys.executable, str(support.SD), "db", "backup", *argv], capture_output=True,
                               text=True, check=False, input="",
                               env={**os.environ, "HOME": str(self.home), "SD_NOTIFY": "/usr/bin/true"})
 
@@ -935,7 +935,7 @@ class TheNewest(Case):
         copy = self.mirror(self.snapshot(NOW, title="only"))
         home = self.fresh_home()
         completed = subprocess.run(
-            [sys.executable, str(support.SD_DB), "restore", "--newest", str(self.nas)],
+            [sys.executable, str(support.SD), "db", "restore", "--newest", str(self.nas)],
             capture_output=True, text=True, check=False, input="",
             env={**os.environ, "HOME": str(home)})
         self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)

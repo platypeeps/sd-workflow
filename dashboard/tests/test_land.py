@@ -53,7 +53,7 @@ class Fixture(Isolated):
         return self.argv_log.read_text().splitlines()
 
     def checkout(self, name: str = "alpha") -> Path:
-        """A clone of a bare origin with one commit on main, registered in sd-db by its absolute path."""
+        """A clone of a bare origin with one commit on main, registered in sd db by its absolute path."""
         origin = self.root / f"{name}.git"
         git("init", "-q", "--bare", "-b", "main", str(origin))
         seed = self.root / f"seed-{name}"

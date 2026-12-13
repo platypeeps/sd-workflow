@@ -34,12 +34,13 @@ REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 SD_CHECK = REPO_ROOT / "bin/sd-check"
 if str(REPO_ROOT / "bin") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "bin"))
+    sys.path.insert(1, str(REPO_ROOT / "lib" / "sd_pack"))
 
 import sd_lib  # noqa: E402
 
-#: The fixture venv's `python`: ruff fails while `LINT_FAILS` exists, and the
-#: other tools `make check` reaches through it, lint's mypy ratchet among them
-#: (sd:11367), only say that they ran.
+#: The fixture venv's `python`: ruff fails while `LINT_FAILS` exists and
+#: `sd-docs-lint` while `DOCS_FAIL` does; the other tools `make check` reaches
+#: through it, lint's mypy ratchet among them (sd:11367), only say that they ran.
 STUB_PYTHON = """#!/bin/sh
 case "$1 $2" in
   "-m ruff")
@@ -49,7 +50,10 @@ case "$1 $2" in
 esac
 if [ "$1 $2 $3" = "-m unittest tests.test_code_health.MypyRatchet" ]; then exit 0; fi
 if [ "$1 $2 $3" = "-m coverage combine" ]; then printf '%s\\n' "coverage combine ran"; exit 0; fi
-if [ "$1" = "bin/sd-docs-lint" ]; then exit 0; fi
+if [ "$1" = "bin/sd-docs-lint" ]; then
+  if [ -e DOCS_FAIL ]; then printf '%s\\n' "FAIL docs/work/x/design.md: no status line" >&2; exit 1; fi
+  exit 0
+fi
 exec "{python}" "$@"
 """
 
@@ -72,7 +76,7 @@ class PrecheckTree(MakefileTree):
             shutil.copy2(SCRIPTS / name, scripts / name)
         venv_bin = self.root / "venv/bin"
         (venv_bin / "python").write_text(STUB_PYTHON.replace("{python}", sys.executable))
-        (venv_bin / "bandit").write_text("#!/bin/sh\nexit 0\n")
+        (venv_bin / "bandit").write_text('#!/bin/sh\nif [ -e AUDIT_FAILS ]; then echo "B602: shell=True"; exit 1; fi\nexit 0\n')
         for tool in ("python", "bandit"):
             path = venv_bin / tool
             path.chmod(path.stat().st_mode | stat.S_IXUSR)
@@ -116,6 +120,27 @@ class ThePrecheckGate(PrecheckTree):
         self.assertIn("F401 unused import", said)
         self.assertRegex(said, r"\*\*\* \[[^]]*\blint\] Error")
         self.assertIn("make target lint", report["precheck"]["failed_steps"])
+
+    def test_a_docs_lint_failure_stops_the_gate_before_any_test_and_is_named(self) -> None:
+        """Pack sd:13824: the precheck holds every fast leg of `check`, so a build run's review gate, which
+        runs the precheck alone, refuses what the lane's gate would."""
+        (self.root / "DOCS_FAIL").touch()
+
+        report, ran = self.gate(expect=1)
+
+        said = self.assert_stopped(report, ran, set())
+        self.assertIn("FAIL docs/work/x/design.md: no status line", said)
+        self.assertIn("make target docs-lint", report["precheck"]["failed_steps"])
+
+    def test_an_audit_failure_stops_the_gate_before_any_test_and_is_named(self) -> None:
+        """Pack sd:13824: as for `docs-lint`, the audit runs in the precheck."""
+        (self.root / "AUDIT_FAILS").touch()
+
+        report, ran = self.gate(expect=1)
+
+        said = self.assert_stopped(report, ran, set())
+        self.assertIn("B602: shell=True", said)
+        self.assertIn("make target audit", report["precheck"]["failed_steps"])
 
     def test_a_failing_always_run_module_stops_the_gate_and_is_named(self) -> None:
         (self.root / "tests/test_ls_files_form.py").write_text(MARKER_LINE + "\n" + FAILING_TEST)

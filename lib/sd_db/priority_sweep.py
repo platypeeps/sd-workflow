@@ -2,7 +2,7 @@
 
 The operator's ruling of 2026-10-29: a work item is filed with a priority
 (`sd task add` refuses one without), and the sweep handles the rest, in
-three steps, one run each night (`sd-db review priorities`):
+three steps, one run each night (`sd db review priorities`):
 
 1. **apply**: each ruled question of the `priority` review queue sets its
    item's priority, when the item still has none; a batch with no open
@@ -112,7 +112,7 @@ def sweep(connection: sqlite3.Connection, *, who: str, now: datetime) -> dict:
         day = now.date().isoformat()
         filed = review.file(connection, {
             "schema": review.SCHEMA, "queue": QUEUE, "batch": now.strftime("%Y-%m-%d-%H%M%S"), "title": f"Priority for unranked items, {day}",
-            "source": "sd-db review priorities (sd:6726)", "mode": "open", "limit": review.LIMIT,
+            "source": "sd db review priorities (sd:6726)", "mode": "open", "limit": review.LIMIT,
             "context": {"purpose": f"Rank each open work item filed without a priority; one still unranked "
                                    f"{CLOSE_DAYS} days after filing closes.",
                         "rubric": ["P1 is the most urgent rank, P4 the least.",

@@ -114,7 +114,9 @@ def load(name: str, filename: str | None = None):
     `tests/test_sd_handoff_rows.py` for what re-executing `sd_lib` did to
     every other module in a `unittest discover` process.
     """
-    path = str(REPO_ROOT / "bin" / (filename or f"{name}.py"))
+    # A command in `bin/`, a helper module in `lib/sd_pack/` (sd:11310).
+    path = str(next(path for folder in ("bin", "lib/sd_pack")
+                    if (path := REPO_ROOT / folder / (filename or f"{name}.py")).is_file()))
     already = sys.modules.get(name)
     if already is not None and getattr(already, "__file__", None) == path:
         return already
@@ -128,6 +130,7 @@ def load(name: str, filename: str | None = None):
 
 if str(REPO_ROOT / "bin") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "bin"))
+    sys.path.insert(1, str(REPO_ROOT / "lib" / "sd_pack"))
 
 sd_lib = load("sd_lib")
 sd_handoff_rows = load("sd_handoff_rows")
@@ -738,7 +741,7 @@ class TheShadowRecoveryArguments(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.command = load("sd_shadow_command", "sd")
+        cls.command = load("sd_main")
 
     def refuse_before_database(self, *options):
         error = io.StringIO()
@@ -791,7 +794,7 @@ class TheShadowSyncRefusals(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.command = load("sd_shadow_refusal_command", "sd")
+        cls.command = load("sd_main")
 
     def refused(self, error):
         library = MagicMock(TRACKERS=("github", "jira"))
@@ -848,7 +851,7 @@ class TheShadowSyncLock(SuggestCase):
     def test_a_sync_under_a_held_lock_is_refused_in_one_line(self):
         from sd_db.shadow_sync import sync_lock
 
-        command = load("sd_shadow_lock_command", "sd")
+        command = load("sd_main")
         out, err = io.StringIO(), io.StringIO()
         with sync_lock(self.connection), contextlib.redirect_stdout(out), \
                 contextlib.redirect_stderr(err):
@@ -864,7 +867,7 @@ class TheShadowRecoveryWindow(SuggestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.command = load("sd_shadow_window_command", "sd")
+        cls.command = load("sd_main")
 
     def command_sync(self, *options):
         output = io.StringIO()
@@ -1170,16 +1173,16 @@ class WhatIsNotAPaletteEntry(unittest.TestCase):
     def test_there_is_no_sd_suggest_executable_in_bin(self):
         """A verb under `sd` is reachable; a `bin/sd-suggest` is *installed*.
 
-        `bin/sd_suggest.py` is a module the group imports, and the suffix is
+        `lib/sd_pack/sd_suggest.py` is a module the group imports, and the suffix is
         the distinction the installer reads -- so the check is for the
         suffixless name, which is what would appear on a palette.
         """
         self.assertFalse((REPO_ROOT / "bin" / "sd-suggest").exists())
-        self.assertTrue((REPO_ROOT / "bin" / "sd_suggest.py").exists())
+        self.assertTrue((REPO_ROOT / "lib" / "sd_pack" / "sd_suggest.py").exists())
 
     def test_the_two_verbs_are_reachable_only_through_the_group(self):
         """`sd suggest add` and `sd suggest publish`, and nothing else wires them."""
-        text = (REPO_ROOT / "bin" / "sd").read_text(encoding="utf-8")
+        text = (REPO_ROOT / "lib" / "sd_pack" / "sd_main.py").read_text(encoding="utf-8")  # sd:11310
         self.assertIn("sd_suggest.suggest_add", text)
         self.assertIn("sd_suggest.suggest_publish", text)
         self.assertEqual(1, text.count('groups.add_parser(\n        "suggest"'))

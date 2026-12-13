@@ -200,7 +200,7 @@ BASE_BRANCH = re.compile(r"(?!HEAD\Z)(?![-./])(?!.*\.\.)(?!.*//)(?!.*/[.-])(?!.*
 def policy_base(declarations: Any) -> str | None:
     """The branch a row's pull requests target, `policy.base`, or None for GitHub's default (sd:12894).
 
-    A value the declaration check would refuse reads as None too: `sd-db repo
+    A value the declaration check would refuse reads as None too: `sd db repo
     declare` never stores one, so only a hand-edited row holds it.
     """
     value = policy_of(declarations).get("base")
@@ -249,7 +249,7 @@ def with_row_settings(text: Any, *, runner_merge: str | None = None, ci: str | N
         if not isinstance(block, dict):
             raise SdDbError("the policy's ci does not read as a JSON object; set it again")
         if block.get("provider") == "jenkins":
-            raise SdDbError("the policy declares jenkins checks; change them with `sd-db repo declare PATH policy`")
+            raise SdDbError("the policy declares jenkins checks; change them with `sd db repo declare PATH policy`")
         block = {key: value for key, value in block.items() if key != "provider"}
         if ci == "local":
             block["provider"] = "local"

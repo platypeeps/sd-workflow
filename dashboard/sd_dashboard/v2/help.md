@@ -102,6 +102,16 @@ Resolve the one that holds it on the Reports page; `--resolve-actions` closes ev
 
 - A session reports each item by its state. See it yourself on [Today](/today) (the Queue's lane rows and builds), [Activity](/activity) and [Decide](/decide).
 - The Queue shows each item once, in the box of its current state: a build, lane entry or PR wait before parked, suggested and advisory. A lane entry stopped prepared, waiting on a person's review, counts in review.
+- The boxes, and the tally above them, follow the flow, left to right; hover a label for its line:
+  - `mrg` Merging: the lane runner claimed it and is merging it into main.
+  - `rev` Review: the lane's merge review and gate run on the pull request.
+  - `nxt` Next: built and lead-reviewed, queued in the lane, waiting its turn.
+  - `bld` Building: a builder is writing the code now.
+  - `wrk` Working: a build queued for a builder slot, a live session or a lane gate.
+  - `blk` Blocked: a failed build or review, or a wait on another item.
+  - `adv` Advisory: a review advisory filed for a later fix.
+  - `sug` Suggested: ready, due or planned, with no build yet.
+  - `prk` Parked: set aside by hand or by the nightly prune.
 - An item blocked with the reason `rides draft #N (sd:M)` rides M's pull request: it folds under M's row, which counts its riders and opens to list them. A rider keeps its own row while its lead has none, or only an open, suggested, parked or advisory row, or is on another pull request than #N; a rider's link opens the rider. Only a rider's open or suggested row folds: one with a build, lane entry, pull request, parked or advisory row of its own keeps it, with its controls.
 - The states, in order: queued, building, reviewing, fixing round N, blocked (round cap: the lead rules each blocker), lane pending, running, then merged or failed.
 - A lane item takes about 25 to 35 minutes. It takes longer while the load is above the limit below.
@@ -118,7 +128,7 @@ Resolve the one that holds it on the Reports page; `--resolve-actions` closes ev
 - This repository's threat model, read now from CLAUDE.local.md: {live:threat_model}
 - Data loss or a leaked secret always blocks.
 - From an item's 2nd blocking round, `lane enqueue` refuses `no_failure_table` for a body with no failure table.
-- Past round 3 the lead rules each blocker FIX, REJECT or FILE, with a decision note.
+- Past round 3 the lead rules each blocker FIX, REJECT or FILE, with a decision note. A build counts an item's blocking rounds over all its runs and lane passes: past 3 it runs no fix round, asks that question, and Retry waits for the answer.
 - An advisory gets a one-line note, a filed item (`--ref advisory:<date>:<slug>`), or the Sunday advisory sweep. The Queue on [Today](/today) has a Show advisories toggle.
 
 ## Load and capacity

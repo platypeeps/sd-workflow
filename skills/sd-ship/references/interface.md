@@ -114,7 +114,7 @@ Blockers identify `code`, `boundary`, `retryable`, and `approval_required`.
 Existing result fields and exit meanings remain authoritative; the new object does not grant permission.
 
 Receipts bind repository, branch, item or review identity, exact head, tools, policy, and review history.
-The tools bound are the `verdict` class in `bin/sd_ship_bindings.py`: the code `sd-review` runs, compared without comments or docstrings.
+The tools bound are the `verdict` class in `lib/sd_pack/sd_ship_bindings.py`: the code `sd-review` runs, compared without comments or docstrings.
 Gate and check code runs again on every `prepare` and `merge`, so a change there does not void a receipt.
 When only review code moved, and none of it parses or disposes findings (`FINDING_FILES`), `sd-ship` replays `sd-review --explain` for the stored pass first.
 An unchanged `request_sha256` keeps the receipt, spends no pass, and appends to `review_binding_kept`.
