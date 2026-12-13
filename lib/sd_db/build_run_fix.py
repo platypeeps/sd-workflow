@@ -74,14 +74,14 @@ class FixSteps:
         return self.finish("blocked", f"{rounds} review rounds left blockers: {self.summary(self.blockers)}")
 
     def capped(self) -> dict[int, int]:
-        """Each member past `ITEM_ROUNDS`, with its blocking review rounds over all its build runs: the
-        `reviews: N rounds (M blocking ...)` figure `sd task show` prints (`reads.review_costs`, pack sd:13825).
-        This run's round counts: `count_round` wrote it first."""
+        """Each member past `ITEM_ROUNDS`, with its blocking review rounds: its build runs' and its lane passes'
+        together, as the review-round rule counts them and `untabled_rounds` does (`reads.review_costs`, pack
+        sd:13825); sd:13543's last rounds were the lane's. This run's round counts: `count_round` wrote it first."""
         from . import reads  # noqa: PLC0415 - `reads` imports the build family
         members = [self.lead, *self.others]
         costs = reads.review_costs(self.db, members)
-        return {item: costs[item]["blocking"] for item in members
-                if item in costs and costs[item]["blocking"] > ITEM_ROUNDS}
+        counted = {item: costs[item]["blocking"] + costs[item]["lane_blocking"] for item in members if item in costs}
+        return {item: count for item, count in counted.items() if count > ITEM_ROUNDS}
 
     def capped_end(self, capped: dict[int, int]) -> dict:
         """The blocked end past the item cap: one question on each member names every open blocker and asks the

@@ -6492,6 +6492,21 @@ class ItemCap(Case):
         self.assertIn("\n1. work.txt:1 a blocker", question["body"])
         self.assertIn("\nOption: Fix each blocker in the next build (Recommended)", question["body"])
 
+    def test_two_builder_and_two_lane_blocking_rounds_trip_the_cap(self):
+        """The cap counts builder and lane rounds together, as the review-round rule does: sd:13543's last rounds
+        were the lane's. One earlier blocked run, two blocking lane passes, then this run's first blocking round."""
+        self.runs_before(1)
+        record_state(self.db, "checkpoint", key="ship:fixture/repo:build/lane", body={
+            "item": self.items[0], "passes": [{"report": {"status": "blocking"}}] * 2})
+        self.plan(claude=["pass", "fix1"], sd_review=["blocking", "clean"])
+        ended = self.supervisor().run()
+        costs = reads.review_costs(self.db, self.items)[self.items[0]]
+        self.assertEqual((costs["blocking"], costs["lane_blocking"]), (2, 2))
+        self.assertEqual(len(self.calls("claude")), 1, "no fix round ran past the cap")
+        self.assertEqual(ended["outcome"], "blocked", ended)
+        self.assertIn("past the cap of 3 blocking review rounds per item (sd:", self.latest()["detail"])
+        self.assertEqual(len(self.questions()), 1)
+
     def test_one_run_keeps_its_class_pass_and_ruling_round_then_asks(self):
         """Within one run, rounds 2 and 3 still take the class pass and the ruling round; the 4th blocking round
         is past the cap, and asks the lead instead of ending with no question."""
