@@ -177,8 +177,11 @@ class GateSteps(ShipState):
         if skipped.get("head") == head and (skipped.get("check") or {}).get("status") == "pass":
             if self.lead_skip_holds(skipped, head):  # a lead pass is read again (review of sd:11501)
                 return True
-            # The lead pass it stood for no longer covers `head`: nothing reuses its gate pass or reviewed head.
-            print(f"sd-ship: the lead review the gate pass of {head[:12]} stood for no longer covers it",
+            # The lead pass it stood for no longer covers `head`, or a lens declared since asks for its prose to
+            # be read: nothing reuses its gate pass or reviewed head.
+            print(f"sd-ship: the {skipped.get('tier')} skip the gate pass of {head[:12]} stood for no longer covers it"
+                  if skipped.get("tier") == "docs-only" else
+                  f"sd-ship: the lead review the gate pass of {head[:12]} stood for no longer covers it",
                   file=sys.stderr)
             self.save(review_skipped=None, reviewed_head=None)
         tiered = self.review_tier(head)

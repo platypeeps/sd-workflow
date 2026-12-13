@@ -8393,6 +8393,28 @@ roles:
         self.assertEqual(self.lane_lenses({"\u7814\u7a76.md": "A claim.\n"}, '{"lens": "research-brief"}'),
                          {"research-brief"})
 
+    def test_a_saved_docs_only_skip_ends_once_a_lens_is_declared(self):
+        """Round 4 of build/sd-3728 (sd:13401): a docs-only receipt saved before the repository declared its lens
+        still cleared the same head, at the next prepare and at the merge's read, and no reviewer ran. The
+        receipt holds only while no lens is declared; then prepare reviews through the lens."""
+        calls = self.tiered_branch({"docs/brief.md": "A claim.\n"})
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(self.prepare()["review_skipped"], "docs-only")
+        self.assertFalse(calls.exists())
+        head = _git(self.root, "rev-parse", "HEAD")
+        self.declare_review({"lens": "research-brief"})
+        with self.assertRaises(ship.Refusal):
+            self.operation().review_inputs(head)
+        module, seen = sys.modules["sd_ship_review"], []
+        real = module.sd_review_request.review_argv
+        with patch.object(module.sd_review_request, "review_argv",
+                          side_effect=lambda *a, **k: seen.append(real(*a, **k)) or seen[-1]), \
+                contextlib.redirect_stderr(io.StringIO()):
+            result = self.prepare()
+        self.assertNotIn("review_skipped", result)
+        self.assertTrue(calls.exists(), "no reader reviewed the head once the lens was declared")
+        self.assertTrue(seen and all("--lens" in argv for argv in seen), seen)
+
     def test_a_never_skip_path_keeps_the_code_review_under_a_declared_lens(self):
         """Review of build/sd-3728 (sd:13401), class: a path the lane keeps for the code review that the lens
         cleared. The policy's `never_skip` holds under a lens too, in the lane's pass and the lead's record."""
