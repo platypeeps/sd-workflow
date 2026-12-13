@@ -13,8 +13,10 @@ import time
 from typing import TYPE_CHECKING, Any
 
 import sd_lib
+import sd_protection
 import sd_ship_body
 from sd_ship_cli_base import (
+    ALLOW_FIELD,
     PULL_HEAD_ATTEMPTS,
     PULL_HEAD_INTERVAL_SECONDS,
     ShipState,
@@ -128,6 +130,7 @@ class PrepareSteps(ShipState):
             raise Refusal("prepare requires a feature branch distinct from the remote default and the base")
         merges_here = self.merges_here()
         if merges_here:  # before review, not at merge, and before a catch-up commits (sd:12251)
+            self.detect_merge_method(metadata, base)
             method_disabled(metadata, self.merge_method())
         # A fetch updates only this clone's remote refs; never merge or rebase
         # an operator's checkout implicitly to make a check pass.
@@ -307,6 +310,42 @@ class PrepareSteps(ShipState):
         return self.result("ready_to_send", copilot_review=copilot, invoker=self.state["invoker"],
                            body_source=self.body_source, normalized=list(self.body_normalized),
                            closes=self.closes_now(self.state.get("closing") or {}, bool(self.state.get("deliver"))))
+
+    def detect_merge_method(self, metadata: dict, base: str) -> None:
+        """Pick the merge method for a policy that declares none (sd:13137), and declare it on the row.
+
+        The default, squash, stays while GitHub and the base's rulesets allow it. Where they refuse it,
+        the first of rebase and merge they allow is written to the row's policy, as the unmanaged path
+        does (`declared_merge_method`), so merge and every later prepare read the same method. A declared
+        method is the operator's and is never replaced: `refuse_unlandable` names a forbidden one.
+        A rules read that fails leaves GitHub's repository answer alone to decide.
+        """
+        policy = self.declared_policy() or {}
+        if "merge_method" in policy:
+            return
+        allowed = [method for method, field in ALLOW_FIELD.items() if metadata.get(field) is True]
+        try:
+            read = self.api.rulesets_observed(base)
+        except Refusal as refused:
+            read = {"error": str(refused)}
+        if not read.get("error"):
+            methods, linear = sd_protection.landing_rules(read["rules"], read["rulesets"])
+            allowed = [method for method in allowed
+                       if (methods is None or method in methods) and not (linear and method == "merge")]
+        if not allowed or "squash" in allowed:  # the default lands, or nothing does and the checks name it
+            return
+        sd_lib.import_sd_db()  # the gateway first, as for every sd_db import here
+        from sd_db.repos import declarations, registered_for, set_declaration
+
+        path = registered_for(self.connection, str(self.root.resolve()),
+                              git(self.root, "config", "--get", "remote.origin.url"))
+        # The row's own policy, never `policy`: that one holds the owner preset under it, and a copy
+        # would outlive a later preset change (review of sd:13137).
+        own = (declarations(self.connection, path) or {}).get("policy")
+        set_declaration(self.connection, path, "policy",
+                        {**(own if isinstance(own, dict) else {}), "merge_method": allowed[0]})
+        print(f"sd-ship: {base} does not allow squash merges here; declared merge_method {allowed[0]} "
+              f"on {path}'s policy", file=sys.stderr)
 
     def refuse_design_delivery(self, base: str, head: str) -> None:
         """Refuse `--deliver` on a branch `design_only` names, before anything is saved (sd:3519).

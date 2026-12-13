@@ -2278,6 +2278,7 @@ roles:
         """sd:12251. A rebase-only repository whose policy said squash published a pull request, was
         reviewed and approved, and refused only at merge; prepare now refuses first, naming the methods
         GitHub allows."""
+        set_declaration(self.connection, str(self.operator), "policy", {"merge_method": "squash"})  # sd:13137
         route = self.double._route
         def rebase_only(method, path, body):
             code, value = route(method, path, body)
@@ -2303,6 +2304,39 @@ roles:
         with patch.object(self.double, "_route", no_method):
             self.assertEqual(self.prepare()["phase"], "ready_to_send")
 
+    def test_an_undeclared_policy_takes_the_method_github_allows(self):
+        """sd:13137. A row that declares no merge_method, on a repository whose settings allow only rebase,
+        refused at prepare; prepare now declares rebase on the row and prepares the branch."""
+        with self.disabling(allow_squash_merge=False, allow_merge_commit=False), \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(self.prepare()["phase"], "ready_to_send")
+        policy = sd_db.repos.declarations(self.connection, str(self.operator))["policy"]
+        self.assertEqual(policy["merge_method"], "rebase")
+        self.assertIn("declared merge_method rebase", err.getvalue())
+
+    def test_a_detected_method_copies_no_owner_preset_into_the_row(self):
+        """Review of sd:13137: the policy prepare reads holds the owner's preset under the row; the
+        declaration it wrote copied the preset's keys into the row, which then outlived a preset change."""
+        from sd_db.repos import owner_key
+
+        owner = self.remote.slug.split("/")[0]
+        set_setting(self.connection, owner_key(owner), json.dumps({"issues": "read"}))
+        with self.disabling(allow_squash_merge=False, allow_merge_commit=False), \
+                contextlib.redirect_stderr(io.StringIO()):
+            self.prepare()
+        policy = sd_db.repos.declarations(self.connection, str(self.operator))["policy"]
+        self.assertEqual(policy.get("merge_method"), "rebase")
+        self.assertNotIn("issues", policy)
+
+    def test_a_declared_squash_is_never_replaced(self):
+        """sd:13137: the operator's declared method stands; prepare refuses it, naming what GitHub allows."""
+        set_declaration(self.connection, str(self.operator), "policy", {"merge_method": "squash"})
+        with self.disabling(allow_squash_merge=False, allow_merge_commit=False):
+            with self.assertRaisesRegex(ship.Refusal, "allows only rebase"):
+                self.prepare()
+        policy = sd_db.repos.declarations(self.connection, str(self.operator))["policy"]
+        self.assertEqual(policy["merge_method"], "squash")
+
     def disabling(self, **fields):
         """The remote, its repository answer saying GitHub disables `fields`' merge methods."""
         route = self.double._route
@@ -2316,6 +2350,7 @@ roles:
     def test_a_coowned_prepare_still_checks_the_merge_method(self):
         """Review of sd:12251, round 3: the remote lowers a co-owned repository to guest, but its operator
         administers it and merges there (sd:1347), so the skip for guests let the disabled method through."""
+        set_declaration(self.connection, str(self.operator), "policy", {"merge_method": "squash"})  # sd:13137
         self.remote.collaborators = [{"login": "fixture", "permissions": {"push": True}},
                                      {"login": "someone", "permissions": {"push": True}}]
         with self.disabling(allow_squash_merge=False, allow_merge_commit=False):
@@ -2337,6 +2372,7 @@ roles:
     def test_a_push_only_prepare_under_an_auto_row_checks_the_merge_method(self):
         """Review of sd:12222: a push user under an `auto` row merges (`merge_ownership`), so prepare
         must refuse a method GitHub disables there too; it skipped the check and refused only at merge."""
+        set_declaration(self.connection, str(self.operator), "policy", {"merge_method": "squash"})  # sd:13137
         self.double.admin = False
         with self.disabling(allow_squash_merge=False, allow_merge_commit=False):
             with self.assertRaisesRegex(ship.Refusal, "allows only rebase") as caught:
@@ -8115,8 +8151,10 @@ roles:
         # empty diff, so the merge itself is not driven here.
         self.assertIsNone(self.operation().check_review(head))
         _git(self.root, "commit", "--allow-empty", "-m", "moved\n\nAuthored-with: human")
-        with self.assertRaisesRegex(ship.Refusal, "no completed local review receipt"):
+        with self.assertRaisesRegex(ship.Refusal, "no completed local review receipt") as refused:
             self.operation().check_review(_git(self.root, "rev-parse", "HEAD"))
+        # sd:13137: the refusal names the next step, not only the missing receipt.
+        self.assertIn(f"sd-ship prepare --item {self.item}", refused.exception.workflow["next_action"])
         self.assertFalse(calls.exists())
 
     def tiered_branch(self, files: dict[str, str], *, check: str = "true", policy: str | None = None) -> pathlib.Path:
@@ -12272,6 +12310,7 @@ class DeclaredGapCase(unittest.TestCase):
         """sd:12997. The base's ruleset allows only rebase and requires linear history; the policy squashes
         and the branch holds a merge commit. Prepare refuses before its review or push, names the allowed
         methods and the merge commit, and gives no rebase step."""
+        set_declaration(self.connection, str(self.operator), "policy", {"merge_method": "squash"})  # sd:13137
         rules = self.gating_rules() + [{"type": "required_linear_history", "ruleset_id": 42}]
         rules[1]["parameters"]["allowed_merge_methods"] = ["rebase"]
         self.double.rules = rules

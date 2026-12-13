@@ -668,6 +668,10 @@ def _landing_ref(root: pathlib.Path, commit: str) -> str:
                       + (f"; policy.base was not read, so it is unchecked: {unread}" if unread else ""))
 
 
+#: The trailers that deliver for each asked one: `Closes:` delivers as `Delivers:` does (sd:13137).
+ACCEPTED_TRAILERS = {"Delivers": ("Delivers", "Closes")}
+
+
 def _delivery_reason(row: Any, commit: str, checkout: str | None = None,
                      trailer: str = "Delivers") -> str:
     """The delivery sentence for `commit`, or a refusal naming what failed.
@@ -708,14 +712,16 @@ def _delivery_reason(row: Any, commit: str, checkout: str | None = None,
     ref = _landing_ref(root, commit)
     message = sd_lib.git_output(["show", "-s", "--format=%B", commit], root) or ""
     wanted = f"sd:{row['id']}"
+    # A builder's commit carries `Closes:`, and a rebase merge lands it as written (sd:13137).
+    names = ACCEPTED_TRAILERS.get(trailer, (trailer,))
     demoted = [line for line in sd_lib.demoted_trailers(message)
-               if line.partition(":")[0] == trailer and line.partition(":")[2].strip() == wanted]
+               if line.partition(":")[0] in names and line.partition(":")[2].strip() == wanted]
     if demoted:
         raise WorkRefusal(
             f"{commit} states {demoted[0]!r} outside the trailer block git reads, so "
             "nothing can see it; re-record it contiguously with the other trailers")
     block = sd_lib.trailer_block(message).splitlines()
-    if not any(line.partition(":")[0] == trailer and line.partition(":")[2].strip() == wanted
+    if not any(line.partition(":")[0] in names and line.partition(":")[2].strip() == wanted
                for line in block):
         raise WorkRefusal(f"{commit} carries no `{trailer}: {wanted}` trailer"
                           f"{_repair(row['id'], commit, block, trailer)}")

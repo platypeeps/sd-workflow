@@ -786,7 +786,12 @@ class SharedReview:
             return {"status": "clean", "findings": [], "review_skipped": skipped["tier"],
                     "subject": {"base": skipped["base"], "head": head, "paths": []}}
         if not passes:
-            raise Refusal("no completed local review receipt for this head")
+            item = getattr(self.args, "item", None)
+            # sd:13137: the merge refusal names the verb that reviews, as `sd-ship review --item` refuses
+            # and points at prepare.
+            raise Refusal("no completed local review receipt for this head",
+                          next_action=f"Run `sd-ship prepare {f'--item {item}' if item else '--no-item'}` "
+                                      "at this head; it reviews and gates, then merge again.")
         if not self.binding_holds():
             raise self.binding_refusal()
         subject = self.carried_from(head, passes[-1])

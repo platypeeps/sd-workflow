@@ -243,6 +243,14 @@ class DeliveryReasonTests(unittest.TestCase):
             sd_work._delivery_reason(self.row, self.delivered),
         )
 
+    def test_a_closes_trailer_on_main_is_recorded(self) -> None:
+        """sd:13137. A rebase merge lands the builder's `Closes: sd:7` as written; it delivers as
+        `Delivers:` does, and the close refused it twice (ownership_refused on sd:12574)."""
+        (self.root / "file.txt").write_text("closes\n", encoding="utf-8")
+        self.git("commit", "-q", "-a", "-m", "fix: the item\n\nCloses: sd:7\n")
+        commit = self.git("rev-parse", "HEAD")
+        self.assertEqual(f"delivered at {commit} on refs/heads/main", sd_work._delivery_reason(self.row, commit))
+
     def test_a_demoted_delivers_trailer_is_named_as_demoted(self) -> None:
         """Not "no trailer". The author wrote one; git will not read it back.
 
