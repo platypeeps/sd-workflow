@@ -188,9 +188,10 @@ HOTFIX_SLOT = "hotfix_slot"
 #: have stood had it been pending (sd:13215). One the entry was placed ahead of by hand is absent, so that move
 #: holds; a requeue drops its id, so a later move holds too.
 HOTFIX_PASSED = "hotfix_passed"
-#: The ids of `HOTFIX_PASSED` during whose run an operator move set this hot entry's order among the pending
-#: ones (`sd_lane.move`): a requeued one goes behind it and moves no entry, so the latest move holds; with none,
-#: the requeue moves the hot entry to just ahead of it, as its placement would have had it waited (sd:13593).
+#: The ids of the entries running when an operator moved this hot entry (`sd_lane.move`), whenever it was marked:
+#: a requeued one goes behind it and moves no entry past it, so the latest move holds. A hot entry placed while
+#: it ran that no move touched moves to just ahead of it instead, as its placement would have had it waited
+#: (sd:13593). A new placement of the entry (`place_hot`) drops the ids running then.
 HOTFIX_MOVED = "hotfix_moved"
 #: The lane's entry keys, `sd_lane.KEY_PREFIX`: `lane:v1:<repository>:<entry id>`, one checkpoint row per change.
 LANE_PREFIX = "lane:v1:"
@@ -263,9 +264,9 @@ def place_requeued(connection: sqlite3.Connection, repository: str, entries: lis
     An ordinary entry whose mark held goes behind each leading hot entry placed while it ran (`HOTFIX_PASSED`):
     that one was placed among the pending ones, which it was not, so its old position put it ahead (sd:13215).
     Each such hot entry moves to just ahead of it, so one it was moved ahead of by hand stays behind it, a
-    newer hotfix placed while it ran notwithstanding (sd:13593). One an operator moved while it ran
-    (`HOTFIX_MOVED`) stays: the entry goes behind it and the pending order holds, so a later move wins over the
-    entry's own older one. A read that fails raises."""
+    newer hotfix placed while it ran notwithstanding (sd:13593). A leading hot entry an operator moved while it
+    ran (`HOTFIX_MOVED`), whenever marked, stays: the entry goes behind it and passes none of them, so a later
+    move wins over the entry's own older one. A read that fails raises."""
     passed = [row for row in entries if type(row.get(HOTFIX_PASSED)) is list and entry.get("id") in row[HOTFIX_PASSED]]
     item = entry.get("item")
     row = connection.execute("SELECT fields FROM item WHERE id = ?", (item,)).fetchone() if type(item) is int else None
@@ -280,8 +281,8 @@ def place_requeued(connection: sqlite3.Connection, repository: str, entries: lis
         rest = [row for row in rows if row is not entry]
         lead = next((index for index, row in enumerate(rest) if not row.get(HOTFIX)), len(rest))
         leading = [row for row in rest[:lead] if any(row is held for held in passed)]
-        moved = [index for index, row in enumerate(rest[:lead]) if any(row is held for held in leading)
-                 and type(row.get(HOTFIX_MOVED)) is list and entry.get("id") in row[HOTFIX_MOVED]]
+        moved = [index for index, row in enumerate(rest[:lead])
+                 if type(row.get(HOTFIX_MOVED)) is list and entry.get("id") in row[HOTFIX_MOVED]]
         at = max([at, *(index + 1 for index in moved)])
         ahead = [row for index, row in enumerate(rest) if index >= at and index not in moved
                  and any(row is hot for hot in leading)]
@@ -290,7 +291,8 @@ def place_requeued(connection: sqlite3.Connection, repository: str, entries: lis
             row["position"] = slot
     for row in passed:
         row[HOTFIX_PASSED] = [held for held in row[HOTFIX_PASSED] if held != entry.get("id")]
-        if type(row.get(HOTFIX_MOVED)) is list:
+    for row in entries:
+        if type(row.get(HOTFIX_MOVED)) is list and entry.get("id") in row[HOTFIX_MOVED]:
             row[HOTFIX_MOVED] = [held for held in row[HOTFIX_MOVED] if held != entry.get("id")]
 
 
