@@ -156,6 +156,54 @@ class TheLiveValues(ScreenCase):
             {"kind": "li", "parts": [{"text": "one <i>é</i> two "}, {"code": "a<b"}]}]}])
 
 
+def section(title: str) -> str:
+    body = help_screen.HELP.read_text(encoding="utf-8")
+    return body.split(f"## {title}\n", 1)[1].split("\n## ", 1)[0]
+
+
+class TheSetup(unittest.TestCase):
+    """sd:13918: Help names each repository a full install uses, the config folder, and the controls."""
+
+    def test_each_repository_has_a_role_a_clone_path_and_an_update_path(self):
+        text = section("The repositories")
+        for name in ("`sd-workflow`", "`system`", "`sd-plugins`", "`sd-writing`", "`ui-design`",
+                     "`SYSTEM_TOOLS_CONFIG`"):
+            line = next((line for line in text.splitlines() if name in line), "")
+            self.assertIn("cloned", line, name)
+            self.assertIn("moves", line, name)
+        for word in ("`.env`", "cron", "profiles", "`agent-prompt/local.md`", "repo-sync", "push",
+                     "machine-setup's repos stage", "~/.local/share/sd-ai-command-pack", "hub-pin"):
+            self.assertIn(word, text, word)
+
+    def test_no_account_or_host_names_the_setup(self):
+        body = help_screen.HELP.read_text(encoding="utf-8")
+        self.assertIsNone(re.search(r"platypeeps|/Users/|\bsol\b", body))
+
+    def test_pauses_name_the_repo_pause_and_the_global_switch_not_a_done_item(self):
+        text = section("Pauses and exemptions")
+        self.assertNotIn("{item:10848}", text)
+        self.assertIn("`sd builds pickup off --belongs-to PATH`", text)
+        self.assertIn("`sd builds pickup off`", text)
+        load = section("Load and capacity")
+        self.assertIn("`sd builds pickup on|off`", load)
+        self.assertIn("bare `sd builds pickup`", load.lower())
+
+    def test_the_lane_names_precheck_and_the_teammate_run(self):
+        text = section("The lane and gates")
+        for word in ("`make precheck`", "`sd builds beat --start", "--worktree PATH", "--branch NAME",
+                     "--budget MINUTES", "`teammate_held`", "--end`"):
+            self.assertIn(word, text, word)
+
+    def test_a_cap_answer_rules_every_blocker(self):
+        self.assertIn("partial answer is refused", section("What blocks a review, what is advisory"))
+
+    def test_hub_and_satellites_names_the_prompt_and_the_failover(self):
+        text = section("Hub and satellites")
+        for word in ("`agent-prompt.sh`", "`prompt/shared.md`", "`agent-prompt/local.md`", "`sd-db fence`",
+                     "promote --undo`"):
+            self.assertIn(word, text, word)
+
+
 class TheLinks(unittest.TestCase):
     def test_each_help_md_link_opens_a_registered_page(self):
         # Lane review: [Health](/health) opened the server's probe, not the Health page.
