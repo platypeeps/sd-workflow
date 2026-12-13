@@ -1095,6 +1095,19 @@ def freeze_window(connection: sqlite3.Connection, target: str, *, now: str | Non
     return {"until": moment.isoformat(timespec="seconds"), "reason": reason, "except": excepted}
 
 
+def end_freeze_after_merge(connection: sqlite3.Connection, target: str, item: int | None) -> bool:
+    """Lift `target`'s window when it excepts `item` and `item` just merged; whether it lifted (sd:13166).
+
+    `sd-ship merge` and `reconcile` call it on a verified merge by any path, a manual merge included: the lane's
+    merged row (`_merged_since`) is only one of them. A run killed between the merge and this write leaves the
+    window up until a `reconcile` of the item, which answers merged again and lifts it, or its `until`."""
+    window = freeze_window(connection, target)
+    if item is None or window is None or window.get("except") != item:
+        return False
+    record_state(connection, "freeze", key=target.lower(), body={"until": None, "reason": None, "ended_by": item})
+    return True
+
+
 def _merged_since(connection: sqlite3.Connection, target: str, item: int, since: int) -> bool:
     """Whether a lane entry row of `target` for `item`, stored after the state row `since`, reads merged.
     The lane keys its rows `lane:v1:<owner/name>:<id>` (`workflow.LANE_PREFIX`); the name compares as the

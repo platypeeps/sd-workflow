@@ -1899,6 +1899,23 @@ roles:
                    except_item=self.item)
         with patch.object(ship.time, "sleep"):
             self.assertEqual(self.merge()["phase"], "merged")
+        from sd_db.writes import freeze_window
+        self.assertIsNone(freeze_window(self.connection, repository),
+                          "a manual merge of the excepted item ends the window, as a lane merge does")
+
+    def test_a_merge_of_another_item_leaves_an_excepting_window_up(self):
+        """sd:13166 class pass: only the excepted item's merge lifts the window; a merge under no window or of
+        another item, by `end_freeze_after_merge` directly, lifts nothing."""
+        from sd_db.writes import end_freeze_after_merge, freeze_window, set_freeze
+        repository = "example/pack"
+        self.assertFalse(end_freeze_after_merge(self.connection, repository, 7))
+        set_freeze(self.connection, repository, "2099-01-01T00:00:00Z", "paid round", now="2098-12-31T00:00:00Z",
+                   except_item=7)
+        for other in (8, None):
+            self.assertFalse(end_freeze_after_merge(self.connection, repository, other))
+        self.assertIsNotNone(freeze_window(self.connection, repository))
+        self.assertTrue(end_freeze_after_merge(self.connection, "Example/Pack", 7))
+        self.assertIsNone(freeze_window(self.connection, repository))
 
     def test_merge_with_two_items_reads_the_receipt_prepare_wrote(self):
         """sd:12893. Prepare keys its receipt by the first --item; merge with the same two flags reads it."""
