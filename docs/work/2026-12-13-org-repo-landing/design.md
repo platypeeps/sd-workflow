@@ -77,7 +77,13 @@ In keep-head mode prepare does this, in order:
    landing commit is published, any later change (a review fix, a
    moved base) needs a fresh branch: the commits below the landing
    commit, then a new landing commit, published under a new branch
-   name and PR; the old PR closes unmerged. Appending above a
+   name and PR; the old PR closes unmerged. The same fresh branch
+   takes a published branch whose earlier commits carry `Closes:`
+   (the close-by-citation form builders write today): its commits
+   are copied with each closing trailer turned into `Refs:`, as
+   `relink` does with `without_closes`, and the new landing commit
+   delivers the claim. A new branch name needs no force push.
+   Appending above a
    published landing commit would put its `Delivers:` below the tip,
    which this step refuses. Prepare writes no commit.
 4. Refuse strict required checks only when `head` is behind
@@ -86,7 +92,10 @@ In keep-head mode prepare does this, in order:
    update, so it goes on.
 5. Replay the branch the way GitHub's rebase merge does: in a
    disposable worktree at `origin/<base>`, cherry-pick each commit of
-   `origin/<base>..head` in order. A conflict at any commit refuses
+   `origin/<base>..head` in order with `--allow-empty
+   --keep-redundant-commits`, so a trailer-only landing commit
+   replays and the replay keeps the N commits `Reviewed-base: ~N`
+   counts; a replayed count other than N refuses. A conflict at any commit refuses
    as `rebase_conflict`, naming that commit. A clean endpoint merge
    does not prove a clean replay (a value set A to B to C on the
    branch, C on main), so the replay is the test. The replayed tip
@@ -172,6 +181,8 @@ any prepare. No answer queues the entry; merge asks again.
 | 4 strict check | none | strict checks and head behind base | refuse strict_checks_keep_head; nothing pushed | test_keep_head_refuses_strict_checks_when_behind |
 | 4 strict check | none | strict checks, head contains base | goes on | test_keep_head_strict_checks_up_to_date_goes_on |
 | 5 replay | disposable worktree, no ref | a commit conflicts in replay, endpoint merge clean | refuse rebase_conflict naming the commit; worktree removed | test_keep_head_replay_conflict_with_clean_merge |
+| 5 replay | disposable worktree | trailer-only landing commit (empty) | replays with --allow-empty; count stays N | test_keep_head_replays_an_empty_landing_commit |
+| 3 fresh branch | new branch and PR | published commits carry Closes (citation form) | copy with Closes turned to Refs, new landing commit | test_keep_head_fresh_branch_from_close_by_citation |
 | 5 replay | disposable worktree | crash mid-replay | worktree left under the lane temp root; next prepare removes it | test_keep_head_replay_leftover_removed |
 | 6 gate | receipt keep_head, gate result | gate fails or is killed | receipt holds no pass; next prepare reruns | test_keep_head_gates_the_replayed_tree |
 | 8 merge check | none | base moved past the tip's Reviewed-base | refuse keep_head_base_moved before the PUT; fresh branch | test_keep_head_merge_refuses_a_moved_base |
@@ -211,6 +222,14 @@ unchanged and the gate ran on the replayed tree.
 - [ ] `make test SUITE=ship` passes.
 
 ## Risks
+
+- Churn on a busy base: each unrelated landing after approval moves
+  the base past the landing commit's `Reviewed-base:`, and the merge
+  then needs a fresh branch, gate and approval. Accepted: keeping
+  the base in the receipt only would let Git readers report delivery
+  against an untested base (review round 2). Measure on the first
+  org repo; if the cycle repeats, file a lane item for a held
+  delivery that verifies the landed tree.
 
 - GitHub's rebase lands commits whose tree can differ from the local
   replay when the base moves after the gate. Reconcile holds that
