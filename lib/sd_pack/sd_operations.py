@@ -135,7 +135,7 @@ def watch_builds(args: argparse.Namespace) -> int:
         raise WorkRefusal("update this pack checkout, whose lib/ is the sd_db bin/ runs for job controls") from None
     merged = args.until == "merged"
     deadline = time.monotonic() + 60 * (240 if args.timeout is None else args.timeout)
-    seen: dict[int, tuple[Any, Any]] = {}
+    seen: dict[int, tuple[Any, ...]] = {}
     try:
         identities = list(dict.fromkeys([*args.identity, *newest(sd_db, operations, args.items)]))
         while True:
@@ -157,20 +157,22 @@ def watch_builds(args: argparse.Namespace) -> int:
 def watch_ended(states: list[dict], *, merged: bool) -> bool:
     """Whether every build has left the waiting states and no lane entry still runs; with `merged`, a done
     build with an item but no lane entry yet waits for its enqueue (a teammate's lead enqueues it, sd:11279)."""
-    lanes = [(state.get("lane") or {}).get("status") for state in states]
+    # An entry the lane circuit breaker holds runs only once the lead releases it: an end (pack sd:13602).
+    lanes = [lane.get("status") for state in states if not (lane := state.get("lane") or {}).get("breaker")]
     unqueued = merged and any(state["status"] == "done" and state.get("item") and not state.get("lane")
                               and not state.get("off_lane") and state.get("scope") != "draft" for state in states)  # a design draft never enqueues
     return (all(state["status"] not in WAITING for state in states) and not unqueued
             and not {"pending", "running"} & set(lanes))
 
 
-def print_changes(states: list[dict], seen: dict[int, tuple[Any, Any]]) -> None:
+def print_changes(states: list[dict], seen: dict[int, tuple[Any, ...]]) -> None:
     """One flushed line per build whose state, or lane entry's, changed since `seen`, which it updates."""
     for state in states:
-        now = (state["status"], (state.get("lane") or {}).get("status"))
+        entry = state.get("lane") or {}
+        now = (state["status"], entry.get("status"), entry.get("breaker"))
         if seen.get(state["id"]) != now:
             seen[state["id"]] = now
-            lane = f"  lane {now[1]}" if now[1] else ""
+            lane = (f"  lane {now[1]}" if now[1] else "") + (f": {now[2]}" if now[2] else "")
             item = f"  sd:{state['item']}" if state.get("item") else ""
             print(f"#{state['id']}{item}  {state['status']}{lane}", flush=True)
 

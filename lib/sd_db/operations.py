@@ -626,15 +626,21 @@ def off_lane(connection: sqlite3.Connection, item: int) -> bool:
 
 def lane_state(connection: sqlite3.Connection, item: int, since: str | None = None) -> dict | None:
     """The newest lane entry that delivers `item`: its id, status, reason and merge commit; None when there is none.
-    `sd builds watch --until merged` waits while it is pending or running (pack sd:8798). A cancelled one
+    `sd builds watch --until merged` waits while it is pending or running (pack sd:8798), unless `breaker` names
+    the lane circuit breaker's hold on it (pack sd:13602). A cancelled one
     counts: it is the current attempt's end, and an older merge must not stand in for it. With `since`, the
     watched build's start, an entry enqueued before it is an earlier attempt's and does not count (sd:11279)."""
     found = [entry for _, _, entry in reads.item_lane_entries(connection, item)
              if not _before(entry.get("enqueued_at"), since)]
     if not found:
         return None
-    held = {"delivery_pending": True} if found[-1].get("delivery_pending") is True else {}  # pack sd:9923
-    return {**{key: found[-1].get(key) for key in ("id", "status", "reason", "merge_commit")}, **held}
+    last = found[-1]
+    held: dict[str, object] = {"delivery_pending": True} if last.get("delivery_pending") is True else {}  # pack sd:9923
+    breaker = last.get("breaker")
+    if last.get("status") == "pending" and last.get("held") and isinstance(breaker, dict) and breaker.get("held"):
+        # The lane circuit breaker holds it until the lead releases it: no end comes by waiting (pack sd:13602).
+        held["breaker"] = str(breaker["held"])
+    return {**{key: last.get(key) for key in ("id", "status", "reason", "merge_commit")}, **held}
 
 
 def _before(stamp: object, since: str | None) -> bool:
