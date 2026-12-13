@@ -156,6 +156,34 @@ class TheLiveValues(ScreenCase):
             {"kind": "li", "parts": [{"text": "one <i>é</i> two "}, {"code": "a<b"}]}]}])
 
 
+#: sd:12649: Help's top-level groups, in order, and the sections each holds.
+HELP_GROUPS = {
+    "Getting started": ["Say this to a session", "Pages", "Item kinds"],
+    "Installation": ["Machines", "The system repo", "Plugins"],
+    "Configuration": ["Hub and satellites", "Load and capacity"],
+    "Architecture": ["How work flows", "The lane and gates", "Where artifacts live"],
+    "Tips and tricks": ["Status of the fixes", "Pauses and exemptions"],
+    "Troubleshooting": ["Why an item went back", "What blocks a review, what is advisory"],
+    "References": ["Where answers live"],
+}
+
+
+class TheGroups(unittest.TestCase):
+    """sd:12649: help.md groups its sections under seven standard headings; every section survives in one."""
+
+    def test_help_md_groups_every_section_under_the_standard_headings_in_order(self):
+        text = help_screen.HELP.read_text(encoding="utf-8")
+        self.assertEqual([line[2:] for line in text.splitlines() if line.startswith("# ")], list(HELP_GROUPS))
+        found = help_screen.sections(text, lambda token, name: {"live": f"{token}:{name}", "value": "x"})
+        self.assertEqual([(section.get("group"), section["title"]) for section in found],
+                         [(group, title) for group, titles in HELP_GROUPS.items() for title in titles])
+
+    def test_a_group_heading_names_the_group_of_each_section_under_it(self):
+        found = help_screen.sections("## Loose\n\nw\n\n# G\n\n## A\n\nx\n\n## B\n\ny\n", lambda token, name: {})
+        self.assertEqual([(section.get("group"), section["title"]) for section in found],
+                         [(None, "Loose"), ("G", "A"), ("G", "B")])
+
+
 class TheLinks(unittest.TestCase):
     def test_each_help_md_link_opens_a_registered_page(self):
         # Lane review: [Health](/health) opened the server's probe, not the Health page.
@@ -170,7 +198,7 @@ class TheLinks(unittest.TestCase):
 
 
 DOC = {"phrases": [{"phrase": "triage", "does": "d", "budget": "b", "mode": "acts"}],
-       "sections": [{"title": "Load and capacity", "blocks": [{"kind": "p", "parts": [{"text": "words"}]},
+       "sections": [{"title": "Load and capacity", "group": "Configuration", "blocks": [{"kind": "p", "parts": [{"text": "words"}]},
                                                              {"kind": "img", "src": "/ui/help/lane-gates.svg",
                                                               "alt": "The lane <b>"}]}],
        "problems": [], "read": "2026-11-26T00:00:00Z"}
@@ -198,6 +226,8 @@ class TheScript(unittest.TestCase):
         drawn = [key for key, value in out["html"].items() if value and "Load and capacity" in value]
         self.assertEqual(len(drawn), 1, drawn)
         self.assertIn(f'id="{drawn[0]}"', (V2 / "help.html").read_text(encoding="utf-8"))
+        # sd:12649: a group is the h2 over its sections' h3s.
+        self.assertRegex(out["html"][drawn[0]], r"<h2[^>]*>Configuration</h2>.*<h3[^>]*>Load and capacity</h3>")
         # sd:11226: a figure draws as an image with its caption; the caption stays text.
         self.assertIn('<figure class="help-figure"><img src="/ui/help/lane-gates.svg" alt="The lane &lt;b&gt;">'
                       '<figcaption>The lane &lt;b&gt;</figcaption></figure>', out["html"][drawn[0]])

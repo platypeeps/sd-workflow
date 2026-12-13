@@ -562,7 +562,8 @@ def run_hosted(environ: dict[str, str], ship: Ship = default_ship, gate: Gate = 
     Every other checkout here, hosted or not, has its dead holders reclaimed
     under its runner lock (sd:3282). The lanes share
     one run budget, `run_budget_seconds()` from the start (sd:3287), and the
-    lane that waited longest runs first (`longest_waiting_first`, sd:3481).
+    lane that waited longest runs first (`longest_waiting_first`, sd:3481),
+    except that a lane whose runner ended since the last tick goes last (sd:13939).
     `start` starts each lane (`run_parallel`): the CLI passes `child_lane`, a
     runner in its own session that this run does not wait for (sd:13467); by
     default a lane runs here, to its end, before the next starts. While the
@@ -620,8 +621,7 @@ def run_hosted(environ: dict[str, str], ship: Ship = default_ship, gate: Gate = 
     # its wait and flake reports below; its own `lane run -C` job refuses on a machine that does not host it.
     lanes += skip_rows(hosted, others, skipped)
     order = longest_waiting_first([lane for lane in hosted if lane[1].resolve() not in skipped], environ)
-    for path, checkout in order:  # before any start: a runner this run starts is never read here
-        lanes += [{"path": path, **row} for row in earlier_answers(checkout, environ)]
+    lanes += ran_last_tick_last(order, environ)  # before any start: a runner this run starts is never read
     lanes += run_parallel(order, start or inline, deadline, functools.partial(lane_room, environ),
                           functools.partial(new_work, environ), cap=lane_parallel(environ),
                           held=functools.partial(held_lanes, [checkout for _, checkout in order], environ))
@@ -630,6 +630,23 @@ def run_hosted(environ: dict[str, str], ship: Ship = default_ship, gate: Gate = 
             if asked:
                 lanes.append(asked)
     return {"lanes": lanes}
+
+
+def ran_last_tick_last(order: list[tuple[str, pathlib.Path]], environ: dict[str, str]) -> list[dict[str, Any]]:
+    """Each lane's earlier runner rows (`earlier_answers`); `order` sorted in place so that a lane whose
+    runner ended since the last tick goes after each lane that did not run, the wait order kept within.
+
+    The first lane starts without room, so a lane that kept an old entry led each tick and took the room,
+    while another lane, deferred tick after tick, waited 80 min with a hot entry (sd:13939)."""
+    rows: list[dict[str, Any]] = []
+    answered: set[pathlib.Path] = set()
+    for path, checkout in order:
+        found = earlier_answers(checkout, environ)
+        rows += [{"path": path, **row} for row in found]
+        if any("runner" in row for row in found):
+            answered.add(checkout)
+    order.sort(key=lambda lane: lane[1] in answered)
+    return rows
 
 
 def skip_rows(hosted: list[tuple[str, pathlib.Path]], others: list[tuple[str, pathlib.Path]],

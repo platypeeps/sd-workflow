@@ -9819,9 +9819,9 @@ roles:
         """sd:2147. Every reviewer failed and none left a finding: the request stays unspent."""
         provider, working, prior = self.spent_reviews()
         head = _git(self.root, "rev-parse", "HEAD")
-        # The fixture registry holds two reviewers and the pass asks both at
-        # once (sd:12530), so each one's failure counts against two.
-        with self.assertRaisesRegex(ship.Refusal, "0/2 completed \\(reviewer .*; reviewer2 .*\\)"
+        # The fixture's standard tier asks one reader (sd:13592); the failed
+        # first gives its slot to the second, and both failures are named.
+        with self.assertRaisesRegex(ship.Refusal, "0/1 completed \\(reviewer .*; reviewer2 .*\\)"
                                     "; nothing was reviewed, so the operator request was not consumed"):
             self.additional()
         state = self.operation().state
@@ -10209,10 +10209,10 @@ roles:
         # sd:12683: the gate's own bound is `sd.gate_check_seconds`, between two hours of provider and setup time.
         self.assertEqual(stages, [(True, 3600), (False, 7200 + sd_review.sd_lib.gate_check_seconds()
                                                        + sd_review.sd_lib.GATE_SLOT_SECONDS)])
-        # sd:2605: the reviewers run before the gate; sd:12530: two of them.
-        self.assertEqual(trace, ["provider", "provider", "check"])
+        # sd:2605: the reviewer runs before the gate; sd:13592: one at standard.
+        self.assertEqual(trace, ["provider", "check"])
         self.assertEqual(len(state["passes"]), 1)
-        self.assertEqual(state["passes"][0]["report"]["completed_reviews"], 2)
+        self.assertEqual(state["passes"][0]["report"]["completed_reviews"], 1)
 
     def test_planning_timeout_saves_diagnostics_without_dispatch_or_reservation(self):
         diagnostic = {"kind": "watchdog_expired", "allowed_seconds": 3600,

@@ -19,6 +19,9 @@ from tests.test_sd_review import (
 
 
 class FixReviewTests(ReviewFixture):
+    #: These pin the two-reader turns of a merge-only head (sd:12661); below deep one reader reads (sd:13592).
+    reviewing_depth = 2
+
     def commit(self, root, path, text, message="change\n\nAuthored-with: human"):
         (root / path).write_text(text)
         subprocess.run(["git", "add", "--", path], cwd=root, capture_output=True, check=True)

@@ -1278,6 +1278,14 @@ def ready_to_send(connection: sqlite3.Connection) -> list[sqlite3.Row]:
         "SELECT id, title, repo, updated_at FROM item WHERE status = 'ready_to_send' ORDER BY id DESC").fetchall())
 
 
+def issue_shadows(connection: sqlite3.Connection) -> list[sqlite3.Row]:
+    """Every GitHub and Jira shadow row's tracker, repo, url, number, kind, author and assignee, oldest first
+    (sd:13784): a GitHub row's kind tells an issue from a pull request, whose numbers share one series."""
+    return list(connection.execute(
+        "SELECT tracker, repo, url, number, kind, author, assignee FROM shadow"
+        " WHERE tracker IN ('github', 'jira') ORDER BY id"))
+
+
 def item_shadow(
     connection: sqlite3.Connection, item: int, *, tracker: str | None = None
 ) -> sqlite3.Row | None:

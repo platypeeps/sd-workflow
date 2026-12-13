@@ -930,19 +930,26 @@ def discard_request(run_id: str, values: dict):
     return lambda connection: discard(run_id)
 
 
+def ref_of(row) -> tuple[str, str] | None:
+    """The issue an item's ref names: `("github", "owner/repo#N")` or `("jira", "KEY-N")`; None for any other ref."""
+    if row["source"] != "task-ref" or not isinstance(row["external_id"], str):
+        return None
+    found = re.fullmatch(r"(github):([A-Za-z0-9._-]+/[A-Za-z0-9._-]+#[1-9][0-9]*)|(jira):([A-Z][A-Z0-9_]+-[1-9][0-9]*)",
+                         row["external_id"])
+    return (found[1], found[2]) if found and found[1] else (found[3], found[4]) if found else None
+
+
 def link_of(row) -> str | None:
     """The issue an item's ref names, as a URL, for the row's link icon; None for any other ref."""
-    if row["source"] != "task-ref" or not row["external_id"]:
-        return None
-    found = re.fullmatch(r"github:([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)#([1-9][0-9]*)", row["external_id"])
-    if found:
-        return f"https://github.com/{found[1]}/issues/{found[2]}"
-    found = re.fullmatch(r"jira:([A-Z][A-Z0-9_]+-[1-9][0-9]*)", row["external_id"])
-    if found:
+    ref = ref_of(row)
+    if ref and ref[0] == "github":
+        repo, number = ref[1].split("#")
+        return f"https://github.com/{repo}/issues/{number}"
+    if ref:
         from sd_db import shadow_jira
 
         base = shadow_jira.settings()["base"]
-        return f"{base}/browse/{found[1]}" if base else None
+        return f"{base}/browse/{ref[1]}" if base else None
     return None
 
 
