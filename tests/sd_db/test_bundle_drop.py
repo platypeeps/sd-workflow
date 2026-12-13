@@ -25,7 +25,7 @@ from tests.clean_env import GIT_ISOLATION
 from .test_build import START, Case, Kill, Probe
 
 BIN = Path(__file__).resolve().parents[2] / "bin"
-with mock.patch("sys.path", [str(BIN), *sys.path]):
+with mock.patch("sys.path", [str(BIN), str(BIN.parent / "lib" / "sd_pack"), *sys.path]):
     DROP = importlib.import_module("sd_bundle_drop")
 
 IDENTITY = {"GIT_AUTHOR_NAME": "operator", "GIT_AUTHOR_EMAIL": "operator@example.test",

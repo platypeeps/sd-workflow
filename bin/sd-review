@@ -26,6 +26,10 @@ from typing import Any, Callable, Mapping, NamedTuple, Protocol, Sequence, TextI
 _BIN = str(pathlib.Path(__file__).resolve().parent)
 if _BIN not in sys.path:
     sys.path.insert(0, _BIN)
+# The helper modules, beside bin/ since sd:11310.
+_PACK = str(pathlib.Path(_BIN).parent / "lib" / "sd_pack")
+if _PACK not in sys.path:
+    sys.path.insert(sys.path.index(_BIN) + 1, _PACK)
 
 import sd_check_receipts  # noqa: E402
 import sd_jev  # noqa: E402
@@ -36,11 +40,11 @@ import sd_review_material  # noqa: E402
 import sd_review_readiness  # noqa: E402
 import sd_route  # noqa: E402
 
-# All that `bin/sd_setup_github.py` reaches through: the resolved policy, read
+# All that `lib/sd_pack/sd_setup_github.py` reaches through: the resolved policy, read
 # unchanged, to write a workflow file. Nothing in this file writes one. The
 # backend table used to be handed over with it; there is no table now, and the
 # lane names no provider at all -- it reports a plan and requests nobody.
-SETUP_GITHUB_SEAM = "load_policy; consumed by bin/sd_setup_github.py"
+SETUP_GITHUB_SEAM = "load_policy; consumed by lib/sd_pack/sd_setup_github.py"
 
 #: Where the routing policy lives: the repository row (sd:5109), named in every message about it.
 POLICY_SOURCE = "the review declaration (`sd db repo declare PATH review`)"
@@ -2926,7 +2930,7 @@ def review(
     finally:
         slot.give_back()  # sd:2523: on every exit; the gate below queues in its own pool
     # Shadow only (sd:2092): Jev's kind for each finding goes to its ledger and
-    # is never read back, for a public repository only. `bin/sd_jev_shadow.py` says what is sent.
+    # is never read back, for a public repository only. `lib/sd_pack/sd_jev_shadow.py` says what is sent.
     sd_jev.jev_triage(result["findings"], env, root)
     if reused is not None or result["status"] not in GATED_STATUSES or unmanaged:
         result["check"] = reused or {"status": NOT_RUN_CHECK, "exit_code": None, "reason": f"{unmanaged}; review only" if unmanaged

@@ -53,6 +53,8 @@ import re
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+# The helper modules, beside bin/ since sd:11310.
+sys.path.insert(1, str(pathlib.Path(__file__).resolve().parents[1] / "lib" / "sd_pack"))
 
 import sd_lib  # noqa: E402 - after the path insert that finds it
 import sd_rules  # noqa: E402 - same

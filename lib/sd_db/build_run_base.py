@@ -489,7 +489,7 @@ class Tools:
     health: list[str] = field(default_factory=lambda: [str(PACK / "dashboard" / "dashboard.sh")])
     #: An unmanaged repository's run (pack sd:7868): its own checks wait for a gate slot through `<gate>`,
     #: and its draft pull request opens through `<gh>`.
-    gate: list[str] = field(default_factory=lambda: [sys.executable, str(PACK / "bin" / "sd_gate_slots.py"), "run"])
+    gate: list[str] = field(default_factory=lambda: [sys.executable, str(PACK / "lib" / "sd_pack" / "sd_gate_slots.py"), "run"])
     #: A managed repository's gate, `sd gate check`: the lane's own check, for a pass `sd-review` ran none on.
     check: list[str] = field(default_factory=lambda: [sys.executable, str(PACK / "bin" / "sd"), "gate", "check"])
     gh: list[str] = field(default_factory=lambda: ["gh"])

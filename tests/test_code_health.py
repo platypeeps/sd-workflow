@@ -128,7 +128,8 @@ def tracked(*pathspecs: str, root: pathlib.Path = REPO_ROOT) -> list[pathlib.Pat
 
 @functools.cache
 def sources() -> tuple[pathlib.Path, ...]:
-    """Every Python file the checks govern: `bin/`.
+    """Every Python file the checks govern: `bin/` and the helper modules it
+    imports, in `lib/sd_pack/` since sd:11310.
 
     `dashboard/` was the corpus's other tree until sd:719 step 7 deleted it;
     the enumeration is the index, so nothing here had to be told.
@@ -148,7 +149,7 @@ def sources() -> tuple[pathlib.Path, ...]:
     """
 
     return tuple(
-        path for path in tracked("bin")
+        path for path in tracked("bin", "lib/sd_pack")
         if path.suffix == ".py" or _is_python_script(path)
         if not _is_migration_tool(path)
     )
@@ -371,7 +372,7 @@ def _elif_chain(node: ast.If) -> list[ast.If]:
 
     Python builds `elif` as an `If` inside the previous one's `orelse`, so a
     flat thirteen-way dispatch reads to a naive walker as thirteen levels of
-    nesting. Measured that way `bin/sd_writing.py`'s `run()` scores depth 15
+    nesting. Measured that way `lib/sd_pack/sd_writing.py`'s `run()` scores depth 15
     while indenting to 5. Punishing a flat dispatch chain would be the same
     mistake as the old cap punishing docstrings: the measure would fire on the
     readable thing.
@@ -638,14 +639,14 @@ COMPLEX = frozenset({
     "bin/sd_install.py::cmd_user",  # 24
     "bin/sd_install.py::main",  # 27
     "bin/sd_install.py::remove_hook",  # 25
-    "bin/sd_lib.py::remote_permits_full",  # 27
-    "bin/sd_registry.py::_provider",  # 34
-    "bin/sd_registry.py::parse",  # 26
-    "bin/sd_registry.py::url_response",  # 26
-    "bin/sd_research_pins.py::report",  # 25
-    "bin/sd_ship_remote.py::GitHub.ready",  # 29
-    "bin/sd_writing.py::register",  # 22
-    "bin/sd_writing.py::run",  # 37
+    "lib/sd_pack/sd_lib.py::remote_permits_full",  # 27
+    "lib/sd_pack/sd_registry.py::_provider",  # 34
+    "lib/sd_pack/sd_registry.py::parse",  # 26
+    "lib/sd_pack/sd_registry.py::url_response",  # 26
+    "lib/sd_pack/sd_research_pins.py::report",  # 25
+    "lib/sd_pack/sd_ship_remote.py::GitHub.ready",  # 29
+    "lib/sd_pack/sd_writing.py::register",  # 22
+    "lib/sd_pack/sd_writing.py::run",  # 37
 })
 
 LONG = frozenset({
@@ -656,9 +657,9 @@ LONG = frozenset({
     "bin/sd::build_parser",  # 135
     "bin/sd_install.py::cmd_user",  # 64
     "bin/sd_install.py::main",  # 63
-    "bin/sd_work.py::register",  # 58
-    "bin/sd_writing.py::register",  # 57
-    "bin/sd_writing.py::run",  # 83
+    "lib/sd_pack/sd_work.py::register",  # 58
+    "lib/sd_pack/sd_writing.py::register",  # 57
+    "lib/sd_pack/sd_writing.py::run",  # 83
 })
 
 DEEP: frozenset[str] = frozenset()
@@ -669,10 +670,10 @@ DEEP: frozenset[str] = frozenset()
 #: nobody could find a caller for.
 DYNAMIC: frozenset[str] = frozenset({
     # `html.parser.HTMLParser` calls its `handle_*` methods by name (sd:7258).
-    "bin/sd_research_highlight.py::Scan.handle_data",
-    "bin/sd_research_highlight.py::Scan.handle_endtag",
-    "bin/sd_research_highlight.py::Scan.handle_startendtag",
-    "bin/sd_research_highlight.py::Scan.handle_starttag",
+    "lib/sd_pack/sd_research_highlight.py::Scan.handle_data",
+    "lib/sd_pack/sd_research_highlight.py::Scan.handle_endtag",
+    "lib/sd_pack/sd_research_highlight.py::Scan.handle_startendtag",
+    "lib/sd_pack/sd_research_highlight.py::Scan.handle_starttag",
 })
 
 #: Duplicate function pairs already in the tree, each as a sorted 2-tuple.
@@ -737,7 +738,7 @@ class CodeHealth(unittest.TestCase):
         # set the corpus is checked against, and this test would fail for a
         # file that belongs. One predicate, one place.
         expected = {
-            path for path in tracked("bin")
+            path for path in tracked("bin", "lib/sd_pack")
             if not _is_migration_tool(path)
             if path.suffix == ".py" or _is_python_script(path)
         }
@@ -993,7 +994,7 @@ def _references() -> collections.Counter:
     me = pathlib.Path(__file__).resolve()
     words = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
     seen: collections.Counter = collections.Counter()
-    for path in tracked("bin", "tests", "skills", "docs",
+    for path in tracked("bin", "lib/sd_pack", "tests", "skills", "docs",
                         ".github", ".claude", "*.md"):
         if path == me:
             continue
@@ -1280,7 +1281,7 @@ class Detectors(unittest.TestCase):
         self.assertTrue(_is_migration_tool(REPO_ROOT / "bin/migrate-rows"))
         self.assertFalse(
             _is_migration_tool(REPO_ROOT / "tests/migrate-store.py"))
-        self.assertFalse(_is_migration_tool(REPO_ROOT / "bin/sd_lib.py"))
+        self.assertFalse(_is_migration_tool(REPO_ROOT / "lib/sd_pack/sd_lib.py"))
 
     def test_an_overlong_shebang_stays_in_the_corpus(self):
         # Fail closed. A file whose first line outran the read window used to
@@ -1481,7 +1482,8 @@ class LintPaths(unittest.TestCase):
 #: fixes errors is not failed for it. Groups run apart: `lib/` and
 #: `dashboard/` hold modules of one name, which one mypy run refuses.
 MYPY_RATCHETS = {
-    ("lib", "tests/sd_db"): 465,  # measured; lower it with the count
+    # `lib/sd_pack/` is out: plain mypy in `make lint` holds it clean, as bin/ (sd:11310).
+    ("lib/sd_db", "lib/_build.py", "tests/sd_db"): 465,  # measured; lower it with the count
     ("dashboard",): 1465,  # measured; lower it with the count
 }
 
@@ -1543,7 +1545,7 @@ class MypyRatchet(unittest.TestCase):
         self.assertIsNotNone(recipe, "Makefile has no lint recipe")
         self.assertIn("-m unittest tests.test_code_health.MypyRatchet", recipe[1])
         covered = {path for paths in MYPY_RATCHETS for path in paths}
-        self.assertLessEqual({"lib", "tests/sd_db", "dashboard"}, covered)
+        self.assertLessEqual({"lib/sd_db", "lib/_build.py", "tests/sd_db", "dashboard"}, covered)
 
     def test_a_count_needs_a_clean_summary_over_every_file(self):
         def run(code, stdout, stderr=""):
@@ -1694,9 +1696,10 @@ def unshielded_lines(source: str) -> list[int]:
         target.id
         for node in tree.body if isinstance(node, ast.Assign)
         for target in node.targets if isinstance(target, ast.Name)
-        if re.search(r"\bbin\b", ast.unparse(node.value))
+        if re.search(r"\b(?:bin|sd_pack)\b", ast.unparse(node.value))
     }
-    reaches = re.compile(r"\b(?:bin|%s)\b" % "|".join(sorted(named_bin) or ["bin"]))
+    # `lib/sd_pack/` holds the helper modules `bin/` held until sd:11310.
+    reaches = re.compile(r"\b(?:bin|sd_pack|%s)\b" % "|".join(sorted(named_bin) or ["bin"]))
     lines = []
     for node in ast.walk(tree):
         if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)

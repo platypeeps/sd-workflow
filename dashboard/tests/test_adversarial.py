@@ -1092,7 +1092,7 @@ class ThePieceReview(AdversarialCase):
         upsert_repo(self.connection, str(self.work))
         self.connection.commit()
         bin_dir = str(Path(adversarial.__file__).resolve().parents[2] / "bin")
-        with patch.object(sys, "path", [bin_dir, *sys.path]):
+        with patch.object(sys, "path", [bin_dir, str(Path(bin_dir).parent / "lib" / "sd_pack"), *sys.path]):
             import sd_writing
         self.sd_writing = sd_writing
 

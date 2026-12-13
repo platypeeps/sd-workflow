@@ -1540,6 +1540,7 @@ def pinned_pack() -> Path:
 SEED = """\
 import json, sys
 sys.path.insert(0, sys.argv[1])
+sys.path.insert(1, sys.argv[1].rpartition("/")[0] + "/lib/sd_pack")
 import sd_lane
 from sd_db.database import connect, transaction
 connection = connect(sys.argv[2], write=True)
@@ -1554,6 +1555,7 @@ connection.close()
 HOST = """\
 import sys
 sys.path.insert(0, sys.argv[1])
+sys.path.insert(1, sys.argv[1].rpartition("/")[0] + "/lib/sd_pack")
 import sd_lane
 print(sd_lane.this_host())
 """

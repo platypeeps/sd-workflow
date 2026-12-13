@@ -36,8 +36,10 @@ SELF = "tests/test_retired.py"
 #: Every tracked file but history.
 ALL = (".", ":(exclude)docs/work", ":(exclude)CHANGELOG.md")
 #: The governed tree, less the copies of system code that name their own
-#: flags (`lib/`, `tests/sd_db/`, `dashboard/`; sd:3278, sd:5987).
-CODE = (*GOVERNED, ":(exclude)lib", ":(exclude)tests/sd_db", ":(exclude)dashboard")
+#: flags (`lib/sd_db/`, `tests/sd_db/`, `dashboard/`; sd:3278, sd:5987).
+#: `lib/sd_pack/` stays in: the helpers moved there from bin/ (sd:11310).
+CODE = (*GOVERNED, ":(exclude)lib/sd_db", ":(exclude)lib/_build.py", ":(exclude)lib/pyproject.toml",
+        ":(exclude)lib/.gitignore", ":(exclude)tests/sd_db", ":(exclude)dashboard")
 #: The pages that once prescribed a gate run before review (sd:5800, sd:8843).
 GATE_PAGES = ("WORKFLOW.md", "skills/sd-review/SKILL.md",
               "skills/sd-ship/SKILL.md", "skills/sd-check/SKILL.md")

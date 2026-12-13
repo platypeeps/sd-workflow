@@ -85,7 +85,7 @@ A gate that read no receipt and ran in full says why in `reuse_miss`: no receipt
 The gate child drops the agent harness's session variables and fnm's per-shell `FNM_MULTISHELL_PATH`, and resolves each `PATH` entry, so two sessions' passes at one head bind equal.
 Inputs outside the repository are not bound: external makefiles, files a tool reads, machine state.
 The short same-head window is the accepted residual risk; a repository that needs more uses the explicit contract below.
-`bin/sd_gate_receipts.py` names the binding and `REUSE_WINDOW_SECONDS`.
+`lib/sd_pack/sd_gate_receipts.py` names the binding and `REUSE_WINDOW_SECONDS`.
 These receipts need no declaration and are separate from the optional receipts below.
 
 A repository whose check reads no commit history may key its gate receipts by tree instead of head:
@@ -159,7 +159,7 @@ may shrink and may not grow — and one is about where a file may live:
 - R11-D6 — shell placement: where a file with a shell suffix or shebang may
   live, held by `tests/test_no_shipped_shell.py`.
 
-The rows in `bin/sd_rules.py` state each number and the one directory; none
+The rows in `lib/sd_pack/sd_rules.py` state each number and the one directory; none
 is restated here.
 `sd-rules --for <path>` prints the rows in scope for the file being
 written.
@@ -175,7 +175,7 @@ Both rows are repealed as gates:
 - R13-D2 — a count of something the tree enumerates is derived, or carries
   the commit, pull request number or date it was measured at.
 
-The rows in `bin/sd_rules.py` state what each rule exempts; it is not
+The rows in `lib/sd_pack/sd_rules.py` state what each rule exempts; it is not
 restated here. `sd-rules --for <path>` prints the rows in scope for the
 page being written.
 
@@ -190,7 +190,7 @@ manifest carrying one away by name (R11-D14).
 A store block names `"driver": "db"`: the rows are the source, `sd store`
 reads and changes them. Each base also has one HTML page in the vault. The `vault`
 driver is gone, and a manifest that names it is refused with the fix.
-The rows in `bin/sd_rules.py` state each rule; none is restated here.
+The rows in `lib/sd_pack/sd_rules.py` state each rule; none is restated here.
 `sd-rules --for <path>` prints the rows in scope for the file being
 written.
 

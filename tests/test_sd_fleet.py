@@ -1,4 +1,4 @@
-"""Fixtures for `bin/sd_fleet.py`: `sd fleet stamp` over throwaway repositories.
+"""Fixtures for `lib/sd_pack/sd_fleet.py`: `sd fleet stamp` over throwaway repositories.
 
 Every repository here is a temporary git checkout with a github.com origin
 URL that is never contacted: `origin/HEAD` is a local ref the fixture sets,
@@ -25,6 +25,7 @@ from unittest import mock
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 if str(REPO_ROOT / "bin") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "bin"))
+    sys.path.insert(1, str(REPO_ROOT / "lib" / "sd_pack"))
 
 import sd_fleet  # noqa: E402
 import sd_install  # noqa: E402

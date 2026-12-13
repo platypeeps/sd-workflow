@@ -234,7 +234,7 @@ def _reused(ref) -> bool:
 def capture_ref(connection, *, ref, who, **values):
     """A task filed under `ref`, as `sd task add --ref` files one (sd:4840, Today's issue intake).
 
-    The pack's verb (`_capture` in its `bin/sd_work.py`) refuses a ref a row already carries, then runs
+    The pack's verb (`_capture` in its `lib/sd_pack/sd_work.py`) refuses a ref a row already carries, then runs
     `workflow.capture_task` and `writes.set_item_fields(source="task-ref", external_id=ref)` in one transaction; the
     same calls here. The intake read already leaves out an issue an item carries in any letter case, so this refusal
     is for a second click or an agent that filed the same ref first.

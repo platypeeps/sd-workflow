@@ -32,7 +32,7 @@ names each exempt path and never proposes it, and a file that does not read
 refuses the repository.
 It lays the Claude Code settings baseline too: `permissions.deny`
 rules that stop Claude Code's file tools reading secret files, listed in
-`SECRET_READ_DENY` in `bin/sd_fleet.py`. An owned or co-owned repository
+`SECRET_READ_DENY` in `lib/sd_pack/sd_fleet.py`. An owned or co-owned repository
 carries them in a tracked `.claude/settings.json`. A guest repository takes
 no tracked file of ours, so its plan proposes the untracked
 `.claude/settings.local.json` instead; a guest plan carries a refusal, so a

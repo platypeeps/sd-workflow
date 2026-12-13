@@ -699,7 +699,7 @@ class TheCheckpointRows(PruneCase):
         grants a fresh budget. A receipt with `passes` or `superseded_reviews` keeps its newest row; only its
         superseded rows go. One whose history is empty still ages out."""
         # The bin module the review cap reads, found as `make test` and the gate run it, with bin on the path.
-        with mock.patch("sys.path", [str(Path(__file__).resolve().parents[2] / "bin"), *sys.path]):
+        with mock.patch("sys.path", [str(Path(__file__).resolve().parents[2] / "bin"), str(Path(__file__).resolve().parents[2] / "lib" / "sd_pack"), *sys.path]):
             history = importlib.import_module("sd_ship_history").ItemHistory()
         passes = [{"head": "a" * 40, "report": {"status": "blocking"}}, {"head": "b" * 40, "report": {}}]
         restart = {"reason": "privacy amend", "passes": [{"head": "c" * 40}]}
@@ -919,12 +919,12 @@ class EveryCheckpointWriter(unittest.TestCase):
     WRITERS = {
         "bin/sd-review": ("review:",),
         "bin/sd-ship": ("ship:",),
-        "bin/sd_check_receipts.py": ("sd-check-receipt:",),
-        "bin/sd_gate_receipts.py": ("sd-gate-receipt:",),
-        "bin/sd_ship_dispositions.py": ("ship-adjudication:", "ship-adjudication-no-item:"),
-        "bin/sd_ship_no_item.py": ("ship:", "ship-review-no-item:", "ship-review-no-item-index:",
+        "lib/sd_pack/sd_check_receipts.py": ("sd-check-receipt:",),
+        "lib/sd_pack/sd_gate_receipts.py": ("sd-gate-receipt:",),
+        "lib/sd_pack/sd_ship_dispositions.py": ("ship-adjudication:", "ship-adjudication-no-item:"),
+        "lib/sd_pack/sd_ship_no_item.py": ("ship:", "ship-review-no-item:", "ship-review-no-item-index:",
                                    "ship-adjudication-no-item:"),
-        "bin/sd_ship_review.py": ("ship:", "ship-review-no-item:"),
+        "lib/sd_pack/sd_ship_review.py": ("ship:", "ship-review-no-item:"),
         "lib/sd_db/backup.py": ("<backup run id>",),
         # Fix hands a failed lane entry back to its builder, in the build's own transaction (pack sd:8584).
         "lib/sd_db/build_base.py": ("lane:",),
@@ -938,7 +938,7 @@ class EveryCheckpointWriter(unittest.TestCase):
         "lib/sd_db/ship.py": ("ship:",),
         # Closing an item cancels its stale failed lane entry (pack sd:8850).
         "lib/sd_db/writes.py": ("lane:",),
-        # The lane queue's own rows, which `bin/sd_lane.py` and a hotfix edit share (pack sd:12719).
+        # The lane queue's own rows, which `lib/sd_pack/sd_lane.py` and a hotfix edit share (pack sd:12719).
         "lib/sd_db/workflow.py": ("lane:",),
     }
 

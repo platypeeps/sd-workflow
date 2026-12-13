@@ -6,7 +6,7 @@ things the repository itself carries (sd:1326, decision D5 on sd:1334):
 
   * the review-route workflow at the pack's current pin, and its Dependabot
     guard -- the same text `sd-review setup-github` writes, from
-    `bin/sd_setup_github.py`, not a second copy;
+    `lib/sd_pack/sd_setup_github.py`, not a second copy;
   * a check workflow, because `every_check` refuses a head nothing validated
     and a repository with no `pull_request` workflow has nothing to run;
   * the `unprotected` entry in the repo row's `status` declaration, in the

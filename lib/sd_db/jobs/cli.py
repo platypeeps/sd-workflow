@@ -977,7 +977,7 @@ OWNER = "owner:"
 
 def owner_setting(login: str) -> str:
     """The setting row of `login`'s preset, `policy.owner.<login>` lower-cased with `-` read as `_`, as
-    `bin/sd_repo_policy.owner_key` reads it; refuses a login a setting key cannot spell."""
+    `lib/sd_pack/sd_repo_policy.owner_key` reads it; refuses a login a setting key cannot spell."""
     key = "policy.owner." + login.lower().replace("-", "_")
     if not re.fullmatch(r"policy\.owner\.[a-z][a-z0-9_]*", key):
         raise SdDbError(f"sd-db repo declare: {login!r} is no GitHub owner a preset row can name")

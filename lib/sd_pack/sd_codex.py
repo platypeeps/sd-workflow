@@ -41,7 +41,7 @@ watermark makes, in the same `state` rows and with the same `resolved_at`
 meaning "this cursor was written completely".
 
 `sd_db` is imported inside the call rather than at module import, the way
-`bin/sd_skill.py` and `bin/sd_restore.py` do it: the library reaches this
+`lib/sd_pack/sd_skill.py` and `lib/sd_pack/sd_restore.py` do it: the library reaches this
 virtualenv through the pack's own installer, and `sd` keeps working for every
 other verb on a machine where that has not run yet.
 """

@@ -69,7 +69,7 @@ PYTHON ?= $(shell if [ -x "$(BREW_PYTHON)" ]; then printf '%s' "$(BREW_PYTHON)";
 # expansion. A checkout with a real `.venv` pays one `test -x` and one
 # `test -L`, and reaches neither git nor `cmp`.
 #
-# None of it applies to the local gate (sd:1918). `bin/sd_local_gate.py` runs
+# None of it applies to the local gate (sd:1918). `lib/sd_pack/sd_local_gate.py` runs
 # `sd-check` in a fresh detached worktree with `SD_LOCAL_GATE=1` exported, and
 # there a borrowed environment is exactly what must not pass: it is the
 # operator's, and its requirements are whatever `make setup` last installed
@@ -373,7 +373,7 @@ hooks:
 # changed shows no net diff for it; the commits from the older fork still name
 # it, so a stale base widens the run and never narrows it (sd:11313 review).
 # A narrowed gate run exits 0 and says so; the
-# selector widens to the full suite on lib/, bin/sd_lib.py, this Makefile,
+# selector widens to the full suite on lib/, lib/sd_pack/sd_lib.py, this Makefile,
 # .github/ and an empty or failed diff, and the nightly full run
 # (.github/scripts/nightly-full-run.py) covers what a narrowed gate skips.
 # The fork reaches git as a variable, never as shell text, and only as hex:
@@ -408,7 +408,7 @@ endif
 # arrives as 0 and `?=` keeps it, so the gate's own tests take no second slot.
 # sd:2522. Unset, the count is the machine's, read as `sd-check` reads it, so a
 # plain `make test` and every gate share one pool; a helper that cannot answer still caps.
-SD_GATE_SLOTS ?= $(shell "$(PYTHON)" bin/sd_gate_slots.py count 2>/dev/null || echo 1)
+SD_GATE_SLOTS ?= $(shell "$(PYTHON)" lib/sd_pack/sd_gate_slots.py count 2>/dev/null || echo 1)
 
 # sd:2523. A test review must not wait on this machine's real reviews for a review slot.
 test:
@@ -453,8 +453,11 @@ test:
 # lane with E902 rather than being skipped. Excluded by directory and not by
 # extension, so a second binary asset lands in the same place or not at all.
 LINT_BIN := $(shell git ls-files --deduplicate -- bin ':(exclude)bin/fonts')
+# The helper modules `bin/` imports moved to `lib/sd_pack/` (sd:11310): mypy
+# holds them to bin's budget, clean, and bandit audits them with bin/.
+LINT_PACK := $(shell git ls-files --deduplicate -- lib/sd_pack)
 LINT_RUFF_PATHS := $(LINT_BIN) dashboard lib tests
-LINT_MYPY_PATHS := $(LINT_BIN)
+LINT_MYPY_PATHS := $(LINT_BIN) $(LINT_PACK)
 
 .PHONY: lint-ruff-paths lint-mypy-paths
 lint-ruff-paths:
@@ -465,8 +468,8 @@ lint-mypy-paths:
 # Pass STRICT=1 to turn missing-tool skips below into hard errors, so the
 # ShellCheck lane cannot skip. Ruff and mypy cover the paths named in LINT_RUFF_PATHS and
 # LINT_MYPY_PATHS above: Ruff over the tracked bin/ files, dashboard/, lib/ and tests/,
-# mypy over the tracked bin/ files. mypy's error count over lib/ with
-# tests/sd_db, and over dashboard/, may not rise: MYPY_RATCHETS in
+# mypy over the tracked bin/ and lib/sd_pack/ files. mypy's error count over
+# lib/sd_db/ with tests/sd_db, and over dashboard/, may not rise: MYPY_RATCHETS in
 # tests/test_code_health.py holds it (sd:3485), and lint runs that check, so a
 # new type error there fails lint (sd:11367). The installer
 # package and the shipped payload that step 3e removed are not in either.
@@ -528,10 +531,10 @@ precheck: lint audit docs-lint
 # an absent one is not a pass that looks like an audit.
 audit:
 	@if [ -x "$(VENV_BIN)/bandit" ]; then \
-		"$(VENV_BIN)/bandit" -q -r --severity-level medium bin; \
+		"$(VENV_BIN)/bandit" -q -r --severity-level medium bin $(LINT_PACK); \
 	elif command -v bandit >/dev/null 2>&1; then \
 		printf '%s\n' "warning: $(VENV_BIN)/bandit is missing; using an UNPINNED bandit from PATH ($$(bandit --version 2>&1 | head -1 | tr -d '\r')). requirements-security.txt holds the pin; run 'make setup' to match it."; \
-		bandit -q -r --severity-level medium bin; \
+		bandit -q -r --severity-level medium bin $(LINT_PACK); \
 	elif [ "$(STRICT)" = "1" ]; then \
 		printf '%s\n' "error: bandit not found and STRICT=1; the Python security audit is required." >&2; \
 		exit 1; \
@@ -563,12 +566,12 @@ docs-lint:
 	"$(VENV_PYTHON)" bin/sd-docs-lint --no-history
 
 # Re-vendor the research renderer's Latin woff2 faces and rewrite
-# bin/sd_research_fonts.py from them. Needs network; not part of `check`,
+# lib/sd_pack/sd_research_fonts.py from them. Needs network; not part of `check`,
 # because a check that reaches Google fails on a plane. Run it after
-# changing FAMILIES in bin/sd_research_fonts_build.py, and commit both the
+# changing FAMILIES in lib/sd_pack/sd_research_fonts_build.py, and commit both the
 # files under bin/fonts/ and the regenerated module.
 fonts:
-	"$(VENV_PYTHON)" bin/sd_research_fonts_build.py
+	"$(VENV_PYTHON)" lib/sd_pack/sd_research_fonts_build.py
 
 # `full-check` is gone with step 3e: it ran a shipped script that no longer
 # exists, and every lane it wrapped that still has a subject is already a target

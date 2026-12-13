@@ -2,7 +2,7 @@
 
 `.coveragerc` keeps the non-installer `bin/` tools out of the 100% gate and
 covers them with focused tests instead. This is that file for
-`bin/sd_research_publish.py`.
+`lib/sd_pack/sd_research_publish.py`.
 
 What is worth pinning is the part that would fail silently. Registration writes
 into a config file this repository does not own, so the cases that matter are
@@ -40,8 +40,9 @@ BIN = REPO_ROOT / "bin"
 def load():
     if str(BIN) not in sys.path:
         sys.path.insert(0, str(BIN))
+        sys.path.insert(1, str(BIN.parent / "lib" / "sd_pack"))
     spec = importlib.util.spec_from_file_location(
-        "sd_research_publish", BIN / "sd_research_publish.py"
+        "sd_research_publish", BIN.parent / "lib" / "sd_pack" / "sd_research_publish.py"
     )
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
@@ -2833,7 +2834,7 @@ class ChannelsTests(Fixture):
         repo = research_repo(self.root, "held-research")
         (repo / "research.conf.py").write_text("PROJECT = 'MINE'\nDOCS = []\n", encoding="utf-8")
         self.hold("unreadable file")
-        spec = importlib.util.spec_from_file_location("sd_research_render", BIN / "sd_research_render.py")
+        spec = importlib.util.spec_from_file_location("sd_research_render", BIN.parent / "lib" / "sd_pack" / "sd_research_render.py")
         assert spec and spec.loader
         render = importlib.util.module_from_spec(spec)
         # This module's publisher, so the render reads the fixture's home and

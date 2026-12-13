@@ -134,7 +134,7 @@ def work_items(repo):
     tracked = git_output(["ls-files", "--deduplicate", "-z", "--", "docs/work"], Path(repo))
     if not (tracked if tracked is not None else os.path.isdir(work)):
         return 0
-    lint = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sd-docs-lint")
+    lint = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "bin", "sd-docs-lint")
     if not os.path.exists(lint):
         # A gate that cannot run is not a gate that passed. Reporting this as a
         # warning and returning 0 would reproduce the exact defect this function
@@ -181,7 +181,7 @@ def work_items(repo):
 
 
 TEMPLATE = os.path.join(
-    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+    os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
     "skills", "sd-research-repo", "templates", "CLAUDE.md",
 )
 

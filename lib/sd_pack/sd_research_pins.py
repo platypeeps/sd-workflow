@@ -77,7 +77,8 @@ def _sd_lib():
     """`sd_lib` out of this file's own `bin/`, loaded once and cached."""
     global _SD_LIB
     if _SD_LIB is None:
-        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        # This folder and the pack's `bin/`, whichever holds `sd_lib` (sd:11310).
+        sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parents[2] / "bin")]
         import sd_lib  # noqa: PLC0415 - only this helper needs it
         _SD_LIB = sd_lib
     return _SD_LIB

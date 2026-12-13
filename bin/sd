@@ -79,6 +79,8 @@ from collections.abc import Callable, Iterator
 from typing import Any
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+# The helper modules, beside bin/ since sd:11310.
+sys.path.insert(1, str(pathlib.Path(__file__).resolve().parents[1] / "lib" / "sd_pack"))
 
 import sd_ci  # noqa: E402
 import sd_codex  # noqa: E402

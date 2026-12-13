@@ -94,8 +94,8 @@ def write_item(
     return path
 
 
-#: A stand-in for the pack's `bin/sd_lib.py`; nothing reads its contents.
-PACK_LIBRARY = '''"""A stand-in for the pack's `bin/sd_lib.py`."""
+#: A stand-in for the pack's `lib/sd_pack/sd_lib.py`; nothing reads its contents.
+PACK_LIBRARY = '''"""A stand-in for the pack's `lib/sd_pack/sd_lib.py`."""
 '''
 
 
@@ -110,15 +110,16 @@ def pack(
     """An installed pack, as the pack's own installer leaves one.
 
     The receipt under the state home naming a checkout and a commit, and that
-    checkout carrying `bin/sd_lib.py`.
+    checkout carrying `lib/sd_pack/sd_lib.py`.
 
-    `library=None` leaves the checkout with no `bin/sd_lib.py`;
+    `library=None` leaves the checkout with no `lib/sd_pack/sd_lib.py`;
     `receipt=False` leaves the machine with no installed pack at all.
     """
     target = Path(checkout) if checkout else home / "pack"
     if library is not None:
         (target / "bin").mkdir(parents=True, exist_ok=True)
-        (target / "bin" / "sd_lib.py").write_text(library, encoding="utf-8")
+        (target / "lib" / "sd_pack").mkdir(parents=True, exist_ok=True)
+        (target / "lib" / "sd_pack" / "sd_lib.py").write_text(library, encoding="utf-8")
     path = home / ".local/state/sd-ai-command-pack/installed.json"
     if receipt:
         path.parent.mkdir(parents=True, exist_ok=True)

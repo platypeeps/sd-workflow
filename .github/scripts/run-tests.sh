@@ -29,7 +29,7 @@
 # the gate took its slot under: SD_GATE_POOL_SIZE from a holder such as
 # `sd-check`, else this run's own SD_GATE_SLOTS. It is the cap and not the slots
 # in use, because the shards are planned once, here.
-# sd:9925. `sd.gate_workers` (read by `bin/sd_gate_slots.py workers`) sets the
+# sd:9925. `sd.gate_workers` (read by `lib/sd_pack/sd_gate_slots.py workers`) sets the
 # count by hand: at a cap of 8 the rule gives 2 each, and the pack gate went
 # from 28 to 51 minutes with the CPU half idle (2026-11-21).
 # sd:11819. The CPUs over the cap still overran: two gates at 8 workers on 16
@@ -90,8 +90,8 @@ else
     # cap reads as two gates.
     [ "$pool" -gt 0 ] || pool=2
     TEST_WORKERS=$(((cores * 5 + 8 * pool - 1) / (8 * pool)))
-    if [ -f "$REPO_ROOT/bin/sd_gate_slots.py" ]; then
-      set_workers="$("$toolchain_python" "$REPO_ROOT/bin/sd_gate_slots.py" workers)" || set_workers=
+    if [ -f "$REPO_ROOT/lib/sd_pack/sd_gate_slots.py" ]; then
+      set_workers="$("$toolchain_python" "$REPO_ROOT/lib/sd_pack/sd_gate_slots.py" workers)" || set_workers=
       case "$set_workers" in '' | *[!0-9]*) ;; *) TEST_WORKERS="$set_workers" ;; esac
     fi
   fi
@@ -558,14 +558,14 @@ trap 'on_signal' INT TERM HUP
 # Children that outlive this shell must not inherit fd 9, so the shard and
 # watchdog launches close it.
 #
-# sd:1996. The directory, the wait and the lock are `bin/sd_gate_slots.py`, the
+# sd:1996. The directory, the wait and the lock are `lib/sd_pack/sd_gate_slots.py`, the
 # one implementation `sd-check` uses too. Bash has no flock and macOS ships no
 # flock(1), so this shell opens every slot file and the helper locks one of the
 # descriptors it inherits; the lock is on the shell's open file and outlives the
 # helper. The helper waits in the background so a signal reaches `on_signal`.
 # The descriptors are fixed numbers from 20 up, opened through `eval`: macOS
 # /bin/bash is 3.2, which has neither `{fd}` allocation nor safe empty arrays.
-slots_helper="$REPO_ROOT/bin/sd_gate_slots.py"
+slots_helper="$REPO_ROOT/lib/sd_pack/sd_gate_slots.py"
 slot_fd_base=20
 slot_fds=""
 close_slot_fds() {

@@ -1,6 +1,6 @@
 """Gate mode (sd:1918): under `SD_LOCAL_GATE=1` the Makefile provisions, never borrows.
 
-`bin/sd_local_gate.py` exports the variable; `.github/scripts/provision-gate-env.py`
+`lib/sd_pack/sd_local_gate.py` exports the variable; `.github/scripts/provision-gate-env.py`
 builds the in-tree environment, with no `sd_db`: the worktree's own `lib/` is the one copy (sd:3280). The dry runs here read what `make`
 would do and build nothing; the script is driven only down its refusals.
 """

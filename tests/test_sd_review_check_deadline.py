@@ -82,6 +82,7 @@ class TheGateDeadlineEndsTheGroup(ReviewFixture):
         harness = textwrap.dedent(f"""\
             import pathlib, sys
             sys.path.insert(0, {str(pathlib.Path(sd_review._BIN))!r})
+            sys.path.insert(1, {str(pathlib.Path(sd_review._BIN).parent / "lib" / "sd_pack")!r})
             import sd_lib
             sd_lib.run_group(["sh", "orphan.sh"], cwd=pathlib.Path("."), env={{"PATH": "/usr/bin:/bin"}}, timeout=60)
             """)

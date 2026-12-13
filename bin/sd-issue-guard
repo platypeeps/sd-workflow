@@ -57,6 +57,9 @@ import shlex
 import sys
 from pathlib import Path
 
+# The helper modules this hook imports lazily, beside bin/ since sd:11310.
+sys.path.insert(1, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "lib", "sd_pack"))
+
 HOOK_EVENT = "PreToolUse"
 MCP_TOOL = "mcp__github__issue_write"
 

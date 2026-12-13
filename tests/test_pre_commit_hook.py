@@ -611,7 +611,7 @@ class TheClonesCheckoutIsOnlyBorrowedWhenItIsOne(unittest.TestCase):
     tree. Taking that parent would run the gates under whatever `.venv` the
     stranger happens to have, which is a wrong answer given confidently --
     worse than the legible refusal sd:1020 exists to produce.
-    `source:bin/sd_lib.py::main_worktree_root` guards the same call the same
+    `source:lib/sd_pack/sd_lib.py::main_worktree_root` guards the same call the same
     way; the hook copies the shape rather than importing it, because it must
     run under whatever interpreter git hands it.
     """

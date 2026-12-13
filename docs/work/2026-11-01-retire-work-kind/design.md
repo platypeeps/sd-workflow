@@ -104,7 +104,7 @@ producer stop behind the largest review.
 | `lib/sd_db/workflow.py` | 453-531 | `register_work_item`, `create_item(kind="work")` at 527 | delete | 1 |
 | `lib/sd_db/jobs/cli.py` | 76, 1047-1105, 1418 | `sd-db work register` | delete the verb | 1 |
 | `bin/sd-db` | 27 | `work` in `CLI_VERBS` | delete | 1 |
-| `bin/sd_work.py` | 339-381, 456-500, 1871-1876 | `sd work register`, `REGISTER_NEEDS`, `_register` | delete | 1 |
+| `lib/sd_pack/sd_work.py` | 339-381, 456-500, 1871-1876 | `sd work register`, `REGISTER_NEEDS`, `_register` | delete | 1 |
 | `lib/sd_db/sources/register.py` | 273 | `sd-db import register` lands `kind="work"` | `task` | 1 |
 | `skills/sd-plan/SKILL.md` | 54-62 | step 4 runs `sd work register` | delete the step | 1 |
 
@@ -116,9 +116,9 @@ producer stop behind the largest review.
 | Path | Lines | What | Becomes | Slice |
 | --- | --- | --- | --- | --- |
 | `lib/sd_db/progress.py` | 101, 113 | `item_for_artifact` filters `kind = 'work'` | `source = 'docs/work'` | 2 |
-| `bin/sd_lib.py` | 1639-1645, 1684-1694 | `Rows` reads folders through it | keep | 2 |
-| `bin/sd_handoff_rows.py` | 118-132 | `item_for` (`sd-note`, `sd suggest`) | keep | 2 |
-| `bin/sd_lib.py` | 2380-2382 | `named_row` refuses an `item:` key naming a `work` row | delete | 5 |
+| `lib/sd_pack/sd_lib.py` | 1639-1645, 1684-1694 | `Rows` reads folders through it | keep | 2 |
+| `lib/sd_pack/sd_handoff_rows.py` | 118-132 | `item_for` (`sd-note`, `sd suggest`) | keep | 2 |
+| `lib/sd_pack/sd_lib.py` | 2380-2382 | `named_row` refuses an `item:` key naming a `work` row | delete | 5 |
 | `lib/sd_db/progress.py` | 148-180 | `completion_record` reads delivered receipts on `work` only | also on `task` | 4 |
 | `lib/sd_db/progress.py` | 64-69 | `work_controls` | delete | 4 |
 | `lib/sd_db/workflow.py` | 657-660 | `allowed_statuses` work branch | delete | 4 |
@@ -145,9 +145,9 @@ Not this kind, left alone: the Today and `sd-status` section named `work`
 | `lib/sd_db/runner.py` | 299, 323, 365-367 | `delivery_proof` reset, update and finalize | delete; column stays | 4 |
 | `lib/sd_db/writes.py` | 286-289 | `transition` refuses work `done` | delete | 4 |
 | `lib/sd_db/workflow.py` | 89, 571-572, 757-761 | `DETAIL_KINDS`, repo lock, terminal and `done` refusals | drop `work`, delete | 4 |
-| `bin/sd_work.py` | 860-863, 905, 996-1043, 1059-1080, 1415-1427, 1861-1870, 1878-1886 | `sd work relink`, `sd work cancel`, plain `sd work deliver`, work refusals | delete; `deliver --associated` stays for tasks | 4 |
+| `lib/sd_pack/sd_work.py` | 860-863, 905, 996-1043, 1059-1080, 1415-1427, 1861-1870, 1878-1886 | `sd work relink`, `sd work cancel`, plain `sd work deliver`, work refusals | delete; `deliver --associated` stays for tasks | 4 |
 | `bin/sd-ship` | 105-109, 611-623, 1988-2016, 2038-2045 | `DELIVERING_KINDS`, required acceptance file, `close_items` and `record_delivery` work branches | drop `work`, delete | 4 |
-| `bin/sd_ship_body.py` | 226 | `_CLOSABLE_KINDS` | drop `work` | 4 |
+| `lib/sd_pack/sd_ship_body.py` | 226 | `_CLOSABLE_KINDS` | drop `work` | 4 |
 | `dashboard/sd_dashboard/controls.py` | 101-127, 213-235 | work status panel, Relink and Cancel forms | delete | 3 |
 | `dashboard/sd_dashboard/server.py` | 649-656 | `/api/items/N/relink`, `/api/items/N/cancel` | delete; `/cancel-task` stays | 3 |
 | `dashboard/sd_dashboard/v2/static/task-details.js` | 96, 476-498, 546 | work `done` refusal, `work.relink`, `work.cancel`, repo lock | delete | 3 |

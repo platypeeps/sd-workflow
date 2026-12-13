@@ -518,7 +518,7 @@ class AnAcknowledgementNamesItsOperator(unittest.TestCase):
         self.assertIs(who.kind, beneath.kind)
 
     def test_both_shipped_callers_still_acknowledge_under_their_own_name(self):
-        """`server.py` sends `"dashboard"`; `bin/sd_controls.py` sends the login account.
+        """`server.py` sends `"dashboard"`; `lib/sd_pack/sd_controls.py` sends the login account.
 
         Neither passes through the removed default, so neither changes; the
         names they send are what the history has to read back.

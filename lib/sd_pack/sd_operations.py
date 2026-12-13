@@ -266,11 +266,12 @@ def queue_builds(args: argparse.Namespace) -> int:
         raise WorkRefusal("update this pack checkout, whose lib/ is the sd_db bin/ runs for builds") from None
     if args.drop and (len(args.items) != 1 or args.finding or args.expected_branch is not None):
         raise WorkRefusal("--drop takes one item and no --finding or --expected-branch")
-    sys.path.insert(0, str(BIN))
-    try:  # by name from bin/, as `holders` loads the dashboard: a caller may not have bin/ on its path
+    helpers = str(Path(__file__).resolve().parent)  # lib/sd_pack, beside this module (sd:11310)
+    sys.path.insert(0, helpers)
+    try:  # by name from lib/sd_pack, as `holders` loads the dashboard: a caller may not have it on its path
         sd_bundle_drop = importlib.import_module("sd_bundle_drop")
     finally:
-        sys.path.remove(str(BIN))
+        sys.path.remove(helpers)
     connection = sd_handoff_rows.connect(sd_db, write=True)
     try:
         if args.drop:
@@ -466,7 +467,7 @@ def list_sessions(args: argparse.Namespace) -> int:
     return 0
 
 
-BIN = Path(__file__).resolve().parent
+BIN = Path(__file__).resolve().parents[2] / "bin"
 GATE_SECONDS = 15
 #: The tick's own bound, under the build-dispatch job's 90 s JOB_TIMEOUT: past it the tick skips (pack sd:6494).
 TICK_SECONDS = 75

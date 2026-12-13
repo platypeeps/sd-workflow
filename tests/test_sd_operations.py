@@ -22,7 +22,7 @@ import sd_db
 from tests.clean_env import clean_environment
 
 ROOT = Path(__file__).resolve().parents[1]
-with patch.object(sys, "path", [str(ROOT / "bin"), *sys.path]):
+with patch.object(sys, "path", [str(ROOT / "bin"), str(ROOT / "lib" / "sd_pack"), *sys.path]):
     cli = importlib.import_module("sd_operations")
 #: The wrapper itself, before a test patches it: a tick's outage must pass through it (pack sd:9541).
 CONNECT = cli.sd_handoff_rows.connect
@@ -1193,6 +1193,23 @@ class OperationsCLI(unittest.TestCase):
                     self.parser.parse_args(arguments)
                 self.assertEqual(error.exception.code, 2)
         self.connect.assert_not_called()
+
+
+class DropLoadsItsHelper(unittest.TestCase):
+    def test_drop_loads_sd_bundle_drop_for_a_caller_without_the_helpers_on_its_path(self):
+        """sd:11310: `builds build --drop` loads sd_bundle_drop by name from the folder beside sd_operations,
+        now lib/sd_pack, so a caller with neither bin/ nor lib/sd_pack on its path (the dashboard) still finds it."""
+        reached = RuntimeError("past the import")
+        args = argparse.Namespace(drop=True, items=[1], finding=None, expected_branch=None)
+        bare = [p for p in sys.path if Path(p).resolve() not in (ROOT / "bin", ROOT / "lib" / "sd_pack")]
+        with patch.object(sys, "path", bare), patch.dict(sys.modules), \
+                patch.object(cli.sd_handoff_rows, "library", lambda: sd_db), \
+                patch.object(cli.sd_handoff_rows, "connect", Mock(side_effect=reached)):
+            sys.modules.pop("sd_bundle_drop", None)
+            with self.assertRaises(RuntimeError) as raised:
+                cli.queue_builds(args)
+            self.assertIs(raised.exception, reached)
+            self.assertIn("sd_bundle_drop", sys.modules)
 
 
 if __name__ == "__main__":

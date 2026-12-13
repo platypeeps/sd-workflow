@@ -19,6 +19,7 @@ from tests.clean_env import clean_environment
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "bin"))
+sys.path.insert(1, str(ROOT / "lib" / "sd_pack"))
 
 import sd_ship_hotfix  # noqa: E402
 from sd_ship_remote import Refusal  # noqa: E402

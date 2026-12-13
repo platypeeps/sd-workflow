@@ -48,6 +48,7 @@ CLI_TIMEOUT = 300
 #: path always exists.
 SITE_PACKAGES = pathlib.Path(sd_db.__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "bin"))
+sys.path.insert(1, str(ROOT / "lib" / "sd_pack"))
 loader = importlib.machinery.SourceFileLoader("sd_ship_tested", str(ROOT / "bin/sd-ship"))
 spec = importlib.util.spec_from_loader(loader.name, loader)
 ship = importlib.util.module_from_spec(spec)
@@ -3277,7 +3278,7 @@ roles:
         """`UNSHIPPED_PREFIXES` is this gate's blanket; `never_skip` is the
         repository's deny-list over it.
 
-        `bin/sd_route.py` makes that list beat `docs_skip` outright -- a change
+        `lib/sd_pack/sd_route.py` makes that list beat `docs_skip` outright -- a change
         touching one of its paths is never routed to `skip`, which is the whole
         reason the allow-list is safe to widen. A merge gate that exempted
         those paths anyway would skip exactly what the repository said may not
@@ -3309,7 +3310,7 @@ roles:
         """sd:1383. `never_skip` is one half of the router's word; `docs_skip`
         is the other.
 
-        `bin/sd_route.py` plans `skip` only when every path is in `docs_skip`
+        `lib/sd_pack/sd_route.py` plans `skip` only when every path is in `docs_skip`
         and none is in `never_skip`. The gate honoured the second list and
         not the first, so a repository that narrowed `docs_skip` -- saying
         its `docs/` is reviewed -- still had every `docs/` path cleared on a
@@ -6132,9 +6133,10 @@ roles:
         """
         pack = self.directory / f"pack-{library}"
         shutil.copytree(ROOT / "bin", pack / "bin")
+        # The helper modules beside it, as a checkout has them (sd:11310).
+        shutil.copytree(ROOT / "lib" / "sd_pack", pack / "lib" / "sd_pack", ignore=shutil.ignore_patterns("__pycache__"))
         # The pack's own `lib/` is where `import_sd_db` looks, and the only place (sd:3280).
         site = pack / "lib"
-        site.mkdir()
         # A real copy of the package, and deliberately NOT a symlink to
         # `SITE_PACKAGES`. Symlinking the whole directory worked -- the only
         # writes below are in the `broken` arm, which never symlinks -- but it
@@ -11607,6 +11609,7 @@ ship.review_process(pathlib.Path.cwd(), sys.argv[2:], timeout=600)
 STOPPED_REVIEW = """
 import os, pathlib, sys
 sys.path.insert(0, sys.argv[1])
+sys.path.insert(1, sys.argv[1].rpartition("/")[0] + "/lib/sd_pack")
 import sd_lib
 pathlib.Path("review.pid").write_text(str(os.getpid()))
 sd_lib.run_group([sys.executable, sys.argv[2], "--json"], cwd=pathlib.Path.cwd(), env=dict(os.environ), timeout=600)

@@ -243,6 +243,18 @@ class TheSelection(TreeCase):
         self.assertEqual(self.select("bin/sd_beta.py"),
                          sorted(self.always | {"tests.test_beta", "tests.test_epsilon"}))
 
+    def test_a_helper_in_lib_sd_pack_selects_like_one_in_bin(self) -> None:
+        """sd:11310: the helper modules moved to `lib/sd_pack/`, a flat folder
+        `bin/` scripts import by bare name; the rest of `lib/` stays full."""
+        (self.root / "lib/sd_pack").mkdir(parents=True)
+        (self.root / "lib/sd_pack/sd_beta.py").write_text((self.root / "bin/sd_beta.py").read_text())
+        (self.root / "bin/sd_beta.py").unlink()
+        self.assertEqual(self.select("lib/sd_pack/sd_beta.py"),
+                         sorted(self.always | {"tests.test_beta", "tests.test_epsilon"}))
+        for path in ("lib/_build.py", "lib/pyproject.toml"):
+            with self.subTest(path=path):
+                self.assertIn("the full suite answers for", self.selector.select(self.root, [path])[1])
+
     def test_a_relative_import_is_an_import(self) -> None:
         """`dashboard/` imports its own modules as `from . import collect`."""
 
@@ -337,7 +349,7 @@ class TheSelection(TreeCase):
     def test_the_paths_the_full_suite_answers_for_select_it(self) -> None:
         (self.root / "tests/coverage_sitecustomize").mkdir()
         for path in ("Makefile", ".github/workflows/tests.yml", ".coveragerc", "bin/sd_install.py",
-                     "lib/sd_db/store.py", "bin/sd_lib.py", "bin/sd-check", "bin/sd_check_scope.py",
+                     "lib/sd_db/store.py", "lib/sd_pack/sd_lib.py", "bin/sd-check", "lib/sd_pack/sd_check_scope.py",
                      "tests/coverage_sitecustomize/sitecustomize.py", "bin", "/somewhere/else.py"):
             with self.subTest(path=path):
                 self.assertIsNone(self.select(path))

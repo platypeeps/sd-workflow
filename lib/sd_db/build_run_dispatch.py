@@ -522,9 +522,9 @@ THREAD_VARIABLES = ("PYTEST_XDIST_AUTO_NUM_WORKERS", "TEST_WORKERS")
 
 @functools.cache
 def _gate_slots():
-    """`bin/sd_gate_slots.py`, stdlib only, as the gate itself reads its thread caps."""
+    """`lib/sd_pack/sd_gate_slots.py`, stdlib only, as the gate itself reads its thread caps."""
     import importlib.util  # noqa: PLC0415 - only a builder's spawn needs it
-    spec = importlib.util.spec_from_file_location("sd_gate_slots", PACK / "bin" / "sd_gate_slots.py")
+    spec = importlib.util.spec_from_file_location("sd_gate_slots", PACK / "lib" / "sd_pack" / "sd_gate_slots.py")
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -533,10 +533,12 @@ def _gate_slots():
 
 @functools.cache
 def _ship_body():
-    """`bin/sd_ship_body.py`, the lane's own reader of a body's `Refs:` lines; it imports its `bin/` siblings."""
+    """`lib/sd_pack/sd_ship_body.py`, the lane's own reader of a body's `Refs:` lines; it imports its `bin/` siblings."""
     import importlib  # noqa: PLC0415 - only a delivery needs it
-    if str(PACK / "bin") not in sys.path:
-        sys.path.append(str(PACK / "bin"))
+    # `bin/` and `lib/sd_pack/`, where the helper modules moved (sd:11310).
+    for folder in (str(PACK / "bin"), str(PACK / "lib" / "sd_pack")):
+        if folder not in sys.path:
+            sys.path.append(folder)
     return importlib.import_module("sd_ship_body")
 
 

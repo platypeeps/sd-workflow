@@ -790,7 +790,7 @@ class ReviewCompanions(WritingCase):
     def cli_run(self, during):
         """Run `sd writing adversarial` with codex stubbed; `during(read)` edits disk, and `read()` is the reviewer
         reading the draft path it was handed."""
-        with patch.object(sys, "path", [str(Path(__file__).resolve().parents[2] / "bin"), *sys.path]):
+        with patch.object(sys, "path", [str(Path(__file__).resolve().parents[2] / "bin"), str(Path(__file__).resolve().parents[2] / "lib" / "sd_pack"), *sys.path]):
             cli = importlib.import_module("sd_writing")
         handed: dict = {}
         read: dict[str, bytes] = {}

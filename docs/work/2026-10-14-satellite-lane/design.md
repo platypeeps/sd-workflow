@@ -16,7 +16,7 @@ A lane run touches the hub database at every step, so a satellite lane stalls wh
 The hub accesses a run makes:
 
 - **Queue:** every lane verb is one `BEGIN IMMEDIATE` on `state` rows keyed `lane:v1:<repo>:<id>`; the runner writes claim, renew, advance, finish, put-back, requeue and reclaim; `host_check` and `ship._owner` read `repo.lane_host`.
-- **Receipts:** `ship.save` writes `ship:<sha>` receipts (review history, Copilot requests, closing owed and paid); gate pass receipts (`bin/sd_gate_receipts.py`) go to the hub too and are bound to the machine.
+- **Receipts:** `ship.save` writes `ship:<sha>` receipts (review history, Copilot requests, closing owed and paid); gate pass receipts (`lib/sd_pack/sd_gate_receipts.py`) go to the hub too and are bound to the machine.
 - **Item close and notes:** `progress.deliver_work`, `workflow.change_status`, `ship.note_merge`, the demotion note and the land and followup notes (`bin/sd task note`).
 - **Reads:** `ship.identity`, item state, the claim check, acceptance and waive rows (sd:3704), `refuse_unclosable`, `manual_merge_guard`, `repo.runner_merge`, `repo.ci`, the fleet settings `copilot_review` and `fleet_owners`, `check_item` at enqueue.
 - **No hub access:** gate slots (machine-local flocks), logs, held reviews and the runner lock.

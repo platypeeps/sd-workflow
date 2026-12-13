@@ -156,7 +156,7 @@ After the switch:
   A pack landing between a builder's gate and the lane's prepare then keeps the pack item's receipt.
   The field counts only when the running pack belongs to the gated repository; any other repository's gate keeps the checkout binding.
   A pass whose binding moved during the run leaves no receipt, and the result's `receipt_skipped` names what moved.
-  Inputs outside the repository are not bound; `bin/sd_gate_receipts.py` names the binding and this trust boundary.
+  Inputs outside the repository are not bound; `lib/sd_pack/sd_gate_receipts.py` names the binding and this trust boundary.
 - Given the base branch, the gate passes `sd-check --base`: a repository's declared docs-only scope applies.
 - `sd-ship merge --watch` starts no remote watch: no remote check is coming, and the gate runs to completion in the merge.
 - The merge then requires that status as `success` at the head, posted by the authenticated account.
@@ -388,7 +388,7 @@ Workers:
 - **Keep one open bundle branch per repository**, one commit per row; rows that change the same files always group.
   Open a second pull request only for a change that moves state in steps, when the bundle is already in the lane, or for an urgent item, alone or with items of its own area.
   `--start` refuses a second open branch of the repository, naming the open one; `--into <branch>` starts a side branch that merges into it, and `--reason state-move|in-lane|urgent` opens a second one and notes why; `urgent` takes an urgent item first and only items of its area after it.
-  Exception: an item naming dashboard state or lane code (`build.STATE_CODE`: `v2/static/*.js`, `lib/sd_db/build*.py`, `retention.py`, `writing.py`, `bin/sd_lane.py`) builds alone, as its own bundle under the same repository slot; docs, skills and simple changes still bundle.
+  Exception: an item naming dashboard state or lane code (`build.STATE_CODE`: `v2/static/*.js`, `lib/sd_db/build*.py`, `retention.py`, `writing.py`, `lib/sd_pack/sd_lane.py`) builds alone, as its own bundle under the same repository slot; docs, skills and simple changes still bundle.
   Why: bundles of 2-4 such items gave reviewers a large surface and failed 3-8 rounds each.
   Name every grouped row in the pull request. Where goldens exist, bless them once per bundle.
   Add a bundle's shadow columns in one schema migration, not one per feature.
@@ -415,7 +415,7 @@ Gates and reviews:
   Then the lead runs the tests the change touches
   (`make check CHANGED=<paths>`, or a repo's `make test SUITE=<name>`) and enqueues on a pass; the lane's prepare gate is
   the one gate run. In the pack it runs the tests the changed paths need, and the whole suite on shared
-  code (`lib/`, `bin/sd_lib.py`, the Makefile, `.github/`); a nightly full run at main catches the rest. A pre-enqueue pass is reused only when main has not moved, so it doubled gate load;
+  code (`lib/`, `lib/sd_pack/sd_lib.py`, the Makefile, `.github/`); a nightly full run at main catches the rest. A pre-enqueue pass is reused only when main has not moved, so it doubled gate load;
   3 of the 17 redone prepares were gate failures. A failure goes back to the builder, not into the lane.
 
 - **Iterate on the fast path; gate once before the push.** `make check CHANGED="<paths>"` runs the tests those paths need.
@@ -619,7 +619,7 @@ bound that would pass the cap is refused by the ledger and the fallthrough
 passes the entry over. Before the chain is built, `review` sweeps
 reservations whose process is gone and asks the ledger which capped bills
 are at their cap this month (`source:bin/sd-review::capped_bills`); those
-reach `reviewer_chain` and `pick` in `bin/sd_registry.py` as bill name to
+reach `reviewer_chain` and `pick` in `lib/sd_pack/sd_registry.py` as bill name to
 the month's total, so the fallthrough skips every entry on such a bill and
 `--provider` refuses one by name, saying what the month spent or holds.
 Once the registry read succeeds, a fault at the ledger -- no library to
@@ -628,7 +628,7 @@ reach with no state file beside the registry, a library older than
 entry on a capped bill naming the fault and dispatches an entry on an
 uncapped bill as before: unknown is not uncapped. A state file that exists
 but cannot be read, or exists while the library cannot be imported, is
-refused at registry read (`source:bin/sd_registry.py::read_runtime`), and
+refused at registry read (`source:lib/sd_pack/sd_registry.py::read_runtime`), and
 nothing is dispatched. A `url` entry on a capped bill without a usable
 `price.in`, `price.out` and `max_tokens` is refused at registry read, on
 the file and on the merged rows, since a cap the ledger cannot reserve

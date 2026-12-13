@@ -30,7 +30,7 @@ MARK = "background-color:#fff2a8"
 
 
 def load_highlight():
-    spec = importlib.util.spec_from_file_location("sd_research_highlight", REPO_ROOT / "bin" / "sd_research_highlight.py")
+    spec = importlib.util.spec_from_file_location("sd_research_highlight", REPO_ROOT / "lib" / "sd_pack" / "sd_research_highlight.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module

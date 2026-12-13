@@ -27,6 +27,7 @@ from sd_db import (
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "bin"))
+sys.path.insert(1, str(ROOT / "lib" / "sd_pack"))
 import sd_skill  # noqa: E402 - bin is not a package
 
 #: Vocabulary that would make `sd skill promote` or `sd skill demote` sound
@@ -346,7 +347,7 @@ class SkillRequests(SkillFixture):
             self.db.execute("SELECT count(*) FROM item").fetchone()[0], 0)
 
     def test_gateway_contains_no_git_or_github_mutation(self):
-        source = (ROOT / "bin/sd_skill.py").read_text()
+        source = (ROOT / "lib/sd_pack/sd_skill.py").read_text()
         for needle in (
             "subprocess",
             "git push",

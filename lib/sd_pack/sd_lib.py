@@ -128,20 +128,42 @@ def tool_changes_keep_reviews(environ: Mapping[str, str] | None = None) -> bool:
 
 
 #: This pack's `bin/`, whose committed tree a lead-review binding names as `tools`.
-BIN_ROOT = pathlib.Path(__file__).resolve().parent
+BIN_ROOT = pathlib.Path(__file__).resolve().parents[2] / "bin"
+
+
+def pack_file(name: str, bin_root: pathlib.Path | None = None) -> pathlib.Path:
+    """A pack tool file by name: `bin/` first, then `lib/sd_pack/` (sd:11310).
+
+    The helper modules moved out of `bin/`; the executables stayed. A name in
+    neither folder reads as `bin/`, where a missing file reports itself.
+    """
+    root = BIN_ROOT if bin_root is None else bin_root
+    for folder in (root, root.parent / "lib" / "sd_pack"):
+        if (folder / name).exists():
+            return folder / name
+    return root / name
 
 
 def review_code_moved(before: str, after: str, root: pathlib.Path | None = None) -> list[str] | None:
     """The review code (`sd_ship_bindings.VERDICT_FILES`: sd-review, its prompts, sd_lib) that differs
-    between two `HEAD:bin` trees, or None when git cannot compare them (sd:11252)."""
+    between two `tools` bindings, or None when git cannot compare them (sd:11252).
+
+    A binding names the `HEAD:bin` tree, then the `HEAD:lib/sd_pack` tree (sd:11310); one from before
+    that move names one tree and compares with none."""
     if before == after:
         return []
-    changed = git_output(["diff", "--name-only", "--no-renames", before, after], root or BIN_ROOT)
-    if changed is None:
+    olds, news = before.split(), after.split()
+    if len(olds) != len(news):
         return None
+    names: list[str] = []
+    for old, new in zip(olds, news, strict=True):
+        changed = git_output(["diff", "--name-only", "--no-renames", old, new], root or BIN_ROOT) if old != new else ""
+        if changed is None:
+            return None
+        names += changed.splitlines()
     import sd_ship_bindings  # it imports this module
 
-    return sorted(name for name in changed.splitlines() if name in sd_ship_bindings.VERDICT_FILES)
+    return sorted(name for name in names if name in sd_ship_bindings.VERDICT_FILES)
 
 
 def review_binding_moved(reviewed: dict, current: dict | None) -> list[str]:
@@ -176,11 +198,13 @@ def same_review_binding(stored: object, current: object) -> bool:
 def lead_review_binding(root: pathlib.Path) -> dict | None:
     """What a recorded lead review is bound to, or None when a part does not read (sd:5988).
 
-    This pack's committed `bin/` tree and `root`'s review policy. Lane prepare
+    This pack's committed `bin/` and `lib/sd_pack/` trees, where the review
+    code lives since sd:11310, and `root`'s review policy. Lane prepare
     reviews in full when its own differs, so any committed change to the
     tools counts: the conservative reading.
     """
-    tools = git_output(["rev-parse", "HEAD:bin"], pathlib.Path(__file__).resolve().parent)
+    trees = git_output(["rev-parse", "HEAD:bin", "HEAD:lib/sd_pack"], pathlib.Path(__file__).resolve().parent)
+    tools = " ".join(trees.split()) if trees else None
     try:
         declaration = repo_declaration(root, "review")
     except DatabaseUnreadable:
@@ -538,7 +562,7 @@ def sibling(module_name: str, filename: str):
     """Import a `bin/` tool that has no `.py` suffix, so callers can share it.
 
     Three callers is what moved it here: `bin/sd-status:97` had one copy and
-    `bin/sd_skill.py` a second, and a third would have made copying the policy
+    `lib/sd_pack/sd_skill.py` a second, and a third would have made copying the policy
     the policy. `spec_from_file_location` infers no loader for a suffixless
     file, so the `SourceFileLoader` is named explicitly.
 
@@ -549,7 +573,7 @@ def sibling(module_name: str, filename: str):
     import importlib.machinery  # noqa: PLC0415 - only siblings need it
     import importlib.util  # noqa: PLC0415
 
-    path = str(pathlib.Path(__file__).resolve().parent / filename)
+    path = str(pack_file(filename))
     loader = importlib.machinery.SourceFileLoader(module_name, path)
     spec = importlib.util.spec_from_file_location(module_name, path, loader=loader)
     if spec is None:  # pragma: no cover - a bin/ layout this broken cannot run
@@ -1950,7 +1974,7 @@ def import_sd_db() -> Imported:
     while importing is not an absent one (sd:746): its sentence quotes the
     error instead of sending the reader to an installer.
     """
-    tree = str(pathlib.Path(__file__).resolve().parent.parent / "lib")
+    tree = str(pathlib.Path(__file__).resolve().parents[1])
     if tree in sys.path:
         sys.path.remove(tree)
     sys.path.insert(0, tree)
@@ -1958,7 +1982,8 @@ def import_sd_db() -> Imported:
         import sd_db  # noqa: PLC0415 - the checkout's `lib/`; absent is a state
     except ImportError as error:
         frames = traceback.extract_tb(error.__traceback__)
-        if any(frame.filename.startswith(tree + os.sep) for frame in frames):
+        # Under `lib/sd_db/`: this module sits in `lib/sd_pack/`, inside `tree` too (sd:11310).
+        if any(frame.filename.startswith(os.path.join(tree, "sd_db") + os.sep) for frame in frames):
             return Imported(None, f"sd_db is provisioned at {tree} but will not import: {error}", tree)
         return Imported(None, f"sd_db is not installed here: {error}", "")
     if on_mismatch is not None:

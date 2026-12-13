@@ -438,8 +438,10 @@ class Worktree:
 
 
 def pack_files(folder: pathlib.Path) -> list[pathlib.Path]:
-    """The pack `bin/` files in `folder` a run depends on; `gate_inputs` hashes these."""
-    return [path for path in sorted(folder.iterdir()) if path.is_file() and (path.suffix == ".py" or path.name.startswith("sd-"))]
+    """The pack `bin/` files in `folder` a run depends on, and the helper modules in `lib/sd_pack/` beside it
+    (sd:11310); `gate_inputs` hashes these."""
+    found = [*folder.iterdir(), *(folder.parent / "lib" / "sd_pack").glob("*.py")]
+    return [path for path in sorted(found) if path.is_file() and (path.suffix == ".py" or path.name.startswith("sd-"))]
 
 
 def served_hub(database: pathlib.Path | None) -> str | None:

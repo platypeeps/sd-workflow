@@ -133,8 +133,8 @@ RULES: tuple[Rule, ...] = (
                 "whose control detection could not establish can never grow "
                 "the framework's workflow, while `minimal`, written by hand "
                 "and never detected, is the operator's own quiet repository",
-        checker="bin/sd_setup_github.py::setup_github",
-        proof="replace the mode guard in `bin/sd_setup_github.py` with a "
+        checker="lib/sd_pack/sd_setup_github.py::setup_github",
+        proof="replace the mode guard in `lib/sd_pack/sd_setup_github.py` with a "
               "condition that is never true; the installer then accepts a "
               "guest-mode fork and "
               "`test_a_fork_with_no_mode_line_is_refused` goes red",
@@ -153,7 +153,7 @@ RULES: tuple[Rule, ...] = (
                 "a command line sees `-C` and does not see a `cd &&` in front",
         checker="tests/test_verb_inventory.py::"
                 "test_no_command_accepts_a_repository_path",
-        proof="rename the `--belongs-to` option in `bin/sd_work.py` to the "
+        proof="rename the `--belongs-to` option in `lib/sd_pack/sd_work.py` to the "
               "banned spelling; the scan of `bin/` finds it and "
               "`test_no_command_accepts_a_repository_path` goes red",
         scope="code",
@@ -177,7 +177,7 @@ RULES: tuple[Rule, ...] = (
     #: Registered once `bin/sd-status` stopped carrying the id in its strings
     #: (owner decision 2026-09-14, Dec-3): the `CLASSES` cell and the reason
     #: text cite it from an adjacent comment now, the way `R10-D5` does in
-    #: `bin/sd_setup_github.py`, so the second-list check has nothing to
+    #: `lib/sd_pack/sd_setup_github.py`, so the second-list check has nothing to
     #: report and the skill's table can mirror the cell without naming the id.
     Rule(
         id="R10-D1",
@@ -335,7 +335,7 @@ RULES: tuple[Rule, ...] = (
         checker="tests/test_code_health.py::"
                 "test_no_function_is_branchier_than_the_ceiling",
         proof="insert a function with one decision point more than the "
-              "ceiling ahead of `review_argv` in `bin/sd_review_request.py`; "
+              "ceiling ahead of `review_argv` in `lib/sd_pack/sd_review_request.py`; "
               "it is in no baseline and "
               "`test_no_function_is_branchier_than_the_ceiling` goes red",
         scope="code",
@@ -350,7 +350,7 @@ RULES: tuple[Rule, ...] = (
         checker="tests/test_code_health.py::"
                 "test_no_function_is_longer_than_the_ceiling",
         proof="insert a function one statement longer than the ceiling ahead "
-              "of `review_argv` in `bin/sd_review_request.py`; it is in no "
+              "of `review_argv` in `lib/sd_pack/sd_review_request.py`; it is in no "
               "baseline and `test_no_function_is_longer_than_the_ceiling` "
               "goes red",
         scope="code",
@@ -365,7 +365,7 @@ RULES: tuple[Rule, ...] = (
         checker="tests/test_code_health.py::"
                 "test_no_function_nests_deeper_than_the_ceiling",
         proof="insert a function nesting one block deeper than the ceiling "
-              "ahead of `review_argv` in `bin/sd_review_request.py`; it is "
+              "ahead of `review_argv` in `lib/sd_pack/sd_review_request.py`; it is "
               "in no baseline and "
               "`test_no_function_nests_deeper_than_the_ceiling` goes red",
         scope="code",
@@ -381,7 +381,7 @@ RULES: tuple[Rule, ...] = (
                 "test_no_two_functions_are_the_same_function",
         proof="insert two functions of one body and two names, each past the "
               "clone floor, ahead of `review_argv` in "
-              "`bin/sd_review_request.py`; the pair is not in `CLONES` and "
+              "`lib/sd_pack/sd_review_request.py`; the pair is not in `CLONES` and "
               "`test_no_two_functions_are_the_same_function` goes red",
         scope="code",
         teaches="skills/sd-check/SKILL.md#Code health",
@@ -447,9 +447,9 @@ RULES: tuple[Rule, ...] = (
                 "it pins equals the live state; a ruleset bypass by any "
                 "actor but a `DeployKey` and a missing `pull_request` rule "
                 "cannot be declared at all",
-        checker="bin/sd_ship_remote.py::validate_protection",
+        checker="lib/sd_pack/sd_ship_remote.py::validate_protection",
         proof="replace the `sd_protection.matching_acceptance` call in "
-              "`bin/sd_ship_remote.py` with the first entry carrying the "
+              "`lib/sd_pack/sd_ship_remote.py` with the first entry carrying the "
               "gap's id; a bypass list that no longer equals the live one is then "
               "honoured and `test_a_declared_bypass_list_must_equal_the_live_one` "
               "goes red",
@@ -482,9 +482,9 @@ RULES: tuple[Rule, ...] = (
                 "of running the check again, only at the receipt's head, or at "
                 "its tree where the repository's gate_reuse declaration names tree "
                 "keying, and only under the same binding",
-        checker="bin/sd_gate_receipts.py::from_receipts",
+        checker="lib/sd_pack/sd_gate_receipts.py::from_receipts",
         proof="replace the `examine` call in "
-              "`bin/sd_gate_receipts.py` with `(None, None)`; prepare then runs the "
+              "`lib/sd_pack/sd_gate_receipts.py` with `(None, None)`; prepare then runs the "
               "check again after a builder's pass at the same head and "
               "`test_prepare_reuses_the_builders_pass_at_the_same_head` goes red",
         scope="code",

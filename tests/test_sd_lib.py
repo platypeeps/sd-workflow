@@ -1,4 +1,4 @@
-"""Fixtures for bin/sd_lib.py: real git repositories, real temporary trees.
+"""Fixtures for lib/sd_pack/sd_lib.py: real git repositories, real temporary trees.
 
 Nothing here mocks git. Worktree behaviour is the whole point of two of these
 tests, and a mocked `git rev-parse` would have agreed with every wrong answer.
@@ -26,6 +26,7 @@ from typing import Any
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 if str(REPO_ROOT / "bin") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "bin"))
+    sys.path.insert(1, str(REPO_ROOT / "lib" / "sd_pack"))
 
 import sd_db  # noqa: E402 - `make setup` provisions it; `RowActivity` needs one
 import sd_lib  # noqa: E402
@@ -259,7 +260,7 @@ class ModeTests(Fixture):
         """No `mode:` line is not a default of `full`; it is a question asked.
 
         This test used to read `mode(make_repo()) == "full"` and call that the
-        default, which is what `bin/sd_lib.py` did and what criterion 11 says is
+        default, which is what `lib/sd_pack/sd_lib.py` did and what criterion 11 says is
         wrong: `full` is the most permissive mode, and returning it for every
         repository with no line inverted detection in exactly the cases it
         exists for -- a fork, or a remote you cannot administer. `full` is still
@@ -699,6 +700,43 @@ class CorePolicyReadTests(Fixture):
             self.assertFalse(sd_lib.same_review_binding({**policy, "tools": start}, {**policy, "tools": "0" * 40}))
             self.assertFalse(sd_lib.same_review_binding({**policy, "tools": start, "local": "y"},
                                                         {**policy, "tools": start}))
+
+    def test_the_lead_review_binding_covers_the_helpers_in_lib_sd_pack(self):
+        """sd:11310: the review code moved from bin/ to lib/sd_pack/, so `tools` names both trees. A change to
+        a verdict file there moves it; another helper does not; a binding from before the move, one tree,
+        does not compare and re-reviews."""
+        pack = self.tmp / "pack"
+        (pack / "bin").mkdir(parents=True)
+        (pack / "lib" / "sd_pack").mkdir(parents=True)
+        self.git(pack, "init", "-q")
+        (pack / "bin" / "sd-review").write_text("one\n")
+        for name in ("sd_lib.py", "sd_fleet.py"):
+            (pack / "lib" / "sd_pack" / name).write_text("one\n")
+
+        from tests.clean_env import clean_environment
+
+        def tools() -> str:
+            self.git(pack, "add", "-A")
+            self.git(pack, "-c", "user.name=t", "-c", "user.email=t@example.test", "commit", "-qm", "x",
+                     "--allow-empty")
+            with unittest.mock.patch.object(sd_lib, "__file__", str(pack / "lib" / "sd_pack" / "sd_lib.py")), \
+                    unittest.mock.patch.object(sd_lib, "repo_declaration", lambda *_: None):
+                binding = sd_lib.lead_review_binding(pack)
+            self.assertIsNotNone(binding)
+            return binding["tools"]
+
+        start = tools()
+        self.assertEqual(len(start.split()), 2, start)
+        bin_tree = subprocess.run(["git", "rev-parse", "HEAD:bin"], cwd=pack, check=True, capture_output=True,
+                                  text=True, env=clean_environment()).stdout.strip()
+        self.assertEqual(start.split()[0], bin_tree)
+        (pack / "lib" / "sd_pack" / "sd_fleet.py").write_text("two\n")
+        other = tools()
+        (pack / "lib" / "sd_pack" / "sd_lib.py").write_text("two\n")
+        review = tools()
+        self.assertEqual(sd_lib.review_code_moved(start, other, pack), [])
+        self.assertEqual(sd_lib.review_code_moved(start, review, pack), ["sd_lib.py"])
+        self.assertIsNone(sd_lib.review_code_moved(bin_tree, review, pack))
 
     def test_review_tool_changes_strict_says_the_request_replay_still_keeps_a_review(self):
         """Review of build/sd-2285: strict is the reading before sd:10928, where the sd:1397 replay keeps a
@@ -2105,8 +2143,9 @@ class TheCheckoutLibraryAnswersFirst(unittest.TestCase):
         self.addCleanup(self._tmp.cleanup)
         self.root = pathlib.Path(self._tmp.name).resolve() / "pack"
         (self.root / "bin").mkdir(parents=True)
-        (self.root / "bin" / "sd_lib.py").write_text(
-            (REPO_ROOT / "bin" / "sd_lib.py").read_text(encoding="utf-8"), encoding="utf-8")
+        (self.root / "lib" / "sd_pack").mkdir(parents=True, exist_ok=True)
+        (self.root / "lib" / "sd_pack" / "sd_lib.py").write_text(
+            (REPO_ROOT / "lib" / "sd_pack" / "sd_lib.py").read_text(encoding="utf-8"), encoding="utf-8")
         self.copy(self.root / "lib", "lib")
         self.copy(self.root / ".venv/lib/python3.13/site-packages", "venv")
         self.copy(self.root.parent / "elsewhere", "pythonpath")
@@ -2120,7 +2159,7 @@ class TheCheckoutLibraryAnswersFirst(unittest.TestCase):
         from tests.clean_env import clean_environment
         code = ("import sys; sys.path.insert(0, sys.argv[1]); import sd_lib; "
                 "got = sd_lib.import_sd_db(); print(got.module.WHERE if got.module else got.problem)")
-        done = subprocess.run([sys.executable, "-S", "-c", code, str(self.root / "bin")],
+        done = subprocess.run([sys.executable, "-S", "-c", code, str(self.root / "lib" / "sd_pack")],
                               capture_output=True, text=True, check=False,
                               env=clean_environment(**extra))
         self.assertEqual(done.returncode, 0, done.stderr)
@@ -2188,7 +2227,8 @@ class TheCheckoutLibraryIsTheOnlyCopy(unittest.TestCase):
         self.addCleanup(self._tmp.cleanup)
         self.root = pathlib.Path(self._tmp.name).resolve() / "pack"
         (self.root / "bin").mkdir(parents=True)
-        shutil.copy2(REPO_ROOT / "bin" / "sd_lib.py", self.root / "bin" / "sd_lib.py")
+        (self.root / "lib" / "sd_pack").mkdir(parents=True, exist_ok=True)
+        shutil.copy2(REPO_ROOT / "lib" / "sd_pack" / "sd_lib.py", self.root / "lib" / "sd_pack" / "sd_lib.py")
         self.database = self.root.parent / "sd.db"
 
     def library(self, where: str, built: int) -> None:
@@ -2207,7 +2247,7 @@ class TheCheckoutLibraryIsTheOnlyCopy(unittest.TestCase):
         code = ("import sys; sys.path.insert(0, sys.argv[1]); import sd_lib; "
                 "got = sd_lib.import_sd_db().module; print(got.WHERE, "
                 "any('site-packages' in entry for entry in sys.path))")
-        done = subprocess.run([sys.executable, "-S", "-c", code, str(self.root / "bin")],
+        done = subprocess.run([sys.executable, "-S", "-c", code, str(self.root / "lib" / "sd_pack")],
                               capture_output=True, text=True, check=False,
                               env=clean_environment(FAKE_DB=str(self.database)))
         self.assertEqual(done.returncode, 0, done.stderr)
@@ -2847,6 +2887,7 @@ class TermEndsGroupTests(unittest.TestCase):
             script = (
                 "import pathlib, sys, time\n"
                 f"sys.path.insert(0, {str(REPO_ROOT / 'bin')!r})\n"
+                f"sys.path.insert(1, {str(REPO_ROOT / 'lib' / 'sd_pack')!r})\n"
                 "import sd_lib\n"
                 f"said = pathlib.Path({str(said)!r})\n"
                 "def say(text):\n"
@@ -2881,6 +2922,7 @@ class TermEndsGroupTests(unittest.TestCase):
             script = (
                 "import sys\n"
                 f"sys.path.insert(0, {str(REPO_ROOT / 'bin')!r})\n"
+                f"sys.path.insert(1, {str(REPO_ROOT / 'lib' / 'sd_pack')!r})\n"
                 "import pathlib, sd_lib\n"
                 "with sd_lib.term_ends_group():\n"
                 f"    sd_lib.run_group(['sleep', '60'], cwd=pathlib.Path('.'), env={{'PATH': '/usr/bin:/bin'}},\n"
@@ -2898,6 +2940,7 @@ class TermEndsGroupTests(unittest.TestCase):
         script = (
             "import signal, sys\n"
             f"sys.path.insert(0, {str(REPO_ROOT / 'bin')!r})\n"
+            f"sys.path.insert(1, {str(REPO_ROOT / 'lib' / 'sd_pack')!r})\n"
             "import sd_lib\n"
             "signal.signal(signal.SIGHUP, signal.SIG_IGN)\n"
             "with sd_lib.term_ends_group():\n"
@@ -3101,6 +3144,25 @@ class RemoveWorktree(unittest.TestCase):
             self.assertEqual(sd_lib.remove_worktree(self.main, self.tree), "")
         self.assertEqual(len(seen), 1)
         self.assertGreaterEqual(seen[0], 60)
+
+
+class PackFile(unittest.TestCase):
+    """sd:11310: a pack tool file by name, `bin/` first, then `lib/sd_pack/`."""
+
+    def test_bin_first_then_lib_sd_pack_then_bin_for_a_missing_name(self):
+        with tempfile.TemporaryDirectory() as directory:
+            pack = pathlib.Path(directory)
+            helpers = pack / "lib" / "sd_pack"
+            helpers.mkdir(parents=True)
+            (pack / "bin").mkdir()
+            (helpers / "sd_moved.py").write_text("")
+            (helpers / "sd_both.py").write_text("")
+            (pack / "bin" / "sd_both.py").write_text("")
+            self.assertEqual(sd_lib.pack_file("sd_moved.py", pack / "bin"), helpers / "sd_moved.py")
+            self.assertEqual(sd_lib.pack_file("sd_both.py", pack / "bin"), pack / "bin" / "sd_both.py")
+            self.assertEqual(sd_lib.pack_file("sd_gone.py", pack / "bin"), pack / "bin" / "sd_gone.py")
+            with unittest.mock.patch.object(sd_lib, "BIN_ROOT", pack / "bin"):
+                self.assertEqual(sd_lib.pack_file("sd_moved.py"), helpers / "sd_moved.py")
 
 
 if __name__ == "__main__":

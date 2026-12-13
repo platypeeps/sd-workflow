@@ -402,7 +402,7 @@ def run_health(args: argparse.Namespace) -> int:
     """`sd reports health`: the weekly KISS audit's lane and build numbers, as the Metrics page reads the lane."""
     import importlib
     sd_db = sd_handoff_rows.library()
-    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "dashboard"))
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "dashboard"))
     # By name, as `sd_operations` loads the dashboard: it is not on bin/'s lint path.
     metrics = importlib.import_module("sd_dashboard.metrics_screen")
     now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")

@@ -23,6 +23,7 @@ from unittest import mock
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 BIN = REPO_ROOT / "bin"
 sys.path.insert(0, str(BIN))
+sys.path.insert(1, str(BIN.parent / "lib" / "sd_pack"))
 
 import sd_lib  # noqa: E402
 import sd_review_slots as slots  # noqa: E402
@@ -36,7 +37,8 @@ from tests.test_sd_review import (  # noqa: E402
 
 #: A holder: take a slot, say which, then hold it until killed.
 HOLDER = (
-    "import os, sys, time; sys.path.insert(0, sys.argv[1]); import sd_review_slots as s; "
+    "import os, sys, time; sys.path.insert(0, sys.argv[1]); "
+    "sys.path.insert(1, sys.argv[1].rpartition('/')[0] + '/lib/sd_pack'); import sd_review_slots as s; "
     "slot = s.take_review_slot(os.environ, lambda: None, stream=sys.stderr, label=sys.argv[2]); "
     "print(slot.report['slot'], flush=True); time.sleep(600)"
 )

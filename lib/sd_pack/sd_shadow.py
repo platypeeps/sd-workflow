@@ -100,7 +100,7 @@ def positive_seconds(value: str) -> float:
 
 
 def _rows():
-    """`bin/sd_handoff_rows.py`, which owns the library frame and its refusal."""
+    """`lib/sd_pack/sd_handoff_rows.py`, which owns the library frame and its refusal."""
     import sd_handoff_rows  # noqa: PLC0415 - deferred, as the module docstring says
 
     return sd_handoff_rows

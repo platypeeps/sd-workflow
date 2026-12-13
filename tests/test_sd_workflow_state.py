@@ -276,10 +276,10 @@ class PolicyReferenceBinding(unittest.TestCase):
         seen, todo = set(), ["sd-ship", "sd-review", "sd-check"]
         while todo:
             name = todo.pop()
-            if name in seen or name in bindings.IMPORT_EXEMPT or not (bindings.BIN / name).is_file():
+            if name in seen or name in bindings.IMPORT_EXEMPT or not bindings.tool_path(name).is_file():
                 continue
             seen.add(name)
-            todo.extend(f"{module}.py" for module in pattern.findall((bindings.BIN / name).read_text()))
+            todo.extend(f"{module}.py" for module in pattern.findall(bindings.tool_path(name).read_text()))
         self.assertEqual(sorted(seen - set(bindings.REVIEW_TOOL_FILES)), [],
                          "modules a review tool imports that no binding class holds")
 
@@ -295,7 +295,7 @@ class PolicyReferenceBinding(unittest.TestCase):
         without moving the binding."""
         for name in bindings.VERDICT_FILES:
             with self.subTest(name=name):
-                self.assertIsNone(re.search(r"__doc__|getdoc|getsource", (bindings.BIN / name).read_text()))
+                self.assertIsNone(re.search(r"__doc__|getdoc|getsource", bindings.tool_path(name).read_text()))
 
     def test_the_normalized_hash_ignores_comments_and_docstrings_only(self):
         with tempfile.TemporaryDirectory() as directory:

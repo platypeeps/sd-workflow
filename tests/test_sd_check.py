@@ -29,6 +29,7 @@ REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 SD_CHECK = REPO_ROOT / "bin" / "sd-check"
 if str(REPO_ROOT / "bin") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "bin"))
+    sys.path.insert(1, str(REPO_ROOT / "lib" / "sd_pack"))
 
 import sd_lib  # noqa: E402
 
@@ -534,6 +535,7 @@ ORPHAN_CHECK = 'sleep 60 &\necho "$$ $!" > pids\nwait\n'
 SLOW_SPAWN = """import importlib.machinery, importlib.util, os, pathlib, subprocess, sys, time
 sys.path.insert(0, sys.argv[1])
 sys.path.insert(0, str(pathlib.Path(sys.argv[1]).parent / "lib"))
+sys.path.insert(1, str(pathlib.Path(sys.argv[1]).parent / "lib" / "sd_pack"))
 import sd_lib
 if sys.argv[2] == "review_process":
     loader = importlib.machinery.SourceFileLoader("sd_ship_slow", sys.argv[1] + "/sd-ship")

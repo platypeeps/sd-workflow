@@ -1,6 +1,6 @@
 """The provider registry, read two ways.
 
-`bin/sd_registry.py` answers through `sd_db.registry` when the library is
+`lib/sd_pack/sd_registry.py` answers through `sd_db.registry` when the library is
 installed and from the file alone when it is not. Criterion 32 is the reason
 both are allowed to exist and the only thing that keeps them honest: they must
 return the same reviewer order from the same `providers.yaml`.
@@ -36,6 +36,7 @@ from typing import Any
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 if str(REPO_ROOT / "bin") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "bin"))
+    sys.path.insert(1, str(REPO_ROOT / "lib" / "sd_pack"))
 
 import sd_registry  # noqa: E402
 
@@ -1856,6 +1857,7 @@ class LoopbackNeedsNoCredentialTests(unittest.TestCase):
             "asked = []\n"
             "urllib.request.getproxies = lambda: asked.append(1) or {}\n"
             f"sys.path.insert(0, {str(REPO_ROOT / 'bin')!r})\n"
+            f"sys.path.insert(1, {str(REPO_ROOT / 'lib' / 'sd_pack')!r})\n"
             "import sd_registry\n"
             "print(len(asked))\n"
             "opener = sd_registry._OPENER.built()\n"

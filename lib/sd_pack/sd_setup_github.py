@@ -14,7 +14,7 @@ allowed to opt in at all.
 
 Since sd:435 it writes a second file: the Dependabot `ignore:` guard for the
 pin, into `.github/dependabot.yml`, from the one template in
-`bin/sd_setup_guard.py`. The guard is text the consumer's file gains or has
+`lib/sd_pack/sd_setup_guard.py`. The guard is text the consumer's file gains or has
 replaced; the rest of that file stays the consumer's.
 
 Two refusals, each with a decision behind it:
@@ -67,7 +67,7 @@ class UsageError(Exception):
 def pack_root() -> pathlib.Path:
     """The checkout this file is being run from."""
 
-    return pathlib.Path(__file__).resolve().parent.parent
+    return pathlib.Path(__file__).resolve().parents[2]
 
 
 def resolve_pin(pack: pathlib.Path, given: str | None) -> str:

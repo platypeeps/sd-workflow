@@ -71,7 +71,7 @@ __all__ = ["DROP", "ReviewError", "apply", "export", "file", "from_kev", "read",
 
 #: The batch file's one schema.
 SCHEMA = 1
-#: The `item.source` `sd task add --ref` files under (`bin/sd_work.py`
+#: The `item.source` `sd task add --ref` files under (`lib/sd_pack/sd_work.py`
 #: `REF_SOURCE`), so a batch is found by the same ref either way.
 REF_SOURCE = "task-ref"
 MODES = ("open", "blind", "sealed")

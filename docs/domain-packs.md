@@ -35,7 +35,7 @@ dashboard: it reads plugins once, at its start (sd:12087).
 
 `add` validates the whole manifest and appends the checkout to `plugins` in the
 machine config — `$XDG_CONFIG_HOME/sd-ai-command-pack/config.json`, else
-`~/.config/…` (`source:bin/sd_lib.py::machine_config_path`). Nothing else is
+`~/.config/…` (`source:lib/sd_pack/sd_lib.py::machine_config_path`). Nothing else is
 written, and nothing is copied.
 
 Two consequences worth knowing before you go looking for a re-register verb:
@@ -149,7 +149,7 @@ logic and stays with the plugin.
 Each key is a declared kind, and the block needs a `store`. `status` is required and
 maps every word the kind's ladder can hold — `initial-status`, every
 `transitions` key and every target — to one of the row statuses in
-`ROW_STATUSES` (`source:bin/sd_lib.py::ROW_STATUSES`). A word the map misses and a mapped
+`ROW_STATUSES` (`source:lib/sd_pack/sd_lib.py::ROW_STATUSES`). A word the map misses and a mapped
 word the ladder cannot hold each refuse. `due-field` is optional and must be
 one of the kind's `fields`. A plugin without the block imports nothing.
 

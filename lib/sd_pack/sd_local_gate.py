@@ -5,7 +5,7 @@ Its evidence is produced on this machine instead: `sd-ship merge` checks the
 reviewed head out into a clean, detached `git worktree`, runs `sd-check` there,
 and posts the result to that commit as the `sd/local-gate` status
 (`sd_lib.LOCAL_GATE_CONTEXT`). `every_check` and `ready` in
-`bin/sd_ship_remote.py` then read that status where they would have read the
+`lib/sd_pack/sd_ship_remote.py` then read that status where they would have read the
 `pull_request` workflow runs.
 
 The run itself -- the worktree, the scrubbed environment, `SD_LOCAL_GATE=1`,

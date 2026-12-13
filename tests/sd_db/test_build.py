@@ -739,7 +739,7 @@ class Claim(Case):
         self.assertEqual(build.bundled(self.db, [same[0], same[1], *docs]), 3, "grouped, no fourth member")
         migration = [self.low("Add lib/sd_db/schema/058_example.sql") for _ in range(2)]
         self.assertEqual(build.bundled(self.db, migration), 1, "a migration never groups")
-        lane = [self.low("Change bin/sd_lane.py") for _ in range(2)]
+        lane = [self.low("Change lib/sd_pack/sd_lane.py") for _ in range(2)]
         self.assertEqual(build.bundled(self.db, lane), 1, "lane code builds alone")
         build.queue(self.db, same, who="operator")
         self.assertEqual([member["item"] for member in self.claim()["members"]], same[:3])
@@ -823,7 +823,7 @@ class Claim(Case):
         """sd:12662: bundles of dashboard JS and database state code failed 3-8 review rounds each. An item
         naming a `STATE_CODE` file builds alone; docs and simple changes still bundle, and the claim notes why."""
         docs = [self.low(f"Edit docs/page{n}.md") for n in range(3)]
-        lane = self.low("Change bin/sd_lane.py")
+        lane = self.low("Change lib/sd_pack/sd_lane.py")
         js = self.low("Fix dashboard/sd_dashboard/v2/static/home.js")
         bare = self.low("Touch writing.py and retention.py")
         builds = self.low("Edit lib/sd_db/build_run.py")
@@ -836,10 +836,10 @@ class Claim(Case):
             with self.subTest(loose=loose):
                 self.assertEqual(build.bundled(self.db, [self.low(loose), *docs]), 4, "matched exactly")
         plan = build.bundle_plan(self.db, [*docs[:1], lane, *docs[1:]])
-        self.assertEqual(plan[1], (lane, False, "it names bin/sd_lane.py, state code that builds alone"))
+        self.assertEqual(plan[1], (lane, False, "it names lib/sd_pack/sd_lane.py, state code that builds alone"))
         build.queue(self.db, [lane, *docs], who="operator")
         self.assertEqual([member["item"] for member in self.claim()["members"]], [lane])
-        self.assertIn(f"left out, sd:{lane} names bin/sd_lane.py, state code that builds alone",
+        self.assertIn(f"left out, sd:{lane} names lib/sd_pack/sd_lane.py, state code that builds alone",
                       self.notes(docs[0])[0])
 
     def test_bare_and_partial_names_of_state_code_build_alone(self):
@@ -848,7 +848,7 @@ class Claim(Case):
         docs = [self.low(f"Edit docs/page{n}.md") for n in range(2)]
         for text in ("Fix home.js", "Edit build_run.py", "Edit build.py", "Fix static/home.js",
                      "Fix v2/static/home.js", "Edit sd_db/build_run.py", "Edit sd_db/retention.py",
-                     "Edit sd_lane.py"):
+                     "Edit sd_lane.py", "Edit bin/sd_lane.py", "Edit lib/sd_pack/sd_lane_watch.py"):
             with self.subTest(text=text):
                 self.assertEqual(build.bundled(self.db, [self.low(text), *docs]), 1)
         for text in ("Edit lib/other/build.py", "Edit other/home.js", "Edit rebuild.py", "Edit static/home.css"):
@@ -1341,7 +1341,7 @@ class Claim(Case):
 
     def test_the_gates_off_limit_is_no_load_cap(self):
         """Review round 1: the gate reports `load_max` 0 when its load rule is off, its default; that is no cap."""
-        with mock.patch("sys.path", [str(Path(__file__).resolve().parents[2] / "bin"), *sys.path]):
+        with mock.patch("sys.path", [str(Path(__file__).resolve().parents[2] / "bin"), str(Path(__file__).resolve().parents[2] / "lib" / "sd_pack"), *sys.path]):
             gate = import_module("sd_gate_slots")
         off = gate.load_rule({}).limit
         build.queue(self.db, [self.item()], who="operator")
@@ -1935,7 +1935,7 @@ class Writes(Case):
         touching = create_item(self.db, kind="task", title="Fix the Health page", repo=A, status="ready",
                                body={"text": "Files: dashboard/sd_dashboard/health_screen.py:40."})
         build.queue(self.db, [touching], who="operator")
-        other = create_item(self.db, kind="task", title="Fix bin/sd_lane.py", repo=A, status="ready")
+        other = create_item(self.db, kind="task", title="Fix lib/sd_pack/sd_lane.py", repo=A, status="ready")
         build.queue(self.db, [other], who="operator")
         changed = {lane_branch: {"dashboard/sd_dashboard/health_screen.py"}}
         with patch_family(build, "changed_paths", side_effect=lambda repo, branch, base: changed.get(branch)):
@@ -2110,11 +2110,11 @@ class Writes(Case):
             self.assertEqual(list(build.lane_holds(self.db, rows)), [900])
 
     def test_names_path_matches_a_whole_path_only(self):
-        path = "bin/sd_lane.py"
-        for text, expected in (("see bin/sd_lane.py:1914", True), ("edit bin/sd_lane.py.", True),
-                               ("(bin/sd_lane.py)", True), ("bin/sd_lane.pyc", False),
-                               ("x/bin/sd_lane.py", False), ("bin/sd_lane.py_old", False), ("", False),
-                               ("Edit ./bin/sd_lane.py", True), ("../bin/sd_lane.py", False)):
+        path = "lib/sd_pack/sd_lane.py"
+        for text, expected in (("see lib/sd_pack/sd_lane.py:1914", True), ("edit lib/sd_pack/sd_lane.py.", True),
+                               ("(lib/sd_pack/sd_lane.py)", True), ("bin/sd_lane.pyc", False),
+                               ("x/lib/sd_pack/sd_lane.py", False), ("bin/sd_lane.py_old", False), ("", False),
+                               ("Edit ./lib/sd_pack/sd_lane.py", True), ("../lib/sd_pack/sd_lane.py", False)):
             with self.subTest(text=text):
                 self.assertEqual(build.names_path(text, path), expected)
 
@@ -5306,9 +5306,9 @@ class OpenPullBundle(Case):
         """Lane review of build/sd-3388 at 40fbcf7a2: after `sd-ship lane retry` or a hand enqueue no
         enqueued runner_run covers the entry, so a pending or running entry must hold by itself."""
         touching = create_item(self.db, kind="task", title="Fix it", repo=A, status="ready",
-                               body={"text": "Files: bin/sd_lane.py:12."})
+                               body={"text": "Files: lib/sd_pack/sd_lane.py:12."})
         apart = self.item()
-        changed = {self.HEAD: {"bin/sd_lane.py"}}
+        changed = {self.HEAD: {"lib/sd_pack/sd_lane.py"}}
         for status in ("pending", "running"):
             with self.subTest(status=status):
                 self.lane(status)
@@ -5331,27 +5331,27 @@ class OpenPullBundle(Case):
         self.observed("closed")
         self.lane("pending")
         cases = (
-            ("Fix bin/sd_lane.py", "Pattern 5 failed at bin/sd_lane.py:2110 last week.", False),
-            ("Fix it", "See the example commit bin/sd_lane.py.\n\nScope: tighten it.", False),
-            ("Fix it", "Why: x.\nFiles: bin/sd_lane.py:12, lib/a.py", True),
-            ("Fix it", "Cited bin/sd_lane.py. Check: test: bin/sd_lane.py names it.", True),
-            ("Fix it", "Check: tests/a.py passes. Scope: bin/sd_lane.py stays as is.", False),
-            ("Fix it", "Check: tests/a.py passes.\n\nThe old bin/sd_lane.py cited it.", False),
-            ("Fix it", "**Files:** `bin/sd_lane.py` — ünïcode <b>ok</b>", True),
-            ("Fix it", "check: bin/sd_lane.py", False),
+            ("Fix lib/sd_pack/sd_lane.py", "Pattern 5 failed at lib/sd_pack/sd_lane.py:2110 last week.", False),
+            ("Fix it", "See the example commit lib/sd_pack/sd_lane.py.\n\nScope: tighten it.", False),
+            ("Fix it", "Why: x.\nFiles: lib/sd_pack/sd_lane.py:12, lib/a.py", True),
+            ("Fix it", "Cited lib/sd_pack/sd_lane.py. Check: test: lib/sd_pack/sd_lane.py names it.", True),
+            ("Fix it", "Check: tests/a.py passes. Scope: lib/sd_pack/sd_lane.py stays as is.", False),
+            ("Fix it", "Check: tests/a.py passes.\n\nThe old lib/sd_pack/sd_lane.py cited it.", False),
+            ("Fix it", "**Files:** `lib/sd_pack/sd_lane.py` — ünïcode <b>ok</b>", True),
+            ("Fix it", "check: lib/sd_pack/sd_lane.py", False),
             ("Fix it", "", False),
             # Review of build/sd-3574: a section ends at a label on the next line too, at a multi-word or bold
             # label, and at a heading; a bullet list inside it, a `Makefile:` bullet too, does not end it.
-            ("Fix it", "Files: lib/a.py\nScope: bin/sd_lane.py stays.", False),
-            ("Fix it", "Check: tests/a.py\n  Reason: bin/sd_lane.py broke.", False),
-            ("Fix it", "Check: tests/a.py passes. Root cause: bin/sd_lane.py.", False),
-            ("Fix it", "Files: lib/a.py\n**Reason:** bin/sd_lane.py", False),
-            ("Fix it", "Files: lib/a.py\n## Notes\nThe old bin/sd_lane.py.", False),
-            ("Fix it", "Files:\n- lib/a.py\n- bin/sd_lane.py", True),
-            ("Fix it", "Files:\n- Makefile: a target\n- bin/sd_lane.py", True),
-            ("Fix it", "Scope: x.\nCheck: bin/sd_lane.py", True),
+            ("Fix it", "Files: lib/a.py\nScope: lib/sd_pack/sd_lane.py stays.", False),
+            ("Fix it", "Check: tests/a.py\n  Reason: lib/sd_pack/sd_lane.py broke.", False),
+            ("Fix it", "Check: tests/a.py passes. Root cause: lib/sd_pack/sd_lane.py.", False),
+            ("Fix it", "Files: lib/a.py\n**Reason:** lib/sd_pack/sd_lane.py", False),
+            ("Fix it", "Files: lib/a.py\n## Notes\nThe old lib/sd_pack/sd_lane.py.", False),
+            ("Fix it", "Files:\n- lib/a.py\n- lib/sd_pack/sd_lane.py", True),
+            ("Fix it", "Files:\n- Makefile: a target\n- lib/sd_pack/sd_lane.py", True),
+            ("Fix it", "Scope: x.\nCheck: lib/sd_pack/sd_lane.py", True),
         )
-        with patch_family(build, "changed_paths", return_value={"bin/sd_lane.py"}):
+        with patch_family(build, "changed_paths", return_value={"lib/sd_pack/sd_lane.py"}):
             for title, text, held in cases:
                 with self.subTest(text=text):
                     item = create_item(self.db, kind="task", title=title, repo=A, status="ready",
@@ -5362,12 +5362,12 @@ class OpenPullBundle(Case):
         """sd:13585: P1 hotfix pack sd:12840 hit the hold: the bypass read only `fields.urgent`
         (`_leads_beside`), never priority 1 or a hotfix mark (operator ruling, note #124959)."""
         self.lane("pending")
-        cited = {"text": "Files: bin/sd_lane.py"}
+        cited = {"text": "Files: lib/sd_pack/sd_lane.py"}
         p1 = create_item(self.db, kind="task", title="P1", repo=A, status="ready", priority=1, body=cited)
         hot = create_item(self.db, kind="task", title="Hot", repo=A, status="ready", body=cited,
                           fields={"hotfix": "hot"})
         plain = create_item(self.db, kind="task", title="Plain", repo=A, status="ready", body=cited)
-        with patch_family(build, "changed_paths", return_value={"bin/sd_lane.py"}):
+        with patch_family(build, "changed_paths", return_value={"lib/sd_pack/sd_lane.py"}):
             self.assertEqual(list(build.lane_holds(self.db, self.rows(p1, hot, plain))), [901, 902],
                              "the first passes; the hotfix, of no area, is not its kin (review of build/sd-3574)")
 
@@ -5375,7 +5375,7 @@ class OpenPullBundle(Case):
         """Review of build/sd-3574: a P1 the hold let pass led an ordinary bundle, and every unheld item of
         another area joined it. It takes only its own area's items (sd:9700's P1 rule); the rest wait."""
         self.lane("pending")
-        cited = {"text": "Files: bin/sd_lane.py"}
+        cited = {"text": "Files: lib/sd_pack/sd_lane.py"}
         p1 = create_item(self.db, kind="task", title="P1", repo=A, status="ready", priority=1, body=cited,
                          fields={"area": "lane"})
         kin = create_item(self.db, kind="task", title="Kin", repo=A, status="ready", fields={"area": "lane"})
@@ -5383,14 +5383,14 @@ class OpenPullBundle(Case):
         second = create_item(self.db, kind="task", title="P1 too", repo=A, status="ready", priority=1,
                              body=cited, fields={"area": "ui"})
         rows = self.rows(p1, kin, apart, second)
-        with patch_family(build, "changed_paths", return_value={"bin/sd_lane.py"}):
+        with patch_family(build, "changed_paths", return_value={"lib/sd_pack/sd_lane.py"}):
             held = build.lane_holds(self.db, rows)
         self.assertEqual(sorted(held), [902, 903])
         self.assertIn(f"P1 sd:{p1} builds past the lane", held[902])
         self.observed("closed")
         with self.db:
             self.db.execute("DELETE FROM state WHERE key LIKE 'lane:v1:%'")
-        with patch_family(build, "changed_paths", return_value={"bin/sd_lane.py"}):
+        with patch_family(build, "changed_paths", return_value={"lib/sd_pack/sd_lane.py"}):
             self.assertEqual(build.lane_holds(self.db, rows), {}, "a P1 no hold met holds nothing")
 
     def ride(self, **fields):
@@ -5409,9 +5409,9 @@ class OpenPullBundle(Case):
         self.lane("pending")
         apart, kin, needed = self.ride(area="ui"), self.ride(area="lane"), self.ride()
         p1 = create_item(self.db, kind="task", title="P1", repo=A, status="ready", priority=1,
-                         body={"text": "Files: bin/sd_lane.py"}, fields={"area": "lane", "blocked_by": [needed]})
+                         body={"text": "Files: lib/sd_pack/sd_lane.py"}, fields={"area": "lane", "blocked_by": [needed]})
         build.queue(self.db, [p1], who="operator")
-        with patch_family(build, "changed_paths", return_value={"bin/sd_lane.py"}):
+        with patch_family(build, "changed_paths", return_value={"lib/sd_pack/sd_lane.py"}):
             claimed = self.claim()
         self.assertEqual(sorted(member["item"] for member in claimed["members"]), sorted([kin, needed, p1]))
         self.assertEqual(self.count("SELECT status FROM build WHERE item = ? ORDER BY id DESC", apart), "queued")
@@ -5422,11 +5422,11 @@ class OpenPullBundle(Case):
         self.lane("pending")
         design = self.ride(area="ui")
         first, second = (create_item(self.db, kind="task", title=title, repo=A, status="ready", priority=1,
-                                     body={"text": "Files: bin/sd_lane.py"}, fields=fields)
-                         for title, fields in (("Change bin/sd_lane.py", {"area": "lane"}),
+                                     body={"text": "Files: lib/sd_pack/sd_lane.py"}, fields=fields)
+                         for title, fields in (("Change lib/sd_pack/sd_lane.py", {"area": "lane"}),
                                                ("P1 too", {"area": "lane", "blocked_by": [design]})))
         build.queue(self.db, [first, second], who="operator")
-        with patch_family(build, "changed_paths", return_value={"bin/sd_lane.py"}):
+        with patch_family(build, "changed_paths", return_value={"lib/sd_pack/sd_lane.py"}):
             claimed = self.claim()
         self.assertEqual([member["item"] for member in claimed["members"]], [first])
 
@@ -5443,11 +5443,11 @@ class OpenPullBundle(Case):
         """Last review of build/sd-3574: a held P1 of the passed P1's area stayed held, though it is its
         bundle's; and a design draft row, which joins no code bundle, waited on the passed P1."""
         self.lane("pending")
-        cited = {"text": "Files: bin/sd_lane.py"}
+        cited = {"text": "Files: lib/sd_pack/sd_lane.py"}
         first, second = (create_item(self.db, kind="task", title="P1", repo=A, status="ready", priority=1,
                                      body=cited, fields={"area": "lane"}) for _ in range(2))
         draft = self.item(fields={"work_kind": "design"})
-        with patch_family(build, "changed_paths", return_value={"bin/sd_lane.py"}):
+        with patch_family(build, "changed_paths", return_value={"lib/sd_pack/sd_lane.py"}):
             self.assertEqual(build.lane_holds(self.db, self.rows(first, second, draft)), {})
 
     def test_a_lane_entry_whose_queued_head_does_not_read_holds_the_repository(self):

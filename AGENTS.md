@@ -52,7 +52,8 @@ Shared contributors do not revoke merge permission; ownership gates still apply.
 
 ## Calling Convention
 
-The pack's executables live in `bin/`. `python3 bin/sd_install.py --user` links each
+The pack's executables live in `bin/`; the helper modules they import live in the flat
+`lib/sd_pack/` folder, imported by bare name (sd:11310). `python3 bin/sd_install.py --user` links each
 of them into `~/.local/bin` (`--bin-dir DIR` for another directory) and records
 every link in `installed.json`, so once `--user` has run on a machine a bare
 `sd`, `sd-status` or `sd-review` resolves from any directory, provided that

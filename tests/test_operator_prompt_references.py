@@ -377,13 +377,13 @@ class KissAuditRuns(unittest.TestCase):
         # An item with no review yet prints none, so the line is read from the function that writes it.
         plain = next(c for c in prescribed_commands(section) if c.startswith("sd task show") and "--json" not in c)
         self.assertEqual(self.shell(plain.replace("<id>", str(item))).returncode, 0)
-        line = (ROOT / "bin/sd_work.py").read_text().split("def _reviews_line", 1)[1].split("\n\n\n", 1)[0]
+        line = (ROOT / "lib/sd_pack/sd_work.py").read_text().split("def _reviews_line", 1)[1].split("\n\n\n", 1)[0]
         self.assertIn("reviews: {row['rounds']} rounds", line)
         self.assertNotIn("pass", line)
         self.assertNotRegex(section, r"rounds and passes|15-pass cap")
         # The pass cap is read from the lane's own refusal text.
         self.assertIn("--grep 'automatic code review passes are spent'", section)
-        self.assertIn("automatic code review passes are spent", (ROOT / "bin/sd_ship_review.py").read_text())
+        self.assertIn("automatic code review passes are spent", (ROOT / "lib/sd_pack/sd_ship_review.py").read_text())
         # A grep row names its notes and, for a done item, when it closed.
         row = json.loads(self.shell("sd store items --grep 'Review round blockers:' --json").stdout)[0]
         for field in ("matches", "status", "status_since"):

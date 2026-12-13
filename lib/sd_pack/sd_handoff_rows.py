@@ -34,7 +34,7 @@ for the same rows until sd:234's PR 10; `brief_for` below says why the second
 reader went.
 
 `sd_db` is imported inside the functions, not at module import, for
-`bin/sd_restore.py`'s reason -- the library reaches this virtualenv through the
+`lib/sd_pack/sd_restore.py`'s reason -- the library reaches this virtualenv through the
 pack's installer, and before that has run every other verb and hook must keep
 working. Callers differ in what they may say about its absence: `bin/sd-note`
 prints the remedy, and a `SessionStart` hook must print nothing at all, so this
