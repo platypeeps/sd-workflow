@@ -37,6 +37,7 @@ from unittest import mock
 
 from sd_dashboard import hoa_screen, now_screen, pack_bin, queue_screen, v2
 from sd_db import ship, upsert_repo
+from sd_db.testing.family import patch_family
 from sd_db.writes import create_item, set_setting
 from support import NOW, ScreenCase
 from test_v2_registry import GROUP_BLOCK
@@ -1943,7 +1944,7 @@ class TheInProcessRead(RealLane):
     def test_a_pack_without_item_rounds_answers_through_lane_list(self):
         # An earlier pack (before sd:3483) has no `item_rounds`; its own `lane list` prints what it has.
         lane_module = queue_screen.pack_module("sd_lane")
-        with mock.patch.object(lane_module, "item_rounds", None), \
+        with patch_family(lane_module, "item_rounds", None), \
                 mock.patch.object(queue_screen, "lane_list", return_value={"ok": False, "error": "listed"}) as listing:
             doc = queue_screen.document(self.connection, now=NOW)
         listing.assert_called_once_with(str(self.checkout))
@@ -1951,7 +1952,7 @@ class TheInProcessRead(RealLane):
 
     def test_a_failed_read_is_a_named_problem_not_an_empty_lane(self):
         lane_module = queue_screen.pack_module("sd_lane")
-        with mock.patch.object(lane_module, "stored", side_effect=sqlite3.OperationalError("database is locked")):
+        with patch_family(lane_module, "stored", side_effect=sqlite3.OperationalError("database is locked")):
             doc = queue_screen.document(self.connection, now=NOW)
         self.assertEqual(doc["lanes"], [])
         self.assertEqual([problem["repo"] for problem in doc["problems"]], [str(self.checkout)])

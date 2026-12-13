@@ -2771,14 +2771,10 @@ class TheHistoricalNumbersInThisModule(unittest.TestCase):
     def test_they_are_stale_against_the_tree_which_is_the_whole_point(self) -> None:
         """The control. Green here would mean the ruling is about nothing."""
 
-        self.assertNotIn(
-            "status_filter",
-            numbered_lines((REPO_ROOT / "bin" / "sd").read_text(
-                encoding="utf-8", errors="replace"))[1377])
-        self.assertNotIn(
-            "def frontmatter",
-            numbered_lines((REPO_ROOT / "bin" / "sd").read_text(
-                encoding="utf-8", errors="replace"))[1230])
+        # `bin/sd` is a 20-line executable since sd:11310: a cited line past its end holds nothing.
+        sd = numbered_lines((REPO_ROOT / "bin" / "sd").read_text(encoding="utf-8", errors="replace"))
+        self.assertNotIn("status_filter", sd[1377] if len(sd) > 1377 else "")
+        self.assertNotIn("def frontmatter", sd[1230] if len(sd) > 1230 else "")
         # The third record, which the two above do not reach. The claim it
         # carries is that those lines are "a docstring that does not happen to
         # repeat the key name"; they are a `#:` comment block today, so the

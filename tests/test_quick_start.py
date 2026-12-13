@@ -108,11 +108,7 @@ def ship_parser():
     if str(ROOT / "bin") not in sys.path:
         sys.path.insert(0, str(ROOT / "bin"))
         sys.path.insert(1, str(ROOT / "lib" / "sd_pack"))
-    loader = importlib.machinery.SourceFileLoader("sd_ship_quick_start", str(ROOT / "bin" / "sd-ship"))
-    spec = importlib.util.spec_from_loader(loader.name, loader)
-    assert spec is not None
-    module = importlib.util.module_from_spec(spec)
-    loader.exec_module(module)
+    module = importlib.import_module("sd_ship_cli")  # the verbs, split from bin/sd-ship (sd:11310)
     return module.parser()
 
 

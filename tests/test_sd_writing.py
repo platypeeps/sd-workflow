@@ -17,6 +17,7 @@ from unittest.mock import Mock, patch
 import sd_db
 import sd_db.publication
 import sd_db.writing as writing
+from sd_db.testing.family import patch_family
 
 from tests.clean_env import GIT_ISOLATION
 
@@ -517,7 +518,7 @@ class WritingMirror(unittest.TestCase):
             patch.object(writing, "record_gate", autospec=True, return_value=self.GATE),
             patch.object(writing, "piece_state", autospec=True, return_value={"item": {"id": 7}}),
             patch.object(writing, "promote", autospec=True, return_value={"item": {"piece": "2026/a"}}),
-            patch.object(self.publish, "enqueue_pieces", self.enqueue),
+            patch_family(self.publish, "enqueue_pieces", self.enqueue),
         ):
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -566,7 +567,7 @@ class WritingMirror(unittest.TestCase):
 
     def test_a_pack_without_the_producer_changes_neither_exit_nor_json(self):
         expected = self.gate()[:2]
-        with patch.object(self.publish, "enqueue_pieces", None):
+        with patch_family(self.publish, "enqueue_pieces", None):
             code, output, errors = self.gate()
         self.assertEqual((code, output), expected)
         self.assertIn("mirror: piece not queued", errors)

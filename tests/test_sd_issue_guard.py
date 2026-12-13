@@ -151,6 +151,7 @@ class AManagedRepositoryIsDenied(Fixture):
         spec = importlib.util.spec_from_loader("sd_under_test", loader)
         sd = importlib.util.module_from_spec(spec)
         loader.exec_module(sd)
+        sd = importlib.import_module("sd_main")  # bin/sd's body (sd:11310)
         commands = re.findall(r"`(sd [^`]+)`", self.module.REASON)
         self.assertGreaterEqual(len(commands), 2, self.module.REASON)
         for command in commands:

@@ -741,7 +741,7 @@ class TheShadowRecoveryArguments(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.command = load("sd_shadow_command", "sd")
+        cls.command = load("sd_main")
 
     def refuse_before_database(self, *options):
         error = io.StringIO()
@@ -794,7 +794,7 @@ class TheShadowSyncRefusals(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.command = load("sd_shadow_refusal_command", "sd")
+        cls.command = load("sd_main")
 
     def refused(self, error):
         library = MagicMock(TRACKERS=("github", "jira"))
@@ -851,7 +851,7 @@ class TheShadowSyncLock(SuggestCase):
     def test_a_sync_under_a_held_lock_is_refused_in_one_line(self):
         from sd_db.shadow_sync import sync_lock
 
-        command = load("sd_shadow_lock_command", "sd")
+        command = load("sd_main")
         out, err = io.StringIO(), io.StringIO()
         with sync_lock(self.connection), contextlib.redirect_stdout(out), \
                 contextlib.redirect_stderr(err):
@@ -867,7 +867,7 @@ class TheShadowRecoveryWindow(SuggestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.command = load("sd_shadow_window_command", "sd")
+        cls.command = load("sd_main")
 
     def command_sync(self, *options):
         output = io.StringIO()
@@ -1182,7 +1182,7 @@ class WhatIsNotAPaletteEntry(unittest.TestCase):
 
     def test_the_two_verbs_are_reachable_only_through_the_group(self):
         """`sd suggest add` and `sd suggest publish`, and nothing else wires them."""
-        text = (REPO_ROOT / "bin" / "sd").read_text(encoding="utf-8")
+        text = (REPO_ROOT / "lib" / "sd_pack" / "sd_main.py").read_text(encoding="utf-8")  # sd:11310
         self.assertIn("sd_suggest.suggest_add", text)
         self.assertIn("sd_suggest.suggest_publish", text)
         self.assertEqual(1, text.count('groups.add_parser(\n        "suggest"'))

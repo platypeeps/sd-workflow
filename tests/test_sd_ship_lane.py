@@ -21,6 +21,7 @@ from unittest.mock import patch
 
 from sd_db import create_item
 from sd_db import ship as receipts
+from sd_db.testing.family import patch_family  # noqa: E402
 from sd_db.testing.remote import _git
 
 from tests import test_sd_lane as lane_suite
@@ -221,7 +222,7 @@ class SatellitePrepare(LaneCase):
     def test_merge_refuses_before_it_reads_a_row(self):
         """sd:2795 (sd:2782 L3): merge used to read the ship: and hold rows, then meet HubOnly at the lock."""
         self.assertEqual(self.dispatch("prepare")["phase"], "ready_to_send")
-        with patch.object(ship, "Ship", side_effect=AssertionError("read the ship: row")), \
+        with patch_family(ship, "Ship", side_effect=AssertionError("read the ship: row")), \
                 patch.object(ship.sd_ship_hold, "refuse_other", side_effect=AssertionError("read the hold")), \
                 self.assertRaisesRegex(ship.Refusal, "The lane for fixture/repo runs on the hub, not on this machine") as refused:
             self.dispatch("merge", "--manual", "--expected-head", self.head())
@@ -265,7 +266,7 @@ class LockFreePrepare(LaneCase):
                     answers[0] = refusal
             return real(root, argv, **kwargs)
 
-        return patch.object(ship, "review_process", process), answers
+        return patch_family(ship, "review_process", process), answers
 
     def dead_pid(self):
         child = subprocess.Popen(["true"], env=clean_environment())
@@ -395,8 +396,8 @@ class LockFreePrepare(LaneCase):
                     bound.append(refusal)
             return real(root, argv, **kwargs)
 
-        with patch.object(ship, "review_process", process), patch.object(fixture.sd_ship_review, "datetime", Clock), \
-                patch.object(ship, "moment", lambda: Clock.now(timezone.utc).isoformat()):
+        with patch_family(ship, "review_process", process), patch.object(fixture.sd_ship_review, "datetime", Clock), \
+                patch_family(ship, "moment", lambda: Clock.now(timezone.utc).isoformat()):
             first = self.operation("prepare").prepare()
         refusal = bound[1]
         self.assertIsInstance(refusal, ship.Refusal)
@@ -502,7 +503,7 @@ class LaneHost(LaneCase):
             self.lane_host(host)
             for argv in (["merge", "--item", str(self.item), "--manual", "--expected-head", self.head(), "--json"], no_item):
                 with self.subTest(machine=machine, verb=argv[0]), context(), \
-                        patch.object(ship, "Ship", side_effect=AssertionError("read the ship: row")), \
+                        patch_family(ship, "Ship", side_effect=AssertionError("read the ship: row")), \
                         self.assertRaises(ship.Refusal) as refused:
                     ship.dispatch(self.root, self.connection, self.database, ship.parser().parse_args(argv), receipts, False)
                 self.assertEqual(refused.exception.workflow["blocker"]["code"], "lane_elsewhere")
@@ -543,7 +544,7 @@ class LaneHost(LaneCase):
         self.connection.execute("UPDATE repo SET lane_host = 'build-2' WHERE path = ?", (str(clone),))
         self.connection.commit()
         for command in ("prepare", "merge"):
-            with self.subTest(command=command), patch.object(ship, "Ship", side_effect=AssertionError("read a row")), \
+            with self.subTest(command=command), patch_family(ship, "Ship", side_effect=AssertionError("read a row")), \
                     self.assertRaises(ship.Refusal) as refused:
                 self.dispatch(command, *(["--manual", "--expected-head", self.head()] if command == "merge" else []))
             self.assertEqual(refused.exception.workflow["blocker"]["code"], "lane_unknown")

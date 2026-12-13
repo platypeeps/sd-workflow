@@ -816,7 +816,7 @@ A registry row is missing a field a consumer reads.
 
         def row(**fields) -> sd_rules.Rule:
             return sd_rules.Rule(
-                id="R0-D0", subject="a fixture", checker="bin/sd::store_list",
+                id="R0-D0", subject="a fixture", checker="lib/sd_pack/sd_main_store.py::store_list",
                 proof="a proof", scope="code",
                 teaches="skills/sd-check/SKILL.md#Never")._replace(**fields)
 
@@ -1471,8 +1471,8 @@ MUTATIONS: dict[str, Mutation] = {
         test="tests.test_sd_ship_remote.RulesetCase"
              ".test_a_declared_bypass_list_must_equal_the_live_one",
     ),
-    "bin/sd-ship::refuse_unresolved_threads": Mutation(
-        path="bin/sd-ship",
+    "lib/sd_pack/sd_ship_cli_copilot.py::refuse_unresolved_threads": Mutation(
+        path="lib/sd_pack/sd_ship_cli_copilot.py",
         old="        threads = self.api.unresolved_threads(number)",
         new="        threads = []  # leg d: the unresolved-thread gate, defeated",
         test="tests.test_sd_ship.ShipCase"
@@ -1562,8 +1562,8 @@ MUTATIONS: dict[str, Mutation] = {
         test="tests.test_no_shipped_shell.NoShippedShellTests"
              ".test_shell_lives_only_in_this_repository_s_own_tooling",
     ),
-    "bin/sd::validate_kind": Mutation(
-        path="bin/sd",
+    "lib/sd_pack/sd_main_manifest.py::validate_kind": Mutation(
+        path="lib/sd_pack/sd_main_manifest.py",
         old="    unknown = sorted(set(kind) - KIND_KEYS)\n    if unknown:",
         new="    unknown = sorted(set(kind) - KIND_KEYS)\n"
             "    if False:  # leg d: the closed-vocabulary guard, defeated",

@@ -21,6 +21,7 @@ from typing import Any
 from tests import test_sd_research_publish as base
 
 PUBLISH = base.PUBLISH
+patch_family = base.patch_family
 
 EXPERIMENTS = "1a2b3c4d-0000-4000-8000-00000000e001"
 TASKS = "1a2b3c4d-0000-4000-8000-00000000e002"
@@ -60,8 +61,8 @@ class Projection(base.Fixture):
 
     def setUp(self) -> None:
         super().setUp()
-        PUBLISH.ENVIRON = dict(PUBLISH.ENVIRON, SD_NOTION_EXPERIMENTS=EXPERIMENTS.replace("-", ""),
-                               SD_NOTION_EXPERIMENT_TASKS="collection://" + TASKS)
+        self.enterContext(patch_family(PUBLISH, "ENVIRON", dict(PUBLISH.ENVIRON, SD_NOTION_EXPERIMENTS=EXPERIMENTS.replace("-", ""),
+                               SD_NOTION_EXPERIMENT_TASKS="collection://" + TASKS)))
         self.experiment, self.task = self.database("An experiment", "A task")
         from sd_db import projection  # noqa: PLC0415
         self.projection = projection
@@ -177,7 +178,7 @@ class ProjectTests(Projection):
         for setting, value in (("SD_NOTION_EXPERIMENTS", ""), ("SD_NOTION_EXPERIMENT_TASKS", "Experiment Tasks")):
             with self.subTest(setting=setting):
                 environ = dict(PUBLISH.ENVIRON, **{setting: value})
-                with unittest.mock.patch.object(PUBLISH, "ENVIRON", environ):
+                with patch_family(PUBLISH, "ENVIRON", environ):
                     status, said = self.project()
                 self.assertEqual(status, 1)
                 self.assertIn("sd config set sd." + setting.removeprefix("SD_").lower(), said[0])
@@ -203,7 +204,7 @@ class ProjectTests(Projection):
         from sd_db.remote import RemoteError  # noqa: PLC0415
         from sd_db.writes import record_state  # noqa: PLC0415
         cases = {
-            "no database": lambda: unittest.mock.patch.object(PUBLISH, "DATABASE_HOME", self.root / "no-home"),
+            "no database": lambda: patch_family(PUBLISH, "DATABASE_HOME", self.root / "no-home"),
             "build mismatch": lambda: unittest.mock.patch(
                 "sd_db.connect", side_effect=RemoteError("build mismatch: hub 1.2, this 1.3")),
             "designated items": lambda: unittest.mock.patch(
@@ -338,11 +339,11 @@ class PlanTests(Projection):
                 self.assertIn("stale", said)
                 self.connection.execute("UPDATE item SET status = ?, fields = ? WHERE id = ?",
                                         (saved[0]["status"], saved[0]["fields"], self.task))
-                PUBLISH.ENVIRON = saved[1]
+                self.enterContext(patch_family(PUBLISH, "ENVIRON", saved[1]))
 
     def test_no_database_and_an_open_restore_refuse(self) -> None:
         self.queued()
-        with unittest.mock.patch.object(PUBLISH, "DATABASE_HOME", self.root / "no-home"):
+        with patch_family(PUBLISH, "DATABASE_HOME", self.root / "no-home"):
             self.assertEqual(self.plan(self.experiment, self.live())[0], 1)
         from sd_db.writes import record_state  # noqa: PLC0415
         record_state(self.connection, "restore", key="example", body={})
@@ -831,7 +832,7 @@ class DeliveredRowTests(Projection):
                                 (json.dumps({"experiments": held}), self.experiment))
 
     def down(self) -> tuple[int, str]:
-        with unittest.mock.patch.object(PUBLISH, "DATABASE_HOME", self.root / "no-home"):
+        with patch_family(PUBLISH, "DATABASE_HOME", self.root / "no-home"):
             return self.deliver(self.experiment)
 
     def unknown(self) -> tuple[int, str]:
