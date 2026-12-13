@@ -87,7 +87,9 @@ esac
 case "$1 $2" in
   "task show") [ -f "$STUB_ITEMS/$3.json" ] || { echo "sd: no item $3" >&2; exit 1; }
                cat "$STUB_ITEMS/$3.json" ;;
-  "task status") [ -n "$STUB_STATUS_FAILS" ] && { echo "sd: database is locked" >&2; exit 1; }
+  "task status") [ -n "$STUB_STATUS_FAILS" ] && { case "$STUB_STATUS_FAILS" in
+                   "item "*) echo "sd: $STUB_STATUS_FAILS; or close with \`sd task status $3 done --resolve-actions\`" >&2 ;;
+                   *) echo "sd: database is locked" >&2 ;; esac; exit 1; }
                  echo "closed" ;;
 esac
 '''
@@ -438,7 +440,8 @@ class Run(unittest.TestCase):
         done = self.sweep("run", "personal", STUB_ITEMS=folder, STUB_ANSWERED="7, sd:8, 9, 10, 11, 12, x; 7")
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         closes = [call for call in self.sd_calls() if call.startswith("task status")]
-        self.assertEqual(closes, ["task status 7 done --resolve-actions --reason the personal sweep read a reply "
+        # Review of build/sd-3728: a close resolves no action the operator left open on the wait.
+        self.assertEqual(closes, ["task status 7 done --reason the personal sweep read a reply "
                                   "in the thread this wait names"])
         record = self.record("personal")
         self.assertEqual(record["answered"], [7])
@@ -446,6 +449,20 @@ class Run(unittest.TestCase):
         prompt = self.prompts()[0][self.prompts()[0].index("-p") + 1]
         self.assertIn("ANSWERED:", prompt)
         self.assertIn("personal-sweep:gmail-", prompt.split("Open waits.", 1)[1])
+
+    def test_an_automatic_reply_is_no_answer_and_an_open_action_keeps_the_wait(self):
+        """Review of build/sd-3728 (sd:13023), class: a wait closed on an event that is no person's answer. An
+        out-of-office or other automatic reply is not one, as the prompt says; and a close sd refuses for the
+        wait's open actions leaves it open, named, the run done: the runner resolves no action of the operator's."""
+        folder = self.items(i7=("ready", "others", "personal-sweep:gmail-m1"))
+        done = self.sweep("run", "personal", STUB_ITEMS=folder, STUB_ANSWERED="7",
+                          STUB_STATUS_FAILS="item 7 has open actions; resolve each first: resolve action 9")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        record = self.record("personal")
+        self.assertEqual((record["answered"], record["not_closed"]), ([], ["7: it has open actions"]))
+        prompt = self.prompts()[0][self.prompts()[0].index("-p") + 1]
+        for words in ("out-of-office", "automatic reply", "delivery failure"):
+            self.assertIn(words, prompt.split("Open waits.", 1)[1].split("Drafts.", 1)[0])
 
     def test_a_wait_close_that_fails_fails_the_run_and_files_no_brief(self):
         """sd:13023: a close sd refuses is named, never reported done: the checkpoints stay, and the next run reads
