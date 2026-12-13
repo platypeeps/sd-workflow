@@ -65,6 +65,7 @@ from .build_base import OPUS as OPUS
 from .build_base import PARKED as PARKED
 from .build_base import PAUSED as PAUSED
 from .build_base import PICKUP as PICKUP
+from .build_base import PICKUP_GUARD as PICKUP_GUARD
 from .build_base import RATE_LIMITED as RATE_LIMITED
 from .build_base import REAP_READS as REAP_READS
 from .build_base import REBUILD as REBUILD
@@ -181,6 +182,7 @@ from .build_claim import over_load as over_load
 from .build_claim import overload_fallback as overload_fallback
 from .build_claim import paused_repos as paused_repos
 from .build_claim import pickup as pickup
+from .build_claim import pickup_off as pickup_off
 from .build_claim import pickup_state as pickup_state
 from .build_claim import queued_fresh as queued_fresh
 from .build_claim import rate_hold as rate_hold

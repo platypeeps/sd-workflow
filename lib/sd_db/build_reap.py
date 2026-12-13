@@ -25,6 +25,7 @@ from .build_base import (
     MISMATCH_SECONDS,
     OPUS,
     PARKED,
+    PICKUP_GUARD,
     RATE_LIMITED,
     REAP_READS,
     RESUME,
@@ -564,7 +565,8 @@ def _settle(connection, read: dict, *, block: str | None = None, skipped: Collec
 def _health_unknown(connection, row, members: list[dict], stamp: str) -> str:
     """A second loss at `checking`: the merge's health is unknown, so auto-pickup goes off first, an item is filed,
     and a fresh row goes on to `cleaning` (design, "Run ownership by step"); the fresh row's id."""
-    set_setting(connection, AUTO_PICKUP, None)
+    set_setting(connection, AUTO_PICKUP, None, who=PICKUP_GUARD,
+                reason=f"build run {row['id']} lost at checking a second time; its health is unknown")
     filed = create_item(connection, kind="task", title=f"Build run {row['id']}: health unknown after its merge",
                         repo=row["repo"])
     add_note(connection, filed, "comment",

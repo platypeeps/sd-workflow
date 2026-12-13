@@ -1217,14 +1217,37 @@ class SettingStale(SdDbError):
     """`set_setting` was told what the value was, and the row says otherwise."""
 
 
+#: Settings no write may change without naming who and why (sd:12628): auto-pickup and the paused repositories.
+ATTRIBUTED = frozenset({"build.auto_pickup", "build.paused_repos"})
+
+
+def setting_writer(connection: sqlite3.Connection, key: str) -> dict:
+    """`{"who", "reason"}` of the latest row for `key`, each None when that row names none."""
+    _setting_key(key)
+    row = connection.execute(
+        "SELECT body FROM state WHERE kind = 'setting' AND key = ? ORDER BY id DESC LIMIT 1", (key,)).fetchone()
+    try:
+        body = json.loads(row["body"] or "") if row else {}
+    except ValueError:
+        body = {}
+    body = body if isinstance(body, dict) else {}
+    return {name: body[name] if isinstance(body.get(name), str) else None for name in ("who", "reason")}
+
+
 def set_setting(
     connection: sqlite3.Connection,
     key: str,
     value: str | None,
     *,
     before: Any = UNCHECKED,
+    who: str | None = None,
+    reason: str | None = None,
 ) -> str | None:
     """Set the fleet-wide setting `key` to `value`, or clear it with `None` (sd:3989).
+
+    `who` and `reason`, when given, go on the row beside the value. A key in
+    `ATTRIBUTED` refuses a write without both (sd:12628): auto-pickup went off
+    once with no writer anyone could name.
 
     One `setting` row per write, through `record_state`: the latest row for a
     key is the answer (`read_settings`), and a cleared key is a row too, so an old
@@ -1236,11 +1259,16 @@ def set_setting(
     _setting_key(key)
     if value is not None and (not isinstance(value, str) or not value or len(value) > SETTING_VALUE_LENGTH):
         raise SdDbError(f"a setting value is text of 1 to {SETTING_VALUE_LENGTH} characters, or none to unset")
+    said = {name: " ".join(text.split()) if isinstance(text, str) else None for name, text in (("who", who), ("reason", reason))}
+    if any(text is not None and len(text) > SETTING_VALUE_LENGTH for text in said.values()):
+        raise SdDbError(f"a setting's who and reason are text of up to {SETTING_VALUE_LENGTH} characters")
+    if key in ATTRIBUTED and not (said["who"] and said["reason"]):
+        raise SdDbError(f"{key} is written with who and reason (sd:12628); `sd builds pickup --reason` sets it")
     with transaction(connection):
         was = _read_settings(connection, [key]).get(key)
         if before is not UNCHECKED and before != was:
             raise SettingStale(f"{key} changed since it was read; read it again")
-        record_state(connection, "setting", key=key, body={"value": value})
+        record_state(connection, "setting", key=key, body={"value": value, **{k: v for k, v in said.items() if v}})
     return was
 
 
