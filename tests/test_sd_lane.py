@@ -12440,6 +12440,40 @@ class HostedOrder(Lane):
             sd_lane.run_hosted(self.environ, self.ship)
         self.assertEqual(order, [later, self.repo])
 
+    def test_a_lane_that_ran_last_tick_starts_after_one_that_did_not(self) -> None:
+        """sd:13939. A lane with an older entry led each tick and took the free room, so the other lane,
+        deferred tick after tick, waited 80 min with a hot entry. A lane whose runner ended since the
+        last tick now goes after a lane that did not run, whatever its wait."""
+        later = self.tmp / "zeta"
+        later.mkdir()
+        git(later, "init", "-q", "-b", "main")
+        git(later, "remote", "add", "origin", "https://github.com/example/zeta.git")
+        import sd_db
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            for path, remote in ((self.repo, "pack"), (later, "zeta")):
+                sd_db.upsert_repo(connection, str(path), remote=f"https://github.com/example/{remote}.git", managed=1)
+        finally:
+            connection.close()
+        for checkout, item, stamp in ((self.repo, 1, "2026-10-12T21:00:00Z"), (later, 2, "2026-10-12T20:35:00Z")):
+            sd_lane.add_entry(sd_lane.queue_for(checkout, self.environ),
+                              {"id": f"e{item}", "item": item, "status": "pending", "enqueued_at": stamp})
+        ended = subprocess.Popen([sys.executable, "-c", "pass"])
+        ended.wait()
+        folder = sd_lane.lane_dir(later, self.environ) / sd_lane.RUNNER_ANSWERS
+        folder.mkdir(parents=True)
+        (folder / f"{ended.pid}-feed.out").write_text(json.dumps({"ok": True, "ran": []}))
+        order: list[pathlib.Path] = []
+
+        def recorded(checkout: pathlib.Path, *args: Any) -> dict:
+            order.append(checkout)
+            return {"ran": []}
+        with patch_family(sd_lane, "run_lane", recorded):
+            answer = sd_lane.run_hosted(self.environ, self.ship)
+        self.assertEqual(order, [self.repo, later])
+        self.assertIn({"path": str(later), "runner": ended.pid, "ran": []},
+                      [{key: value for key, value in row.items() if key != sd_lane.TAKEN} for row in answer["lanes"]])
+
     def test_a_skipped_lane_never_runs_in_the_hosted_run(self) -> None:
         """pack sd:9668. One long lane kept the shared run alive past its budget, so launchd started no tick
         and every other lane waited. That lane gets its own job; the hosted run leaves it to that job."""
