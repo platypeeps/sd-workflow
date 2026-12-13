@@ -459,6 +459,62 @@ def settled_lead(record: dict) -> dict:
 
 def lead_review(connection: Any, root: pathlib.Path, repository: str, branch: str, head: str, base: str,
                 binding: dict | None, *, hot: bool = False) -> tuple[dict | None, str]:
+    """The branch's lead pass that covers `head` (`branch_lead_review`), else the lane's early pass (`early_review`).
+
+    A lead pass that blocks with a blocker no ruling answers, or one of another subject, lets no early pass stand.
+    """
+    record, why, early_ok = branch_lead_review(connection, root, repository, branch, head, base, binding, hot=hot)
+    if record is not None or not early_ok:
+        return record, why
+    early, said = early_review(connection, root, repository, branch, head, base, binding)
+    return (early, said) if early is not None else (None, f"{why}; {said}" if said else why)
+
+
+def tree_of(root: pathlib.Path, commit: str) -> str | None:
+    """The tree `commit` holds, or None when git cannot say."""
+    return sd_lib.git_output(["rev-parse", "--verify", "--quiet", f"{commit}^{{tree}}"], root)
+
+
+def early_review(connection: Any, root: pathlib.Path, repository: str, branch: str, head: str, base: str,
+                 binding: dict | None) -> tuple[dict | None, str]:
+    """sd:13935. The lane's early pass, recorded while the entry waited, when it covers `head`, and why.
+
+    The lane reviewed its predicted catch-up commit P from the predicted landing L (`sd_lane_train.review_landing`).
+    The pass covers `head` when `head` holds P's tree and `head`'s fork from `origin/<base>` holds L's: the
+    reviewed diff is then this one, so the receipt stands for content, not a commit id, as a gate receipt does
+    (operator ruling 2026-12-13). A wrong prediction, a blocking or ruled pass, or a moved binding covers nothing.
+    """
+    try:
+        row = connection.execute("SELECT body FROM state WHERE id = (SELECT MAX(id) FROM state "
+                                 "WHERE kind = 'checkpoint' AND key = ?)",
+                                 (sd_lib.early_review_key(repository, branch),)).fetchone()
+        record = json.loads(row["body"]) if row else None
+    except Exception as error:  # unknown, so the full review runs
+        return None, f"the early record did not read ({error})"
+    if record is None:
+        return None, ""  # the lead's reason alone says why
+    if not isinstance(record, dict) or (record.get("repository"), record.get("branch")) != (repository, branch):
+        return None, "the early review names another subject"
+    if record.get("status") not in PASSING_LEAD_REVIEWS:
+        return None, f"the early review is {record.get('status')}"
+    record = settled_lead(record)
+    if record.get("head_only"):
+        return None, "the early review rests on rulings, which cover its head alone"
+    if binding is None or not sd_lib.same_review_binding(record.get("binding"), binding):
+        return None, "the review tools or policy changed since the early review, or do not read"
+    if record.get("copilot_automatic") is not False:
+        return None, "the early review selects an automatic Copilot review"
+    fork = sd_lib.git_output(["merge-base", head, f"refs/remotes/origin/{base}"], root)
+    trees = (tree_of(root, head), tree_of(root, fork) if fork else None)
+    if None in trees or not isinstance(record.get("head"), str) \
+            or trees != (record.get("tree"), record.get("base_tree")):
+        return None, "the early review's trees are not this head's: the prediction missed"
+    return record, (f"the early {record['status']} pass of {record['head'][:12]} covers it: {head[:12]} and its "
+                    f"fork from origin/{base} hold the trees it reviewed")
+
+
+def branch_lead_review(connection: Any, root: pathlib.Path, repository: str, branch: str, head: str, base: str,
+                       binding: dict | None, *, hot: bool = False) -> tuple[dict | None, str, bool]:
     """sd:5988. The passing `sd-review --scope branch` pass recorded for `branch` that covers `head`, and why.
 
     A pass is clean or advisory only (sd:9767): a build's review that cleared
@@ -471,7 +527,8 @@ def lead_review(connection: Any, root: pathlib.Path, repository: str, branch: st
     from the reviewed head's fork from `origin/<base>`, as prepare does. A
     record of another subject, of other review tools, or one that selected an automatic Copilot
     review (which only a lane pass requests) covers nothing. A read or a git
-    that cannot answer is unknown, never a cover: the lane reviews in full.
+    that cannot answer is unknown, never a cover: the lane reviews in full. The third value says
+    whether an early pass may stand instead: not past a blocking pass or one of another subject.
     """
     try:
         row = connection.execute("SELECT body FROM state WHERE id = (SELECT MAX(id) FROM state "
@@ -479,43 +536,43 @@ def lead_review(connection: Any, root: pathlib.Path, repository: str, branch: st
                                  (sd_lib.lead_review_key(repository, branch),)).fetchone()
         record = json.loads(row["body"]) if row else None
     except Exception as error:  # unknown, so the full review runs
-        return None, f"the record did not read ({error})"
+        return None, f"the record did not read ({error})", True
     if record is None:
-        return None, f"none recorded for {branch}"
+        return None, f"none recorded for {branch}", True
     reviewed = record.get("head") if isinstance(record, dict) else None
     if not isinstance(reviewed, str) or (record.get("repository"), record.get("branch")) != (repository, branch):
-        return None, "it names another subject"
+        return None, "it names another subject", False
     if not passing_lead(connection, record):
-        return None, "it blocks, and a ruling answers not every blocker"
+        return None, "it blocks, and a ruling answers not every blocker", False
     record = settled_lead(record)
     if binding is None or not sd_lib.same_review_binding(record.get("binding"), binding):
-        return None, "the review tools or policy changed since, or do not read"
+        return None, "the review tools or policy changed since, or do not read", True
     if record.get("copilot_automatic") is not False:
-        return None, "it selects an automatic Copilot review"
+        return None, "it selects an automatic Copilot review", True
     # Prepare diffs from the fork from origin/<base>; a pass from a local-only
     # base (sd-review falls back to local main) left the commits between unread.
     fork = sd_lib.git_output(["merge-base", reviewed, f"refs/remotes/origin/{base}"], root)
     if fork is None:
-        return None, f"git could not compare {reviewed[:12]} with origin/{base}"
+        return None, f"git could not compare {reviewed[:12]} with origin/{base}", True
     if record.get("base") != fork:
-        return None, f"it reviewed from {str(record.get('base'))[:12]}, not the fork from origin/{base}"
+        return None, f"it reviewed from {str(record.get('base'))[:12]}, not the fork from origin/{base}", True
     if reviewed == head:
-        return record, f"the {record['status']} pass of {head[:12]} covers it"
+        return record, f"the {record['status']} pass of {head[:12]} covers it", True
     # Its rulings judged that tree alone (sd:10919): main's merge may add the caller one said was missing,
     # and nothing read from the merge proves it did not (review of sd:12629, round 3).
     if record.get("head_only"):
-        return None, f"the pass of {reviewed[:12]} settled on rulings, which cover that head alone"
+        return None, f"the pass of {reviewed[:12]} settled on rulings, which cover that head alone", True
     try:
         carried = carry_forward(root, reviewed, head, f"refs/remotes/origin/{base}", hot=hot)
     except Refusal:
-        return None, f"git could not compare {reviewed[:12]} with {head[:12]}"
+        return None, f"git could not compare {reviewed[:12]} with {head[:12]}", True
     if carried is None:
-        return None, f"it changed more than a clean merge of origin/{base} since {reviewed[:12]}"
+        return None, f"it changed more than a clean merge of origin/{base} since {reviewed[:12]}", True
     if carried.get("hotfix"):
         return ({**record, "carry_forward": carried}, f"the {record['status']} pass of {reviewed[:12]} covers it; "
-                f"{head[:12]} only cleanly merges origin/{base} since, and the item is a hotfix")
+                f"{head[:12]} only cleanly merges origin/{base} since, and the item is a hotfix", True)
     return ({**record, "carry_forward": carried},
-            f"the {record['status']} pass of {reviewed[:12]} covers it; {head[:12]} only merges origin/{base} since")
+            f"the {record['status']} pass of {reviewed[:12]} covers it; {head[:12]} only merges origin/{base} since", True)
 
 
 #: How much younger than its reserved pass a process may read and still be its reviewer: `ps` rounds to seconds.

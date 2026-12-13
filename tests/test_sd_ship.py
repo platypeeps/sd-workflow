@@ -8459,6 +8459,74 @@ roles:
         self.assertNotIn("reused across a clean merge", said.getvalue())
         self.assertTrue(calls.exists(), "no reader reviewed the merge of an unmarked item")
 
+    def predicted_landing(self) -> tuple[str, str]:
+        """sd:13935. The speculation's commits: L, origin/main's tree on the fork as a landing the lane
+        predicts, and P, the branch's catch-up onto L. Neither is a commit prepare will make."""
+        fork = _git(self.root, "merge-base", "HEAD", "origin/main")
+        landing = _git(self.root, "commit-tree", "origin/main^{tree}", "-p", fork, "-m", "predicted landing")
+        tree = _git(self.root, "merge-tree", "--write-tree", "--no-messages", "HEAD", landing)
+        return _git(self.root, "commit-tree", tree, "-p", "HEAD", "-p", landing, "-m", "Merge predicted"), landing
+
+    def early_reviewed_branch(self) -> tuple[pathlib.Path, dict]:
+        """A branch editing the top of `SHARED`, main then edits its bottom, and the lane reviews the
+        predicted catch-up while the entry waits: no lead pass, and no carry would cover the merge."""
+        self.remote.commit_on("main", "shared\n\nAuthored-with: human", files={"shared.py": self.SHARED})
+        calls = self.tiered_branch({"shared.py": self.SHARED.replace("top = 1", "top = 2")})
+        self.remote.commit_on("main", "main work\n\nAuthored-with: human",
+                              files={"shared.py": self.SHARED.replace("bottom = 1", "bottom = 2")})
+        _git(self.root, "fetch", "-q", "origin")
+        import sd_lane_train
+        head, landing = self.predicted_landing()
+        verdict = sd_lane_train.review_landing(self.root, head, landing)
+        self.assertEqual((verdict["status"], verdict["head"]), ("clean", head), verdict)
+        self.assertTrue(calls.exists(), "no reader reviewed the predicted landing")
+        calls.unlink()
+        return calls, verdict
+
+    def test_an_early_review_of_the_predicted_landing_stands_for_the_lane_review(self):
+        """sd:13935, the operator's tree-bound reuse: the lane's early pass of P covers prepare's own
+        catch-up H, another commit, as H and its fork hold the trees P and L held; the gate still runs."""
+        calls, verdict = self.early_reviewed_branch()
+        _git(self.root, "merge", "-q", "--no-ff", "-m", "Merge origin/main\n\nAuthored-with: human", "origin/main")
+        head = _git(self.root, "rev-parse", "HEAD")
+        self.assertNotEqual(head, verdict["head"])
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            result = self.prepare()
+        self.assertEqual(result["review_skipped"], "lead-review", said.getvalue())
+        self.assertIn(f"the early clean pass of {verdict['head'][:12]} covers it", said.getvalue())
+        self.assertFalse(calls.exists(), "a reader was called for a head the early pass covers")
+        self.assertEqual(self.operation().state["review_skipped"]["check"]["status"], "pass", "the gate did not run")
+
+    def test_an_early_review_is_spent_once_per_content(self):
+        """sd:13935: a later run's speculation of the same trees reads the recorded verdict, calls no reader."""
+        _calls, verdict = self.early_reviewed_branch()
+        import sd_lane_train
+        again = sd_lane_train.review_landing(self.root, *self.predicted_landing(),
+                                           review=lambda argv, tree: self.fail("reviewed twice"))
+        self.assertEqual((again["status"], again["head"]), ("clean", verdict["head"]))
+
+    def test_an_early_review_of_a_wrong_prediction_covers_nothing(self):
+        """sd:13935: main moved again past the prediction, so H's trees are not P's: a full review."""
+        calls, _verdict = self.early_reviewed_branch()
+        self.remote.commit_on("main", "more\n\nAuthored-with: human", files={"far/data.txt": "far\n"})
+        _git(self.root, "fetch", "-q", "origin")
+        _git(self.root, "merge", "-q", "--no-ff", "-m", "Merge origin/main\n\nAuthored-with: human", "origin/main")
+        self.assert_full_review(calls, "none recorded for tiered; the early review's trees are not this head's")
+
+    def test_an_early_review_answer_of_the_wrong_shape_records_nothing(self):
+        """sd:13935: `sd-review`'s answer is checked before any field is used; a bad one records nothing."""
+        import sd_lane_train
+        self.remote.commit_on("main", "shared\n\nAuthored-with: human", files={"shared.py": self.SHARED})
+        self.tiered_branch({"shared.py": self.SHARED.replace("top = 1", "top = 2")})
+        head, landing = self.predicted_landing()
+        for answer in ("", "[]", json.dumps({"status": "clean"}), json.dumps({"status": "gate_failed"}),
+                       json.dumps({"status": "clean", "subject": {"head": landing, "base": landing}, "findings": []})):
+            with self.subTest(answer=answer):
+                verdict = sd_lane_train.review_landing(self.root, head, landing, review=lambda argv, tree, said=answer: said)
+                self.assertIn(verdict["status"], ("skipped", "error"), verdict)
+        self.assertIsNone(self.connection.execute("SELECT 1 FROM state WHERE key = ?",
+                                                  (self.LEAD_KEY + ":early",)).fetchone())
+
     def lane_pass_then_hot_lead_pass(self) -> tuple[pathlib.Path, str, str]:
         """The lane passes H on `SHARED`'s top; the lead fixes a middle line and passes H2; the item is marked
         hot; main then edits `SHARED`'s bottom, a file the branch edits. Returns the calls file, H and H2."""

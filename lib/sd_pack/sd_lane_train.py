@@ -14,6 +14,7 @@ import os
 import pathlib
 import re
 import signal
+import sys
 import tempfile
 import threading
 import time
@@ -336,8 +337,120 @@ def default_gate(root: pathlib.Path, head: str, base: str) -> dict[str, Any]:
     library = sd_lib.import_sd_db().module
     if library is None:
         raise LaneError("no sd_db library, so a pass would leave no receipt")
-    return sd_gate_run.check_in_worktree(root, head, base=base, database=library.default_path(os.environ.get("HOME")),
-                                         run=gate_run(), slot_timeout=sd_lib.GATE_SLOT_SECONDS, speculative=True)
+    result = sd_gate_run.check_in_worktree(root, head, base=base, database=library.default_path(os.environ.get("HOME")),
+                                           run=gate_run(), slot_timeout=sd_lib.GATE_SLOT_SECONDS, speculative=True)
+    if result.get("status") == "success":  # a red gate fails the entry at its turn whatever a review says
+        result["early_review"] = review_landing(root, head, base)
+    return result
+
+
+#: What an early review records of `sd-review`'s answer beside the verdict: who read it, and what it held back.
+EARLY_FIELDS = ("reviewed_by", "rebuttals")
+
+
+def review_landing(root: pathlib.Path, head: str, base: str,
+                 review: Callable[[list[str], pathlib.Path], str] | None = None) -> dict[str, Any]:
+    """sd:13935. The lane's review of the predicted landing `head` from `base`, run while the entry waits.
+
+    `head` is the entry's predicted catch-up commit P, `base` the predicted landing L of the entries
+    ahead. `sd-review --scope branch --challenge --base L` reads L..P in a scratch worktree, the diff the
+    entry's prepare would review at its turn, with the builder precheck for its gate: the speculative
+    gate just ran the full one. Its verdict is recorded under `sd_lib.early_review_key`, bound to the
+    trees of P and L, and `sd_ship_review.early_review` lets a passing one cover the real catch-up
+    that holds those trees (operator ruling 2026-12-13). A blocking verdict stands on the entry's
+    `speculation`, a turn early. Content already reviewed under the same binding is not reviewed
+    again, so a later run's speculation spends no second pass. Any fault reviews nothing: the entry is
+    reviewed in full at its turn.
+    """
+    try:
+        return landing_review_of(root, head, base, review or run_review)
+    except Exception as error:  # an early review that fails stops nothing; prepare reviews in full
+        return {"status": "error", "reason": f"{type(error).__name__}: {error}"[:600]}
+
+
+def run_review(argv: list[str], tree: pathlib.Path) -> str:
+    """`argv` in `tree` as a process group a stopped run's cancel ends (sd:3361); its stdout."""
+    current = threading.current_thread()
+    hook = current.started if isinstance(current, SpeculativeGate) else None
+    try:
+        done = sd_lib.run_group(argv, cwd=tree, env=dict(os.environ), timeout=sd_lib.gate_check_seconds(), started=hook)
+    except sd_lib.GroupTimeout:
+        raise LaneError(f"the review passed {sd_lib.gate_check_seconds()}s and was stopped") from None
+    return done.stdout
+
+
+def landing_review_of(root: pathlib.Path, head: str, base: str,
+                    review: Callable[[list[str], pathlib.Path], str]) -> dict[str, Any]:
+    library = sd_lib.import_sd_db().module
+    github = sd_lib.github_head(root)
+    branch = lane_git(root, "symbolic-ref", "--quiet", "--short", "HEAD")
+    binding = sd_lib.lead_review_binding(root)
+    trees = [lane_git(root, "rev-parse", "--verify", "--quiet", f"{commit}^{{tree}}") for commit in (head, base)]
+    for failed, why in ((library is None, "no sd_db library, so no verdict could be recorded"),
+                        (github is None, "origin is not one github.com repository"),
+                        (not branch, "the entry's worktree is on no branch"),
+                        (binding is None, "the review binding does not read"),
+                        (not all(trees), "the predicted commits do not read")):
+        if failed:
+            return {"status": "skipped", "reason": why}
+    repository = f"{github[0]}/{github[1]}"
+    key = sd_lib.early_review_key(repository, branch)
+    database = library.default_path(os.environ.get("HOME"))
+    with contextlib.closing(library.connect(database)) as connection:
+        row = connection.execute("SELECT body FROM state WHERE id = (SELECT MAX(id) FROM state "
+                                 "WHERE kind = 'checkpoint' AND key = ?)", (key,)).fetchone()
+    try:
+        last = json.loads(row["body"]) if row else None
+    except ValueError:
+        last = None
+    if (isinstance(last, dict) and [last.get("tree"), last.get("base_tree")] == trees
+            and sd_lib.same_review_binding(last.get("binding"), binding)):
+        return {"status": last.get("status"), "reason": "this content's early review is recorded", "head": last.get("head")}
+    argv = [sys.executable, str(sd_lib.pack_file("sd-review")), "--scope", "branch", "--challenge", "--precheck-only",
+            "--json", "--database", str(database), "--base", base]
+    with tempfile.TemporaryDirectory(prefix="sd-lane-review-") as parent:
+        tree = pathlib.Path(parent) / "tree"
+        if scratch_git(root, "worktree", "add", "--quiet", "--detach", str(tree), head) is None:
+            return {"status": "skipped", "reason": "the scratch worktree could not be made"}
+        try:
+            output = review(argv, tree)
+        finally:
+            scratch_git(root, "worktree", "remove", "--force", str(tree))
+    result = json.loads(output)
+    why = early_refusal(result, head, base, binding)
+    if why is not None:
+        return {"status": "skipped", "reason": why}
+    status = result["status"]
+    blockers = [row for row in result.get("findings") or () if isinstance(row, dict)
+                and row.get("disposition") == "blocking"] if status == "blocking" else []
+    import sd_ship_review  # noqa: PLC0415 -- the review code loads only for an early review
+    held = sd_ship_review.held_back(result)
+    body = {"repository": repository, "branch": branch, "head": head, "base": base, "tree": trees[0],
+            "base_tree": trees[1], "status": status, "binding": result["binding"], "challenge": True,
+            "copilot_automatic": ((result.get("remote_reviews") or {}).get("copilot") or {}).get("automatic"),
+            **{name: result.get(name) for name in EARLY_FIELDS},
+            **({"findings": blockers} if status == "blocking" else {"held": held})}
+    with contextlib.closing(library.connect(database)) as connection:
+        library.record_state(connection, "checkpoint", key=key, body=body)
+    return {"status": status, "blockers": len(blockers), "head": head}
+
+
+def early_refusal(result: Any, head: str, base: str, binding: dict[str, Any]) -> str | None:
+    """Why `sd-review`'s answer cannot stand as the early verdict, or None: checked before any field is used."""
+    if not isinstance(result, dict) or result.get("status") not in ("clean", "advisory", "blocking"):
+        return f"the review ended {result.get('status') if isinstance(result, dict) else 'unreadable'}"
+    subject = result.get("subject")
+    if not isinstance(subject, dict) or (subject.get("head"), subject.get("base")) != (head, base):
+        return "the review read another diff than the predicted landing's"
+    requested, completed = result.get("requested_reviews"), result.get("completed_reviews")
+    if type(requested) is not int or type(completed) is not int or not 1 <= requested <= completed \
+            or result.get("review_shortfall"):
+        return "the review fell short of its policy"
+    if not isinstance(result.get("binding"), dict) or sd_lib.review_binding_moved(result["binding"], binding):
+        return "the review binding moved during the review"
+    if not isinstance(result.get("findings"), list):
+        return "the review named no findings list"
+    return None
 
 
 def scratch_git(tree: pathlib.Path, *args: str) -> str | None:
@@ -532,7 +645,8 @@ def speculate_one(chain: list[dict[str, Any]], following: dict[str, Any], queue:
             result = gate(pathlib.Path(following["worktree"]), plan["head"], plan["base"])
             fields = {"status": result.get("status"), "summary": str(result.get("summary"))[:300],
                       "receipt": "recorded" if result.get("receipt_revision") is not None else
-                      result.get("receipt_skipped") or result.get("receipt_error") or "none"}
+                      result.get("receipt_skipped") or result.get("receipt_error") or "none",
+                      **({"review": result["early_review"]} if isinstance(result.get("early_review"), dict) else {})}
         except Exception as error:
             result = fields = {"status": "error", "reason": f"{type(error).__name__}: {error}"[:600]}
         if thread.cancelled:

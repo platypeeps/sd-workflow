@@ -154,7 +154,7 @@ class Lane:
              "holder": {"host": "hub-1", "pid": 4242, "token": "claim-token-3"}, "enqueued_on": "hub-1",
              "log_host": "hub-1"},
             {"item": 9, "title": "Old failure, since retried", "status": "pending", "expected_head": "b" * 40,
-             "speculation": {"status": "success", "summary": "sd-check pass"}},
+             "speculation": {"status": "success", "summary": "sd-check pass", "review": {"status": "blocking"}}},
             {"item": 12, "title": "Queue page", "status": "pending", "expected_head": "c" * 40, "held": True},
             {"item": 1, "title": "Cancelled", "status": "cancelled", "expected_head": "1" * 40, "branch": "b1",
              "finished_at": "2026-09-06T07:00:00Z"},
@@ -385,6 +385,8 @@ class TheRows(Lane, ScreenCase):
         self.assertEqual((first["position"], first["gate"], first["gate_summary"], first["head"], first["held"]),
                          (1, "success", "sd-check pass", "b" * 12, False))
         self.assertEqual((second["position"], second["gate"], second["held"]), (2, "not gated", True))
+        # sd:13935: the lane's early review verdict, a turn before prepare; none before one ran.
+        self.assertEqual((first["review"], second["review"]), ("blocking", None))
 
     def test_a_live_or_blocked_row_carries_its_items_hotfix_mark_and_revision(self):
         """The Hotfix control on a lane row marks the entry's item, a bundle's lead: the row carries its mark, the
