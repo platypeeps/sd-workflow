@@ -1,3 +1,5 @@
+# Getting started
+
 ## Say this to a session
 
 - "what next", "what do you need from me" or "status across all repos": the status in five tables, then the waiting questions one at a time. Reports only; it records your answers.
@@ -48,6 +50,50 @@ Work still owed on an item is an `action` note, not an item: `sd task note N TEX
 `sd note resolve NOTE` closes it, and a report's open action holds its Acknowledge until it is resolved.
 Resolve the one that holds it on the Reports page; `--resolve-actions` closes every open action. Migration 056 (sd:11276) renamed it from the `followup` note kind.
 
+# Installation
+
+## Machines
+
+- The hub holds the workflow database, the dashboard and every lane outside the work repositories.
+- The work satellite runs the work lanes and reaches the database over the wire.
+- The third machine is setup only: it runs no lanes and no builders.
+- Every satellite follows the hub-pin tag, below under Hub and satellites.
+
+![The machines: the hub with the database, dashboard and lanes; the satellites around it](/ui/help/machines.svg)
+
+## The system repo
+
+- The `system` repository sets up each machine: `machine-setup.sh`, the scheduled jobs (`local-cron-jobs`) and `repo-sync`.
+- A recurring job is a `.job` file there plus one line in the machine's profile. `machine-setup.sh status` shows drift.
+- This command pack (`sd`, `sd-ship`, `sd-review`, the dashboard) lives in its own repository; the hub runs a pinned checkout of it.
+
+## Plugins
+
+- `sd plugin add <path>` registers a plugin; `sd plugin list` shows each one's checkout and commit.
+- `sd plugin update [<prefix>]` fast-forwards the plugin's checkout to its upstream; `--commit SHA` pins it, detached. Every plugin in that checkout moves with it; a bad manifest puts it back.
+- `sd plugin remove <prefix>` drops it and asks before it deletes this machine's settings for it; it keeps the shared database rows, which another machine may read, a key the core reads and a prefix another plugin names.
+- Restart the dashboard after each: it reads plugins at its start. Health shows the commit each plugin was read at.
+
+# Configuration
+
+## Hub and satellites
+
+- A hub refresh publishes the hub-pin tag. The pin now: {live:hub_pin}.
+- Each satellite runs repo-sync-follow every 5 minutes and moves to the pin.
+- machine-setup runs nightly at 03:15 local time. It rewrites the prompt files and the CLAUDE.local.md keys. A refresh request runs it now.
+- Jev is opt-in: machine-setup runs `jev off` on a machine whose profile `.optional` does not name `jev`, satellites too. Name it there to keep Jev on.
+- To check: `agent-prompt.sh status`, and each satellite's last follow run on [Reports](/reports) (a failed follow files a report).
+
+## Load and capacity
+
+- Builder cap (`sd.machine_cap`, `sd.repo_cap`): {live:machine_cap}.
+- No new builder starts while raw load1 or load5 is above {live:load_cap} (sd:11491). load5 now: {live:load5}.
+- Gate slots (`sd gate status`): {live:gate_slots}.
+- The usual heavy hitters: gates, builds, and the Docker VM (an end-to-end test database). See [Health](/health).
+- Pause one repository's builds with Pause builds on its Queue row, or `sd builds pickup off --belongs-to PATH` (sd:11820). Its queued builds wait unclaimed and auto-pickup skips its ready items; Resume builds, or `on --belongs-to`, claims them. Bare `sd builds pickup` lists the paused repositories.
+
+# Architecture
+
 ## How work flows
 
 - An item starts in planning. Triage makes it ready. A builder takes it in progress. The lane merges it, and it is done.
@@ -69,34 +115,14 @@ Resolve the one that holds it on the Reports page; `--resolve-actions` closes ev
 
 ![The lane: builder, lead review, enqueue, gate, merge](/ui/help/lane-gates.svg)
 
-## Machines
-
-- The hub holds the workflow database, the dashboard and every lane outside the work repositories.
-- The work satellite runs the work lanes and reaches the database over the wire.
-- The third machine is setup only: it runs no lanes and no builders.
-- Every satellite follows the hub-pin tag, below under Hub and satellites.
-
-![The machines: the hub with the database, dashboard and lanes; the satellites around it](/ui/help/machines.svg)
-
-## Plugins
-
-- `sd plugin add <path>` registers a plugin; `sd plugin list` shows each one's checkout and commit.
-- `sd plugin update [<prefix>]` fast-forwards the plugin's checkout to its upstream; `--commit SHA` pins it, detached. Every plugin in that checkout moves with it; a bad manifest puts it back.
-- `sd plugin remove <prefix>` drops it and asks before it deletes this machine's settings for it; it keeps the shared database rows, which another machine may read, a key the core reads and a prefix another plugin names.
-- Restart the dashboard after each: it reads plugins at its start. Health shows the commit each plugin was read at.
-
-## The system repo
-
-- The `system` repository sets up each machine: `machine-setup.sh`, the scheduled jobs (`local-cron-jobs`) and `repo-sync`.
-- A recurring job is a `.job` file there plus one line in the machine's profile. `machine-setup.sh status` shows drift.
-- This command pack (`sd`, `sd-ship`, `sd-review`, the dashboard) lives in its own repository; the hub runs a pinned checkout of it.
-
 ## Where artifacts live
 
 - Item state, notes, rulings and reports: the workflow database. Read them with `sd task show N` or on [Tasks](/tasks).
 - A work item's design: `docs/work/<item>/design.md` in its repository.
 - Generated HTML reports: `docs/dashboard/` in each repository, ignored by git. [Documents](/documents) lists them.
 - Large run output and logs: the bulk storage root, one folder per repository.
+
+# Tips and tricks
 
 ## Status of the fixes
 
@@ -106,6 +132,14 @@ Resolve the one that holds it on the Reports page; `--resolve-actions` closes ev
 - The states, in order: queued, building, reviewing, fixing round N, blocked (round cap: the lead rules each blocker), lane pending, running, then merged or failed.
 - A lane item takes about 25 to 35 minutes. It takes longer while the load is above the limit below.
 - No new build starts for a repository while its lane holds more than 6 pending entries; an urgent item still starts. The item's note says so.
+
+## Pauses and exemptions
+
+- The system and pack build pause: {item:10848}. The pause ends when that item is done.
+- Say "exempt N" to let one item build during the pause.
+- Say "queue after the batch" to make an item wait on the open batch (blocked-by).
+
+# Troubleshooting
 
 ## Why an item went back
 
@@ -121,27 +155,7 @@ Resolve the one that holds it on the Reports page; `--resolve-actions` closes ev
 - Past round 3 the lead rules each blocker FIX, REJECT or FILE, with a decision note. A build counts an item's blocking rounds over all its runs and lane passes: past 3 it runs no fix round, asks that question, and Retry waits for the answer.
 - An advisory gets a one-line note, a filed item (`--ref advisory:<date>:<slug>`), or the Sunday advisory sweep. The Queue on [Today](/today) has a Show advisories toggle.
 
-## Load and capacity
-
-- Builder cap (`sd.machine_cap`, `sd.repo_cap`): {live:machine_cap}.
-- No new builder starts while raw load1 or load5 is above {live:load_cap} (sd:11491). load5 now: {live:load5}.
-- Gate slots (`sd gate status`): {live:gate_slots}.
-- The usual heavy hitters: gates, builds, and the Docker VM (an end-to-end test database). See [Health](/health).
-- Pause one repository's builds with Pause builds on its Queue row, or `sd builds pickup off --belongs-to PATH` (sd:11820). Its queued builds wait unclaimed and auto-pickup skips its ready items; Resume builds, or `on --belongs-to`, claims them. Bare `sd builds pickup` lists the paused repositories.
-
-## Hub and satellites
-
-- A hub refresh publishes the hub-pin tag. The pin now: {live:hub_pin}.
-- Each satellite runs repo-sync-follow every 5 minutes and moves to the pin.
-- machine-setup runs nightly at 03:15 local time. It rewrites the prompt files and the CLAUDE.local.md keys. A refresh request runs it now.
-- Jev is opt-in: machine-setup runs `jev off` on a machine whose profile `.optional` does not name `jev`, satellites too. Name it there to keep Jev on.
-- To check: `agent-prompt.sh status`, and each satellite's last follow run on [Reports](/reports) (a failed follow files a report).
-
-## Pauses and exemptions
-
-- The system and pack build pause: {item:10848}. The pause ends when that item is done.
-- Say "exempt N" to let one item build during the pause.
-- Say "queue after the batch" to make an item wait on the open batch (blocked-by).
+# References
 
 ## Where answers live
 
