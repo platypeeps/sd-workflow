@@ -5445,6 +5445,14 @@ class Supervise(Case):
         self.assertIn("its item's `Closes: sd:N` trailer on it", build_run.FIX)
         self.assertIn("its item's `Closes: sd:N` trailer on it", build_run.CLASS_PASS)
 
+    def test_the_brief_runs_make_precheck_before_the_report(self):
+        """sd:12840: the lane failed on precheck tests and the mypy ratchet a builder never ran; the brief
+        has each builder run `make precheck`, which runs `make lint`, before its report."""
+        rule = build_run.BRIEF.index("`make precheck`")
+        self.assertIn("`make lint`", build_run.BRIEF[rule:rule + 300])
+        self.assertIn("mypy ratchet", build_run.BRIEF[rule:rule + 300])
+        self.assertLess(rule, build_run.BRIEF.index("Your final message is your report"))
+
     def test_the_brief_forbids_a_kill_by_pattern(self):
         """Pack sd:6815: build 268's `pkill -f "sd-check --json"` ended the vault job's queued gate."""
         self.assertIn("never `pkill` or `killall`", build_run.BRIEF)
@@ -6598,6 +6606,63 @@ class ItemCap(Case):
         self.plan(claude=["rule_apart"], sd_review=["repeat2"])
         self.assertEqual(self.supervisor().run()["step"], "enqueued")
         self.assertEqual(len(self.questions()), 1, "no question asked again")
+
+    def test_a_round_file_the_archive_moved_still_rules(self):
+        """sd:13886: the capped run ended and was released, so `archive` moved its round file to the bulk
+        root; the Retry's ruling round read none locally and ended "the round's blockers did not read",
+        though the lead had ruled every blocker. The round file reads from the bulk copy too."""
+        question = self.answered("FIX 1; REJECT 2, the pin is checked in b.py:9", [
+            {"blocker": 1, "ruling": "fix", "reason": "a failing input"},
+            {"blocker": 2, "ruling": "reject", "reason": "the pin is checked in b.py:9"}])
+        local = self.supervisor().round_file
+        bulk = self.root / "archive"
+        moved = build_run.log_dir(bulk, self.bundle["repo"]) / local.name
+        moved.parent.mkdir(parents=True)
+        local.rename(moved)
+        config = self.root / "config"
+        (config / "sd-ai-command-pack").mkdir(parents=True)
+        (config / "sd-ai-command-pack" / "config.json").write_text(
+            json.dumps({"config": {"sd": {"bulk_storage_root": str(bulk)}}}), encoding="utf-8")
+        self.env["XDG_CONFIG_HOME"] = str(config)
+        prompt = build_run.BRIEF.format(**self.supervisor().brief())
+        self.assertIn(f"the answer to question #{question['id']}", prompt)
+        self.assertIn("1. work.txt:1 a blocker", prompt)
+        self.assertIn("2. work.txt:2 a later", prompt)
+        self.plan(claude=["rule_apart"], sd_review=["clean"])
+        ended = self.supervisor().run()
+        self.assertNotIn("did not read", self.latest()["detail"] or "")
+        self.assertEqual(ended["step"], "enqueued", ended)
+
+    def test_a_hung_archive_mount_does_not_stall_the_round_file_read(self):
+        """sd:13886 review: the bulk root may be a network mount that hangs; the supervisor's read of the
+        archived round file waited on it with no deadline. It gives up after `BULK_READ_SECONDS`, reads as
+        no blocker (fail closed: the ruling round ends blocked), and asks the mount no second time."""
+        self.answered("FIX 1 and 2", [])
+        supervisor = self.supervisor()
+        supervisor.round_file.unlink()
+        bulk = self.root / "archive"
+        config = self.root / "config"
+        (config / "sd-ai-command-pack").mkdir(parents=True)
+        (config / "sd-ai-command-pack" / "config.json").write_text(
+            json.dumps({"config": {"sd": {"bulk_storage_root": str(bulk)}}}), encoding="utf-8")
+        supervisor.env["XDG_CONFIG_HOME"] = str(config)
+        hung, reads, real = threading.Event(), [], Path.read_text
+
+        def read_text(path, *args, **kwargs):
+            if str(path).startswith(str(bulk)):
+                reads.append(path)
+                hung.wait(10)
+            return real(path, *args, **kwargs)
+
+        self.addCleanup(hung.set)
+        with mock.patch.object(Path, "read_text", read_text), \
+                patch_family(build_run, "BULK_READ_SECONDS", 0.2):
+            started = time.monotonic()
+            self.assertEqual(supervisor.round_blockers(), [])
+            self.assertEqual(supervisor.round_blockers(), [])
+            elapsed = time.monotonic() - started
+        self.assertLess(elapsed, 2, "the read waited on the hung mount")
+        self.assertEqual(len(reads), 1, "the hung mount was asked again")
 
     def test_no_rulings_file_holds_every_blocker(self):
         """A ruling round that writes no file applies nothing: the run ends blocked before a review that

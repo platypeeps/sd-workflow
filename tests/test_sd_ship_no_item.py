@@ -13,7 +13,9 @@ import pathlib
 import shutil
 import sqlite3
 import subprocess
+import sys
 import tempfile
+import types
 import unittest
 from unittest.mock import patch
 
@@ -1380,6 +1382,55 @@ class NoItemContracts(unittest.TestCase):
                 yield
 
         return patch.object(receipts, "repository_lock", racing)
+
+    def test_allocation_measures_the_branch_against_the_declared_base(self):
+        """sd:13040 review, round 3: a topic `main` holds and the declared `nightly` lacks still has a diff
+        against the branch its pull request targets."""
+        _git(self.remote.path, "update-ref", "refs/heads/nightly", self.base)
+        _git(self.remote.path, "update-ref", "refs/heads/main", self.head)
+        with patch.dict(os.environ, self.environment), \
+                patch.object(no_item.sd_lib, "policy_base", return_value="nightly"):
+            facts = no_item.committed_facts(self.root)
+        self.assertEqual(facts.base, self.base)
+        self.assertEqual(facts.commits, (self.head,))
+
+    def test_a_deleted_or_unread_base_still_reads_a_records_identity(self):
+        """sd:13040 ruling round: close, reopen and rebind read identity with `require_diff=False`; a declared
+        base the remote no longer has, or a policy that does not read, must not refuse them."""
+        unread = no_item.sd_lib.DatabaseUnreadable("the policy declaration was not read")
+        for policy in ({"return_value": "nightly"}, {"side_effect": unread}):
+            with self.subTest(policy=policy), patch.dict(os.environ, self.environment), \
+                    patch.object(no_item.sd_lib, "policy_base", **policy):
+                facts = no_item.committed_facts(self.root, require_diff=False)
+                self.assertEqual((facts.base, facts.commits), (self.base, (self.head,)))
+        with patch.dict(os.environ, self.environment), \
+                patch.object(no_item.sd_lib, "policy_base", side_effect=unread), \
+                self.assertRaises(no_item.sd_lib.ConfigError):
+            no_item.committed_facts(self.root)  # allocating still refuses an unread base
+
+    def test_a_merged_record_reconciles_from_the_declared_base(self):
+        _git(self.remote.path, "update-ref", "refs/heads/nightly", self.base)
+        with patch.dict(os.environ, self.environment):
+            _git(self.root, "fetch", "-q", "origin")
+        _git(self.root, "checkout", "-q", "-b", "nightly", "origin/nightly")
+        args = types.SimpleNamespace(command="reconcile")
+        state = {"phase": "merged", "lifecycle": "active", "branch": "topic"}
+        with patch.object(no_item.sd_lib, "policy_base", return_value="nightly"):
+            self.assertEqual(no_item.reconciles_from_default(self.root, args, state), "nightly")
+
+    def test_an_absent_library_reconciles_from_the_default_branch_alone(self):
+        """Class pass of the f9945fe2 shard failure: with no `sd_db` the real `policy_base` raises, and
+        the reconcile keeps the default branch, never a guessed base, nor a raise."""
+        _git(self.remote.path, "update-ref", "refs/heads/nightly", self.base)
+        with patch.dict(os.environ, self.environment):
+            _git(self.root, "fetch", "-q", "origin")
+        args = types.SimpleNamespace(command="reconcile")
+        state = {"phase": "merged", "lifecycle": "active", "branch": "topic"}
+        with patch.dict(sys.modules, {"sd_db": None}):
+            _git(self.root, "checkout", "-q", "-B", "main", "origin/main")
+            self.assertEqual(no_item.reconciles_from_default(self.root, args, state), "main")
+            _git(self.root, "checkout", "-q", "-b", "nightly", "origin/nightly")
+            self.assertIsNone(no_item.reconciles_from_default(self.root, args, state))
 
     def test_a_claim_landing_under_the_lock_refuses_creation_and_rebinding(self):
         """Creation and rebinding recheck inside the lock and orphan nothing.
