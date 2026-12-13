@@ -2257,7 +2257,7 @@ class ScopeProvidersOverASkipTier(unittest.TestCase):
 
     def test_planning_scope_asks_a_provider_even_at_tier_skip(self) -> None:
         self.assertEqual(
-            sd_review.review_depth(self.skip, challenge=False, scope="planning"), 2,
+            sd_review.review_depth(self.skip, challenge=False, scope="planning"), 1,
             "scope=planning earned no reviewer at tier skip. Either `review_depth`"
             " stopped honouring FLOOR_SCOPES, or `planning` left it -- and"
             " a planning review gates `planning -> ready` on a lane that now asks nobody.")
@@ -2266,7 +2266,20 @@ class ScopeProvidersOverASkipTier(unittest.TestCase):
         """The same seam, reached by the other role that uses it."""
 
         self.assertEqual(
-            sd_review.review_depth(self.skip, challenge=True, scope="worktree"), 2)  # two readers (sd:12530)
+            sd_review.review_depth(self.skip, challenge=True, scope="worktree"), 1)  # one reader (sd:13592)
+
+    def test_a_floor_does_not_lift_standard_to_two_readers(self) -> None:
+        """sd:13592: two readers on deep only; `sd-ship` always challenges, so a
+        floor at two would read every standard change twice."""
+
+        standard = sd_review.sd_route.route(["src/app.py"], lines=1, draft=False, policy=self.policy)
+        self.assertEqual((standard.tier, standard.depth), ("standard", 1))
+        for scope, challenge in (("branch", True), ("planning", False)):
+            with self.subTest(scope=scope):
+                self.assertEqual(sd_review.review_depth(standard, challenge=challenge, scope=scope), 1)
+        held = {"findings": [{"disposition": "blocking"}]}
+        self.assertEqual(sd_review.review_depth(standard, challenge=True, scope="branch", previous=held), 2,
+                         "a held blocker is verified by both readers at any tier (pack sd:9769)")
 
     def test_an_ordinary_scope_at_tier_skip_asks_nobody(self) -> None:
         """The control. Without it the two above pass on a floor that is never
