@@ -987,7 +987,7 @@ def hold_moved_hotfixes(rows: list[dict[str, Any]], row: dict[str, Any], was: in
         passed = other.get("hotfix_passed")
         if type(passed) is not list or not passed:
             continue
-        moved = other.get("hotfix_moved") if type(other.get("hotfix_moved")) is list else []
+        moved = prior if isinstance(prior := other.get("hotfix_moved"), list) else []
         other["hotfix_moved"] = [*moved, *(held for held in passed if held not in moved)]
 
 
