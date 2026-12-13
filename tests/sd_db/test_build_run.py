@@ -43,6 +43,7 @@ from sd_db import (
     hub,
     operations,
     paths,
+    reads,
     remote,
     repos,
     runner,
@@ -632,6 +633,8 @@ def exclude(work: Path, patterns: str) -> None:
 class Case(unittest.TestCase):
     bundle: dict
     items: list[int]
+    #: The item round cap each test runs under; None keeps the real `build_run.ITEM_ROUNDS`.
+    item_rounds: int | None = 10 ** 6
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -641,10 +644,14 @@ class Case(unittest.TestCase):
         # hub `hub` unless it says otherwise (review round 3). A real `hub.json` in this HOME would make it a
         # satellite under the wire harness, so it reads none (pack sd:7955).
         # Most fixtures run several blocking rounds with no PR body; the failure-table rule from round 2
-        # (sd:12832) is its own tests', which set `TABLE_ROUNDS` back to 2.
-        for pinned in (patch_family(build, "this_host", return_value="hub"),
-                       mock.patch("sd_db.hub.configured", return_value=False),
-                       patch_family(build_run, "TABLE_ROUNDS", 10 ** 6)):
+        # (sd:12832) is its own tests', which set `TABLE_ROUNDS` back to 2. The item's round cap over its runs
+        # (pack sd:13825) is `ItemCap`'s, which keeps the real one (`item_rounds` None).
+        pins: list[Any] = [patch_family(build, "this_host", return_value="hub"),
+                mock.patch("sd_db.hub.configured", return_value=False),
+                patch_family(build_run, "TABLE_ROUNDS", 10 ** 6)]
+        if self.item_rounds is not None:
+            pins.append(patch_family(build_run, "ITEM_ROUNDS", self.item_rounds))
+        for pinned in pins:
             pinned.start()
             self.addCleanup(pinned.stop)
         self.database = self.root / "sd.db"
@@ -6427,6 +6434,164 @@ SUPERVISE = textwrap.dedent("""\
                          log_root=Path(spec["logs"]), environ=dict(os.environ), cited=sd_operations.cited,
                          checks=lambda work: [spec["check"]], beat_seconds=0.2, timeout=90, grace=0.5).run()
 """)
+
+
+class ItemCap(Case):
+    """Pack sd:13825: an item's blocking review rounds count over all its build runs. Past `ITEM_ROUNDS` a run
+    starts no fix round and asks the lead to rule each blocker; `REVIEW_ROUNDS` reset with each run, so
+    sd:13543 reached 17 rounds over 4 runs."""
+
+    item_rounds = None
+
+    def release(self):
+        """The block holds the run until a reap reads its supervisor gone: release it as that reap does."""
+        self.db.execute("UPDATE runner_run SET released_at = created_at WHERE id = ?", (self.bundle["id"],))
+        self.db.execute("UPDATE runner_lease SET released_at = (SELECT created_at FROM runner_run WHERE id = ?) "
+                        "WHERE run = ?", (self.bundle["id"], self.bundle["id"]))
+
+    def claim_again(self):
+        bundle = build.claim(self.db, owner="fixture", load=1.0, load_cap=40.0, interactive=[],
+                             root=self.root / "worktrees")
+        assert bundle is not None
+        self.bundle = bundle
+
+    def runs_before(self, *rounds):
+        """One item's build blocked in earlier runs, `rounds` blocking review rounds each, each run its own
+        builder session; then the Retry's run, claimed."""
+        self.press()
+        for at, count in enumerate(rounds):
+            self.db.execute("UPDATE runner_run SET review_round = ?, session_id = ? WHERE id = ?",
+                            (count, f"session-{at}", self.bundle["id"]))
+            build.end(self.db, self.bundle["id"], "blocked", f"{count} review rounds left blockers: a.py:2 pin check")
+            self.release()
+            build.retry(self.db, self.bundle["build"], who="operator")
+            self.claim_again()
+        self.write_pr()
+
+    def questions(self):
+        return [dict(row) for row in self.db.execute(
+            "SELECT id, body FROM note WHERE item = ? AND kind = 'question' ORDER BY id", (self.items[0],))]
+
+    def capped_run(self, review="blocking"):
+        """A run after 3 blocking rounds over 2 runs whose first review blocks: past the cap."""
+        self.runs_before(2, 1)
+        self.plan(claude=["pass", "fix1"], sd_review=[review, "clean"])
+        return self.supervisor().run()
+
+    def test_three_blocking_rounds_over_two_runs_start_no_fix(self):
+        """The fail-first case: the run's own count read 1, under `REVIEW_ROUNDS`, so it started a fix round."""
+        ended = self.capped_run()
+        self.assertEqual(len(self.calls("claude")), 1, "no fix round ran past the cap")
+        self.assertEqual(ended["outcome"], "blocked", ended)
+        self.assertEqual(reads.review_costs(self.db, self.items)[self.items[0]]["blocking"], 4)
+        detail = self.latest()["detail"]
+        self.assertIn("past the cap of 3 blocking review rounds per item", detail)
+        self.assertEqual(build.parked_finding(detail), "", "a Retry sends no class pass against the ruling")
+        [question] = self.questions()
+        self.assertIn("Rule each open blocker fix, file or reject", question["body"])
+        self.assertIn("\n1. work.txt:1 a blocker", question["body"])
+        self.assertIn("\nOption: Fix each blocker in the next build (Recommended)", question["body"])
+
+    def test_one_run_keeps_its_class_pass_and_ruling_round_then_asks(self):
+        """Within one run, rounds 2 and 3 still take the class pass and the ruling round; the 4th blocking round
+        is past the cap, and asks the lead instead of ending with no question."""
+        R = build_run.REVIEW_ROUNDS
+        self.assertEqual(R + 1, build_run.ITEM_ROUNDS, "the ruling round is the item's 3rd fix")
+        self.press()
+        # The ruling round's child rules its one blocker FIX, as `Supervise.fixed_ruling` writes it.
+        (self.plans / "rulings.txt").write_text(json.dumps([{"blocker": 1, "ruling": "fix", "reason": "an input"}]))
+        self.plan(claude=["pass", *(f"fix{n}" for n in range(1, R + 1)), "rule_apart"],
+                  sd_review=["blocking"] * (R + 2))
+        ended = self.supervisor().run()
+        self.assertEqual(ended["outcome"], "blocked", ended)
+        self.assertEqual(len(self.calls("sd-review")), R + 2)
+        prompts = [call["argv"][call["argv"].index("-p") + 1] for call in self.calls("claude")[1:]]
+        self.assertEqual(len(prompts), R + 1, "a fix, the class pass, the ruling round")
+        self.assertIn("rule each numbered blocker", prompts[-1])
+        self.assertIn("past the cap", self.latest()["detail"])
+        self.assertEqual(len(self.questions()), 1)
+
+    def test_a_retry_after_the_cap_waits_for_the_ruling_then_follows_it(self):
+        """A later press runs only once a decision answers the question; its brief carries the ruling, the
+        question it answers and the steps to record a rejection."""
+        self.capped_run()
+        self.release()
+        item = self.items[0]
+        [question] = self.questions()
+        with self.assertRaisesRegex(build.BuildRefused, f"waits on question note #{question['id']}"):
+            build.retry(self.db, self.bundle["build"], who="operator")
+        add_note(self.db, item, "decision", f"Ruling on note #{question['id']}: REJECT 1, the pin is checked in b.py:9")
+        build.retry(self.db, self.bundle["build"], who="operator")
+        self.claim_again()
+        prompt = build_run.BRIEF.format(**self.supervisor().brief())
+        self.assertIn("REJECT 1, the pin is checked in b.py:9", prompt)
+        self.assertIn("(question: Build run", prompt)
+        self.assertIn(f"adjudicate --item {item} --expected-head <HEAD> --json", prompt)
+        self.plan(claude=["pass"], sd_review=["clean"])
+        self.assertEqual(self.supervisor().run()["step"], "enqueued")
+
+    def test_a_blocking_round_after_the_ruling_asks_again(self):
+        """Every blocking round past the cap goes to the lead: the run after a ruling starts no fix either."""
+        self.capped_run()
+        self.release()
+        [question] = self.questions()
+        add_note(self.db, self.items[0], "decision", f"Ruling on note #{question['id']}: FIX 1")
+        build.retry(self.db, self.bundle["build"], who="operator")
+        self.claim_again()
+        self.plan(claude=["pass", "fix1"], sd_review=["blocking", "clean"])
+        self.assertEqual(self.supervisor().run()["outcome"], "blocked")
+        self.assertEqual(len(self.calls("claude")), 2, "one builder per run, no fix round")
+        self.assertEqual(len(self.questions()), 2)
+
+    def test_the_cap_holds_on_a_replay_after_the_count(self):
+        """A hub fault at the blocked end: the replay walks the held review again, counts its round once and
+        asks once."""
+        self.runs_before(2, 1)
+        self.plan(claude=["pass", "fix1"], sd_review=["blocking", "clean"])
+        real = build.end
+        fired: list[str] = []
+
+        def faulty(*args: Any, **kwargs: Any) -> Any:
+            if not fired:
+                fired.append("end")
+                raise HubFaults.UNREACHABLE
+            return real(*args, **kwargs)
+
+        with patch_family(build, "end", faulty):
+            ended = self.supervisor().run()
+        self.assertEqual(fired, ["end"])
+        self.assertEqual(ended["outcome"], "blocked", ended)
+        self.assertEqual(self.latest()["review_round"], 1, "one round counted")
+        self.assertEqual(len(self.calls("claude")), 1)
+        self.assertEqual(len(self.questions()), 1)
+
+    def test_a_fault_reading_the_rounds_starts_no_fix(self):
+        """An unread count is no count under the cap: the read is asked again, and the run still asks."""
+        self.runs_before(2, 1)
+        self.plan(claude=["pass", "fix1"], sd_review=["blocking", "clean"])
+        real = reads.review_costs
+        fired: list[int] = []
+
+        def faulty(*args: Any, **kwargs: Any) -> Any:
+            if not fired:
+                fired.append(1)
+                raise HubFaults.UNREACHABLE
+            return real(*args, **kwargs)
+
+        with mock.patch.object(reads, "review_costs", faulty):
+            ended = self.supervisor().run()
+        self.assertEqual(fired, [1])
+        self.assertEqual(ended["outcome"], "blocked", ended)
+        self.assertEqual(len(self.calls("claude")), 1, "no fix round on an unread count")
+        self.assertEqual(len(self.questions()), 1)
+
+    def test_long_blockers_each_keep_a_line_in_the_question(self):
+        """A blocker past a note's length is cut to its line: the question still names the next one."""
+        self.capped_run("blocking-long")
+        [question] = self.questions()
+        self.assertLessEqual(len(question["body"]), build.FINDING_MAX)
+        self.assertIn("\n1. work.txt:1 a long blocker", question["body"])
+        self.assertIn("\n2. later.txt:9 a later blocker", question["body"])
 
 
 class Unmanaged(Case):

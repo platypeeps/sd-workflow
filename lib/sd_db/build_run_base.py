@@ -33,6 +33,10 @@ BEAT_SECONDS = 30
 #: Reviews with blockers before the class pass: 2, then one ruling round (`RULING`, sd:10286), so a park
 #: comes after 4 reviews (operator 2026-11-23, sd:10128; sd:10111 had set 4).
 REVIEW_ROUNDS = 2
+#: An item's blocking review rounds over all its build runs (`reads.review_costs`, the `reviews: N rounds
+#: (M blocking ...)` figure) past which a run starts no fix round: the lead rules each blocker in a decision
+#: note first. `REVIEW_ROUNDS` reset with each run, so sd:13543 reached 17 rounds over 4 runs (pack sd:13825).
+ITEM_ROUNDS = 3
 #: Fix rounds past this many blocked reviews run on the strongest model at medium effort (operator
 #: 2026-11-23, sd:10192), the brief asking for the blockers' class (pack sd:9264); the park stays.
 ESCALATE_AFTER = 1  # with REVIEW_ROUNDS 2, the class-pass fix escalates (sd:10128)

@@ -19,6 +19,7 @@ from .build_run_base import (
     ESCALATED,
     ESCALATED_EFFORT,
     FIX,
+    ITEM_ROUNDS,
     PRECHECK_FIX,
     REVIEW_ROUNDS,
     ROUND_HEAD,
@@ -27,6 +28,9 @@ from .build_run_base import (
     Lost,
 )
 from .writes import add_note, record_state
+
+#: The longest line the round cap's question gives one blocker (pack sd:13825).
+CAP_LINE = 300
 
 
 class FixSteps:
@@ -53,6 +57,10 @@ class FixSteps:
         self.once(f"blockers:{child}", lambda: add_note(
             self.db, self.lead, "comment",
             (build.ROUND_BLOCKERS + self.summary(blockers, limit=None))[:build.FINDING_MAX]))
+        # Past the item's cap over all its runs, no fix round of any kind: the lead rules (pack sd:13825).
+        capped = self.capped()
+        if capped:
+            return self.capped_end(capped)
         rounds = self.fresh()["review_round"] or 0
         if rounds < REVIEW_ROUNDS:
             return self.fix()
@@ -64,6 +72,41 @@ class FixSteps:
         if rounds <= REVIEW_ROUNDS + 1 and unasked:
             return self.fix(self.late_brief(rounds), rounds=rounds)
         return self.finish("blocked", f"{rounds} review rounds left blockers: {self.summary(self.blockers)}")
+
+    def capped(self) -> dict[int, int]:
+        """Each member past `ITEM_ROUNDS`, with its blocking review rounds over all its build runs: the
+        `reviews: N rounds (M blocking ...)` figure `sd task show` prints (`reads.review_costs`, pack sd:13825).
+        This run's round counts: `count_round` wrote it first."""
+        from . import reads  # noqa: PLC0415 - `reads` imports the build family
+        members = [self.lead, *self.others]
+        costs = reads.review_costs(self.db, members)
+        return {item: costs[item]["blocking"] for item in members
+                if item in costs and costs[item]["blocking"] > ITEM_ROUNDS}
+
+    def capped_end(self, capped: dict[int, int]) -> dict:
+        """The blocked end past the item cap: one question on each member names every open blocker and asks the
+        lead to rule each fix, file or reject (pack sd:13825). Retry and Build refuse until a decision answers
+        it, and the next run's brief carries that ruling. The detail does not read as `REVIEW_PARKED`: a Retry
+        must not send the reviewer's class pass against the lead's ruling."""
+        counted = ", ".join(f"sd:{item} {count}" for item, count in sorted(capped.items()))
+        head = (f"Build run {self.ident}: past the cap of {ITEM_ROUNDS} blocking review rounds per item "
+                f"({counted}), so no fix round runs. Rule each open blocker fix, file or reject in a decision "
+                f"note that answers this question, then Retry:")
+        options = "\nOption: Fix each blocker in the next build (Recommended)\nOption: Reject each blocker and deliver"
+        room = build.FINDING_MAX - len(head) - len(options) - 80
+        lines: list[str] = []
+        for at, row in enumerate(self.blockers, 1):
+            # One line each, cut, so a long one leaves room to name the rest; the blockers note holds them whole.
+            line = f"{at}. {' '.join(self.summary([row], None)[2:].split())}"
+            line = line if len(line) <= CAP_LINE else line[:CAP_LINE - 3] + "..."
+            if sum(len(each) + 1 for each in lines) + len(line) + 1 > room:
+                lines.append(f"{len(self.blockers) - at + 1} more in the `{build.ROUND_BLOCKERS.strip()}` note")
+                break
+            lines.append(line)
+        return self.finish(
+            "blocked", f"past the cap of {ITEM_ROUNDS} blocking review rounds per item ({counted}): review rounds "
+                       f"left blockers for the lead to rule fix, file or reject: {self.summary(self.blockers)}",
+            question="\n".join([head, *lines]) + options)
 
     def conflict_fix(self, reason: str, head: str) -> str | dict:
         """One fix round for a head enqueue refused `MERGE_CONFLICT` (sd:12837), or the blocked end past its bound.
