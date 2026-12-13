@@ -1749,6 +1749,7 @@ C.run(cmd('realm-sweep.run'), C.get('sweep:personal')); await flush();""", answe
 
 PLACE_JS = (STATIC / "place.js").read_text(encoding="utf-8")
 SHELL_PLACES = re.search(r"^  // places:start\n(.*?)^  // places:end$", (STATIC / "shell.js").read_text(encoding="utf-8"), re.S | re.M)
+SHELL_PLUGINS = re.search(r"^  // plugins:start\n(.*?)^  // plugins:end$", (STATIC / "shell.js").read_text(encoding="utf-8"), re.S | re.M)
 
 
 class TheRealmPlaceScripts(unittest.TestCase):
@@ -1825,6 +1826,41 @@ function run() {{ OUT.R = R; return JSON.stringify(OUT); }}
         shell = (STATIC / "shell.js").read_text(encoding="utf-8")
         self.assertIn("['Places',    [['Home', 'house', 'o'], ['HOA', 'droplets', 'h']]]", shell)
         self.assertEqual(r["pages"]["Tasks"], "/tasks")
+
+    def test_the_rail_and_palette_list_each_plugin_page_under_plugins(self):
+        """sd:12383: a plugin page sat in no GROUPS entry, so neither the rail nor the palette listed it. Each one
+        SHELL_PLUGINS names joins a Plugins group before Fleet, with no g key; a label the rail already lists, one
+        the rail cannot find by [data-section="..."], a route not under / and a non-string are left out."""
+        assert SHELL_PLUGINS is not None, "shell.js has no plugins:start block"
+        block = SHELL_PLUGINS.group(1)
+        entries = [{"label": "Example", "route": "/ex"}, {"label": "Tasks", "route": "/tk"}, {"label": 'Q"', "route": "/q"},
+                   {"label": "Far", "route": "https://example.test/"}, {"label": "Rel", "route": "//example.test/"},
+                   {"label": "Back", "route": "/\\example.test/"},
+                   {"label": 7, "route": "/n"}, None, {"label": "Ex2", "route": "/ex2"}, {"label": "Example", "route": "/dup"}]
+        r = self.run_script(f"""var window = globalThis, OUT = {{ error: null }}, R = {{}};
+window.SHELL_PLUGINS = {json.dumps(entries)};
+const PAGES = {{ Tasks: '/tasks', Example: '/ex' }};
+const GROUPS = [['Work', [['Tasks', 'list-todo', 'k']]], ['Fleet', [['Help', 'circle-help', 'f']]]];
+try {{
+{block}
+R.groups = GROUPS; R.pages = PAGES;
+}} catch (e) {{ OUT.error = String(e) + ' ' + e.stack; }}
+function run() {{ OUT.R = R; return JSON.stringify(OUT); }}
+""")
+        self.assertEqual([g for g, _ in r["groups"]], ["Work", "Plugins", "Fleet"])
+        self.assertEqual(r["groups"][1][1], [["Example", "package", ""], ["Ex2", "package", ""]])
+        self.assertEqual(r["pages"], {"Tasks": "/tasks", "Example": "/ex", "Ex2": "/ex2"})
+        r = self.run_script(f"""var window = globalThis, OUT = {{ error: null }}, R = {{}};
+const PAGES = {{}}; const GROUPS = [['Fleet', []]];
+try {{
+{block}
+R.groups = GROUPS;
+}} catch (e) {{ OUT.error = String(e) + ' ' + e.stack; }}
+function run() {{ OUT.R = R; return JSON.stringify(OUT); }}
+""")
+        self.assertEqual(r["groups"], [["Fleet", []]], "no plugin page, no Plugins group")
+        shell = (STATIC / "shell.js").read_text(encoding="utf-8")
+        self.assertLess(shell.index("// plugins:end"), shell.index("const hrefOf = name => PAGES[name];"))
 
     def test_place_js_sets_the_views_before_places_js_reads_them(self):
         text = (STATIC.parent / "place.html").read_text(encoding="utf-8")

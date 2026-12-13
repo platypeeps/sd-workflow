@@ -32,7 +32,7 @@
 - [Reports](/reports): the job reports and alerts.
 - [Designs](/designs): the design pages the dashboard serves.
 - [Settings](/settings): the `sd.*` keys, each plugin's declared keys under Plugins, the sweeps, and each GitHub owner's policy preset.
-- Plugin pages: a plugin whose manifest names `dashboard.pages` adds its pages under `/<prefix>`. Health lists one it skipped, with why.
+- Plugin pages: a plugin whose manifest names `dashboard.pages` adds its pages under `/<prefix>`, listed in the rail's Plugins group and the command palette. Health lists one it skipped, with why.
 - [Help](/help): this page.
 
 ## Item kinds

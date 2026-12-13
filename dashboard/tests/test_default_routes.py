@@ -121,7 +121,7 @@ class TheDefault(BrowserSession):
         declared = dict(re.findall(r"^window\.(SHELL_\w+) = (.*);$", body, re.M))
         self.assertEqual({key: json.loads(value) for key, value in declared.items()},
                          {"SHELL_PAGES": v2.SECTIONS, "SHELL_COUNTS": {"pages": {}}, "SHELL_REALMS": [],
-                          "SHELL_HERDR": v2.herdr()})
+                          "SHELL_HERDR": v2.herdr(), "SHELL_PLUGINS": []})
         for script in (V2 / "static").glob("*.js"):
             self.assertNotIn("SHELL_PAGES =", script.read_text(encoding="utf-8"), script.name)
 
