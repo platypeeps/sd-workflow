@@ -3196,6 +3196,87 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         out = self.run_view("open('system'); R.html = ELS.queue.html;", search="?show=open,external", answers=answers)
         self.assertIn(f'data-item="{made["GitHub one"]}"', out["R"]["html"])
 
+    COUNT = ("const count = v => ELS['queue-filters'].listeners.click[0]({ target: { closest: s =>"
+             " s === 'button[data-f=\"qshow\"]' ? { dataset: { v } } : s === '.n' ? {} : null } });"
+             # Every repo's child rows of one type: each repo opened in turn, so a count that spans repos is matched.
+             " const every = t => keys().flatMap(k => { open(k); const got = kids().filter(x => x === t); open(k);"
+             " return got; }).length;"
+             " const shown = v => { const m = ELS['queue-filters'].html.match(new RegExp('data-v=\"' + v +"
+             " '\"[^>]*>[^<]*<span class=\"n\">(\\\\d+)</span>')); return m ? Number(m[1]) : null; };")
+
+    def external_counts(self):
+        """sd:13784 review fixture: external_answers' open items, a parked Jira item and a parked plain one, and
+        one suggestion of each kind, all in the system checkout; no other suggestion."""
+        from sd_dashboard import tasks_screen
+        made, _ = self.external_answers()
+        for title, ref in (("Parked Jira", "jira:ABC-5"), ("Parked plain", None)):
+            made[title] = self.item(title, kind="task", priority=4, repo=str(self.checkout))
+            self.connection.execute("UPDATE item SET status = 'parked', fields = json_set(COALESCE(fields, '{}'),"
+                                    " '$.park', json_object('from', status, 'at', ?)) WHERE id = ?", (NOW, made[title]))
+            if ref:
+                self.connection.execute("UPDATE item SET source = 'task-ref', external_id = ? WHERE id = ?",
+                                        (ref, made[title]))
+        self.doc["queues"]["suggested"] = [
+            {"id": made[t], "repo": str(self.checkout), "title": t, "status": "ready", "why": "ready", "due": None,
+             "priority": 3, "since": NOW} for t in ("Jira one", "Plain one")]
+        return made, {"/api/tasks": [200, tasks_screen.document(self.connection, now=NOW)]}
+
+    def test_a_count_press_keeps_external_as_it_was(self):
+        """sd:13784 review: a press on a Show filter's count cleared External with the row-type filters. With
+        ?show=suggested,external and a Jira task the only suggestion, Suggested 1 then showed no row. The press
+        keeps External as it was, on or off."""
+        from sd_dashboard import tasks_screen
+        made, _ = self.external_answers()
+        self.doc["queues"]["suggested"] = [{"id": made["Jira one"], "repo": str(self.checkout), "title": "Jira one",
+                                            "status": "ready", "why": "ready", "due": None, "priority": 3,
+                                            "since": NOW}]
+        answers = {"/api/tasks": [200, tasks_screen.document(self.connection, now=NOW)]}
+        out = self.run_view(self.COUNT + " R.n = shown('suggested'); count('suggested'); open('system');"
+                            " R.html = ELS.queue.html; R.filters = ELS['queue-filters'].html;",
+                            search="?show=suggested,external", answers=answers)
+        self.assertEqual(out["R"]["n"], 1)
+        self.assertIn(f'data-type="suggested" data-item="{made["Jira one"]}"', out["R"]["html"])
+        self.assertIn('data-v="external" aria-pressed="true"', out["R"]["filters"])
+        self.assertEqual(out["urls"][-1], {"show": "suggested,external"})
+        off = self.run_view(self.COUNT + " count('suggested'); R.filters = ELS['queue-filters'].html;",
+                            search="?show=suggested,open", answers=answers)
+        self.assertIn('data-v="external" aria-pressed="false"', off["R"]["filters"])
+        self.assertEqual(off["urls"][-1], {"show": "suggested"})
+
+    def test_all_items_count_leaves_out_the_issue_items_external_hides(self):
+        """sd:13784 review: with External off (?show=open, the fixture's three issue items and one plain item),
+        All items said 4 and showed 1 row. It counts the open rows External lets show; on, all four. With All
+        items off its count still follows External (codex advisory: the Queue had no row to show)."""
+        made, answers = self.external_answers()
+        self.doc["queues"]["suggested"] = []
+        for search, want in (("?show=open", 1), ("?show=open,external", 4), ("?show=", 1), ("?show=external", 4)):
+            with self.subTest(search=search):
+                out = self.run_view(self.COUNT + " R.n = shown('open'); count('open'); await flush(); await flush();"
+                                    " await flush(); R.rows = every('open');", search=search, answers=answers)
+                self.assertEqual(out["R"]["n"], want)
+                self.assertEqual(out["R"]["rows"], want, "the count press shows the rows it counted")
+
+    def test_each_filter_count_equals_the_rows_its_press_shows_external_on_or_off(self):
+        """sd:13784 review, class: Queue counts and External disagree. Each Show filter with a count (All items,
+        Ended builds, Suggested, Parked), External off and on: the count equals the rows its press shows, and the
+        press keeps External as it was."""
+        made, answers = self.external_counts()
+        want = {False: {"open": 1, "suggested": 1, "parked": 1}, True: {"open": 4, "suggested": 2, "parked": 2}}
+        for ext in (False, True):
+            for v in ("open", "ended", "suggested", "parked"):
+                # Suggested on moves the ready items off All items' count, and its press turns Suggested off: that
+                # disagreement is External's no more than it is any filter's, so All items starts without it.
+                show = [s for s in ("open", "ended", "suggested", "parked") if not (v == "open" and s == "suggested")]
+                search = "?show=" + ",".join(show + (["external"] if ext else []))
+                with self.subTest(external=ext, count=v):
+                    out = self.run_view(self.COUNT + f" R.n = shown('{v}'); count('{v}'); await flush(); await flush();"
+                                        f" await flush(); R.rows = every('{v}'); R.filters = ELS['queue-filters'].html;",
+                                        search=search, answers=answers)
+                    self.assertEqual(out["R"]["n"], out["R"]["rows"])
+                    if v in want[ext]:
+                        self.assertEqual(out["R"]["n"], want[ext][v])
+                    self.assertIn(f'data-v="external" aria-pressed="{str(ext).lower()}"', out["R"]["filters"])
+
     def test_an_issue_row_names_its_creator_and_owner_from_the_shadow_row(self):
         """sd:13784 ruling #127200: /api/tasks and Details carry `external` from the shadow row the ref names,
         matched whole (ABC-10 is not ABC-1), the GitHub repository in any case; empty or two rows is unknown."""

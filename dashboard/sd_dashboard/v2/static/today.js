@@ -855,7 +855,8 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
     // pack sd:8127: All items counts its open items with the filter off as on, less those another row holds (qGroups'
     // QV.taken, sd:12787); a failed read counts nothing.
     const taken = QV.taken || new Set();
-    const opens = QV.tasks ? [...openItems(true).values()].filter(t => !taken.has(Number(t.id)) && onHost(t.repo_path)).length : null;
+    // sd:13784 review: and less the issue items External hides, as qGroups' add drops their rows.
+    const opens = QV.tasks ? [...openItems(true).values()].filter(t => !taken.has(Number(t.id)) && onHost(t.repo_path) && !extOff([t.id])).length : null;
     // sd:13784: External is no row type, so it has no count to press.
     const n = v => v === 'external' ? null : v !== 'open' ? every.filter(c => c.type === v).length : opens;
     // sd:10915: Advisories is the setting row's toggle, not a ?show= key; its count is the open advisory items.
@@ -1592,7 +1593,9 @@ window.PAGE_VIEWS = [{ id: 'needs', label: 'Needs you', key: 'n' }, { id: 'queue
       if (e.target.closest('.n')) {
         // Lead review of sd:12211: a count press shows its type alone, so a pressed tile lets go.
         // Advisories follows qOnly here, not its setting row: the row is the fleet's (lane review of sd:12211).
-        qOnly = v; qTile = null; qShow.clear(); if (v !== 'advisory') qShow.add(v); qUrl();
+        // sd:13784 review: External is no row type, so the press keeps it as it was; the count counted under it.
+        const ext = qShow.has('external');
+        qOnly = v; qTile = null; qShow.clear(); if (v !== 'advisory') qShow.add(v); if (ext) qShow.add('external'); qUrl();
         if (v === 'open' || !QV.tasks) loadQueue(); else qAdopt();
         return;
       }
