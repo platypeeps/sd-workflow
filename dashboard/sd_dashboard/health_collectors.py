@@ -276,11 +276,26 @@ def merged_heads(connection: sqlite3.Connection) -> dict[tuple[str, str], dict]:
 
 
 def _cwds(walk: Walk) -> list[str] | None:
-    """Every process's working folder `lsof` can see, or None when it gave no answer."""
-    done = walk.run(["lsof", "-a", "-d", "cwd", "-Fn"])
+    """Every other process's working folder `lsof` can see, or None when it gave no answer.
+
+    Leaves out this process and the lsof it ran (sd:12907): `sd-ship -C <tree> lane watch` works in the tree it
+    reaps, so counting its own folder kept every merged tree it watched.
+    """
+    done = walk.run(["lsof", "-a", "-d", "cwd", "-FRcn"])
     if done is None or done.returncode not in (0, 1) or not done.stdout.strip():
         return None
-    return [line[1:] for line in done.stdout.splitlines() if line.startswith("n")]
+    me, found, pid, parent, command = str(os.getpid()), [], "", "", ""
+    for line in done.stdout.splitlines():
+        field, value = line[:1], line[1:]
+        if field == "p":
+            pid, parent, command = value, "", ""
+        elif field == "R":
+            parent = value
+        elif field == "c":
+            command = value
+        elif field == "n" and pid != me and not (parent == me and command == "lsof"):
+            found.append(value)
+    return found
 
 
 #: How long the Health read reuses one working-folder listing (sd:11427): each macOS lsof walks every process.
