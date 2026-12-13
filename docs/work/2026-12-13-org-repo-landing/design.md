@@ -49,16 +49,34 @@ In keep-head mode prepare does this, in order:
    `rebase_merge_commit`. GitHub's rebase drops its own edits.
 2. Refuse every commit, the tip too, that names no item or fails the
    commit convention (`refuse_landing_commit`).
-3. Refuse a tip whose trailer block lacks `Delivers: sd:N` for each
-   item the claim closes, code `keep_head_trailers`. Only `Delivers:`
-   counts here, not `Closes:`: `close_task`
-   (`source:lib/sd_pack/sd_ship_cli_close.py::close_task`) reads `Delivers:` after
-   GitHub lands the PR, so prepare accepts exactly what reconcile
-   accepts. The next action asks for a new commit that carries them.
-   Prepare writes no commit.
-4. Refuse a base whose required checks are strict, code
-   `strict_checks_keep_head`. GitHub then needs the branch up to date,
-   which only a push can give.
+3. Check every trailer Git readers trust, on every commit of
+   `origin/<base>..head`, code `keep_head_trailers`. Keep-head
+   cannot rewrite a commit, so each trailer it lands is permanent
+   delivery evidence for `_closed_by`
+   (`source:lib/sd_pack/sd_lib.py::_closed_by`). Today's path strips
+   stale ones in `relink`; keep-head refuses them instead:
+   - only the tip carries a closing trailer (`Delivers:` or
+     `Closes:`); an earlier commit that carries one refuses, naming
+     it. Earlier commits cite their item with `Refs:`. This stops a
+     trailer for an item the claim dropped, and a trailer with no
+     hold, from landing in a parent;
+   - the tip carries `Delivers: sd:N` for each item the claim closes
+     and for no other. `Closes:` does not count: `close_task`
+     (`source:lib/sd_pack/sd_ship_cli_close.py::close_task`) reads
+     `Delivers:`, so prepare accepts what reconcile accepts;
+   - the tip carries `Reviewed-base: <origin/base> ~N`, N the number
+     of commits in the range, the form `held_at_merge`
+     (`source:lib/sd_pack/sd_lib.py::held_at_merge`) reads after a
+     rebase merge. Every Git reader then sees the hold, not only the
+     receipt.
+   The next action names each missing or stale trailer and asks for
+   a new tip commit; a range already published with a closing
+   trailer on an earlier commit needs a fresh branch. Prepare writes
+   no commit.
+4. Refuse strict required checks only when `head` is behind
+   `origin/<base>` (the behind check `merge` already runs), code
+   `strict_checks_keep_head`. A head that contains the base needs no
+   update, so it goes on.
 5. Replay the branch the way GitHub's rebase merge does: in a
    disposable worktree at `origin/<base>`, cherry-pick each commit of
    `origin/<base>..head` in order. A conflict at any commit refuses
@@ -81,18 +99,24 @@ Merge in keep-head mode:
 
 - `landing_message` reads the tip's own message; `prepared_tip` is
   not called, since no `rebase_tip` exists.
-- `merge_local_gate` replays the branch again on the fetched base
-  (step 5) and gates that tree; it posts `sd/local-gate` on `head`,
-  the PR head GitHub checks. A receipt whose `onto` and
-  `replay_tree` match is reused. A replay conflict refuses as
-  `rebase_conflict` before the `PUT`.
+- Refuse the merge when the fetched `origin/<base>` is not the tip's
+  `Reviewed-base:` sha, code `keep_head_base_moved`, before any
+  `PUT`. The gated proof no longer matches the base, and keep-head
+  cannot rewrite the tip's trailer. Recovery: a new tip commit with
+  the current `Reviewed-base:`, then prepare again (replay, gate,
+  forward push, fresh approval).
+- `merge_local_gate` reuses a receipt whose `onto` and `replay_tree`
+  match; otherwise it replays (step 5) and gates. It posts
+  `sd/local-gate` on `head`, the PR head GitHub checks. A replay
+  conflict refuses as `rebase_conflict` before the `PUT`.
 - The `PUT` uses `merge_method: rebase` at `sha: head`.
 
 Reconcile in keep-head mode:
 
-- `landed_hold` compares the landed commit's Nth parent with
-  `keep_head.onto`, the base the gate ran on. A different parent
-  holds delivery as `base_advanced_at_merge`, as a squash does.
+- `held_at_merge` reads the landed tip's `Reviewed-base: <sha> ~N`
+  and holds delivery when the tip's Nth ancestor is not that sha (a
+  base that moved between the merge check and the `PUT`). Git readers
+  and reconcile read the same trailer, so they agree.
 - `close_task` reads the tip's own `Delivers:`; step 3 put it there.
 
 Rejected: write the trailers into the PR body only. A rebase merge
@@ -131,17 +155,22 @@ any prepare. No answer queues the entry; merge asks again.
 | 2 merge-commit check | none | branch holds a merge commit | refuse rebase_merge_commit; branch unchanged | test_keep_head_refuses_a_merge_commit |
 | 3 trailer check | none | tip lacks Delivers for a closed item | refuse keep_head_trailers; builder adds a commit | test_keep_head_needs_the_tip_trailers |
 | 3 trailer check | none | tip has Closes but no Delivers | refuse keep_head_trailers before any push | test_keep_head_refuses_closes_without_delivers |
-| 4 strict check | none | base requires strict checks | refuse strict_checks_keep_head; nothing pushed | test_keep_head_refuses_strict_checks |
+| 3 trailer check | none | earlier commit carries a closing trailer (dropped item, or no hold) | refuse keep_head_trailers naming the commit; fresh branch if published | test_keep_head_refuses_a_closing_trailer_below_the_tip |
+| 3 trailer check | none | tip Delivers an item the claim does not close | refuse keep_head_trailers | test_keep_head_refuses_delivers_outside_the_claim |
+| 3 trailer check | none | tip lacks Reviewed-base or names the wrong base or N | refuse keep_head_trailers | test_keep_head_needs_reviewed_base |
+| 4 strict check | none | strict checks and head behind base | refuse strict_checks_keep_head; nothing pushed | test_keep_head_refuses_strict_checks_when_behind |
+| 4 strict check | none | strict checks, head contains base | goes on | test_keep_head_strict_checks_up_to_date_goes_on |
 | 5 replay | disposable worktree, no ref | a commit conflicts in replay, endpoint merge clean | refuse rebase_conflict naming the commit; worktree removed | test_keep_head_replay_conflict_with_clean_merge |
 | 5 replay | disposable worktree | crash mid-replay | worktree left under the lane temp root; next prepare removes it | test_keep_head_replay_leftover_removed |
 | 6 gate | receipt keep_head, gate result | gate fails or is killed | receipt holds no pass; next prepare reruns | test_keep_head_gates_the_replayed_tree |
-| 6 gate | receipt keep_head | base moves after the gate | merge replays and gates on the new base | test_keep_head_merge_regates_a_moved_base |
+| 8 merge check | none | base moved past the tip's Reviewed-base | refuse keep_head_base_moved before the PUT; new tip commit | test_keep_head_merge_refuses_a_moved_base |
 | 7 push | remote branch (first publish) | push refused | nothing moved; rerun prepare | test_keep_head_first_publish |
 | 7 push | remote branch fast-forward | builder added a trailer commit | plain push, approval of the new head needed | test_keep_head_fast_forwards_a_trailer_commit |
 | 7 push | none | remote not an ancestor of head | refuse head_moved; nothing pushed | test_keep_head_refuses_a_moved_remote |
 | 7 push | none | remote already at head | no push; PR opens or binds | test_keep_head_pushes_nothing |
 | 8 merge PUT | GitHub base | lost answer after merge | reconcile reads the PR once (today) | test_keep_head_merge_lost_answer |
-| 9 reconcile | item row | base moved between gate and PUT | hold base_advanced_at_merge | test_keep_head_hold_when_base_moved |
+| 9 reconcile | item row | base moved between merge check and PUT | held_at_merge holds; Git readers agree | test_keep_head_hold_when_base_moved |
+| 9 git reader | none | default-branch lookup after a held merge | _closed_by reads the hold, reports not delivered | test_keep_head_git_reader_sees_the_hold |
 | 9 reconcile | item row | crash after merge, before close | rerun reconcile; delivered_at makes it once | test_keep_head_reconcile_twice |
 ```
 
