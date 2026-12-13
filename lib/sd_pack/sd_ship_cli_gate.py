@@ -25,12 +25,12 @@ from sd_ship_review import (
     DEFERRED,
     HOTFIX_REUSED,
     UNRULED_BLOCKERS,
+    declared_lens,
     failing_check_tails,
     gate_code,
     gate_failed_words,
     is_ancestor,
     lead_review,
-    research_lens,
     ruled_findings,
     unruled_lead_blockers,
 )
@@ -151,9 +151,11 @@ class GateSteps(ShipState):
                           or steers_agents(path)] or sorted(
                               set(paths) - self.repository_skippable(paths)):
             tier, reason = "code", f"{doubtful[0]} is not prose the review may skip"
-        elif lens := research_lens(self.root, self.state["base"], head):
+        elif lens := declared_lens(self.root)[0]:
             # sd:13401: a declared lens is a request to be read, as in sd-review: docs_skip does not answer it.
-            tier, reason = "code", f"the repository's {lens} lens reads its prose"
+            # No branch is docs-only there, so none falls between the lens rule and this tier: the lens reads
+            # what it covers (`research_lens`), the plain review the rest (round 3 of build/sd-3728).
+            tier, reason = "code", f"the repository declares the {lens} lens, so its prose is read"
         return {"tier": tier, "reason": reason, "base": fork}
 
     def gate_only(self, head: str) -> bool:

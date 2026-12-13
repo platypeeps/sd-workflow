@@ -457,25 +457,31 @@ def settled_lead(record: dict) -> dict:
     return record
 
 
+def declared_lens(root: pathlib.Path) -> tuple[str | None, Any, Any]:
+    """The lens the review declaration names, its policy and `sd-review`'s router, read through `sd-review`'s
+    validated loader as the docs-only tier reads it (sd:13401). A policy that does not read names none."""
+    review = sd_lib.sibling("sd_review_policy_ship_gate", "sd-review")
+    try:
+        policy, _source = review.load_policy(root)
+    except Exception:  # noqa: BLE001 - unknown is the code review
+        return None, {}, review.sd_route
+    return policy.get("lens"), policy, review.sd_route
+
+
 def research_lens(root: pathlib.Path, base: str | None, head: str = "HEAD") -> str | None:
     """The lens the review declaration names, when it stands for this branch's review (sd:13401), else None.
 
     Every path the branch changes from its fork from `origin/<base>` to `head` must be research prose
     (`sd_lib.lens_covers`: no design record, nothing that steers agents) and outside the policy's
-    `never_skip`, read through `sd-review`'s validated loader as the docs-only tier reads it. A policy or a
-    git that does not read is no lens: the code review runs.
+    `never_skip`. The names are listed unquoted (`-z`), as `review_tier` lists them, so the two rules judge one
+    list (round 3 of build/sd-3728). A policy or a git that does not read is no lens: the code review runs.
     """
-    review = sd_lib.sibling("sd_review_policy_ship_gate", "sd-review")
-    try:
-        policy, _source = review.load_policy(root)
-    except Exception:  # noqa: BLE001 - unknown is the code review
-        return None
-    lens = policy.get("lens")
+    lens, policy, route = declared_lens(root)
     fork = sd_lib.git_output(["merge-base", head, f"refs/remotes/origin/{base}"], root) if lens and base else None
-    changed = sd_lib.git_output(["diff", "--name-only", "--no-renames", fork, head], root) if fork else None
-    paths = changed.splitlines() if changed else []
+    changed = sd_lib.git_output(["diff", "--name-only", "--no-renames", "-z", fork, head], root) if fork else None
+    paths = sorted(set(filter(None, (changed or "").split("\0"))))
     return lens if (sd_lib.lens_covers(policy, lens, paths)
-                    and review.sd_route._first_match(paths, policy.get("never_skip")) is None) else None
+                    and route._first_match(paths, policy.get("never_skip")) is None) else None
 
 
 def lead_review(connection: Any, root: pathlib.Path, repository: str, branch: str, head: str, base: str,

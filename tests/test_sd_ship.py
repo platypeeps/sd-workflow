@@ -8379,6 +8379,20 @@ roles:
         self.assertEqual(self.lane_lenses({"brief.md": "A claim.\n"}, '{"lens": "research-brief"}'),
                          {"research-brief"})
 
+    def test_no_branch_is_docs_only_where_a_lens_is_declared(self):
+        """Round 3 of build/sd-3728 (sd:13401), class: a branch that falls between the lens rule and the
+        docs-only tier. A docs branch the lens does not cover (a file that is no markdown) was docs-only, so
+        the lane called no reviewer in a repository that declared its prose is read. There the docs-only tier
+        never applies: the lens reads what it covers, and the plain review reads the rest."""
+        self.assertEqual(self.lane_lenses({"brief.md": "A claim.\n", "docs/figure.txt": "data\n"},
+                                          '{"lens": "research-brief"}'), {None})
+
+    def test_a_prose_file_with_a_non_ascii_name_is_read_through_the_lens(self):
+        """Round 3 of build/sd-3728 (sd:13401), same class: git quoted the name, the lens rule refused the quote,
+        and the branch fell to the docs-only tier with no reviewer. The lane lists names unquoted."""
+        self.assertEqual(self.lane_lenses({"\u7814\u7a76.md": "A claim.\n"}, '{"lens": "research-brief"}'),
+                         {"research-brief"})
+
     def test_a_never_skip_path_keeps_the_code_review_under_a_declared_lens(self):
         """Review of build/sd-3728 (sd:13401), class: a path the lane keeps for the code review that the lens
         cleared. The policy's `never_skip` holds under a lens too, in the lane's pass and the lead's record."""
@@ -8397,7 +8411,9 @@ roles:
                       # Review of build/sd-3728: every shape the lane's `steers_agents` and design records keep.
                       [".cursor/rules/r.md"], ["notes/.hidden.md"], ["bin/notes.md"], ["tests/README.md"],
                       ["hooks/h.md"], ["scripts/s.md"], ["docs/work/x/notes.md"], ["a/x.instructions.md"],
-                      ["CLAUDE.local.md"], ["sub/copilot-instructions.md"], ["a.mdc"]):
+                      ["CLAUDE.local.md"], ["sub/copilot-instructions.md"], ["a.mdc"],
+                      # Round 3: a skill, design or spec file by name, wherever it sits (note #123040).
+                      ["notes/SKILL.md"], ["plans/design.md"], ["Design.MD"], ["a/b/skill.md"], ["x/spec.md"]):
             with self.subTest(paths=paths):
                 self.assertFalse(lib.lens_covers(declared, "research-brief", paths))
         for held, lens in (({}, "research-brief"), (None, "research-brief"), ({"lens": "other"}, "other"),
