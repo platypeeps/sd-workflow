@@ -1409,7 +1409,7 @@ def drop_plan(connection, item: int) -> dict:
             "done": sorted(one for one in set(built) - {member["item"] for member in kept}
                            if one in states and states[one]["status"] == "done"),
             "revision": current["revision"], "repo": str(repo), "work": str(work), "branch": last["branch"],
-            "lane_entry": entry, "asked": sorted(asked)}
+            "lane_entry": entry}
 
 
 def _failed_entry(connection, last: dict) -> tuple[str, dict]:
@@ -1491,9 +1491,9 @@ def drop_writes(connection, plan: dict, *, who: str, note: str, left: str) -> li
         queued = _queue_members(connection, members, items, lead=lead, who=who, finding=note, parked="",
                                 how=how, verb="Drop")
         # Each item the drop leaves off the kept branch ends ready, its old branch cleared, so the next build takes
-        # it on its own: dropped members sat in_progress on the old branch for days (pack sd:10167). One whose
-        # branch names another build is that build's; a done one keeps its record. So is one a newer build or a
-        # live teammate owns (`_ours`), whatever its branch field says (review of build/sd-1654).
+        # it on its own: dropped members sat in_progress on the old branch for days (pack sd:10167). A branch
+        # the operator named since stays theirs; a done one keeps its record. One a newer build or a
+        # live teammate owns (`_ours`) is left, whatever its branch field says (review of build/sd-1654).
         marks, held = ", ".join("?" for _ in plan["aside"]), set()
         # A member set aside whose question since the run's claim still waits on the operator parks, as Retry
         # parks one (`_asked`, sd:10819): set ready and unparked, auto-pickup built it before the answer, as the
@@ -1501,12 +1501,12 @@ def drop_writes(connection, plan: dict, *, who: str, note: str, left: str) -> li
         # The dropped item too: it parks, not queued alone past its question (sd:13170).
         questions = _asked(connection, [{"item": one} for one in plan["aside"]],
                            run(connection, plan["run"])["asked_since"])
-        # A member this drop set aside on its question (`asked`) leaves whatever its branch field says: one
-        # whose branch the operator cleared or renamed kept its row as the old bundle's, unparked (sd:13170).
-        took = ", ".join("?" for _ in plan["asked"])
+        # Each is taken by id, whatever its branch field says: one whose branch the operator cleared or
+        # renamed kept its row as the old bundle's, unparked, and the dropped one queued past its question
+        # (sd:13170). `_ours` and `held_elsewhere` below leave one another build or entry owns.
         for row in connection.execute(
-                f"SELECT id, status, branch FROM item WHERE id IN ({marks}) AND (branch = ? OR id IN ({took})) "
-                "AND status != 'done'", (*plan["aside"], plan["branch"], *plan["asked"])).fetchall():
+                f"SELECT id, status, branch FROM item WHERE id IN ({marks}) AND status != 'done'",
+                plan["aside"]).fetchall():
             # One a lane entry on another branch holds is that entry's: left as it is (lead review of
             # build/sd-3059), as one a newer build or a live teammate owns.
             if row["id"] != plan["item"] and (not _ours(connection, row["id"], plan["lead"])

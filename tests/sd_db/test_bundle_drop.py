@@ -1916,6 +1916,34 @@ class DropMemberReads(LaneFailedRepo):
                                         (run["build"],)).fetchone()[0].startswith(build.ALONE))
         self.builds_fresh(run, items[0])
 
+    def test_a_dropped_item_whose_question_waits_parks_whatever_its_branch_field(self):
+        """Class pass of the sd:13170 ruling (build.py:1507): the set-aside loop widened its branch filter only
+        to the members set aside on a question, so a dropped item whose branch field the operator cleared was
+        skipped, never parked, and queued alone past its open question."""
+        items, run = self.lane_failed_bundle()
+        add_note(self.db, items[1], "question", "Which?\nOption: A (Recommended)\nOption: B")
+        with self.db:
+            self.db.execute("UPDATE item SET branch = NULL WHERE id = ?", (items[1],))
+        new = self.drop(run, items[1])
+        self.assertEqual(self.files(new), ["README", "a.txt", "c.txt"])
+        self.assertEqual(self.park_from(items[1]), ("parked", "ready"))
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM build WHERE item = ? AND status = 'queued'",
+                                         (items[1],)).fetchone()[0], 0)
+
+    def test_a_planning_lead_set_aside_leaves_whatever_its_branch_field(self):
+        """Class pass of the sd:13170 ruling (build.py:1532): a lead moved to planning, its branch field
+        cleared, was set aside but skipped by the branch filter, so its cancelled row stayed the old bundle's
+        lead, un-marked by `ALONE`, and Build retried the old branch with the kept items' commits."""
+        items, run = self.cancelled_bundle()
+        writes.transition(self.db, items[0], "planning", who="operator", unpark=True, reason="not now")
+        with self.db:
+            self.db.execute("UPDATE item SET branch = NULL WHERE id = ?", (items[0],))
+        new = self.drop(run, items[1])
+        self.assertEqual(self.files(new), ["README", "c.txt"])
+        self.assertTrue(self.db.execute("SELECT result FROM build WHERE id = ?",
+                                        (run["build"],)).fetchone()[0].startswith(build.ALONE))
+        self.assertEqual(self.statuses(items[:1]), ["planning"])
+
     def test_a_blocked_member_set_aside_leaves_no_blocked_build_row(self):
         """sd:12977: the drop set the blocked member aside (ready, branch cleared) and left its blocked build
         row, so a stale blocked build showed in today.builds. Its row is cancelled out of the bundle."""
