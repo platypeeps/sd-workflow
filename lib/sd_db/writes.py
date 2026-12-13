@@ -1074,6 +1074,13 @@ def freeze_window(connection: sqlite3.Connection, target: str, *, now: str | Non
     of `target` merges after the window was set, the window is over. A body this cannot read freezes, with no
     exception: a window someone set is not lifted by a reader that cannot parse it.
     """
+    found = _open_freeze(connection, target, now=now)
+    return found[1] if found else None
+
+
+def _open_freeze(connection: sqlite3.Connection, target: str, *,
+                 now: str | None = None) -> tuple[int, dict[str, Any]] | None:
+    """`freeze_window`'s answer with the id of the `freeze` row that set it, or None."""
     row = connection.execute("SELECT id, body FROM state WHERE id = (SELECT max(id) FROM state "
                              "WHERE kind = 'freeze' AND key = ?)", (target.lower(),)).fetchone()
     if row is None:
@@ -1088,35 +1095,50 @@ def freeze_window(connection: sqlite3.Connection, target: str, *, now: str | Non
         if excepted is not None and (type(excepted) is not int or excepted <= 0):
             raise ValueError(excepted)
     except (TypeError, ValueError, AttributeError, KeyError, SdDbError):
-        return {"until": "unknown", "reason": f"an unreadable freeze row: {row['body']!r}", "except": None}
+        return row["id"], {"until": "unknown", "reason": f"an unreadable freeze row: {row['body']!r}", "except": None}
     at = datetime.fromisoformat(stamp(now)) if now else datetime.now(UTC)
     if moment <= at or excepted is not None and _merged_since(connection, target, excepted, row["id"]):
         return None
-    return {"until": moment.isoformat(timespec="seconds"), "reason": reason, "except": excepted}
+    return row["id"], {"until": moment.isoformat(timespec="seconds"), "reason": reason, "except": excepted}
 
 
-def end_freeze_after_merge(connection: sqlite3.Connection, target: str, item: int | None) -> bool:
-    """Lift `target`'s window when it excepts `item` and `item` just merged; whether it lifted (sd:13166).
+def end_freeze_after_merge(connection: sqlite3.Connection, target: str, item: int | None, commit: str) -> bool:
+    """Lift `target`'s window when it excepts `item` and `item` merged at `commit` after it; whether it lifted
+    (sd:13166).
 
     `sd-ship merge` and `reconcile` call it on a verified merge by any path, a manual merge included: the lane's
-    merged row (`_merged_since`) is only one of them. A run killed between the merge and this write leaves the
-    window up until a `reconcile` of the item, which answers merged again and lifts it, or its `until`."""
-    window = freeze_window(connection, target)
-    if item is None or window is None or window.get("except") != item:
-        return False
-    record_state(connection, "freeze", key=target.lower(), body={"until": None, "reason": None, "ended_by": item})
+    merged row (`_merged_since`) is only one of them. The merge's own event is its `ship.delivery_key` row,
+    which `note_merge` writes once, at the first verification: a replay of a merge recorded before the window
+    finds that row older than the window and lifts nothing (lane review of sd:13166). A run killed between
+    that row and this write leaves the window up until a `reconcile` of the item, which reads the same row and
+    lifts it, or its `until`."""
+    from .ship import delivery_key  # noqa: PLC0415 - ship imports this module
+
+    with transaction(connection):
+        found = _open_freeze(connection, target)
+        if item is None or found is None or found[1].get("except") != item:
+            return False
+        first = connection.execute("SELECT min(id) FROM state WHERE kind = 'verified' AND key = ?",
+                                   (delivery_key(item, commit),)).fetchone()[0]
+        if first is None or first <= found[0]:
+            return False
+        record_state(connection, "freeze", key=target.lower(), body={"until": None, "reason": None, "ended_by": item})
     return True
 
 
 def _merged_since(connection: sqlite3.Connection, target: str, item: int, since: int) -> bool:
-    """Whether a lane entry row of `target` for `item`, stored after the state row `since`, reads merged.
+    """Whether a lane entry of `target` for `item` first read merged in a row stored after the state row `since`.
+    The lane writes a row per change, so an entry merged before `since` gets later rows that still read merged
+    (post-merge, release); its first merged row is the merge, and only that counts (lane review of sd:13166).
+    Retention keeps a lane key's first and newest rows, and the newest of a merged entry reads merged, so a
+    compacted entry's first merged row is still no later than its merge.
     The lane keys its rows `lane:v1:<owner/name>:<id>` (`workflow.LANE_PREFIX`); the name compares as the
     freeze keys it, lower case, and exactly: `owner/name` never matches `owner/name-two`."""
     prefix = f"lane:v1:{target.lower()}:"
     return connection.execute(
-        "SELECT 1 FROM state WHERE kind = 'checkpoint' AND id > ? AND substr(lower(key), 1, ?) = ? "
+        "SELECT 1 FROM state WHERE kind = 'checkpoint' AND substr(lower(key), 1, ?) = ? "
         "AND json_valid(body) AND json_extract(body, '$.item') = ? AND json_extract(body, '$.status') = 'merged' "
-        "LIMIT 1", (since, len(prefix), prefix, item)).fetchone() is not None
+        "GROUP BY key HAVING min(id) > ? LIMIT 1", (len(prefix), prefix, item, since)).fetchone() is not None
 
 
 #: A view key is a Documents root key and a file under it (`system/index.html`).

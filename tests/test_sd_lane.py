@@ -2098,6 +2098,28 @@ class Runner(Lane):
                          [("prepare", "1"), ("merge", "1"), ("prepare", "2"), ("merge", "2"),
                           ("prepare", "3"), ("merge", "3")])
 
+    def test_a_later_row_of_an_entry_merged_before_the_freeze_releases_nothing(self) -> None:
+        """Lane review of sd:13166. Item 1's first slice merged, then a freeze excepts 1 for its next slice. A later
+        row of the merged entry (its release, its post-merge) must not end the window: 2 stays pending."""
+        import sd_db
+        sd_lane.enqueue_entry(self.worktree("topic"), 1, "fix: one", self.body, self.environ, manual=True,
+                              claim="deliver")
+        sd_lane.run_lane(self.repo, self.environ, self.ship)
+        self.assertEqual([row["status"] for row in self.entries()], ["merged"])
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            sd_db.set_freeze(connection, self.store().repository, "2099-01-01T00:00:00Z", "next slice",
+                             now="2098-12-31T00:00:00Z", except_item=1)
+        finally:
+            connection.close()
+        sd_lane.update(self.store(), lambda rows: rows[0].update(release="done"))
+        sd_lane.enqueue_entry(self.worktree("second"), 2, "fix: two", self.body, self.environ, manual=True,
+                              claim="deliver")
+        calls = len(self.calls)
+        answer = sd_lane.run_lane(self.repo, self.environ, self.ship)
+        self.assertEqual((self.calls[calls:], [row["status"] for row in self.entries()]), ([], ["merged", "pending"]))
+        self.assertIn("except sd:1", answer["stopped"])
+
     def left_running(self, pid: int | None, step: str = "prepare") -> None:
         """Item 1 claimed by the runner `pid` and never finished, as a killed runner leaves it (sd:2821)."""
         if not self.entries():

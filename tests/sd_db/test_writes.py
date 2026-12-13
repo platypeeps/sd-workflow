@@ -334,6 +334,22 @@ class TheFreeze(WriteCase):
         self.assertEqual((freeze_window(self.connection, "example/pack", now=self.NOW) or {}).get("until"), "unknown",
                          "an exception that does not read freezes everything")
 
+    def test_a_rewritten_row_of_an_entry_merged_before_the_window_ends_nothing(self):
+        """Lane review of sd:13166. The lane writes a row per change, so an entry merged before the window gets
+        rows after it (post-merge, release); only an entry whose first merged row follows the window ends it."""
+        lane = "lane:v1:example/pack:{}"
+        record_state(self.connection, "checkpoint", key=lane.format("e0"), body={"item": 7, "status": "pending"})
+        record_state(self.connection, "checkpoint", key=lane.format("e0"), body={"item": 7, "status": "merged"})
+        set_freeze(self.connection, "example/pack", "2026-10-11T00:00:00Z", "next slice", now=self.NOW, except_item=7)
+        record_state(self.connection, "checkpoint", key=lane.format("e0"),
+                     body={"item": 7, "status": "merged", "post_merge": {"ran": "passed"}, "release": "done"})
+        self.assertIsNotNone(freeze_window(self.connection, "example/pack", now=self.NOW),
+                             "a later row of an entry merged before the window lifted it")
+        record_state(self.connection, "checkpoint", key=lane.format("e1"), body={"item": 7, "status": "pending"})
+        self.assertIsNotNone(freeze_window(self.connection, "example/pack", now=self.NOW))
+        record_state(self.connection, "checkpoint", key=lane.format("e1"), body={"item": 7, "status": "merged"})
+        self.assertIsNone(freeze_window(self.connection, "example/pack", now=self.NOW))
+
 
 class TheSnooze(WriteCase):
     """A row hidden until a time (sd:1896): a `snooze` state row per write,
