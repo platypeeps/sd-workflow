@@ -1657,7 +1657,6 @@ UNSHIELDED = {
     "test_sd_review_ship.py": 12,
     "test_sd_review_slots.py": 2,
     "test_sd_rules_for.py": 1,
-    "test_sd_ship.py": 7,
     "test_sd_ship_body.py": 1,
     "test_sd_ship_dispositions.py": 1,
     "test_sd_ship_lane.py": 2,

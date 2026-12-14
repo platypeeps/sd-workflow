@@ -517,13 +517,13 @@ def fixture_template() -> pathlib.Path:
         remote = FixtureRemote(directory / "fixture")
         remote.commit_on("topic", "change\n\nAuthored-with: human", files={"src.py": "value = 1\n", "Makefile": "check:\n\t@echo fixture-check-pass\n"})
         root = directory / "clone"
-        subprocess.run(["git", "clone", "-q", str(remote.path), str(root)], check=True)
+        subprocess.run(["git", "clone", "-q", str(remote.path), str(root)], check=True, env=clean_environment())
         _git(root, "checkout", "topic")
         _git(root, "config", "user.name", "Fixture")
         _git(root, "config", "user.email", "fixture@example.invalid")
         _git(root, "remote", "set-url", "origin", REMOTE_URL)
         operator = directory / "operator"
-        subprocess.run(["git", "clone", "-q", str(remote.path), str(operator)], check=True)
+        subprocess.run(["git", "clone", "-q", str(remote.path), str(operator)], check=True, env=clean_environment())
         _git(operator, "remote", "set-url", "origin", REMOTE_URL)
         _TEMPLATE = directory
     return _TEMPLATE
@@ -718,7 +718,12 @@ roles:
 
     def cli(self, command, *extra):
         return subprocess.run([sys.executable, str(ROOT / "bin/sd-ship"), command, "--item", str(self.item), "--json", *extra],
-                              cwd=self.root, env=self.environment, text=True, capture_output=True, timeout=CLI_TIMEOUT)
+                              cwd=self.root, env=clean_environment(**self.homes()), text=True, capture_output=True,
+                              timeout=CLI_TIMEOUT)
+
+    def homes(self) -> dict[str, str]:
+        """The fixture's `HOME` and config roots, which `clean_environment` would point elsewhere (sd:3133)."""
+        return {key: self.environment[key] for key in ("HOME", "XDG_CONFIG_HOME", "SYSTEM_TOOLS_CONFIG")}
 
     def test_the_in_process_gh_prints_what_the_shim_child_prints(self):
         """pack sd:13611. `shim_answer` stands in for the `SHIM` child, so both say the same for each call shape."""
@@ -4362,7 +4367,8 @@ roles:
         body.write_text(self.remote.pull(1).body)
         (self.root / "docs/work").mkdir(parents=True)
         linted = subprocess.run([sys.executable, str(ROOT / "bin/sd-docs-lint"), "--pr-body", str(body)],
-                                cwd=self.root, env=self.environment, text=True, capture_output=True, timeout=CLI_TIMEOUT)
+                                cwd=self.root, env=clean_environment(**self.homes()), text=True, capture_output=True,
+                                timeout=CLI_TIMEOUT)
         self.assertEqual(linted.returncode, 0, linted.stdout + linted.stderr)
         self.assertIn("sd-docs-lint: clean", linted.stdout)  # rule 5 is retired (sd:2999)
         result = self.merge()
@@ -5631,7 +5637,7 @@ roles:
         self.assertEqual([debt["item"] for debt in carrier["carried_closes"]], [held])
         message = _git(self.remote.path, "log", "-1", "--format=%B", "main")
         parsed = subprocess.run(["git", "interpret-trailers", "--parse"], input=message, capture_output=True,
-                                text=True, check=True).stdout
+                                text=True, check=True, env=clean_environment()).stdout
         self.assertIn(f"Closes: sd:{held}\n", parsed)
         self.assertNotIn("Authored-with:", parsed)
         self.assertEqual(ship.sd_lib.delivered(self.root, f"sd:{held}"), ship.sd_lib.YES)
@@ -5829,7 +5835,8 @@ roles:
         with patch("sd_db.workflow.change_status", side_effect=sqlite3.OperationalError("DB write unavailable")):
             result = self.merge()
         self.assertTrue(result["delivery_pending"])
-        missing = subprocess.run(["git", "cat-file", "-e", result["merge_commit"]], cwd=self.operator, capture_output=True)
+        missing = subprocess.run(["git", "cat-file", "-e", result["merge_commit"]], cwd=self.operator, capture_output=True,
+                                 env=clean_environment())
         self.assertNotEqual(missing.returncode, 0)
         self.assertEqual(self.connection.execute("SELECT status FROM item WHERE id=?", (self.item,)).fetchone()[0], "in_progress")
         fixed = self.operation("reconcile").reconcile()
@@ -6355,9 +6362,9 @@ roles:
             # rather than left to the caller's three string literals.
             (site / "sd_db").mkdir()
             (site / "sd_db/__init__.py").write_text("raise ImportError('the provisioned copy is broken')\n")
-        environment = {**self.environment, "PYTHONPATH": str(pack / "bin")}
         return subprocess.run([sys.executable, "-S", str(pack / "bin/sd-ship"), command, "--item", str(self.item), "--json", *extra],
-                              cwd=self.root, env=environment, text=True, capture_output=True, timeout=60)
+                              cwd=self.root, env=clean_environment(**self.homes(), PYTHONPATH=str(pack / "bin")),
+                              text=True, capture_output=True, timeout=60)
 
     def test_a_python3_without_the_library_ships_off_the_provisioned_copy(self):
         """The defect was every verb on every machine, not a verb on a rare one.
