@@ -8450,6 +8450,75 @@ roles:
         self.assertEqual(verified["subject"]["base"], reviewed, "a test-only fix re-read the whole branch")
         self.assertEqual(self.lead_record()["head"], head)
 
+    def assert_full_lead_review(self) -> None:
+        """sd:14158, round 2: the plain lead review read the whole branch, not a fix delta."""
+        full = self.lead_review()
+        self.assertEqual(full["subject"]["base"], _git(self.root, "merge-base", "HEAD", "origin/main"))
+        self.assertIsNone(full["verification_report_digest"], "the lead narrowed to a fix verification")
+
+    def test_a_lead_pass_resting_on_a_rebuttal_gets_the_full_review(self):
+        """Round 2 (a): the clean pass rests on a rebuttal that judged its head alone."""
+        from sd_db.writes import record_state
+        self.tiered_branch({"src.py": "value = 2\n"})
+        reviewed = _git(self.root, "rev-parse", "HEAD")
+        raw = {"path": "src.py", "line": 1, "severity": "high", "family": "correctness",
+               "instances": ["src.py:1"], "summary": "fixture finding", "disposition": "blocking"}
+        record_state(self.connection, "checkpoint", key="ship-adjudication:fixture", body={
+            "decision": "accepted", "proposal": {"schema_version": 1, "bindings": {
+                "repository": "fixture/repo", "branch": "tiered", "head": reviewed}, "findings": [{
+                    "index": 1, "finding_digest": ship.sd_ship_dispositions.digest(raw), "raw_finding": raw,
+                    "response_disposition": "rebutted", "reason": "a reason", "test": []}]}})
+        self.assertEqual(self.lead_review()["status"], "clean")
+        self.assertEqual(self.lead_record().get("rebuttals"), 1)
+        self.commit_files({"tests/test_src.py": "def test_value():\n    pass\n"})
+        self.assert_full_lead_review()
+
+    def test_a_build_s_settled_lead_pass_gets_the_full_review(self):
+        """Round 2 (a): `build_run_review.lead_pass` marks a pass settled on rulings `head_only`."""
+        self.lead_reviewed_branch()
+        self.rewrite_lead_record(head_only=True, settled_by="build run fixture")
+        self.commit_files({"tests/test_src.py": "def test_value():\n    pass\n"})
+        self.assert_full_lead_review()
+
+    def test_a_ruled_lead_blocker_gets_the_full_review(self):
+        """Round 2 (a): an adjudication of the lead's blocking pass is a ruling the delta does not re-check."""
+        from sd_db.writes import record_state
+        _calls, reviewed = self.blocked_lead_branch()
+        record_state(self.connection, "checkpoint", key="ship-adjudication:lead:fixture", body={
+            "decision": "accepted", "proposal": {"bindings": {
+                "repository": "fixture/repo", "branch": "tiered", "head": reviewed, "source": "lead-review"},
+                "findings": []}})
+        self.commit_files({"src.py": "value = 3\n"})
+        self.assert_full_lead_review()
+
+    def test_an_early_record_newer_than_the_lead_pass_gets_the_full_review(self):
+        """Round 2 (b): the lane's early review of the landing, recorded after the lead pass, may block it."""
+        from sd_db.writes import record_state
+        self.lead_reviewed_branch()
+        record_state(self.connection, "checkpoint", key=self.LEAD_KEY + ":early", body={
+            "status": "blocking", "findings": [{"disposition": "blocking", "summary": "caller breaks"}]})
+        self.commit_files({"tests/test_src.py": "def test_value():\n    pass\n"})
+        self.assert_full_lead_review()
+
+    def test_a_lane_review_after_the_lead_pass_gets_the_full_review(self):
+        """Round 2 (b): the lane reviewed a later head itself; its blockers are no lead finding."""
+        calls, _reviewed = self.blocked_lead_branch()
+        self.commit_files({"src.py": "value = 3\n"})
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.prepare()
+        self.assertTrue(calls.exists(), "the lane did not review the head itself")
+        self.commit_files({"tests/test_src.py": "def test_value():\n    pass\n"})
+        self.assert_full_lead_review()
+
+    def test_a_clean_merge_of_main_after_the_lead_pass_gets_the_full_review(self):
+        """Round 2 (c): main's new callers sit outside the fix delta, so a merge of main reads in full."""
+        self.blocked_lead_branch()
+        self.remote.commit_on("main", "caller\n\nAuthored-with: human", files={"far/caller.py": "import src\n"})
+        _git(self.root, "fetch", "-q", "origin")
+        self.commit_files({"src.py": "value = 3\n"})
+        _git(self.root, "merge", "-q", "--no-ff", "-m", "Merge origin/main\n\nAuthored-with: human", "origin/main")
+        self.assert_full_lead_review()
+
     def test_a_conflicted_merge_of_main_after_the_lead_pass_gets_the_full_review(self):
         """sd:14158: a merge of main whose resolution edits the branch's file is no fix verification."""
         self.remote.commit_on("main", "shared\n\nAuthored-with: human", files={"src.py": "value = 1\n"})

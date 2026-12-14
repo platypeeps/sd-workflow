@@ -186,7 +186,8 @@ This evidence does not authorize replacing a ship receipt with a claimed reviewe
 A plain `--scope branch` review after fix commits runs that fix verification itself.
 It verifies from the branch's last recorded lead pass when each file changed since is a file its blockers name, or a test.
 It runs no gate, and it records a pass of the new head that lane prepare reuses.
-Any other file, a merge of main that changed the branch's files, a moved review binding, or no lead pass gets the full review.
+Any other file, any merge of main since, a moved review binding, or no lead pass gets the full review.
+So does a lead pass that rests on a ruling, a rebuttal or a held repeat, and one the lane's early review or its own review came after.
 Its stderr names the files it verifies, or why the review stays full.
 
 ## Never

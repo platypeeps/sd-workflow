@@ -3450,27 +3450,30 @@ def lead_branch_review(args: argparse.Namespace) -> bool:
         "gate_check", "challenge", "precheck_only", "remote_ci", *UNRECORDED_OPTIONS) if name not in chosen)
 
 
-def changed_since(root: pathlib.Path, reviewed: str, head: str, default: str, fork: str) -> list[str] | str:
-    """The branch's own files changed since `reviewed`, past a clean merge of `default` too (`fix_delta`), else why not."""
-    if sd_lib.git_output(["merge-base", head, default], root) == fork:
-        return [path for path in (sd_lib.git_output(["diff", "--name-only", "-z", "--no-renames", reviewed, head], root) or "").split("\0") if path]
-    delta = sd_review_material.fix_delta(root, reviewed, head, default)
-    return delta["paths"] if delta else f"a merge of {default} since {reviewed[:12]} changed the branch's files"
+def plain_lead_pass(record: dict, since: str) -> str:
+    """Why `record` is no pass a fix delta may verify from, or "" (sd:14158): it rests on a ruling, a rebuttal or a held
+    repeat, which judged its head alone, or the lane recorded for the branch since (`sd_lib.lane_since`)."""
+    if record.get("status") not in ("clean", "advisory", "blocking") or not isinstance(record.get("head"), str):
+        return "no earlier lead pass to verify a fix against"
+    if record.get("head_only") or record.get("rebuttals") != 0 or record["status"] != "blocking" and record.get("held") != []:
+        return "the lead pass rests on a ruling, a rebuttal or a held repeat, which judged its head alone"
+    return since
 
 
-def lead_fix_scope(root: pathlib.Path, record: dict, head: str) -> list[str] | str:
+def lead_fix_scope(root: pathlib.Path, record: dict, head: str, since: str) -> list[str] | str:
     """The files changed since `record`'s head when a fix verification may read them alone, else why not (sd:14158)."""
     reviewed, default = record.get("head"), _default_base(root)
-    if record.get("status") not in ("clean", "advisory", "blocking") or not isinstance(reviewed, str) or reviewed == head:
-        return "no earlier lead pass to verify a fix against"
+    if why := plain_lead_pass(record, since) or ("the lead pass is of this head" if reviewed == head else ""):
+        return why
     if not sd_lib.same_review_binding(record.get("binding"), sd_lib.lead_review_binding(root)):
         return "the review tools or policy changed since the lead pass"
     if sd_lib.git_output(["merge-base", "--is-ancestor", reviewed, head], root) is None:
         return f"the lead pass of {reviewed[:12]} is no ancestor of HEAD"
+    if sd_lib.git_output(["rev-list", "--merges", "--count", f"{reviewed}..{head}"], root) != "0":
+        return f"a merge since {reviewed[:12]} may bring in callers the fix delta does not show"
     if not (old := sd_lib.git_output(["merge-base", reviewed, default], root)) or record.get("base") != old:
         return f"the lead pass of {reviewed[:12]} did not review from its fork from {default}"
-    if isinstance(paths := changed_since(root, reviewed, head, default, old), str):
-        return paths
+    paths = [path for path in (sd_lib.git_output(["diff", "--name-only", "-z", "--no-renames", reviewed, head], root) or "").split("\0") if path]
     places = set(sd_lib.blocking_places(record.get("findings") or []))
     outside = [path for path in paths if path not in places and not sd_lib.is_test_file(path)]
     return (f"{outside[0]} is outside the findings' files and tests" if outside else paths) or f"nothing changed since {reviewed[:12]}"
@@ -3482,8 +3485,8 @@ def lead_fix_verification(root: pathlib.Path, args: argparse.Namespace, env: Map
     if not lead_branch_review(args):
         return
     try:
-        record, head = sd_lib.lead_record(root, args.database, env.get("HOME"))
-        scope = lead_fix_scope(root, record, head) if record else ""  # a first review says nothing
+        record, head, since = sd_lib.lead_record(root, args.database, env.get("HOME"))
+        scope = lead_fix_scope(root, record, head, since) if record else ""  # a first review says nothing
     except Exception as error:  # unknown, so the full review runs
         scope = f"the lead record did not read ({type(error).__name__}: {error})"
     if isinstance(scope, str) or record is None:
