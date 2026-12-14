@@ -1455,13 +1455,14 @@ def listed_models(answer: Any) -> set[str] | None:
 
     OpenAI's shape is `data[].id`; llama.cpp also lists `models[].name` and `models[].model`.
     """
-    if not isinstance(answer, dict) or not isinstance(answer.get("data"), list):
+    data = answer.get("data") if isinstance(answer, dict) else None
+    if not isinstance(data, list):
         return None
-    names = {row.get("id") for row in answer["data"] if isinstance(row, dict)}
-    extra = answer.get("models") if isinstance(answer.get("models"), list) else []
-    names |= {row.get(key) for row in extra if isinstance(row, dict) for key in ("name", "model")}
-    names = {name for name in names if isinstance(name, str) and name}
-    return names if names or not answer["data"] else None
+    extra = answer.get("models")
+    rows = [*((row, "id") for row in data), *((row, key) for row in (extra if isinstance(extra, list) else [])
+                                               for key in ("name", "model"))]
+    names = {value for row, key in rows if isinstance(row, dict) and isinstance(value := row.get(key), str) and value}
+    return names if names or not data else None
 
 
 @functools.lru_cache(maxsize=64)
