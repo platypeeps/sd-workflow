@@ -1605,6 +1605,49 @@ class CircuitBreaker(Lane):
             sd_lane.set_hold(self.repo, self.item, self.environ, held=False)
         self.assertIn("is not held", str(again.exception))
 
+    def test_a_move_of_a_tripped_entry_is_refused_and_moves_nothing(self) -> None:
+        """`lane move` reorders pending entries; a tripped one has no place in that order until released."""
+        self.fail_rounds(5, by_retry=True)
+        sd_lane.retry(self.repo, self.item, self.environ)
+        before = [(row["id"], row.get("position")) for row in self.entries()]
+        with self.assertRaises(sd_lane.LaneError) as caught:
+            sd_lane.move(self.repo, self.item, "top", self.environ)
+        self.assertIn("no pending entry", str(caught.exception))
+        self.assertEqual([(row["id"], row.get("position")) for row in self.entries()], before)
+
+    def test_a_branch_stacked_on_a_tripped_entry_is_refused_naming_the_release(self) -> None:
+        """A tripped entry's head is still open: a branch stacked on it would land its commits past the
+        breaker. The refusal names the release it waits on."""
+        git(self.feature, "commit", "-q", "--allow-empty", "-m", "fix: base")
+        self.fail_rounds(5, by_retry=False)
+        sd_lane.enqueue_entry(self.feature, self.item, "fix: one", self.body, self.environ, claim="deliver")
+        stacked = self.tmp / "stacked"
+        git(self.repo, "worktree", "add", "-q", "-b", "stacked", str(stacked), "feature")
+        git(stacked, "commit", "-q", "--allow-empty", "-m", "fix: on top")
+        with self.assertRaises(sd_lane.LaneError) as caught:
+            sd_lane.enqueue_entry(stacked, 99, "fix: on top", self.body, self.environ, claim="deliver")
+        self.assertEqual(caught.exception.code, sd_lane.STACKED)
+        self.assertIn(f"sd-ship lane release {self.item}", str(caught.exception))
+        self.assertNotIn(99, [row["item"] for row in self.entries()])
+
+    def test_an_entry_held_in_the_earlier_encoding_reads_as_a_held_pending_entry(self) -> None:
+        """Older state: a trip the branch's earlier rounds wrote was pending, held, with `breaker`. It reaches no
+        lane host (it never merged), and it still reads safely: not tripped, not runnable, and a release runs
+        it as any held entry."""
+        self.fail_rounds(5, by_retry=True)
+        sd_lane.retry(self.repo, self.item, self.environ)
+
+        def old_encoding(entries: list[dict]) -> None:
+            row = entries[-1]
+            row.update(status="pending", held=True, held_at=row.pop("tripped_at"))
+        sd_lane.update(self.store(), old_encoding)
+        entry = self.entries()[-1]
+        self.assertEqual((sd_lane.breaker_holds(entry), sd_lane.runnable(entry)), (None, False))
+        del self.answers[(self.item, "prepare")]
+        sd_lane.set_hold(self.repo, self.item, self.environ, held=False)
+        sd_lane.run_lane(self.repo, self.environ, self.ship)
+        self.assertEqual(self.entries()[-1]["status"], "prepared")
+
     def test_a_cancel_takes_the_tripped_entry_and_keeps_its_history(self) -> None:
         """`lane cancel` frees a tripped entry's branch for a split: it cancels that entry, and an older
         entry of the item stays as it was."""

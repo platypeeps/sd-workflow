@@ -1071,9 +1071,7 @@ def _moved_on(connection, read: dict) -> str:
         if entry["status"] == "merged":
             said = f"{moved} merged it"
         else:
-            step = ("it lands or fails there" if entry["status"] in reads.LANE_LIVE
-                    else "release or cancel it in the lane" if reads.breaker_hold(entry)  # pack sd:13602
-                    else "Retry that entry in the lane")
+            step = "it lands or fails there" if entry["status"] in reads.LANE_LIVE else "Retry that entry in the lane"
             said = f"{moved} is {entry['status']} and holds its work; {step}"
         rest = [member["item"] for member in _send_back_candidates(connection, read)
                 if member["item"] != lead and not held_elsewhere(connection, member["item"], read["branch"])]

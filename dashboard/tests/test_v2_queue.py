@@ -2204,6 +2204,21 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
         # Every row has its type in words: no row is told by its colour alone.
         self.assertEqual(len(re.findall(r'<tr class="child"', out["R"]["html"])) + 1, len(found))
 
+    def test_a_tripped_row_offers_release_names_the_hold_and_moves_nothing(self):
+        """Lane review of pack sd:13602: a tripped entry is a held next row whose Release makes it pending once;
+        `lane move` refuses it, so its up, down and top buttons are off, and its line names the breaker's hold."""
+        reason = "held by the lane circuit breaker at round 6 (from round 6): split the item"
+        self.list(self.entries() + [{"item": 21, "title": "Tripped", "status": "tripped", "expected_head": "d" * 40,
+                                     "breaker": {"round": 6, "held": reason}}])
+        out = self.run_view("open('system'); R.html = ELS.queue.html;", search="?show=suggested,ended")
+        group = out["R"]["html"].split('aria-label="Order of sd:21"')[1].split("</div>")[0]
+        buttons = dict(re.findall(r'data-act="(\w+)"[^>]*?( disabled)?>', group))
+        self.assertEqual({act: bool(off) for act, off in buttons.items()},
+                         {"up": True, "down": True, "top": True, "release": False, "cancel": False})
+        line = out["R"]["html"].split('aria-label="Order of sd:21"')[0].rsplit("<tr", 1)[1]
+        self.assertIn(reason, line)
+        self.assertNotIn("skipped until released", line)
+
     @staticmethod
     def repo_detail(html, key):
         """The detail cell of repo `key`'s parent row: its extra classes, its other attributes and its contents."""
