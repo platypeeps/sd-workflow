@@ -2641,6 +2641,25 @@ roles:
         with patch.object(ship.time, "sleep"):
             self.assertEqual(self.merge()["phase"], "merged")
 
+    def test_an_in_order_copilot_review_under_an_alias_asks_nothing_more(self):
+        """sd:13575. A bot_order naming Copilot by one login reads its in-turn review posted under another
+        login as given: a prepare records it and makes no second request, and the merge goes on."""
+        set_declaration(self.connection, str(self.operator), "policy",
+                        {"review": {"bot_order": ["linter[bot]", "copilot-pull-request-reviewer[bot]"]}})
+        self.prepare("--copilot-review", "request")
+        self.assertEqual(len(self.double.copilot_requests), 1)
+        head = _git(self.root, "rev-parse", "HEAD")
+        review = {"state": "COMMENTED", "body": "", "commit_id": head}
+        self.double.review_payload["reviews"] = [
+            {**review, "user": {"login": "linter[bot]", "type": "Bot"}, "submitted_at": "2026-09-19T20:00:00Z"},
+            {**review, "user": {"login": "Copilot", "type": "Bot"}, "submitted_at": "2026-09-19T20:01:00Z"}]
+        self.double.copilot_pending.clear()
+        again = self.prepare("--copilot-review", "request")
+        self.assertEqual(again["copilot_review"]["decision"], "already_recorded")
+        self.assertEqual(len(self.double.copilot_requests), 1)
+        with patch.object(ship.time, "sleep"):
+            self.assertEqual(self.merge()["phase"], "merged")
+
     def test_an_out_of_turn_bot_with_a_review_requested_waits(self):
         """sd:12420 review. A bot that reviewed out of turn and is a requested reviewer of the pull has its
         replacement asked for: the hold waits, retryable. One GitHub names no request for, or a pull of an
