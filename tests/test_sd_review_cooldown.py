@@ -10,6 +10,7 @@ from unittest import mock
 
 from tests.test_sd_review import FakeRunner, sd_review
 from tests.test_sd_review_fallbacks import ReviewRunFixture
+from tests.test_sd_review_parallel import THREE_READERS, ParallelFixture, review_session
 
 UNTIL = "2099-01-01T00:00:00+00:00"
 
@@ -67,6 +68,53 @@ class CooldownKeepsTheDepthTests(ReviewRunFixture):
         self.assertEqual((result["requested_reviews"], result["completed_reviews"]), (2, 2))
         self.assertEqual(sorted(row["backend"] for row in result["outcomes"]), ["codex", "second"])
         self.assertEqual(result["providers"], ["second", "codex"])
+
+
+class OneRankingForOrderAndDepth(ParallelFixture):
+    """Review round 2: the order and the depth read one ranking. A ready reader, cooling or not, is ahead of every
+    unready one: ready, ready and cooling, unready, unready and cooling. So the plan, the fallbacks and the slots
+    never take an unready reader while a ready cooling one waits."""
+
+    CONSENT = "codex@codex, second@second, third@third, fourth@fourth"
+
+    def chain(self) -> pathlib.Path:
+        """codex: unready and cooling; second: unready; third: ready and cooling; fourth: ready."""
+        root = self.prepare(THREE_READERS, self.CONSENT)
+        for name in ("codex", "second"):
+            (self.tool_bin / name).unlink()  # not installed: executable_missing
+        return root
+
+    def cooled(self, root: pathlib.Path, runner: FakeRunner, **options):
+        with mock.patch.object(sd_review, "provider_cooling", return_value={"codex": UNTIL, "third": UNTIL}):
+            return self.review(root, runner, **options)
+
+    def started(self, runner: FakeRunner) -> list[str]:
+        """The readers a review session started for, in order; the gate's own process is not one."""
+        return [call["argv"][0] for call in runner.calls
+                if review_session(call["argv"]) and call["argv"][0] in ("codex", "second", "third", "fourth")]
+
+    def test_the_plan_takes_the_ready_cooling_reader_before_an_unready_one(self) -> None:
+        root = self.chain()
+        for mode in ("explain", "dry_run"):
+            with self.subTest(mode=mode):
+                planned = self.cooled(root, FakeRunner(), **{mode: True})
+                self.assertEqual((planned["requested_reviews"], planned["providers"]), (2, ["fourth", "third"]))
+                self.assertEqual(planned["fallback_candidates"], ["second", "codex"])
+                self.assertEqual([row["name"] for row in planned["timing"]["candidates"]],
+                                 ["fourth", "third", "second", "codex"])
+
+    def test_the_slots_read_both_ready_readers_and_start_no_unready_one(self) -> None:
+        runner = FakeRunner()
+        result = self.cooled(self.chain(), runner)
+        self.assertEqual(sorted(result["reviewed_by"]), ["fourth", "third"])
+        self.assertEqual(sorted(self.started(runner)), ["fourth", "third"])
+
+    def test_at_one_reader_a_failed_ready_one_falls_to_the_cooling_ready_one(self) -> None:
+        self.one_reader_per_tier(1)
+        runner = FakeRunner({"fourth": sd_review.Completed(1, "", "failed")})
+        result = self.cooled(self.chain(), runner)
+        self.assertEqual((result["providers"], result["reviewed_by"]), (["fourth"], ["third"]))
+        self.assertEqual(self.started(runner), ["fourth", "third"])
 
 
 class CooldownReadTests(ReviewRunFixture):
