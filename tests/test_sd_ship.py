@@ -2891,6 +2891,32 @@ roles:
         self.assertNotIn("merge_method", policy)
         self.assertIn("no merge method declared", err.getvalue())
 
+    def test_keep_head_remote_ci_needs_the_base(self):
+        """Round 3: a remote CI's skipped gate vouched for a replay it never ran; it builds the pushed head
+        alone. Under a remote CI a kept head must contain the base; one that does prepares."""
+        self.keep_head()
+        review = sys.modules["sd_ship_review"]
+        with patch.object(review.sd_lib, "remote_ci", lambda *a, **k: "jenkins"), \
+                contextlib.redirect_stderr(io.StringIO()):
+            self.kept_branch(landing=False)
+            onto = self.behind_base({"main.py": "x = 1\n"})
+            self.landing_commit(onto, 2)
+            refused = self.refused_code(self.delivering)
+            self.assertEqual(refused.workflow["blocker"]["code"], "keep_head_base_moved")
+            self.assertIn("sd task edit", refused.workflow["next_action"])
+            self.assertIsNone(self.kept_receipt().get("keep_head"))
+
+    def test_keep_head_remote_ci_prepares_a_head_holding_the_base(self):
+        """Round 3, the control: under a remote CI a kept head that contains the base prepares."""
+        self.keep_head()
+        review = sys.modules["sd_ship_review"]
+        with patch.object(review.sd_lib, "remote_ci", lambda *a, **k: "jenkins"), \
+                contextlib.redirect_stderr(io.StringIO()):
+            self.kept_branch()
+            head = _git(self.root, "rev-parse", "HEAD")
+            self.assertEqual(self.delivering()["phase"], "ready_to_send")
+        self.assert_kept(head)
+
     def kept_and_merged(self, *, before_put=None) -> dict:
         """Prepare under keep-head and merge; `before_put` runs just before GitHub's merge."""
         self.keep_head()

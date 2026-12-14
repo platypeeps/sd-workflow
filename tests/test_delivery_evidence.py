@@ -263,6 +263,17 @@ class DeliveryReasonTests(unittest.TestCase):
         with self.assertRaisesRegex(sd_work.WorkRefusal, "by first parents"):
             sd_work._delivery_reason(self.row, side)
 
+    def test_a_tip_held_at_merge_delivers_nothing(self) -> None:
+        """Round 3 of sd:13039: `--delivered-by` scanned the trailer block alone, so a carried `Closes:` on a
+        tip held at merge, its `Reviewed-base:` not its parent, was recorded; `sd_lib._closes` refuses it."""
+        reviewed = self.git("rev-parse", "HEAD~1") if self.git("rev-list", "--count", "HEAD") != "1" else "0" * 40
+        (self.root / "file.txt").write_text("held\n", encoding="utf-8")
+        self.git("commit", "-q", "-a", "-m", "chore: land\n\nCloses: sd:7\n"
+                 f"Reviewed-base: {reviewed}\n")
+        commit = self.git("rev-parse", "HEAD")
+        with self.assertRaisesRegex(sd_work.WorkRefusal, "held at merge"):
+            sd_work._delivery_reason(self.row, commit)
+
     def test_a_demoted_delivers_trailer_is_named_as_demoted(self) -> None:
         """Not "no trailer". The author wrote one; git will not read it back.
 

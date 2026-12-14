@@ -144,6 +144,8 @@ class KeepHeadSteps(ShipState):
         The review's gate or the tier's already checked the replay (`gate_target`); only a prepare whose
         review ran no gate there runs it here."""
         check = self.replay_gated(kept["head"], kept["replay"]) or self.own_gate(kept["head"])
+        if check.get("skipped"):
+            self.refuse_unreplayed(kept)
         passed = check.get("status") == "pass" or bool(check.get("skipped"))
         if passed:
             # Written only now: a prepare that fails before here leaves the published head's receipt.
@@ -156,6 +158,17 @@ class KeepHeadSteps(ShipState):
                           f"({kept['replay_tree'][:12]}): {check.get('summary') or check.get('detail') or 'fail'}",
                           code=gate_code(check), boundary="ci", state="retryable_failure",
                           next_action="Fix the failing check in a new commit, then prepare again.")
+
+    def refuse_unreplayed(self, kept: dict) -> None:
+        """A remote CI's skipped gate never vouches for a replay: it builds the pushed head alone. Refuse a
+        head that lacks the base, so the head it built is the tree that lands; merge holds that base
+        (`keep_head_base`)."""
+        if is_ancestor(self.root, kept["onto"], kept["head"]):
+            return
+        raise Refusal(f"{self.branch} lacks origin/<base> {kept['onto'][:12]}, and this repository's CI is "
+                      "remote: it builds only the pushed head, never the replay that would land",
+                      code="keep_head_base_moved", boundary="ci", state="operator_decision",
+                      next_action=self.fresh_branch_action())
 
     def remote_tip(self) -> str:
         """The remote branch's tip, fetched when this clone lacks it; "" when the branch is not published.

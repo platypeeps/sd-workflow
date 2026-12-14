@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import functools
 import getpass
 import json
 import os
@@ -730,12 +731,24 @@ def _delivery_reason(row: Any, commit: str, checkout: str | None = None,
             f"{commit} states {demoted[0]!r} outside the trailer block git reads, so "
             "nothing can see it; re-record it contiguously with the other trailers")
     block = sd_lib.trailer_block(message).splitlines()
-    if not any(line.partition(":")[0] in names and line.partition(":")[2].strip() == wanted
-               for line in block):
+    if not _carries(root, commit, message, wanted, trailer, block):
         raise WorkRefusal(f"{commit} carries no `{trailer}: {wanted}` trailer"
                           f"{_repair(row['id'], commit, block, trailer)}")
     reason = DELIVERY_REASON.format(commit=commit, ref=ref)
     return f"{reason} in {elsewhere}" if elsewhere else reason
+
+
+def _carries(root: pathlib.Path, commit: str, message: str, wanted: str, trailer: str, block: list[str]) -> bool:
+    """Whether `commit` carries `trailer` for `wanted`. `Delivers:` and `Closes:` are read by `sd_lib._closes`,
+    the reader `_closed_by` uses with the commit's parents: a tip held at merge, its base advanced, refuses."""
+    if trailer != "Delivers":
+        return any(line.partition(":")[0] == trailer and line.partition(":")[2].strip() == wanted for line in block)
+    parents = sd_lib.git_output(["show", "-s", "--format=%P", commit], root) or ""
+    ancestor = functools.partial(sd_lib._ancestor, root, commit)
+    if sd_lib.held_at_merge(message, parents, ancestor):
+        raise WorkRefusal(f"{commit} was held at merge: it landed on a base other than its `Reviewed-base:`, so "
+                          "it delivers nothing; a later commit on the verified tree delivers the item")
+    return sd_lib._closes(message, wanted, parents, ancestor)
 
 
 def _repair(item: int, commit: str, block: list[str], trailer: str) -> str:
