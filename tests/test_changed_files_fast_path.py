@@ -526,6 +526,58 @@ class TheLibrarySelection(TreeCase):
         self.assertIn("tests.test_runs_path", selection)
         self.assertIn("tests.test_runs_quoted", selection)
 
+    #: Each way a test here runs `bin/sd` without writing its path (lane
+    #: review round 2 of build/sd-13588-speed): a bin folder held in a name,
+    #: one taken from another module, and a loop over a tuple of tools.
+    DISPATCHER_RUNS = {
+        "test_bin_name": 'BIN = ROOT / "bin"\nARGV = [str(BIN / "sd"), "repo", "detect"]\n',
+        "test_bin_attribute": "ARGV = [str(pathlib.Path(review._BIN) / 'sd'), 'gate', 'check']\n",
+        "test_bin_tools": 'BIN = ROOT / "bin"\nTOOLS = ("sd-alpha", "sd")\nARGV = [[BIN / t] for t in TOOLS]\n',
+    }
+
+    def test_a_test_running_the_dispatcher_by_any_spelling_is_selected(self) -> None:
+        """`tests/test_sd_repo_detect.py` runs `BIN / "sd"` and
+        `tests/test_sd_review_gate_check.py` `Path(sd_review._BIN) / "sd"`:
+        neither writes `bin/sd`, and a change `bin/sd` imports skipped both."""
+        (self.root / "bin/sd").write_text("import sd_beta\n")
+        (self.root / "tests/test_state_dir.py").write_text(
+            'HUB = HOME / ".config" / "sd" / "hub.json"\n' + FIXTURE_TEST)
+        for name, text in self.DISPATCHER_RUNS.items():
+            (self.root / "tests" / f"{name}.py").write_text(text + FIXTURE_TEST)
+
+        selection = self.select("bin/sd_beta.py") or []
+        for name in self.DISPATCHER_RUNS:
+            with self.subTest(name=name):
+                self.assertIn(f"tests.{name}", selection)
+        self.assertNotIn("tests.test_state_dir", selection)
+        self.assertNotIn("tests.test_bin_name", self.select("dashboard/collect.py") or [])
+
+    def test_a_test_running_the_dispatcher_through_a_helper_is_selected(self) -> None:
+        """`tests/sd_db/support.py` holds `sd_db_argv`, which runs `bin/sd
+        db`: `tests/sd_db/test_fence.py` calls it and names no path."""
+        (self.root / "bin/sd").write_text("import sd_beta\n")
+        (self.root / "tests/runner_support.py").write_text(
+            'SD = PACK / "bin" / "sd"\n\ndef sd_argv(*args):\n    return [str(SD), *args]\n\n'
+            'def unrelated():\n    return 1\n')
+        (self.root / "tests/test_helper_runs.py").write_text(
+            "from tests.runner_support import sd_argv\nARGV = sd_argv('db', 'status')\n" + FIXTURE_TEST)
+        (self.root / "tests/test_helper_other.py").write_text(
+            "from tests.runner_support import unrelated\n" + FIXTURE_TEST)
+
+        selection = self.select("bin/sd_beta.py") or []
+        self.assertIn("tests.test_helper_runs", selection)
+        self.assertNotIn("tests.test_helper_other", selection)
+
+    def test_a_test_running_every_command_it_finds_is_selected(self) -> None:
+        """`tests/test_lane_chdir.py` runs each command it lists from `bin/`:
+        a change one command imports reaches it, though it names none."""
+        (self.root / "tests/test_every_command.py").write_text(
+            "import subprocess\nBIN = ROOT / 'bin'\n"
+            "RUNS = [subprocess.run([path, '--help']) for path in BIN.iterdir()]\n" + FIXTURE_TEST)
+
+        self.assertIn("tests.test_every_command", self.select("bin/sd_beta.py") or [])
+        self.assertNotIn("tests.test_every_command", self.select("dashboard/collect.py") or [])
+
     def test_a_package_file_selects_by_the_package_name(self) -> None:
         """`__main__` is in every `if __name__ == "__main__"`: as a name,
         `dashboard/sd_dashboard/v2/__main__.py` selected 325 of 428 modules."""
@@ -579,6 +631,17 @@ class TheSelectorHere(unittest.TestCase):
             REPO_ROOT, ["dashboard/sd_dashboard/today_mail.py"])
         self.assertIsNone(selection, reason)
         self.assertRegex(reason, r"^the change selects \d+ of \d+ modules, so it is shared$")
+
+    def test_a_dispatcher_change_selects_the_tests_that_run_the_dispatcher(self) -> None:
+        """Lane review of build/sd-13588-speed: `bin/sd` imports `sd_main`,
+        which imports `sd_main_gate`; these tests run `bin/sd` by a path
+        no name of either module is in, and a change to one skipped them."""
+        callers = {"tests.test_sd_repo_detect", "tests.test_sd_review_gate_check", "tests.test_lane_chdir",
+                   "tests.sd_db.test_fence", "tests.test_entrypoint_imports"}
+        for path in ("lib/sd_pack/sd_main.py", "lib/sd_pack/sd_main_gate.py"):
+            with self.subTest(path=path):
+                selection, reason = load_selector().select(REPO_ROOT, [path])
+                self.assertLessEqual(callers, set(selection or callers), reason)
 
     def test_the_command_line_prints_full_or_module_names(self) -> None:
         load_selector()

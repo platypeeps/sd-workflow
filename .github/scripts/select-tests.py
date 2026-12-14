@@ -71,9 +71,13 @@ follow what it cannot read.
 No import reaches a hyphenated `bin/` tool: `import sd-pr-state` is not
 something Python can say, and such a tool is loaded by a `SourceFileLoader`
 from a name held in a string. So a hyphenated tool is selected by the tests
-that write its name and by nothing else. A test that reaches a file without
-naming it -- a walk of a whole directory, a script reached through another
-script, a name the package re-exports used by a source rather than a test,
+that write its name. A change that reaches a `bin/` command also selects
+the tests that run it without its name: one that lists `bin/` or every
+tracked file and runs what it finds, and, for `bin/sd`, one that builds
+its path from a bin folder and `"sd"` or calls a test helper that does
+(lane review of build/sd-13588-speed). A test that reaches a file without
+naming it -- a walk of a whole directory it only reads, a command a source
+runs as a child, a name the package re-exports used by a source rather than a test,
 an `import_module` whose name holds no literal -- is not selected unless it
 is in the always-run set. That is the price of a fast path, and it is why
 the nightly full run exists (sd:11313), and why CI never runs this.
@@ -569,6 +573,112 @@ def full_reason(root: pathlib.Path, rel: str | None, raw: str) -> str | None:
 TOKEN_RUN = re.compile(r"[\w-]+")
 
 
+#: The dispatcher, which tests run by many spellings that hold no path.
+DISPATCHER = "bin/sd"
+
+#: `sd` as a whole string, the last part of a path a test builds to run the
+#: dispatcher: `BIN / "sd"`, `Path(review._BIN) / 'sd'`, `("sd-ship", "sd")`.
+SD_STRING = re.compile(r"""(['"])sd\1""")
+
+#: A bin folder: `BIN`, `_BIN`, `bin_dir`, `"bin"`, `ROOT / "bin"`. Not `binary`.
+BIN_WORD = re.compile(r"(?<![A-Za-z0-9])bin(?![A-Za-z0-9])", re.IGNORECASE)
+
+#: A listing of a bin folder on one line (`BIN.iterdir()`, `(ROOT /
+#: "bin").glob("*")`), or of every tracked file, which a test may run: one
+#: that lists and runs runs every command it finds (`tests/test_lane_chdir.py`,
+#: `tests/test_entrypoint_imports.py`).
+BIN_LISTING = re.compile(
+    r"^[^\n]*(?:(?<![A-Za-z0-9])bin(?![A-Za-z0-9])[^\n]*\b(?:iterdir|r?glob|listdir|scandir)\("
+    r"|\b(?:iterdir|r?glob|listdir|scandir)\([^\n]*(?<![A-Za-z0-9])bin(?![A-Za-z0-9]))",
+    re.MULTILINE | re.IGNORECASE)
+TRACKED_LISTING = re.compile(r"\bls-files\b")
+#: A way to run a listed file: a child process, or a load by path.
+EXECUTION = re.compile(r"\bsubprocess\b|\bos\.exec")
+LOAD_BY_PATH = re.compile(r"\bSourceFileLoader\b|\brunpy\b|\bspec_from_file_location\b")
+
+
+def runs_listed_commands(text: str) -> bool:
+    """Whether a test lists `bin/`, or every tracked file, and runs or loads what it lists."""
+
+    loads = bool(LOAD_BY_PATH.search(text))
+    return bool((BIN_LISTING.search(text) and (loads or EXECUTION.search(text)))
+                or (TRACKED_LISTING.search(text) and loads))
+
+
+def is_script(rel: str) -> bool:
+    """A command in `bin/`: a file there with no `.py` suffix."""
+
+    return rel.startswith("bin/") and "/" not in rel[4:] and not rel.endswith(".py")
+
+
+def runs_dispatcher(text: str) -> bool:
+    """Whether `text` builds a path to `bin/sd` from a bin folder and `"sd"`."""
+
+    return bool(SD_STRING.search(text) and BIN_WORD.search(text))
+
+
+def helper_runners(root: pathlib.Path) -> frozenset[str]:
+    """The names a test helper defines that run the dispatcher, transitively.
+
+    `tests/sd_db/support.py` holds `SD = PACK / "bin" / "sd"` and
+    `sd_db_argv`, which uses it: a test calling either runs `bin/sd`
+    without naming it. A helper that does not parse lends no names; the
+    tests that import it are test modules the selector reads anyway.
+    """
+
+    found: set[str] = set()
+    for folder in TEST_DIRS:
+        for path in sorted((root / folder).glob("*.py")):
+            if path.name.startswith("test_"):
+                continue
+            text = path.read_text(encoding="utf-8", errors="replace")
+            if not runs_dispatcher(text):
+                continue
+            try:
+                tree = ast.parse(text, filename=str(path))
+            except (SyntaxError, ValueError):
+                continue
+            defined: dict[str, str] = {}
+            for node in tree.body:
+                segment = ast.get_source_segment(text, node) or ""
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    defined[node.name] = segment
+                elif isinstance(node, (ast.Assign, ast.AnnAssign)):
+                    targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                    for target in targets:
+                        if isinstance(target, ast.Name):
+                            defined[target.id] = segment
+            runners = {name for name, segment in defined.items() if runs_dispatcher(segment)}
+            while True:
+                more = {name for name, segment in defined.items() if name not in runners
+                        and not runners.isdisjoint(TOKEN_RUN.findall(segment))}
+                if not more:
+                    break
+                runners |= more
+            found |= runners
+    return frozenset(found)
+
+
+def script_runners(root: pathlib.Path, scripts: set[str], modules: dict[str, str],
+                   tokens: dict[str, frozenset[str]]) -> set[str]:
+    """The test modules running one of `scripts` without writing its name.
+
+    A test that lists `bin/` and runs what it finds runs every command; one
+    that builds `bin/sd` from a bin folder and `"sd"`, or calls a helper
+    that does, runs the dispatcher (lane review of build/sd-13588-speed).
+    A hyphenated command a test runs by name is matched by that name.
+    """
+
+    if not scripts:
+        return set()
+    found = {module for module, text in modules.items() if runs_listed_commands(text)}
+    if DISPATCHER in scripts:
+        helpers = helper_runners(root)
+        found |= {module for module, text in modules.items()
+                  if runs_dispatcher(text) or not helpers.isdisjoint(tokens[module])}
+    return found
+
+
 def modules_for(root: pathlib.Path, rel: str, modules: dict[str, str],
                 sources: Sources | None = None,
                 tokens: dict[str, frozenset[str]] | None = None) -> set[str]:
@@ -581,6 +691,9 @@ def modules_for(root: pathlib.Path, rel: str, modules: dict[str, str],
     if rel.endswith(".md"):
         own |= {DOCS_MODULE} & set(modules)
     names = names_for(rel)
+    if tokens is None:
+        tokens = {module: frozenset(TOKEN_RUN.findall(text)) for module, text in modules.items()}
+    reached = {rel}
     if rel.startswith(tuple(f"{tree}/" for tree in IMPORTING_TREES)):
         sources = sources or Sources(root)
         found = sources.importers(rel)
@@ -589,8 +702,8 @@ def modules_for(root: pathlib.Path, rel: str, modules: dict[str, str],
         names = sources.names(rel)
         for importer in found:
             names |= sources.names(importer)
-    if tokens is None:
-        tokens = {module: frozenset(TOKEN_RUN.findall(text)) for module, text in modules.items()}
+        reached |= found
+    own |= script_runners(root, set(filter(is_script, reached)), modules, tokens)
     simple = {name for name in names if TOKEN_RUN.fullmatch(name)}
     rest = sorted(names - simple, key=len, reverse=True)
     pattern = (re.compile(r"(?<![\w-])(?:" + "|".join(map(re.escape, rest)) + r")(?![\w-])")
