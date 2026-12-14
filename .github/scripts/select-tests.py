@@ -10,7 +10,9 @@ the fast path is an argument, and the full suite stays the default.
 Every doubt resolves to running more, never less:
 
 * A path the full suite must answer for selects `full`: the `Makefile`,
-  anything under `.github/` or `lib/sd_db/`, `lib/_build.py`,
+  anything under `.github/`, the library's core modules (`CORE_LIBRARY`),
+  a library module one of them imports, a library file that is not
+  Python, `lib/_build.py`,
   `lib/pyproject.toml`, `lib/sd_pack/sd_lib.py`, what decides the
   gate's scope (`bin/sd-check`, `lib/sd_pack/sd_check_scope.py`), the Python and
   dependency configuration, the
@@ -44,27 +46,37 @@ Every doubt resolves to running more, never less:
   answer is `full`.
 
 A test module is selected when its source names the changed path, its file
-name, or its module stem, as a whole token. A change under `bin/` or
-`dashboard/` also selects the tests that name any file there that imports
-it, followed to a fixed point. The closure parses each Python source with
-`ast` and resolves each import to the files it may load, so every form
-counts: `import a.b`, `import a as b`, a parenthesized or
+name, or its module stem, as a whole token; `bin/sd` by its path alone, and
+a package's `__init__.py` or `__main__.py` by the package's name, since
+`sd` and `__main__` are words in nearly every test. A change under `bin/`,
+`dashboard/`, `lib/sd_pack/` or `lib/sd_db/` also selects the tests that
+name any file there that imports it, followed to a fixed point. Inside the
+library a function-level import is a cycle breaker: its module is an
+importer, but the walk goes no further through it; and the package
+`__init__.py` is no importer, while the names it re-exports count as
+names of the module they come from (pack sd:13588). The closure parses
+each Python source with `ast` and resolves each import to the files it
+may load, so every form counts: `import a.b`, `import a as b`, a parenthesized or
 backslash-continued list, and an import inside a function or a `try`
 (sd:11313 review: a regex read only the first line of `from . import
-(...)`). A line that reads like an import of the changed stem counts too:
-it is how a module holding a child script in a string reaches its imports,
-which `ast` cannot see. A Python source there that does not parse selects
-`full`, and so does any other file that reads like an import of the changed
-stem: the closure cannot follow what it cannot read.
+(...)`). `importlib.import_module` and `__import__` on a string count as
+imports; one ending in a value counts every module under its literal part.
+A line in a string that reads like an import of the changed stem counts
+too: it is how a module holding a child script reaches its imports, which
+`ast` cannot see. Comments and aliases in code name nothing. A Python
+source there that does not parse selects `full`, and so does any other
+file that reads like an import of the changed stem: the closure cannot
+follow what it cannot read.
 
 No import reaches a hyphenated `bin/` tool: `import sd-pr-state` is not
 something Python can say, and such a tool is loaded by a `SourceFileLoader`
 from a name held in a string. So a hyphenated tool is selected by the tests
 that write its name and by nothing else. A test that reaches a file without
 naming it -- a walk of a whole directory, a script reached through another
-script -- is not selected unless it is in the always-run set. That is the
-price of a fast path, and it is why the nightly full run exists (sd:11313),
-and why CI never runs this.
+script, a name the package re-exports used by a source rather than a test,
+an `import_module` whose name holds no literal -- is not selected unless it
+is in the always-run set. That is the price of a fast path, and it is why
+the nightly full run exists (sd:11313), and why CI never runs this.
 """
 
 from __future__ import annotations
@@ -100,7 +112,21 @@ FULL_RUN_NAMES = frozenset({
     "lib/_build.py",
     "lib/pyproject.toml",
 })
-FULL_RUN_PREFIXES = (".github/", "lib/sd_db/")
+FULL_RUN_PREFIXES = (".github/",)
+
+#: The library, `sd_db`. Its modules select by import closure like `bin/`
+#: (pack sd:13588); what is not Python there -- a migration, `py.typed` --
+#: selects the full suite, since no import names it.
+LIBRARY = "lib/sd_db/"
+
+#: The library's core: the store's connection, schema, reads, writes, paths
+#: and hub client, and the package every `import sd_db` runs. A change to
+#: one selects the full suite (operator ruling, pack sd:13588).
+CORE_LIBRARY = frozenset(f"{LIBRARY}{name}.py" for name in (
+    "__init__", "database", "schema", "reads", "writes", "paths", "remote"))
+
+#: The package every `import sd_db` runs first.
+PACKAGE = f"{LIBRARY}__init__.py"
 
 #: The module a documentation path selects, besides any that name it: the
 #: citation sweep reads every page, so it runs for a docs change and is not
@@ -109,7 +135,7 @@ FULL_RUN_PREFIXES = (".github/", "lib/sd_db/")
 DOCS_MODULE = "tests.test_doc_citations"
 
 # Source trees whose Python modules import one another.
-IMPORTING_TREES = ("bin", "dashboard", "lib/sd_pack")
+IMPORTING_TREES = ("bin", "dashboard", "lib/sd_pack", "lib/sd_db")
 
 #: The folders an absolute import is looked up in: the ones a script or a
 #: test runs with on its path (`bin/` and `lib/sd_pack/` beside the scripts,
@@ -138,10 +164,31 @@ def relative(root: pathlib.Path, raw: str) -> str | None:
     return None if text in ("", ".") else text
 
 
+#: Paths a test names only by their path, written either way. `bin/sd` is
+#: the dispatcher every verb runs through, and `sd` is a word in nearly
+#: every test module (`sd.db`, `.local/share/sd`, `sd:123`): as a name it
+#: selected 409 of 428 modules, so every change reaching a verb ran the
+#: full suite (pack sd:13588).
+PATH_ONLY = frozenset({"bin/sd"})
+
+#: A package's own files, which a test names by the package.
+PACKAGE_FILES = frozenset({"__init__.py", "__main__.py"})
+
+
 def names_for(rel: str) -> set[str]:
     """What a test would write to mean this path: the path, its name, its stem."""
 
     path = pathlib.PurePosixPath(rel)
+    if rel in PATH_ONLY:
+        return {rel, " / ".join(f'"{part}"' for part in path.parts)}
+    if path.name in PACKAGE_FILES:
+        # `__main__` is in every test's `if __name__ == "__main__"`, and
+        # `__init__` in many: as names they selected 325 and 88 of 428
+        # modules (pack sd:13588). A test means a package by its own name.
+        folder = path.parent.as_posix()
+        roots = [root for root in IMPORT_ROOTS if folder.startswith(f"{root}/")]
+        dotted = folder.removeprefix(f"{max(roots, key=len)}/") if roots else folder
+        return {rel, path.parent.name, dotted.replace("/", ".")}
     names = {rel, path.name}
     if path.suffix == ".py":
         names.add(path.stem)
@@ -178,7 +225,11 @@ def test_modules(root: pathlib.Path) -> dict[str, str]:
     }
 
 
-class Unreadable(Exception):
+class FullRun(Exception):
+    """What the import closure found that the full suite must answer for."""
+
+
+class Unreadable(FullRun):
     """A source the import closure cannot read, so the full suite runs."""
 
 
@@ -203,14 +254,63 @@ def module_files(base: pathlib.PurePosixPath, dotted: str) -> set[str]:
     return files
 
 
-def imported_files(path: str, text: str) -> set[str]:
-    """Every forward-slash path an import anywhere in `text` may load.
+#: The calls that import a module named in a string: `importlib.import_module`
+#: and `__import__`, however the function is reached (pack sd:13588).
+DYNAMIC_IMPORTS = frozenset({"import_module", "__import__"})
+
+#: What `imported_files` writes after a path prefix to mean every file under
+#: it: `import_module(f"sd_db.{name}")` may load any module of `sd_db`.
+ANY = "*"
+
+
+def dynamic_name(node: ast.Call) -> tuple[str, bool] | None:
+    """The dotted name a call to `import_module` or `__import__` loads, and
+    whether its end is unknown, or None when the call names nothing readable.
+
+    A string literal is the whole name. An f-string is read up to its first
+    value; one that starts with `{__package__}` is relative to the caller's
+    package. `import_module(name)` with no literal part reads as nothing: the
+    module docstring names that limit.
+    """
+
+    function = node.func
+    called = (function.attr if isinstance(function, ast.Attribute)
+              else function.id if isinstance(function, ast.Name) else None)
+    if called not in DYNAMIC_IMPORTS or not node.args:
+        return None
+    argument = node.args[0]
+    if isinstance(argument, ast.Constant):
+        return (argument.value, False) if isinstance(argument.value, str) else None
+    if not isinstance(argument, ast.JoinedStr):
+        return None
+    text, relative = "", False
+    for index, part in enumerate(argument.values):
+        if isinstance(part, ast.Constant) and isinstance(part.value, str):
+            text += part.value
+        elif (index == 0 and isinstance(part, ast.FormattedValue)
+              and isinstance(part.value, ast.Name) and part.value.id == "__package__"):
+            relative = True  # the caller's package: what follows starts with "."
+        else:
+            return (text, True) if relative or text.strip(".") else None
+    return text, False
+
+
+#: The nodes whose body runs only when called: an import there is lazy.
+SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
+
+
+def imports_by_kind(path: str, text: str) -> tuple[set[str], set[str]]:
+    """The paths an import in `text` may load: at module level, and in a
+    function, which runs only when the function is called.
 
     `ast` reads every form: `import a.b`, `import a as b`, a parenthesized
     or backslash-continued list, and an import inside a function or `try`.
     A relative import resolves against the importer's package; an absolute
     one against each of `IMPORT_ROOTS` and the importer's own folder. A
     `from m import n` counts `m.n` too, since `n` may be a submodule.
+    `import_module("m")` and `__import__("m")` count as `import m`; one whose
+    name ends in a value counts every file under the literal part, written
+    as that path prefix followed by `ANY`.
     """
 
     try:
@@ -220,25 +320,62 @@ def imported_files(path: str, text: str) -> set[str]:
                          "so its imports are unknown") from error
     here = pathlib.PurePosixPath(path).parent
     absolute = [here, *(pathlib.PurePosixPath(folder) for folder in IMPORT_ROOTS)]
-    files: set[str] = set()
-    for node in ast.walk(tree):
+
+    def package(level: int) -> pathlib.PurePosixPath:
+        found = here
+        for _ in range(level - 1):
+            found = found.parent
+        return found
+
+    eager: set[str] = set()
+    lazy: set[str] = set()
+    pending: list[tuple[ast.AST, bool]] = [(tree, False)]
+    while pending:
+        node, in_function = pending.pop()
+        files = lazy if in_function else eager
         if isinstance(node, ast.Import):
             for alias in node.names:
                 for base in absolute:
                     files |= module_files(base, alias.name)
         elif isinstance(node, ast.ImportFrom):
-            bases = absolute
-            if node.level:
-                package = here
-                for _ in range(node.level - 1):
-                    package = package.parent
-                bases = [package]
+            bases = [package(node.level)] if node.level else absolute
             module = node.module or ""
             for base in bases:
                 files |= module_files(base, module)
                 for alias in node.names:
                     files |= module_files(base, f"{module}.{alias.name}")
-    return files
+        elif isinstance(node, ast.Call) and (named := dynamic_name(node)) is not None:
+            name, open_end = named
+            level = len(name) - len(name.lstrip("."))
+            dotted = name[level:]
+            known, _, tail = dotted.rpartition(".") if open_end else (dotted, "", "")
+            for base in [package(level)] if level else absolute:
+                files |= module_files(base, known)
+                if open_end:
+                    prefix = base.joinpath(*known.split(".")) if known else base
+                    files.add(f"{prefix.as_posix()}/{tail}{ANY}")
+        inner = in_function or isinstance(node, SCOPES)
+        pending.extend((child, inner) for child in ast.iter_child_nodes(node))
+    return eager, lazy
+
+
+def held_strings(path: str, text: str) -> str:
+    """The text of every string in Python source `text`, one per line.
+
+    The import-like lines of a child script live there: the only imports
+    `ast` cannot read in a source it parses.
+    """
+
+    tree = ast.parse(text, filename=path)
+    return "\n".join(node.value for node in ast.walk(tree)
+                     if isinstance(node, ast.Constant) and isinstance(node.value, str))
+
+
+def imported_files(path: str, text: str) -> set[str]:
+    """Every forward-slash path an import anywhere in `text` may load."""
+
+    eager, lazy = imports_by_kind(path, text)
+    return eager | lazy
 
 
 def imports_pattern(stem: str) -> re.Pattern[str]:
@@ -259,37 +396,145 @@ def imports_pattern(stem: str) -> re.Pattern[str]:
         re.MULTILINE)
 
 
-def importers(root: pathlib.Path, rel: str) -> set[str]:
-    """Paths of Python modules in `IMPORTING_TREES` importing `rel`, transitively."""
+#: A name `imports_pattern` can only match as a whole run of these, so a set
+#: of the runs each import-like line names answers for it without a search.
+SIMPLE_NAME = re.compile(r"[\w-]+")
 
-    loads: dict[str, tuple[set[str], str]] = {}
-    others: dict[str, str] = {}
-    for tree in IMPORTING_TREES:
-        for file in sorted((root / tree).rglob("*")) if (root / tree).is_dir() else ():
-            if file.is_file():
-                name = file.relative_to(root).as_posix()
+#: The import-like lines of `imports_pattern`, each capturing what it names:
+#: the first module of `import x`, the module of `from .x import`, and the
+#: list of `from . import a, x`, read for its runs.
+IMPORT_LINES = (
+    re.compile(r"^\s*import\s+([\w-]+)", re.MULTILINE),
+    re.compile(r"^\s*from\s+\.*([\w-]+)\s+import", re.MULTILINE),
+    re.compile(r"^\s*from\s+\.+\s+import\s+([^\n]*)", re.MULTILINE),
+)
+
+
+def import_line_names(text: str) -> frozenset[str]:
+    """Each simple name `imports_pattern` finds an import of in `text`."""
+
+    return frozenset(name for pattern in IMPORT_LINES for found in pattern.findall(text)
+                     for name in SIMPLE_NAME.findall(found))
+
+
+class Sources:
+    """The sources in `IMPORTING_TREES`, read and parsed once per selection.
+
+    The closure walks hundreds of targets once `lib/sd_db/` is a tree
+    (pack sd:13588); a search of every source per target took minutes.
+    A source that does not parse is kept as the reason, and raised only
+    when a closure is asked for, as before.
+
+    Two library edges stop the walk (pack sd:13588). A function-level
+    import inside `lib/sd_db/` breaks an import cycle (`from . import hub
+    # hub imports this module`): the module holding it is an importer, but
+    its own importers are not followed through it, or every library module
+    reached every other one and each change ran the full suite. And the
+    package `__init__.py` is no importer: what it re-exports joins the
+    names a test may write for the module it took them from.
+    """
+
+    def __init__(self, root: pathlib.Path) -> None:
+        self.texts: dict[str, str] = {}
+        self.python: set[str] = set()
+        self.loaders: dict[str, set[str]] = {}
+        self.cycle_breakers: dict[str, set[str]] = {}
+        self.prefixes: list[tuple[str, str, bool]] = []
+        self.named: dict[str, set[str]] = {}
+        self.reexports: dict[str, set[str]] = {}
+        self.unreadable: Unreadable | None = None
+        for tree in IMPORTING_TREES:
+            for file in sorted((root / tree).rglob("*")) if (root / tree).is_dir() else ():
+                if not file.is_file():
+                    continue
+                path = file.relative_to(root).as_posix()
                 text = file.read_text(encoding="utf-8", errors="replace")
-                if is_python(file, text):
-                    loads[name] = imported_files(name, text), text
-                else:
-                    others[name] = text
-    found: set[str] = set()
-    pending = [rel]
-    while pending:
-        target = pending.pop()
-        source = pathlib.PurePosixPath(target)
-        # A package's `__init__.py` is imported under its folder's name.
-        stem = source.parent.name if source.stem == "__init__" else source.stem
+                python = is_python(file, text)
+                lines = text
+                eager: set[str] = set()
+                lazy: set[str] = set()
+                if python:
+                    self.python.add(path)
+                    try:
+                        eager, lazy = imports_by_kind(path, text)
+                    except Unreadable as error:
+                        self.unreadable = self.unreadable or error
+                        continue
+                    # In Python `ast` reads the code; only a string can hold
+                    # an import it cannot see, so a comment or an alias such
+                    # as `from . import build as builds` names nothing.
+                    lines = held_strings(path, text)
+                self.texts[path] = lines
+                for name in import_line_names(lines):
+                    self.named.setdefault(name, set()).add(path)
+                if not python:
+                    continue
+                if path == PACKAGE:
+                    self.read_reexports(text)
+                    continue
+                library = path.startswith(LIBRARY)
+                for loaded in eager | lazy:
+                    stops = library and loaded not in eager
+                    if loaded.endswith(ANY):
+                        self.prefixes.append((loaded.removesuffix(ANY), path, stops))
+                    else:
+                        edges = self.cycle_breakers if stops else self.loaders
+                        edges.setdefault(loaded, set()).add(path)
+
+    def read_reexports(self, text: str) -> None:
+        """The names the package takes from each module: `from .x import a as b` gives x `b`."""
+
+        here = pathlib.PurePosixPath(PACKAGE).parent
+        for node in ast.walk(ast.parse(text, filename=PACKAGE)):
+            if isinstance(node, ast.ImportFrom) and node.level == 1:
+                names = {alias.asname or alias.name for alias in node.names}
+                for loaded in module_files(here, node.module or ""):
+                    self.reexports.setdefault(loaded, set()).update(names)
+
+    def naming(self, stem: str) -> set[str]:
+        """The sources with a line that reads like an import of `stem`."""
+
+        if SIMPLE_NAME.fullmatch(stem):
+            return self.named.get(stem, set())
         pattern = imports_pattern(stem)
-        for path, text in others.items():
-            if path != rel and pattern.search(text):
+        return {path for path, text in self.texts.items() if pattern.search(text)}
+
+    def importers(self, rel: str) -> set[str]:
+        """Paths of Python modules in `IMPORTING_TREES` importing `rel`, transitively."""
+
+        if self.unreadable is not None:
+            raise self.unreadable
+        found: set[str] = set()
+        followed = {rel}
+        pending = [rel]
+        while pending:
+            target = pending.pop()
+            source = pathlib.PurePosixPath(target)
+            # A package's `__init__.py` is imported under its folder's name.
+            stem = source.parent.name if source.stem == "__init__" else source.stem
+            by_line = self.naming(stem)
+            for path in sorted(by_line - self.python - {rel}):
                 raise Unreadable(f"{path} reads like an import of {stem} that is not Python "
                                  "the selector can parse")
-        for path, (files, text) in loads.items():
-            if path not in found and path != rel and (target in files or pattern.search(text)):
-                found.add(path)
+            matching = [(path, stops) for prefix, path, stops in self.prefixes
+                        if target.startswith(prefix)]
+            stop = (self.cycle_breakers.get(target, set())
+                    | {path for path, stops in matching if stops})
+            # A line in Python that `ast` read as a cycle breaker stays one;
+            # one it did not read is a script held in a string, and follows.
+            follow = (self.loaders.get(target, set())
+                      | {path for path, stops in matching if not stops}
+                      | (by_line & self.python - {PACKAGE} - stop))
+            found |= (follow | stop) - {rel}
+            for path in sorted(follow - followed):
+                followed.add(path)
                 pending.append(path)
-    return found
+        return found
+
+    def names(self, rel: str) -> set[str]:
+        """What a test may write to mean `rel`: `names_for`, and what the package re-exports from it."""
+
+        return names_for(rel) | self.reexports.get(rel, set())
 
 
 def full_reason(root: pathlib.Path, rel: str | None, raw: str) -> str | None:
@@ -299,6 +544,10 @@ def full_reason(root: pathlib.Path, rel: str | None, raw: str) -> str | None:
         return f"{raw} is not a path inside this checkout"
     if rel in FULL_RUN_NAMES or rel.startswith(FULL_RUN_PREFIXES):
         return f"{rel} is a path the full suite answers for"
+    if rel in CORE_LIBRARY:
+        return f"{rel} is a core library module, so the full suite answers for it"
+    if rel.startswith(LIBRARY) and not rel.endswith(".py"):
+        return f"{rel} is library data no import names, so the full suite answers for it"
     if (root / rel).is_dir():
         return f"{rel} is a directory"
     if any(re.fullmatch(rf"{re.escape(folder)}/test_[^/]*\.py", rel)
@@ -310,19 +559,40 @@ def full_reason(root: pathlib.Path, rel: str | None, raw: str) -> str | None:
     return None
 
 
-def modules_for(root: pathlib.Path, rel: str, modules: dict[str, str]) -> set[str]:
-    """The test modules naming `rel` or a module importing it; a test module is its own."""
+#: A run `token_pattern` treats as one token: a simple name matches as a
+#: whole token exactly when it is one of these runs.
+TOKEN_RUN = re.compile(r"[\w-]+")
+
+
+def modules_for(root: pathlib.Path, rel: str, modules: dict[str, str],
+                sources: Sources | None = None,
+                tokens: dict[str, frozenset[str]] | None = None) -> set[str]:
+    """The test modules naming `rel` or a module importing it; a test module is its own.
+
+    `sources` and `tokens` are what `select` reads once for every path.
+    """
 
     own = {module_name(rel)} & set(modules)
     if rel.endswith(".md"):
         own |= {DOCS_MODULE} & set(modules)
     names = names_for(rel)
     if rel.startswith(tuple(f"{tree}/" for tree in IMPORTING_TREES)):
-        for importer in importers(root, rel):
-            names |= names_for(importer)
-    patterns = [token_pattern(name) for name in names]
+        sources = sources or Sources(root)
+        found = sources.importers(rel)
+        for core in sorted(found & CORE_LIBRARY):
+            raise FullRun(f"{core} imports {rel}, so the full suite answers for it")
+        names = sources.names(rel)
+        for importer in found:
+            names |= sources.names(importer)
+    if tokens is None:
+        tokens = {module: frozenset(TOKEN_RUN.findall(text)) for module, text in modules.items()}
+    simple = {name for name in names if TOKEN_RUN.fullmatch(name)}
+    rest = sorted(names - simple, key=len, reverse=True)
+    pattern = (re.compile(r"(?<![\w-])(?:" + "|".join(map(re.escape, rest)) + r")(?![\w-])")
+               if rest else None)
     return own | {module for module, text in modules.items()
-                  if any(pattern.search(text) for pattern in patterns)}
+                  if not simple.isdisjoint(tokens[module])
+                  or (pattern is not None and pattern.search(text))}
 
 
 def test_importers(modules: dict[str, str], chosen: set[str]) -> set[str]:
@@ -360,23 +630,30 @@ def select(root: pathlib.Path, changed: list[str]) -> tuple[list[str] | None, st
     if not always:
         return None, ("no test module declares itself whole-tree, so the "
                       "always-run set has drifted")
-    chosen: set[str] = set()
+    paths: list[str] = []
     for raw in changed:
         rel = relative(root, raw)
         reason = full_reason(root, rel, raw)
         if reason:
             return None, reason
         assert rel is not None
+        paths.append(rel)
+    # Read once for every path: a closure per path re-read the whole tree.
+    sources = (Sources(root) if any(rel.startswith(tuple(f"{tree}/" for tree in IMPORTING_TREES))
+                                    for rel in paths) else None)
+    tokens = {module: frozenset(TOKEN_RUN.findall(text)) for module, text in modules.items()}
+    optional = len(modules) - len(always)
+    chosen: set[str] = set()
+    for rel in paths:
         try:
-            found = modules_for(root, rel, modules)
-        except Unreadable as error:
+            found = modules_for(root, rel, modules, sources, tokens)
+        except FullRun as error:
             return None, str(error)
         if not found:
             return None, f"no test module names {rel}"
         chosen |= test_importers(modules, found) - always
-    optional = len(modules) - len(always)
-    if 2 * len(chosen) > optional:
-        return None, f"the change selects {len(chosen)} of {optional} modules, so it is shared"
+        if 2 * len(chosen) > optional:
+            return None, f"the change selects {len(chosen)} of {optional} modules, so it is shared"
     return sorted(chosen | always), f"{len(changed)} changed path(s)"
 
 

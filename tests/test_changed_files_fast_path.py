@@ -349,7 +349,7 @@ class TheSelection(TreeCase):
     def test_the_paths_the_full_suite_answers_for_select_it(self) -> None:
         (self.root / "tests/coverage_sitecustomize").mkdir()
         for path in ("Makefile", ".github/workflows/tests.yml", ".coveragerc", "bin/sd_install.py",
-                     "lib/sd_db/store.py", "lib/sd_pack/sd_lib.py", "bin/sd-check", "lib/sd_pack/sd_check_scope.py",
+                     "lib/sd_db/database.py", "lib/sd_pack/sd_lib.py", "bin/sd-check", "lib/sd_pack/sd_check_scope.py",
                      "tests/coverage_sitecustomize/sitecustomize.py", "bin", "/somewhere/else.py"):
             with self.subTest(path=path):
                 self.assertIsNone(self.select(path))
@@ -372,6 +372,167 @@ class TheSelection(TreeCase):
             (self.root / "tests" / f"{name}.py").unlink()
 
         self.assertIsNone(self.select("bin/sd-alpha"))
+
+
+class TheLibrarySelection(TreeCase):
+    """pack sd:13588: a leaf `lib/sd_db/` module selects its import
+    closure's tests; a core module, a module a core module imports and
+    library data select the full suite."""
+
+    #: The fixture library: a core module, a hub it imports lazily, a leaf
+    #: two modules use, one eagerly and one in a function, and a package
+    #: that re-exports a leaf name.
+    LIBRARY = {
+        "__init__.py": "from .database import connect\nfrom .leaf import shout as leaf_shout\n",
+        "database.py": "def connect():\n    from . import hub\n    return hub\n",
+        "hub.py": "VALUE = 1\n",
+        "leaf.py": "def shout():\n    return 1\n",
+        "user.py": "from . import leaf\n",
+        "breaker.py": "def late():\n    from . import leaf  # leaf imports nothing back\n    return leaf\n",
+        "top.py": "from . import breaker\n",
+        "votes.py": "VALUE = 2\n",
+    }
+    #: One test module per way a test reaches the library.
+    LIBRARY_TESTS = {
+        "test_leaf": "from sd_db import leaf\n",
+        "test_user": "from sd_db import user\n",
+        "test_breaker": "from sd_db import breaker\n",
+        "test_top": "from sd_db import top\n",
+        "test_shout": "from sd_db import leaf_shout\n",
+        "test_package": "import sd_db\n",
+        "test_places": 'MODULE = "places"\n',
+    }
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.selector = load_selector()
+        self.always = {f"tests.{name}" for name in ALWAYS_RUN_NAMES}
+        for name, text in self.LIBRARY.items():
+            (self.root / "lib/sd_db" / name).write_text(text)
+        for name, text in self.LIBRARY_TESTS.items():
+            (self.root / "tests" / f"{name}.py").write_text(text + FIXTURE_TEST)
+
+    def select(self, *paths: str) -> list[str] | None:
+        return self.selector.select(self.root, list(paths))[0]
+
+    def test_a_leaf_selects_the_tests_of_its_import_closure(self) -> None:
+        self.assertEqual(self.select("lib/sd_db/leaf.py"),
+                         sorted(self.always | {"tests.test_leaf", "tests.test_user",
+                                               "tests.test_breaker", "tests.test_shout"}))
+
+    def test_a_function_level_library_import_stops_the_closure(self) -> None:
+        """`breaker` imports `leaf` in a function, the shape of a library
+        cycle breaker: `breaker`'s tests run, `top`'s do not. Followed
+        outward, such imports made every library module reach every
+        other one, and each change ran the full suite."""
+        selection = self.select("lib/sd_db/leaf.py") or []
+
+        self.assertIn("tests.test_breaker", selection)
+        self.assertNotIn("tests.test_top", selection)
+
+    def test_the_package_is_no_importer_but_lends_its_names(self) -> None:
+        """`sd_db/__init__.py` re-exports `leaf.shout` as `leaf_shout`: a test
+        writing that name is selected, and one that only imports the package
+        is not, or every leaf the package names ran the full suite."""
+        selection = self.select("lib/sd_db/leaf.py") or []
+
+        self.assertIn("tests.test_shout", selection)
+        self.assertNotIn("tests.test_package", selection)
+
+    def test_each_core_module_selects_the_full_suite(self) -> None:
+        for name in ("__init__", "database", "schema", "reads", "writes", "paths", "remote"):
+            path = f"lib/sd_db/{name}.py"
+            (self.root / path).touch()
+            with self.subTest(path=path):
+                selection, reason = self.selector.select(self.root, [path])
+                self.assertIsNone(selection)
+                self.assertIn("is a core library module", reason)
+
+    def test_a_module_a_core_module_imports_selects_the_full_suite(self) -> None:
+        """`database.connect` runs `hub` on every call, so `hub` is a hub,
+        though `database` imports it in a function."""
+        selection, reason = self.selector.select(self.root, ["lib/sd_db/hub.py"])
+
+        self.assertIsNone(selection)
+        self.assertEqual(reason, "lib/sd_db/database.py imports lib/sd_db/hub.py, "
+                                 "so the full suite answers for it")
+
+    def test_library_data_selects_the_full_suite(self) -> None:
+        (self.root / "lib/sd_db/schema").mkdir()
+        (self.root / "lib/sd_db/schema/001_baseline.sql").write_text("CREATE TABLE t (x);\n")
+        (self.root / "lib/sd_db/py.typed").touch()
+        for path in ("lib/sd_db/schema/001_baseline.sql", "lib/sd_db/py.typed"):
+            with self.subTest(path=path):
+                selection, reason = self.selector.select(self.root, [path])
+                self.assertIsNone(selection)
+                self.assertIn("library data", reason)
+
+    #: Each way a source loads a module named in a string.
+    DYNAMIC_FORMS = {
+        "literal": 'import importlib\nVOTES = importlib.import_module("sd_db.votes")\n',
+        "bare": 'from importlib import import_module\nVOTES = import_module("sd_db.votes")\n',
+        "dunder": 'VOTES = __import__("sd_db.votes")\n',
+        "open end": ('import importlib\n\ndef load(name):\n'
+                     '    return importlib.import_module(f"sd_db.{name}")\n'),
+    }
+
+    def test_a_module_named_in_a_string_is_an_import(self) -> None:
+        """`dashboard/sd_dashboard/places.py` loads `sd_db.votes` through
+        `importlib.import_module`, which no `import` statement shows."""
+        (self.root / "dashboard/places.py").unlink(missing_ok=True)
+        for form, source in self.DYNAMIC_FORMS.items():
+            with self.subTest(form=form):
+                (self.root / "dashboard/places.py").write_text(source)
+                self.assertIn("tests.test_places", self.select("lib/sd_db/votes.py") or [])
+
+    def test_a_package_relative_string_is_an_import(self) -> None:
+        (self.root / "lib/sd_db/removal.py").write_text(
+            'import importlib\nBACKUP = importlib.import_module(f"{__package__}.votes")\n')
+        (self.root / "tests/test_removal.py").write_text("from sd_db import removal\n" + FIXTURE_TEST)
+
+        self.assertIn("tests.test_removal", self.select("lib/sd_db/votes.py") or [])
+
+    def test_a_comment_or_an_alias_reads_like_no_import(self) -> None:
+        """In Python `ast` reads the code: `# from . import sd_beta` and
+        `from . import build as sd_beta` name no import of `sd_beta`. A
+        string still does: it may be a child script."""
+        (self.root / "tests/test_lambda.py").write_text('MODULE = "sd_lambda"\n' + FIXTURE_TEST)
+        for source, imports in (("# from . import sd_beta\n", False),
+                                ("from . import sd_alphabet as sd_beta\n", False),
+                                ("from . import os_path  # through sd_beta\n", False),
+                                ('SCRIPT = """\nfrom sd_beta import VALUE\n"""\n', True)):
+            with self.subTest(source=source):
+                (self.root / "bin/sd_lambda.py").write_text(source)
+                selected = "tests.test_lambda" in (self.select("bin/sd_beta.py") or [])
+                self.assertEqual(selected, imports)
+
+    def test_the_dispatcher_selects_by_its_path_alone(self) -> None:
+        """`bin/sd` as the word `sd` selected 409 of 428 modules here:
+        `sd:123`, `sd.db`, `.local/share/sd`."""
+        (self.root / "bin/sd").write_text("import sd_beta\n")
+        (self.root / "tests/test_cites.py").write_text(
+            '"""sd:123 keeps ~/.local/share/sd/sd.db."""\n' + FIXTURE_TEST)
+        (self.root / "tests/test_runs_sd.py").write_text(
+            'SD = ROOT / "bin" / "sd"\n' + FIXTURE_TEST)
+        (self.root / "tests/test_runs_path.py").write_text('SD = "bin/sd"\n' + FIXTURE_TEST)
+
+        selection = self.select("bin/sd_beta.py") or []
+        self.assertNotIn("tests.test_cites", selection)
+        self.assertIn("tests.test_runs_sd", selection)
+        self.assertIn("tests.test_runs_path", selection)
+
+    def test_a_package_file_selects_by_the_package_name(self) -> None:
+        """`__main__` is in every `if __name__ == "__main__"`: as a name,
+        `dashboard/sd_dashboard/v2/__main__.py` selected 325 of 428 modules."""
+        (self.root / "dashboard/app").mkdir()
+        (self.root / "dashboard/app/__main__.py").write_text("from collect import VALUE\n")
+        (self.root / "tests/test_main_guard.py").write_text(
+            FIXTURE_TEST + 'if __name__ == "__main__":\n    unittest.main()\n')
+        (self.root / "tests/test_app.py").write_text('MODULE = "app"\n' + FIXTURE_TEST)
+
+        selection = self.select("dashboard/collect.py") or []
+        self.assertNotIn("tests.test_main_guard", selection)
+        self.assertIn("tests.test_app", selection)
 
 
 class TheSelectorHere(unittest.TestCase):
