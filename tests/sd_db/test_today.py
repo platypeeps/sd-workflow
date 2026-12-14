@@ -1080,6 +1080,14 @@ class TheTrippedEntry(TodayCase):
                          [(queued, "pending", 1), (stuck, "tripped", None)])
         self.assertEqual(found[1]["why"], self.reason)
 
+    def test_landing_keeps_a_tripped_entry_of_a_done_item(self):
+        """Lead review advisory, round 7 of pack sd:13602: Landing dropped an uncancelled tripped entry once its
+        item was done, so nothing showed the entry that still waits on a release or cancel."""
+        stuck = self.tripped()
+        self.connection.execute("UPDATE item SET status = 'done' WHERE id = ?", (stuck,))
+        found = today.landing(self.connection)["entries"]
+        self.assertEqual([(row["id"], row["status"], row["why"]) for row in found], [(stuck, "tripped", self.reason)])
+
     def test_a_tripped_items_build_followup_is_shown(self):
         stuck = self.tripped()
         followup = add_note(self.connection, stuck, "action", f"{workflow.BUILD_FOLLOWUP}the lane tripped it")

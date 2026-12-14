@@ -1715,6 +1715,10 @@ LANE_LIVE = ("pending", "running", "prepared")
 #: The status of an entry the lane circuit breaker tripped (pack sd:13602): no runner claims it, and a reader
 #: that does not know the word counts it live nowhere. `sd-ship lane release` makes it pending once.
 LANE_TRIPPED = "tripped"
+#: The statuses that reserve an item, a member or a branch against another build: a live entry, or a tripped one
+#: until its release or cancel, as the lane's own `refuse_live` reserves it (lead review round 7 of pack sd:13602).
+#: A reader of what will land next reads `LANE_LIVE`; a reader that lets a build start reads this.
+LANE_RESERVED = (*LANE_LIVE, LANE_TRIPPED)
 
 
 def breaker_hold(entry: object) -> str | None:
@@ -1855,7 +1859,7 @@ def launch_notes(connection: sqlite3.Connection, prefix: str) -> list[sqlite3.Ro
         (len(prefix), prefix)).fetchall()
 
 
-__all__ += ["LANE_LIVE", "LANE_TRIPPED", "breaker_hold", "build_runs", "item_lane_entries", "lane_delivered",
+__all__ += ["LANE_LIVE", "LANE_RESERVED", "LANE_TRIPPED", "breaker_hold", "build_runs", "item_lane_entries", "lane_delivered",
             "lane_entries", "lane_reviewers", "launch_notes", "stale_lane_ended"]
 
 

@@ -21,6 +21,7 @@ from .build import HEALTH, waiting_on
 from .reads import (
     _STATUS_SINCE,
     IDEA_KINDS,
+    LANE_TRIPPED,
     REVIEW_BATCH,
     WORK_KIND,
     _now,
@@ -546,8 +547,9 @@ def landing(connection: sqlite3.Connection, *, repos: Iterable[str | None] | Non
         f"SELECT item.id, item.title, item.status, {_WAIT_COLUMNS} FROM item "
         f"WHERE item.id IN ({', '.join('?' for _ in live)})", [entry.get("item") for entry in live]).fetchall()}
     queued = LANE_ORDER[:2]
+    # A tripped entry shows whatever its item's status: it waits on the lead's release or cancel (pack sd:13602).
     live = [entry for entry in live
-            if entry.get("status") in queued or items.get(entry.get("item"), {"status": ""})["status"] != "done"]
+            if entry.get("status") in (*queued, LANE_TRIPPED) or items.get(entry.get("item"), {"status": ""})["status"] != "done"]
     live.sort(key=lambda entry: (entry.get("position") or 0, entry["id"]))
     places: dict[str, int] = {}
     found = []
