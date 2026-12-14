@@ -19,7 +19,7 @@ from typing import Any
 from . import hub, paths, reads, remote, writes
 from .database import served_by, transaction
 from .errors import SdDbError
-from .needs_sweep import standing_ruling
+from .needs_sweep import CAP_QUESTION, standing_ruling
 from .runner import ALONE, IN_SESSION, OWNING
 from .schema import renames
 from .ship import this_host
@@ -1309,7 +1309,9 @@ def open_question(connection, items: list[int], since: str, *, pending: bool = F
     the evidence that the builder skipped an item, which delivery and the
     class pass read: `sd note resolve` closes the note, not the skip.
     `pending` asks whether the question still waits on the operator, as the
-    run's wait and the `ASKED` block read: a resolved one waits on no one."""
+    run's wait and the `ASKED` block read: a resolved one waits on no one,
+    except a round-cap question no ruling stands on: an answer saved before a
+    parser change that reads partial now is no answer (review of build/sd-3759)."""
     if not items:
         return None
     marks = ", ".join("?" for _ in items)
@@ -1317,9 +1319,10 @@ def open_question(connection, items: list[int], since: str, *, pending: bool = F
     # (`needs_sweep.standing_ruling` reads both; advisory of PR #1940, sd:9973; class pass of sd:10096). The
     # skip's evidence reads it too: a resolved question still counts there, a taken-back ruling not (sd:10236).
     return next((dict(row) for row in connection.execute(
-        f"SELECT id, item FROM note WHERE kind = 'question' AND item IN ({marks}) AND timestamp >= ? "
-        f"{'AND resolved_at IS NULL ' if pending else ''}ORDER BY id", (*items, since)).fetchall()
-        if standing_ruling(connection, row) is None), None)
+        f"SELECT id, item, body, resolved_at FROM note WHERE kind = 'question' AND item IN ({marks}) "
+        f"AND timestamp >= ? ORDER BY id", (*items, since)).fetchall()
+        if not (pending and row["resolved_at"] is not None and not CAP_QUESTION.match(row["body"] or ""))
+        and standing_ruling(connection, row) is None), None)
 
 
 def finished_seconds(connection, *, limit: int = 20) -> list[float]:

@@ -6832,6 +6832,41 @@ class ItemCap(Case):
         with mock.patch.object(type(supervisor), "skipped", return_value=[self.items[0]]):
             self.assertEqual(supervisor.capped(), {self.items[0]: 4})
 
+    #: An answer the parser before pack sd:13858 read as whole (`and` joined two directives) and this one leaves
+    #: blocker 2 unruled: the shape a saved ruling may have after an upgrade.
+    OLD_WHOLE = "FIX 1 and reject 2"
+
+    def test_a_resolved_cap_question_whose_saved_ruling_no_longer_stands_holds_retry(self):
+        """Review of build/sd-3759: an answer saved and resolved under the old parser that the new one reads as
+        partial stopped standing; the resolved question waited on no one, so Retry ran a build with no ruling
+        round. The question still waits, and Retry names the blocker left."""
+        self.capped_run("blocking2")
+        self.release()
+        [question] = self.questions()
+        add_note(self.db, self.items[0], "decision", f"Ruling on note #{question['id']}: {self.OLD_WHOLE}")
+        resolve_note(self.db, question["id"])
+        with self.assertRaisesRegex(build.BuildRefused, r"waits on question note #%d; its ruling #[0-9]+ leaves "
+                                    r"blocker\(s\) 2 unruled" % question["id"]):
+            build.retry(self.db, self.bundle["build"], who="operator")
+
+    def test_a_queued_run_whose_cap_ruling_no_longer_stands_blocks_before_building(self):
+        """Review of build/sd-3759: a Retry queued before the upgrade claims after it; its cap answer no longer
+        stands, so it built with no ruling round, around the lead's ruling. It blocks before the builder runs."""
+        question = self.answered("FIX 1; REJECT 2, the pin is checked in b.py:9", [
+            {"blocker": 1, "ruling": "fix", "reason": "a failing input"},
+            {"blocker": 2, "ruling": "reject", "reason": "the pin is checked in b.py:9"}])
+        self.db.execute("UPDATE note SET body = ? WHERE item = ? AND kind = 'decision' AND body LIKE ?",
+                        (f"Ruling on note #{question['id']}: {self.OLD_WHOLE}", self.items[0],
+                         f"Ruling on note #{question['id']}: %"))
+        self.plan(claude=["rule_apart"], sd_review=["clean"])
+        before = len(self.calls("claude"))
+        ended = self.supervisor().run()
+        self.assertEqual(ended["outcome"], "blocked", ended)
+        self.assertEqual(len(self.calls("claude")), before, "no builder ran around the ruling")
+        detail = self.db.execute("SELECT detail FROM runner_run WHERE id = ?", (self.bundle["id"],)).fetchone()[0]
+        self.assertIn(f"question #{question['id']}", detail)
+        self.assertIn("leaves blocker(s) 2 unruled", detail)
+
     def test_a_blocking_round_after_the_ruling_asks_again(self):
         """Every blocking round past the cap goes to the lead: the run after a ruling starts no fix either."""
         self.answered("FIX 1 and 2", [{"blocker": 1, "ruling": "fix", "reason": "a failing input"},

@@ -259,6 +259,8 @@ class BuildSteps:
     def building(self) -> str | dict:
         self.enter("building", log_path=str(self.log))
         session = self.fresh()["session_id"]
+        if not session and not (self.fresh()["review_round"] or 0) and (waits := self.cap_unanswered()):
+            return self.finish("blocked", waits)
         if not session and self.cap_ruling() and not self.will_replay("claude", "building"):
             # A rulings file from an earlier child is not this ruling round's; a replayed child keeps its own.
             self.rulings.unlink(missing_ok=True)
