@@ -2545,34 +2545,42 @@ def rerun_tests(root: pathlib.Path, head: str, tests: list[str]) -> tuple[int | 
         except sd_gate_run.GateError as error:
             return None, "", f"no worktree of {head[:12]} for the rerun: {error}"
         try:
-            if sd_gate_run.gate_git(tree, "rev-parse", "HEAD") != head:
-                return None, "", f"the rerun's worktree is not at {head[:12]}"
-            # The runner's git entries replace the gate's; fsmonitor stays off on top of them. The gate's own
-            # environment: no PATH entry in the checkout `root`, as `check_in_worktree` cuts it (sd:9866).
-            environment = sd_lib.without_fsmonitor({**sd_gate_run.gate_environment(root), **runner_guards(tree)})
-            python = gate_python(tree, environment)
-            if python is None:
-                return None, "", f"no gate interpreter (the Makefile's VENV_PYTHON) at {head[:12]}"
-            # The Makefile reads SD_LOCAL_GATE and unexports it from its recipes: the tests see a plain checkout.
-            environment.pop(sd_gate_run.GATE_VARIABLE, None)
-            # As `make test` and `run-tests.sh` give every shard: no real review or gate slot to wait on.
-            environment.update(SD_REVIEW_SLOTS="0", SD_GATE_SLOTS="0", SD_AI_COMMAND_PACK_PYTHON=python)
-            outputs: list[tuple[str, str]] = []
-            code: int | None = 0
-            for test in tests:  # one child per test, each with its own shard's path
-                ran, out, err = sd_gate_run.run_child([python, "-m", "unittest", test],
-                                                      shard_environment(environment, tree, test), tree,
-                                                      sd_lib.gate_check_seconds(environment))
-                if ran is None:
-                    # `out` says why it did not finish: it ends the errors. An earlier failure keeps its code.
-                    outputs.append((err, out))
-                    code = code or None
-                    break
-                outputs.append((out, err))
-                code = code or ran
-            return code, "\n".join(out for out, _ in outputs), "\n".join(err for _, err in outputs)
+            return rerun_in_tree(root, tree, head, tests)
         finally:
             sd_lib.git_output(["worktree", "remove", "--force", str(tree)], root)
+
+
+def rerun_in_tree(root: pathlib.Path, tree: pathlib.Path, head: str, tests: list[str]) -> tuple[int | None, str, str]:
+    """`rerun_tests` in `tree`, a clean detached worktree of `head` the caller made and removes: also the
+    gate's own worktree when a test-only fix reruns its failed and touched shards (`sd_gate_fix`, sd:14153)."""
+    import sd_gate_run  # noqa: PLC0415
+
+    if sd_gate_run.gate_git(tree, "rev-parse", "HEAD") != head:
+        return None, "", f"the rerun's worktree is not at {head[:12]}"
+    # The runner's git entries replace the gate's; fsmonitor stays off on top of them. The gate's own
+    # environment: no PATH entry in the checkout `root`, as `check_in_worktree` cuts it (sd:9866).
+    environment = sd_lib.without_fsmonitor({**sd_gate_run.gate_environment(root), **runner_guards(tree)})
+    python = gate_python(tree, environment)
+    if python is None:
+        return None, "", f"no gate interpreter (the Makefile's VENV_PYTHON) at {head[:12]}"
+    # The Makefile reads SD_LOCAL_GATE and unexports it from its recipes: the tests see a plain checkout.
+    environment.pop(sd_gate_run.GATE_VARIABLE, None)
+    # As `make test` and `run-tests.sh` give every shard: no real review or gate slot to wait on.
+    environment.update(SD_REVIEW_SLOTS="0", SD_GATE_SLOTS="0", SD_AI_COMMAND_PACK_PYTHON=python)
+    outputs: list[tuple[str, str]] = []
+    code: int | None = 0
+    for test in tests:  # one child per test, each with its own shard's path
+        ran, out, err = sd_gate_run.run_child([python, "-m", "unittest", test],
+                                              shard_environment(environment, tree, test), tree,
+                                              sd_lib.gate_check_seconds(environment))
+        if ran is None:
+            # `out` says why it did not finish: it ends the errors. An earlier failure keeps its code.
+            outputs.append((err, out))
+            code = code or None
+            break
+        outputs.append((out, err))
+        code = code or ran
+    return code, "\n".join(out for out, _ in outputs), "\n".join(err for _, err in outputs)
 
 
 #: The statuses a review clears a head with; `cleared_status` is one of them when the gate failed after it.

@@ -50,6 +50,7 @@ import sys
 from typing import Any, Callable, Mapping
 
 import sd_gate_cache
+import sd_gate_fix
 import sd_gate_receipts
 import sd_gate_slots
 import sd_lib
@@ -210,16 +211,20 @@ def check_in_worktree(root: pathlib.Path, head: str, *, timeout: int | None = No
             answer, miss, refused = sd_gate_receipts.standing_pass(database, handover, gated, identity, reuse=reuse)
             if answer is not None:
                 return {"head": gate_git(tree, "rev-parse", "HEAD"), **answer}
-            argv = check_argv(tree, own, timeout, base, slot_timeout, only)
+            # sd:14153: after a gate failed only in tests, a test-only fix reruns those shards and the touched ones.
+            scoped = sd_gate_fix.fix_plan(database, gated, identity, reuse=reuse, only=only)
+            argv = check_argv(tree, own, timeout, *sd_gate_fix.fix_scope(scoped, base, slot_timeout, only))
             with sd_gate_cache.cargo_environment(root, tree, env) as child:
                 marked = {sd_gate_slots.SPECULATIVE_VARIABLE: "1"} if speculative else {}
                 code, output, errors = (run or run_child)(argv, {**child, "TMPDIR": sd_gate_cache.check_temporary(parent), **marked},
                                                           tree, timeout + slot_timeout + REPORT_GRACE_SECONDS)
             checked = gate_git(tree, "rev-parse", "HEAD")
             reading = check_reading(code, output, errors, sd_tmpdisk.low_note(parent))  # sd:11070
+            reading = sd_gate_fix.fix_reading(scoped, gated, identity, reading)
             if record and database and identity and reading["status"] == "success" and checked == head:
                 sd_gate_receipts.record_gate_pass(database, gated, identity, reading)
                 sd_gate_receipts.hold(handover, gated, identity, reading)
+            sd_gate_fix.record_failure(database, gated, identity, reading, scoped, record=record, checked=checked)
         finally:
             # The administrative entry goes with the directory; the temporary
             # directory's own cleanup removes whatever the removal left.
