@@ -239,9 +239,16 @@ class TheFigures(unittest.TestCase):
 class TheCoverage(ScreenCase):
     """sd:11226: Help names every page in the rail and every item kind; a new one fails here until help.md says it."""
 
+    #: Rail entries a plugin fills (pack sd:11262): help.md names their /sdw address in text, as a link to a page the
+    #: plugin may not serve on this machine is refused.
+    PLUGIN = {"Writing": "/sdw/writing", "Watches": "/sdw/watches", "Studio": "/sdw/studio"}
+
     def test_help_md_links_every_rail_page(self):
-        links = set(re.findall(r"\]\((/[^)\s]*)\)", help_screen.HELP.read_text(encoding="utf-8")))
-        self.assertEqual([page for page in GROUPS if v2.SECTIONS.get(page) not in links], [])
+        body = help_screen.HELP.read_text(encoding="utf-8")
+        links = set(re.findall(r"\]\((/[^)\s]*)\)", body))
+        self.assertEqual([page for page in GROUPS if page not in self.PLUGIN and v2.SECTIONS.get(page) not in links], [])
+        self.assertEqual([page for page, route in self.PLUGIN.items() if page in v2.SECTIONS or f"- {page}, at `{route}`" not in body],
+                         [])
 
     def test_help_md_counts_every_item_kind(self):
         body = help_screen.HELP.read_text(encoding="utf-8")

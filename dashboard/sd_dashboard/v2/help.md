@@ -16,13 +16,13 @@
 - [Tasks](/tasks): every item but ideas and your followups, with its notes, status and controls.
 - [GitHub](/github): your pull requests, open and recently merged.
 - [Issues](/issues): your GitHub issues and the issue intake.
-- [Writing](/writing): each writing piece and its stage; a gate row's refresh runs research, fact-check or the review.
+- Writing, at `/sdw/writing` once the sdw plugin is added: each writing piece and its stage; a gate row's refresh runs research, fact-check or the review.
 - [Research](/research): the research repositories and their documents.
 - [Contributions](/contributions): your pull requests to repositories you do not manage.
 - [Documents](/documents): every document and generated report on disk.
 - [Notes](/notes): the last seven days, with merges, items and the daily note.
-- [Watches](/watches): the company and product watches.
-- [Studio](/studio): the creative projects and their files.
+- Watches, at `/sdw/watches` from the sdw plugin: the company and product watches.
+- Studio, at `/sdw/studio` from the sdw plugin: the creative projects and their files.
 - [Home](/home) and [HOA](/hoa): the house tiles, and the HOA assets and items. HOA's rail entry lists its views: Overview (readings, sources, map, trends), Tasks, Briefs, Reports, Alarms, Votes and Phone line.
 - [Intake](/intake): the skills the command pack ships (Skills, Sources, Usage) and the repositories watched for ideas (Watched).
 - [Metrics](/metrics): four groups under the readings: Spend, Delivery flow, Review quality, and Cost and attention; each shows up to three headline lines, its tables closed under them.

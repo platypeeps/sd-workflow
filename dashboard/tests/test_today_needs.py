@@ -101,9 +101,17 @@ class TheBadge(ReportsCase):
         self.assertEqual([(row["band"], row["what"], row["detail"]) for row in rows],
                          [("queued", "4 waiting on a decision", "Blog Ideas 2 · Tips 1 · Market Watch 1")])
         self.assertEqual(rows[0]["links"], [
-            {"label": "Blog Ideas", "n": 2, "href": "/writing#ideas"},
-            {"label": "Tips", "n": 1, "href": "/writing#tips"},
-            {"label": "Market Watch", "n": 1, "href": "/watches?stage=candidate"}])
+            {"label": "Blog Ideas", "n": 2, "href": "/sdw/writing#ideas"},
+            {"label": "Tips", "n": 1, "href": "/sdw/writing#tips"},
+            {"label": "Market Watch", "n": 1, "href": "/sdw/watches?stage=candidate"}])
+
+    def test_today_links_no_page_the_sdw_plugin_took(self):
+        """pack sd:11262: Writing, Watches and Studio serve under /sdw from the plugin; core has no /writing."""
+        from pathlib import Path
+
+        js = (Path(now_screen.__file__).parent / "v2" / "static" / "today.js").read_text(encoding="utf-8")
+        self.assertNotRegex(js, r"['`]/(?:writing|watches|studio)\b")
+        self.assertIn("'/sdw/writing'", js)
 
     def test_no_decision_waiting_raises_no_row_and_a_failed_read_is_dark(self):
         self.assertNotIn("triage", [row["id"] for row in self.today()["needs"]])
