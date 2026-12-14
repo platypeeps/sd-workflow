@@ -61,11 +61,16 @@ Resolve the one that holds it on the Reports page; `--resolve-actions` closes ev
 
 ![The machines: the hub with the database, dashboard and lanes; the satellites around it](/ui/help/machines.svg)
 
-## The system repo
+## The repositories
 
-- The `system` repository sets up each machine: `machine-setup.sh`, the scheduled jobs (`local-cron-jobs`) and `repo-sync`.
-- A recurring job is a `.job` file there plus one line in the machine's profile. `machine-setup.sh status` shows drift.
-- This command pack (`sd`, `sd-ship`, `sd-review`, the dashboard) lives in its own repository; the hub runs a pinned checkout of it.
+- `sd-workflow`: this command pack (`sd`, `sd-ship`, `sd-review`, `sd-db`, the dashboard, the skills). It is cloned under `~/repos/`; the hub runs a pinned checkout that only the lane or a hub refresh moves, and the skills are served from `~/.local/share/sd-ai-command-pack`.
+- `system`: machine setup (`machine-setup.sh`), the scheduled jobs (`local-cron-jobs`) and `repo-sync`. It is cloned under `~/repos/`; the lane moves the hub's pinned checkout, and each satellite moves to the hub-pin tag.
+- The private config repository at `SYSTEM_TOOLS_CONFIG` (default `~/.config/system`): the values `system` reads and never commits, per machine and shared: each tool's `.env`, the cron jobs, the machine-setup profiles, the repo-sync lists and `agent-prompt/local.md`. Every machine has it cloned at that path; you commit and push a change there yourself, and each machine's nightly machine-setup pulls and applies it, which moves it.
+- `sd-plugins`: the plugins. It is cloned under `~/repos/`; `sd plugin add` registers it and `sd plugin update` moves it.
+- `sd-writing`: the writing voice profile the agent prompt names. It is cloned under `~/repos/`; repo-sync moves it.
+- `ui-design`: the UI foundation every dashboard page and report follows. It is cloned under `~/repos/`; repo-sync moves it.
+- A new machine gets them all from machine-setup's repos stage, which clones each repository the repo-sync lists name.
+- A recurring job is a `.job` file in `system` plus one line in the machine's profile. `machine-setup.sh status` shows drift.
 
 ## Plugins
 
@@ -82,6 +87,8 @@ Resolve the one that holds it on the Reports page; `--resolve-actions` closes ev
 - Each satellite runs repo-sync-follow every 5 minutes and moves to the pin.
 - machine-setup runs nightly at 03:15 local time. It rewrites the prompt files and the CLAUDE.local.md keys. A refresh request runs it now.
 - Jev is opt-in: machine-setup runs `jev off` on a machine whose profile `.optional` does not name `jev`, satellites too. Name it there to keep Jev on.
+- `~/.claude/CLAUDE.md` is generated: `agent-prompt.sh` writes `system`'s `prompt/shared.md`, then the config repository's `agent-prompt/local.md` overlay. Edit those, not the generated file.
+- Hub failover: `sd-db fence` names the machine that holds the hub role. A satellite promoted after a hub failure holds it until `machine-setup.sh promote --undo` hands the role back.
 - To check: `agent-prompt.sh status`, and each satellite's last follow run on [Reports](/reports) (a failed follow files a report).
 
 ## Load and capacity
@@ -90,7 +97,7 @@ Resolve the one that holds it on the Reports page; `--resolve-actions` closes ev
 - No new builder starts while raw load1 or load5 is above {live:load_cap} (sd:11491). load5 now: {live:load5}.
 - Gate slots (`sd gate status`): {live:gate_slots}.
 - The usual heavy hitters: gates, builds, and the Docker VM (an end-to-end test database). See [Health](/health).
-- Pause one repository's builds with Pause builds on its Queue row, or `sd builds pickup off --belongs-to PATH` (sd:11820). Its queued builds wait unclaimed and auto-pickup skips its ready items; Resume builds, or `on --belongs-to`, claims them. Bare `sd builds pickup` lists the paused repositories.
+- Auto-pickup queues ready items as builds on its own. `sd builds pickup on|off` switches it for every repository; bare `sd builds pickup` shows its state and the paused repositories. It turns itself off after two builds in a row end blocked. A repository pause, under Pauses below, holds one repository and leaves this switch as it is.
 
 # Architecture
 
@@ -112,6 +119,8 @@ Resolve the one that holds it on the Reports page; `--resolve-actions` closes ev
 - The lane lands one item at a time per repository. Watch it on [Today](/today) and [Activity](/activity).
 - Up to six queued items of one repository land as one train: one gate at its tip, one pull request (`sd.lane_train`). A red tip is split in halves until the first failing item is found; the items before it land, and it is gated alone on its own turn.
 - A fix to the lane itself can jump the queue. Set Hotfix to Hot on the item's Details, or on its bundle's row in the Queue, or run `sd task edit N --hotfix hot`. The mark is for pack and system items only. Its entry then goes first, behind earlier hot entries. A retry that only merges main again keeps the review that passed, and the gate still runs. Super also pins the hub to the fix before it merges: in the item's worktree, run `sd-ship hotfix pin --item N`. It needs a passing `sd-review --scope branch` at the head and a passing gate there, refuses a change to `lib/sd_db`, and marks the item Super once the hub moved. The hub goes back to main when the entry merges or is cancelled, or after 24 h.
+- A builder runs the repository's `make precheck` at its final head, where the Makefile has one, before its report (sd:13824).
+- A lead that runs a builder itself opens a teammate run: `sd builds beat --start ITEM --worktree PATH --branch NAME --budget MINUTES`. While it is open, `lane enqueue` refuses that item (`teammate_held`); `sd builds beat ITEM --end` closes it once the builder reported.
 - After a merge, `sd builds prune`, run in the merged repository's checkout, removes its merged worktrees, as Health's Remove merged does, and names each one it keeps and why.
 
 ![The lane: builder, lead review, enqueue, gate, merge](/ui/help/lane-gates.svg)
@@ -146,8 +155,8 @@ Resolve the one that holds it on the Reports page; `--resolve-actions` closes ev
 
 ## Pauses and exemptions
 
-- The system and pack build pause: {item:10848}. The pause ends when that item is done.
-- Say "exempt N" to let one item build during the pause.
+- Pause one repository's builds with Pause builds on its Queue row, or `sd builds pickup off --belongs-to PATH` (sd:11820). Its queued builds wait unclaimed and auto-pickup skips its ready items; Resume builds, or `sd builds pickup on --belongs-to PATH`, claims them.
+- `sd builds pickup off`, the global switch under Load and capacity, stops auto-pickup queuing ready items in every repository; builds already queued still start. To hold those too, pause each repository. `sd builds pickup on` turns auto-pickup back on.
 - Say "queue after the batch" to make an item wait on the open batch (blocked-by).
 
 # Troubleshooting
@@ -164,7 +173,9 @@ Resolve the one that holds it on the Reports page; `--resolve-actions` closes ev
 - Data loss or a leaked secret always blocks.
 - From an item's 2nd blocking round, `lane enqueue` refuses `no_failure_table` for a body with no failure table.
 - Past round 3 the lead rules each blocker FIX, REJECT or FILE, with a decision note. A build counts an item's blocking rounds over all its runs and lane passes: past 3 it runs no fix round, asks that question, and Retry waits for the answer.
+- The answer rules every blocker by its number, FIX, REJECT or FILE each. A partial answer is refused and the question stays open.
 - An advisory gets a one-line note, a filed item (`--ref advisory:<date>:<slug>`), or the Sunday advisory sweep. The Queue on [Today](/today) has a Show advisories toggle.
+- The Queue's External filter, off by default, shows the items whose ref names a Jira or GitHub issue (`jira:KEY-N`, `github:owner/repo#N`). Each such row, and its Details, says who filed the issue and who owns it, `unknown` when the last sync did not say.
 
 # References
 

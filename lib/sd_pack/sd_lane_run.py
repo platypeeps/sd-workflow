@@ -46,6 +46,7 @@ from sd_lane_base import (
     on_hub,
     queue_for,
     read_queue,
+    refresh_waiting,
     repository_of,
     run_budget_seconds,
     runnable,
@@ -129,30 +130,6 @@ def load_stop(environ: dict[str, str]) -> str | None:
     return None
 
 
-def refresh_waiting(environ: dict[str, str]) -> str | None:
-    """Why the runner claims no next entry while a refresh waits for the lanes, or None (sd:11207).
-
-    `repo-sync.sh refresh` and `follow` hold `refresh.lock` in the lane root
-    while they wait for every runner lock. A runner kept its lock while its
-    queue had entries, so a refresh on a busy lane never got a turn. A shared
-    probe never waits and does not block another runner's probe; the entry
-    already run has finished, and the refresh's own drain restarts nothing:
-    the next run after it takes the pending entries.
-    """
-    lock = lane_root(environ) / "refresh.lock"
-    try:
-        handle = os.open(lock, os.O_RDONLY)
-    except OSError:  # no refresh ever ran here, so none waits
-        return None
-    try:
-        fcntl.flock(handle, fcntl.LOCK_SH | fcntl.LOCK_NB)
-    except BlockingIOError:
-        return f"a refresh waits for the lanes (it holds {lock}); the next run takes the pending entries"
-    finally:
-        os.close(handle)
-    return None
-
-
 def run_lane(root: pathlib.Path, environ: dict[str, str], ship: Ship = default_ship,
              gate: Gate = default_gate, note: Note | None = None, deadline: float | None = None) -> dict[str, Any]:
     """Drain this repository's queue in order under its runner lock; never wait for the lock.
@@ -172,7 +149,8 @@ def run_lane(root: pathlib.Path, environ: dict[str, str], ship: Ship = default_s
     nothing (sd:3273). Once `clock` passes `deadline`, by default
     `run_budget_seconds()` from now, it claims no next entry and says so in
     `stopped`; an entry it started still finishes (sd:3287). So does a run
-    a refresh waits on (`refresh_waiting`, sd:11207). A stopped run
+    a refresh waits on (`refresh_waiting`, sd:11207), seen before it waits
+    for the next entry's gate and before each train member (sd:13983). A stopped run
     cancels its speculative gates (`SpeculativeGate.cancel_gate`) rather than wait
     on it, and says how that went in `speculative_gate` (sd:3361). So does a
     run that ends on SIGTERM or an exception; the TERM reaches the gate's group
@@ -214,6 +192,8 @@ def run_lane(root: pathlib.Path, environ: dict[str, str], ship: Ship = default_s
                     row, stopped = run_entry(root, queue, entry, token, environ, ship, note or default_note, deadline)
                     if row is not None:
                         ran.append(row)
+                    if stopped is None:  # before the next gate's wait, which a waiting refresh outwaits too (sd:13983)
+                        stopped = refresh_waiting(environ)
                     if stopped is not None:
                         answer["stopped"] = stopped
                         break
