@@ -1312,7 +1312,7 @@ def _conflicted_repo(root: pathlib.Path) -> None:
             ["git", "-c", "user.email=health@example.invalid",
              "-c", "user.name=code health", "-c", "commit.gpgsign=false",
              *argv],
-            cwd=root, capture_output=True, text=True, check=check)
+            cwd=root, capture_output=True, text=True, check=check, env=clean_environment())
 
     conflicted = root / "f.txt"
     git("init", "-q", "-b", "main", ".")
@@ -1349,7 +1349,7 @@ class Enumeration(unittest.TestCase):
 
             stages = subprocess.run(
                 ["git", "ls-files", "-u", "--", "f.txt"],
-                cwd=root, capture_output=True, text=True, check=True).stdout
+                cwd=root, capture_output=True, text=True, check=True, env=clean_environment()).stdout
             self.assertEqual(
                 [line.split("\t")[0].split()[-1] for line in stages.splitlines()],
                 ["1", "2", "3"],
@@ -1359,7 +1359,7 @@ class Enumeration(unittest.TestCase):
             raw = subprocess.run(
                 # ls-files-form: plain -- the repetition is what this asserts
                 ["git", "ls-files", "-z", "--", "f.txt"],
-                cwd=root, capture_output=True, text=True, check=True).stdout
+                cwd=root, capture_output=True, text=True, check=True, env=clean_environment()).stdout
             self.assertEqual(
                 [name for name in raw.split("\0") if name],
                 ["f.txt", "f.txt", "f.txt"],
@@ -1429,7 +1429,7 @@ class GitFloor(unittest.TestCase):
 
     def test_this_git_reaches_the_floor(self):
         line = subprocess.run(["git", "--version"], capture_output=True,
-                              text=True, check=True).stdout
+                              text=True, check=True, env=clean_environment()).stdout
         version = git_version(line)
         self.assertIsNotNone(version, f"cannot read a version from {line!r}")
         self.assertGreaterEqual(
@@ -1596,7 +1596,6 @@ SUBPROCESS_CALLS = frozenset({"run", "Popen", "check_output", "check_call", "cal
 #: zero, in the change that adds `env=clean_environment()`.
 UNSHIELDED = {
     "test_archive_untouched.py": 8,
-    "test_code_health.py": 4,
     "test_delivered.py": 1,
     "test_delivery_evidence.py": 9,
     "test_doc_citations.py": 1,
