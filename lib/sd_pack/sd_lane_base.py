@@ -223,6 +223,30 @@ def lane_root(environ: dict[str, str]) -> pathlib.Path:
     return pathlib.Path(state) / "sd" / "lanes"
 
 
+def refresh_waiting(environ: dict[str, str]) -> str | None:
+    """Why the runner claims no next entry while a refresh waits for the lanes, or None (sd:11207).
+
+    `repo-sync.sh refresh` and `follow` hold `refresh.lock` in the lane root
+    while they wait for every runner lock. A runner kept its lock while its
+    queue had entries, so a refresh on a busy lane never got a turn. A shared
+    probe never waits and does not block another runner's probe; the entry
+    already run has finished, and the refresh's own drain restarts nothing:
+    the next run after it takes the pending entries.
+    """
+    lock = lane_root(environ) / "refresh.lock"
+    try:
+        handle = os.open(lock, os.O_RDONLY)
+    except OSError:  # no refresh ever ran here, so none waits
+        return None
+    try:
+        fcntl.flock(handle, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return f"a refresh waits for the lanes (it holds {lock}); the next run takes the pending entries"
+    finally:
+        os.close(handle)
+    return None
+
+
 def lane_dir(root: pathlib.Path, environ: dict[str, str]) -> pathlib.Path:
     """This repository's lane folder, named after its main checkout, so every worktree shares it."""
     return lane_root(environ) / sd_lib.main_worktree_root(root).resolve().name / "lane"
