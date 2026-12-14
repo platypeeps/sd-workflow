@@ -3462,9 +3462,9 @@ def plain_lead_pass(record: dict, since: str) -> str:
 
 def lead_fix_scope(root: pathlib.Path, record: dict, head: str, since: str) -> list[str] | str:
     """The files changed since `record`'s head when a fix verification may read them alone, else why not (sd:14158)."""
-    reviewed, default = record.get("head"), _default_base(root)
-    if why := plain_lead_pass(record, since) or ("the lead pass is of this head" if reviewed == head else ""):
+    if why := plain_lead_pass(record, since) or ("the lead pass is of this head" if record["head"] == head else ""):
         return why
+    reviewed, default = str(record["head"]), _default_base(root)
     if not sd_lib.same_review_binding(record.get("binding"), sd_lib.lead_review_binding(root)):
         return "the review tools or policy changed since the lead pass"
     if sd_lib.git_output(["merge-base", "--is-ancestor", reviewed, head], root) is None:
