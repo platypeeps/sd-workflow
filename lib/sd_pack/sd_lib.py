@@ -111,6 +111,11 @@ def lead_review_key(repository: str, branch: str) -> str:
     return f"review:v1:{repository}:{branch}"
 
 
+def early_review_key(repository: str, branch: str) -> str:
+    """The `checkpoint` key of the lane's early pass of a queued entry's predicted landing (sd:13935)."""
+    return f"{lead_review_key(repository, branch)}:early"
+
+
 #: The `bindings.source` of a rebuttal `sd-ship adjudicate` recorded from that branch review, not a ship one:
 #: the lead's ruling, which holds a reworded or cited repeat at its line until the line changes (sd:10926).
 LEAD_REVIEW_SOURCE = "lead-review"

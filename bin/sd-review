@@ -973,15 +973,17 @@ class Rebuttal(NamedTuple):
     digest: str = ""  # `sd_lib.finding_digest` of the finding it answered: that prior blocker it holds, reopened or not (sd:11188)
 
 
-def rebutted_findings(root: pathlib.Path, subject: Subject, database: Any, env: Mapping[str, str], through: int | None = None) -> list[Rebuttal]:
+def rebutted_findings(root: pathlib.Path, subject: Subject, database: Any, env: Mapping[str, str], through: int | None = None,
+                      branch: str | None = None) -> list[Rebuttal]:
     """This branch's rebutted findings, read-only (pack sd:9270): the prompt lists them and the gate matches them.
     A rebuttal counts only from a receipt whose head is the base or in base..head: a reused branch name inherits
     nothing from a merged or abandoned branch. `through`, sd-ship's cap, reads no receipt id past it (sd:9973). No cutoff at the head's commit time: a retry at the same head must read the
     receipt recorded after it; the same receipts still ask the same request (sd:1397). A failed read says so on
     stderr and reviews without them; a planning subject, a detached HEAD, no GitHub origin and no database have
-    nothing."""
+    nothing. `branch` names the branch for a caller that reviews it in a detached tree: the lane's early review
+    (sd:13935) checks the predicted landing out in a scratch worktree, which is on no branch."""
     origin = sd_lib.github_head(root) if subject.scope != "planning" else None
-    branch = sd_lib.git_output(["symbolic-ref", "--quiet", "--short", "HEAD"], root) if origin else None
+    branch = (branch or sd_lib.git_output(["symbolic-ref", "--quiet", "--short", "HEAD"], root)) if origin else None
     if origin is None or not branch:
         return []
     try:
@@ -2576,8 +2578,8 @@ def metered_bills(
 def covers_from(subject: Subject, args: argparse.Namespace, previous: dict[str, Any] | None, binding: Any) -> str | None:
     """The base a passing run stands for (pack sd:9769): a full branch pass its own; a verify pass its prior's, under one binding."""
     if binding is not None and subject.scope == "branch" and not any(getattr(args, name, None) for name in UNRECORDED_OPTIONS[2:]):  # an unread binding is none
-        if not getattr(args, "base", None):
-            return subject.base
+        if not getattr(args, "base", None) or not getattr(args, "verify_report", None):
+            return subject.base  # a full pass, of the branch or of base..head (sd:13935), stands for its own base
         chained = (previous or {}).get("covers_from") if sd_lib.same_review_binding((previous or {}).get("binding"), binding) and not (previous or {}).get("lens") else None  # no chain through a lens pass (sd:13072)
         if subject.delta:  # past a catch-up, from its fork, when the chain covered the reviewed head's own (sd:11510)
             return subject.delta["fork"] if chained == subject.delta["from"] else None
@@ -2586,8 +2588,8 @@ def covers_from(subject: Subject, args: argparse.Namespace, previous: dict[str, 
 
 
 def whole_files(subject: Subject, args: argparse.Namespace) -> str:
-    """Pack sd:9769: a full branch pass, a build's round 1, reads each touched file whole; a delta pass does not."""
-    return f"\nRead every file the change touches in full, not the diff alone: {', '.join(subject.paths[:100])}\n" * (subject.scope == "branch" and not getattr(args, "base", None))
+    """Pack sd:9769: a full branch pass, a build's round 1 or the lane's early pass, reads each touched file whole; a verify pass does not."""
+    return f"\nRead every file the change touches in full, not the diff alone: {', '.join(subject.paths[:100])}\n" * (subject.scope == "branch" and not getattr(args, "verify_report", None))
 
 
 def prepared_prompt(root: pathlib.Path, subject: Subject, args: argparse.Namespace,
@@ -2759,7 +2761,8 @@ def review(
             raise UsageError("cannot establish the refreshed target boundary for item authorship")
         authored_subject = subject if target_base == subject.head else subject._replace(base=target_base)
     database = getattr(args, "database", None)
-    rebutted = [] if preflight else rebutted_findings(root, subject, database, env, getattr(args, "rebutted_through", None))
+    rebutted = [] if preflight else rebutted_findings(root, subject, database, env, getattr(args, "rebutted_through", None),
+                                                      getattr(args, "branch", None))
     checklist = "" if preflight else blocker_checklist(root, subject, database, env) + rebuttal_section(rebutted)
     prompt, prepended, context = ("", False, []) if preflight else prepared_prompt(root, subject, args, previous, env, checklist)
     try:
@@ -3394,6 +3397,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--expected-timing", help=argparse.SUPPRESS)
     parser.add_argument("--precheck-only", action="store_true", help=argparse.SUPPRESS)  # build_run's gate (sd:11147)
     parser.add_argument("--rebutted-through", type=int, help=argparse.SUPPRESS)  # sd-ship's receipt cap (sd:9973)
+    parser.add_argument("--branch", help=argparse.SUPPRESS)  # the lane's early review, in a detached tree (sd:13935)
     # No network call means draft state cannot be read from GitHub; it is stated.
     parser.add_argument("--draft", action="store_true", help="review as a draft pull request")
     parser.add_argument(
@@ -3507,7 +3511,8 @@ def record_lead_review(root: pathlib.Path, args: argparse.Namespace, result: dic
               "as code; run a plain `sd-review --scope branch` before enqueue for the pass the lane reuses",
               file=sys.stderr)
     if (args.scope != "branch" or status not in ("clean", "advisory", "blocking") or any(
-            getattr(args, name, None) for name in UNRECORDED_OPTIONS if not (verified and name in ("base", "verify_report")))):
+            getattr(args, name, None) for name in UNRECORDED_OPTIONS if not (verified and name in ("base", "verify_report")))
+            or getattr(args, "branch", None)):  # a named branch's rebuttals judged it, not the checkout's (sd:13935)
         return
     try:
         head = result["subject"]["head"]

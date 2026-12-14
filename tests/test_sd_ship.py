@@ -8459,6 +8459,160 @@ roles:
         self.assertNotIn("reused across a clean merge", said.getvalue())
         self.assertTrue(calls.exists(), "no reader reviewed the merge of an unmarked item")
 
+    def predicted_landing(self) -> tuple[str, str]:
+        """sd:13935. The speculation's commits: L, origin/main's tree on the fork as a landing the lane
+        predicts, and P, the branch's catch-up onto L. Neither is a commit prepare will make."""
+        fork = _git(self.root, "merge-base", "HEAD", "origin/main")
+        landing = _git(self.root, "commit-tree", "origin/main^{tree}", "-p", fork, "-m", "predicted landing")
+        tree = _git(self.root, "merge-tree", "--write-tree", "--no-messages", "HEAD", landing)
+        return _git(self.root, "commit-tree", tree, "-p", "HEAD", "-p", landing, "-m", "Merge predicted"), landing
+
+    def early_reviewed_branch(self) -> tuple[pathlib.Path, dict]:
+        """A branch editing the top of `SHARED`, main then edits its bottom, and the lane reviews the
+        predicted catch-up while the entry waits: no lead pass, and no carry would cover the merge."""
+        self.remote.commit_on("main", "shared\n\nAuthored-with: human", files={"shared.py": self.SHARED})
+        calls = self.tiered_branch({"shared.py": self.SHARED.replace("top = 1", "top = 2")})
+        self.remote.commit_on("main", "main work\n\nAuthored-with: human",
+                              files={"shared.py": self.SHARED.replace("bottom = 1", "bottom = 2")})
+        _git(self.root, "fetch", "-q", "origin")
+        import sd_lane_train
+        head, landing = self.predicted_landing()
+        verdict = sd_lane_train.review_landing(self.root, head, landing)
+        self.assertEqual((verdict["status"], verdict["head"]), ("clean", head), verdict)
+        self.assertTrue(calls.exists(), "no reader reviewed the predicted landing")
+        calls.unlink()
+        return calls, verdict
+
+    def test_an_early_review_of_the_predicted_landing_stands_for_the_lane_review(self):
+        """sd:13935, the operator's tree-bound reuse: the lane's early pass of P covers prepare's own
+        catch-up H, another commit, as H and its fork hold the trees P and L held; the gate still runs."""
+        calls, verdict = self.early_reviewed_branch()
+        _git(self.root, "merge", "-q", "--no-ff", "-m", "Merge origin/main\n\nAuthored-with: human", "origin/main")
+        head = _git(self.root, "rev-parse", "HEAD")
+        self.assertNotEqual(head, verdict["head"])
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            result = self.prepare()
+        self.assertEqual(result["review_skipped"], "lead-review", said.getvalue())
+        self.assertIn(f"the early clean pass of {verdict['head'][:12]} covers it", said.getvalue())
+        self.assertFalse(calls.exists(), "a reader was called for a head the early pass covers")
+        self.assertEqual(self.operation().state["review_skipped"]["check"]["status"], "pass", "the gate did not run")
+
+    def test_an_early_review_is_spent_once_per_content(self):
+        """sd:13935: a later run's speculation of the same trees reads the recorded verdict, calls no reader."""
+        _calls, verdict = self.early_reviewed_branch()
+        import sd_lane_train
+        again = sd_lane_train.review_landing(self.root, *self.predicted_landing(),
+                                           review=lambda argv, tree: self.fail("reviewed twice"))
+        self.assertEqual((again["status"], again["head"]), ("clean", verdict["head"]))
+
+    def test_an_early_review_of_a_wrong_prediction_covers_nothing(self):
+        """sd:13935: main moved again past the prediction, so H's trees are not P's: a full review."""
+        calls, _verdict = self.early_reviewed_branch()
+        self.remote.commit_on("main", "more\n\nAuthored-with: human", files={"far/data.txt": "far\n"})
+        _git(self.root, "fetch", "-q", "origin")
+        _git(self.root, "merge", "-q", "--no-ff", "-m", "Merge origin/main\n\nAuthored-with: human", "origin/main")
+        self.assert_full_review(calls, "none recorded for tiered; the early review's trees are not this head's")
+
+    def test_an_early_review_no_reader_read_whole_files_for_records_nothing(self):
+        """Ruling #129933, blocker 1: a pass whose only readers got patches (`covers_from` None) read no
+        whole file, so it records no early verdict that could waive the full review at the entry's turn."""
+        import sd_lane_train
+        self.remote.commit_on("main", "shared\n\nAuthored-with: human", files={"shared.py": self.SHARED})
+        self.tiered_branch({"shared.py": self.SHARED.replace("top = 1", "top = 2")})
+        head, landing = self.predicted_landing()
+
+        def patch_only(argv: list[str], tree: pathlib.Path) -> str:
+            return json.dumps({**json.loads(sd_lane_train.run_review(argv, tree)), "covers_from": None})
+        verdict = sd_lane_train.review_landing(self.root, head, landing, review=patch_only)
+        self.assertEqual(verdict["status"], "skipped", verdict)
+        self.assertIsNone(self.connection.execute("SELECT 1 FROM state WHERE key = ?",
+                                                  (self.LEAD_KEY + ":early",)).fetchone())
+
+    def test_an_early_record_no_reader_read_whole_files_for_covers_nothing(self):
+        """Ruling #129933, blocker 1: a recorded early pass with no `covers_from` is no cover at prepare."""
+        from sd_db.writes import record_state
+        calls, _verdict = self.early_reviewed_branch()
+        key = self.LEAD_KEY + ":early"
+        [body] = self.connection.execute("SELECT body FROM state WHERE id = (SELECT MAX(id) FROM state "
+                                         "WHERE key = ?)", (key,)).fetchone()
+        self.assertTrue(json.loads(body).get("covers_from"), "the early record names no whole-file reader")
+        record_state(self.connection, "checkpoint", key=key, body={**json.loads(body), "covers_from": None})
+        _git(self.root, "merge", "-q", "--no-ff", "-m", "Merge origin/main\n\nAuthored-with: human", "origin/main")
+        self.assert_full_review(calls, "none recorded for tiered; no early reader read the whole files")
+
+    def test_an_early_blocker_on_the_landing_outranks_an_older_lead_pass(self):
+        """Ruling #130665, blocker 2: a clean lead pass carries across a disjoint merge of main, but the
+        early review of that landing, recorded after it, blocks: the early blocker wins, a full review."""
+        import sd_lane_train
+        from sd_db.writes import record_state
+        calls = self.tiered_branch({"src.py": "value = 2\n"})
+        self.assertEqual(self.lead_review()["status"], "clean")
+        calls.unlink()
+        self.remote.commit_on("main", "caller\n\nAuthored-with: human", files={"far/caller.py": "call(2)\n"})
+        _git(self.root, "fetch", "-q", "origin")
+        verdict = sd_lane_train.review_landing(self.root, *self.predicted_landing())
+        self.assertEqual(verdict["status"], "clean", verdict)
+        calls.unlink()
+        key = self.LEAD_KEY + ":early"
+        [body] = self.connection.execute("SELECT body FROM state WHERE id = (SELECT MAX(id) FROM state "
+                                         "WHERE key = ?)", (key,)).fetchone()
+        finding = {"disposition": "blocking", "summary": "caller passes an input the branch refuses"}
+        record_state(self.connection, "checkpoint", key=key,
+                     body={**json.loads(body), "status": "blocking", "findings": [finding]})
+        _git(self.root, "merge", "-q", "--no-ff", "-m", "Merge origin/main\n\nAuthored-with: human", "origin/main")
+        self.assert_full_review(calls, "the early review of the landing blocks, recorded after the lead pass")
+
+    def test_an_early_review_reads_the_entrys_rebuttals_from_its_detached_scratch_tree(self):
+        """Ruling #132603: the early review runs `sd-review` in a detached scratch worktree, where
+        `git symbolic-ref HEAD` names no branch. The entry's accepted adjudication must still reach it:
+        a reader's repeat of the rebutted finding is held back, so the landing does not block early."""
+        import sd_lane_train
+        from sd_db.writes import record_state
+        calls = self.tiered_branch({"src.py": "value = 2\n"})
+        finding = {"path": "src.py", "line": 1, "severity": "high", "family": "correctness",
+                   "instances": ["src.py:1"], "summary": "fixture repeat", "evidence": "python3 src.py: Traceback"}
+        (self.programs / "review-fixture").write_text(
+            "#!/usr/bin/env python3\nimport json, pathlib\n"
+            f"pathlib.Path({str(calls)!r}).open('a').write('call\\n')\n"
+            f"print(json.dumps({{'type':'result','subtype':'success','structured_output':{{'findings':[{finding!r}]}}}}))\n")
+        raw = {**finding, "disposition": "blocking"}  # the lead's blocker, ruled: its cited repeat holds (sd:10926)
+        record_state(self.connection, "checkpoint", key="ship-adjudication:fixture", body={
+            "decision": "accepted", "proposal": {"schema_version": 1, "bindings": {
+                "repository": "fixture/repo", "branch": "tiered", "head": _git(self.root, "rev-parse", "HEAD"),
+                "source": ship.sd_lib.LEAD_REVIEW_SOURCE},
+                "findings": [{"index": 1, "finding_digest": ship.sd_ship_dispositions.digest(raw), "raw_finding": raw,
+                              "response_disposition": "rebutted", "reason": "a reason", "test": []}]}})
+        # Main holds still, so the landing holds the ruled tree: any change since lapses a cited hold (sd:10926).
+        verdict = sd_lane_train.review_landing(self.root, *self.predicted_landing())
+        self.assertEqual(verdict["status"], "advisory", verdict)
+        [body] = self.connection.execute("SELECT body FROM state WHERE id = (SELECT MAX(id) FROM state "
+                                         "WHERE key = ?)", (self.LEAD_KEY + ":early",)).fetchone()
+        record = json.loads(body)
+        self.assertEqual((record["branch"], record["rebuttals"]), ("tiered", 1), record)
+        self.assertEqual([row["summary"].split(" ")[:2] for row in record["held"]], [["fixture", "repeat"]], record)
+
+    def test_a_review_of_a_named_branch_records_no_lead_pass(self):
+        """Ruling #132603, class pass: `--branch` names whose rebuttals judge the review, for the lane's
+        detached tree. The lead record is keyed by the checkout's branch, so such a pass records none."""
+        calls = self.tiered_branch({"src.py": "value = 2\n"})
+        self.assertEqual(self.lead_review("--branch", "another")["status"], "clean")
+        self.assertTrue(calls.exists(), "no reader reviewed the branch")
+        self.assertIsNone(self.lead_record())
+
+    def test_an_early_review_answer_of_the_wrong_shape_records_nothing(self):
+        """sd:13935: `sd-review`'s answer is checked before any field is used; a bad one records nothing."""
+        import sd_lane_train
+        self.remote.commit_on("main", "shared\n\nAuthored-with: human", files={"shared.py": self.SHARED})
+        self.tiered_branch({"shared.py": self.SHARED.replace("top = 1", "top = 2")})
+        head, landing = self.predicted_landing()
+        for answer in ("", "[]", json.dumps({"status": "clean"}), json.dumps({"status": "gate_failed"}),
+                       json.dumps({"status": "clean", "subject": {"head": landing, "base": landing}, "findings": []})):
+            with self.subTest(answer=answer):
+                verdict = sd_lane_train.review_landing(self.root, head, landing, review=lambda argv, tree, said=answer: said)
+                self.assertIn(verdict["status"], ("skipped", "error"), verdict)
+        self.assertIsNone(self.connection.execute("SELECT 1 FROM state WHERE key = ?",
+                                                  (self.LEAD_KEY + ":early",)).fetchone())
+
     def lane_pass_then_hot_lead_pass(self) -> tuple[pathlib.Path, str, str]:
         """The lane passes H on `SHARED`'s top; the lead fixes a middle line and passes H2; the item is marked
         hot; main then edits `SHARED`'s bottom, a file the branch edits. Returns the calls file, H and H2."""
@@ -9141,7 +9295,8 @@ roles:
                 raise sqlite3.OperationalError("database is locked")
 
         self.assertEqual(sd_ship_review.lead_review(Broken(), self.root, "fixture/repo", "tiered", "0" * 40, "main", {}),
-                         (None, "the record did not read (database is locked)"))
+                         (None, "the record did not read (database is locked); "
+                                "the early record did not read (database is locked)"))
 
     def test_only_a_plain_clean_branch_review_is_recorded(self):
         self.tiered_branch({"src.py": "value = 2\n"})
