@@ -41,8 +41,9 @@ REPLAY_FOLDER = "sd-keep-head-replay"
 
 
 def landed_trailer_lines(message: str) -> list[str]:
-    """The lines of `message`'s trailer block, the block every git reader of `Delivers:` reads."""
-    return [line.strip() for line in sd_lib.trailer_block(message).splitlines() if line.strip()]
+    """The lines of `message`'s trailer block as `close_task` and `sd_lib._closes` read them: a trailer
+    starts its line, so an indented continuation, which git folds into the trailer above, names none."""
+    return [line.rstrip() for line in sd_lib.trailer_block(message).splitlines() if line.strip()]
 
 
 def closing_lines(message: str) -> list[str]:
@@ -123,14 +124,19 @@ class KeepHeadSteps(ShipState):
         return self.merge_method() == "rebase" and self.keep_head_receipt(head) is not None
 
     def replay_gated(self, head: str, replay: str) -> dict | None:
-        """The passing check this prepare's review or tier gate already ran on `replay`, else None."""
-        skipped = self.state.get("review_skipped") or {}
-        check = skipped.get("check") or {}
-        if skipped.get("head") == head and check.get("gated") == replay and check.get("status") == "pass":
-            return check
+        """The passing check this prepare already ran on `replay`, else None.
+
+        Each shape a gate of `head` is saved in: the review's check (`head` is the replay, `--gate-at`), a
+        rerun's or flake's (`gated`), the tier's `review_skipped`, the `adjudicated_gate` and the carry's."""
+        def keyed(key: str, field: str) -> dict:
+            value = self.state.get(key)
+            return value if isinstance(value, dict) and value.get(field) == head else {}
         passes = self.state.get("passes") or []
-        check = ((passes[-1].get("report") or {}).get("check") or {}) if passes else {}
-        return check if check.get("head") == replay and check.get("status") == "pass" else None
+        checks = [((passes[-1].get("report") or {}).get("check") if passes else None),
+                  keyed("review_skipped", "head").get("check"), keyed("adjudicated_gate", "head"),
+                  keyed("review_carry_forward", "to").get("check")]
+        return next((check for check in checks if isinstance(check, dict) and check.get("status") == "pass"
+                     and replay in (check.get("head"), check.get("gated"))), None)
 
     def keep_head_prepare_gate(self, kept: dict) -> None:
         """Step 6: the gate on the replayed tree, once; its answer goes on the receipt, a pass only when it passed.
@@ -139,8 +145,13 @@ class KeepHeadSteps(ShipState):
         review ran no gate there runs it here."""
         check = self.replay_gated(kept["head"], kept["replay"]) or self.own_gate(kept["head"])
         passed = check.get("status") == "pass" or bool(check.get("skipped"))
-        self.save(keep_head={**(self.state.get("keep_head") or {}), "gate": "pass" if passed else "fail"})
-        if not passed:
+        if passed:
+            # Written only now: a prepare that fails before here leaves the published head's receipt.
+            self.save(rebase_tip=None, landed_commits=kept["landed"],
+                      keep_head={**{key: kept[key] for key in ("head", "onto", "replay", "replay_tree", "landed")},
+                                 "gate": "pass"})
+            self.kept_pending = None
+        else:
             raise Refusal(f"the gate failed on the replay of {self.branch} onto {kept['onto'][:12]} "
                           f"({kept['replay_tree'][:12]}): {check.get('summary') or check.get('detail') or 'fail'}",
                           code=gate_code(check), boundary="ci", state="retryable_failure",
@@ -230,8 +241,13 @@ class KeepHeadSteps(ShipState):
         """The recovery once a published commit carries a closing trailer: a fresh branch and pull request."""
         return (f"Make a fresh branch from origin/<base>: copy every commit of {self.branch}, the landing "
                 "commit too, with each `Closes:` or `Delivers:` turned into `Refs:`, add a new trailer-only "
-                "landing commit naming the current base, publish it under a new branch name and prepare "
-                "that; close the old pull request unmerged.")
+                "landing commit naming the current base, publish it under a new branch name, "
+                f"{self.moved_branch_step()}and prepare that; close the old pull request unmerged.")
+
+    def moved_branch_step(self) -> str:
+        """The row's branch follows the fresh branch, or prepare refuses `item_branch_mismatch`."""
+        item = getattr(self.args, "item", None)
+        return f"run `sd task edit {item} --branch <new branch>`, " if item and not self.args.no_item else ""
 
     def refuse_strict_behind(self, base: str, head: str) -> None:
         """Refuse a head behind `origin/<base>` when the base requires strict, up-to-date checks.
@@ -362,9 +378,10 @@ class KeepHeadSteps(ShipState):
         for line in landed_trailer_lines(git(self.root, "show", "-s", "--format=%B", head)):
             if line.startswith(sd_lib.REVIEWED_BASE_TRAILER):
                 named = line[len(sd_lib.REVIEWED_BASE_TRAILER):].strip().partition(" ~")[0]
-        if not named and not (self.state.get("closing") or {}).get("items") and not self.state.get("deliver"):
-            return current  # a claim that delivers nothing names no base
-        if named != current:
+        delivers = bool(named or (self.state.get("closing") or {}).get("items") or self.state.get("deliver"))
+        # The base prepare replayed and gated, which a claim that delivers nothing names in no trailer.
+        gated = (self.keep_head_receipt(head) or {}).get("onto")
+        if current != gated or (delivers and named != current):
             raise Refusal(f"origin/{base} is at {current[:12]}, past the base {named[:12] or 'nothing'} the "
                           f"landing commit {head[:12]} names; its gate and review covered that base, and "
                           "keep-head cannot rewrite the trailer", code="keep_head_base_moved", boundary="ci",
@@ -394,7 +411,7 @@ class KeepHeadSteps(ShipState):
         commits = git(self.root, "rev-list", "--reverse", f"{onto}..{head}").split()
         replayed, tree = self.replay_onto(onto, commits)
         held = self.keep_head_receipt(head) or {}
-        if held.get("onto") != onto or held.get("replay_tree") != tree:
+        if held.get("replay_tree") != tree:
             print(f"sd-ship: the replay of {head[:12]} onto {onto[:12]} differs from the one prepare gated; "
                   "gating it again", file=sys.stderr)
         self.save(keep_head={**held, "head": head, "onto": onto, "replay": replayed, "replay_tree": tree,

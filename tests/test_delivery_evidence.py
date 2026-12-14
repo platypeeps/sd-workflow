@@ -251,6 +251,18 @@ class DeliveryReasonTests(unittest.TestCase):
         commit = self.git("rev-parse", "HEAD")
         self.assertEqual(f"delivered at {commit} on refs/heads/main", sd_work._delivery_reason(self.row, commit))
 
+    def test_a_closes_trailer_a_merge_commit_brought_in_is_refused(self) -> None:
+        """Round 2 of sd:13039, class D: `_closed_by` walks first parents, since only a merge's own message
+        was validated; `--delivered-by` took a side-branch `Closes:` a merge commit brought onto main."""
+        self.git("checkout", "-q", "-b", "side")
+        (self.root / "file.txt").write_text("side\n", encoding="utf-8")
+        self.git("commit", "-q", "-a", "-m", "fix: the item\n\nCloses: sd:7\n")
+        side = self.git("rev-parse", "HEAD")
+        self.git("checkout", "-q", "main")
+        self.git("merge", "-q", "--no-ff", "-m", "Merge branch side", "side")
+        with self.assertRaisesRegex(sd_work.WorkRefusal, "by first parents"):
+            sd_work._delivery_reason(self.row, side)
+
     def test_a_demoted_delivers_trailer_is_named_as_demoted(self) -> None:
         """Not "no trailer". The author wrote one; git will not read it back.
 

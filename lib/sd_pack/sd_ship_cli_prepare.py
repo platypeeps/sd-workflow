@@ -211,9 +211,9 @@ class PrepareSteps(ShipState):
         if keep:
             kept = self.keep_head_prepare(base, head)
             self.keep_head_push(head)  # a remote this head does not extend refuses before the review
-            # No gate pass yet: a gate that fails or is killed leaves none, and the next prepare reruns it.
-            self.save(rebase_tip=None, landed_commits=kept["landed"],
-                      keep_head={key: kept[key] for key in ("head", "onto", "replay", "replay_tree", "landed")})
+            # Held in memory for this prepare's gates (`gate_target`); the receipt takes it once the replay's
+            # gate passed, so a failure before then leaves the published head's receipt as it was.
+            self.kept_pending = kept
         elif rebase:
             head = self.rebase_branch(base, head)
             self.assert_current_base(base, head)
@@ -333,7 +333,7 @@ class PrepareSteps(ShipState):
         the first of rebase and merge they allow is written to the row's policy, as the unmanaged path
         does (`declared_merge_method`), so merge and every later prepare read the same method. A declared
         method is the operator's and is never replaced: `refuse_unlandable` names a forbidden one.
-        A rules read that fails leaves GitHub's repository answer alone to decide.
+        A rules read that fails declares nothing, so the next prepare detects again.
         """
         policy = self.declared_policy() or {}
         if "merge_method" in policy:
@@ -343,10 +343,14 @@ class PrepareSteps(ShipState):
             read = self.api.rulesets_observed(base)
         except Refusal as refused:
             read = {"error": str(refused)}
-        if not read.get("error"):
-            methods, linear = sd_protection.landing_rules(read["rules"], read["rulesets"])
-            allowed = [method for method in allowed
-                       if (methods is None or method in methods) and not (linear and method == "merge")]
+        if read.get("error"):
+            # Declared only from a read that answered: a guess written now would skip every later detection.
+            print(f"sd-ship: the rules of {base} did not read ({read['error']}); no merge method declared",
+                  file=sys.stderr)
+            return
+        methods, linear = sd_protection.landing_rules(read["rules"], read["rulesets"])
+        allowed = [method for method in allowed
+                   if (methods is None or method in methods) and not (linear and method == "merge")]
         if not allowed or "squash" in allowed:  # the default lands, or nothing does and the checks name it
             return
         sd_lib.import_sd_db()  # the gateway first, as for every sd_db import here

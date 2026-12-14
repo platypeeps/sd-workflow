@@ -704,6 +704,8 @@ def validate_provider_selection(report: dict, requested: str | None, *, complete
 
 
 class SharedReview:
+    #: The keep-head replay this prepare gates before its receipt holds it (sd:13039).
+    kept_pending: dict | None = None
     #: The branch this checkout had open when the record was validated, which
     #: the ship lock compares with the live checkout (sd:2008); never re-read.
     checkout_branch: str | None = None
@@ -1100,7 +1102,8 @@ class SharedReview:
                                        (since, len(failed), failed)).fetchone():
                 print(f"sd-ship: {test} failed a rerun in the last {FLAKE_DAYS} days; no flake retry", file=sys.stderr)
                 return None
-        code, out, err = rerun_tests(self.root, head, tests)
+        target = self.gate_target(head)  # a kept head's gate ran on its replay (sd:13039)
+        code, out, err = rerun_tests(self.root, target, tests)
         if code == 0 and FAILING_OUTCOME.search(f"{out}\n{err}"):
             code = None  # a skipped or unexpectedly passing rerun is no pass, and bars nothing
         sd_lib.import_sd_db()
@@ -1136,7 +1139,8 @@ class SharedReview:
         # them leaves the retry unspent rather than spent with nothing to reuse it.
         print(f"sd-ship: {', '.join(tests)} passed alone on a rerun; recorded as a flake, prepare goes on",
               file=sys.stderr)
-        return {"status": "pass", "exit_code": 0, "detail": f"flake: {', '.join(tests)} passed alone", "flake": flake}
+        return {"status": "pass", "exit_code": 0, "detail": f"flake: {', '.join(tests)} passed alone", "flake": flake,
+                "gated": target}
 
     def adjudicate(self) -> dict:
         return sd_ship_dispositions.adjudicate(self)
@@ -1525,7 +1529,7 @@ class SharedReview:
     def gate_target(self, head: str) -> str:
         """The commit the gate checks for `head`: the replay prepare saved when it kept `head` (sd:13039),
         which every gate of a kept head checks (`own_gate`, sd-review's `--gate-at`); else `head` itself."""
-        held = self.state.get("keep_head")
+        held = self.kept_pending or self.state.get("keep_head")
         replay = held.get("replay") if isinstance(held, dict) and held.get("head") == head else None
         return replay if isinstance(replay, str) and replay else head
 

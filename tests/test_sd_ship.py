@@ -2573,7 +2573,7 @@ roles:
         pushed = _git(self.remote.path, "rev-parse", "topic")
         refused = self.refused_code(self.delivering)
         self.assertEqual(refused.workflow["blocker"]["code"], "gate_failed")
-        self.assertEqual(self.kept_receipt()["keep_head"]["gate"], "fail")
+        self.assertIsNone(self.kept_receipt().get("keep_head"))  # written only once its gate passed
         self.assertEqual(_git(self.remote.path, "rev-parse", "topic"), pushed)
         replay = gated[-1]
         self.assertNotEqual(_git(self.root, "rev-parse", f"{replay}^{{tree}}"), _git(self.root, "rev-parse", "HEAD^{tree}"))
@@ -2602,17 +2602,18 @@ roles:
         self.assertEqual((check["status"], check["head"]), ("pass", receipt["keep_head"]["replay"]))
         self.assertEqual((receipt["keep_head"]["gate"], gated), ("pass", []))
 
-    def fresh_branch(self, name: str, onto: str) -> str:
-        """The design's recovery: `name` from `onto` with every commit of the branch, each closing trailer
-        turned into `Refs:`, and a new trailer-only landing commit; the item's row follows the branch."""
+    def fresh_branch(self, name: str, onto: str, hint: str) -> str:
+        """The recovery `hint` names: `name` from `onto` with every commit of the branch, each closing trailer
+        turned into `Refs:`, a new trailer-only landing commit, and the item's row moved as `hint` says."""
+        move = re.search(r"`sd task edit (\d+) --branch <new branch>`", hint)
+        self.assertIsNotNone(move, hint)
         below = _git(self.root, "rev-list", "--reverse", "origin/main..topic").split()  # every commit, the tip too
         _git(self.root, "checkout", "-q", "-b", name, onto)
         for commit in below:
             _git(self.root, "cherry-pick", "--allow-empty", commit)
             message = ship.without_closes(_git(self.root, "show", "-s", "--format=%B", "HEAD"))
             _git(self.root, "commit", "--amend", "-q", "--allow-empty", "-m", message)
-        self.connection.execute("UPDATE item SET branch = ? WHERE id = ?", (name, self.item))
-        self.connection.commit()
+        importlib.import_module("sd_db.workflow").edit_item(self.connection, int(move.group(1)), {"branch": name}, who="operator")
         return self.landing_commit(onto, len(below) + 1)
 
     def test_keep_head_fresh_branch_from_close_by_citation(self):
@@ -2625,7 +2626,8 @@ roles:
         refused = self.refused_code(self.delivering)
         self.assertEqual((refused.workflow["blocker"]["code"], refused.details["published"]),
                          ("keep_head_trailers", True))
-        head = self.fresh_branch("topic-2", _git(self.root, "rev-parse", "origin/main"))
+        head = self.fresh_branch("topic-2", _git(self.root, "rev-parse", "origin/main"),
+                                 refused.workflow["next_action"])
         self.assertEqual(self.delivering()["phase"], "ready_to_send")
         self.assertEqual(_git(self.remote.path, "rev-parse", "topic-2"), head)
         self.assertNotIn("Closes:", _git(self.root, "log", "--format=%B", "origin/main..HEAD"))
@@ -2648,9 +2650,10 @@ roles:
         self.delivering()
         self.remote.commit_on("main", "later main work\n\nAuthored-with: human", files={"main.py": "x = 1\n"})
         with patch.object(ship.time, "sleep"):
-            self.refused_code(self.merge)
+            refused = self.refused_code(self.merge)
         _git(self.root, "fetch", "-q", "origin", "main")
-        head = self.fresh_branch("topic-2", _git(self.root, "rev-parse", "origin/main"))
+        head = self.fresh_branch("topic-2", _git(self.root, "rev-parse", "origin/main"),
+                                 refused.workflow["next_action"])
         self.assertEqual(self.delivering()["phase"], "ready_to_send")
         with patch.object(ship.time, "sleep"):
             self.assertEqual(self.merge()["phase"], "merged")
@@ -2744,7 +2747,7 @@ roles:
         refused = self.refused_code(self.delivering)
         self.assertEqual(refused.workflow["blocker"]["code"], "keep_head_trailers")
         self.assertIn("copy every commit", refused.workflow["next_action"])
-        self.fresh_branch("topic-2", _git(self.root, "rev-parse", "origin/main"))
+        self.fresh_branch("topic-2", _git(self.root, "rev-parse", "origin/main"), refused.workflow["next_action"])
         self.assertEqual(self.delivering()["phase"], "ready_to_send")
         self.assertEqual(_git(self.remote.path, "show", "topic-2:fix.py"), "fixed = 1")
 
@@ -2798,6 +2801,95 @@ roles:
         with self.assertRaises(ship.Refusal) as refused:
             sys.modules["sd_ship_review"].SharedReview.review_inputs(fake, "a" * 40)
         self.assertIn("--no-item --review-id r-7", refused.exception.workflow["next_action"])
+
+    def test_keep_head_merge_holds_an_associate_only_base(self):
+        """Round 2, class D: an associate-only head names no `Reviewed-base:`, so the merge hold returned
+        whatever base it fetched; a base that moved after prepare's gate landed ungated. Every keep-head
+        merge holds the base prepare replayed and gated."""
+        self.keep_head()
+        self.kept_branch(landing=False)
+        self.assertEqual(self.prepare()["phase"], "ready_to_send")
+        self.behind_base({"main.py": "x = 1\n"})
+        # An accepted `strict` gap (sd:1451), so only the keep-head hold can stop the merge.
+        gap = {**self.remote.protection, "accepted_gaps": [{"id": "strict"}]}
+        remote = sys.modules["sd_ship_remote"]
+        with patch.object(remote.GitHub, "gate", lambda api, base, at: gap), patch.object(ship.time, "sleep"):
+            refused = self.refused_code(self.merge)
+        self.assertEqual(refused.workflow["blocker"]["code"], "keep_head_base_moved")
+        self.assertNotEqual(self.remote.pull(1).state, "MERGED")
+
+    def test_keep_head_reads_trailers_as_git_does(self):
+        """Round 2, class D: an indented `Delivers:` or `Reviewed-base:` is a continuation git folds into the
+        trailer above, which `close_task` and `held_at_merge` do not read; prepare counted it."""
+        self.keep_head()
+        onto = self.kept_branch(landing=False)
+        for indented in ("Delivers", "Reviewed-base"):
+            with self.subTest(indented=indented):
+                lines = {"Delivers": f"Delivers: sd:{self.item}", "Reviewed-base": f"Reviewed-base: {onto} ~2"}
+                lines[indented] = f"  {lines[indented]}"
+                _git(self.root, "reset", "-q", "--hard", "origin/topic")
+                _git(self.root, "commit", "--allow-empty", "-q", "-m", f"chore: land sd:{self.item}\n\n"
+                     f"Refs: sd:{self.item}\n{lines['Delivers']}\n{lines['Reviewed-base']}\nAuthored-with: human")
+                refused = self.refused_code(self.delivering)
+                self.assertEqual(refused.workflow["blocker"]["code"], "keep_head_trailers")
+
+    def test_keep_head_reads_every_replay_pass_shape(self):
+        """Round 2, class E: the replay gate read only the review's check, so a rerun's, a flake's, the
+        adjudicated gate's or a carry's pass on the replay ran the gate again, with no flake recovery."""
+        self.keep_head()
+        operation = self.operation()
+        head, replay, other = "a" * 40, "b" * 40, "c" * 40
+        shapes = {
+            "review": {"passes": [{"report": {"check": {"status": "pass", "head": replay}}}]},
+            "rerun": {"passes": [{"report": {"check": {"status": "pass", "head": None, "gated": replay}}}]},
+            "flake": {"passes": [{"report": {"check": {"status": "pass", "flake": {}, "gated": replay}}}]},
+            "tier": {"review_skipped": {"head": head, "check": {"status": "pass", "gated": replay}}},
+            "adjudicated": {"adjudicated_gate": {"status": "pass", "head": head, "gated": replay}},
+            "carry": {"review_carry_forward": {"to": head, "check": {"status": "pass", "head": head, "gated": replay}}},
+        }
+        for name, state in shapes.items():
+            with self.subTest(shape=name), patch.object(operation, "state", state):
+                self.assertIsNotNone(operation.replay_gated(head, replay))
+                self.assertIsNone(operation.replay_gated(head, other))
+
+    def test_keep_head_flake_reruns_the_replay(self):
+        """Round 2, class E: a flake reran the failing tests at the head as pushed; it reruns them where the
+        gate ran, the replay, and its pass names that replay."""
+        self.keep_head()
+        operation = self.operation()
+        head, replay = _git(self.root, "rev-parse", "HEAD"), "b" * 40
+        operation.state["keep_head"] = {"head": head, "replay": replay}
+        review = sys.modules["sd_ship_review"]
+        ran = []
+        with patch.object(review, "failed_tests", lambda check: ["tests.test_x.Case.test_y"]), \
+                patch.object(review, "rerun_tests", lambda root, at, tests: ran.append(at) or (0, "OK", "")), \
+                contextlib.redirect_stderr(io.StringIO()):
+            flake = operation.gate_flake({"status": "fail"}, head)
+        self.assertEqual((ran, flake["gated"]), ([replay], replay))
+
+    def test_keep_head_failed_reprepare_keeps_the_receipt(self):
+        """Round 2, class E: a re-prepare of the published head wrote `keep_head` before its gate ran; a
+        failed gate left the receipt without the pass merge reads. It is written once the gate passed."""
+        self.keep_head()
+        self.kept_branch()
+        self.delivering()
+        before = {key: self.kept_receipt().get(key) for key in ("keep_head", "landed_commits", "rebase_tip")}
+        self.gate_answer = {"status": "fail", "summary": "sd-check fail"}
+        self.refused_code(self.delivering)
+        self.assertEqual({key: self.kept_receipt().get(key) for key in before}, before)
+
+    def test_a_rules_read_that_fails_declares_no_method(self):
+        """Round 2, class E: a rules read that failed (HTTP 503) still declared the method GitHub's
+        settings allowed, and every later prepare skipped detection."""
+        remote = sys.modules["sd_ship_remote"]
+        with self.disabling(allow_squash_merge=False, allow_merge_commit=False), \
+                patch.object(remote.GitHub, "rulesets_observed", lambda api, base: {"error": "HTTP 503"}), \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            with self.assertRaises(ship.Refusal):
+                self.prepare()
+        policy = (sd_db.repos.declarations(self.connection, str(self.operator)) or {}).get("policy") or {}
+        self.assertNotIn("merge_method", policy)
+        self.assertIn("no merge method declared", err.getvalue())
 
     def kept_and_merged(self, *, before_put=None) -> dict:
         """Prepare under keep-head and merge; `before_put` runs just before GitHub's merge."""

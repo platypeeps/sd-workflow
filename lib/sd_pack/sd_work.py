@@ -628,6 +628,15 @@ def _is_commit(value: str) -> bool:
 DELIVERY_REASON = "delivered at {commit} on {ref}"
 
 
+def _first_parent(root: pathlib.Path, commit: str, tip: str) -> bool:
+    """Whether `commit` is on `tip`'s first-parent history, the one walk `sd_lib._closed_by` reads: a commit a
+    merge commit brought in lands on the history too, but only the merge's own message was validated.
+
+    ponytail: walks the whole first-parent chain; bound it with `^<commit>^` if histories grow large."""
+    chain = sd_lib.git_output(["rev-list", "--first-parent", tip], root)
+    return chain is not None and commit in chain.split()
+
+
 def _landing_ref(root: pathlib.Path, commit: str) -> str:
     """The fetched landing branch that reaches `commit`, as the ref the delivery sentence names.
 
@@ -647,8 +656,8 @@ def _landing_ref(root: pathlib.Path, commit: str) -> str:
         tip = sd_lib.git_output(["rev-parse", "--verify", "HEAD^{commit}"], root)
         if not tip:
             raise WorkRefusal(f"{root} has no commit on {head} to verify against")
-        if sd_lib.git_output(["merge-base", "--is-ancestor", commit, tip], root) is None:
-            raise WorkRefusal(f"{commit} is not reachable from {head}")
+        if not _first_parent(root, commit, tip):
+            raise WorkRefusal(f"{commit} is not reachable from {head} by first parents")
         return head
     landing, unread = sd_lib.landing_branches(root, default)
     unverified = ""  # the first branch that gave no tip: it refuses only when no other branch reaches the commit
@@ -659,12 +668,12 @@ def _landing_ref(root: pathlib.Path, commit: str) -> str:
         tip = sd_lib.git_output(["rev-parse", "--verify", "FETCH_HEAD^{commit}"], root)
         if not tip:
             unverified = unverified or f"{remote}/{name} yielded no tip to verify against"
-        elif sd_lib.git_output(["merge-base", "--is-ancestor", commit, tip], root) is not None:
+        elif _first_parent(root, commit, tip):
             return f"{remote}/{name}"
     if unverified:
         raise WorkRefusal(unverified)
     named = " or ".join(f"{remote}/{name}" for name in landing)
-    raise WorkRefusal(f"{commit} is not reachable from {named}"
+    raise WorkRefusal(f"{commit} is not reachable from {named} by first parents"
                       + (f"; policy.base was not read, so it is unchecked: {unread}" if unread else ""))
 
 
