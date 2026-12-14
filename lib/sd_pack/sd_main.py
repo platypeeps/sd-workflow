@@ -453,6 +453,11 @@ def build_parser() -> argparse.ArgumentParser:
     poster.add_argument("--head", required=True, metavar="SHA", help="the commit to check and post to")
     poster.add_argument("--base", metavar="BRANCH",
                         help="the PR's target branch, for a docs-only scope (default: none, so every check runs)")
+    poster.add_argument("--slot-timeout", type=sd_lib.slot_bound_seconds, metavar="SECONDS",
+                        help="wait at most this long for a gate slot, then exit "
+                             f"{sd_gate_slots.RUN_NO_SLOT} with no check run and no status posted; "
+                             "a slot once held keeps the check to its end "
+                             f"(whole seconds, 1 to {sd_lib.GATE_SLOT_SECONDS}; default: wait as long as it takes)")
     checker = gating.add_parser("check", help="run the local gate's check at HEAD and record a pass, "
                                 "so prepare's gate and the merge gate reuse it at that head")
     checker.add_argument("--base", metavar="BRANCH", default="main",
