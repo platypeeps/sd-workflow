@@ -356,6 +356,14 @@ window.PAGE_VIEWS = [{ id: 'spend', label: 'Spend' }, { id: 'flow', label: 'Deli
       : 'No blocking finding in 30 days.';
     put($('acc-body'), html`${A.reviewers.map(r => html`<tr><td class="what">${r.reviewer}</td><td class="num">${String(r.fixed)}</td><td class="num">${String(r.rejected)}</td><td class="num hide-sm">${String(r.filed)}</td><td class="num hide-sm">${String(r.open)}</td><td class="num">${pct(r.fixed / r.total)}</td></tr>`)}`);
   }
+  // Blocker rulings (pack sd:14157): the share ended REJECT or FILE, after the accuracy line; per week and repo closed under it.
+  function rulings() {
+    const U = DOC?.rulings;
+    if (!U) { put($('rule-body'), html``); return; }
+    if (U.error) { $('acc-line').textContent += ` Blocker rulings not read: ${U.error}`; put($('rule-body'), html``); return; }
+    if (U.rulings) $('acc-line').textContent += ` ${pct(U.share)} of ${plural(U.rulings, 'blocker ruling')} in ${plural(U.weeks, 'week')} ended reject or file.`;
+    put($('rule-body'), html`${U.rows.map(r => html`<tr><td class="what">week of ${r.week} · ${r.repo}</td><td class="num">${String(r.fix)}</td><td class="num">${String(r.reject)}</td><td class="num">${String(r.file)}</td><td class="num">${pct(r.share)}</td></tr>`)}`);
+  }
   // Phases (sd:11155): one stacked bar per bundle the lane delivered in the window, longest first, under a median bar
   // set apart; a share strip and the median end-to-end time above, the exact numbers in the table below. A phase whose
   // edge is not on record draws no segment and reads -, never a zero. The review-and-fix segment splits by round into
@@ -478,6 +486,7 @@ window.PAGE_VIEWS = [{ id: 'spend', label: 'Spend' }, { id: 'flow', label: 'Deli
     costs();
     asks();
     accuracy();
+    rulings();
     areas();
     phases();
     const o = DOC?.observed;

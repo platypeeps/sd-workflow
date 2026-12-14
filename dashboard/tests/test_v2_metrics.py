@@ -571,6 +571,54 @@ class TheOperatorAttention(Fixture):
             self.assertEqual(self.doc()["asks"], {"error": "OperationalError: database is locked"})
 
 
+class TheBlockerRulings(Fixture):
+    """pack sd:14157: per repo and week, the share of review blockers ruled REJECT or FILE, from decision notes."""
+
+    def written(self, item, at, kind, body):
+        self.connection.execute("INSERT INTO note (item, timestamp, kind, body, session) VALUES (?, ?, ?, ?, ?)",
+                                (item, at, kind, body, TheOperatorAttention.LEAD))
+
+    def test_rulings_in_counts_each_blocker_a_ruling_names(self):
+        for body, expected in (
+                ("Lead ruling (round 1): FIX all 4. Class: a second gate path.", {"fix": 4}),
+                ("Lead ruling (round 10): REJECT both. (1) deliberate", {"reject": 2}),
+                ("Ruling on note #132072: FILE 1 and FILE 2 (secrets_import.py:509 ...)", {"file": 2}),
+                ("Ruling on note #132807: FIX 1 and 2 by narrowing the rule", {"fix": 2}),
+                ("(1) REJECT decisions.py:152 (reason); (2) FIX queue_screen.py:629; FILE 3", {"reject": 1, "fix": 1, "file": 1}),
+                ("Round 3: FIX 1, 2 and 3, recorded per the round-3 rule.", {"fix": 3}),
+                ("FILE 2026-12-14 as sd:9", {"file": 1}),
+                ("Build run 3e9b1774 ruling 2 at 0123456789ab: REJECT, out of scope; FIX all 9 later. Blocker: x", {"reject": 1}),
+                ("Operator 2026-12-14: build next; fix the prefix and file it later.", {}),
+                ("PREFIX and REFILE and FIXED are no rulings", {})):
+            with self.subTest(body=body):
+                self.assertEqual(dict(metrics_screen.rulings_in(body)), expected)
+
+    def test_the_share_per_repo_and_week_counts_reject_and_file_over_every_ruling(self):
+        """Three of four ended REJECT or FILE in system's week of 08-31; pack's week before fixed its one; a ruling
+        older than the weeks read and a plain comment count nothing."""
+        system, pack = self.item("S", repo=self.repo()), self.item("P", repo=self.repo("/repos/pack"))
+        self.written(system, "2026-09-01T10:00:00+00:00", "decision", "Lead ruling: REJECT both, FIX 3.")
+        self.written(system, "2026-09-02T10:00:00+00:00", "comment",
+                     "Build run abc ruling 4 at 0123456789ab: FILE as sd:9, not caused here. Blocker: y")
+        self.written(system, "2026-09-02T11:00:00+00:00", "comment", "FIX all 9: a comment is no ruling")
+        self.written(pack, "2026-08-26T10:00:00+00:00", "decision", "FIX 1: fail-first test added.")
+        self.written(pack, "2026-07-01T10:00:00+00:00", "decision", "REJECT 1: too old for the weeks read.")
+        self.connection.commit()
+        found = metrics_screen.blocker_rulings(self.connection, now=NOW, zone=datetime.timezone.utc)
+        self.assertEqual((found["rulings"], found["reject"], found["file"], found["fix"], found["share"]),
+                         (5, 2, 1, 2, 0.6))
+        self.assertEqual(found["rows"], [
+            {"week": "2026-08-31", "repo": "system", "fix": 1, "reject": 2, "file": 1, "rulings": 4, "share": 0.75},
+            {"week": "2026-08-24", "repo": "pack", "fix": 1, "reject": 0, "file": 0, "rulings": 1, "share": 0.0}])
+        self.assertEqual(self.doc()["rulings"]["rulings"], 5)
+
+    def test_no_ruling_reads_no_share_and_a_failed_read_is_the_parts_error(self):
+        found = metrics_screen.blocker_rulings(self.connection, now=NOW, zone=datetime.timezone.utc)
+        self.assertEqual((found["rulings"], found["share"], found["rows"]), (0, None, []))
+        with mock.patch.object(metrics_screen, "blocker_rulings", side_effect=sqlite3.OperationalError("database is locked")):
+            self.assertEqual(self.doc()["rulings"], {"error": "OperationalError: database is locked"})
+
+
 class TheReviewerAccuracy(Fixture):
     """sd:11190: per reviewer, what became of the blocking findings it raised in the last 30 days."""
 
@@ -2632,6 +2680,25 @@ await flush();"""
         doc["fixes"] = {"error": "OperationalError: database is locked"}
         out = self.run_page("R.line = ELS['fix-line'].textContent;", doc)
         self.assertEqual(out["R"]["line"], "Fixed after merge not read: OperationalError: database is locked")
+
+    def test_the_accuracy_line_says_the_share_of_blocker_rulings_ended_reject_or_file(self):
+        """pack sd:14157: the share joins the accuracy line; per week and repo sits in its closed <details>."""
+        doc = self.doc()
+        doc["rulings"] = {"error": "", "weeks": 4, "since": "2026-08-17", "fix": 2, "reject": 2, "file": 1,
+                          "rulings": 5, "share": 0.6, "rows": [
+                              {"week": "2026-08-31", "repo": "system <b>", "fix": 1, "reject": 2, "file": 1,
+                               "rulings": 4, "share": 0.75}]}
+        out = self.run_page("R.line = ELS['acc-line'].textContent; R.body = ELS['rule-body'].html;", doc)
+        self.assertTrue(out["R"]["line"].endswith(" 60% of 5 blocker rulings in 4 weeks ended reject or file."),
+                        out["R"]["line"])
+        self.assertIn("week of 2026-08-31 · system &lt;b&gt;", out["R"]["body"])
+        self.assertEqual(re.findall(r'<td class="num">(.*?)</td>', out["R"]["body"]), ["1", "2", "1", "75%"])
+        doc["rulings"] = {"error": "OperationalError: database is locked"}
+        out = self.run_page("R.line = ELS['acc-line'].textContent;", doc)
+        self.assertTrue(out["R"]["line"].endswith(" Blocker rulings not read: OperationalError: database is locked"),
+                        out["R"]["line"])
+        card = self.card("reviews")
+        self.assertLess(card.index('id="acc-line"'), card.index('id="rule-table"'))
 
     def test_cost_and_attention_shows_the_attention_line_with_its_table_closed(self):
         """sd:11193: the headline line reads the counts; the per-day table sits in a closed <details>."""

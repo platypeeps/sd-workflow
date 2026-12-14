@@ -105,7 +105,10 @@ RATE_LIMIT_MARKERS = ("rate limit", "rate-limit", "rate_limit", "usage limit", "
 #: Where a finding's failing input comes from (sd:10288, note #77932): only `synthetic` posts as advisory; none blocks.
 TRIGGERS = {"caller": "a real caller path in the repository", "recorded": "repository history, logs or saved data",
             "untrusted": "outside the operator's control: a network reply, another person's file or text, user-typed text",
-            "loss_or_leak": "a data-loss or secret-leak path", "synthetic": "only input no caller or recorded data produces"}
+            "loss_or_leak": "a data-loss or secret-leak path", "synthetic": "only input no caller or recorded data produces",
+            # pack sd:14157: the threat model as a field the disposition reads; prose alone left 56% of blockers ruled away.
+            "out_of_model": "only an interrupt, a kill or crash between two steps, rare timing, a concurrent manual run, an odd "
+                            "setup or a hypothetical environment, and it loses no data and leaks no secret (one that does is loss_or_leak)"}
 #: Whether the merge base (origin/main) has the same defect (sd:10892): only `lacks` lets a finding block.
 BASES = {"lacks": "this change causes the failure, also when it only makes an old defect reachable, as a changed caller does",
          "has": "the same failure already happens there, by the same route: it is filed for the repo and blocks nothing",
@@ -138,6 +141,9 @@ TRIGGER_ASK = "trigger says where that input comes from: " + "; ".join(f"{name}:
 SYNTHETIC_NOTE = "[advisory: no caller or recorded data carries the failing input]"
 ON_BASE_NOTE = "[advisory: the merge base already has this defect; file it for the repo]"
 DESIGN_DOC_NOTE = "[advisory: a work item's design.md only; file it for the repo]"
+OUT_OF_MODEL_NOTE = "[advisory: outside the threat model: rare timing or an odd setup, no data loss, no secret leak]"
+#: The notes a downgrade appends, by the name a review's `downgraded` count gives them (pack sd:14157).
+DOWNGRADE_NOTES = {"out_of_model": OUT_OF_MODEL_NOTE}
 
 
 def committed_text(path: str) -> str | None:
@@ -785,7 +791,7 @@ def classify_failure(result: Completed) -> str:
 # Prompt
 
 #: The threat-model block key, the most of it a prompt carries (pack sd:9270), and the rule every prompt carries (sd:12660).
-THREAT_MODEL_KEY, THREAT_MODEL_CHARS, OUT_OF_MODEL_RULE = "threat-model", 1000, ("A finding that needs an odd setup, rare timing or a hypothetical environment, and loses no data and leaks no secret, is outside the threat model: low severity at most, never high, and it blocks nothing.")
+THREAT_MODEL_KEY, THREAT_MODEL_CHARS, OUT_OF_MODEL_RULE = "threat-model", 1000, ("A finding that needs an odd setup, rare timing or a hypothetical environment, and loses no data and leaks no secret, is outside the threat model: low severity at most, never high, and it blocks nothing: give it trigger out_of_model.")
 
 
 def local_conventions(root: pathlib.Path) -> str:
@@ -2046,6 +2052,8 @@ def dispose(findings: Sequence[Mapping[str, Any]], floor: str,
     def _synthetic(row: Mapping[str, Any]) -> bool:  # a repro nothing real carries, not the lane's own (sd:10288, note #77932)
         return repro and _floor(row) and row.get("trigger") == "synthetic" and str(row.get("path") or "").strip() not in LANE_PATHS
     def _downgrade(record: dict[str, Any]) -> str | None:  # why a blocker posts as advisory
+        if repro and record.get("trigger") == "out_of_model" and str(record.get("path") or "").strip() not in LANE_PATHS:
+            return OUT_OF_MODEL_NOTE  # the threat model's corner: no data loss, no leak (pack sd:14157)
         if repro and design_doc_only(record) and record.get("trigger") != "loss_or_leak":  # a leak always blocks  # a plan's prose on a branch, not a planning review of it (sd:11514)
             return DESIGN_DOC_NOTE
         if repro and on_base is not None and record.get("base") in ("has", "ran") and on_base(record):  # main already has it: filed, not this change's (sd:10892)
@@ -3146,6 +3154,16 @@ def partial(outcome: Outcome, unread: Sequence[str]) -> Outcome:
                             diagnostic=dict(outcome.diagnostic or {}, coverage="partial", omitted_paths=list(unread)))
 
 
+def downgraded(found: Sequence[Mapping[str, Any]], disposed: Sequence[Mapping[str, Any]], floor: str) -> dict[str, int]:
+    """pack sd:14157: of `found`, the findings at the floor `dispose` posted as advisory (`total`), and how many
+    each note in `DOWNGRADE_NOTES` moved; `disposed` is `dispose`'s answer for `found`, row for row."""
+    threshold = BLOCKING_ORDER[floor]
+    total = sum(kept["disposition"] == "advisory" and 0 < BLOCKING_ORDER.get(str(row.get("severity", "unspecified")), 0) >= threshold
+                for row, kept in zip(found, disposed, strict=True))
+    return {"total": total, **{name: sum(str(kept.get("summary") or "").endswith(note) for kept in disposed)
+                               for name, note in DOWNGRADE_NOTES.items()}}
+
+
 def finish_review(result: dict[str, Any], outcomes: Sequence[Outcome], reviewed: list[str],
                   rebutted: Sequence[Rebuttal] = (), repro: bool = False,
                   prior: Sequence[Mapping[str, Any]] = (),
@@ -3157,6 +3175,7 @@ def finish_review(result: dict[str, Any], outcomes: Sequence[Outcome], reviewed:
     def _every_copy(row: Mapping[str, Any]) -> bool:  # a merged row keeps one backend: each copy's reader must hold (sd:10892 round 4)
         return on_base is not None and on_base(row) and all(on_base(c) for c in copies if sd_lib.finding_key(c) == sd_lib.finding_key(row))
     fresh = dispose(collected, result["severity_floor"], rebutted, repro=repro, prior=prior, on_base=_every_copy)
+    result["downgraded"] = downgraded(collected, fresh, result["severity_floor"])
     disposed = fresh + carried(prior, outcomes, rebutted)
     if reviewed:  # depth is best effort: whoever answered is the review (sd:12530)
         result["requested_reviews"] = min(result["requested_reviews"], len(reviewed))
@@ -3318,6 +3337,10 @@ def render(result: Mapping[str, Any], stream: TextIO) -> None:
             evidence = str(finding.get("evidence") or "").rstrip("\r\n") if finding["disposition"] == "blocking" else ""
             for index, line in enumerate(re.split(r"\r?\n", evidence) if evidence else ()):
                 write(f"      {'evidence:' if index == 0 else ' ' * 9} {for_note(line, EVIDENCE_CHARS, spaced=True)}\n")
+    moved = result.get("downgraded") or {}
+    if moved.get("total"):  # pack sd:14157
+        write(f"  downgraded  {moved['total']} finding(s) at the floor to advisory, "
+              f"{moved.get('out_of_model', 0)} outside the threat model\n")
     remaining = result.get("remaining") or []
     if remaining:
         write(f"\nreview incomplete; unavailable entries: {', '.join(remaining)}\n")

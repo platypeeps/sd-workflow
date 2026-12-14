@@ -33,6 +33,9 @@ Progress areas made:
   sd:11193).
 - `costs`: per repository, what each pull request the lane delivered in the last `COST_DAYS` cost, median and p90,
   and split by phase: build, review, fix and lane (`delivery_costs`, sd:11192).
+- `rulings`: per repository and local week, the last `RULING_WEEKS`, the review blockers ruled FIX, REJECT or FILE
+  in decision notes and build run ruling comments, and the share that ended REJECT or FILE (`blocker_rulings`, pack
+  sd:14157).
 - `accuracy`: per reviewer (lead or lane, and its backend), the blocking findings it first raised in the last
   `ACCURACY_DAYS` and what became of each: fixed, rejected (rebutted), filed (parked) or open
   (`reads.reviewer_accuracy`, sd:11190). Its sources are the review receipts and `sd-ship adjudicate` records.
@@ -79,7 +82,7 @@ from .queue_screen import READ_FAILURES
 from .tasks_screen import is_scheduled
 
 __all__ = ["BILL_NAME", "CI_DAYS", "GATE_CODES", "GATE_FAILED", "HEALTH_DAYS", "MONTHS", "RANGES", "REVIEWS_MAX", "PHASES", "PHASE_WINDOWS", "FIX_DAYS", "FIX_RATE_DAYS", "ATTENTION_DAYS", "COST_DAYS", "COST_PHASES", "SLOT_WAIT", "SLOW", "TREND_DAYS", "UNREAD", "WINDOW",
-           "AREAS", "AREA_WEEKS", "area_weeks", "delivery_costs", "document", "fix_rate", "flaky", "operator_attention", "health", "phases", "slow", "times"]
+           "AREAS", "AREA_WEEKS", "RULING_WEEKS", "area_weeks", "blocker_rulings", "rulings_in", "delivery_costs", "document", "fix_rate", "flaky", "operator_attention", "health", "phases", "slow", "times"]
 
 #: A bill name the cap route (`/api/bills/<name>/cap`, `server.action_route`) accepts in its path. The registry puts
 #: no rule on a bill name (`registry.parse` takes every key of the `bills` mapping), so the bound is this route's own
@@ -150,6 +153,14 @@ OPERATOR = re.compile(r"\AOperator\b")
 REVERSES = re.compile(r"\brevers(?:ed|es|ing)\b[^\n]*?\bruling #([0-9]+)\b", re.IGNORECASE)
 #: Days of blocking findings reviewer accuracy reads, ending now (sd:11190).
 ACCURACY_DAYS = 30
+#: Local weeks of blocker rulings `blocker_rulings` reads, this one included (pack sd:14157).
+RULING_WEEKS = 4
+#: A ruling on a review blocker as a lead writes it in a decision: FIX, REJECT or FILE in capitals, then how many
+#: when it says: `both`, `all <n>`, or the blocker numbers (`1`, `1 and 2`, `1, 2 and 3`); else one.
+RULING = re.compile(r"\b(FIX|REJECT|FILE)\b(?:[ \t]+(?:(both)\b|all[ \t]+([0-9]{1,2})\b|"
+                    r"([0-9]{1,2}(?:[ \t]*(?:,|and|&)[ \t]*[0-9]{1,2})*)\b))?")
+#: A build run's ruling comment (`build_run_review.rule`): one blocker, its ruling in capitals.
+BUILD_RULING = re.compile(r"\ABuild run \S+ ruling [0-9]+ at [0-9a-f]+: (FIX|REJECT|FILE)\b")
 
 #: The parts that take seconds, which the served dashboard keeps in a `snapshot.Kept` (sd:4955).
 SLOW = ("usage", "numbers")
@@ -1265,6 +1276,46 @@ def operator_attention(connection, *, now: str, zone=None) -> dict:
                         for key, day in sorted(days.items())]}
 
 
+def rulings_in(body: str) -> Counter:
+    """The blocker rulings one note states, by `fix`, `reject` and `file` (pack sd:14157): a build run's comment is
+    one; a decision counts each capitalised ruling word (`RULING`) as the blockers it names. Lower case is prose."""
+    found: Counter = Counter()
+    if built := BUILD_RULING.match(body):
+        found[built[1].lower()] += 1
+        return found
+    for word, both, every, numbers in RULING.findall(body):
+        found[word.lower()] += 2 if both else int(every) if every else len(re.findall(r"[0-9]+", numbers)) or 1
+    return found
+
+
+def blocker_rulings(connection, *, now: str, zone=None) -> dict:
+    """Per repository and local week (Monday first), the last `RULING_WEEKS`, the review blockers a lead or build
+    run ruled FIX, REJECT or FILE (`rulings_in`) and the share that ended REJECT or FILE, not fixed in their pull
+    request (pack sd:14157). Read from decision notes and build run ruling comments."""
+    local = _stamp(now).astimezone(zone)
+    monday = local.date() - timedelta(days=local.weekday() + 7 * (RULING_WEEKS - 1))
+    since = (datetime(monday.year, monday.month, monday.day, tzinfo=zone) if zone
+             else datetime(monday.year, monday.month, monday.day).astimezone()).astimezone(timezone.utc)
+    cells: dict[tuple[str, str], Counter] = {}
+    for row in reads.blocker_ruling_notes(connection, since.isoformat(timespec="seconds")):
+        found = rulings_in(row["body"] or "")
+        if not found or (at := _seconds(row["timestamp"])) is None:
+            continue
+        day = datetime.fromtimestamp(at, timezone.utc).astimezone(zone).date()
+        repo = os.path.basename((row["repo"] or "").rstrip("/")) or "(no repo)"
+        cells.setdefault(((day - timedelta(days=day.weekday())).isoformat(), repo), Counter()).update(found)
+
+    def counted(found: Counter) -> dict:
+        total = found["fix"] + found["reject"] + found["file"]
+        return {"fix": found["fix"], "reject": found["reject"], "file": found["file"], "rulings": total,
+                "share": (found["reject"] + found["file"]) / total if total else None}
+
+    every = sum(cells.values(), Counter())
+    return {"error": "", "weeks": RULING_WEEKS, "since": monday.isoformat(), **counted(every),
+            "rows": [{"week": week, "repo": repo, **counted(found)}
+                     for (week, repo), found in sorted(cells.items(), key=lambda cell: (cell[0][0], cell[0][1]), reverse=True)]}
+
+
 def _ranged(connection, now, today):
     """The parts the 6mo range changes, each guarded on its own (pack sd:7208)."""
     months = _months(today)
@@ -1328,6 +1379,7 @@ def document(connection, *, now: str, kept=None, span: str = "7d", month: str | 
         "reviews": _guard(lambda: _reviews(connection)),
         "fixes": _guard(lambda: fix_rate(connection, now=now)),
         "asks": _guard(lambda: operator_attention(connection, now=now)),
+        "rulings": _guard(lambda: blocker_rulings(connection, now=now)),
         "costs": _guard(lambda: delivery_costs(connection, now=now)),
         "accuracy": _guard(lambda: {"error": "", **reads.reviewer_accuracy(
             connection, (_stamp(now) - timedelta(days=ACCURACY_DAYS)).isoformat(timespec="seconds"))}),
