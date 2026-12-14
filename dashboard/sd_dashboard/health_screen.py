@@ -104,7 +104,7 @@ AREAS = (
     ("aws", "AWS", "sd db credentials (nightly) → heartbeat credentials:nightly · aws ec2 describe-instances and "
      "cloudformation describe-stacks per SD_AWS_READ profile and region", ()),
     ("stat", "Service status", "agent-meter.py services (every 5 min) → state heartbeat service-status:<name> per "
-     "dashboard.status_services line", ()),
+     "dashboard.status_services line · ship receipts → each review provider's answers (sd:13613)", ()),
 )
 #: The page's views, by the operator's task (sd:2115): id, name and the areas each reads, in AREAS' order within it.
 #: Machine is this Mac (its disks, services, ports and doctor); Checkouts the local git cleanups; GitHub what the nightly
@@ -908,6 +908,33 @@ def _status_rows(found: list[dict], *, now: str, removed: bool = False) -> tuple
     return rows, extra
 
 
+def _provider_rows(connection: sqlite3.Connection, *, now: str) -> list[dict]:
+    """sd:13613: a row per review provider with an answer in the last `reads.PROVIDER_DAYS` days of ship receipts, its
+    unusable share; one sitting out sd-review's cooldown is caution. A rate limit or refusal is no answer."""
+    moment = _when(now)
+    since = datetime.fromtimestamp(moment.timestamp() - reads.PROVIDER_DAYS * 86400, timezone.utc).isoformat()
+    rows = []
+    for name, one in sorted(reads.provider_health(reads.provider_answers(connection, since=since), now=now).items()):
+        rate = round(100 * one["unusable"] / one["answers"])
+        left = max(1, round((_when(one["cooling_until"]).timestamp() - moment.timestamp()) / 60)) if one["cooling_until"] else 0
+        rows.append({
+            "id": f"stat:provider:{name}", "state": "caution" if left else "ok", "type": "review provider",
+            "what": f"{name}: {one['unusable']} of {one['answers']} answers unusable ({rate}%)",
+            "detail": (f"{one['streak']} unusable in a row: sd-review reads it last for {left}m more, then tries it again"
+                       if left else f"{one['streak']} unusable since its last usable answer"),
+            "kind": "Review provider", "cli": "sd-review --explain",
+            "facts": {"Provider": name, "Answers": str(one["answers"]), "Unusable": str(one["unusable"]),
+                      "Failure rate": f"{rate}%", "In a row": str(one["streak"]),
+                      "Window": f"{reads.PROVIDER_DAYS} days of ship receipts"},
+            "problem": [name, bool(left)]})
+    return rows
+
+
+def _with_providers(found: tuple[list[dict], dict], connection: sqlite3.Connection, *, now: str) -> tuple[list[dict], dict]:
+    """Service status's rows, then the review providers' (sd:13613)."""
+    return [*found[0], *_provider_rows(connection, now=now)], found[1]
+
+
 DOCTOR_CLI = "local-machine-setup/machine-setup.sh doctor"
 DOCTOR_STATE = {"FAIL": "warning", "WARN": "caution"}
 
@@ -1221,8 +1248,9 @@ def _readers(connection: sqlite3.Connection, *, now: str, fleet=None, ports=None
         "svc": lambda: _service_rows(read_services(connection, services), served_commit=served_commit),
         "doc": lambda: _doctor_rows(read_doctor()),
         "aws": lambda: _aws_rows(read_creds(connection), now=now),
-        "stat": lambda: _status_rows(usage_screen.services(connection, now=now), now=now,
+        "stat": lambda: _with_providers(_status_rows(usage_screen.services(connection, now=now), now=now,
                                      removed=usage_screen.ever_read(connection, usage_screen.STATUS_PREFIX)),
+                                        connection, now=now),
     }
 
 

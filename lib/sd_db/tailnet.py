@@ -42,6 +42,11 @@ TIMEOUT = 10.0
 #: later (pack sd:7281). Five seconds in all, well under the 120 s bound
 #: machine-setup gives `sd db fence`; a node still offline then raises.
 ONLINE_PAUSES = (0.5, 1.0, 1.5, 2.0)
+#: Seconds `whois` waits before asking again after a `tailscale whois`
+#: call failed. One failed call refused the hub's own satellites
+#: (sd:13946); a call that keeps failing still refuses. A timed-out call
+#: is not asked again, so a stalled daemon holds a session one `TIMEOUT`.
+WHOIS_PAUSES = (0.25, 0.75)
 
 
 class TailnetError(SdDbError):
@@ -102,17 +107,28 @@ class Identity:
         return None
 
 
-def whois(peer, run=run) -> Identity | None:
+def whois(peer, run=run, sleep=time.sleep) -> Identity | None:
     """The peer's identity, or `None` for a peer that is not a tailnet IPv4 peer.
 
-    A non-tailnet peer never reaches the daemon.
+    A non-tailnet peer never reaches the daemon. A failed call is made
+    again after each of `WHOIS_PAUSES`; the last failure raises. A
+    malformed answer or a timeout raises at once.
     """
     found = peer_address(peer)
     if found is None:
         return None
     address, port = found
+    arguments = ["tailscale", "whois", "--json", "--proto=tcp", f"{address}:{port}"]
+    for pause in (*WHOIS_PAUSES, None):
+        try:
+            answer = run(arguments)
+            break
+        except TailnetError as error:
+            if pause is None or isinstance(error.__cause__, subprocess.TimeoutExpired):
+                raise
+        sleep(pause)
     try:
-        result = json.loads(run(["tailscale", "whois", "--json", "--proto=tcp", f"{address}:{port}"]))
+        result = json.loads(answer)
         node, user = result["Node"], result["UserProfile"]
         if not isinstance(node, dict) or not isinstance(user, dict):
             raise ValueError("missing Tailscale peer identity")
@@ -124,9 +140,9 @@ def whois(peer, run=run) -> Identity | None:
         raise TailnetError(f"cannot identify the Tailscale peer {address}:{port}") from error
 
 
-def login(peer, run=run) -> str | None:
+def login(peer, run=run, sleep=time.sleep) -> str | None:
     """The peer node's owner login, or `None` when the peer has none."""
-    identity = whois(peer, run)
+    identity = whois(peer, run, sleep)
     if identity is None or identity.refusal is not None:
         return None
     return identity.login
