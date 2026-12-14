@@ -32,12 +32,11 @@ On such a repository the lane fails three ways:
 
 ### Keep-head mode (sd:13039)
 
-Prepare enters keep-head mode when all of these hold:
+Prepare enters keep-head mode when both of these hold, whatever the
+base's rules say (GitHub's settings alone can allow only rebase):
 
 - the policy's merge method is `rebase` (declared, or picked by
   sd:13137);
-- the base's active rules allow only `rebase`, or require linear
-  history (`sd_protection.landing_rules`);
 - force pushes to the head branch are banned: an active
   `non_fast_forward` rule in `rules/branches/<branch>`. A rules read
   that does not answer counts as banned, because keep-head pushes
