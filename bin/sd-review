@@ -2184,7 +2184,7 @@ def carried(prior: Sequence[Mapping[str, Any]], outcomes: Sequence[Outcome], reb
     """Each prior blocker no listed rebuttal holds, unless every completed answer returned `fixed` for its id
     with evidence and no answer, failed or not, said `open` (pack sd:10087; a fallback's `fixed` must not clear
     what a failed reader found open): silence, a paraphrase, a nearby repeat or an `open` keeps it blocking, at
-    its stored place, with each `open` answer's evidence, else its stored evidence (sd:12636). With no completed answer nothing
+    its stored place, with its stored evidence and each `open` answer's. With no completed answer nothing
     clears: every blocker is carried, so an interrupted pass's report, a resume's input, keeps it (build/sd-2205).
     An `open` with evidence is a citation: a rebuttal holds it only as `dispose` holds a cited repeat, and
     only beside saved evidence it judged: a citation of the ruled repro clears no other (last round)."""
@@ -2209,17 +2209,9 @@ def carried(prior: Sequence[Mapping[str, Any]], outcomes: Sequence[Outcome], reb
         if _rebuts(old, opened) or answered and not opened and all(_said(row, name) and all(
                 given["verdict"] == "fixed" and given["evidence"].strip() for given in _said(row, name)) for row in answered):
             continue
-        kept.append(dict(old, disposition="blocking", prior_blocker=name,
-                         evidence="\n".join(shared(carried_evidence(old, opened), EVIDENCE_CHARS))))
+        notes = list(dict.fromkeys(text.strip() for text in (old.get("evidence"), *opened) if isinstance(text, str) and text.strip()))
+        kept.append(dict(old, disposition="blocking", prior_blocker=name, evidence="\n".join(shared(notes, EVIDENCE_CHARS))))
     return kept
-
-
-def carried_evidence(old: Mapping[str, Any], opened: Sequence[Any]) -> list[str]:
-    """A carried blocker's evidence: each `open` answer's, which quotes this head, else the saved one. Joined, the
-    saved evidence of a prior head led a reopened blocker verbatim though a commit had fixed it (sd:12636)."""
-    fresh = list(dict.fromkeys(text.strip() for text in opened if isinstance(text, str) and text.strip()))
-    saved = old.get("evidence")
-    return fresh or ([saved.strip()] if isinstance(saved, str) and saved.strip() else [])
 
 
 def shared(notes: Sequence[str], cap: int) -> list[str]:
