@@ -281,6 +281,47 @@ class TheStateTable(WriteCase):
                 stored = self.connection.execute("SELECT body FROM state WHERE id=?", (row,)).fetchone()[0]
                 self.assertEqual(json.loads(stored), body)
 
+    def rows(self, kind, key):
+        return self.connection.execute("SELECT id, body, resolved_at FROM state WHERE kind=? AND key IS ?",
+                                       (kind, key)).fetchall()
+
+    def test_a_latest_only_key_holds_one_row_however_often_it_is_written(self):
+        """A heartbeat or cursor read latest-per-key is updated in place, not appended (sd:13655)."""
+        for kind, key in (("heartbeat", "service-status:example"), ("heartbeat", "usage:claude"),
+                          ("heartbeat", "contribution-observe:item:7"), ("watermark", "github"),
+                          ("watermark", None)):
+            with self.subTest(kind=kind, key=key):
+                first = record_state(self.connection, kind, key=key, body={"n": 1})
+                second = record_state(self.connection, kind, key=key, body={"n": 2})
+                rows = self.rows(kind, key)
+                self.assertEqual([(row["id"], json.loads(row["body"])) for row in rows], [(first, {"n": 2})])
+                self.assertEqual(second, first)
+
+    def test_an_upsert_drops_the_history_a_key_already_holds(self):
+        for body in ("1", "2"):
+            self.raw_state("heartbeat", "service-status:old", body)
+        record_state(self.connection, "heartbeat", key="service-status:old", body=3)
+        self.assertEqual([json.loads(row["body"]) for row in self.rows("heartbeat", "service-status:old")], [3])
+
+    def test_a_resolved_write_lands_in_one_statement(self):
+        """A cursor written then resolved in two steps lost its old value in the gap (sd:13655)."""
+        record_state(self.connection, "watermark", key="jira", body={"at": "a"}, resolved=True)
+        record_state(self.connection, "watermark", key="jira", body={"at": "b"})
+        [row] = self.rows("watermark", "jira")
+        self.assertIsNone(row["resolved_at"])
+        record_state(self.connection, "watermark", key="jira", body={"at": "c"}, resolved=True)
+        [row] = self.rows("watermark", "jira")
+        self.assertIsNotNone(row["resolved_at"])
+
+    def test_a_key_whose_readers_read_history_still_appends(self):
+        """build-dispatch and cron-report readers count past beats and real ticks (sd:13655 audit)."""
+        for kind, key in (("heartbeat", "build-dispatch@example"), ("heartbeat", "cron-report:nightly"),
+                          ("checkpoint", "contribution:item:7"), ("snooze", "today:job:1")):
+            with self.subTest(kind=kind, key=key):
+                record_state(self.connection, kind, key=key, body=1)
+                record_state(self.connection, kind, key=key, body=2)
+                self.assertEqual(len(self.rows(kind, key)), 2)
+
 
 class TheFreeze(WriteCase):
     """A repository's freeze window (sd:6879): a `freeze` state row per

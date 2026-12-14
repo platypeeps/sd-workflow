@@ -53,6 +53,12 @@ STATE_KINDS = ("checkpoint", "verified", "restore", "watermark", "heartbeat", "c
 #: The kinds whose NULL `resolved_at` is open work; the rest are logs and
 #: cursors read latest-per-key, where NULL means nothing (sd:2849).
 OPEN_STATE_KINDS = ("restore", "verified", "check")
+#: The state rows every reader reads latest-per-key: a write updates the one row in place, so a tick adds no
+#: row and no WAL page churn (sd:13655). A kind with an empty prefix holds every key. `build-dispatch` and
+#: `cron-report:` stay appended: `build_base.dispatcher_stuck` counts past beats, `_beat_moves` orders beats
+#: across keys by id, and `reporting._real_tick` reads a real tick behind a newer row (retention compacts them).
+SINGLE_ROW_STATE = (("watermark", ""), ("heartbeat", "service-status:"), ("heartbeat", "usage:"),
+                    ("heartbeat", "contribution-observe:"))
 
 
 class TransitionRefused(SdDbError):
@@ -907,6 +913,7 @@ def record_state(
     key: str | None = None,
     body: Any = None,
     timestamp: str | None = None,
+    resolved: bool = False,
 ) -> int:
     """One operational record: a checkpoint, a restore, a watermark, a tick.
 
@@ -916,16 +923,31 @@ def record_state(
 
     Every body is serialised, a `str` included: a raw string was the one
     body a reader could not parse (sd:3578).
+
+    A `SINGLE_ROW_STATE` key keeps one row: the write updates its newest row
+    and drops any older ones, in one transaction. `resolved` stamps
+    `resolved_at` in the same statement, so a cursor is never left half
+    written between a write and its `resolve_state`.
     """
     if kind not in STATE_KINDS:
         raise SdDbError(
             f"no state kind {kind!r}; the kinds are {', '.join(STATE_KINDS)}. "
             f"A new kind is added to this list and the document first."
         )
+    stamped, written = timestamp or now(), _json(body)
+    settled = now() if resolved else None
     with transaction(connection):
+        if any(kind == single and (key or "").startswith(prefix) for single, prefix in SINGLE_ROW_STATE):
+            newest = connection.execute("SELECT max(id) FROM state WHERE kind = ? AND key IS ?",
+                                        (kind, key)).fetchone()[0]
+            if newest is not None:
+                connection.execute("UPDATE state SET timestamp = ?, body = ?, resolved_at = ? WHERE id = ?",
+                                   (stamped, written, settled, newest))
+                connection.execute("DELETE FROM state WHERE kind = ? AND key IS ? AND id < ?", (kind, key, newest))
+                return int(newest)
         cursor = connection.execute(
-            "INSERT INTO state (kind, key, timestamp, body) VALUES (?, ?, ?, ?)",
-            (kind, key, timestamp or now(), _json(body)),
+            "INSERT INTO state (kind, key, timestamp, body, resolved_at) VALUES (?, ?, ?, ?, ?)",
+            (kind, key, stamped, written, settled),
         )
     return int(cursor.lastrowid)
 

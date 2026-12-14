@@ -142,17 +142,17 @@ def read_cursor(sd_db, connection) -> str | None:
 def write_cursor(sd_db, connection, through: str, scanned: int) -> None:
     """Move the cursor, and mark it complete in the same breath.
 
-    Written with `record_state` and `resolve_state` rather than through
+    Written with `record_state(resolved=True)` rather than through
     `shadow_sync.write_watermark`, which is not exported and whose body is
     a tracker's collect window rather than a transcript position.
     """
-    row = sd_db.record_state(
+    sd_db.record_state(
         connection,
         WATERMARK,
         key=CURSOR_KEY,
         body={"collected_at": through, "files": scanned},
+        resolved=True,
     )
-    sd_db.resolve_state(connection, row)
 
 
 def rollouts(root: pathlib.Path, since: str | None) -> list[pathlib.Path]:
