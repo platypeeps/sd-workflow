@@ -246,7 +246,8 @@ def run(args: argparse.Namespace) -> int:
                     print(f"{entry['name']}  {entry['state']}")
                 else:
                     lead = f"in #{entry['parent']}  " if entry.get("parent") else ""
-                    print(f"#{entry['id']}  {entry['status']}  {entry['role']}  {lead}{entry['title']}")
+                    print(f"#{entry['id']}  {entry.get('listed', entry['status'])}  {entry['role']}  "
+                          f"{lead}{entry['title']}")
         else:
             print(json.dumps(result, ensure_ascii=False, indent=2))
         return 1 if isinstance(result, dict) and result.get("request", {}).get("status") in {"failed", "unknown"} else 0

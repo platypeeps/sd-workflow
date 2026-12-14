@@ -184,6 +184,24 @@ class TheSections(TodayCase):
         self.assertEqual([row["id"] for row in today.queues(self.connection, repos=[LIB], now=NOW)], [stuck])
         self.assertEqual(today.sections(self.connection, now=NOW)["summary"]["queues"], 5)
 
+    def test_a_build_at_a_lane_step_is_landing_not_running(self):
+        """Sd:13980, operator ruling: 18 hub runs read running against sd.machine_cap 4, though only 2 held a
+        builder; the rest sat at lane steps, which hold no slot (sd:8277). Queues lists those as landing."""
+        rows = {}
+        for step in ("building", "enqueued", "checking", "cleaning"):
+            item = self.item(step.title(), repo=APP, status="in_progress")
+            ident = create_build(self.connection, item=item, role="author", status="running")
+            self.connection.execute("UPDATE build SET scope = 'build', queued_at = ? WHERE id = ?", (WHEN, ident))
+            self.connection.execute(
+                "INSERT INTO runner_run (id, build, run, repo, branch, owner, work_path, retained_path, "
+                "created_at, updated_at, step) VALUES (?, ?, 1, ?, ?, 'fixture', '/w', '/w', "
+                "?, ?, ?)", (f"run{ident}", ident, APP, f"build/sd-{item}", WHEN, WHEN, step))
+            rows[item] = step
+        found = {row["id"]: (row["status"], row["detail"]) for row in today.queues(self.connection, now=NOW)
+                 if row["queue"] == "build"}
+        self.assertEqual(found, {item: ("running" if step == "building" else "landing", step)
+                                 for item, step in rows.items()})
+
     def test_a_lane_entry_in_review_names_its_reviewers_in_queues(self):
         """sd:12463: a merge held for approval names the reviewers it waits on, or that none were requested."""
         two, none = self.item("Two", repo=APP), self.item("None", repo=APP)
