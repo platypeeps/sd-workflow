@@ -193,6 +193,19 @@ class RepoRootTests(Fixture):
             self.assertIsNone(sd_lib.origin_url(worktree))
         self.assertEqual(sum(call[:2] == ["remote", "get-url"] for call in calls), 5)
 
+    def test_a_device_as_the_global_config_does_not_defeat_the_cache(self) -> None:
+        """pack sd:14184: the gate sets `GIT_CONFIG_GLOBAL=/dev/null`, whose times move on every write to it."""
+        root = self.make_repo()
+        self.git(root, "remote", "add", "origin", "https://github.com/example/one.git")
+        door, calls = self.git_calls()
+        with door, unittest.mock.patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": os.devnull}):
+            self.assertEqual(sd_lib.origin_url(root), "https://github.com/example/one.git")
+            time.sleep(0.02)
+            with open(os.devnull, "w", encoding="utf-8") as sink:
+                sink.write("a write to the device\n")
+            self.assertEqual(sd_lib.origin_url(root), "https://github.com/example/one.git")
+        self.assertEqual(sum(call[:2] == ["remote", "get-url"] for call in calls), 1)
+
     def test_a_checkout_replaced_at_the_same_path_is_read_again(self) -> None:
         """pack sd:14184: the key is `.git` itself, so a main checkout turned linked worktree reads its new main."""
         first, second = self.make_repo("first"), self.make_repo("second")

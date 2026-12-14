@@ -881,11 +881,18 @@ _GIT_LAYOUT_ENV = ("GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_CEILING_DI
 
 
 def _file_stamp(path: pathlib.Path | str) -> tuple:
-    """What changes when `path` is replaced or rewritten; `()` when it is absent. Another fault raises `OSError`."""
+    """What changes when `path` is replaced or rewritten; `()` when it is absent. Another fault raises `OSError`.
+
+    Only a regular file holds content its times describe. A device such as the
+    `/dev/null` a gate sets as `GIT_CONFIG_GLOBAL` has times that move on every
+    write to it and content that never changes: its identity is the whole stamp.
+    """
     try:
         found = os.stat(path)
     except (FileNotFoundError, NotADirectoryError):
         return ()
+    if not stat.S_ISREG(found.st_mode):
+        return found.st_dev, found.st_ino
     return found.st_dev, found.st_ino, found.st_mtime_ns, found.st_ctime_ns, found.st_size
 
 
