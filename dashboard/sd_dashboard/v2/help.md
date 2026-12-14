@@ -18,13 +18,13 @@
 - [Tasks](/tasks): every item but ideas and your followups, with its notes, status and controls.
 - [GitHub](/github): your pull requests, open and recently merged.
 - [Issues](/issues): your GitHub issues and the issue intake.
-- [Writing](/writing): each writing piece and its stage; a gate row's refresh runs research, fact-check or the review.
+- Writing, at `/sdw/writing` once the sdw plugin is added: each writing piece and its stage; a gate row's refresh runs research, fact-check or the review.
 - [Research](/research): the research repositories and their documents.
 - [Contributions](/contributions): your pull requests to repositories you do not manage.
 - [Documents](/documents): every document and generated report on disk.
 - [Notes](/notes): the last seven days, with merges, items and the daily note.
-- [Watches](/watches): the company and product watches.
-- [Studio](/studio): the creative projects and their files.
+- Watches, at `/sdw/watches` from the sdw plugin: the company and product watches.
+- Studio, at `/sdw/studio` from the sdw plugin: the creative projects and their files.
 - [Home](/home) and [HOA](/hoa): the house tiles, and the HOA assets and items. HOA's rail entry lists its views: Overview (readings, sources, map, trends), Tasks, Briefs, Reports, Alarms, Votes and Phone line.
 - [Intake](/intake): the skills the command pack ships (Skills, Sources, Usage) and the repositories watched for ideas (Watched).
 - [Metrics](/metrics): four groups under the readings: Spend, Delivery flow, Review quality, and Cost and attention; each shows up to three headline lines, its tables closed under them.
@@ -34,7 +34,7 @@
 - [Reports](/reports): the job reports and alerts.
 - [Designs](/designs): the design pages the dashboard serves.
 - [Settings](/settings): the `sd.*` keys, each plugin's declared keys under Plugins, the sweeps, and each GitHub owner's policy preset.
-- Plugin pages: a plugin whose manifest names `dashboard.pages` adds its pages under `/<prefix>`. Health lists one it skipped, with why.
+- Plugin pages: a plugin whose manifest names `dashboard.pages` adds its pages under `/<prefix>`, listed in the rail's Plugins group and the command palette. Health lists one it skipped, with why.
 - [Help](/help): this page.
 
 ## Item kinds
@@ -114,6 +114,7 @@ Resolve the one that holds it on the Reports page; `--resolve-actions` closes ev
 - A builder works in its own worktree and reports its commits.
 - An item marked `risk=mechanism` adds a new mechanism: it builds alone, and its build reaches no review until it carries a failure table.
 - The lead reviews the branch with `sd-review`. The builder fixes each blocker, test first.
+- A reviewer whose last 3 answers were unusable sits out for an hour: `sd-review` reads it last while another is ready, then tries it again. Health's Service status shows each reviewer's failure rate over 14 days.
 - On a clean pass the lead enqueues the item. The lane merges main, runs the local gate (`sd/local-gate`), then pushes and merges.
 - The lane lands one item at a time per repository. Watch it on [Today](/today) and [Activity](/activity).
 - Up to six queued items of one repository land as one train: one gate at its tip, one pull request (`sd.lane_train`). A red tip is split in halves until the first failing item is found; the items before it land, and it is gated alone on its own turn.

@@ -216,10 +216,11 @@ class TheBulkDecline(Bases, ScreenCase):
             with self.assertRaises(ValueError):
                 triage.decline(payload, "local")
 
-    def test_the_route_is_a_writing_page_write(self):
-        from sd_dashboard.v2.pages import writing
+    def test_the_route_is_a_today_page_write(self):
+        """pack sd:11262: the sdw plugin's Writing and Watches post the core route, so a core page keeps it."""
+        from sd_dashboard.v2.pages import today
 
-        route = next(api for api in writing.PAGE.api if api.path == "/api/triage/decline")
+        route = next(api for api in today.PAGE.api if api.path == "/api/triage/decline")
         items = [{"item": self.low, "revision": workflow.item_state(self.connection, self.low)["revision"]}]
         out = route.write({"kind": "blog-idea", "score": 6, "days": 30, "items": items}, "local")(self.connection)
         self.assertEqual(out["declined"], [self.low])

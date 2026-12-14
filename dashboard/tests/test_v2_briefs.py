@@ -36,8 +36,17 @@ from test_v2_registry import Registers
 from test_v2_shell_shared import cell_grammar
 from test_v2_tasks import SHELL, STAND_IN
 from test_v2_today import OSASCRIPT, Refused
-from test_v2_watches import plugin
 from test_workflow_actions import BrowserSession
+
+
+def plugin(kind, status, transitions, human):
+    """One `sd plugin list --json` entry declaring `kind` on the `db` driver, so a stage move never reads the real pack."""
+    rules = {"fields": ["status", "slug", "dateCreated", "content-type", "area", "description", "tags"],
+             "initial-status": "candidate", "transitions": transitions, "human-only": human}
+    return {"root": "/plugins/sdw", "readable": True, "prefix": "sdw",
+            "store": {"driver": "db"},
+            "workflow": {kind: {"status": status}}, "rules": {kind: rules}}
+
 
 TOPIC = plugin("topic", {"active": "ready", "candidate": "planning", "parked": "blocked", "retired": "done"},
                {"active": ["parked", "retired"], "candidate": ["active", "parked", "retired"], "parked": ["active", "retired"],

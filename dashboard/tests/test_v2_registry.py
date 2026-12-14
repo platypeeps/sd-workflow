@@ -128,7 +128,7 @@ class TheRegistry(unittest.TestCase):
         body = v2.sections().decode()
         declared = dict(re.findall(r"^window\.(SHELL_\w+) = (.*);$", body, re.M))
         self.assertEqual({key: json.loads(value) for key, value in declared.items()},
-                         {"SHELL_PAGES": v2.SECTIONS, "SHELL_COUNTS": {"pages": {}}, "SHELL_REALMS": [], "SHELL_HERDR": v2.herdr()})
+                         {"SHELL_PAGES": v2.SECTIONS, "SHELL_COUNTS": {"pages": {}}, "SHELL_REALMS": [], "SHELL_HERDR": v2.herdr(), "SHELL_PLUGINS": []})
 
     def test_sections_js_says_when_herdr_is_missing(self):
         """sd:11306: a checkout with no local-herdr/herdr.sh turns the herdr commands off with that reason."""

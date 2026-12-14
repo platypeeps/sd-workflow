@@ -188,7 +188,7 @@ class RendererParityTests(InstallerHarness):
         homes = sd_install.platform_homes(self.home, dict(os.environ))
         self.assertEqual(
             {home.key for home in homes},
-            {"claude", "codex", "opencode"},
+            {"claude", "codex"},
         )
         self.install()
         for candidate in (".gemini/skills", ".gemini/config", ".gemini/antigravity-cli"):
@@ -196,19 +196,10 @@ class RendererParityTests(InstallerHarness):
             found = sorted(p.name for p in root.glob("sd-*")) if root.is_dir() else []
             self.assertEqual(found, [], f"sd-* residue under {candidate}")
 
-    def test_flat_platforms_get_no_template_files(self):
-        """OpenCode's loader reads every file in the directory as a command.
-
-        A template rendered beside a skill there would appear as an extra
-        command whose name is a template filename.
-        """
+    def test_opencode_is_not_rendered(self):
+        """sd:13613: OpenCode is no longer a rendered platform; install writes no command there."""
         self.install()
-        commands = self.home / ".config" / "opencode" / "commands"
-        names = sorted(p.name for p in commands.iterdir())
-        self.assertTrue(names)
-        for name in names:
-            self.assertTrue(name.startswith("sd-"), f"{name} is not an sd-* command")
-        self.assertFalse((commands / "templates").exists())
+        self.assertFalse((self.home / ".config" / "opencode" / "commands").exists())
 
 
 class IdempotencyTests(InstallerHarness):
@@ -1851,7 +1842,7 @@ class StatusTests(InstallerHarness):
         (self.home / ".codex" / "skills" / "sd-probe" / "SKILL.md").write_bytes(b"modified render\n")
         baseline = io.StringIO()
         self.assertEqual(sd_install.cmd_status(ctx, baseline), 0)
-        self.assertIn("4 rendered files, 1 missing, 1 modified", baseline.getvalue())
+        self.assertIn("3 rendered files, 1 missing, 1 modified", baseline.getvalue())
         command_report = sd_install.command_report(checkout, ctx.environ)
         for bad in (original.replace(b"name:", b'"name":'), original.replace(b"true", b"invalid")):
             with self.subTest(source=bad):
@@ -3397,8 +3388,8 @@ class LinkTests(InstallerHarness):
         self.assertIn(f"left in place (not our link): {retargeted}", out.getvalue())
         self.assertIn(f"left in place (not our link): {regular}", out.getvalue())
         self.assertIn(f"left in place (malformed link row): {bin_dir / 'sd-ghost'}", out.getvalue())
-        # Three renders (one skill, three platforms) and one link.
-        self.assertIn("removed 4 file(s)", out.getvalue())
+        # Two renders (one skill, two platforms) and one link.
+        self.assertIn("removed 3 file(s)", out.getvalue())
 
     def test_the_link_rule_is_stated_where_the_no_link_rule_was(self):
         """Rule 3: the three documents that said "links no executable" say the new rule.
@@ -3735,8 +3726,8 @@ class LinkEdgeCaseTests(InstallerHarness):
             f"left in place (malformed link row): {json.dumps(row, sort_keys=True)}",
             out.getvalue(),
         )
-        # Three renders and the two links; the malformed row is not counted.
-        self.assertIn("removed 5 file(s)", out.getvalue())
+        # Two renders and the two links; the malformed row is not counted.
+        self.assertIn("removed 4 file(s)", out.getvalue())
         self.assertTrue((checkout / "bin" / "sd").is_file())
         self.assertFalse((self.home / ".local" / "bin" / "sd").is_symlink())
 

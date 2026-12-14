@@ -1,7 +1,8 @@
 """The decision queues (sd:8013, sd:8014): store rows that wait on a person's stage move.
 
-`QUEUES` names each queue: its store kind, the stage a person decides, its name and the page that decides it. Today's
-Needs you counts them (`now_screen.triage_rows`). Blog Ideas, Tips and Market Watch also carry the bulk Decline:
+`QUEUES` names each queue: its store kind, the stage a person decides, its name and the page that decides it, Writing
+and Watches under /sdw, the sdw plugin's pages (pack sd:11262). Today's Needs you counts them
+(`now_screen.triage_rows`). Blog Ideas, Tips and Market Watch also carry the bulk Decline:
 `pool` is each waiting row with its score, age and revision, so the page shows which rows a Decline at a score and an
 age would move and asks first; `decline` moves those rows to declined, each at the revision the page showed and only
 while it still matches. The note the move writes names the control (`records.edit_row`'s "Stage x -> declined by
@@ -16,8 +17,8 @@ import re
 from datetime import date, datetime
 from pathlib import Path
 
-QUEUES = (("blog-idea", "inbox", "Blog Ideas", "/writing#ideas"), ("tip", "inbox", "Tips", "/writing#tips"),
-          ("market", "candidate", "Market Watch", "/watches?stage=candidate"),
+QUEUES = (("blog-idea", "inbox", "Blog Ideas", "/sdw/writing#ideas"), ("tip", "inbox", "Tips", "/sdw/writing#tips"),
+          ("market", "candidate", "Market Watch", "/sdw/watches?stage=candidate"),
           ("topic", "candidate", "Topics", "/briefs#view=topics"))
 #: The queues the bulk Decline serves, and those whose rows carry a score: a market row has none, so its Decline is by
 #: age alone.
@@ -29,7 +30,7 @@ DECLINED = re.compile(r"^Stage \S+ -> declined by (.+)$")
 
 
 def score(value) -> float | None:
-    """A finite number, or None: a JSON field may hold any value (writing_screen's rule)."""
+    """A finite number, or None: a JSON field may hold any value (the Writing screen's rule)."""
     if isinstance(value, bool):
         return None
     try:
