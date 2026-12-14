@@ -701,6 +701,37 @@ class TheBlockerRulings(Fixture):
         found = metrics_screen.blocker_rulings(self.connection, now=NOW, zone=datetime.timezone.utc)
         self.assertEqual((found["rulings"], found["fix"]), (5, 5))
 
+    def test_only_the_answer_the_workflow_applies_counts(self):
+        """Lead review at 846b30bec, blocker 1: a reversed or replaced answer still counted beside the one
+        `needs_sweep.standing_ruling` applies. Per question, only that one counts: none once it is taken back."""
+        reject, fix = "Reject each blocker and deliver", "Fix each blocker in the next build (Recommended)"
+        cap = self.CAP.replace("3 more in the", "0 more in the")  # two blockers
+        ask = "Build run abc cannot rule on: work.txt:2 y (it changes spend)\nOption: Fix it\nOption: Reject it"
+        cases: tuple[tuple[str, str, list[str], dict[str, int]], ...] = (("reversed, then answered again", cap, [reject, "Reversed ruling #{0}: question #{q} asks again.", fix],
+                  {"fix": 2}),
+                 ("replaced by a newer answer", cap, [reject, fix], {"fix": 2}),
+                 ("reversed", cap, [reject, "Reversed ruling #{0}: question #{q} asks again."], {}),
+                 ("withdrawn", cap, [reject, "Withdrawn: ruling #{0} on note #{q}; sd:9 stays filed"], {}),
+                 ("an answer that leaves a blocker unruled", cap, ["FIX 1"], {}),
+                 ("an ask question answered twice", ask, ["REJECT 2, spend", "FIX 2, a test"], {"fix": 1}),
+                 ("resolved", cap, [reject], {"reject": 2}))
+        for name, question, answers, expected in cases:
+            with self.subTest(name):
+                self.connection.execute("DELETE FROM note WHERE kind IN ('question', 'decision', 'comment')")
+                item = self.item(name, repo=self.repo())
+                asked = self.written(item, "2026-09-01T09:00:00+00:00", "question", question)
+                ids: list[int] = []
+                for at, answer in enumerate(answers):
+                    body = answer.format(*ids, q=asked)
+                    body = body if body.startswith(("Reversed", "Withdrawn")) else f"Ruling on note #{asked}: {body}"
+                    ids.append(self.written(item, f"2026-09-01T1{at}:00:00+00:00", "decision", body))
+                if name == "resolved":
+                    self.connection.execute("UPDATE note SET resolved_at = ? WHERE id = ?",
+                                            ("2026-09-01T12:00:00+00:00", asked))
+                self.connection.commit()
+                found = metrics_screen.blocker_rulings(self.connection, now=NOW, zone=datetime.timezone.utc)
+                self.assertEqual({key: found[key] for key in ("fix", "reject", "file") if found[key]}, expected)
+
     def test_no_ruling_reads_no_share_and_a_failed_read_is_the_parts_error(self):
         found = metrics_screen.blocker_rulings(self.connection, now=NOW, zone=datetime.timezone.utc)
         self.assertEqual((found["rulings"], found["share"], found["rows"]), (0, None, []))
