@@ -116,6 +116,51 @@ def early_review_key(repository: str, branch: str) -> str:
     return f"{lead_review_key(repository, branch)}:early"
 
 
+def lead_record(root: pathlib.Path, database: pathlib.Path | None, home: str | None) -> tuple[dict | None, str, str]:
+    """`root`'s branch's newest lead record (`lead_review_key`), None when none is its own; HEAD; and what the
+    lane recorded for the branch that the record does not answer for (`lane_since`), or "" (sd:14158)."""
+    owner, name, head = github_head(root) or ("", "", "")
+    branch, repository = git_output(["symbolic-ref", "--quiet", "--short", "HEAD"], root) or "", f"{owner}/{name}"
+    library = import_sd_db().module
+    with contextlib.closing(library.connect(database or library.default_path(home), write=False)) as connection:
+        row = connection.execute("SELECT id, body FROM state WHERE id = (SELECT MAX(id) FROM state WHERE kind = 'checkpoint' "
+                                 "AND key = ?)", (lead_review_key(repository, branch),)).fetchone()
+        record = json.loads(row["body"]) if row else None
+        if not (isinstance(record, dict) and (record.get("repository"), record.get("branch")) == (repository, branch) and head):
+            return None, head, ""
+        return record, head, lane_since(connection, root, repository, branch, row["id"], record)
+
+
+def lane_since(connection: Any, root: pathlib.Path, repository: str, branch: str, lead: int, record: dict) -> str:
+    """Why the lead record at state row `lead` is no base a fix delta may verify from, or "" (sd:14158): an early
+    review newer than it, a lead ruling of its head, or a ship pass of a head its head does not hold. A narrowed
+    review re-checks none of them. A body that does not read raises and a git that cannot answer counts as a later
+    head: unknown either way, so the review runs in full."""
+    early = connection.execute("SELECT MAX(id) AS id FROM state WHERE kind = 'checkpoint' AND key = ?",
+                               (early_review_key(repository, branch),)).fetchone()
+    if early is not None and early["id"] is not None and early["id"] > lead:
+        return "the lane's early review of the landing is newer than the lead pass"
+    if connection.execute(
+            "SELECT 1 FROM state WHERE kind = 'checkpoint' AND key LIKE 'ship-adjudication:lead:%' AND json_extract(body, "
+            "'$.proposal.bindings.repository') = ? AND json_extract(body, '$.proposal.bindings.branch') = ? AND "
+            "json_extract(body, '$.proposal.bindings.head') = ?", (repository, branch, record.get("head"))).fetchone():
+        return "a ruling answers the lead pass's findings, and judged its head alone"
+    for (body,) in connection.execute(
+            "SELECT body FROM state WHERE id IN (SELECT MAX(id) FROM state WHERE kind = 'checkpoint' AND key LIKE 'ship:%' "
+            "GROUP BY key) AND json_extract(body, '$.repository') = ? AND json_extract(body, '$.branch') = ?",
+            (repository, branch)):
+        for reviewed in (row.get("head") for row in json.loads(body).get("passes") or [] if isinstance(row, dict)):
+            if reviewed == record.get("head") or git_output(["merge-base", "--is-ancestor", str(reviewed), str(record.get("head"))], root) is None:
+                return f"the lane reviewed {str(reviewed)[:12]} itself after the lead pass"
+    return ""
+
+
+def is_test_file(path: str) -> bool:
+    """A test file, by a `test`/`tests` folder or its name: a test-only fix is verified as a fix (sd:14158)."""
+    *folders, name = pathlib.PurePosixPath(path).parts or ("",)
+    return bool({"test", "tests"} & set(folders)) or re.match(r"test_|.+[._](test|spec)\.", name) is not None
+
+
 #: The `bindings.source` of a rebuttal `sd-ship adjudicate` recorded from that branch review, not a ship one:
 #: the lead's ruling, which holds a reworded or cited repeat at its line until the line changes (sd:10926).
 LEAD_REVIEW_SOURCE = "lead-review"

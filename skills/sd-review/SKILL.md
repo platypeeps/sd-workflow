@@ -75,7 +75,7 @@ Do not substitute another diff or copy a cap into this procedure.
    A blocking or incomplete review runs no gate and records `check.status: not_run`; no test passed.
    Branch and `pr` scope run it in a clean detached worktree at the reviewed head, so an edit in the checkout during the run is not what passes.
    A plain `--scope branch` review, the lead's, runs none and records `check.status: not_run`: the lane's prepare gate is the one full run.
-   Only that plain review, the one whose pass the lane can reuse, skips it. `--challenge`, which `sd-ship` always passes, `--gate-check` and `--precheck-only` keep it.
+   Only that plain review, the one whose pass the lane can reuse, skips it, also when it runs as a fix verification (below). `--challenge`, which `sd-ship` always passes, `--gate-check` and `--precheck-only` keep it.
    So does every option that keeps a pass unrecorded, such as `--provider`, `--base`, `--verify-report`, `--resume-report`, `--item`, `--draft`, `--lens` and `--reuse-check`; a `--reuse-check` miss runs the check.
    Explicit `--reuse-check` can reuse eligible full-check evidence; a reused receipt runs no gate.
    A failing gate fails the review.
@@ -184,6 +184,13 @@ Each prior blocker gets an id (`B1`, ...); it clears only when every completed r
 The report must name that exact base.
 Changed default-branch code remains within the reviewed tree diff.
 This evidence does not authorize replacing a ship receipt with a claimed reviewed head.
+
+A plain `--scope branch` review after fix commits runs that fix verification itself.
+It verifies from the branch's last recorded lead pass when each file changed since is a file its blockers name, or a test.
+It runs no gate, and it records a pass of the new head that lane prepare reuses.
+Any other file, any merge of main since, a moved review binding, or no lead pass gets the full review.
+So does a lead pass that rests on a ruling, a rebuttal or a held repeat, and one the lane's early review or its own review came after.
+Its stderr names the files it verifies, or why the review stays full.
 
 ## Never
 
