@@ -402,6 +402,59 @@ if not 200<=status<300:
 '''
 
 
+def shim_answer(double: ShipDouble, shim: pathlib.Path, argv, kwargs: dict) -> subprocess.CompletedProcess | None:
+    """What `SHIM` at `shim` prints for `argv`, answered in this process; None where the child must run.
+
+    Each `gh api` call in a ShipCase started a Python child for the shim,
+    about 45 a test and a sixth of the module's time (pack sd:13611). This
+    asks the double what the shim's HTTP request would, and prints what the
+    shim prints, the same bytes and exit status. Only a call the shim would
+    answer from this double is taken: `gh` on the call's PATH is `shim` with
+    `SHIM` unchanged, `SHIP_DOUBLE` names `double`, and the argv parses as
+    the shim parses it. Any other call runs the real child, so a test that
+    writes its own `gh` or sends `sd-ship` to a child keeps the shim.
+    """
+    if not isinstance(argv, (list, tuple)) or len(argv) < 2 or argv[0] != "gh" or argv[1] != "api":
+        return None
+    if not (kwargs.get("capture_output") and kwargs.get("text")) or set(kwargs) - {
+            "capture_output", "text", "cwd", "input", "timeout", "check", "env"}:
+        return None
+    environment = kwargs.get("env") or os.environ
+    if (environment.get("SHIP_DOUBLE") != double.base_url
+            or shutil.which("gh", path=environment.get("PATH")) != str(shim) or shim.read_text() != SHIM):
+        return None
+    words = [str(word) for word in argv[1:]]
+    include = "--include" in words
+    words = [word for word in words if word != "--include"]
+    if len(words) < 2 or "--method" not in words[:-1] or " " in words[1]:
+        return None
+    method = words[words.index("--method") + 1]
+    if "--input" in words and kwargs.get("input") is None:
+        return None  # the shim would read this process's stdin
+    try:
+        body = json.loads(kwargs["input"]) if "--input" in words and kwargs["input"] else None
+    except ValueError:
+        return None
+    # The request line carries `/<path>`, which the handler reads as `self.path`.
+    path = "/" + words[1]
+    if path.startswith("//"):
+        path = "/" + path.lstrip("/")
+    try:
+        status, value = double.answer(method, path, body, "gh")
+    except Exception as error:  # the handler's thread dies, and the shim reads no status line
+        return subprocess.CompletedProcess(list(argv), 1, "", f"Traceback: {error!r}\n")
+    text = json.dumps(value)
+    reason = BaseHTTPRequestHandler.responses.get(status, ("",))[0]
+    output = ("HTTP/2.0 %d %s\nContent-Type: application/json\n\n" % (status, reason) if include else "") + text + "\n"
+    errors, code = "", 0
+    if not 200 <= status < 300:
+        message = json.loads(text).get("message", "") if text.startswith("{") else ""
+        errors, code = "gh: %s (HTTP %d)\n" % (message, status), 1
+    if code and kwargs.get("check"):
+        raise subprocess.CalledProcessError(code, list(argv), output, errors)
+    return subprocess.CompletedProcess(list(argv), code, output, errors)
+
+
 REMOTE_URL = "https://github.com/fixture/repo.git"
 _TEMPLATE: pathlib.Path | None = None
 
@@ -562,6 +615,15 @@ roles:
         self.patch = patch.dict(os.environ, self.environment, clear=True)
         self.patch.start()
         self.addCleanup(self.patch.stop)
+        # This process's `gh api` calls are answered here, not by a shim child (pack sd:13611).
+        real_run, shim = subprocess.run, self.programs / "gh"
+
+        def run(argv, *args, **kwargs):
+            answered = None if args else shim_answer(self.double, shim, argv, kwargs)
+            return answered if answered is not None else real_run(argv, *args, **kwargs)
+        door = patch.object(subprocess, "run", run)
+        door.start()
+        self.addCleanup(door.stop)
 
     def args(self, command="prepare", *extra):
         return ship.parser().parse_args([command, "--item", str(self.item), "--json", *extra])
@@ -606,6 +668,47 @@ roles:
     def cli(self, command, *extra):
         return subprocess.run([sys.executable, str(ROOT / "bin/sd-ship"), command, "--item", str(self.item), "--json", *extra],
                               cwd=self.root, env=self.environment, text=True, capture_output=True, timeout=CLI_TIMEOUT)
+
+    def test_the_in_process_gh_prints_what_the_shim_child_prints(self):
+        """pack sd:13611. `shim_answer` stands in for the `SHIM` child, so both say the same for each call shape."""
+        slug = self.remote.slug
+        calls = [["gh", "api", f"repos/{slug}", "--method", "GET"],
+                 ["gh", "api", "--include", f"repos/{slug}", "--method", "GET"],
+                 ["gh", "api", "--include", f"repos/{slug}/no-such-route", "--method", "GET"],
+                 ["gh", "api", f"repos/{slug}/no-such-route", "--method", "GET"],
+                 ["gh", "api", f"repos/{slug}/no-such-route", "--method", "POST", "--input", "-"]]
+        shim = self.programs / "gh"
+        for argv in calls:
+            with self.subTest(argv=argv):
+                kwargs = {"cwd": self.root, "text": True, "capture_output": True, "timeout": 60,
+                          **({"input": json.dumps({"a": 1})} if "--input" in argv else {})}
+                child = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                         cwd=self.root, text=True)
+                output, errors = child.communicate(kwargs.get("input"), timeout=60)
+                answered = shim_answer(self.double, shim, argv, kwargs)
+                self.assertIsNotNone(answered)
+                # Under the gate the child's interpreter loads the coverage sitecustomize, which may warn on
+                # stderr; that line is the harness's, not the shim's (lane gate at acb9c80ae).
+                errors = "".join(line for line in errors.splitlines(keepends=True)
+                                 if not line.startswith("sitecustomize: coverage.py"))
+                self.assertEqual((answered.returncode, answered.stdout, answered.stderr),
+                                 (child.returncode, output, errors))
+        self.assertEqual([call.door for call in self.remote.calls], ["gh"] * 2 * len(calls))
+
+    def test_a_gh_the_test_wrote_or_another_double_runs_the_child(self):
+        """pack sd:13611. The door answers only for the unchanged shim and this double; anything else is a child."""
+        shim, argv = self.programs / "gh", ["gh", "api", f"repos/{self.remote.slug}", "--method", "GET"]
+        kwargs = {"cwd": self.root, "text": True, "capture_output": True}
+        self.assertIsNotNone(shim_answer(self.double, shim, argv, kwargs))
+        other = {**os.environ, "SHIP_DOUBLE": "http://192.0.2.1:9"}
+        self.assertIsNone(shim_answer(self.double, shim, argv, {**kwargs, "env": other}))
+        self.assertIsNone(shim_answer(self.double, shim, argv, {**kwargs, "env": {**os.environ, "PATH": "/usr/bin"}}))
+        self.assertIsNone(shim_answer(self.double, shim, ["gh", "pr", "view"], kwargs))
+        self.assertIsNone(shim_answer(self.double, shim, argv, {"cwd": self.root}))
+        shim.write_text(SHIM + "# a test's own gh\n")
+        self.assertIsNone(shim_answer(self.double, shim, argv, kwargs))
+        written = subprocess.run(argv, cwd=self.root, text=True, capture_output=True, timeout=60)
+        self.assertEqual(json.loads(written.stdout)["full_name"], self.remote.slug)
 
 
     # -- criterion 21: a ship leaves `docs/work/archive/` untouched ---------
