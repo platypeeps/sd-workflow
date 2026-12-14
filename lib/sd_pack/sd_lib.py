@@ -111,6 +111,11 @@ def lead_review_key(repository: str, branch: str) -> str:
     return f"review:v1:{repository}:{branch}"
 
 
+def early_review_key(repository: str, branch: str) -> str:
+    """The `checkpoint` key of the lane's early pass of a queued entry's predicted landing (sd:13935)."""
+    return f"{lead_review_key(repository, branch)}:early"
+
+
 def lead_record(root: pathlib.Path, database: pathlib.Path | None, home: str | None) -> tuple[dict | None, str]:
     """`root`'s branch's newest lead record (`lead_review_key`), None when none is its own, and HEAD (sd:14158)."""
     owner, name, head = github_head(root) or ("", "", "")
