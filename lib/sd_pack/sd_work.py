@@ -1343,12 +1343,10 @@ def _answer(workflow: Any, connection: Any, args: argparse.Namespace, body: str,
             if _asks_in_batch(review, connection, args.item, args.answers):
                 return _rule_batch(review, workflow, connection, args, body, who, revision)
         ruling = body if getattr(args, "option", None) is None else _plain_ruling(review, asked["body"], args, body)
-        ruled = workflow.add_item_note(connection, args.item, kind="decision", who=who,
-                                       body=f"Ruling on note #{args.answers}: {ruling}",
+        # The one answer path the dashboard's Answer uses: the sweep's `Close it` closes its followup there too.
+        state = workflow.rule_question(connection, args.item, args.answers, ruling, who=who,
                                        expected_revision=revision, session=_session(who))
-        state = workflow.resolve_item_note(connection, args.answers, who=who,
-                                           expected_revision=ruled["revision"])
-        state["note"] = ruled["note"]
+        state["note"] = state["ruling"]
         return state
 
 

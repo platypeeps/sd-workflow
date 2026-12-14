@@ -610,6 +610,34 @@ class TaskCLI(unittest.TestCase):
             self.assertEqual([row["id"] for row in sd_db.reads.open_notes(connection, "question")], [])
         self.assertNotIn("Decisions waiting", self.call("today").stdout)
 
+    def sweep_wait(self, realm="personal", kind="followup"):
+        """A wait the sweep filed (`<realm>-sweep:gmail-<id>`, owed by others) and the question it asked."""
+        self.waits = getattr(self, "waits", 0) + 1
+        item = json.loads(self.call("task", "add", "--kind", kind, "--ref", f"{realm}-sweep:gmail-m{self.waits}", "--owed-by",
+                                    "others", "--priority", "3", "Reply from the landlord", "--json").stdout)["item"]["id"]
+        return item, self.question(item, workflow.SWEEP_WAIT_QUESTION.format(realm=realm))
+
+    def status(self, item):
+        return json.loads(self.call("store", "item", item, "--json").stdout)["item"]["status"]
+
+    def test_answers_close_it_on_the_sweeps_wait_question_closes_the_followup(self):
+        """sd:13023 round 9, class: every way the sweep's wait question is answered. `--answers` resolved it and
+        left the followup open (it went to `done` only through the dashboard's handler)."""
+        for words in (("Close it",), ("Close it (Recommended)",), ("Reply seen", "--option", "Close it")):
+            with self.subTest(words=words):
+                item, asked = self.sweep_wait()
+                self.call("task", "note", item, *words, "--kind", "decision", "--answers", asked)
+                self.assertEqual(self.status(item), "done")
+
+    def test_answers_keep_waiting_and_other_questions_leave_the_followup_open(self):
+        item, asked = self.sweep_wait()
+        self.call("task", "note", item, "Keep waiting", "--kind", "decision", "--answers", asked)
+        self.assertEqual(self.status(item), "planning")
+        other, asked = self.sweep_wait()
+        plain = self.question(other, "Close the thread?\nOption: Close it (Recommended)\nOption: Not yet")
+        self.call("task", "note", other, "Close it", "--kind", "decision", "--answers", plain)
+        self.assertEqual(self.status(other), "planning")
+
     def test_answers_refuses_and_writes_nothing(self):
         item = json.loads(self.call("task", "add", "--priority", "3", "Asks", "--json").stdout)["item"]["id"]
         other = json.loads(self.call("task", "add", "--priority", "3", "Asks too", "--json").stdout)["item"]["id"]
