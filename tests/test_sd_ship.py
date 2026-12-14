@@ -687,6 +687,10 @@ roles:
                 output, errors = child.communicate(kwargs.get("input"), timeout=60)
                 answered = shim_answer(self.double, shim, argv, kwargs)
                 self.assertIsNotNone(answered)
+                # Under the gate the child's interpreter loads the coverage sitecustomize, which may warn on
+                # stderr; that line is the harness's, not the shim's (lane gate at acb9c80ae).
+                errors = "".join(line for line in errors.splitlines(keepends=True)
+                                 if not line.startswith("sitecustomize: coverage.py"))
                 self.assertEqual((answered.returncode, answered.stdout, answered.stderr),
                                  (child.returncode, output, errors))
         self.assertEqual([call.door for call in self.remote.calls], ["gh"] * 2 * len(calls))
