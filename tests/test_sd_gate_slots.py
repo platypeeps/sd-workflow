@@ -572,11 +572,6 @@ class WorkerSetting(unittest.TestCase):
         self.assertEqual((result.returncode, result.stdout), (0, ""), result.stderr)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
-
 #: Imports a test package, then prints what the run holds: its `SD_GATE_SLOTS` and the slots taken under the dir.
 HOLDING = ("import importlib, json, os, sys; importlib.import_module(sys.argv[1]); "
            "sys.path.insert(0, sys.argv[2]); import sd_gate_slots, pathlib; "
@@ -585,6 +580,14 @@ HOLDING = ("import importlib, json, os, sys; importlib.import_module(sys.argv[1]
 #: `HOLDING` as a test module, so `python -m unittest` runs it: only a test runner takes a slot.
 PROBE_MODULE = ("import sys, unittest\nsys.argv[1:] = {argv!r}\n"
                 "class Probe(unittest.TestCase):\n    def test_probe(self):\n        exec({code!r})\n")
+
+
+def probe_environment(where: pathlib.Path, **extra: str) -> dict[str, str]:
+    """A probe run's environment: its own slot dir, no holder, and a load rule of its own (off, no
+    settle), so the operator's exported `SD_GATE_LOAD_MAX` or settle never holds the probe."""
+    outside = {"SD_GATE_SLOTS": None, "SD_GATE_POOL_SIZE": None, "SD_GATE_SLOTS_DIR": str(where),
+               "PYTHONPATH": str(where), sd_gate_slots.LOAD_VARIABLE: "0", sd_gate_slots.SETTLE_VARIABLE: "0", **extra}
+    return {key: value for key, value in clean_environment(**outside).items() if value is not None}
 
 
 class TestRunsHoldASlot(unittest.TestCase):
@@ -596,14 +599,18 @@ class TestRunsHoldASlot(unittest.TestCase):
         where = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory(prefix="sd-test-slots-")))
         argv = [package, str(SLOTS.parent), str(where)]
         (where / "slot_probe.py").write_text(PROBE_MODULE.format(argv=argv, code=HOLDING), encoding="utf-8")
-        outside = {"SD_GATE_SLOTS": None, "SD_GATE_POOL_SIZE": None, "SD_GATE_SLOTS_DIR": str(where),
-                   "PYTHONPATH": str(where), **extra}
         done = subprocess.run([sys.executable, *(["-m", "unittest", "slot_probe"] if runner else ["-c", HOLDING, *argv])],
                               cwd=REPO_ROOT, capture_output=True, text=True, timeout=120, check=True,
-                              env={key: value for key, value in clean_environment(**outside).items()
-                                   if value is not None})
+                              env=probe_environment(where, **extra))
         slots, holders, pid = json.loads(done.stdout.splitlines()[-1])
         return slots, holders, pid
+
+    def test_the_probe_reads_no_load_rule_of_the_operator(self) -> None:
+        """Lead review of build/sd-3839: the probe inherited the operator's `SD_GATE_LOAD_MAX` and settle,
+        so on a busy machine it waited under the operator's rule. It runs under a rule of its own."""
+        with mock.patch.dict(os.environ, {sd_gate_slots.LOAD_VARIABLE: "1", sd_gate_slots.SETTLE_VARIABLE: "600"}):
+            environment = probe_environment(pathlib.Path("/nonexistent"))
+        self.assertEqual(sd_gate_slots.load_rule(environment), sd_gate_slots.LoadRule(0.0, 0.0, "SD_GATE_LOAD_MAX, SD_GATE_SETTLE_SECONDS"))
 
     def test_an_import_that_runs_no_suite_takes_no_slot(self) -> None:
         """Last round of build/sd-3839, the class: importing the test package is not running a suite.
@@ -662,3 +669,7 @@ class StaticPassesTakeNoSlot(unittest.TestCase):
         start = script.index("acquire_gate_slot() {")
         early = script[start:script.index("fi", script.index('if [ "$slots" -eq 0 ]', start))]
         self.assertIn("export SD_GATE_SLOTS=0", early, "a run that took no slot left each shard to take one")
+
+
+if __name__ == "__main__":
+    unittest.main()
