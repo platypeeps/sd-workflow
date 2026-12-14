@@ -4008,6 +4008,41 @@ OUT.urls = []; window.shell.url = q => OUT.urls.push(q);
                                      (pull, rider))
                 self.assertEqual("2 riders on #60" in out["R"]["html"], folds, pull)
 
+    # sd:13216 review, class: a superseded source of the lead's pull request joined the current one in leadPulls.
+    # Instances: an open run beside an old blocked entry, a live entry beside an old blocked one, and two blocked
+    # entries (the lead's own and an old bundle's that closes it) that name different pull requests.
+    def test_an_old_blocked_entry_never_joins_the_leads_newer_pull_request(self):
+        """sd:13216 review: an old blocked bundle entry that closes the lead still names replaced draft #60. The
+        newer source answers alone: an open run, else a live entry, else blocked entries that agree."""
+        lead, riders, answers = self.rider_answers(pr=False)
+        doc = answers["/api/queue"][1]
+        rows = doc["lanes"][0]["rows"]
+        nxt = next(r for r in rows if r["state"] == "next")
+        stop = next(r for r in rows if r["state"] == "blocked" and r["status"] != "prepared")
+        old = {**stop, "item": 50, "closes": [lead], "pull": "https://github.com/example/system/pull/60"}
+        mine = lambda state, n: {**(nxt if state == "next" else stop), "item": lead, "title": "Lead of the PR",  # noqa: E731
+                                 "closes": [], "pull": f"https://github.com/example/system/pull/{n}"}
+        run = {**self.BUILDS["runs"][0], "repo": str(self.checkout), "pull": "https://github.com/example/system/pull/61",
+               "items": [{"item": lead, "build": 7, "status": "running", "title": "Lead of the PR"}]}
+        cases: tuple[tuple[str, list, list, bool], ...] = (  # (name, lane rows, runs, folds)
+            ("run on #61", [old], [run], False),
+            ("run with no pull yet", [old], [{**run, "pull": ""}], False),
+            ("live entry on #61", [mine("next", 61), old], [], False),
+            ("blocked entries disagree", [mine("blocked", 61), old], [], False),
+            ("live entry on #60 outranks a blocked #61", [mine("next", 60), {**old, "pull": mine("next", 61)["pull"]}], [], True),
+            ("blocked entries agree", [mine("blocked", 60), old], [], True),
+        )
+        for name, lane, runs, folds in cases:
+            with self.subTest(name):
+                doc["lanes"][0]["rows"] = lane
+                answers["/api/queue/builds?show=all"] = [200, {**self.BUILDS, "runs": runs}]
+                out = self.run_view("open('system'); R.html = ELS.queue.html;", search="?show=open", answers=answers)
+                drawn = out["R"]["html"].split('<tr class="child"')[1:]
+                for rider in riders:
+                    self.assertEqual(len([tr for tr in drawn if f'data-item="{rider}"' in tr]), 0 if folds else 1,
+                                     (name, rider))
+                self.assertEqual("2 riders on #60" in out["R"]["html"], folds, name)
+
     def test_a_click_on_a_folded_riders_link_opens_the_rider_not_the_leads_details(self):
         """sd:12922 review: the lead's row is selectable, and its click handler cancelled a plain click on any link in
         it, so a rider's link selected the lead. A rider's link is left to the browser, which opens the rider."""
