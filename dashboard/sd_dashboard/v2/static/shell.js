@@ -79,7 +79,7 @@
     Issues: 'Jira and GitHub issues assigned to you, filed by you or watched',
     Contributions: 'Pull requests and issues you opened, by who acts next' };
   // build: a page that is built sets window.SHELL_PAGES; a section missing from it shows as not built yet.
-  const PAGES = window.SHELL_PAGES || { Today: 'today.html', Briefs: 'briefs.html', Tasks: 'tasks.html', Research: 'research.html', Documents: 'documents.html', HOA: 'hoa.html', Home: 'home.html', Intake: 'intake.html', Metrics: 'metrics.html', Activity: 'activity.html', Reports: 'reports.html', Writing: 'writing.html', Notes: 'notes.html', Contributions: 'contributions.html', Health: 'health.html', Management: 'management.html', Designs: 'designs.html', Watches: 'watches.html', Studio: 'studio.html', Help: 'help.html' };
+  const PAGES = window.SHELL_PAGES || { Today: 'today.html', Briefs: 'briefs.html', Tasks: 'tasks.html', Research: 'research.html', Documents: 'documents.html', HOA: 'hoa.html', Home: 'home.html', Intake: 'intake.html', Metrics: 'metrics.html', Activity: 'activity.html', Reports: 'reports.html', Notes: 'notes.html', Contributions: 'contributions.html', Health: 'health.html', Management: 'management.html', Designs: 'designs.html', Help: 'help.html' };
   // places:start
   // sd:5663: a realm with a report family of its own id is a place (SHELL_REALMS place, the family's icon, from
   // /ui/sections.js). It joins Places with no g key, at /places?realm=<id>. A label a section holds, or one with a quote or a
