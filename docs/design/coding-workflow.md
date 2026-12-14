@@ -10,7 +10,7 @@ Two things track one change, and they are easy to confuse.
 
 A **folder** under `docs/work/` holds the thinking: `prd.md`, and optionally
 `design.md` and `implement.md`. The optional two are written only when asked
-for. The `sd-plan` skill is explicit that it will not generate them to look
+for. Planning is explicit that it will not generate them to look
 thorough.
 
 A **row** in the shared `sd` database holds the status. The dashboard, the
@@ -48,7 +48,7 @@ A work item moves through six statuses:
 | Status | What it means | What moves it there |
 |---|---|---|
 | `planning` | The item exists; no branch, no work | `work register`, always |
-| `ready` | Acceptance criteria stated, no open `BLOCKING:` line | `sd-plan`, as a deliberate promotion |
+| `ready` | Acceptance criteria stated, no open `BLOCKING:` line | `sd task status N ready`, as a deliberate promotion |
 | `in_progress` | Work started; the row carries a `branch:` | Branch created |
 | `ready_to_send` | An author session finished cleanly | The runner, never a person |
 | `blocked` | A hard stop, with its evidence named | The runner, or a manual block |
