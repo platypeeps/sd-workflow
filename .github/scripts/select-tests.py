@@ -103,6 +103,10 @@ FULL_RUN_NAMES = frozenset({
     "requirements-dev.txt",
     "requirements-security.txt",
     "bin/sd_install.py",
+    # The dispatcher itself: tests run it through many path spellings
+    # (BIN / "sd", Path(_BIN) / "sd"), so only indirect matches narrow
+    # (lane review of build/sd-13588-speed).
+    "bin/sd",
     # Shared code and what decides the gate's scope (sd:11313).
     "lib/sd_pack/sd_lib.py",
     "bin/sd-check",

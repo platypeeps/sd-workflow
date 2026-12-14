@@ -348,7 +348,9 @@ class TheSelection(TreeCase):
 
     def test_the_paths_the_full_suite_answers_for_select_it(self) -> None:
         (self.root / "tests/coverage_sitecustomize").mkdir()
-        for path in ("Makefile", ".github/workflows/tests.yml", ".coveragerc", "bin/sd_install.py",
+        # A dispatcher that exists, so path-only matching would narrow it (lane review of build/sd-13588-speed).
+        (self.root / "bin/sd").write_text("import sd_beta\n")
+        for path in ("Makefile", ".github/workflows/tests.yml", ".coveragerc", "bin/sd_install.py", "bin/sd",
                      "lib/sd_db/database.py", "lib/sd_pack/sd_lib.py", "bin/sd-check", "lib/sd_pack/sd_check_scope.py",
                      "tests/coverage_sitecustomize/sitecustomize.py", "bin", "/somewhere/else.py"):
             with self.subTest(path=path):
