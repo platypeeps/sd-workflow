@@ -41,9 +41,7 @@ import sd_review_readiness  # noqa: E402
 import sd_route  # noqa: E402
 
 # All that `lib/sd_pack/sd_setup_github.py` reaches through: the resolved policy, read
-# unchanged, to write a workflow file. Nothing in this file writes one. The
-# backend table used to be handed over with it; there is no table now, and the
-# lane names no provider at all -- it reports a plan and requests nobody.
+# unchanged, to write a workflow file. Nothing in this file writes one.
 SETUP_GITHUB_SEAM = "load_policy; consumed by lib/sd_pack/sd_setup_github.py"
 
 #: Where the routing policy lives: the repository row (sd:5109), named in every message about it.
@@ -59,7 +57,6 @@ FINDINGS = "findings"
 RATE_LIMITED = "rate_limited"
 UNAVAILABLE = "unavailable"
 REFUSED = "refused"
-DISABLED = "disabled"
 NOT_RUN = "not_run"
 
 EXIT_OK = 0
@@ -142,8 +139,6 @@ SYNTHETIC_NOTE = "[advisory: no caller or recorded data carries the failing inpu
 ON_BASE_NOTE = "[advisory: the merge base already has this defect; file it for the repo]"
 DESIGN_DOC_NOTE = "[advisory: a work item's design.md only; file it for the repo]"
 OUT_OF_MODEL_NOTE = "[advisory: outside the threat model: rare timing or an odd setup, no data loss, no secret leak]"
-#: The notes a downgrade appends, by the name a review's `downgraded` count gives them (pack sd:14157).
-DOWNGRADE_NOTES = {"out_of_model": OUT_OF_MODEL_NOTE}
 
 
 def committed_text(path: str) -> str | None:
@@ -239,11 +234,6 @@ DEFAULT_POLICY: dict[str, Any] = {
 
 POLICY_KEYS = frozenset(DEFAULT_POLICY) | {"$schema"}
 
-#: Keys this file used to carry, and what to do instead. Criterion 6 moves every
-#: provider name out of repository policy and into the registry, so a repository
-#: still carrying one of these is refused by name rather than by "unknown key":
-#: the file is not malformed, it is a version behind, and the remedy is a
-#: deletion rather than a correction.
 #: The readers this build can run an entry with. The chain marks an entry
 #: whose `reader` is not here ineligible, so a tier's depth counts providers
 #: that can actually answer rather than slots an unrunnable entry occupied.
@@ -1244,31 +1234,12 @@ def codex_argv(
         str(root),
         "-c",
         "project_doc_max_bytes=0",
-        # The other static instruction surface. `skills.include_instructions`
-        # false stops codex loading any `SKILL.md` body, so a committed skill
-        # stops writing into the reviewing model's context merely by existing:
-        # the control C-40 was parked waiting for, new in codex-cli 0.155.1.
-        # Measured there with a planted skill in each discovery root: 11,464
-        # prompt tokens fall to ~5,700, neither canary token is emitted, and
-        # the run reports no skills in its catalog. The roots are
-        # `.agents/skills` and `.codex/skills`, read repository-local and under
-        # `$HOME` alike, and `--ignore-user-config` covers neither `$HOME` one,
-        # so the operator's own skills load into every review without this key.
-        # `--enable`/`--disable` do not reach it: `codex features list` has no
-        # `skills` flag, and both its skill-adjacent entries were tried --
-        # `skip_host_skill_discovery` enabled and `skill_search` disabled each
-        # left the prompt byte-identical with both canaries still emitted.
-        # Two limits. It is a zero, not an allow-list: every skill goes,
-        # including one a reviewer was meant to have, because this build's
-        # `SkillConfig` serializes only `bundled`, `include_instructions` and
-        # `max_context_tokens`, none of which names a source. And it suppresses
-        # automatic injection, not reading -- under `--sandbox read-only` the
-        # model may still `cat` a `SKILL.md`. C-40 names the injection.
-        # Bundled skills go too, measured rather than assumed: with `CODEX_HOME`
-        # an empty directory, 0.155.1 materializes its own `skills/.system`
-        # root and lists `imagegen` from it, and the key removes that block as
-        # well (32,748 bytes to 10,388). A build can ignore this key in silence,
-        # so `codex_skill_state` asks it rather than trusting this argv.
+        # C-40: `skills.include_instructions` false stops codex injecting any
+        # `SKILL.md` body (repo-local, `$HOME` and bundled roots alike), which
+        # `--ignore-user-config` and `--enable`/`--disable` do not reach
+        # (measured on codex-cli 0.155.1). It is a zero, not an allow-list, and
+        # it stops injection, not a `cat` of the file. A build can ignore the
+        # key in silence, so `codex_skill_state` asks it rather than trusting this argv.
         "-c",
         "skills.include_instructions=false",
         "--output-schema",
@@ -1733,11 +1704,6 @@ def open_ledger(env: Mapping[str, str], database: pathlib.Path | None, registry:
     imported = sd_lib.import_sd_db()
     if imported.module is None:
         return Ledger(None, None, capped, f"no library to hold the reservation: {imported.problem}")
-    try:
-        # A provisioned copy older than sd:234's 8b has neither name.
-        from sd_db import calls, ledger  # noqa: F401, PLC0415
-    except ImportError as error:
-        return Ledger(None, None, capped, f"no library to hold the reservation: {error}")
     target = database if database is not None else imported.module.default_path(env.get("HOME"))
     return Ledger(imported.module, pathlib.Path(target), capped, "")
 
@@ -1781,7 +1747,7 @@ def charged_call(
         connection = ledger.connection(write=True)
     except Refusal as error:
         return _outcome(provider.name, REFUSED, str(error)) if provider.bill in ledger.capped else None
-    calls = ledger.library.calls  # bound on the package by `open_ledger`'s import
+    calls = ledger.library.calls  # bound on the package by its own __init__, the checkout's only copy (sd:3280)
     with contextlib.closing(connection):
         try:
             result = calls.call(
@@ -2558,9 +2524,6 @@ def metered_bills(
     except Refusal as error:
         return {name: str(error) for name in metered}, faults
     meter = ledger.library.meter
-    if not hasattr(meter, "latest"):
-        # A provisioned copy older than sd:788's 4a can write a row and not read one back.
-        return {name: "the provisioned sd_db has no meter.latest; provision the updated library" for name in metered}, faults
     with contextlib.closing(connection):
         for name, bill in metered.items():
             line = _meter_refusal(registry, name, bill, environ)
@@ -3162,12 +3125,11 @@ def partial(outcome: Outcome, unread: Sequence[str]) -> Outcome:
 
 def downgraded(found: Sequence[Mapping[str, Any]], disposed: Sequence[Mapping[str, Any]], floor: str) -> dict[str, int]:
     """pack sd:14157: of `found`, the findings at the floor `dispose` posted as advisory (`total`), and how many
-    each note in `DOWNGRADE_NOTES` moved; `disposed` is `dispose`'s answer for `found`, row for row."""
+    `OUT_OF_MODEL_NOTE` moved (`out_of_model`); `disposed` is `dispose`'s answer for `found`, row for row."""
     threshold = BLOCKING_ORDER[floor]
     total = sum(kept["disposition"] == "advisory" and 0 < BLOCKING_ORDER.get(str(row.get("severity", "unspecified")), 0) >= threshold
                 for row, kept in zip(found, disposed, strict=True))
-    return {"total": total, **{name: sum(str(kept.get("summary") or "").endswith(note) for kept in disposed)
-                               for name, note in DOWNGRADE_NOTES.items()}}
+    return {"total": total, "out_of_model": sum(str(kept.get("summary") or "").endswith(OUT_OF_MODEL_NOTE) for kept in disposed)}
 
 
 def finish_review(result: dict[str, Any], outcomes: Sequence[Outcome], reviewed: list[str],
@@ -3351,11 +3313,7 @@ def render(result: Mapping[str, Any], stream: TextIO) -> None:
     if remaining:
         write(f"\nreview incomplete; unavailable entries: {', '.join(remaining)}\n")
     if result["status"] == "unavailable":
-        # The reasons were computed either way and printed only under
-        # `--explain`, so an ordinary run wanting a reviewer and finding none
-        # said the single word "unavailable" and exited 5. The operator whose
-        # repository has no 'reviewers' line is exactly the one who will not
-        # think to re-run with a flag to find that out.
+        # The reasons, not only under `--explain`: a repo with no 'reviewers' line needs them most.
         write("\nnot enough reviewers were available:\n")
         for refusal in (result["registry_refusal"], result["consent_refusal"]):
             if refusal:
