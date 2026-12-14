@@ -1308,13 +1308,25 @@ def blocker_rulings(connection, *, now: str, zone=None) -> dict:
     # comments are its count, and the answer would count the same blockers again. Any other decision stands
     # (lane review of 0f2b3febe95c). A comment that is no build ruling (a run's report, a filing note) counts
     # nothing (lead review of build/sd-14157-review).
+    # Of the answers to one question, only the one the workflow applies counts (`needs_sweep.standing_ruling`):
+    # the newest, not reversed or withdrawn, and for a round-cap question one that rules every blocker
+    # (lead review at 846b30bec).
     built: dict[int, int] = {}
+    standing: dict[int, int | None] = {}
     for row in rows:
         if BUILD_RULING.match(row["body"] or ""):
             built[row["item"]] = max(built.get(row["item"], 0), row["id"])
+        elif row["asked"] is not None and (asked := needs_sweep.RULING.match(row["body"] or "")):
+            question = int(asked[1])
+            if question not in standing:
+                standing[question] = needs_sweep.standing_ruling(
+                    connection, {"id": question, "item": row["item"], "body": row["asked"]})
+    live = set(standing.values())
     for row in rows:
-        if needs_sweep.CAP_QUESTION.match(row["asked"] or "") and built.get(row["item"], 0) > row["id"]:
+        if row["asked"] is not None and row["id"] not in live:
             found: Counter = Counter()
+        elif needs_sweep.CAP_QUESTION.match(row["asked"] or "") and built.get(row["item"], 0) > row["id"]:
+            found = Counter()
         else:
             found = rulings_in(row["body"] or "", row["asked"], decision=row["kind"] == "decision")
         if not found or (at := _seconds(row["timestamp"])) is None:
