@@ -1,34 +1,45 @@
-"""sd:14153. After a gate failed only in tests, a fix that touches only test files reruns those shards alone.
+"""sd:14153. After a gate failed only in tests, a fix that touches only test files runs only those tests.
 
 A gate run in full at one head (946 shards, an hour under load) failed in two
 tests; the fix changed only those two test files, and the next gate ran the
 whole suite again. Now a failed gate run in `sd_gate_run.check_in_worktree`
 leaves a failure record beside the pass receipts (`record_failure`). A later
 gate at a head that descends from it reads that record (`fix_plan`) and, when
-every condition below holds, runs the precheck (`sd-check --only precheck`:
-lint, audit, docs-lint and the always-run tests) and then only the failed
-shards plus the touched test modules and the test modules that name them,
-each alone through `sd_ship_review.rerun_in_tree`, the flake rerun's runner
-(sd:9768). Its pass leaves a gate receipt like any other, whose report names
-the failed head, the shards rerun and the shards reused (`scoped_fix`).
+every condition below holds, runs the precheck (`sd-check --only precheck`)
+and then `sd-check --only test` with `CHANGED` and `GATE_SCOPED=1` handed to
+`make test` (through `MAKEFLAGS`, which make reads as its command line). So
+the normal runner runs: `run-tests.sh` asks the tree's own
+`.github/scripts/select-tests.py` for the failed and touched test files'
+modules, the test modules importing them to a fixed point and the always-run
+set, keeps its split-module fixture checks and its skipped-test gate, and
+`sd-check` builds and keeps the rows as for any gate. `make test` reads the
+nightly full run again, as the lane's scoped gate does (sd:11313). Its pass
+leaves a gate receipt like any other, whose report names the failed head, the
+paths given, the modules selected and the shards reused (`scoped_fix`).
 
 Any doubt runs the full gate as before: no record, one older than
 `FAILURE_WINDOW_SECONDS`, a binding that moved in anything but the head
-(tools, environment, interpreter, machine, the pack's own files), a failure
-that was not tests alone (`sd_ship_review.failed_tests`, which reads the
-whole output, so a removed output file is no record), a changed path that is
-not a `test_*.py` module under `tests/` or `dashboard/tests/` (lib/, bin/,
-dashboard/, a helper, the Makefile, a main merge that brings code), a deleted
-test file, or a git read that fails. Every fault is "no plan".
+(tools, environment, interpreter, machine, the pack's own files), no passing
+nightly full run in the binding (the scoped run skips coverage combine and
+the installer gate, which the nightly run answers for), a failure that was
+not tests alone (`sd_ship_review.failed_tests`, which reads the whole output,
+so a removed output file is no record), a changed path that is not a
+`test_*.py` module under `tests/` or `dashboard/tests/` (lib/, bin/,
+dashboard/, a helper, the Makefile, a main merge that brings code), an
+installer test (`INSTALLER_TEST`: its coverage gate needs the full suite), a
+deleted test file, a tree with no selector or a selector that answers `full`,
+or a git read that fails. Every fault is "no plan".
 """
 
 from __future__ import annotations
 
 import pathlib
 import re
+import subprocess
+import sys
 import time
 from contextlib import closing
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 
 import sd_gate_receipts
 import sd_lib
@@ -44,6 +55,12 @@ HEAD_FIELDS = frozenset({"head", "tree", "fork", "inputs", "scope", "range"})
 #: A test module a shard runs alone: `tests/**/test_*.py` or `dashboard/tests/**/test_*.py`.
 TEST_FILE = re.compile(r"(?:dashboard/)?tests/(?:[A-Za-z0-9_]+/)*test_[A-Za-z0-9_]+\.py")
 PASSED_SHARD = re.compile(r"^shard (\S+): \d+s exit=0$", re.MULTILINE)
+#: A test the installer's coverage gate reads, which only the full suite meets (`check-installer-coverage.sh`).
+INSTALLER_TEST = re.compile(r"(?:dashboard/)?tests/(?:[A-Za-z0-9_]+/)*test_sd_install[A-Za-z0-9_]*\.py")
+#: The runner's own selection of test modules for a list of changed paths.
+SELECTOR = ".github/scripts/select-tests.py"
+#: The `sd-check` entrypoint a scoped gate runs after the precheck.
+TEST_CHECK = "test"
 
 
 def failure_key(root: pathlib.Path, head: str) -> str:
@@ -88,18 +105,17 @@ def changed_paths(root: pathlib.Path, failed: str, head: str) -> list[str] | Non
     return None if diff is None or log is None else sorted(set(diff) | set(log))
 
 
-def test_module(path: str) -> str:
-    return path[:-len(".py")].replace("/", ".")
-
-
-def namers(root: pathlib.Path, head: str, paths: list[str]) -> set[str]:
-    """The test modules at `head` that name a touched module, as one that imports it does."""
-    found: set[str] = set()
-    for stem in sorted({path.rsplit("/", 1)[1][:-len(".py")] for path in paths}):
-        listed = sd_lib.git_output(["grep", "-l", "-F", "-w", stem, head, "--", "tests", "dashboard/tests"], root)
-        # git grep exits 1 for no match: the touched module itself is rerun anyway
-        found |= {line.split(":", 1)[1] for line in (listed or "").splitlines() if ":" in line}
-    return {test_module(path) for path in found if TEST_FILE.fullmatch(path)}
+def selected_modules(tree: pathlib.Path, paths: list[str]) -> list[str] | None:
+    """The modules the tree's own selector picks for `paths`, as `run-tests.sh` will; None for `full` or a fault."""
+    if not (tree / SELECTOR).is_file():
+        return None
+    try:
+        done = subprocess.run([sys.executable, str(tree / SELECTOR), "--root", str(tree), "--", *paths],
+                              capture_output=True, text=True, timeout=120, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    lines = [line for line in done.stdout.splitlines() if line.strip()]
+    return None if done.returncode != 0 or not lines or lines == ["full"] else lines
 
 
 def nearest_failure(database: pathlib.Path, root: pathlib.Path, head: str) -> dict[str, Any] | None:
@@ -135,22 +151,28 @@ def standing_failure(database: pathlib.Path, gated: Any, identity: Mapping[str, 
     return row if ((row.get("precheck") or {}).get("status") or "pass") == "pass" else None
 
 
-def fix_shards(gated: Any, row: Mapping[str, Any]) -> dict[str, Any] | None:
-    """`{"from", "rerun", "reused"}` when the failure was tests alone and every path since is a test module."""
+def fix_shards(gated: Any, row: Mapping[str, Any], identity: Mapping[str, Any]) -> dict[str, Any] | None:
+    """`{"from", "changed", "rerun", "reused"}` when the failure was tests alone and every path since is a test
+    module, the nightly full run holds, and the selector names the modules; else None."""
     import sd_ship_review  # noqa: PLC0415 -- the flake rerun's reading of a failed gate
 
     failed, checks = row["head"], row.get("checks") or []
     tests = sd_ship_review.failed_tests({"checks": checks})
     paths = changed_paths(gated.root, failed, gated.head)
-    if not tests or not paths or not all(TEST_FILE.fullmatch(path) for path in paths):
+    if identity.get("nightly") is not True or not tests or not paths:
         return None
-    if any(sd_lib.git_output(["cat-file", "-e", f"{gated.head}:{path}"], gated.root) is None for path in paths):
+    changed = sorted(set(paths) | {f"{sd_ship_review.test_suite(test).replace('.', '/')}.py" for test in tests})
+    if not all(TEST_FILE.fullmatch(path) and not INSTALLER_TEST.fullmatch(path) for path in changed):
+        return None
+    if any(sd_lib.git_output(["cat-file", "-e", f"{gated.head}:{path}"], gated.root) is None for path in changed):
         return None  # a deleted test module may be one another shard imports
-    rerun = sorted({sd_ship_review.test_suite(test) for test in tests} | {test_module(path) for path in paths}
-                   | namers(gated.root, gated.head, paths))
+    rerun = selected_modules(gated.tree, changed)
+    if rerun is None:
+        return None
     passed = {match.group(1) for check in checks if isinstance(check, dict)
               for match in PASSED_SHARD.finditer(sd_ship_review.whole_output(check))}
-    return {"from": failed, "rerun": rerun, "reused": sorted(passed - set(rerun))}
+    reused = sorted(shard for shard in passed if re.split(r"[:]", shard)[0] not in rerun)
+    return {"from": failed, "changed": changed, "rerun": rerun, "reused": reused}
 
 
 def fix_plan(database: pathlib.Path | None, gated: Any, identity: Mapping[str, Any] | None, *, reuse: bool,
@@ -161,7 +183,7 @@ def fix_plan(database: pathlib.Path | None, gated: Any, identity: Mapping[str, A
         return None
     try:
         row = standing_failure(database, gated, identity)
-        return None if row is None else fix_shards(gated, row)
+        return None if row is None else fix_shards(gated, row, identity)
     except Exception:  # noqa: BLE001 -- a read that fails is no plan: the full gate runs
         return None
 
@@ -172,30 +194,27 @@ def fix_scope(scoped: Mapping[str, Any] | None, base: str | None, slot_timeout: 
     return (base, slot_timeout, only) if scoped is None else (None, 0, sd_lib.PRECHECK_NAME)
 
 
-def fix_reading(scoped: Mapping[str, Any] | None, gated: Any, identity: Mapping[str, Any] | None,
-                reading: dict[str, Any]) -> dict[str, Any]:
-    """`reading` as it is for a full gate; for a scoped one, the precheck's reading, then the shards rerun alone in
-    the gate's own worktree. Only both passing is a success. The report names the binding's scope, so the
-    receipt's scope check (`record_unless_moved`) reads this run as the one bound."""
+def fix_reading(scoped: Mapping[str, Any] | None, identity: Mapping[str, Any] | None, reading: dict[str, Any],
+                test_run: Callable[[Mapping[str, str]], dict[str, Any]]) -> dict[str, Any]:
+    """`reading` as it is for a full gate. For a scoped one it is the precheck's: once that passes, `test_run`
+    runs `sd-check --only test` with `make test`'s selection input, and its reading, with sd-check's own rows,
+    is the gate's. The report names the binding's scope, so the receipt's scope check (`record_unless_moved`)
+    reads this run as the one bound, and `scoped_fix`."""
     import sd_gate_run  # noqa: PLC0415 -- it imports this module
-    import sd_ship_review  # noqa: PLC0415
 
     if scoped is None or identity is None:
         return reading
-    said = f"{len(scoped['rerun'])} shards rerun after {scoped['from'][:12]}, {len(scoped['reused'])} reused"
-    if reading["status"] != "success":
-        return {**reading, "summary": f"{reading['summary']} (scoped fix gate: {said})"[:sd_gate_run.DESCRIPTION_LIMIT]}
-    code, out, err = sd_ship_review.rerun_in_tree(gated.root, gated.tree, gated.head, list(scoped["rerun"]))
-    if code == 0 and sd_ship_review.FAILING_OUTCOME.search(f"{out}\n{err}"):
-        code = None  # a skipped or unexpectedly passing test is no pass, as `make test` refuses it
-    passed = code == 0
-    row = {"name": "check", "status": "pass" if passed else "fail", "exit_code": code, "scoped_fix": dict(scoped),
-           **({} if passed else {"failure": f"{out}\n{err}".strip()[-sd_gate_run.STDERR_TAIL_CHARS:],
-                                 "failed_steps": [f"rerun of {', '.join(scoped['rerun'])}"]})}
-    checks = [entry for entry in (reading["report"] or {}).get("checks") or [] if isinstance(entry, dict)]
-    report = {**(reading["report"] or {}), "status": "pass" if passed else "fail", "checks": [*checks, row],
-              "scope": dict(identity["scope"]), "scoped_fix": dict(scoped)}
-    words = f"sd-check {'pass' if passed else 'fail'} (scoped fix gate: {said})"
-    return {"status": "success" if passed else "failure", "exit_code": 0 if passed else 1,
-            "summary": words[:sd_gate_run.DESCRIPTION_LIMIT], "report": report,
-            "stderr": "" if passed else err[-sd_gate_run.STDERR_TAIL_CHARS:]}
+    said = f"{len(scoped['rerun'])} modules after {scoped['from'][:12]}, {len(scoped['reused'])} shards reused"
+    if reading["status"] == "success":
+        reading = test_run({"MAKEFLAGS": make_flags(scoped["changed"])})
+    report = {**(reading["report"] or {}), "scope": dict(identity["scope"]), "scoped_fix": dict(scoped)}
+    words = f"{reading['summary']} (scoped fix gate: {said})"
+    return {**reading, "report": report, "summary": words[:sd_gate_run.DESCRIPTION_LIMIT]}
+
+
+def make_flags(changed: list[str]) -> str:
+    """`MAKEFLAGS` with `CHANGED` and `GATE_SCOPED=1`: make reads a variable there as its command line, so
+    `make test` takes the runner's selection and exits 0 only behind a passing nightly full run. A test path
+    holds no blank (`TEST_FILE`); the blanks between paths are escaped as make writes them. It replaces any
+    `MAKEFLAGS` the gate's environment had for this one child, as the gate gives `make` no `-j` of its own."""
+    return "CHANGED=" + "\\ ".join(changed) + " GATE_SCOPED=1"

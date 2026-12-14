@@ -1335,17 +1335,24 @@ FIX_BASE = "refs/remotes/origin/main"
 
 class ATestOnlyFixRerunsOnlyItsShards(local_gate_tests.ReceiptFixture):
     """sd:14153. A gate that failed in tests alone, then a fix that touches only test files: the next gate runs the
-    precheck and the failed and touched shards, reuses the rest, and says so in its receipt. Anything else runs the
-    full gate."""
+    precheck, then `make test` on the failed and touched files through the runner's own selection, reuses the rest,
+    and says so in its receipt. Anything else runs the full gate."""
+
+    FILES = {"Makefile": "check:\n\t@true\ntest:\n\t@true\n", "lib/x.py": "X = 1\n", "tests/__init__.py": "",
+             "tests/test_example.py": "A = 1\n", "tests/test_other.py": "import tests.test_third\n",
+             "tests/test_third.py": "C = 1\n", "tests/test_far.py": "from tests import test_other\n",
+             "tests/test_near.py": "D = 1\n", "tests/test_sd_install.py": "I = 1\n",
+             "tests/test_always.py": "# select-tests: always-run\n",
+             **{f"tests/test_f{n}.py": f"F = {n}\n" for n in range(8)}}
 
     def setUp(self) -> None:
         super().setUp()
         self.log = self.root.parent / "check.log"
         self.log.write_text(OUTPUT, encoding="utf-8")
-        self.full, self.rerun = 0, []
-        self.write({"Makefile": "check:\n\t@true\n", "lib/x.py": "X = 1\n", "tests/__init__.py": "",
-                    "tests/test_example.py": "A = 1\n", "tests/test_other.py": "import tests.test_third\n",
-                    "tests/test_third.py": "C = 1\n", "tests/test_far.py": "D = 1\n"})
+        self.full, self.tests, self.nightly = 0, [], True
+        self.answer = (0, json.dumps({"status": "pass", "checks": [{"name": "test", "status": "pass"}]}), "")
+        selector = pathlib.Path(__file__).resolve().parents[1] / ".github/scripts/select-tests.py"
+        self.write({**self.FILES, ".github/scripts/select-tests.py": selector.read_text(encoding="utf-8")})
         local_gate_tests.git(self.root, "update-ref", FIX_BASE, "HEAD")
         self.failed = self.write({"lib/x.py": "X = 2\n"})
         self.assertEqual(self.gate_at(self.failed)["status"], "failure")
@@ -1362,9 +1369,14 @@ class ATestOnlyFixRerunsOnlyItsShards(local_gate_tests.ReceiptFixture):
         return local_gate_tests.git(self.root, "rev-parse", "HEAD")
 
     def checker(self, argv, env, tree, timeout):  # type: ignore[no-untyped-def]
-        """The `sd-check` child: a precheck passes; a full run fails at the failed head and passes after."""
-        if "--only" in argv:
+        """The `sd-check` child: a precheck passes; `--only test` answers `self.answer`; a full run fails at the
+        failed head and passes after."""
+        only = argv[argv.index("--only") + 1] if "--only" in argv else None
+        if only == "precheck":
             return 0, json.dumps({"status": "pass", "checks": []}), ""
+        if only == "test":
+            self.tests.append((local_gate_tests.git(tree, "rev-parse", "HEAD"), env.get("MAKEFLAGS")))
+            return self.answer
         self.full += 1
         if local_gate_tests.git(tree, "rev-parse", "HEAD") == getattr(self, "failed", None) or not hasattr(self, "failed"):
             row = {"name": "check", "status": "fail", "exit_code": 2, "output_path": str(self.log),
@@ -1372,42 +1384,71 @@ class ATestOnlyFixRerunsOnlyItsShards(local_gate_tests.ReceiptFixture):
             return 1, json.dumps({"status": "fail", "checks": [row]}), ""
         return 0, json.dumps({"status": "pass", "checks": []}), ""
 
-    def gate_at(self, head: str, rerun=(0, "OK", "")) -> dict:
-        def rerun_in_tree(root, tree, at, tests):  # type: ignore[no-untyped-def]
-            self.rerun.append((at, list(tests)))
-            return rerun
-        with unittest.mock.patch.object(sd_ship_review, "rerun_in_tree", side_effect=rerun_in_tree):
+    def gate_at(self, head: str) -> dict:
+        with unittest.mock.patch.object(sd_gate_fix.sd_gate_receipts, "nightly_pass", return_value=self.nightly):
             return self.gate(head, base=FIX_BASE, run=self.checker)
 
-    def test_a_test_only_fix_reruns_the_failed_and_touched_shards_and_reuses_the_rest(self) -> None:
-        fixed = self.write({"tests/test_example.py": "A = 2\n", "tests/test_far.py": "D = 2\n"})
-        result = self.gate_at(fixed)
+    def scoped(self, head: str) -> dict:
+        result = self.gate_at(head)
         self.assertEqual((result["status"], self.full), ("success", 0), result.get("summary"))
-        self.assertEqual(self.rerun, [(fixed, ["tests.test_example", "tests.test_far"])])
-        scoped = result["report"]["scoped_fix"]
+        return result["report"]["scoped_fix"]
+
+    def test_a_test_only_fix_runs_the_failed_and_touched_files_and_reuses_the_rest(self) -> None:
+        fixed = self.write({"tests/test_example.py": "A = 2\n", "tests/test_near.py": "D = 2\n"})
+        scoped = self.scoped(fixed)
         self.assertEqual((scoped["from"], scoped["reused"]), (self.failed, ["tests.test_other"]))
-        self.assertIn("scoped fix gate", result["summary"])
+        self.assertEqual(scoped["rerun"], ["tests.test_always", "tests.test_example", "tests.test_near"])
         again = self.gate_at(fixed)
         self.assertEqual((again["status"], again["report"]["scoped_fix"]["reused"]), ("success", ["tests.test_other"]),
                          "the receipt the merge gate reuses names the reused shards")
-        self.assertEqual((self.full, len(self.rerun)), (0, 1))
+        self.assertIn("scoped fix gate", again["summary"])
+        self.assertEqual((self.full, len(self.tests)), (0, 1))
 
-    def test_a_fix_of_a_module_another_test_imports_reruns_that_test_too(self) -> None:
-        fixed = self.write({"tests/test_third.py": "C = 2\n"})
-        self.assertEqual(self.gate_at(fixed)["status"], "success")
-        self.assertEqual(self.rerun, [(fixed, ["tests.test_example", "tests.test_other", "tests.test_third"])])
+    def test_the_scoped_tests_run_through_make_test_and_its_selection(self) -> None:
+        """Lead review of sd:14153 (3): `sd-check --only test`, so `run-tests.sh` runs them with its split-module
+        fixture checks and skip gate, `CHANGED` and `GATE_SCOPED=1` as make's command line."""
+        fixed = self.write({"tests/test_near.py": "D = 2\n"})
+        self.scoped(fixed)
+        self.assertEqual(self.tests, [(fixed, "CHANGED=tests/test_example.py\\ tests/test_near.py GATE_SCOPED=1")])
 
-    def test_a_failing_rerun_fails_the_gate_and_leaves_no_receipt(self) -> None:
+    def test_a_fix_reruns_every_test_module_that_imports_it_transitively(self) -> None:
+        """Lead review of sd:14153 (2): test_far imports test_other, which imports the fixed test_third."""
+        scoped = self.scoped(self.write({"tests/test_third.py": "C = 2\n"}))
+        self.assertLessEqual({"tests.test_third", "tests.test_other", "tests.test_far"}, set(scoped["rerun"]))
+
+    def test_a_failing_scoped_run_keeps_sd_checks_own_rows_and_leaves_no_receipt(self) -> None:
+        """Lead review of sd:14153 (1): the failure is sd-check's row, which its reporter renders."""
+        from importlib.machinery import SourceFileLoader
+
+        sd_check = SourceFileLoader("sd_check_render", str(pathlib.Path(__file__).resolve().parents[1] / "bin/sd-check")
+                                    ).load_module()
+        row = {"name": "test", "status": "fail", "exit_code": 2, "stdout": "", "stderr": "FAILED (failures=1)",
+               "output_path": str(self.log), "failed_shards": [SHARD], "failed_steps": [SHARD], "failure": "FAIL"}
+        self.answer = (1, json.dumps({"status": "fail", "checks": [row]}), "")
         fixed = self.write({"tests/test_example.py": "A = 2\n"})
-        result = self.gate_at(fixed, rerun=(1, "", f"FAIL: test_a ({FLAKY_TEST})\nFAILED (failures=1)"))
+        result = self.gate_at(fixed)
         self.assertEqual((result["status"], self.full), ("failure", 0))
+        failing = [entry for entry in result["report"]["checks"] if entry.get("status") == "fail"]
+        self.assertEqual(failing, [row])
+        for entry in failing:
+            sd_check.render_failure(entry, io.StringIO())
+        self.answer = (0, json.dumps({"status": "pass", "checks": []}), "")
         self.assertEqual(self.gate_at(fixed)["status"], "success", "a second scoped run, no stored pass")
-        self.assertEqual((self.full, len(self.rerun)), (0, 2))
+        self.assertEqual((self.full, len(self.tests)), (0, 2))
 
     def assert_full(self, head: str) -> None:
         result = self.gate_at(head)
-        self.assertEqual((result["status"], self.full, self.rerun), ("success", 1, []), result.get("summary"))
+        self.assertEqual((result["status"], self.full, self.tests), ("success", 1, []), result.get("summary"))
         self.assertNotIn("scoped_fix", result["report"])
+
+    def test_a_fix_that_touches_the_installer_test_runs_the_full_gate(self) -> None:
+        """Lead review of sd:14153 (4): only the full suite meets the installer coverage gate."""
+        self.assert_full(self.write({"tests/test_example.py": "A = 2\n", "tests/test_sd_install.py": "I = 2\n"}))
+
+    def test_a_binding_without_a_passing_nightly_run_runs_the_full_gate(self) -> None:
+        """Lead review of sd:14153 (4): the nightly full run answers for what a scoped run skips."""
+        self.nightly = False
+        self.assert_full(self.write({"tests/test_example.py": "A = 2\n"}))
 
     def test_a_fix_that_also_touches_lib_runs_the_full_gate(self) -> None:
         self.assert_full(self.write({"tests/test_example.py": "A = 2\n", "lib/x.py": "X = 3\n"}))
@@ -1439,13 +1480,12 @@ class ATestOnlyFixRerunsOnlyItsShards(local_gate_tests.ReceiptFixture):
         self.assert_full(self.write({"tests/test_example.py": "A = 2\n"}))
 
     def test_a_fix_that_deletes_a_test_file_runs_the_full_gate(self) -> None:
-        self.assert_full(self.write({"tests/test_example.py": "A = 2\n"}, deleted=("tests/test_third.py",)))
+        self.assert_full(self.write({"tests/test_example.py": "A = 2\n"}, deleted=("tests/test_near.py",)))
 
     def test_a_moved_binding_runs_the_full_gate(self) -> None:
         fixed = self.write({"tests/test_example.py": "A = 2\n"})
         with unittest.mock.patch.dict(os.environ, {"SD_EXAMPLE_KNOB": "1"}):
             self.assert_full(fixed)
-
 
 if __name__ == "__main__":
     unittest.main()
