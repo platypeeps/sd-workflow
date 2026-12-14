@@ -109,6 +109,27 @@ class NoItemPublication(unittest.TestCase):
         self.assertEqual(_git(self.remote.path, "show", "-s", "--format=%B", "main").strip(),
                          _git(self.root, "show", "-s", "--format=%B", self.head).strip())
 
+    def test_keep_head_itemless_record_closes_nothing(self):
+        """Review of 21f68ed61 (sd:13039): an itemless tip went unchecked, so its `Closes: sd:7` or
+        `Delivers: sd:7` landed verbatim and `_closed_by` read it as delivery. No commit of an itemless
+        keep-head branch, the tip included, may close an item; the refusal names `Refs:`."""
+        self.double.rules = [{"type": "non_fast_forward", "ruleset_id": 77}]
+        self.double.rulesets = {77: {"id": 77, "name": "org", "enforcement": "active", "bypass_actors": []}}
+        base = self.base  # the branch holds only each case's commits
+        cases = {"tip Closes": ["fix: handle empty input\n\nCloses: sd:7"],
+                 "tip Delivers": ["fix: handle empty input\n\nDelivers: sd:7"],
+                 "below Closes": ["fix: handle empty input\n\nCloses: sd:7", "fix: and its test"]}
+        for name, messages in cases.items():
+            with self.subTest(case=name):
+                _git(self.root, "reset", "-q", "--hard", base)
+                for message in messages:
+                    _git(self.root, "commit", "--allow-empty", "-qm", message)
+                with patch.object(ship.Ship, "merge_method", lambda operation: "rebase"), \
+                        contextlib.redirect_stderr(io.StringIO()):
+                    refused = self.invoke("prepare", "--title", "fix: handle empty input", code=3)
+                self.assertEqual(refused["workflow"]["blocker"]["code"], "keep_head_trailers", refused["error"])
+                self.assertIn("`Refs:`", refused["workflow"]["next_action"])
+
     def test_observe_is_read_only_after_checkout_moves_and_becomes_dirty(self):
         self.prepare()
         before = list(self.connection.iterdump())

@@ -107,12 +107,12 @@ class KeepHeadSteps(ShipState):
                           code="rebase_merge_commit", boundary="input", state="operator_decision",
                           next_action="Make a fresh branch from origin/<base> holding the branch's own commits, "
                                       "no merge commit, then prepare it under a new branch name.")
-        # An itemless record's tip carries no claim, so neither check applies to it; the commits below it
-        # are checked as `rebase_branch` checks them.
+        # An itemless record's tip needs no item, as `rebase_branch` checks the commits below it alone; no
+        # commit of it, the tip included, may close one (`keep_head_trailers`).
         itemless = bool(getattr(self.args, "no_item", False))
         for commit in commits[:-1] if itemless else commits:
             self.refuse_landing_commit(commit)
-        self.keep_head_trailers(base, onto, commits[:-1] if itemless else commits, claims=not itemless)
+        self.keep_head_trailers(base, onto, commits, claims=not itemless)
         self.refuse_strict_behind(base, head)
         replayed, tree = self.replay_onto(onto, commits)
         return {"head": head, "onto": onto, "replay": replayed, "replay_tree": tree, "landed": len(commits)}
@@ -206,16 +206,18 @@ class KeepHeadSteps(ShipState):
             if not closing:
                 continue
             fresh = commit in published
-            raise Refusal(f"commit {commit[:12]} carries {', '.join(closing)} below the tip; on {base} a "
+            where = "below the tip" if claims else "in an itemless record, which closes nothing"
+            tip_closes = "; only the tip's `Delivers:` closes" if claims else ""
+            raise Refusal(f"commit {commit[:12]} carries {', '.join(closing)} {where}; on {base} a "
                           "rebase lands it as written and keep-head cannot rewrite it, so it would close "
                           "an item no landing commit holds",
                           code="keep_head_trailers", boundary="input", state="operator_decision",
                           next_action=(self.fresh_branch_action() if fresh else
                                        f"Reword {commit[:12]} so it cites its item with `Refs:`, then prepare "
-                                       "again; only the tip's `Delivers:` closes."),
+                                       f"again{tip_closes}."),
                           details={"commit": commit, "published": fresh})
         if not claims:
-            return  # an itemless record: `commits` are the ones below its tip, which carries no claim
+            return  # an itemless record: every commit was checked above, and its tip claims nothing
         tip = commits[-1]
         message = git(self.root, "show", "-s", "--format=%B", tip)
         expected, problems = self.landing_trailers(onto, len(commits)), []
