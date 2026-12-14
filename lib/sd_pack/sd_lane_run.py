@@ -150,7 +150,9 @@ def run_lane(root: pathlib.Path, environ: dict[str, str], ship: Ship = default_s
     `run_budget_seconds()` from now, it claims no next entry and says so in
     `stopped`; an entry it started still finishes (sd:3287). So does a run
     a refresh waits on (`refresh_waiting`, sd:11207), seen before it waits
-    for the next entry's gate and before each train member (sd:13983). A stopped run
+    for the next entry's gate and before each train member (sd:13983). After each
+    entry it yields to another hosted lane that waits with an older entry
+    (`older_waiting`, sd:14064), seen at the same point. A stopped run
     cancels its speculative gates (`SpeculativeGate.cancel_gate`) rather than wait
     on it, and says how that went in `speculative_gate` (sd:3361). So does a
     run that ends on SIGTERM or an exception; the TERM reaches the gate's group
@@ -194,6 +196,8 @@ def run_lane(root: pathlib.Path, environ: dict[str, str], ship: Ship = default_s
                         ran.append(row)
                     if stopped is None:  # before the next gate's wait, which a waiting refresh outwaits too (sd:13983)
                         stopped = refresh_waiting(environ)
+                    if stopped is None:  # between entries only: the first claim never yields (sd:14064)
+                        stopped = older_waiting(queue, environ)
                     if stopped is not None:
                         answer["stopped"] = stopped
                         break
@@ -205,6 +209,74 @@ def run_lane(root: pathlib.Path, environ: dict[str, str], ship: Ship = default_s
                 raise
         answer = release_chain(root, queue, environ, answer)
     return post_merge(root, queue, environ, answer)
+
+
+def older_waiting(queue: Queue, environ: dict[str, str]) -> str | None:
+    """Why the runner claims no next entry while another lane waits with an older one, or None (sd:14064).
+
+    A runner claims entry after entry until its queue is empty or its budget
+    ends. Two lanes that kept refilling held both gate slots tick after tick,
+    so `lane_room` deferred every other lane, and an entry waited over 3 h.
+    After each entry the runner reads the other lanes this machine hosts
+    (`split_hosted`, as `run_hosted` lists them) in one hub read. A lane
+    whose oldest runnable entry was enqueued before this lane's next one
+    (`entry_stamp`, the stamp `longest_waiting_first` reads), that is not
+    frozen and whose runner lock is free, waits for the room this runner
+    holds: the runner claims nothing more and ends, its entries pending,
+    and the next tick starts the waiting lane first (`ran_last_tick_last`).
+    A lane with a runner drains itself and makes none yield, else two busy
+    lanes would yield to each other. A read that fails is unknown, and the
+    runner claims on as it did before: no lane is known to wait.
+    """
+    imported = sd_lib.import_sd_db()
+    if imported.module is None:
+        return None
+    from sd_db.database import connect  # noqa: PLC0415
+    from sd_db.repos import registered  # noqa: PLC0415
+    from sd_db.writes import freeze_window  # noqa: PLC0415
+    try:
+        database = hub_database(environ)
+        connection = connect(database, write=False)
+        try:
+            hosted, _, _ = split_hosted(connection, database, sd_lib.managed_rows(registered(connection)))
+        finally:
+            connection.close()
+    except Exception:  # noqa: BLE001 -- lanes it cannot list make none wait; the runner claims on
+        return None
+    others: dict[str, tuple[str, Queue]] = {}
+    for path, checkout in hosted:
+        try:
+            other = queue_for(checkout, environ)
+        except (LaneError, sd_lib.ConfigError, OSError):
+            continue
+        if other.repository != queue.repository:
+            others.setdefault(other.repository, (path, other))
+    if not others:
+        return None
+
+    def stamps(connection: Any) -> tuple[str | None, dict[str, str]]:
+        mine = next((entry_stamp(row) for row in stored(connection, queue.repository) if runnable(row)), None)
+        return mine, {repository: oldest_stamp(stored(connection, repository)) for repository in others
+                      if freeze_window(connection, repository) is None}
+    try:
+        mine, theirs = on_hub(queue, stamps, write=False)
+    except LaneError:
+        return None
+    if mine is None:  # nothing left to claim: `next_claim` ends the run itself
+        return None
+    for repository, stamp in sorted(theirs.items(), key=lambda pair: pair[1]):
+        if stamp >= mine:
+            break
+        path, other = others[repository]
+        try:
+            with runner_lock(other) as free:
+                if not free:  # its runner drains it
+                    continue
+        except OSError:
+            continue
+        return (f"yielded: {path} waits with an entry enqueued {stamp}, before this lane's next ({mine}); "
+                "the next run takes the pending entries, the waiting lane first")
+    return None
 
 
 def next_claim(queue: Queue, environ: dict[str, str], deadline: float,
@@ -564,7 +636,6 @@ def run_hosted(environ: dict[str, str], ship: Ship = default_ship, gate: Gate = 
     if imported.module is None:
         raise LaneError(f"lane run --hosted reads the repo table: {imported.problem}")
     from sd_db.database import connect  # noqa: PLC0415
-    from sd_db.protection import github_slug  # noqa: PLC0415
     from sd_db.repos import registered  # noqa: PLC0415
 
     database = hub_database(environ)
@@ -578,20 +649,8 @@ def run_hosted(environ: dict[str, str], ship: Ship = default_ship, gate: Gate = 
             return {"lanes": [], "skipped": f"{error}. Nothing ran; the run after the follow runs the lanes."}
         raise LaneError(f"Cannot read the repositories this machine hosts: {error}. Nothing ran; "
                         "the next run retries.", code="lane_unknown") from None
-    lanes: list[dict[str, Any]] = []
-    hosted: list[tuple[str, pathlib.Path]] = []
-    others: list[tuple[str, pathlib.Path]] = []
     try:
-        for row in rows:
-            found, checkout = github_slug(row["remote"]), sd_lib.repo_disk(row["path"])
-            if found is None or not (checkout / ".git").exists():
-                continue
-            try:
-                (hosted if sd_lib.hosts_lane(connection, database, "/".join(found)) else others).append(
-                    (row["path"], checkout))
-            except Exception as error:  # noqa: BLE001 -- `LaneUnknown` skips this lane; it never runs as the hub's
-                lanes.append({"path": row["path"], "skipped": str(error), "code": getattr(error, "code", "lane_unknown")})
-                others.append((row["path"], checkout))
+        hosted, others, lanes = split_hosted(connection, database, rows)
     finally:
         connection.close()  # a lane runs for hours; each reads its host again on its own connection
     lanes += settle_others(others, environ)
@@ -610,6 +669,28 @@ def run_hosted(environ: dict[str, str], ship: Ship = default_ship, gate: Gate = 
             if asked:
                 lanes.append(asked)
     return {"lanes": lanes}
+
+
+def split_hosted(connection: Any, database: Any, rows: Iterable[Any]) -> tuple[
+        list[tuple[str, pathlib.Path]], list[tuple[str, pathlib.Path]], list[dict[str, Any]]]:
+    """`rows`' checkouts on this disk as `(path, checkout)`: the lanes this machine hosts, the others, and a
+    row per lane whose host it cannot read, which goes with the others (`run_hosted`, `older_waiting`)."""
+    sd_lib.import_sd_db()  # the caller holds a connection, so this is the library it has
+    from sd_db.protection import github_slug  # noqa: PLC0415
+    lanes: list[dict[str, Any]] = []
+    hosted: list[tuple[str, pathlib.Path]] = []
+    others: list[tuple[str, pathlib.Path]] = []
+    for row in rows:
+        found, checkout = github_slug(row["remote"]), sd_lib.repo_disk(row["path"])
+        if found is None or not (checkout / ".git").exists():
+            continue
+        try:
+            (hosted if sd_lib.hosts_lane(connection, database, "/".join(found)) else others).append(
+                (row["path"], checkout))
+        except Exception as error:  # noqa: BLE001 -- `LaneUnknown` skips this lane; it never runs as the hub's
+            lanes.append({"path": row["path"], "skipped": str(error), "code": getattr(error, "code", "lane_unknown")})
+            others.append((row["path"], checkout))
+    return hosted, others, lanes
 
 
 def ran_last_tick_last(order: list[tuple[str, pathlib.Path]], environ: dict[str, str]) -> list[dict[str, Any]]:
@@ -1028,8 +1109,18 @@ def longest_waiting_first(hosted: list[tuple[str, pathlib.Path]],
             rows = read_queue(queue_for(lane[1], environ))
         except (LaneError, sd_lib.ConfigError, OSError):
             return "~"  # after every stamp
-        return min((str(row.get("enqueued_at") or "~") for row in rows if runnable(row)), default="~")
+        return oldest_stamp(rows)
     return sorted(hosted, key=oldest)
+
+
+def oldest_stamp(rows: list[dict[str, Any]]) -> str:
+    """The `enqueued_at` of the oldest runnable entry of `rows`; `~`, after every stamp, for none."""
+    return min((entry_stamp(row) for row in rows if runnable(row)), default="~")
+
+
+def entry_stamp(row: dict[str, Any]) -> str:
+    """The stamp `longest_waiting_first` orders lanes by: `enqueued_at`, `~` when it has none."""
+    return str(row.get("enqueued_at") or "~")
 
 
 def gate_ends(root: pathlib.Path, seen: set[str], minutes: int = WATCH_MINUTES) -> list[str]:

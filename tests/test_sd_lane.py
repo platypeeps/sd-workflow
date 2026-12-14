@@ -12656,6 +12656,110 @@ class HostedOrder(Lane):
         self.assertIn({"path": str(later), "runner": ended.pid, "ran": []},
                       [{key: value for key, value in row.items() if key != sd_lane.TAKEN} for row in answer["lanes"]])
 
+    def second_lane(self, *stamps: str) -> pathlib.Path:
+        """A managed lane `zeta` beside the pack's, each of `stamps` a pending entry enqueued then (sd:14064)."""
+        later = self.tmp / "zeta"
+        later.mkdir()
+        git(later, "init", "-q", "-b", "main")
+        git(later, "remote", "add", "origin", "https://github.com/example/zeta.git")
+        import sd_db
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            for path, remote in ((self.repo, "pack"), (later, "zeta")):
+                sd_db.upsert_repo(connection, str(path), remote=f"https://github.com/example/{remote}.git", managed=1)
+        finally:
+            connection.close()
+        for number, stamp in enumerate(stamps, 90):
+            sd_lane.add_entry(sd_lane.queue_for(later, self.environ),
+                              {"id": f"e{number}", "item": number, "status": "pending", "enqueued_at": stamp})
+        return later
+
+    def three_entries(self) -> None:
+        """Three pack entries, enqueued at 20:00, 20:10 and 20:20."""
+        for item, stamp in ((1, "2026-12-13T20:00:00Z"), (2, "2026-12-13T20:10:00Z"), (3, "2026-12-13T20:20:00Z")):
+            with patch_family(sd_lane, "stamp_now", return_value=stamp):
+                sd_lane.enqueue_entry(self.worktree(f"b{item}"), item, f"fix: {item}", self.body, self.environ,
+                                      manual=True, claim="deliver")
+
+    def merged_items(self) -> list[int]:
+        return [int(argv[argv.index("--item") + 1]) for argv in self.calls if argv[2] == "merge"]
+
+    def test_a_runner_yields_to_a_lane_that_waits_with_an_older_entry(self) -> None:
+        """sd:14064. Two runners that kept refilling held both gate slots tick after tick, so lane_room
+        deferred sd-writing's one entry from 17:09 to after 20:25. After an entry, a runner now ends when
+        another hosted lane waits with an entry older than its next; the next tick runs that lane."""
+        later = self.second_lane("2026-12-13T20:05:00Z")
+        self.three_entries()
+        ran: list[object] = []
+
+        def start(checkout: pathlib.Path, budget: float) -> sd_lane.StartedLane:
+            if checkout != later:  # run here to its end, as the hosted run's default start does
+                before = len(self.merged_items())
+                answer = sd_lane.run_lane(checkout, self.environ, self.ship, deadline=sd_lane.clock() + budget)
+                ran.extend(self.merged_items()[before:])
+                return sd_lane.StartedLane(lambda: answer)
+
+            def merge(entries: list[dict]) -> None:  # one gate slot: this lane runs only while the pack's does not
+                for entry in entries:
+                    if sd_lane.runnable(entry):
+                        ran.append("zeta")
+                        entry["status"] = "merged"
+            sd_lane.update(sd_lane.queue_for(later, self.environ), merge)
+            return sd_lane.StartedLane(lambda: {"ran": []})
+        first = sd_lane.run_hosted(self.environ, self.ship, start=start)
+        sd_lane.run_hosted(self.environ, self.ship, start=start)
+        self.assertEqual(ran, [1, "zeta", 2, 3])
+        [pack] = [row for row in first["lanes"] if row["path"] == str(self.repo)]
+        self.assertTrue(pack["stopped"].startswith(f"yielded: {later} waits with an entry enqueued "
+                                                   "2026-12-13T20:05:00Z"), pack["stopped"])
+
+    def test_a_runner_drains_its_queue_while_no_other_lane_waits(self) -> None:
+        """sd:14064 control: with no other lane waiting, one runner drains all three entries."""
+        self.second_lane()
+        self.three_entries()
+        answer = sd_lane.run_lane(self.repo, self.environ, self.ship)
+        self.assertEqual((self.merged_items(), answer.get("stopped")), ([1, 2, 3], None))
+
+    def test_a_lane_whose_entry_is_newer_than_the_next_does_not_make_a_runner_yield(self) -> None:
+        """sd:14064: only an entry enqueued before this lane's next one waits longer. Zeta's 20:15 entry is
+        newer than the pack's 20:10 second entry, so the runner claims it; it is older than the 20:20 third."""
+        self.second_lane("2026-12-13T20:15:00Z")
+        self.three_entries()
+        answer = sd_lane.run_lane(self.repo, self.environ, self.ship)
+        self.assertEqual(self.merged_items(), [1, 2])
+        self.assertIn("waits with an entry enqueued 2026-12-13T20:15:00Z, before this lane's next "
+                      "(2026-12-13T20:20:00Z)", answer["stopped"])
+
+    def test_a_lane_whose_runner_runs_does_not_make_a_runner_yield(self) -> None:
+        """sd:14064: a lane with a runner drains itself; two busy lanes would yield to each other."""
+        later = self.second_lane("2026-12-13T20:05:00Z")
+        self.three_entries()
+        with sd_lane.runner_lock(sd_lane.queue_for(later, self.environ)) as held:
+            self.assertTrue(held)
+            answer = sd_lane.run_lane(self.repo, self.environ, self.ship)
+        self.assertEqual((self.merged_items(), answer.get("stopped")), ([1, 2, 3], None))
+
+    def test_a_frozen_lane_does_not_make_a_runner_yield(self) -> None:
+        """sd:14064: a frozen lane claims nothing, so a runner that yielded to it would run one entry a tick."""
+        self.second_lane("2026-12-13T20:05:00Z")
+        self.three_entries()
+        import sd_db
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            sd_db.set_freeze(connection, "example/zeta", time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 86400)), "release")
+        finally:
+            connection.close()
+        answer = sd_lane.run_lane(self.repo, self.environ, self.ship)
+        self.assertEqual((self.merged_items(), answer.get("stopped")), ([1, 2, 3], None))
+
+    def test_a_runner_claims_on_when_it_cannot_read_the_other_lanes(self) -> None:
+        """sd:14064: a failed read is unknown, not a waiting lane: the runner claims on as before."""
+        self.second_lane("2026-12-13T20:05:00Z")
+        self.three_entries()
+        with mock.patch("sd_db.repos.registered", side_effect=OSError("the hub is gone")):
+            answer = sd_lane.run_lane(self.repo, self.environ, self.ship)
+        self.assertEqual((self.merged_items(), answer.get("stopped")), ([1, 2, 3], None))
+
     def test_a_skipped_lane_never_runs_in_the_hosted_run(self) -> None:
         """pack sd:9668. One long lane kept the shared run alive past its budget, so launchd started no tick
         and every other lane waited. That lane gets its own job; the hosted run leaves it to that job."""
