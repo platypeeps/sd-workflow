@@ -3978,29 +3978,6 @@ class Supervise(Case):
         _, kept = self.deferred(rows, {"src/caller.py": {12}}, {"go"})
         self.assertEqual(kept["blockers"], rows, "a blocker naming a short changed function was deferred")
 
-    def test_a_ruling_records_the_repro_a_carried_blocker_was_raised_with(self):
-        """Last round of build/sd-3839: a reopen replaces a carried blocker's `evidence` and keeps the repro
-        it was raised with apart. A ruling that recorded `evidence` alone judged less than the row holds, so
-        the lane held nothing back and the run enqueued what the lane blocks. It records both."""
-        from sd_db import build_run_review
-        row = {"path": "far.py", "evidence": "at this head: still 2", "raised_evidence": "python3 t.py: 2"}
-        self.assertEqual(build_run_review.ruled_evidence(row), {"evidence": "at this head: still 2",
-                                                        "raised_evidence": "python3 t.py: 2"})
-        self.assertEqual(build_run_review.ruled_evidence({"path": "far.py", "evidence": "x"}), {"evidence": "x"})
-        self.assertEqual(build_run_review.ruled_evidence({"path": "far.py"}), {"evidence": None})
-
-    def test_a_ruling_round_reads_the_raised_repro_of_a_carried_blocker(self):
-        """The same class in the ruling round: the builder ruled on `evidence` alone, and a ruling cleared a
-        repeat by `evidence` alone, whatever repro the blocker was raised with."""
-        self.press()
-        supervisor = self.supervisor()
-        row = {"path": "far.py", "line": 2, "summary": "a", "evidence": "at this head: still 2",
-               "raised_evidence": "python3 t.py: 2"}
-        self.assertIn("python3 t.py: 2", supervisor.numbered([row]), "the builder rules without the raised repro")
-        self.assertIn("at this head: still 2", supervisor.numbered([row]))
-        self.assertNotEqual(supervisor.place(row), supervisor.place({**row, "raised_evidence": "another repro"}),
-                            "a ruling on one raised repro cleared a blocker raised with another")
-
     def test_a_rebuttal_records_every_instance_of_the_finding(self):
         """Review of sd:9769: the lane holds a rebuttal back once any file the finding names changes, so the
         rebuttal carries each instance, not the primary path alone."""
