@@ -8562,6 +8562,43 @@ roles:
         _git(self.root, "merge", "-q", "--no-ff", "-m", "Merge origin/main\n\nAuthored-with: human", "origin/main")
         self.assert_full_review(calls, "the early review of the landing blocks, recorded after the lead pass")
 
+    def test_an_early_review_reads_the_entrys_rebuttals_from_its_detached_scratch_tree(self):
+        """Ruling #132603: the early review runs `sd-review` in a detached scratch worktree, where
+        `git symbolic-ref HEAD` names no branch. The entry's accepted adjudication must still reach it:
+        a reader's repeat of the rebutted finding is held back, so the landing does not block early."""
+        import sd_lane_train
+        from sd_db.writes import record_state
+        calls = self.tiered_branch({"src.py": "value = 2\n"})
+        finding = {"path": "src.py", "line": 1, "severity": "high", "family": "correctness",
+                   "instances": ["src.py:1"], "summary": "fixture repeat", "evidence": "python3 src.py: Traceback"}
+        (self.programs / "review-fixture").write_text(
+            "#!/usr/bin/env python3\nimport json, pathlib\n"
+            f"pathlib.Path({str(calls)!r}).open('a').write('call\\n')\n"
+            f"print(json.dumps({{'type':'result','subtype':'success','structured_output':{{'findings':[{finding!r}]}}}}))\n")
+        raw = {**finding, "disposition": "blocking"}  # the lead's blocker, ruled: its cited repeat holds (sd:10926)
+        record_state(self.connection, "checkpoint", key="ship-adjudication:fixture", body={
+            "decision": "accepted", "proposal": {"schema_version": 1, "bindings": {
+                "repository": "fixture/repo", "branch": "tiered", "head": _git(self.root, "rev-parse", "HEAD"),
+                "source": ship.sd_lib.LEAD_REVIEW_SOURCE},
+                "findings": [{"index": 1, "finding_digest": ship.sd_ship_dispositions.digest(raw), "raw_finding": raw,
+                              "response_disposition": "rebutted", "reason": "a reason", "test": []}]}})
+        # Main holds still, so the landing holds the ruled tree: any change since lapses a cited hold (sd:10926).
+        verdict = sd_lane_train.review_landing(self.root, *self.predicted_landing())
+        self.assertEqual(verdict["status"], "advisory", verdict)
+        [body] = self.connection.execute("SELECT body FROM state WHERE id = (SELECT MAX(id) FROM state "
+                                         "WHERE key = ?)", (self.LEAD_KEY + ":early",)).fetchone()
+        record = json.loads(body)
+        self.assertEqual((record["branch"], record["rebuttals"]), ("tiered", 1), record)
+        self.assertEqual([row["summary"].split(" ")[:2] for row in record["held"]], [["fixture", "repeat"]], record)
+
+    def test_a_review_of_a_named_branch_records_no_lead_pass(self):
+        """Ruling #132603, class pass: `--branch` names whose rebuttals judge the review, for the lane's
+        detached tree. The lead record is keyed by the checkout's branch, so such a pass records none."""
+        calls = self.tiered_branch({"src.py": "value = 2\n"})
+        self.assertEqual(self.lead_review("--branch", "another")["status"], "clean")
+        self.assertTrue(calls.exists(), "no reader reviewed the branch")
+        self.assertIsNone(self.lead_record())
+
     def test_an_early_review_answer_of_the_wrong_shape_records_nothing(self):
         """sd:13935: `sd-review`'s answer is checked before any field is used; a bad one records nothing."""
         import sd_lane_train

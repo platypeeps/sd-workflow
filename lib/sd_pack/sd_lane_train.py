@@ -420,7 +420,7 @@ def landing_review_of(root: pathlib.Path, head: str, base: str,
             and sd_lib.same_review_binding(last.get("binding"), binding)):
         return {"status": last.get("status"), "reason": "this content's early review is recorded", "head": last.get("head")}
     argv = [sys.executable, str(sd_lib.pack_file("sd-review")), "--scope", "branch", "--challenge", "--precheck-only",
-            "--json", "--database", str(database), "--base", base]
+            "--json", "--database", str(database), "--base", base, "--branch", branch]  # the scratch tree is on none
     with tempfile.TemporaryDirectory(prefix="sd-lane-review-") as parent:
         tree = pathlib.Path(parent) / "tree"
         if scratch_git(root, "worktree", "add", "--quiet", "--detach", str(tree), head) is None:
