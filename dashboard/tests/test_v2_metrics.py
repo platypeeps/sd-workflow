@@ -2964,6 +2964,19 @@ await flush();"""
         self.assertIn("<b>▨ Not read.</b> OperationalError: database is locked", out["R"]["sc"])
         self.assertIn('data-ev="bill:capped"', out["R"]["bills"])
 
+    def test_every_guarded_part_that_fails_is_a_partial_read(self):
+        """Lead review at 846b30bec (advisory): `adopt` named no `rulings`, so its failed read left the page
+        current. Each part `document` guards (an `error` key) must reach the partial status by name."""
+        parts = [key for key, part in self.doc().items() if isinstance(part, dict) and "error" in part]
+        self.assertIn("rulings", parts)
+        for key in parts:
+            with self.subTest(key):
+                doc = self.doc()
+                doc[key] = {"error": "OperationalError: database is locked"}
+                out = self.run_page("", doc)
+                self.assertEqual(out["states"][-1]["kind"], "partial")
+                self.assertIn(f"{key}: OperationalError: database is locked", out["states"][-1]["text"])
+
     def test_a_stale_month_lights_no_lamp_and_the_clock_shows_the_oldest_reading(self):
         doc = self.doc()
         doc["usage"] = dict(doc["usage"], observed="2026-09-06T11:31:00Z", stale="database is locked")
