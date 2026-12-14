@@ -59,7 +59,7 @@ from .build_queue import waits_on_operator
 from .database import transaction
 from .runner import restoration_pending
 from .ship import this_host
-from .writes import add_note, create_item, set_setting
+from .writes import add_note, create_item, set_attributed_setting, set_setting
 from .writes import now as clock
 
 
@@ -565,8 +565,8 @@ def _settle(connection, read: dict, *, block: str | None = None, skipped: Collec
 def _health_unknown(connection, row, members: list[dict], stamp: str) -> str:
     """A second loss at `checking`: the merge's health is unknown, so auto-pickup goes off first, an item is filed,
     and a fresh row goes on to `cleaning` (design, "Run ownership by step"); the fresh row's id."""
-    set_setting(connection, AUTO_PICKUP, None, who=PICKUP_GUARD,
-                reason=f"build run {row['id']} lost at checking a second time; its health is unknown")
+    set_attributed_setting(connection, AUTO_PICKUP, None, who=PICKUP_GUARD,
+                           reason=f"build run {row['id']} lost at checking a second time; its health is unknown")
     filed = create_item(connection, kind="task", title=f"Build run {row['id']}: health unknown after its merge",
                         repo=row["repo"])
     add_note(connection, filed, "comment",

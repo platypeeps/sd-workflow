@@ -1299,14 +1299,8 @@ def set_setting(
     value: str | None,
     *,
     before: Any = UNCHECKED,
-    who: str | None = None,
-    reason: str | None = None,
 ) -> str | None:
     """Set the fleet-wide setting `key` to `value`, or clear it with `None` (sd:3989).
-
-    `who` and `reason`, when given, go on the row beside the value. A key in
-    `ATTRIBUTED` refuses a write without both (sd:12628): auto-pickup went off
-    once with no writer anyone could name.
 
     One `setting` row per write, through `record_state`: the latest row for a
     key is the answer (`read_settings`), and a cleared key is a row too, so an old
@@ -1314,20 +1308,48 @@ def set_setting(
     showed (`None` for unset); a row that holds another refuses with
     `SettingStale`, read in the same transaction. Returns the value the key
     held before, `None` when unset or never held.
+
+    A key in `ATTRIBUTED` refuses here (sd:12628): it takes `set_attributed_setting`.
+    This verb has no `who` parameter, so no caller is named by default.
     """
     _setting_key(key)
+    if key in ATTRIBUTED:
+        raise SdDbError(f"{key} is written with who and reason (sd:12628); `sd builds pickup --reason` sets it")
+    return _write_setting(connection, key, value, before, {})
+
+
+def set_attributed_setting(
+    connection: sqlite3.Connection,
+    key: str,
+    value: str | None,
+    *,
+    who: str,
+    reason: str,
+    before: Any = UNCHECKED,
+) -> str | None:
+    """`set_setting` for a key that names its writer: `who` and `reason` go on the row beside the value.
+
+    Both are required text, keyword-only and without a default (sd:12628): auto-pickup went off
+    once with no writer anyone could name. Blank text is refused. Returns the value the key held before.
+    """
+    _setting_key(key)
+    said = {name: " ".join(text.split()) if isinstance(text, str) else None for name, text in (("who", who), ("reason", reason))}
+    if not (said["who"] and said["reason"]):
+        raise SdDbError(f"{key} is written with who and reason (sd:12628); `sd builds pickup --reason` sets it")
+    return _write_setting(connection, key, value, before, said)
+
+
+def _write_setting(connection: sqlite3.Connection, key: str, value: str | None, before: Any, said: dict) -> str | None:
+    """The one write behind `set_setting` and `set_attributed_setting`; the value the key held before."""
     if value is not None and (not isinstance(value, str) or not value or len(value) > SETTING_VALUE_LENGTH):
         raise SdDbError(f"a setting value is text of 1 to {SETTING_VALUE_LENGTH} characters, or none to unset")
-    said = {name: " ".join(text.split()) if isinstance(text, str) else None for name, text in (("who", who), ("reason", reason))}
-    if any(text is not None and len(text) > SETTING_VALUE_LENGTH for text in said.values()):
+    if any(len(text) > SETTING_VALUE_LENGTH for text in said.values()):
         raise SdDbError(f"a setting's who and reason are text of up to {SETTING_VALUE_LENGTH} characters")
-    if key in ATTRIBUTED and not (said["who"] and said["reason"]):
-        raise SdDbError(f"{key} is written with who and reason (sd:12628); `sd builds pickup --reason` sets it")
     with transaction(connection):
         was = _read_settings(connection, [key]).get(key)
         if before is not UNCHECKED and before != was:
             raise SettingStale(f"{key} changed since it was read; read it again")
-        record_state(connection, "setting", key=key, body={"value": value, **{k: v for k, v in said.items() if v}})
+        record_state(connection, "setting", key=key, body={"value": value, **said})
     return was
 
 

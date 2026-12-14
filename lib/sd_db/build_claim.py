@@ -117,8 +117,8 @@ from .writes import (
     add_note,
     create_item,
     read_settings,
+    set_attributed_setting,
     set_item_fields,
-    set_setting,
     setting_writer,
     transition,
 )
@@ -235,13 +235,13 @@ def set_pickup(connection, on: bool, *, who: str, reason: str, now: str | None =
                before: Any = UNCHECKED) -> dict:
     """On writes "on"; Off writes none, each with `who` and `reason`. The state after. `before`, when given, is the
     value the caller read: one that moved since is `SettingStale`, and nothing is written (pack sd:10001)."""
-    set_setting(connection, AUTO_PICKUP, "on" if on else None, before=before, who=who, reason=reason)
+    set_attributed_setting(connection, AUTO_PICKUP, "on" if on else None, before=before, who=who, reason=reason)
     return pickup_state(connection, now=now)
 
 
 def pickup_off(connection, reason: str) -> None:
     """A safety turn-off: auto-pickup off, written as the build runner's, with `reason`."""
-    set_setting(connection, AUTO_PICKUP, None, who=PICKUP_GUARD, reason=reason)
+    set_attributed_setting(connection, AUTO_PICKUP, None, who=PICKUP_GUARD, reason=reason)
 
 
 def paused_repos(connection) -> dict:
@@ -279,8 +279,8 @@ def set_paused(connection, repo: str, paused: bool, *, by: str, reason: str, bef
         if paused:
             held[found["path"]] = state["paused"].get(found["path"]) or {"since": clock(), "by": by,
                                                                          "reason": " ".join(str(reason).split())}
-        set_setting(connection, PAUSED, json.dumps(held, sort_keys=True) if held else None,
-                    before=state["value"] if before is UNCHECKED else before, who=by, reason=reason)
+        set_attributed_setting(connection, PAUSED, json.dumps(held, sort_keys=True) if held else None,
+                               before=state["value"] if before is UNCHECKED else before, who=by, reason=reason)
     return paused_repos(connection)
 
 

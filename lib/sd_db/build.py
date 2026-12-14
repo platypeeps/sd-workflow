@@ -271,4 +271,5 @@ from .runner import OWNING as OWNING
 from .runner import restoration_pending as restoration_pending
 from .ship import this_host as this_host
 from .writes import now as clock  # noqa: F401 -- callers outside the family read build.clock
+from .writes import set_attributed_setting as set_attributed_setting
 from .writes import set_setting as set_setting

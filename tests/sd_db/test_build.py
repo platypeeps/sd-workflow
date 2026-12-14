@@ -1286,9 +1286,11 @@ class Claim(Case):
         """sd:12628: a write to auto-pickup or the paused repositories without who and reason is refused, the
         generic setting writer included; one with both keeps them, and pickup_state and the pause entry read them."""
         for key, value in ((build.AUTO_PICKUP, None), (build.AUTO_PICKUP, "on"), (build.PAUSED, None)):
+            with self.subTest(key=key, value=value), self.assertRaises(SdDbError):
+                set_setting(self.db, key, value)
             for who, reason in ((None, None), ("operator", None), (None, "fixture"), ("operator", "  ")):
                 with self.subTest(key=key, who=who, reason=reason), self.assertRaises(SdDbError):
-                    set_setting(self.db, key, value, who=who, reason=reason)
+                    build.set_attributed_setting(self.db, key, value, who=who, reason=reason)  # type: ignore[arg-type]
         self.assertEqual(self.count("SELECT COUNT(*) FROM state WHERE kind = 'setting'"), 0)
         state = build.set_pickup(self.db, False, who="operator", reason="paid round\nkeeps main still")
         self.assertEqual((state["on"], state["who"], state["reason"]), (False, "operator", "paid round keeps main still"))
@@ -5523,10 +5525,10 @@ class Pickup(Case):
     def test_a_value_that_does_not_read_on_is_off(self):
         """Only "on" reads on: an old build's end (an ISO timestamp, past or future) or any other text is off."""
         for value in ("2099-01-01T16:00:00+00:00", "2026-11-04T16:00:00+00:00", "tomorrow", "On", "true"):
-            set_setting(self.db, build.AUTO_PICKUP, value, who="operator", reason="fixture")
+            build.set_attributed_setting(self.db, build.AUTO_PICKUP, value, who="operator", reason="fixture")
             self.assertFalse(build.pickup_state(self.db, now=self.NOW)["on"], value)
         set_setting(self.db, "build.auto_pickup_until", "2099-01-01T16:00:00+00:00")
-        set_setting(self.db, build.AUTO_PICKUP, None, who="operator", reason="fixture")
+        build.set_attributed_setting(self.db, build.AUTO_PICKUP, None, who="operator", reason="fixture")
         self.assertFalse(build.pickup_state(self.db, now=self.NOW)["on"], "the old build's key is not read")
 
     def test_pickup_fills_the_room_by_priority_while_on(self):
