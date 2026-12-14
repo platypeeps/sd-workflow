@@ -13,6 +13,7 @@ from typing import Any, Callable
 import sd_lib
 from sd_lane_base import (
     HUB_UNAVAILABLE,
+    TRIPPED,
     BuildRefused,
     LaneError,
     Queue,
@@ -74,7 +75,8 @@ def build_ended_last(build: dict[str, Any] | None, entry: dict[str, Any] | None)
     enqueue speaks: the watch ends, not waits (review of sd:10908).
     A cancelled build does not speak over an entry still pending or
     running: that entry lands the item, as a hand branch the lead
-    enqueued before cancelling the queued build does (sd:13179).
+    enqueued before cancelling the queued build does (sd:13179). Nor over a tripped one: it waits on
+    the lead's split or release, which the watch names (lead review round 8 of pack sd:13602).
     """
     if build is None or build["status"] in (*BUILDING, "done"):
         return False
@@ -82,7 +84,7 @@ def build_ended_last(build: dict[str, Any] | None, entry: dict[str, Any] | None)
         return True
     if entry.get("status") == "merged" and entry.get("claim") == "deliver":
         return False
-    if build["status"] == "cancelled" and entry.get("status") in ("pending", "running"):
+    if build["status"] == "cancelled" and entry.get("status") in ("pending", "running", TRIPPED):
         return False
     ended, enqueued = stamp_seconds(build["ended"]), stamp_seconds(entry.get("enqueued_at"))
     return ended is not None and enqueued is not None and ended >= enqueued

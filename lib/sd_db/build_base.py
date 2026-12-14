@@ -1530,6 +1530,9 @@ def _lane_entry(connection, branch: str, ident: str | None = None, *, actor: str
     _, key, entry = max(found, key=lambda each: each[0])
     if entry.get("status") in ("pending", "running"):
         raise BuildRefused(f"the lane holds branch {branch} again ({entry['status']}); {actor} waits until it ends")
+    if reads.breaker_hold(entry):  # it lands once released: the lead's way out, not Fix's (pack sd:13602)
+        raise BuildRefused(f"the lane holds branch {branch} again (tripped); {actor} waits until the lead runs "
+                           "`sd-ship lane release` or `sd-ship lane cancel` on it")
     if entry.get("status") not in takes:
         raise BuildRefused(f"branch {branch}'s newest lane entry is {entry.get('status')}; {actor} takes a failed one")
     if entry.get("handed_back"):

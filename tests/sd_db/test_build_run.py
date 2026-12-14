@@ -8503,6 +8503,18 @@ class Tick(Case):
                 self.assertEqual([self.queued_builds(item) for item in self.items], [0, 0])
                 self.assertEqual(self.statuses(), ["in_progress", "in_progress"])
 
+    def test_a_build_frees_no_member_while_a_tripped_entry_holds_the_branch(self):
+        """Lead review round 8 of pack sd:13602: the branch's newest entry tripped. The refusal read it as an end
+        Fix does not take ("takes a failed one"), so it named no way out; the trip holds the branch, as a pending
+        entry does, and the refusal names the release and the cancel."""
+        run = self.lane_failed_bundle(0, 1)
+        self.store({"id": "e1", "status": "tripped", "breaker": {"round": 6, "held": "held at round 6"}},
+                   run["branch"])
+        with self.assertRaisesRegex(build.BuildRefused, "the lane holds branch .* again \\(tripped\\).*"
+                                                        "sd-ship lane release.*sd-ship lane cancel"):
+            build.queue_again(self.db, [self.items[0]], who="operator")
+        self.assertEqual([self.queued_builds(item) for item in self.items], [0, 0])
+
     def build_rows(self):
         return self.db.execute("SELECT id, status, result FROM build ORDER BY id").fetchall()
 

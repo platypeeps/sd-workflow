@@ -1547,6 +1547,43 @@ class CircuitBreaker(Lane):
         self.assertIn("held by the lane circuit breaker at round 6", line)
         self.assertIn(f"sd-ship lane release {self.item}", line)
 
+    def cancel_build(self) -> None:
+        """The item's build this session queued, cancelled by the operator after its entry tripped."""
+        import sd_db
+        from sd_db.writes import add_note
+        connection = sd_db.connect(home=self.tmp)
+        try:
+            with connection:
+                ident = connection.execute(
+                    "INSERT INTO build (item, role, status, scope, result, ended) VALUES "
+                    "(?, 'build', 'cancelled', 'build', 'operator cancelled', ?)",
+                    (self.item, "2999-01-01T00:00:00+00:00")).lastrowid
+            add_note(connection, self.item, "comment", f"Build {ident} queued by operator",
+                     harness_session="session-one")
+        finally:
+            connection.close()
+
+    def test_a_watch_reports_a_trip_over_a_build_cancelled_after_it(self) -> None:
+        """Lead review round 8 of pack sd:13602: sd:13179's hand enqueue then build cancel, on the sixth entry.
+        A cancelled build spoke over every entry but a pending or running one, so `--item` printed
+        "build cancelled" and `--mine` read it as finished, exit 0, while the tripped entry waited on the
+        lead. The trip speaks in both, exit 1, naming the release."""
+        self.fail_rounds(5, by_retry=True)
+        session = {**self.environ, "CLAUDE_CODE_SESSION_ID": "session-one"}
+        sd_lane.enqueue_entry(self.feature, self.item, "fix: one", self.body, session, claim="deliver")
+        self.assertEqual(self.entries()[-1]["status"], "tripped")
+        self.cancel_build()
+        for name, watch in (("item", lambda write: sd_lane.watch_items(self.store(), [self.item], write=write)),
+                            ("mine", lambda write: sd_lane.watch_mine(self.store(), self.repo, "session-one",
+                                                                       write))):
+            with self.subTest(watch=name):
+                lines: list[str] = []
+                with patch_family(sd_lane, "watch_pause", side_effect=AssertionError("the watch waited")):
+                    self.assertEqual(watch(lines.append), 1, lines)
+                [line] = lines
+                self.assertIn("held by the lane circuit breaker at round 6", line)
+                self.assertIn(f"sd-ship lane release {self.item}", line)
+
     def test_a_release_clears_the_breaker_so_a_later_hold_is_the_operators(self) -> None:
         """Lead review of pack sd:13602: a release kept `breaker`, so a later manual hold of the same pending
         entry read as the breaker's, and a watch ended on it. The release clears it; a manual hold then waits."""
