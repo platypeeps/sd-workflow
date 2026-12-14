@@ -39,6 +39,10 @@ from sd_ship_review import gate_code, is_ancestor
 #: that a crash stopped mid-replay leaves it where the next prepare finds and removes it.
 REPLAY_FOLDER = "sd-keep-head-replay"
 
+#: The tip's lines `ship_trailers` writes and the validator demands, as `compose_tip` writes them: `Item:` too,
+#: which `sd work deliver --associated` reads on an associate-only tip.
+LANDED_TRAILERS = (sd_lib.ITEM_TRAILER, sd_lib.DELIVERS_TRAILER, sd_lib.REVIEWED_BASE_TRAILER)
+
 
 def landed_trailer_lines(message: str) -> list[str]:
     """The lines of `message`'s trailer block as `close_task` and `sd_lib._closes` read them: a trailer
@@ -223,8 +227,7 @@ class KeepHeadSteps(ShipState):
         closes = [line for line in lines if line.startswith(sd_lib.CLOSES_TRAILER)]
         if closes:
             problems.append(f"it carries {', '.join(closes)}, which a git reader takes as delivery")
-        have = sorted(line for line in lines if line.startswith((sd_lib.DELIVERS_TRAILER,
-                                                                 sd_lib.REVIEWED_BASE_TRAILER)))
+        have = sorted(line for line in lines if line.startswith(LANDED_TRAILERS))
         if have != sorted(expected):
             problems.append(f"its trailers read {have or 'nothing'} where this claim needs {sorted(expected)}")
         if not problems:
@@ -245,10 +248,10 @@ class KeepHeadSteps(ShipState):
                       next_action=action, details={"commit": tip, "needed": needed})
 
     def landing_trailers(self, onto: str, landed: int) -> list[str]:
-        """The tip's closing lines for this claim: each `Delivers:`, then `Reviewed-base:` (`ship_trailers`)."""
+        """The tip's lines for this claim, as `ship_trailers` writes them: `Item:`, each `Delivers:`, then
+        `Reviewed-base:`."""
         written = self.ship_trailers(reviewed_base_value(onto, landed))
-        return [line for line in written.splitlines()
-                if line.startswith((sd_lib.DELIVERS_TRAILER, sd_lib.REVIEWED_BASE_TRAILER))]
+        return [line for line in written.splitlines() if line.startswith(LANDED_TRAILERS)]
 
     def fresh_branch_action(self) -> str:
         """The recovery once a published commit carries a closing trailer: a fresh branch and pull request."""

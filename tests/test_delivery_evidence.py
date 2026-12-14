@@ -274,6 +274,15 @@ class DeliveryReasonTests(unittest.TestCase):
         with self.assertRaisesRegex(sd_work.WorkRefusal, "held at merge"):
             sd_work._delivery_reason(self.row, commit)
 
+    def test_a_held_delivers_is_taken_as_written(self) -> None:
+        """After round 3 of sd:13039: the operator verifies a held squash's tree, then closes the item by its
+        `Delivers:`; only a held `Closes:` refuses."""
+        reviewed = self.git("rev-parse", "HEAD~1") if self.git("rev-list", "--count", "HEAD") != "1" else "0" * 40
+        (self.root / "file.txt").write_text("held\n", encoding="utf-8")
+        self.git("commit", "-q", "-a", "-m", f"chore: land\n\nDelivers: sd:7\nReviewed-base: {reviewed}\n")
+        commit = self.git("rev-parse", "HEAD")
+        self.assertEqual(f"delivered at {commit} on refs/heads/main", sd_work._delivery_reason(self.row, commit))
+
     def test_a_demoted_delivers_trailer_is_named_as_demoted(self) -> None:
         """Not "no trailer". The author wrote one; git will not read it back.
 

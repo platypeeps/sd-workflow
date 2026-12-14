@@ -2293,7 +2293,8 @@ roles:
         """An empty commit whose trailer block delivers the claim on `onto` for `landed` commits."""
         items = delivers or (self.item,)
         base = f"{onto} ~{landed}" if landed > 1 else onto
-        trailers = "".join(f"Delivers: sd:{n}\n" for n in items) + f"Reviewed-base: {base}\n{extra}"
+        trailers = (f"Item: sd:{self.item}\n" + "".join(f"Delivers: sd:{n}\n" for n in items)
+                    + f"Reviewed-base: {base}\n{extra}")
         _git(self.root, "commit", "--allow-empty", "-q", "-m",
              f"chore: land sd:{self.item}\n\n{trailers}Authored-with: human")
         return _git(self.root, "rev-parse", "HEAD")
@@ -2808,6 +2809,8 @@ roles:
         merge holds the base prepare replayed and gated."""
         self.keep_head()
         self.kept_branch(landing=False)
+        _git(self.root, "commit", "--allow-empty", "-q", "-m",
+             f"chore: land sd:{self.item}\n\nItem: sd:{self.item}\nAuthored-with: human")
         self.assertEqual(self.prepare()["phase"], "ready_to_send")
         self.behind_base({"main.py": "x = 1\n"})
         # An accepted `strict` gap (sd:1451), so only the keep-head hold can stop the merge.
@@ -2829,7 +2832,7 @@ roles:
                 lines[indented] = f"  {lines[indented]}"
                 _git(self.root, "reset", "-q", "--hard", "origin/topic")
                 _git(self.root, "commit", "--allow-empty", "-q", "-m", f"chore: land sd:{self.item}\n\n"
-                     f"Refs: sd:{self.item}\n{lines['Delivers']}\n{lines['Reviewed-base']}\nAuthored-with: human")
+                     f"Item: sd:{self.item}\n{lines['Delivers']}\n{lines['Reviewed-base']}\nAuthored-with: human")
                 refused = self.refused_code(self.delivering)
                 self.assertEqual(refused.workflow["blocker"]["code"], "keep_head_trailers")
 
@@ -2917,6 +2920,20 @@ roles:
             self.assertEqual(self.delivering()["phase"], "ready_to_send")
         self.assert_kept(head)
 
+    def test_keep_head_associate_only_tip_needs_item(self):
+        """After round 3: an associate-only tip citing its item by `Refs:` alone landed, and `sd work deliver
+        --associated` then refused it for want of `Item:`. The tip carries the `Item:` ship_trailers writes."""
+        self.keep_head()
+        self.kept_branch(landing=False)
+        refused = self.refused_code(self.prepare)
+        self.assertEqual((refused.workflow["blocker"]["code"], refused.details["needed"]),
+                         ("keep_head_trailers", [f"Item: sd:{self.item}"]))
+        _git(self.root, "commit", "--allow-empty", "-q", "-m",
+             f"chore: land sd:{self.item}\n\nItem: sd:{self.item}\nAuthored-with: human")
+        head = _git(self.root, "rev-parse", "HEAD")
+        self.assertEqual(self.prepare()["phase"], "ready_to_send")
+        self.assert_kept(head)
+
     def kept_and_merged(self, *, before_put=None) -> dict:
         """Prepare under keep-head and merge; `before_put` runs just before GitHub's merge."""
         self.keep_head()
@@ -2939,7 +2956,8 @@ roles:
         result = self.kept_and_merged()
         self.assertEqual(result["phase"], "merged")
         landed = _git(self.remote.path, "show", "-s", "--format=%B", "main")
-        self.assertNotIn("Item:", landed)
+        # The tip's own message, as written: sd-ship added and rewrote nothing.
+        self.assertEqual(landed.strip(), _git(self.root, "show", "-s", "--format=%B", "HEAD").strip())
         self.assertIn(f"Delivers: sd:{self.item}", landed)
         self.assertEqual(self.connection.execute("SELECT status FROM item WHERE id = ?", (self.item,)).fetchone()[0],
                          "done")
@@ -5301,6 +5319,16 @@ roles:
         result = self.merge()
         self.assertEqual(result["workflow"]["blocker"]["code"], "base_advanced_at_merge")
         return result
+
+    def test_a_held_squash_closes_by_hand_through_delivered_by(self):
+        """After round 3 of sd:13039: reconcile sends the operator to verify a held squash's combined tree,
+        then close the item `--delivered-by` that merge; the validation refused its `Delivers:` as held."""
+        import sd_work
+        commit = self.held_merge()["merge_commit"]
+        _git(self.root, "fetch", "-q", "origin", "main")
+        row = {"id": self.item, "repo": str(self.root)}
+        self.assertEqual(sd_work._delivery_reason(row, commit),
+                         sd_work.DELIVERY_REASON.format(commit=commit, ref="origin/main"))
 
     def test_a_held_squash_does_not_read_as_delivered_in_git(self):
         """The squash carries `Delivers:` because its message is fixed before the

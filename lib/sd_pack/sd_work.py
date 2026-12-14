@@ -739,10 +739,17 @@ def _delivery_reason(row: Any, commit: str, checkout: str | None = None,
 
 
 def _carries(root: pathlib.Path, commit: str, message: str, wanted: str, trailer: str, block: list[str]) -> bool:
-    """Whether `commit` carries `trailer` for `wanted`. `Delivers:` and `Closes:` are read by `sd_lib._closes`,
-    the reader `_closed_by` uses with the commit's parents: a tip held at merge, its base advanced, refuses."""
-    if trailer != "Delivers":
-        return any(line.partition(":")[0] == trailer and line.partition(":")[2].strip() == wanted for line in block)
+    """Whether `commit` carries `trailer` for `wanted`.
+
+    `Delivers:` is taken as written, held at merge or not: reconcile sends the operator to verify a held
+    squash's combined tree, then close the item `--delivered-by` that merge. A `Closes:` is a builder's
+    trailer a rebase landed (sd:13137), read by `sd_lib._closes` as `_closed_by` reads it: held at merge,
+    its base advanced, it refuses."""
+    named = {line.partition(":")[0] for line in block if line.partition(":")[2].strip() == wanted}
+    if trailer != "Delivers" or "Delivers" in named:
+        return trailer in named
+    if "Closes" not in named:
+        return False
     parents = sd_lib.git_output(["show", "-s", "--format=%P", commit], root) or ""
     ancestor = functools.partial(sd_lib._ancestor, root, commit)
     if sd_lib.held_at_merge(message, parents, ancestor):
