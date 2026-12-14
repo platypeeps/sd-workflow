@@ -1419,9 +1419,13 @@ class ATestOnlyFixRerunsOnlyItsShards(local_gate_tests.ReceiptFixture):
     def test_a_failing_scoped_run_keeps_sd_checks_own_rows_and_leaves_no_receipt(self) -> None:
         """Lead review of sd:14153 (1): the failure is sd-check's row, which its reporter renders."""
         from importlib.machinery import SourceFileLoader
+        from importlib.util import module_from_spec, spec_from_loader
 
-        sd_check = SourceFileLoader("sd_check_render", str(pathlib.Path(__file__).resolve().parents[1] / "bin/sd-check")
-                                    ).load_module()
+        path = str(pathlib.Path(__file__).resolve().parents[1] / "bin/sd-check")
+        spec = spec_from_loader("sd_check_render", SourceFileLoader("sd_check_render", path))
+        assert spec is not None and spec.loader is not None
+        sd_check = module_from_spec(spec)
+        spec.loader.exec_module(sd_check)
         row = {"name": "test", "status": "fail", "exit_code": 2, "stdout": "", "stderr": "FAILED (failures=1)",
                "output_path": str(self.log), "failed_shards": [SHARD], "failed_steps": [SHARD], "failure": "FAIL"}
         self.answer = (1, json.dumps({"status": "fail", "checks": [row]}), "")
@@ -1448,6 +1452,8 @@ class ATestOnlyFixRerunsOnlyItsShards(local_gate_tests.ReceiptFixture):
     def test_a_binding_without_a_passing_nightly_run_runs_the_full_gate(self) -> None:
         """Lead review of sd:14153 (4): the nightly full run answers for what a scoped run skips."""
         self.nightly = False
+        self.assertEqual(self.gate_at(self.failed)["status"], "failure", "the failed gate, recorded without a night")
+        self.full = 0
         self.assert_full(self.write({"tests/test_example.py": "A = 2\n"}))
 
     def test_a_fix_that_also_touches_lib_runs_the_full_gate(self) -> None:
