@@ -70,22 +70,13 @@ class KeepHeadSteps(ShipState):
     # -- the mode -----------------------------------------------------------
 
     def keep_head_mode(self, base: str) -> bool:
-        """Whether prepare keeps the pushed head: rebase merges, a rebase-only or linear base, force pushes banned.
+        """Whether prepare keeps the pushed head: a declared or detected rebase method, force pushes banned.
 
-        The base's rules must answer: an unread base keeps today's path, whose own checks read them
-        again. A head-branch rules read that does not answer counts as banned: keep-head pushes nothing
-        it could lose, so the doubt costs no work.
+        The base's rules decide nothing here: GitHub's settings alone can allow only rebase, and the head
+        branch's rules are read before any rewrite. A head-branch rules read that does not answer counts as
+        banned: keep-head pushes nothing it could lose, so the doubt costs no work.
         """
         if self.merge_method() != "rebase":
-            return False
-        try:
-            read = self.api.rulesets_observed(base)
-        except Refusal as refused:
-            read = {"error": str(refused)}
-        if read.get("error"):
-            return False
-        methods, linear = sd_protection.landing_rules(read["rules"], read["rulesets"])
-        if not (linear or methods == ["rebase"]):
             return False
         try:
             own = self.api.rulesets_observed(self.branch)

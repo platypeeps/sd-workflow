@@ -629,16 +629,20 @@ def _is_commit(value: str) -> bool:
 DELIVERY_REASON = "delivered at {commit} on {ref}"
 
 
-def _first_parent(root: pathlib.Path, commit: str, tip: str) -> bool:
-    """Whether `commit` is on `tip`'s first-parent history, the one walk `sd_lib._closed_by` reads: a commit a
-    merge commit brought in lands on the history too, but only the merge's own message was validated.
+def _reaches(root: pathlib.Path, commit: str, tip: str, first_parent: bool) -> bool:
+    """Whether `tip` reaches `commit`. With `first_parent`, only along its first-parent history, the one walk
+    `sd_lib._closed_by` reads for a `Closes:`: a commit a merge commit brought in lands on the history too,
+    but only the merge's own message was validated. A `Delivers:` keeps plain ancestry: a held train
+    member's merge sits under the outer landing's second parent, and its recovery names that merge.
 
     ponytail: walks the whole first-parent chain; bound it with `^<commit>^` if histories grow large."""
+    if not first_parent:
+        return sd_lib.git_output(["merge-base", "--is-ancestor", commit, tip], root) is not None
     chain = sd_lib.git_output(["rev-list", "--first-parent", tip], root)
     return chain is not None and commit in chain.split()
 
 
-def _landing_ref(root: pathlib.Path, commit: str) -> str:
+def _landing_ref(root: pathlib.Path, commit: str, first_parent: bool = False) -> str:
     """The fetched landing branch that reaches `commit`, as the ref the delivery sentence names.
 
     The same thing `sd_db.progress._delivery_evidence` establishes before it
@@ -657,8 +661,8 @@ def _landing_ref(root: pathlib.Path, commit: str) -> str:
         tip = sd_lib.git_output(["rev-parse", "--verify", "HEAD^{commit}"], root)
         if not tip:
             raise WorkRefusal(f"{root} has no commit on {head} to verify against")
-        if not _first_parent(root, commit, tip):
-            raise WorkRefusal(f"{commit} is not reachable from {head} by first parents")
+        if not _reaches(root, commit, tip, first_parent):
+            raise WorkRefusal(f"{commit} is not reachable from {head}{' by first parents' if first_parent else ''}")
         return head
     landing, unread = sd_lib.landing_branches(root, default)
     unverified = ""  # the first branch that gave no tip: it refuses only when no other branch reaches the commit
@@ -669,12 +673,12 @@ def _landing_ref(root: pathlib.Path, commit: str) -> str:
         tip = sd_lib.git_output(["rev-parse", "--verify", "FETCH_HEAD^{commit}"], root)
         if not tip:
             unverified = unverified or f"{remote}/{name} yielded no tip to verify against"
-        elif _first_parent(root, commit, tip):
+        elif _reaches(root, commit, tip, first_parent):
             return f"{remote}/{name}"
     if unverified:
         raise WorkRefusal(unverified)
     named = " or ".join(f"{remote}/{name}" for name in landing)
-    raise WorkRefusal(f"{commit} is not reachable from {named} by first parents"
+    raise WorkRefusal(f"{commit} is not reachable from {named}{' by first parents' if first_parent else ''}"
                       + (f"; policy.base was not read, so it is unchecked: {unread}" if unread else ""))
 
 
@@ -719,9 +723,11 @@ def _delivery_reason(row: Any, commit: str, checkout: str | None = None,
         raise WorkRefusal(
             f"{root} has no commit {commit}" + ("" if checkout else
             "; a commit in another checkout is named with `--delivered-in <path>`"))
-    ref = _landing_ref(root, commit)
     message = sd_lib.git_output(["show", "-s", "--format=%B", commit], root) or ""
     wanted = f"sd:{row['id']}"
+    matched = _matched(sd_lib.trailer_block(message).splitlines(), wanted)
+    # First parents only for a `Closes:` match, as `_closed_by` reads it; a `Delivers:` keeps plain ancestry.
+    ref = _landing_ref(root, commit, trailer == "Delivers" and "Delivers" not in matched and "Closes" in matched)
     # A builder's commit carries `Closes:`, and a rebase merge lands it as written (sd:13137).
     names = ACCEPTED_TRAILERS.get(trailer, (trailer,))
     demoted = [line for line in sd_lib.demoted_trailers(message)
@@ -738,6 +744,11 @@ def _delivery_reason(row: Any, commit: str, checkout: str | None = None,
     return f"{reason} in {elsewhere}" if elsewhere else reason
 
 
+def _matched(block: list[str], wanted: str) -> set[str]:
+    """The trailer names in `block` whose value is `wanted`."""
+    return {line.partition(":")[0] for line in block if line.partition(":")[2].strip() == wanted}
+
+
 def _carries(root: pathlib.Path, commit: str, message: str, wanted: str, trailer: str, block: list[str]) -> bool:
     """Whether `commit` carries `trailer` for `wanted`.
 
@@ -745,7 +756,7 @@ def _carries(root: pathlib.Path, commit: str, message: str, wanted: str, trailer
     squash's combined tree, then close the item `--delivered-by` that merge. A `Closes:` is a builder's
     trailer a rebase landed (sd:13137), read by `sd_lib._closes` as `_closed_by` reads it: held at merge,
     its base advanced, it refuses."""
-    named = {line.partition(":")[0] for line in block if line.partition(":")[2].strip() == wanted}
+    named = _matched(block, wanted)
     if trailer != "Delivers" or "Delivers" in named:
         return trailer in named
     if "Closes" not in named:

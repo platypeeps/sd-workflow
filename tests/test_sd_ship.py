@@ -2934,6 +2934,22 @@ roles:
         self.assertEqual(self.prepare()["phase"], "ready_to_send")
         self.assert_kept(head)
 
+    def test_keep_head_detected_rebase_keeps_the_head(self):
+        """After round 3: GitHub's settings allowing only rebase, no base rule, and a head ruleset banning force
+        pushes. Prepare declared rebase, then rewrote the tip for a leased force push GitHub refuses. A
+        declared or detected rebase keeps the head whatever the base rules say."""
+        self.keep_head()
+        set_declaration(self.connection, str(self.operator), "policy", {})
+        self.double.rules = [{"type": "non_fast_forward", "ruleset_id": 77}]
+        self.kept_branch()
+        head = _git(self.root, "rev-parse", "HEAD")
+        with self.disabling(allow_squash_merge=False, allow_merge_commit=False), \
+                contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(self.delivering()["phase"], "ready_to_send")
+        self.assertEqual(sd_db.repos.declarations(self.connection, str(self.operator))["policy"]["merge_method"],
+                         "rebase")
+        self.assert_kept(head)
+
     def kept_and_merged(self, *, before_put=None) -> dict:
         """Prepare under keep-head and merge; `before_put` runs just before GitHub's merge."""
         self.keep_head()
@@ -11853,6 +11869,13 @@ roles:
         self.assertEqual(merged["workflow"]["blocker"]["code"], "base_advanced_at_merge")
         self.assertIn(f"Verify the combined tree at {landing}", merged["workflow"]["next_action"])
         self.assertEqual((merged["train_landing"], merged["merged_parent"]), (landing, raced))
+        # The printed recovery verifies through `--delivered-by` (after round 3 of sd:13039): the member's
+        # merge sits under the outer landing's second parent, which plain ancestry reaches.
+        import sd_work
+        member = re.search(r"--delivered-by ([0-9a-f]{40})", merged["workflow"]["next_action"]).group(1)
+        _git(self.root, "fetch", "-q", "origin", "main")
+        self.assertEqual(sd_work._delivery_reason({"id": self.item, "repo": str(self.root)}, member),
+                         sd_work.DELIVERY_REASON.format(commit=member, ref="origin/main"))
 
     def test_land_train_under_a_declared_gap_needs_every_check_at_the_tip(self):
         """Review of sd:9923: a lone merge under a declared gap needs every
