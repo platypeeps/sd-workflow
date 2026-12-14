@@ -2184,9 +2184,19 @@ def carried(prior: Sequence[Mapping[str, Any]], outcomes: Sequence[Outcome], reb
         if _rebuts(old, opened) or answered and not opened and all(_said(row, name) and all(
                 given["verdict"] == "fixed" and given["evidence"].strip() for given in _said(row, name)) for row in answered):
             continue
-        kept.append(dict(old, disposition="blocking", prior_blocker=name,
+        kept.append(dict(old, disposition="blocking", prior_blocker=name, **raised(old),
                          evidence="\n".join(shared(carried_evidence(old, opened), EVIDENCE_CHARS))))
     return kept
+
+
+def raised(old: Mapping[str, Any]) -> dict[str, str]:
+    """The repro a carried blocker was raised with, kept apart from this head's evidence, every round: with each
+    reopen's evidence alone on the row, the next readers lost it and could answer `fixed` on a restatement
+    while it still failed (review of build/sd-3839). None for a blocker raised with no evidence."""
+    for text in (old.get("raised_evidence"), old.get("evidence")):
+        if isinstance(text, str) and text.strip():
+            return {"raised_evidence": text.strip()[:EVIDENCE_CHARS]}
+    return {}
 
 
 def carried_evidence(old: Mapping[str, Any], opened: Sequence[Any]) -> list[str]:
@@ -2582,7 +2592,8 @@ def prepared_prompt(root: pathlib.Path, subject: Subject, args: argparse.Namespa
                    "against the fix and current code, including code outside changed hunks, and answer each by its id in "
                    "verdicts: fixed only when the defect is gone at every listed instance, with evidence naming the code "
                    "that now prevents it (path:line); open otherwise. An unrelated clean diff fixes nothing; a blocker you "
-                   "do not answer stays blocking; a row with no id needs no verdict. A path in a row's deleted_since_review was deleted after that review: "
+                   "do not answer stays blocking; a row with no id needs no verdict. A row's raised_evidence is the repro it "
+                   "was raised with: fixed needs that repro gone too. A path in a row's deleted_since_review was deleted after that review: "
                    "code now at that path is new, not that blocker's, whose file counts as absent. A blocker whose file is absent is fixed only when "
                    "evidence names where its code went or shows the defect removed with it. Report new defects in findings. Prior findings:\n" + evidence)
         required = len(prompt.encode())

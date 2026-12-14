@@ -1110,6 +1110,17 @@ class PriorVerdictTests(unittest.TestCase):
         [silent] = verified(answer("one", status=sd_review.UNAVAILABLE))["findings"]
         self.assertEqual(silent["evidence"], REPRO)
 
+    def test_the_raised_repro_survives_two_reopened_rounds(self) -> None:
+        """Review of build/sd-3839: with each reopen's evidence alone on the row, the next round's readers lost
+        the repro the blocker was raised with, and a reader could answer `fixed` on a restatement while the
+        repro still failed. The raised repro rides on the row apart from this head's evidence, every round."""
+        first = sd_review.carried(PRIOR, [answer("one", verdicts=[verdict("open", "round two: still 2")])], ())
+        second = sd_review.carried(first, [answer("one", verdicts=[verdict("open", "round three: still 2")])], ())
+        self.assertEqual([(row["evidence"], row.get("raised_evidence")) for row in (*first, *second)],
+                         [("round two: still 2", REPRO), ("round three: still 2", REPRO)])
+        [silent] = sd_review.carried(second, [answer("one", status=sd_review.UNAVAILABLE)], ())
+        self.assertEqual((silent["evidence"], silent["raised_evidence"]), ("round three: still 2", REPRO))
+
     def test_the_carried_row_keeps_its_place_with_the_open_evidence(self) -> None:
         [row] = verified(answer("one", verdicts=[verdict("open", "python3 t.py: still 2")]))["findings"]
         self.assertEqual({key: row[key] for key in ("path", "line", "summary", "disposition", "evidence")},
