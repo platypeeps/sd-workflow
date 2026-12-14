@@ -515,11 +515,14 @@ class TheLibrarySelection(TreeCase):
         (self.root / "tests/test_runs_sd.py").write_text(
             'SD = ROOT / "bin" / "sd"\n' + FIXTURE_TEST)
         (self.root / "tests/test_runs_path.py").write_text('SD = "bin/sd"\n' + FIXTURE_TEST)
+        # Lead review of build/sd-13588-speed: tests/test_operator_prompt_references.py writes it single-quoted.
+        (self.root / "tests/test_runs_quoted.py").write_text("SD = ROOT / 'bin' / 'sd'\n" + FIXTURE_TEST)
 
         selection = self.select("bin/sd_beta.py") or []
         self.assertNotIn("tests.test_cites", selection)
         self.assertIn("tests.test_runs_sd", selection)
         self.assertIn("tests.test_runs_path", selection)
+        self.assertIn("tests.test_runs_quoted", selection)
 
     def test_a_package_file_selects_by_the_package_name(self) -> None:
         """`__main__` is in every `if __name__ == "__main__"`: as a name,

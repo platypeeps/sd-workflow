@@ -180,7 +180,8 @@ def names_for(rel: str) -> set[str]:
 
     path = pathlib.PurePosixPath(rel)
     if rel in PATH_ONLY:
-        return {rel, " / ".join(f'"{part}"' for part in path.parts)}
+        # Either quote: tests build the path as ROOT / "bin" / "sd" and as ROOT / 'bin' / 'sd'.
+        return {rel, *(" / ".join(f"{q}{part}{q}" for part in path.parts) for q in "\"'")}
     if path.name in PACKAGE_FILES:
         # `__main__` is in every test's `if __name__ == "__main__"`, and
         # `__init__` in many: as names they selected 325 and 88 of 428
