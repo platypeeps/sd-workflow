@@ -72,6 +72,16 @@ class ThePluginPages(BrowserSession):
         plugins.install([])
         self.assertIn("window.SHELL_PLUGINS = [];", v2.sections().decode())
 
+    def test_a_static_name_with_a_space_or_non_ascii_serves_at_its_encoded_address(self):
+        """sd:12382: the browser asks for `/ui/<name>` percent-encoded, and the lookup took it raw, so it 404ed."""
+        folder = Path(plugins.LOADED[0]["root"]) / "pages" / "static"
+        (folder / "a b\u00e9.js").write_text("window.spaced = 1;\n", encoding="utf-8")
+        plugins.install()
+        status, _, body = self.request("/ui/ex/a%20b%C3%A9.js")
+        self.assertEqual((status, body), (200, "window.spaced = 1;\n"))
+        status, _, _ = self.request("/ui/ex/a%20b%FF.js")
+        self.assertEqual(status, 404, "bytes that are not UTF-8 name no file")
+
     def test_loading_a_plugin_writes_no_bytecode_into_its_checkout(self):
         """Lead review of build/sd-3014: importing a plugin page wrote `__pycache__` into its checkout, and
         `sd plugin update` then refused the untracked files, so a loaded plugin could not be updated."""

@@ -51,9 +51,9 @@ DEEP_NAMES = {"bound_minutes": "time limit", "agents": "most helper agents at on
 #: A pattern that is a list of words, which the page offers as a select.
 CHOICES = re.compile(r"[a-z]+(\|[a-z]+)+")
 
-#: What `sd config set` prints for a set: `<prefix>.<key>: <was> -> <value>`, and ` (workflow database)` when it wrote
-#: the row. The prefix is `sd` or a plugin's (sd:12087).
-SET_LINE = re.compile(r"([a-z]{2,5})\.([\w-]+): (.*) -> (.*?)( \(workflow database\))?")
+#: What `sd config set` adds to `<prefix>.<key>: <was> -> <value>` when it wrote the row. The prefix is `sd` or a
+#: plugin's (sd:12087). The line is read against the name and value sent, as either value may hold ' -> ' (sd:12382).
+IN_DATABASE = " (workflow database)"
 
 #: A plugin setting's name: a registered prefix, then a key the manifest declares (`sd_main_base` FIELD_PATTERN).
 PLUGIN_KEY = re.compile(r"(?!sd\.)([a-z]{2,5})\.([A-Za-z0-9_-]+)")
@@ -174,12 +174,16 @@ def _set(prefix: str, key: str, value: str):
                               "read it again", "unknown": True}
     if done.returncode:
         raise ValueError(f"sd config set {name} refused" + (f": {_said(done)}" if _said(done) else f" (exit {done.returncode})"))
-    match = SET_LINE.fullmatch(done.stdout.strip())
-    if not match or (match[1], match[2]) != (prefix, key):
-        return 502, {"error": f"sd config set printed {done.stdout.strip()[:200]!r}, so what it set is unknown; read it again",
+    line = done.stdout.strip()
+    head, tail = f"{name}: ", f" -> {value}"
+    database = line.endswith(tail + IN_DATABASE)
+    said = line.removesuffix(IN_DATABASE) if database else line
+    if not said.startswith(head) or not said.endswith(tail) or len(said) < len(head) + len(tail):
+        return 502, {"error": f"sd config set printed {line[:200]!r}, so what it set is unknown; read it again",
                      "unknown": True}
+    was = said[len(head):len(said) - len(tail)]
     shown = key if prefix == "sd" else name
-    return {"key": shown, "value": match[4], "was": None if match[3] == "(unset)" else match[3], "database": bool(match[5])}
+    return {"key": shown, "value": value, "was": None if was == "(unset)" else was, "database": database}
 
 
 def _scalars() -> dict:

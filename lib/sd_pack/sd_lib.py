@@ -3257,6 +3257,18 @@ def upstream(root: pathlib.Path) -> tuple[str, str]:
     return remote, remote_default(root, remote)
 
 
+def landing_branches(root: pathlib.Path, default: str) -> tuple[list[str], str]:
+    """Every branch a delivery may sit on: the row's `policy.base` (sd:13040), then `default`; and `""`, or why
+    the policy did not read. Both, since a delivery made before the base was declared stays one. An unread
+    policy leaves `default` alone, so a reader answers yes from it and never no (`delivered`, which lets
+    git say no when the library is absent: the revision-history path)."""
+    try:
+        declared = policy_base(root)
+    except ConfigError as error:
+        return [default], str(error)
+    return list(dict.fromkeys(name for name in (declared, default) if name)), ""
+
+
 def remote_default(root: pathlib.Path, remote: str) -> str:
     """`remote`'s default branch: what it publishes, else the first of `main` and `master` this checkout resolves."""
     published = git_output(["symbolic-ref", "--short", f"refs/remotes/{remote}/HEAD"], root)
@@ -3313,15 +3325,25 @@ def delivered(root: pathlib.Path, item: "str | tuple[str, ...]") -> Answer:
     if git_output(["rev-parse", "--is-shallow-repository"], root) != "false":
         return Answer(UNKNOWN, "git fetch --unshallow")
     remote, default = upstream(root)
+    landing, unread = landing_branches(root, default)
+    # An unread policy.base may hold the trailer: unknown, never no. No library is the exception: that is
+    # the revision-history path (`_from_git`), whose report names the library, so git alone answers, as it
+    # did before policy.base; unknown there made every item of a fresh clone unknown. Writers stay strict.
+    absent = Answer(UNKNOWN, "sd-db repo list") if unread and import_sd_db().module else Answer(NO)
     if not remote:
-        return Answer(YES if any(_closed_by(root, r, item) for r in ("HEAD", default)) else NO)
-    fetched = _fetched(root, remote, default)
-    if fetched is None:
-        return Answer(UNKNOWN, f"git fetch {remote} {default}")
-    if _closed_by(root, fetched, item):
-        return Answer(YES)
+        return Answer(YES) if any(_closed_by(root, r, item) for r in ("HEAD", *landing)) else absent
+    unfetched = ""
+    for name in landing:
+        fetched = _fetched(root, remote, name)
+        if fetched is None:
+            # A stale base must not mask a yes on the next branch (sd:13040): it only keeps "no" from being said.
+            unfetched = unfetched or f"git fetch {remote} {name}"
+        elif _closed_by(root, fetched, item):
+            return Answer(YES)
+    if unfetched:
+        return Answer(UNKNOWN, unfetched)
     branch = git_output(["rev-parse", "--abbrev-ref", "HEAD"], root) or ""
-    if branch not in ("", "HEAD", default):
+    if branch not in ("", "HEAD", *landing):
         fetched = _fetched(root, remote, branch)
         if fetched is None:
             # The remote answered a moment ago, so a refusal here is about the
@@ -3331,22 +3353,29 @@ def delivered(root: pathlib.Path, item: "str | tuple[str, ...]") -> Answer:
                 return Answer(UNKNOWN, f"git fetch {remote} {branch}")
         elif _closed_by(root, fetched, item):
             return Answer(YES)
-    return Answer(YES if _closed_by(root, "HEAD", item) else NO)
+    return Answer(YES) if _closed_by(root, "HEAD", item) else absent
 
 
 def _receipt_gap(root: pathlib.Path, commit: str, identity: str) -> str:
     """Why a receipt's `commit` does not deliver `identity`, `""` when it does.
 
-    It must be reachable from the default branch as just fetched, and its
+    It must be reachable from a landing branch as just fetched (`landing_branches`), and its
     trailer block must name the item by `Item:` or `Delivers:`. A fetch that
     fails, or a commit this clone lacks, delivers nothing: unknown is not yes.
     """
     remote, default = upstream(root)
-    ref = _fetched(root, remote, default) if remote else default
-    if ref is None:
-        return f"could not be checked: `git fetch {remote} {default}` failed"
-    if git_output(["merge-base", "--is-ancestor", commit, ref], root) is None:
-        return f"is not reachable from {f'{remote}/' if remote else ''}{default}"
+    landing, unread = landing_branches(root, default)
+    unfetched = ""
+    for name in landing:
+        ref = _fetched(root, remote, name) if remote else name
+        if ref is None:
+            unfetched = unfetched or f"could not be checked: `git fetch {remote} {name}` failed"
+        elif git_output(["merge-base", "--is-ancestor", commit, ref], root) is not None:
+            break
+    else:
+        if unfetched or unread:
+            return unfetched or f"could not be checked: {unread}"
+        return "is not reachable from " + " or ".join(f"{f'{remote}/' if remote else ''}{name}" for name in landing)
     block = trailer_block(git_output(["show", "-s", "--format=%B", commit], root) or "")
     named = {value.strip() for name, _, value in (line.partition(" ") for line in block.splitlines())
              if name in (ITEM_TRAILER, DELIVERS_TRAILER)}
