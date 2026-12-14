@@ -260,7 +260,7 @@ def fix_plan(database: pathlib.Path | None, gated: Any, identity: Mapping[str, A
         return None
 
 
-def checked_gate(gated: Any, identity: Mapping[str, Any] | None, parent: Any, *, database: pathlib.Path | None,
+def checked_gate(gated: Any, identity: dict[str, Any] | None, parent: Any, *, database: pathlib.Path | None,
              handover: pathlib.Path | None, run: Any, timeout: int, slot_timeout: int, speculative: bool, reuse: bool,
              record: bool, only: str | None) -> tuple[str, dict[str, Any]]:
     """`sd_gate_run.check_in_worktree`'s `sd-check` children in `gated.tree`, and what they leave: `(the head the
