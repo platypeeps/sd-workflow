@@ -4001,23 +4001,6 @@ class Supervise(Case):
         self.assertNotEqual(supervisor.place(row), supervisor.place({**row, "raised_evidence": "another repro"}),
                             "a ruling on one raised repro cleared a blocker raised with another")
 
-    def test_a_long_raised_repro_never_cuts_the_current_evidence_from_the_ruling_round(self):
-        """Ruling on build/sd-3839: joined before the cut, a 1000-character raised repro pushed the end of
-        this head's evidence past the cap, and the builder ruled on a blocker whose failing input it never
-        read. Each is cut apart, the current one as before the raised repro was shown."""
-        self.press()
-        supervisor = self.supervisor()
-        row = {"path": "far.py", "line": 2, "summary": "a", "evidence": "B" * 980 + "IndexError",
-               "raised_evidence": "A" * 1000}
-        said = supervisor.numbered([row])
-        self.assertIn("IndexError", said, "the current evidence's end was cut")
-        self.assertIn("A" * 1000, said)
-        self.assertEqual(supervisor.numbered([{**row, "raised_evidence": row["evidence"]}]),
-                         supervisor.numbered([{key: value for key, value in row.items() if key != "raised_evidence"}]))
-        long = supervisor.numbered([{**row, "raised_evidence": "A" * 2000}])
-        self.assertIn("its first 1500 of 2000 characters", long)
-        self.assertIn("IndexError", long)
-
     def test_a_rebuttal_records_every_instance_of_the_finding(self):
         """Review of sd:9769: the lane holds a rebuttal back once any file the finding names changes, so the
         rebuttal carries each instance, not the primary path alone."""

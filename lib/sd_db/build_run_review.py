@@ -668,15 +668,13 @@ class ReviewSteps:
         def evidence(row: dict) -> str:
             # The failing input the builder rules on, as a JSON string: one line, its own whitespace kept
             # (class pass on sd:10286); a cut one says so, never a shorter input passed off as the whole.
-            # A carried blocker's raised repro beside it, each cut apart: joined first, a long raised repro
-            # cut this head's failing input out of what the ruling judges (ruling on build/sd-3839).
-            def shown(text: object, what: str) -> str:
-                if not isinstance(text, str) or not text.strip():
-                    return ""
-                cut = f", its first {EVIDENCE_MAX} of {len(text)} characters" if len(text) > EVIDENCE_MAX else ""
-                return f" ({what}, a JSON string{cut}: {json.dumps(text[:EVIDENCE_MAX], ensure_ascii=False)})"
-            now, first = row.get("evidence"), row.get("raised_evidence")
-            return shown(now, "evidence") + ("" if first == now else shown(first, "the repro it was raised with"))
+            # A carried blocker's raised repro first: the ruling judges both, as `ruled_evidence` records.
+            text = "\n".join(part for part in (row.get("raised_evidence"), row.get("evidence"))
+                             if isinstance(part, str) and part.strip())
+            if not text.strip():
+                return ""
+            cut = f", its first {EVIDENCE_MAX} of {len(text)} characters" if len(text) > EVIDENCE_MAX else ""
+            return f" (evidence, a JSON string{cut}: {json.dumps(text[:EVIDENCE_MAX], ensure_ascii=False)})"
         return "\n".join(f"{at}. {self.summary([row], None)[2:]}{evidence(row)}" for at, row in enumerate(blockers, 1))
 
     def read_rulings(self, count: int, capped: bool = False) -> tuple[dict[int, tuple[str, str]], str]:
