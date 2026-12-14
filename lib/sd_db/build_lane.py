@@ -627,7 +627,8 @@ def open_pulls(connection, repo: str, lanes: dict) -> list[tuple[int, str]]:
         if receipt.get("phase") == "merged":
             continue
         standing = [entry for _key, _first, entry in lanes.get(item, []) if entry.get("status") != "cancelled"]
-        if standing and standing[-1].get("status") in ("pending", "running"):
+        # A tripped one runs only once released, and its open pull request holds no split either (pack sd:13602).
+        if standing and standing[-1].get("status") in ("pending", "running", reads.LANE_TRIPPED):
             continue
         # A first prepare whose review request failed recorded its open pull request apart (bin/sd-ship).
         pull = receipt.get("pull_request") or receipt.get("opened_pull_request")
