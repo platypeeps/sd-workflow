@@ -81,6 +81,18 @@ its snapshot restored and compared, and never before. What the table says:
                      that does not read is named in the report, which asks
                      for a person; so is a lane entry that does not read,
                      and that night removes no build log at all.
+    lane logs        thirty days (sd:13650).  What the lane writes under
+                     `<lane root>/<repository>/lane/logs/`: a step's
+                     `<step>-<item>-<stamp>.log` and its `shots-<item>-<stamp>`
+                     folder of PNGs, by mtime, once the item is `done` or
+                     `cancelled` in this database, unless an
+                     open item's note or a lane entry not merged or cancelled
+                     cites the file, as the build log rule reads citations.
+                     The lane root is `lane_log_root`'s. Another name, a
+                     symlink, or a shots folder holding anything but PNGs
+                     stays; a lane entry that does not read keeps them all.
+                     They are removed, not compressed: nothing reads a lane
+                     log after its entry closed.
     runner journals  rewritten, never removed (sd:12283).  A released run's
                      file from before migration 014, 018 or 042 takes
                      today's shape (`runner_journal.refresh_released`):
@@ -251,8 +263,15 @@ LOG_NAME = re.compile(r"[a-f0-9]{32}\.log")
 
 #: How long a build run's files stay once its runs were released (sd:11320).
 BUILD_LOG_AGE = timedelta(days=30)
+#: How long a lane's logs stay once their item closed (sd:13650).
+LANE_LOG_AGE = timedelta(days=30)
 #: A file a build writes: `<run id>.<what>` or `sd-<build>.<what>`; its stem is what a citation names.
 BUILD_FILE = re.compile(r"(?:[0-9a-f]{32}|sd-[0-9]+)\.[A-Za-z0-9_.-]+")
+#: A log the lane writes (`sd_lane_process`, `sd_lane_train`): `<step>-<item>-<UTC stamp>[-retry[N]].log`.
+LANE_LOG = re.compile(r"[a-z]+(?:-[a-z]+)?-([0-9]+)-[0-9]{8}T[0-9]{6}(?:-retry[0-9]*)?\.log")
+#: The folder `draw_shots` fills for one prepare, and a file in it.
+LANE_SHOTS = re.compile(r"shots-([0-9]+)-[0-9]{8}T[0-9]{6}")
+SHOT_FILE = re.compile(r"[A-Za-z0-9_.-]+\.png")
 #: The words a note or lane entry cites a file by: a path splits at `/`; `_words` drops the punctuation a
 #: sentence puts at a word's ends ("see x.jsonl.").
 CITED_WORD = re.compile(r"[A-Za-z0-9_.-]+")
@@ -283,12 +302,13 @@ class Pruned:
     checkpoints: int = 0
     build_logs: int = 0
     journals: int = 0
+    lane_logs: int = 0
 
     @property
     def counts(self) -> dict[str, int]:
         return {"exec_outputs": self.exec_outputs, "heartbeats": self.heartbeats,
                 "checkpoints": self.checkpoints, "clean_reports": self.clean_reports, "parked": self.parked,
-                "build_logs": self.build_logs, "journals": self.journals}
+                "build_logs": self.build_logs, "journals": self.journals, "lane_logs": self.lane_logs}
 
     def __str__(self) -> str:
         return (f"{self.exec_outputs} exec output(s) expired, "
@@ -297,6 +317,7 @@ class Pruned:
                 f"{self.clean_reports} clean report(s) settled, "
                 f"{self.parked} untouched item(s) parked, "
                 f"{self.build_logs} old build log file(s) removed, "
+                f"{self.lane_logs} old lane log(s) removed, "
                 f"{self.journals} old runner journal file(s) rewritten")
 
 
@@ -475,6 +496,79 @@ def expire_build_logs(connection, roots: Sequence[Path], *, now: datetime) -> tu
         except OSError as error:
             problems.append(f"build logs under {root} not read: {error}")
     return removed, problems
+
+
+def lane_log_root(environ: dict[str, str] | None = None) -> Path:
+    """The lane root as `sd_lane_base.lane_root` reads it: `$SD_LANE_ROOT`, `sd.lane_root`, else the state default."""
+    env = dict(os.environ) if environ is None else environ
+    value = env.get("SD_LANE_ROOT") or pack.machine_value("lane_root", BULK_PATTERN, env)
+    if value:
+        return Path(value).expanduser()
+    state = env.get("XDG_STATE_HOME") or os.path.join(env.get("HOME") or os.path.expanduser("~"), ".local/state")
+    return Path(state) / "sd" / "lanes"
+
+
+def _old(path: Path, cutoff: float) -> bool:
+    """A real file or folder, not a symlink, last written before `cutoff`."""
+    try:
+        found = path.lstat()
+    except FileNotFoundError:
+        return False
+    return (stat.S_ISREG(found.st_mode) or stat.S_ISDIR(found.st_mode)) and found.st_mtime < cutoff
+
+
+def _remove_shots(folder: Path) -> bool:
+    """Remove a shots folder whose every entry is a PNG file; leave one holding anything else whole."""
+    files = list(folder.iterdir())
+    if any(not SHOT_FILE.fullmatch(file.name) or file.is_symlink() or not file.is_file() for file in files):
+        return False
+    for file in files:
+        _unlink(file)
+    try:
+        folder.rmdir()
+    except OSError:  # a file arrived meanwhile: the next night takes it
+        return False
+    return True
+
+
+def expire_lane_logs(connection, root: Path | None, *, now: datetime) -> tuple[int, list[str]]:
+    """Remove lane logs older than `LANE_LOG_AGE` whose item is closed and that nothing open cites; the count
+    and each problem. A missing root is a lane never run here. An item this database does not hold reads as
+    open: a lane root beside another database keeps its logs."""
+    if root is None:
+        return 0, []
+    cutoff = (now - LANE_LOG_AGE).timestamp()
+    cited: set[str] | None = None
+    closed: set[str] = set()
+    removed = 0
+    try:
+        if not root.is_dir():
+            return 0, []
+        for repository in sorted(root.iterdir()):
+            folder = repository / "lane" / "logs"
+            if (repository.is_symlink() or (repository / "lane").is_symlink() or folder.is_symlink()
+                    or not folder.is_dir()):
+                continue
+            for path in sorted(folder.iterdir()):
+                match = LANE_LOG.fullmatch(path.name) or LANE_SHOTS.fullmatch(path.name)
+                if match is None or not _old(path, cutoff):
+                    continue
+                if cited is None:
+                    cited, unread = _cited(connection)
+                    if unread:
+                        return 0, [f"no lane log removed: lane entry {', '.join(unread[:5])}"
+                                   f"{f' and {len(unread) - 5} more' if len(unread) > 5 else ''} does not read"]
+                    closed = {str(row[0]) for row in connection.execute(
+                        "SELECT id FROM item WHERE status IN ('done', 'cancelled')")}
+                if match[1] not in closed or path.name in cited:
+                    continue
+                if path.is_dir():
+                    removed += _remove_shots(path)
+                elif match.re is LANE_LOG:
+                    removed += _unlink(path)
+    except OSError as error:
+        return removed, [f"lane logs under {root} not read: {error}"]
+    return removed, []
 
 
 def compact_heartbeats(connection, *, now: datetime | None = None) -> int:
@@ -826,9 +920,10 @@ def _unreadable(refs: list[str], limit: int) -> str:
 
 
 def prune(connection, backup: Snapshot, *, now: datetime | None = None,
-          build_roots: Sequence[Path] = ()) -> Pruned:
+          build_roots: Sequence[Path] = (), lane_root: Path | None = None) -> Pruned:
     """Run the retention table against this database, after `backup` passed; `build_roots` are where build
-    logs age out (`build_log_roots`), none unless the caller names them."""
+    logs age out (`build_log_roots`) and `lane_root` where lane logs do (`lane_log_root`), none unless the
+    caller names them."""
     refuse_hub_only(connection, "the retention prune")
     now = now or datetime.now(UTC)
     if now.tzinfo is None:
@@ -856,9 +951,12 @@ def prune(connection, backup: Snapshot, *, now: datetime | None = None,
     clean_reports = settle_clean_reports(connection, now=now)
     parked = park_untouched(connection, now=now)
     build_logs, unread = expire_build_logs(connection, build_roots, now=now)
+    lane_logs, lane_problems = expire_lane_logs(connection, lane_root, now=now)
+    unread = [*unread, *lane_problems]
     journals = runner_journal.refresh_released(Path(connection.execute("PRAGMA database_list").fetchone()[2]))
     result = Pruned(exec_outputs=exec_outputs, heartbeats=heartbeats, clean_reports=clean_reports, report=0,
-                    parked=len(parked), checkpoints=checkpoints, build_logs=build_logs, journals=journals)
+                    parked=len(parked), checkpoints=checkpoints, build_logs=build_logs, journals=journals,
+                    lane_logs=lane_logs)
     text = (f"sd db prune after backup {backup.directory.name} ({backup.run_id}): {result}; "
             f"cost rows and exec notes are never pruned.\n")
     if parked:
@@ -888,4 +986,4 @@ def prune(connection, backup: Snapshot, *, now: datetime | None = None,
                              **attention)
     return Pruned(exec_outputs=exec_outputs, heartbeats=heartbeats, clean_reports=clean_reports,
                   report=state["item"]["id"], parked=len(parked), checkpoints=checkpoints, build_logs=build_logs,
-                  journals=journals)
+                  journals=journals, lane_logs=lane_logs)
