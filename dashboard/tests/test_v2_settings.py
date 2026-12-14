@@ -175,6 +175,12 @@ class TheFleetSet(BrowserSession):
         status, _, answer = self.post("/api/settings/fleet", {"key": "fleet_owners", "value": " example-org,other "})
         self.assertEqual((status, answer["was"], answer["value"]), (200, None, "example-org,other"))
 
+    def test_a_value_or_old_value_holding_an_arrow_reads_back_whole(self):
+        """sd:12382: the reply line split at the last ' -> ', so a value holding one came back cut."""
+        (self.sd.dir / "hub_name").write_text("old -> one", encoding="utf-8")
+        status, _, answer = self.post("/api/settings/fleet", {"key": "hub_name", "value": "new -> two"})
+        self.assertEqual((status, answer.get("value"), answer.get("was")), (200, "new -> two", "old -> one"), answer)
+
     def test_a_refusal_is_a_400_with_sds_reason_and_nothing_written(self):
         self.sd.mode("refuse")
         status, _, answer = self.post("/api/settings/fleet", {"key": "copilot_review", "value": "sometimes"})
