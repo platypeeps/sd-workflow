@@ -25,7 +25,8 @@ place of buttons. An old prose "Decision needed" comment stays a comment: it lis
   verbs in one transaction under the revision, as `sd task note N "<ruling>" --kind decision --answers <note>` writes.
   `workflow.add_item_note` writes the ruling, a `decision` note `Ruling on note #<note>: <option>`, and
   `workflow.resolve_item_note` resolves the question. A question with two choices or more takes only one of them;
-  a free-text question takes any words. A stale revision writes nothing (`StaleItem`, a 409).
+  a free-text question takes any words, and so does a build's round-cap question (`free`, pack sd:13858), whose
+  words must rule every blocker. A stale revision writes nothing (`StaleItem`, a 409).
   `sd task show <item>` prints the ruling and the resolved question.
 
 - `drafts` is the document's `drafts` (pack sd:6361), read by `sd_db.draft.drafted`: each item in planning whose
@@ -82,7 +83,8 @@ def document(connection, *, now: str | None = None) -> dict:
             continue
         found.append({"note": row["id"], "item": row["item"], "title": item["title"], "repo": item["repo"],
                       "priority": item["priority"], "asked": row["timestamp"], "question": question,
-                      "options": options, "recommended": recommended(row["body"], options)})
+                      "options": options, "recommended": recommended(row["body"], options),
+                      "free": len(options) < 2 or _cap(row["body"])})
     ruled = rulings(connection, now=now)
     drafted = draft.drafted(connection)
     # One batched revision read for every item asking, drafted or ruled on, not an `item_state` per item (sd:3531).
@@ -92,6 +94,12 @@ def document(connection, *, now: str | None = None) -> dict:
         row["revision"] = revisions[row["item"]]
     found.sort(key=lambda d: (d["priority"] is None, d["priority"] or 0, d["asked"], d["note"]))
     return {"decisions": found, "drafts": drafted, "review": batched, "rulings": ruled}
+
+
+def _cap(body: str) -> bool:
+    """Whether question `body` is a build's round-cap question, which takes a mixed ruling in words (pack sd:13858)."""
+    from sd_db.needs_sweep import CAP_QUESTION  # noqa: PLC0415 - as workflow reads it
+    return bool(CAP_QUESTION.match(body or ""))
 
 
 def rulings(connection, *, now: str | None = None) -> list[dict]:
@@ -174,8 +182,9 @@ def answer(connection, item: int, note: int, option: str, *, expected_revision: 
             raise workflow.WorkflowError(f"note {note} is not a question: only a question note takes a ruling")
         if row["resolved_at"] is not None:
             raise workflow.WorkflowError(f"note {note} was answered at {row['resolved_at']}")
-        # Two choices or more: one of them. Fewer: a free-text question, answered in words (sd:5064).
-        if len(options) >= 2 and option not in options:
+        # Two choices or more: one of them. Fewer: a free-text question, answered in words (sd:5064). A round-cap
+        # question takes words beside its two buttons: a mixed ruling, which `add_item_note` checks whole.
+        if len(options) >= 2 and option not in options and not _cap(row["body"]):
             raise workflow.WorkflowError(f"note {note} offers no option {option!r}")
         option = option.strip()
         ruled = workflow.add_item_note(connection, item, kind="decision", who=who,

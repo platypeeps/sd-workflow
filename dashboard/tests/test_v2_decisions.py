@@ -231,6 +231,28 @@ class TheAnswer(ScreenCase):
         self.assertEqual([row["note"] for row in decisions.document(self.connection)["decisions"]],
                          [self.ids["asked"], self.ids["closed"]])
 
+    CAP = ("Build run " + "a" * 32 + ": past the cap of 3 blocking review rounds per item (sd:1 4), so no fix round "
+           "runs.\n1. a.py:1 one\n2. a.py:2 two\nOption: Fix each blocker in the next build (Recommended)\n"
+           "Option: Reject each blocker and deliver")
+
+    def test_a_round_cap_question_takes_a_mixed_ruling_in_words(self):
+        """Pack sd:13858: Decisions offered a cap question only its two whole-answer buttons, so a mixed ruling
+        (`FIX 1; REJECT 2, <reason>`) needed the CLI. It takes words too, refused while a blocker is unruled."""
+        note = self.note(self.ids["item"], self.CAP, kind="question")
+        row = next(row for row in decisions.document(self.connection)["decisions"] if row["note"] == note)
+        self.assertTrue(row["free"])
+        revision = workflow.item_state(self.connection, self.ids["item"])["revision"]
+        with self.assertRaisesRegex(workflow.WorkflowError, r"leaves blocker\(s\) 2 unruled"):
+            decisions.answer(self.connection, self.ids["item"], note, "FIX 1", expected_revision=revision, who="dashboard")
+        state = decisions.answer(self.connection, self.ids["item"], note, "FIX 1; REJECT 2, the pin is checked",
+                                 expected_revision=revision, who="dashboard")
+        self.assertEqual(state["ruling"]["body"], f"Ruling on note #{note}: FIX 1; REJECT 2, the pin is checked")
+        self.assertIsNotNone(self.notes()[note]["resolved_at"])
+
+    def test_another_question_with_options_still_takes_only_them(self):
+        row = next(row for row in decisions.document(self.connection)["decisions"] if row["note"] == self.ids["asked"])
+        self.assertFalse(row["free"])
+
 
 class TheRulings(ScreenCase):
     """Pack sd:6015: the last week's rulings, one group per session, each with its item, state and question; Reverse
@@ -457,6 +479,20 @@ class TheScript(unittest.TestCase):
         self.assertIn('<button type="submit" class="btn sm">Answer</button>', rows)
         self.assertEqual(out["posts"], [["/api/decisions/answer", {"item": 3012, "note": 7, "revision": "a" * 64, "option": "Keep both <b>"}, 64]])
         self.assertIn("Ruled: Keep both &lt;b&gt;", out["R"]["after"])
+
+    def test_a_round_cap_question_draws_its_buttons_and_a_box_for_a_mixed_ruling(self):
+        """Pack sd:13858: a `free` row with options keeps its buttons and adds the answer box; its words post."""
+        doc = json.dumps({"decisions": [decision_row(free=True)]})
+        submit = ("const submit = (note, value) => ELS.decisions.listeners.submit[0]({ preventDefault() {}, target: { closest: s => s === 'form.answer'"
+                  " ? { dataset: { note: String(note) }, elements: { answer: { value } } } : null } });\n")
+        out = self.run_page(submit + "R.rows = ELS.decisions.html; submit(7, 'FIX 1; REJECT 2, why'); await flush();",
+                            f"""(path, body) => path === '/api/decisions' ? [200, {doc}]
+                                : [200, {{ revision: '{"b" * 64}', ruling: {{ id: 99, kind: 'decision', body: 'x' }} }}]""")
+        rows = out["R"]["rows"]
+        self.assertEqual(rows.count('data-option="'), 2)
+        self.assertEqual(rows.count('<form class="answer" data-note="7"'), 1)
+        self.assertEqual(out["posts"], [["/api/decisions/answer", {"item": 3012, "note": 7, "revision": "a" * 64,
+                                                                   "option": "FIX 1; REJECT 2, why"}, 64]])
 
     def test_a_stale_answer_reads_the_list_again_and_says_why(self):
         doc = json.dumps({"decisions": [decision_row()]})

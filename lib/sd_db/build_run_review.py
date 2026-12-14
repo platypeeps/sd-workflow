@@ -188,6 +188,18 @@ class ReviewSteps:
             return {"question": row["id"], "id": answer["id"], "body": answer["body"] or ""} if answer else None
         return None
 
+    def cap_differs(self, found: dict[int, tuple[str, str]]) -> str:
+        """The blocker numbers, as text, the rulings file `found` rules otherwise than the lead's standing answer
+        to this build's round-cap question (`cap_answer`); "" when they agree or no answer stands."""
+        from .needs_sweep import cap_rulings  # noqa: PLC0415 - needs_sweep imports the build family
+        cap = self.cap_answer()
+        if cap is None:
+            return ""
+        asked = self.db.execute("SELECT body FROM note WHERE id = ?", (cap["question"],)).fetchone()
+        lead = cap_rulings(asked["body"] if asked else "", cap["body"])
+        return ", ".join(str(number) for number, (ruling, _reason) in sorted(found.items())
+                         if lead.get(number) != {ruling})
+
     def review_plan(self, head: str) -> tuple[list[str], dict | None]:
         """This round's `sd-review` argv and the prior report it verifies, if any.
 
@@ -735,6 +747,13 @@ class ReviewSteps:
             return self.finish("blocked", f"the ruling round's rulings at {head[:12]} do not rule every blocker "
                                           f"({unread}), so none is applied: "
                                           f"{' '.join(self.summary(blockers).split()) if blockers else 'no blocker read'}")
+        differs = self.cap_differs(found) if (self.fresh()["review_round"] or 0) == 0 else None
+        if differs:
+            # The builder copies the lead's answer; a copy that rules a blocker another way is no copy (pack
+            # sd:13858). Fail closed as above: nothing applied, no mark written.
+            return self.finish("blocked", f"the ruling round's rulings at {head[:12]} rule blocker(s) {differs} "
+                                          f"differently from the lead's answer, so none is applied: "
+                                          f"{' '.join(self.summary(blockers).split())}")
         repository = self.github()
         delta = self.branch_delta(head, head) if found else {}
         changed = None if delta is None else delta.keys()

@@ -260,28 +260,51 @@ UNDONE = re.compile(r"\A(?:Reversed ruling #([0-9]+)\b|Withdrawn: ruling #([0-9]
 #: A build run's round-cap question (`FixSteps.capped_end`, pack sd:13825): its numbered lines are the blockers,
 #: and an answer stands only once it rules each of them (`cap_unruled`).
 CAP_QUESTION = re.compile(r"\ABuild run [0-9a-f]{32}: past the cap of ")
-_CAP_EACH = re.compile(r"\b(fix|file|reject)\s+(?:each|every|all)\b", re.I)
-_CAP_NUMBERS = re.compile(r"\b(fix|file|reject)\s+(?:blockers?\s+)?([0-9]+(?:\s*(?:,|and|&|\+)\s*[0-9]+)*)", re.I)
+#: One whole blocker number: no digit, letter or decimal part runs on from it, so `2x` or `1.5` rules nothing.
+_CAP_NUMBER = r"[0-9]+(?![0-9A-Za-z_]|\.[0-9])"
+#: One directive at a clause's start or right after another: `FIX 1, 2, and 3`, `reject each`, `FILE blocker 4`.
+#: What follows the last directive is its reason, so an action word inside a reason rules nothing (pack sd:13858).
+_CAP_DIRECTIVE = re.compile(
+    r"[\s,*\-]*(fix|file|reject)\s+(?:(each|every|all)\b|(?:blockers?\s+)?"
+    rf"({_CAP_NUMBER}(?:\s*(?:,\s*(?:and\s+)?|and\s+|&\s*|\+\s*){_CAP_NUMBER})*))", re.I)
+
+
+def _cap_count(question: str) -> int:
+    """How many blockers round-cap `question` names: its numbered lines and the count its overflow line names."""
+    numbers = [int(found) for found in re.findall(r"^([0-9]+)\. ", question, re.M)]
+    more = re.search(r"^([0-9]+) more in the ", question, re.M)
+    return max(numbers, default=0) + (int(more[1]) if more else 0)
+
+
+def cap_rulings(question: str, ruling: str) -> dict[int, set[str]]:
+    """Each blocker number of round-cap `question` with the rulings `ruling` gives it: `fix`, `file`, `reject`;
+    {} for any other question. The blockers are its numbered lines and the count its overflow line names. The
+    answer reads clause by clause (`;` or a line apart), each clause one or more directives then its reason:
+    `FIX 1; REJECT 2, the fix 3 lines up is wrong` rules 2 reject and nothing else. `fix each blocker` rules
+    all of them, as the question's options say."""
+    if not CAP_QUESTION.match(question or ""):
+        return {}
+    count = _cap_count(question)
+    ruled: dict[int, set[str]] = {}
+    for clause in re.split(r"[;\n]", RULING.sub("", ruling or "", count=1)):
+        at = 0
+        while (found := _CAP_DIRECTIVE.match(clause, at)) is not None:
+            word, each, listed = found[1].lower(), found[2], found[3]
+            for number in range(1, count + 1) if each else map(int, re.findall(r"[0-9]+", listed)):
+                if 1 <= number <= count:
+                    ruled.setdefault(number, set()).add(word)
+            at = found.end()
+    return ruled
 
 
 def cap_unruled(question: str, ruling: str) -> list[int]:
     """The blocker numbers of round-cap `question` that `ruling` does not rule exactly once FIX, FILE or REJECT
-    (lead ruling, round 2 of pack sd:13825); [] for any other question. The blockers are its numbered lines and
-    the count its overflow line names. `fix each blocker` rules all of them, as the question's options say; a
-    number ruled two ways is unruled: no order says which the lead meant."""
+    (lead ruling, round 2 of pack sd:13825); [] for any other question. A number ruled two ways is unruled: no
+    order says which the lead meant."""
     if not CAP_QUESTION.match(question or ""):
         return []
-    numbers = [int(found) for found in re.findall(r"^([0-9]+)\. ", question, re.M)]
-    more = re.search(r"^([0-9]+) more in the ", question, re.M)
-    count = max(numbers, default=0) + (int(more[1]) if more else 0)
-    text = RULING.sub("", ruling or "", count=1)
-    ruled: dict[int, set[str]] = {}
-    for word in _CAP_EACH.findall(text):
-        for number in range(1, count + 1):
-            ruled.setdefault(number, set()).add(word.lower())
-    for word, listed in _CAP_NUMBERS.findall(text):
-        for number in re.findall(r"[0-9]+", listed):
-            ruled.setdefault(int(number), set()).add(word.lower())
+    count = _cap_count(question)
+    ruled = cap_rulings(question, ruling)
     return [number for number in range(1, count + 1) if len(ruled.get(number, ())) != 1]
 
 

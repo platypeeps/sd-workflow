@@ -6785,6 +6785,53 @@ class ItemCap(Case):
         self.assertEqual(needs_sweep.cap_unruled("Which store?\nOption: a (Recommended)\nOption: b", ""), [])
         self.assertEqual(needs_sweep.cap_unruled(asked.split("\n")[0], "FIX 1"), [], "no blocker lines")
 
+    def test_a_rulings_file_that_turns_the_leads_fix_into_a_reject_is_refused(self):
+        """Pack sd:13858: the builder copies the lead's cap answer to the rulings file, and nothing checked the
+        copy, so a builder could rule a FIX reject and deliver around it. A copy that differs applies nothing."""
+        self.answered("FIX 1; REJECT 2, the pin is checked in b.py:9", [
+            {"blocker": 1, "ruling": "reject", "reason": "a failing input"},
+            {"blocker": 2, "ruling": "reject", "reason": "the pin is checked in b.py:9"}])
+        self.plan(claude=["rule_apart"], sd_review=["clean"])
+        ended = self.supervisor().run()
+        self.assertEqual(ended["outcome"], "blocked", ended)
+        detail = self.db.execute("SELECT detail FROM runner_run WHERE id = ?", (self.bundle["id"],)).fetchone()[0]
+        self.assertIn("blocker(s) 1 differently from the lead's answer", detail)
+
+    def test_a_cap_answer_reads_directives_not_words_in_reasons(self):
+        """Pack sd:13858: an action word in a reason ruled a blocker; `FIX 1, 2, and 3` left 3 unruled; a partial
+        number token (`2x`, `1.5`) read as a number."""
+        asked = ("Build run " + "a" * 32 + ": past the cap of 3 blocking review rounds per item (sd:1 4)\n"
+                 "1. a.py:1 one\n2. a.py:2 two\n3. a.py:3 three\nOption: x (Recommended)")
+        cases = {
+            "FIX 1, 2, and 3": [],
+            "FIX 1; REJECT 2, the fix 3 lines up is wrong; FILE 3": [],
+            "REJECT 1, 2, and 3, as fix 1 would break the pin": [],
+            "FIX 1; REJECT 2, a reason that says reject 3": [3],
+            "FIX 1, FILE 2, REJECT 3": [],
+            "FIX 1, 2x; FILE 3": [2],
+            "FIX 1.5, 2, 3": [1, 2, 3],
+            "FIX 1. REJECT 2 and 3.": [2, 3],
+            "- FIX 1\n- REJECT 2 & 3, both predate": [],
+            "FIX 1 " + "and 1 " * 5000: [2, 3],
+            "x" * 100000 + " fix 1": [1, 2, 3],
+        }
+        for ruling, missing in cases.items():
+            with self.subTest(ruling[:60]):
+                self.assertEqual(needs_sweep.cap_unruled(asked, f"Ruling on note #9: {ruling}"), missing)
+        self.assertEqual(needs_sweep.cap_rulings(asked, "FIX 1; REJECT 2, fix it later; FILE 3"),
+                         {1: {"fix"}, 2: {"reject"}, 3: {"file"}})
+
+    def test_the_cap_counts_the_lead_even_when_the_builder_skipped_it(self):
+        """Pack sd:13858: `capped` dropped every member `skipped` listed, the lead too; the lead never leaves its
+        bundle, so its rounds past the cap went uncounted and a fix round ran."""
+        self.press(2)
+        self.write_pr()
+        record_state(self.db, "checkpoint", key=f"ship:fixture/repo:old:{self.items[0]}", body={
+            "item": self.items[0], "passes": [{"head": "a" * 40, "report": {"status": "blocking"}}] * 4})
+        supervisor = self.supervisor()
+        with mock.patch.object(type(supervisor), "skipped", return_value=[self.items[0]]):
+            self.assertEqual(supervisor.capped(), {self.items[0]: 4})
+
     def test_a_blocking_round_after_the_ruling_asks_again(self):
         """Every blocking round past the cap goes to the lead: the run after a ruling starts no fix either."""
         self.answered("FIX 1 and 2", [{"blocker": 1, "ruling": "fix", "reason": "a failing input"},

@@ -92,8 +92,9 @@ class FixSteps:
         sd:13825); sd:13543's last rounds were the lane's. This run's round counts: `count_round` wrote it first."""
         from . import reads  # noqa: PLC0415 - `reads` imports the build family
         # Only the members this run delivers (round 2 review): a member the builder skipped leaves the bundle at
-        # this block (`finish`), so its rounds, the lane's on an earlier branch too, must not park the rest.
-        skipped = set(self.skipped())
+        # this block (`finish`), so its rounds, the lane's on an earlier branch too, must not park the rest. The
+        # lead never leaves its bundle, so its rounds count whatever `skipped` lists (pack sd:13858).
+        skipped = set(self.skipped()) - {self.lead}
         members = [item for item in [self.lead, *self.others] if item not in skipped]
         costs = reads.review_costs(self.db, members)
         counted = {item: costs[item]["blocking"] + costs[item]["lane_blocking"] for item in members if item in costs}
