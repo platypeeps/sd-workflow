@@ -155,7 +155,7 @@ def lead_context(operation: Any, head: str) -> tuple[dict, list[dict]] | None:
         report = last.get("report") if isinstance(last.get("report"), dict) else {}
         subject = operation.carried_from(head, last)
         reviewed = subject if subject != head else operation.state.get("reviewed_head")
-        if sd_ship_review.missing_part(last, report, subject, reviewed) is None:
+        if sd_ship_review.missing_part(last, report, subject, reviewed, operation.gate_held) is None:
             return None
     found = operation.connection.execute(
         "SELECT body FROM state WHERE id = (SELECT MAX(id) FROM state WHERE kind = 'checkpoint' AND key = ?)",
