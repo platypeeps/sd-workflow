@@ -582,6 +582,9 @@ HOLDING = ("import importlib, json, os, sys; importlib.import_module(sys.argv[1]
            "sys.path.insert(0, sys.argv[2]); import sd_gate_slots, pathlib; "
            "print(json.dumps([os.environ.get('SD_GATE_SLOTS'), "
            "[row['pid'] for row in sd_gate_slots.read_holders(pathlib.Path(sys.argv[3]))], os.getpid()]))")
+#: `HOLDING` as a test module, so `python -m unittest` runs it: only a test runner takes a slot.
+PROBE_MODULE = ("import sys, unittest\nsys.argv[1:] = {argv!r}\n"
+                "class Probe(unittest.TestCase):\n    def test_probe(self):\n        exec({code!r})\n")
 
 
 class TestRunsHoldASlot(unittest.TestCase):
@@ -589,15 +592,27 @@ class TestRunsHoldASlot(unittest.TestCase):
     gates: only `make test` and the gate took a slot. A test package started outside a holder now
     takes one for the whole run, and its children run under it; a holder's run takes none."""
 
-    def run_package(self, package: str, **extra: str) -> tuple[str | None, list[int], int]:
+    def run_package(self, package: str, *, runner: bool = True, **extra: str) -> tuple[str | None, list[int], int]:
         where = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory(prefix="sd-test-slots-")))
-        outside = {"SD_GATE_SLOTS": None, "SD_GATE_POOL_SIZE": None, "SD_GATE_SLOTS_DIR": str(where), **extra}
-        done = subprocess.run([sys.executable, "-c", HOLDING, package, str(SLOTS.parent), str(where)],
+        argv = [package, str(SLOTS.parent), str(where)]
+        (where / "slot_probe.py").write_text(PROBE_MODULE.format(argv=argv, code=HOLDING), encoding="utf-8")
+        outside = {"SD_GATE_SLOTS": None, "SD_GATE_POOL_SIZE": None, "SD_GATE_SLOTS_DIR": str(where),
+                   "PYTHONPATH": str(where), **extra}
+        done = subprocess.run([sys.executable, *(["-m", "unittest", "slot_probe"] if runner else ["-c", HOLDING, *argv])],
                               cwd=REPO_ROOT, capture_output=True, text=True, timeout=120, check=True,
                               env={key: value for key, value in clean_environment(**outside).items()
                                    if value is not None})
         slots, holders, pid = json.loads(done.stdout.splitlines()[-1])
         return slots, holders, pid
+
+    def test_an_import_that_runs_no_suite_takes_no_slot(self) -> None:
+        """Last round of build/sd-3839, the class: importing the test package is not running a suite.
+        `bin/sd-docs-lint` imports it for two prose readers, so `make docs-lint`, `make precheck` and each
+        body lint queued behind full gates. Only a test runner as the main module takes a slot."""
+        for package in ("tests", "dashboard.tests"):
+            with self.subTest(package=package):
+                slots, holders, _ = self.run_package(package, runner=False)
+                self.assertEqual((slots, holders), (None, []))
 
     def test_a_bare_test_run_holds_a_slot_and_its_children_take_none(self) -> None:
         for package in ("tests", "dashboard.tests"):
@@ -622,7 +637,8 @@ class TestRunSlotRule(unittest.TestCase):
             {"config": {"sd": {"gate_slots": 1, "gate_load_max": 99, "gate_settle_seconds": 0}}}))
         taken: list[Any] = []
         environ = {"XDG_CONFIG_HOME": str(home)}
-        with mock.patch.object(sd_gate_slots, "acquire", lambda *args, **kwargs: taken.append(kwargs.get("rule"))):
+        with mock.patch.object(sd_gate_slots, "acquire", lambda *args, **kwargs: taken.append(kwargs.get("rule"))), \
+                mock.patch.object(sd_gate_slots, "runs_a_suite", lambda: True):  # whatever runner runs this suite
             sd_gate_slots.hold_for_tests(environ, io.StringIO(), "tests")
         self.assertEqual([(rule.limit, rule.settle) if rule else None for rule in taken], [(99.0, 0.0)])
         self.assertEqual(environ["SD_GATE_SLOTS"], "0")
