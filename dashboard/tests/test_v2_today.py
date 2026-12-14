@@ -397,5 +397,6 @@ JSON.stringify({
 class TheRegistration(Registers, unittest.TestCase):
     page, section, route = "today", "Today", "/today"
     # pack sd:7234: the Queue view's lane, build and runner routes.
+    # pack sd:11262: the bulk Decline the sdw plugin's Writing and Watches post stays a core route.
     api = ("/api/queue", "/api/queue/move", "/api/queue/builds", "/api/queue/builds/retry", "/api/queue/builds/pickup", "/api/queue/runner",
-           "/api/queue/prs/check")
+           "/api/queue/prs/check", "/api/triage/decline")
