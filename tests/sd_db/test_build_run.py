@@ -60,6 +60,7 @@ from sd_db.testing.family import patch_family
 from sd_db.workflow import item_state
 from sd_db.writes import add_note, create_item, record_state, resolve_note, upsert_repo
 
+from .. import git_template
 from . import support
 from .test_build import Probe as GoneProbe
 from .test_build import held_status
@@ -631,6 +632,14 @@ def exclude(work: Path, patterns: str) -> None:
     (common / "info" / "exclude").write_text(patterns)
 
 
+def fixture_repository(directory: Path) -> None:
+    """`support.repository` with a bare origin, as each `Case` used to build it: built once, then copied.
+
+    Eight git children a test, about a tenth of an average case here (pack sd:14249).
+    """
+    support.repository(directory / "fixture", bare=directory / "origin.git")
+
+
 class Case(unittest.TestCase):
     bundle: dict
     items: list[int]
@@ -659,7 +668,10 @@ class Case(unittest.TestCase):
         initialise(self.database)
         self.db = connect(self.database)
         self.addCleanup(self.db.close)
-        self.repo = support.repository(self.root / "fixture", bare=self.root / "origin.git")
+        # The checkout and its bare origin come from one template per process, copied (pack sd:14249).
+        git_template.copy_template(git_template.template("build-run", fixture_repository), self.root)
+        self.repo = self.root / "fixture"
+        support.git(self.repo, "update-index", "-q", "--refresh")
         upsert_repo(self.db, str(self.repo), remote="https://github.com/fixture/repo.git", managed=1)
         self.plans = self.root / "plans"
         self.plans.mkdir()
@@ -839,6 +851,20 @@ class Judge(unittest.TestCase):
 
 
 class Supervise(Case):
+    def test_the_copied_fixture_pushes_to_its_own_origin(self):
+        """pack sd:14249. Each case's checkout is a template's copy: it pushes to its own bare origin, never the template's."""
+        template = git_template.template("build-run", fixture_repository)
+        self.assertEqual(support.git(self.repo, "remote", "get-url", "origin"), str(self.root / "origin.git"))
+        self.assertEqual(support.git(self.repo, "status", "--porcelain"), "")
+        (self.repo / "mine.txt").write_text("mine\n")
+        support.git(self.repo, "add", "mine.txt")
+        support.git(self.repo, "commit", "-qm", "mine")
+        support.git(self.repo, "push", "-q", "origin", "main")
+        head = support.git(self.repo, "rev-parse", "HEAD")
+        self.assertEqual(support.git(self.root / "origin.git", "rev-parse", "main"), head)
+        self.assertNotEqual(support.git(template / "origin.git", "rev-parse", "main"), head)
+        self.assertNotEqual(support.git(template / "fixture", "rev-parse", "HEAD"), head)
+
     def test_the_fakes_refuse_what_the_real_tools_refuse(self):
         """Review round 1: the fake took an enqueue the real `sd-ship` refuses; now each parses as its tool does."""
         body = self.root / "body.md"
