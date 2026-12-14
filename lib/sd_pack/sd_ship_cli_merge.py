@@ -486,11 +486,13 @@ class MergeSteps(ShipState):
             return sorted(line for line in text.splitlines() if line.startswith(CLOSING_TRAILERS))
         return closes(message) == closes(self.compose_tip(message, "", 1, commit)[0])
 
-    def refuse_landing_commit(self, commit: str) -> None:
-        """Refuse a commit a rebase would land on the base without an item or against the convention (sd:6790)."""
+    def refuse_landing_commit(self, commit: str, needs_item: bool = True) -> None:
+        """Refuse a commit a rebase would land on the base without an item or against the convention (sd:6790).
+
+        `needs_item` False: an itemless keep-head tip, which names no item but meets the convention (sd:13039)."""
         message = git(self.root, "show", "-s", "--format=%B", commit)
         subject = message.partition("\n")[0]
-        if not re.search(r"\bsd:\d+\b", message):
+        if needs_item and not re.search(r"\bsd:\d+\b", message):
             raise Refusal(f"commit {commit[:12]} ({subject!r}) names no item, and a rebase lands it on the base as it is",
                           code="commit_convention", boundary="input", state="operator_decision",
                           next_action="Reword the commit to name its item, such as `Refs: sd:N`, then run prepare again.")

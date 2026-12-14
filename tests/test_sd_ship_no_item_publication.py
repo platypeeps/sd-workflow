@@ -122,13 +122,27 @@ class NoItemPublication(unittest.TestCase):
         for name, messages in cases.items():
             with self.subTest(case=name):
                 _git(self.root, "reset", "-q", "--hard", base)
-                for message in messages:
-                    _git(self.root, "commit", "--allow-empty", "-qm", message)
+                for number, message in enumerate(messages):
+                    (self.root / f"change-{number}.txt").write_text(f"{name}\n")  # not empty: GitHub drops those
+                    _git(self.root, "add", "-A")
+                    _git(self.root, "commit", "-qm", message)
                 with patch.object(ship.Ship, "merge_method", lambda operation: "rebase"), \
                         contextlib.redirect_stderr(io.StringIO()):
                     refused = self.invoke("prepare", "--title", "fix: handle empty input", code=3)
                 self.assertEqual(refused["workflow"]["blocker"]["code"], "keep_head_trailers", refused["error"])
                 self.assertIn("`Refs:`", refused["workflow"]["next_action"])
+
+    def test_keep_head_itemless_tip_meets_the_convention(self):
+        """Review of 1529ea318 (sd:13039): an itemless keep-head tip skipped every message check, so one the
+        repository's commit convention refuses landed as written. It needs no item, but meets the convention."""
+        self.double.rules = [{"type": "non_fast_forward", "ruleset_id": 77}]
+        self.double.rulesets = {77: {"id": 77, "name": "org", "enforcement": "active", "bypass_actors": []}}
+        declared = {"merge_method": "rebase", "commit_convention": {"trailers": ["Signed-off-by: {author}"]}}
+        with patch.object(ship.Ship, "declared_policy", lambda operation: declared), \
+                contextlib.redirect_stderr(io.StringIO()):
+            refused = self.invoke("prepare", code=3)
+        self.assertEqual(refused["workflow"]["blocker"]["code"], "commit_convention", refused["error"])
+        self.assertIn(self.head[:12], refused["error"])
 
     def test_observe_is_read_only_after_checkout_moves_and_becomes_dirty(self):
         self.prepare()

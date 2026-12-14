@@ -107,11 +107,11 @@ class KeepHeadSteps(ShipState):
                           code="rebase_merge_commit", boundary="input", state="operator_decision",
                           next_action="Make a fresh branch from origin/<base> holding the branch's own commits, "
                                       "no merge commit, then prepare it under a new branch name.")
-        # An itemless record's tip needs no item, as `rebase_branch` checks the commits below it alone; no
-        # commit of it, the tip included, may close one (`keep_head_trailers`).
+        # An itemless record's tip needs no item, as `rebase_branch` checks the commits below it alone, but
+        # still meets the convention; no commit of it, the tip included, may close one (`keep_head_trailers`).
         itemless = bool(getattr(self.args, "no_item", False))
-        for commit in commits[:-1] if itemless else commits:
-            self.refuse_landing_commit(commit)
+        for commit in commits:
+            self.refuse_landing_commit(commit, needs_item=not (itemless and commit == commits[-1]))
         self.keep_head_trailers(base, onto, commits, claims=not itemless)
         self.refuse_strict_behind(base, head)
         replayed, tree = self.replay_onto(onto, commits)
@@ -201,6 +201,7 @@ class KeepHeadSteps(ShipState):
         other, by `Delivers:` alone, and names the base its review covered with `~N`.
         """
         published = self.published_commits()
+        self.refuse_empty_commits(commits, published)
         for commit in commits[:-1] if claims else commits:
             closing = closing_lines(git(self.root, "show", "-s", "--format=%B", commit))
             if not closing:
@@ -230,20 +231,32 @@ class KeepHeadSteps(ShipState):
             problems.append(f"its trailers read {have or 'nothing'} where this claim needs {sorted(expected)}")
         if not problems:
             return
-        # No closing trailer yet: a landing commit goes on top. One the remote holds is final (fresh branch);
-        # one it does not can still be reworded.
-        landing = not closing_lines(message)
-        needed = self.landing_trailers(onto, len(commits) + 1) if landing else expected
-        if landing:
-            action = ("Add an empty landing commit (`git commit --allow-empty`) whose trailer block reads, one "
-                      f"line each: {'; '.join(needed)}, then prepare again.")
-        elif tip in published:
+        # The tip itself carries the lines: a commit added for them alone would be empty, which GitHub's rebase
+        # merge drops. A published tip is final (fresh branch); one the remote does not hold can be reworded.
+        needed = expected
+        if tip in published:
             action = self.fresh_branch_action()
         else:
             action = f"Reword the tip so its trailer block reads, one line each: {'; '.join(needed)}, then prepare again."
         raise Refusal(f"the tip {tip[:12]} is not a landing commit for this claim: {'; '.join(problems)}",
                       code="keep_head_trailers", boundary="input", state="operator_decision",
                       next_action=action, details={"commit": tip, "needed": needed})
+
+    def refuse_empty_commits(self, commits: list[str], published: set[str]) -> None:
+        """Refuse a commit that was empty to begin with, its tree its first parent's: GitHub's rebase merge drops
+        it ("Rebase and merge your commits"), so its trailers would never land and `~N` would count one too
+        many. The replay then holds what GitHub lands."""
+        for commit in commits:
+            if git(self.root, "rev-parse", f"{commit}^{{tree}}") != git(self.root, "rev-parse", f"{commit}~1^{{tree}}"):
+                continue
+            fresh = commit in published
+            raise Refusal(f"commit {commit[:12]} changes no file, and GitHub's rebase merge drops a commit that "
+                          "was empty to begin with: its trailers would never land",
+                          code="keep_head_trailers", boundary="input", state="operator_decision",
+                          next_action=(self.fresh_branch_action() if fresh else
+                                       f"Drop {commit[:12]} (`git rebase --onto {commit[:12]}~1 {commit[:12]}`), "
+                                       "put any trailer lines it held on the tip, then prepare again."),
+                          details={"commit": commit, "published": fresh})
 
     def landing_trailers(self, onto: str, landed: int) -> list[str]:
         """The tip's lines for this claim, as `ship_trailers` writes them: `Item:`, each `Delivers:`, then
@@ -253,9 +266,10 @@ class KeepHeadSteps(ShipState):
 
     def fresh_branch_action(self) -> str:
         """The recovery once a published commit carries a closing trailer: a fresh branch and pull request."""
-        return (f"Make a fresh branch from origin/<base>: copy every commit of {self.branch}, the landing "
-                "commit too, with each `Closes:` or `Delivers:` turned into `Refs:`, add a new trailer-only "
-                "landing commit naming the current base, publish it under a new branch name, "
+        return (f"Make a fresh branch from origin/<base>: copy every commit of {self.branch} that changes a "
+                "file, with each `Closes:` or `Delivers:` turned into `Refs:`, then reword the last copy, which "
+                "is not yet published, so its trailer block carries the lines prepare names for the current "
+                "base; publish it under a new branch name, "
                 f"{self.moved_branch_step()}and prepare that; close the old pull request unmerged.")
 
     def moved_branch_step(self) -> str:
@@ -316,8 +330,8 @@ class KeepHeadSteps(ShipState):
     def replay_onto(self, onto: str, commits: list[str]) -> tuple[str, str]:
         """Cherry-pick `commits` onto `onto` one by one, as GitHub's rebase merge replays them; the tip and its tree.
 
-        `--allow-empty --keep-redundant-commits` keep a trailer-only landing commit, so the replay
-        holds the N commits `Reviewed-base: ~N` counts. A clean endpoint merge does not prove a clean
+        No commit is empty to begin with (`refuse_empty_commits`); `--allow-empty --keep-redundant-commits`
+        keep one whose change the base already holds, so the replay holds the N commits `~N` counts. A clean endpoint merge does not prove a clean
         replay (a value set A to B to C on the branch, C on the base), so each commit is applied.
         """
         folder = self.replay_folder()

@@ -2289,15 +2289,28 @@ roles:
             self.landing_commit(onto, 2)
         return onto
 
-    def landing_commit(self, onto: str, landed: int, *, delivers: tuple = (), extra: str = "") -> str:
-        """An empty commit whose trailer block delivers the claim on `onto` for `landed` commits."""
+    def landing_lines(self, onto: str, landed: int, *, delivers: tuple = (), extra: str = "") -> str:
+        """The trailer lines that deliver the claim on `onto` for `landed` commits, as prepare names them."""
         items = delivers or (self.item,)
         base = f"{onto} ~{landed}" if landed > 1 else onto
-        trailers = (f"Item: sd:{self.item}\n" + "".join(f"Delivers: sd:{n}\n" for n in items)
-                    + f"Reviewed-base: {base}\n{extra}")
-        _git(self.root, "commit", "--allow-empty", "-q", "-m",
-             f"chore: land sd:{self.item}\n\n{trailers}Authored-with: human")
+        return (f"Item: sd:{self.item}\n" + "".join(f"Delivers: sd:{n}\n" for n in items)
+                + f"Reviewed-base: {base}\n{extra}")
+
+    def changed(self, message: str, path: str = "landed.txt") -> str:
+        """A commit that changes a file, never an empty one: GitHub's rebase merge drops a commit empty to begin
+        with (round of 1529ea318). `landed.txt` takes the parent and the message, so each commit changes it."""
+        parent = _git(self.root, "rev-parse", "HEAD")
+        (self.root / path).write_text(f"{parent}\n{message}\n")
+        _git(self.root, "add", path)
+        _git(self.root, "commit", "-q", "-m", message)
         return _git(self.root, "rev-parse", "HEAD")
+
+    def landing_commit(self, onto: str, landed: int, *, delivers: tuple = (), extra: str = "",
+                       path: str = "landed.txt") -> str:
+        """A commit that changes `path` and whose trailer block delivers the claim on `onto` for `landed`
+        commits."""
+        lines = self.landing_lines(onto, landed, delivers=delivers, extra=extra)
+        return self.changed(f"chore: land sd:{self.item}\n\n{lines}Authored-with: human", path)
 
     def kept_receipt(self) -> dict:
         return receipts.read(self.connection, receipts.receipt_key(self.remote.slug, "topic", self.item))[1]
@@ -2411,13 +2424,20 @@ roles:
         self.assertEqual(self.remote.pull_requests, {})
 
     def test_keep_head_needs_the_tip_trailers(self):
-        """Row 3: the tip delivers nothing; refuse keep_head_trailers naming the landing commit to add."""
+        """Row 3: the tip delivers nothing. A published tip takes a fresh branch whose last copy carries the
+        lines; an unpublished one is reworded with them. No hint adds an empty commit, which GitHub's rebase
+        merge drops."""
         self.keep_head()
         onto = self.kept_branch(landing=False)
-        refused = self.refused_code(self.delivering)
-        self.assertEqual(refused.workflow["blocker"]["code"], "keep_head_trailers")
-        self.assertIn("Add an empty landing commit", refused.workflow["next_action"])
-        self.assertIn(f"Delivers: sd:{self.item}; Reviewed-base: {onto} ~2", refused.workflow["next_action"])
+        published = self.refused_code(self.delivering)
+        self.assertEqual(published.workflow["blocker"]["code"], "keep_head_trailers")
+        self.assertIn("reword the last copy", published.workflow["next_action"])
+        self.changed(f"fix: more\n\nRefs: sd:{self.item}\nAuthored-with: human")
+        local = self.refused_code(self.delivering)
+        self.assertIn("Reword the tip", local.workflow["next_action"])
+        self.assertIn(f"Delivers: sd:{self.item}; Reviewed-base: {onto} ~2", local.workflow["next_action"])
+        for refused in (published, local):
+            self.assertNotIn("--allow-empty", refused.workflow["next_action"])
         self.assertEqual(self.remote.pull_requests, {})
 
     def test_keep_head_refuses_closes_without_delivers(self):
@@ -2425,8 +2445,7 @@ roles:
         self.keep_head()
         onto = self.kept_branch(landing=False)
         pushed = _git(self.remote.path, "rev-parse", "topic")
-        _git(self.root, "commit", "--allow-empty", "-q", "-m",
-             f"chore: land\n\nCloses: sd:{self.item}\nReviewed-base: {onto} ~2\nAuthored-with: human")
+        self.changed(f"chore: land\n\nCloses: sd:{self.item}\nReviewed-base: {onto} ~2\nAuthored-with: human")
         refused = self.refused_code(self.delivering)
         self.assertEqual(refused.workflow["blocker"]["code"], "keep_head_trailers")
         self.assertIn(f"Closes: sd:{self.item}", str(refused))
@@ -2470,7 +2489,7 @@ roles:
         self.kept_branch()
         landing = _git(self.root, "rev-parse", "HEAD")
         _git(self.root, "push", "-q", "origin", "topic")
-        _git(self.root, "commit", "--allow-empty", "-q", "-m", f"fix: review\n\nRefs: sd:{self.item}\nAuthored-with: human")
+        self.changed(f"fix: review\n\nRefs: sd:{self.item}\nAuthored-with: human")
         refused = self.refused_code(self.delivering)
         self.assertEqual(refused.workflow["blocker"]["code"], "keep_head_trailers")
         self.assertEqual(refused.details["commit"], landing)
@@ -2486,8 +2505,7 @@ roles:
                               ("count", f"Reviewed-base: {onto} ~3\n")):
             with self.subTest(name):
                 _git(self.root, "reset", "-q", "--hard", below)
-                _git(self.root, "commit", "--allow-empty", "-q", "-m",
-                     f"chore: land\n\nDelivers: sd:{self.item}\n{trailer}Authored-with: human")
+                self.changed(f"chore: land\n\nDelivers: sd:{self.item}\n{trailer}Authored-with: human")
                 refused = self.refused_code(self.delivering)
                 self.assertEqual(refused.workflow["blocker"]["code"], "keep_head_trailers")
 
@@ -2539,14 +2557,32 @@ roles:
         self.assertFalse(self.operation().replay_folder().exists())
         self.assertNotIn("sd-keep-head-replay", _git(self.root, "worktree", "list"))
 
-    def test_keep_head_replays_an_empty_landing_commit(self):
-        """Row 5: the trailer-only landing commit replays, so the replay holds the N commits ~N counts."""
+    def test_keep_head_replay_holds_the_landed_count(self):
+        """Row 5: the replay holds the N commits ~N counts."""
         self.keep_head()
         onto = self.kept_branch()
         self.delivering()
         kept = self.kept_receipt()["keep_head"]
         self.assertEqual(kept["landed"], 2)
         self.assertEqual(_git(self.root, "rev-list", "--count", f"{onto}..{kept['replay']}"), "2")
+
+    def test_keep_head_refuses_an_empty_commit(self):
+        """Review of 1529ea318: GitHub's rebase merge drops a commit empty to begin with (`--allow-empty`), so
+        a trailer-only landing commit's `Delivers:` never landed and `~N` counted one too many. Refuse it:
+        drop it while unpublished; a published one takes a fresh branch."""
+        self.keep_head()
+        onto = self.kept_branch(landing=False)
+        _git(self.root, "commit", "--allow-empty", "-q", "-m",
+             f"chore: land sd:{self.item}\n\n{self.landing_lines(onto, 2)}Authored-with: human")
+        empty = _git(self.root, "rev-parse", "HEAD")
+        local = self.refused_code(self.delivering)
+        self.assertEqual((local.workflow["blocker"]["code"], local.details["commit"], local.details["published"]),
+                         ("keep_head_trailers", empty, False))
+        self.assertIn(f"Drop {empty[:12]}", local.workflow["next_action"])
+        _git(self.root, "push", "-q", "origin", "topic")
+        published = self.refused_code(self.delivering)
+        self.assertTrue(published.details["published"])
+        self.assertIn("reword the last copy", published.workflow["next_action"])
 
     def test_keep_head_replay_leftover_removed(self):
         """Row 5: a crash left the replay worktree; the next prepare removes it and replays afresh."""
@@ -2605,17 +2641,23 @@ roles:
 
     def fresh_branch(self, name: str, onto: str, hint: str) -> str:
         """The recovery `hint` names: `name` from `onto` with every commit of the branch, each closing trailer
-        turned into `Refs:`, a new trailer-only landing commit, and the item's row moved as `hint` says."""
+        turned into `Refs:`, the last copy reworded to carry the landing lines, and the item's row moved."""
         move = re.search(r"`sd task edit (\d+) --branch <new branch>`", hint)
         self.assertIsNotNone(move, hint)
+        self.assertIn("reword the last copy", hint)
+        self.assertNotIn("--allow-empty", hint)
         below = _git(self.root, "rev-list", "--reverse", "origin/main..topic").split()  # every commit, the tip too
         _git(self.root, "checkout", "-q", "-b", name, onto)
         for commit in below:
-            _git(self.root, "cherry-pick", "--allow-empty", commit)
+            _git(self.root, "cherry-pick", commit)
             message = ship.without_closes(_git(self.root, "show", "-s", "--format=%B", "HEAD"))
-            _git(self.root, "commit", "--amend", "-q", "--allow-empty", "-m", message)
+            if commit == below[-1]:  # the last copy takes the landing lines; stale ones go
+                kept = [line for line in message.rstrip().splitlines()
+                        if not line.startswith(("Item:", "Reviewed-base:"))]
+                message = "\n".join(kept) + "\n" + self.landing_lines(onto, len(below))
+            _git(self.root, "commit", "--amend", "-q", "-m", message)
         importlib.import_module("sd_db.workflow").edit_item(self.connection, int(move.group(1)), {"branch": name}, who="operator")
-        return self.landing_commit(onto, len(below) + 1)
+        return _git(self.root, "rev-parse", "HEAD")
 
     def test_keep_head_fresh_branch_from_close_by_citation(self):
         """Row 3 fresh branch: published commits carry Closes (the citation form); prepare refuses, and a
@@ -2712,7 +2754,7 @@ roles:
         _git(self.root, "commit", "-q", "-m", f"docs: notes\n\nRefs: sd:{self.item}\nAuthored-with: human")
         _git(self.root, "push", "-q", "--force", "origin", "topic")
         onto = self.behind_base({"main.py": "x = 1\n"})
-        head = self.landing_commit(onto, 2)
+        head = self.landing_commit(onto, 2, path="NOTES.md")
         self.delivering()
         self.assert_kept(head)
         kept = self.kept_receipt()["keep_head"]
@@ -2809,8 +2851,7 @@ roles:
         merge holds the base prepare replayed and gated."""
         self.keep_head()
         self.kept_branch(landing=False)
-        _git(self.root, "commit", "--allow-empty", "-q", "-m",
-             f"chore: land sd:{self.item}\n\nItem: sd:{self.item}\nAuthored-with: human")
+        self.changed(f"chore: land sd:{self.item}\n\nItem: sd:{self.item}\nAuthored-with: human")
         self.assertEqual(self.prepare()["phase"], "ready_to_send")
         self.behind_base({"main.py": "x = 1\n"})
         # An accepted `strict` gap (sd:1451), so only the keep-head hold can stop the merge.
@@ -2831,8 +2872,8 @@ roles:
                 lines = {"Delivers": f"Delivers: sd:{self.item}", "Reviewed-base": f"Reviewed-base: {onto} ~2"}
                 lines[indented] = f"  {lines[indented]}"
                 _git(self.root, "reset", "-q", "--hard", "origin/topic")
-                _git(self.root, "commit", "--allow-empty", "-q", "-m", f"chore: land sd:{self.item}\n\n"
-                     f"Item: sd:{self.item}\n{lines['Delivers']}\n{lines['Reviewed-base']}\nAuthored-with: human")
+                self.changed(f"chore: land sd:{self.item}\n\n"
+                             f"Item: sd:{self.item}\n{lines['Delivers']}\n{lines['Reviewed-base']}\nAuthored-with: human")
                 refused = self.refused_code(self.delivering)
                 self.assertEqual(refused.workflow["blocker"]["code"], "keep_head_trailers")
 
@@ -2928,8 +2969,7 @@ roles:
         refused = self.refused_code(self.prepare)
         self.assertEqual((refused.workflow["blocker"]["code"], refused.details["needed"]),
                          ("keep_head_trailers", [f"Item: sd:{self.item}"]))
-        _git(self.root, "commit", "--allow-empty", "-q", "-m",
-             f"chore: land sd:{self.item}\n\nItem: sd:{self.item}\nAuthored-with: human")
+        self.changed(f"chore: land sd:{self.item}\n\nItem: sd:{self.item}\nAuthored-with: human")
         head = _git(self.root, "rev-parse", "HEAD")
         self.assertEqual(self.prepare()["phase"], "ready_to_send")
         self.assert_kept(head)
