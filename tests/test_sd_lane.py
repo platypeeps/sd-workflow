@@ -3268,6 +3268,23 @@ class TrainLanding(Trees):
         # Each member ends at the commit its landing reconcile named, with no second prepare (sd:10105).
         self.assertEqual([entries[index]["merge_commit"] for index in (1, 2)], ["merged-2", "merged-3"])
 
+    def test_a_refresh_waiting_during_a_train_prepares_no_further_member(self) -> None:
+        """sd:13983: a train prepared every member while a refresh waited, so the refresh waited a whole queue."""
+        self.root.mkdir(parents=True, exist_ok=True)
+        refresh = open(self.root / "refresh.lock", "a", encoding="utf-8")
+        self.addCleanup(refresh.close)
+        self.on_join[2] = lambda: fcntl.flock(refresh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        self.queue_three()
+        answer = sd_lane.run_lane(self.repo, self.environ, self.ship, self.gate)
+        prepared = [int(argv[argv.index("--item") + 1]) for argv in self.calls if argv[2] == "prepare"]
+        self.assertNotIn(3, prepared, "a member was prepared while a refresh waited")
+        self.assertNotIn(3, [item for item, _ in self.joins])
+        self.assertEqual(len(self.landed), 1, "the members joined before the refresh still land")
+        third = self.entries()[2]
+        self.assertEqual(third["status"], "pending")
+        self.assertIn("a refresh waits for the lanes", third["train"]["reason"])
+        self.assertIn("a refresh waits for the lanes", answer["stopped"])
+
     def test_a_member_reconciled_at_the_landing_ends_merged_with_its_branch_gone(self) -> None:
         """sd:10105: a member's reconcile answered merged at the train's landing, and its next claim still
         needed a checkout: with its branch gone it ended skipped, though the train had delivered it. A
@@ -4494,6 +4511,25 @@ class DepthTwo(Trees):
         self.assert_ended("second", "third")
         self.assertEqual(answer["speculative_gate"], "cancelled")
         self.assertIn("budget", answer["stopped"])
+        self.assertEqual([entry["status"] for entry in self.entries()], ["merged", "pending", "pending"])
+
+    def test_a_refresh_waiting_after_an_entry_waits_for_no_next_gate(self) -> None:
+        """sd:13983: the runner waited out the next entry's gate before it saw the refresh, so the refresh waited."""
+        self.queue_all(3)
+        self.root.mkdir(parents=True, exist_ok=True)
+        refresh = open(self.root / "refresh.lock", "a", encoding="utf-8")
+        self.addCleanup(refresh.close)
+
+        def ship(argv: list[str], log: pathlib.Path) -> dict:
+            self.wait_for_gates("second", "third")
+            if argv[2] == "merge":  # the drain holds it, then waits for runner locks
+                fcntl.flock(refresh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return self.ship(argv, log)
+        started = time.monotonic()
+        answer = sd_lane.run_lane(self.repo, self.environ, ship, self.endless, deadline=sd_lane.clock() + 600)
+        self.assertLess(time.monotonic() - started, 30, "the run waited on a gate while a refresh waited")
+        self.assert_ended("second", "third")
+        self.assertIn("a refresh waits for the lanes", answer["stopped"])
         self.assertEqual([entry["status"] for entry in self.entries()], ["merged", "pending", "pending"])
 
     def test_a_sigterm_mid_prepare_ends_both_gates_first(self) -> None:
