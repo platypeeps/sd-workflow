@@ -21,6 +21,7 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 import unittest
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler
@@ -455,6 +456,47 @@ def shim_answer(double: ShipDouble, shim: pathlib.Path, argv, kwargs: dict) -> s
     return subprocess.CompletedProcess(list(argv), code, output, errors)
 
 
+_IN_PROCESS_REVIEW = None
+
+
+def review_answer(root: pathlib.Path, argv, kwargs: dict) -> subprocess.CompletedProcess | None:
+    """What the `sd-review` child of a prepare prints for `argv`, run in this process; None where the child must run.
+
+    Each prepare started `bin/sd-review` twice, `--explain` then the pass,
+    about 0.7 s a child and over a third of this module (pack sd:14249).
+    This calls its `main` with the child's cwd and environment, and returns
+    its stdout, stderr and exit status as `review_process` does. Only argv
+    `[sys.executable, bin/sd-review, ...]` with the `timeout` keyword alone
+    is taken: a test that calls `review_process` with another command, as
+    the watchdog and group tests do, still gets the child. A grandchild's own
+    stderr reaches this process's stderr, not the captured text.
+    """
+    global _IN_PROCESS_REVIEW
+    if (not isinstance(argv, (list, tuple)) or len(argv) < 2 or set(kwargs) - {"timeout"}
+            or [str(word) for word in argv[:2]] != [sys.executable, str(ROOT / "bin/sd-review")]):
+        return None
+    if _IN_PROCESS_REVIEW is None:
+        _IN_PROCESS_REVIEW = sd_review_module()
+    output, errors, code = io.StringIO(), io.StringIO(), 0
+    here = os.getcwd()
+    try:
+        os.chdir(root)
+        with contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors):
+            try:
+                code = _IN_PROCESS_REVIEW.main([str(word) for word in argv[2:]])
+            except SystemExit as ended:
+                # As the interpreter ends: None is 0, an int its own code, anything else printed and 1.
+                code = 0 if ended.code is None else ended.code if isinstance(ended.code, int) else 1
+                if not isinstance(ended.code, (int, type(None))):
+                    print(ended.code, file=sys.stderr)
+            except Exception:  # an uncaught exception: a traceback on stderr and exit 1, as the child
+                traceback.print_exc()
+                code = 1
+    finally:
+        os.chdir(here)
+    return subprocess.CompletedProcess(list(argv), code, output.getvalue(), errors.getvalue())
+
+
 REMOTE_URL = "https://github.com/fixture/repo.git"
 _TEMPLATE: pathlib.Path | None = None
 
@@ -624,6 +666,15 @@ roles:
         door = patch.object(subprocess, "run", run)
         door.start()
         self.addCleanup(door.stop)
+        # And each prepare's `sd-review` runs in this process, not as a child (pack sd:14249).
+        real_review = self.real_review = ship.review_process
+
+        def review(root, argv, **kwargs):
+            answered = review_answer(root, argv, kwargs)
+            return answered if answered is not None else real_review(root, argv, **kwargs)
+        in_process = patch_family(ship, "review_process", review)
+        in_process.start()
+        self.addCleanup(in_process.stop)
 
     def args(self, command="prepare", *extra):
         return ship.parser().parse_args([command, "--item", str(self.item), "--json", *extra])
@@ -709,6 +760,45 @@ roles:
         self.assertIsNone(shim_answer(self.double, shim, argv, kwargs))
         written = subprocess.run(argv, cwd=self.root, text=True, capture_output=True, timeout=60)
         self.assertEqual(json.loads(written.stdout)["full_name"], self.remote.slug)
+
+    def test_the_in_process_review_prints_what_the_review_child_prints(self):
+        """pack sd:14249. `review_answer` stands in for the `sd-review` child: the same code, stdout and stderr."""
+        review = [sys.executable, str(ROOT / "bin/sd-review")]
+        planned = sd_ship_review.sd_review_request.review_argv(ROOT / "bin", self.database, SimpleNamespace(), None)
+        calls = [[*planned, "--explain"],  # the plan each prepare asks for first
+                 [*review, "--scope", "brnach", "--json"],  # argparse refuses: exit 2
+                 [*review, "--scope", "branch", "--timeout", "0", "--json"],  # sd-review's own usage error
+                 [*review, "--scope", "branch", "--json", "--database", str(self.database), "--explain",
+                  "--expected-timing", "0" * 64]]  # the pass's timing flag beside --explain
+        here = os.getcwd()
+        for argv in calls:
+            with self.subTest(argv=argv[2:]):
+                child = self.real_review(self.root, argv, timeout=CLI_TIMEOUT)
+                answered = review_answer(self.root, argv, {"timeout": CLI_TIMEOUT})
+                self.assertIsNotNone(answered)
+                # Under the gate the child's interpreter loads the coverage sitecustomize, which may warn.
+                errors = "".join(line for line in child.stderr.splitlines(keepends=True)
+                                 if not line.startswith("sitecustomize: coverage.py"))
+                self.assertEqual((answered.returncode, answered.stdout, answered.stderr),
+                                 (child.returncode, child.stdout, errors))
+        self.assertEqual(os.getcwd(), here, "the cwd is put back")
+
+    def test_another_command_or_a_keyword_runs_the_review_child(self):
+        """pack sd:14249. The door takes only `bin/sd-review` under this interpreter with `timeout`; else a child."""
+        review = [sys.executable, str(ROOT / "bin/sd-review"), "--scope", "brnach"]
+        self.assertIsNotNone(review_answer(self.root, review, {"timeout": 5}))
+        for argv, kwargs in (([sys.executable, "-c", "pass"], {"timeout": 5}),
+                             (["python3", *review[1:]], {"timeout": 5}),
+                             ([sys.executable, str(self.root / "sd-review"), *review[2:]], {"timeout": 5}),
+                             (review, {"timeout": 5, "env": {}}), (review[0], {"timeout": 5})):
+            with self.subTest(argv=argv, kwargs=kwargs):
+                self.assertIsNone(review_answer(self.root, argv, kwargs))
+        here = os.getcwd()
+        with patch.object(importlib.import_module("sd_lib"), "repo_root", side_effect=RuntimeError("boom")):
+            crashed = review_answer(self.root, [*review[:2], "--scope", "branch", "--json"], {"timeout": 5})
+        self.assertEqual((crashed.returncode, crashed.stdout), (1, ""))
+        self.assertIn("RuntimeError: boom", crashed.stderr)
+        self.assertEqual(os.getcwd(), here, "a crash puts the cwd back")
 
 
     # -- criterion 21: a ship leaves `docs/work/archive/` untouched ---------
