@@ -1953,11 +1953,11 @@ class Writes(Case):
                                  "dashboard/sd_dashboard/health_screen.py, which that branch changes; it joins "
                                  "the next bundle after that merges (sd:11408)"], "one note, not one a tick")
 
-    def lane_pending(self, count, repository="example/repo", status="pending"):
+    def lane_pending(self, count, repository="example/repo", status="pending", **fields):
         """`count` lane entries of `repository`, each `status`, none delivering a queued item."""
         for number in range(count):
             body = {"id": f"crowd-{status}-{number}", "item": 90000 + number, "closes": [], "status": status,
-                    "repository": repository}
+                    "repository": repository, **fields}
             self.db.execute("INSERT INTO state(kind, key, timestamp, body) VALUES ('checkpoint', ?, ?, ?)",
                             (f"lane:v1:{repository}:crowd-{status}-{number}", build.clock(), json.dumps(body)))
 
@@ -1984,6 +1984,17 @@ class Writes(Case):
         with patch_family(build, "changed_paths", return_value=set()):
             self.assertEqual(build.lane_holds(self.db, [urgent]), {}, "an urgent item never waits (sd:9700)")
             self.assertEqual(build.lane_holds(self.db, [{**row, "repo": B}]), {}, "B's remote names no lane")
+
+    def test_breaker_held_entries_do_not_crowd_the_lane(self):
+        """Lane review of pack sd:13602: an entry the circuit breaker holds stays pending until the lead releases
+        it, so the runner never drains it; counted toward the cap, seven of them held every fresh build of the
+        repository, the split's too. They count for nothing; an operator's holds still count."""
+        upsert_repo(self.db, A, remote="git@github.com:Example/Repo.git", managed=1)
+        breaker = {"round": 6, "held": "held by the lane circuit breaker at round 6"}
+        self.lane_pending(build.LANE_PENDING_CAP + 1, held=True, breaker=breaker)
+        self.assertEqual(build.crowded_lane(self.db, A), "")
+        self.lane_pending(build.LANE_PENDING_CAP + 1, held=True)  # the same keys, now the operator's holds
+        self.assertIn("more than 6 pending", build.crowded_lane(self.db, A))
 
     def test_the_lane_cap_finds_a_home_repository_by_its_absolute_path(self):
         """Review of sd:13237: the repo row is stored by its `~/` key, so a raw `path = ?` probe with the

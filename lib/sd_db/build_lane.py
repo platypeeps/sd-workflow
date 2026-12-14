@@ -399,7 +399,8 @@ def crowded_lane(connection, repo: str) -> str:
             entry = json.loads(body)
         except (TypeError, ValueError):
             continue
-        pending += isinstance(entry, dict) and entry.get("status") == "pending"
+        # One the circuit breaker holds runs only once released: the runner never drains it (pack sd:13602).
+        pending += isinstance(entry, dict) and entry.get("status") == "pending" and not reads.breaker_hold(entry)
     if pending <= LANE_PENDING_CAP:
         return ""
     return (f"Build waits: the lane of {repository} has more than {LANE_PENDING_CAP} pending entries; it starts "
