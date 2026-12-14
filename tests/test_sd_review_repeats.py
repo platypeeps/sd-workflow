@@ -1107,7 +1107,7 @@ class PriorVerdictTests(unittest.TestCase):
         Every such reader takes the raised repro and this head's evidence together."""
         raised, cited = "python3 t.py --empty: IndexError", REPRO
         [row] = sd_review.carried([dict(PRIOR[0], evidence=raised)], [answer("one", verdicts=[verdict("open", cited)])], ())
-        self.assertEqual((row["evidence"], row["raised_evidence"]), (cited, raised))
+        self.assertEqual((row["evidence"], row["raised_evidence"]), (cited, [raised, cited]))
         body = json.loads(adjudicated(("src.py", "Empty input crashes", "rebutted"), line=10))
         body["proposal"]["findings"][0]["raw_finding"]["evidence"] = cited
         ruling, lead = json.loads(json.dumps(body)), json.loads(json.dumps(body))
@@ -1120,8 +1120,8 @@ class PriorVerdictTests(unittest.TestCase):
                 with self.subTest(label=label, said=said):
                     kept = sd_review.carried([row], [answer("one", verdicts=verdicts)], rebutted)
                     self.assertEqual([one["prior_blocker"] for one in kept], ["B1"])
-        self.assertEqual(sd_review.judged_evidence(row), f"{raised}\n{cited}")
-        self.assertEqual(sd_review.judged_evidence(PRIOR[0]), REPRO)
+        self.assertEqual(sd_review.repros(row), [raised, cited])
+        self.assertEqual(sd_review.repros(PRIOR[0]), [REPRO])
         whole = dict(body["proposal"]["findings"][0], ruled=True, raw_finding=row)
         both = listed(json.dumps({**body, "proposal": {**body["proposal"], "findings": [whole]}}))
         self.assertEqual(sd_review.carried([row], [answer("one", verdicts=[verdict("open", "")])], both), [],
@@ -1144,9 +1144,96 @@ class PriorVerdictTests(unittest.TestCase):
         first = sd_review.carried(PRIOR, [answer("one", verdicts=[verdict("open", "round two: still 2")])], ())
         second = sd_review.carried(first, [answer("one", verdicts=[verdict("open", "round three: still 2")])], ())
         self.assertEqual([(row["evidence"], row.get("raised_evidence")) for row in (*first, *second)],
-                         [("round two: still 2", REPRO), ("round three: still 2", REPRO)])
+                         [("round two: still 2", [REPRO, "round two: still 2"]),
+                          ("round three: still 2", [REPRO, "round two: still 2", "round three: still 2"])])
         [silent] = sd_review.carried(second, [answer("one", status=sd_review.UNAVAILABLE)], ())
-        self.assertEqual((silent["evidence"], silent["raised_evidence"]), ("round three: still 2", REPRO))
+        self.assertEqual((silent["evidence"], silent["raised_evidence"]), ("round three: still 2", second[0]["raised_evidence"]))
+
+    def test_a_second_reopen_keeps_each_repro_no_ruling_judged(self) -> None:
+        """Lane round of build/sd-3839 (bin/sd-review:2244): B1 raised with `empty fails`, a ruling rejecting
+        that repro, then three opens: `null fails`, `empty fails`, none. The second reopen kept the raised
+        repro and this head's alone, so `null fails` dropped, the two left collapsed into the ruled one, and
+        the ruling cleared B1. A blocker stays open while any repro it carried is unjudged."""
+        body = json.loads(adjudicated(("src.py", "Empty input crashes", "rebutted"), line=10))
+        body["proposal"]["findings"][0].update(ruled=True)
+        body["proposal"]["findings"][0]["raw_finding"]["evidence"] = "empty fails"
+        ruled, prior = listed(json.dumps(body)), [dict(PRIOR[0], evidence="empty fails")]
+        for given in ("null fails", "empty fails", ""):
+            prior = sd_review.carried(prior, [answer("one", verdicts=[verdict("open", given)])], ruled)
+            self.assertEqual([one["prior_blocker"] for one in prior], ["B1"], f"cleared after the open {given!r}")
+        self.assertEqual(prior[0]["raised_evidence"], ["empty fails", "null fails"])
+        whole = dict(body["proposal"]["findings"][0], raw_finding=dict(prior[0], disposition="blocking"))
+        both = listed(json.dumps({**body, "proposal": {**body["proposal"], "findings": [whole]}}))
+        self.assertEqual(sd_review.carried(prior, [answer("one", verdicts=[verdict("open", "")])], both), [],
+                         "a ruling that judged every repro it carried holds it")
+
+    def test_a_citation_of_any_repro_a_ruling_judged_holds(self) -> None:
+        """Lane round of build/sd-3839 (bin/sd-review:2134): a ruling round records a carried blocker's
+        repros and this head's evidence, and the hold took that whole text as the one judged repro, so a
+        reader citing either one alone, or both cut as a finding's, blocked on a ruling the build had cleared
+        and enqueued. A citation of any judged repro holds; a fresh one never does."""
+        first, now = "python3 t.py: 2", "at this head: still 2"
+        long = ("A" * 600, "B" * 600)
+        for label, row in (("a list", dict(PRIOR[0], evidence=now, raised_evidence=[first, now])),
+                           ("text from an older carry", dict(PRIOR[0], evidence=now, raised_evidence=first)),
+                           ("long repros", dict(PRIOR[0], evidence=long[1], raised_evidence=list(long)))):
+            body = json.loads(adjudicated(("src.py", "Empty input crashes", "rebutted"), line=10))
+            body["proposal"]["findings"][0].update(ruled=True, raw_finding=row)
+            ruled = listed(json.dumps(body))
+            each = sd_review.repros(row)
+            for cited in (*each, "\n".join(each)):
+                with self.subTest(label=label, cited=cited[:40]):
+                    self.assertEqual(sd_review.carried([row], [answer("one", verdicts=[verdict("open", cited)])], ruled), [])
+                    fresh = dict(row, evidence=sd_review._evidence(cited))  # as `_cited` parses a finding
+                    fresh.pop("raised_evidence")
+                    self.assertEqual([one["disposition"] for one in sd_review.dispose([fresh], "high", ruled)], ["advisory"])
+            if len(cut := sd_review._evidence("\n".join(each))) < len("\n".join(each)):
+                with self.subTest(label=label, cited="a literal cut form"):  # class pass 5: no copy of the text behind it
+                    kept = sd_review.carried([row], [answer("one", verdicts=[verdict("open", cut)])], ruled)
+                    self.assertEqual([one["prior_blocker"] for one in kept], ["B1"])
+            with self.subTest(label=label, cited="fresh"):
+                kept = sd_review.carried([row], [answer("one", verdicts=[verdict("open", "python3 t.py --other: 3")])], ruled)
+                self.assertEqual([one["prior_blocker"] for one in kept], ["B1"])
+                self.assertEqual([one["disposition"] for one in sd_review.dispose(
+                    [dict(PRIOR[0], evidence="python3 t.py --other: 3")], "high", ruled)], ["blocking"])
+
+    def test_a_ruling_of_some_carried_repros_clears_none_of_the_others(self) -> None:
+        """The same class, each hold: a ruling, a lead's rejection and an `sd-ship adjudicate` rebuttal bound to
+        the row each clear a carried blocker only for the repros they judged; a citation of one judged repro
+        holds that one, and the blocker stays while another is unjudged."""
+        first, middle, now = "empty fails", "null fails", "at this head: still 2"
+        row = dict(PRIOR[0], evidence=now, raised_evidence=[first, middle, now])
+        partial = dict(row, raised_evidence=[first, now])
+        def body(raw: dict[str, Any], how: str) -> list[Any]:
+            made = json.loads(adjudicated(("src.py", "Empty input crashes", "rebutted"), line=10))
+            made["proposal"]["findings"][0]["raw_finding"] = raw
+            if how == "ruling":
+                made["proposal"]["findings"][0]["ruled"] = True
+            if how == "lead":
+                made["proposal"]["bindings"]["source"] = "lead-review"
+            return listed(json.dumps(made))
+        for how in ("ruling", "lead"):
+            for said, verdicts in (("silent", ()), ("open, uncited", [verdict("open", "")]),
+                                   ("open, citing a judged repro", [verdict("open", first)])):
+                with self.subTest(how=how, said=said):
+                    kept = sd_review.carried([row], [answer("one", verdicts=verdicts)], body(partial, how))
+                    self.assertEqual([one["prior_blocker"] for one in kept], ["B1"])
+                    self.assertEqual(sd_review.carried([row], [answer("one", verdicts=verdicts)], body(row, how)), [])
+        for cited, kept in ((first, []), (middle, []), (now, []), ("python3 t.py --other: 3", ["B1"])):
+            with self.subTest(how="adjudicate, bound to the row", cited=cited):
+                held = sd_review.carried([row], [answer("one", verdicts=[verdict("open", cited)])], body(row, "adjudicate"))
+                self.assertEqual([one["prior_blocker"] for one in held], kept)
+
+    def test_an_older_carry_reads_on(self) -> None:
+        """Older state: a report from an earlier round of this branch kept the raised repro as text, and one
+        from main keeps no raised repro. Both carry on as a list, every repro kept, none cut again."""
+        cut = sd_review._evidence("x" * 2000)
+        for label, old, kept in (("text", dict(PRIOR[0], evidence="two", raised_evidence=REPRO), [REPRO, "two", "three"]),
+                                 ("none", PRIOR[0], [REPRO, "three"]),
+                                 ("a cut repro", dict(PRIOR[0], evidence=cut), [cut, "three"])):
+            with self.subTest(label):
+                [row] = sd_review.carried([old], [answer("one", verdicts=[verdict("open", "three")])], ())
+                self.assertEqual(row["raised_evidence"], kept)
 
     def test_the_carried_row_keeps_its_place_with_the_open_evidence(self) -> None:
         [row] = verified(answer("one", verdicts=[verdict("open", "python3 t.py: still 2")]))["findings"]
@@ -1877,7 +1964,7 @@ class RebuttalScopeTests(RepeatFixture):
             seen = sd_review.rebutted_findings(self.root, sd_review.resolve_subject(self.root, scope), None,
                                                self.environment())
             return [entry.ruled for entry in seen]
-        self.assertEqual(ruled("branch"), ["the repro"])
+        self.assertEqual(ruled("branch"), [("the repro",)])
         (self.root / "caller.py").write_text("import tool\n", encoding="utf-8")
         self.assertEqual(ruled("worktree"), [None], "an uncommitted caller kept the ruling")
         self.commit("add", "caller.py")

@@ -4018,6 +4018,21 @@ class Supervise(Case):
         self.assertIn("its first 1500 of 2000 characters", long)
         self.assertIn("IndexError", long)
 
+    def test_a_ruling_round_reads_every_repro_a_carried_blocker_carried(self):
+        """Lane round of build/sd-3839: `sd-review` keeps each repro a carried blocker carried as a list. The
+        ruling round showed text alone, so the builder ruled without the repros between, and the ruling
+        recorded none of them. It shows each, once, and records the list."""
+        from sd_db import build_run_review
+        self.press()
+        supervisor = self.supervisor()
+        row = {"path": "far.py", "line": 2, "summary": "a", "evidence": "at this head: still 2",
+               "raised_evidence": ["empty fails", "null fails", "at this head: still 2"]}
+        said = supervisor.numbered([row])
+        for text in ("empty fails", "null fails", "at this head: still 2"):
+            self.assertEqual(said.count(json.dumps(text)), 1, text)
+        self.assertEqual(build_run_review.ruled_evidence(row)["raised_evidence"], row["raised_evidence"])
+        self.assertNotEqual(supervisor.place(row), supervisor.place({**row, "raised_evidence": ["empty fails"]}))
+
     def test_a_rebuttal_records_every_instance_of_the_finding(self):
         """Review of sd:9769: the lane holds a rebuttal back once any file the finding names changes, so the
         rebuttal carries each instance, not the primary path alone."""

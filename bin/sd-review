@@ -924,28 +924,40 @@ def _adjudicated(body: Any) -> tuple[Any, list[tuple[Any, Any, Any, Any, Any, tu
     return (bindings.get("head") if isinstance(bindings, dict) else None), [
         (raw.get("path"), raw.get("summary"), raw.get("line"), row.get("response_disposition"), row.get("reason"),
          tuple(entry.strip() for entry in (raw["instances"] if isinstance(raw.get("instances"), list) else []) if isinstance(entry, str) and entry.strip()),
-         _said(raw) if row.get("ruled") is True else None, _test_text(row.get("test")), _said(raw) if lead else None,
+         judged(raw) if row.get("ruled") is True else None, _test_text(row.get("test")), _said(raw) if lead else None,
          sd_lib.finding_digest(raw))
         for row in rows if isinstance(row, dict) and isinstance(raw := row.get("raw_finding"), dict)
     ] if isinstance(rows, list) else []
 
 
 def _said(raw: dict) -> str:
-    """A recorded finding's evidence as recorded, "" unless text: never folded (sd:10286). A carried row's is
-    `judged_evidence`: the repro it was raised with and this head's, so a ruling judged both or holds neither."""
-    return judged_evidence(raw) or (raw["evidence"] if isinstance(raw.get("evidence"), str) else "")
+    """A recorded finding's evidence as recorded, "" unless text: never folded (sd:10286); a carried row's is each
+    repro it carried (`repros`), then its shown `evidence`, a line run each, so a lead's rejection holds each."""
+    return "\n".join(judged(raw))
 
 
-def judged_evidence(row: Mapping[str, Any]) -> str | None:
-    """What a hold must have judged to clear the prior blocker `row`: its `evidence`, as recorded, and before it
-    the repro it was raised with once a reopen replaced that (`raised`); None with neither. Every reader of a
-    saved blocker's evidence takes this: read alone, `evidence` was the reopen's text, and a ruling or a lead's
-    rejection of that text cleared a blocker raised with a repro neither judged (last round of build/sd-3839)."""
+def repros(row: Mapping[str, Any]) -> list[str]:
+    """Each repro the prior blocker `row` carried, oldest first, once: its `raised_evidence` list (`raised`), else
+    its `evidence` as recorded, after the repro it was raised with when an older carry kept that one apart as
+    text. A hold clears a blocker only once it judged every one (lane round of build/sd-3839): a second reopen
+    kept the raised repro and this head's alone, and a ruling of those cleared a repro between them."""
     first, now = row.get("raised_evidence"), row.get("evidence")
-    now = now if isinstance(now, str) and now.strip() else None
-    if not isinstance(first, str) or not first.strip() or now is not None and first.strip() == now.strip():
-        return now
-    return first if now is None else f"{first}\n{now}"
+    seen: dict[str, str] = {}
+    for text in first if isinstance(first, list) and first else (first, now):
+        if isinstance(text, str) and text.strip():
+            seen.setdefault(text.strip(), text)
+    return list(seen.values())
+
+
+def judged(raw: Mapping[str, Any]) -> tuple[str, ...]:
+    """What a ruling or a lead's rejection of the recorded finding `raw` judged: each of its `repros`, its shown
+    `evidence`, and all of them as one text, whole and cut as a finding's (`_evidence`). A citation of any holds
+    (lane round of build/sd-3839: one repro of a ruled carried blocker read as fresh evidence)."""
+    shown = raw.get("evidence") if isinstance(raw.get("evidence"), str) and raw["evidence"].strip() else None
+    each = repros(raw)
+    whole = "\n".join(each)
+    return tuple(dict.fromkeys(text for text in (*each, shown, whole if len(each) > 1 else None,
+                                                 _evidence(whole) if len(each) > 1 else None) if text))
 
 
 def _test_text(test: Any) -> str:
@@ -974,7 +986,7 @@ class Rebuttal(NamedTuple):
     text: str
     reason: str
     instances: tuple[str, ...] = ()  # each `path:line` it answered; a change to any one's file lapses it (sd:9769)
-    ruled: str | None = None  # the evidence a build's ruling judged: a repeat citing it, or none, holds (sd:10286)
+    ruled: tuple[str, ...] | None = None  # each evidence a build's ruling judged (`judged`): a repeat citing one, or none, holds (sd:10286)
     test: str = ""  # the test `sd-ship adjudicate` ran passing (sd:10893): it holds a cited repeat too (sd:10918)
     lead: str | None = None  # the evidence a lead's review cited: a repeat citing it holds (sd:10926)
     digest: str = ""  # `sd_lib.finding_digest` of the finding it answered: that prior blocker it holds, reopened or not (sd:11188)
@@ -2092,10 +2104,13 @@ def lead_holds(lead: Rebuttal, record: Rebuttal | None, row: Mapping[str, Any], 
     (`_evidence`), its lines one run, in order, of the stored ones (ponytail: a run inside one repro holds; `shared`'s cut none)."""
     def _run(text: str | None) -> list[str]:
         return [line.strip() for line in (text or "").splitlines() if line.strip()]
-    saved = judged_evidence(row) if verdict else None
-    forms, seen = (saved,) if cited is None else (cited, _evidence(cited)) if verdict else (cited,), _run(lead.lead)
-    return getattr(record, "listed", False) if forms == (None,) else lead.listed and any(
-        said and any(seen[at:at + len(said)] == said for at in range(len(seen) - len(said) + 1)) for said in map(_run, forms))
+    def _in(said: list[str]) -> bool:
+        return bool(said) and any(seen[at:at + len(said)] == said for at in range(len(seen) - len(said) + 1))
+    seen = _run(lead.lead)
+    if cited is None:  # uncited, a prior blocker holds only when the lead rejected each repro it carried (build/sd-3839)
+        saved = repros(row) if verdict else []
+        return lead.listed and all(_in(_run(text)) for text in saved) if saved else getattr(record, "listed", False)
+    return lead.listed and any(_in(_run(text)) for text in ((cited, _evidence(cited)) if verdict else (cited,)))
 
 
 def is_rebutted(rebutted: Sequence[Rebuttal], row: Mapping[str, Any], cited: str | None = None,
@@ -2122,16 +2137,17 @@ def is_rebutted(rebutted: Sequence[Rebuttal], row: Mapping[str, Any], cited: str
     if ruled is None:  # a rebuttal whose test passed holds a cited repeat in its words (sd:10918)
         tested = record is worded and bool(getattr(record, "test", "")) and not verdict
         return (cited is None or tested) and getattr(record, "listed", False)
-    def _judged(old: Mapping[str, Any]) -> bool:
-        kept = judged_evidence(old)
-        return kept == ruled if kept is not None else summary_key(old.get("summary")) == summary_key(row.get("summary"))
+    def _judged(old: Mapping[str, Any]) -> bool:  # each repro it carried, or its words with none (build/sd-3839)
+        kept = repros(old)
+        return all(text in ruled for text in kept) if kept else summary_key(old.get("summary")) == summary_key(row.get("summary"))
     def _places(one: Mapping[str, Any]) -> list[tuple[str, Any]]:  # its own place, then each `path:line` instance
         named = filter(None, map(instance_place, one["instances"] if isinstance(one.get("instances"), list) else ()))
         return [(_place(path), line) for path, line in [(one.get("path"), one.get("line")), *named]]
     def _beside(old: Mapping[str, Any]) -> bool:
         return any(path == there and (type(mine) is not int or type(theirs) is not int or abs(mine - theirs) <= SHIFT_LINES)
                    for path, mine in _places(old) for there, theirs in _places(row))
-    return cited == ruled if cited is not None else all(
+    # an `open`'s text cut as a finding's is (`_evidence`): a literal cut form is no copy of the text behind it
+    return (_evidence(cited) if verdict else cited) in ruled if cited is not None else all(
         _judged(old) for old in saved if old.get("disposition") == "blocking" and _beside(old))
 
 
@@ -2207,9 +2223,12 @@ def carried(prior: Sequence[Mapping[str, Any]], outcomes: Sequence[Outcome], reb
         return [given for given in row.verdicts if (key := given["id"].strip().upper()) == name or key not in names and given["verdict"] == "open"]
     def _rebuts(old: Mapping[str, Any], opened: Sequence[Any]) -> bool:  # the saved evidence, and each `open` one as a citation
         raw = [text for text in opened if isinstance(text, str) and text.strip()]
-        cites, judged = [None, *map(str.strip, raw)], list(map(str.rstrip, (judged_evidence(old) or "").rstrip().lstrip("\n").splitlines()))
-        # anything but what it answered, line for line in order, indent kept: a shorter, reordered or dedented repro is fresh (build/sd-2446 r5, lead r8, r9)
-        fresh = [text for text in raw if list(map(str.rstrip, text.rstrip().lstrip("\n").splitlines())) != judged]
+        def _lines(text: str) -> list[str]:
+            return list(map(str.rstrip, text.rstrip().lstrip("\n").splitlines()))
+        cites, known = [None, *map(str.strip, raw)], [_lines(text) for text in judged(old) if not CUT_EVIDENCE.search(text)]
+        # anything but what it answered, line for line in order, indent kept: a shorter, reordered or dedented repro is fresh (build/sd-2446 r5, lead r8, r9);
+        # any one repro it carried is not (lane round of build/sd-3839), and a literal cut form is (class pass 5)
+        fresh = [text for text in raw if _lines(text) not in known]
         # a lead rebuttal whose tree changed has lost its authority (lead == ""): no shortcut for it
         if (mine := sd_lib.finding_digest({k: v for k, v in old.items() if k != "prior_review"})) and not fresh and any(
                 record.listed and record.digest == mine and record.lead != "" and recorded_at(rebutted, record.path, record.summary, record.line, list(record.instances)) is record for record in rebutted):
@@ -2222,19 +2241,20 @@ def carried(prior: Sequence[Mapping[str, Any]], outcomes: Sequence[Outcome], reb
         if _rebuts(old, opened) or answered and not opened and all(_said(row, name) and all(
                 given["verdict"] == "fixed" and given["evidence"].strip() for given in _said(row, name)) for row in answered):
             continue
-        kept.append(dict(old, disposition="blocking", prior_blocker=name, **raised(old),
+        kept.append(dict(old, disposition="blocking", prior_blocker=name, **raised(old, opened),
                          evidence="\n".join(shared(carried_evidence(old, opened), EVIDENCE_CHARS))))
     return kept
 
 
-def raised(old: Mapping[str, Any]) -> dict[str, str]:
-    """The repro a carried blocker was raised with, kept apart from this head's evidence, every round: with each
-    reopen's evidence alone on the row, the next readers lost it and could answer `fixed` on a restatement
-    while it still failed (review of build/sd-3839). None for a blocker raised with no evidence."""
-    for text in (old.get("raised_evidence"), old.get("evidence")):
-        if isinstance(text, str) and text.strip():
-            return {"raised_evidence": text.strip()[:EVIDENCE_CHARS]}
-    return {}
+def raised(old: Mapping[str, Any], opened: Sequence[Any] = ()) -> dict[str, list[str]]:
+    """`raised_evidence`: every repro a carried blocker carried, oldest first, each once, this head's `open`
+    evidence last, kept apart from the evidence it shows, every round. With the raised repro and this head's
+    alone, a second reopen dropped the repro between them, and a ruling of the other two cleared it (lane
+    round of build/sd-3839). A new one is cut as a finding's (`_evidence`), a kept one never again. None for a
+    blocker that never carried evidence."""
+    each = list(dict.fromkeys([*(text.strip() for text in repros(old)),
+                               *(_evidence(text) for text in opened if isinstance(text, str) and text.strip())]))
+    return {"raised_evidence": each} if each else {}
 
 
 def carried_evidence(old: Mapping[str, Any], opened: Sequence[Any]) -> list[str]:
@@ -2630,8 +2650,8 @@ def prepared_prompt(root: pathlib.Path, subject: Subject, args: argparse.Namespa
                    "against the fix and current code, including code outside changed hunks, and answer each by its id in "
                    "verdicts: fixed only when the defect is gone at every listed instance, with evidence naming the code "
                    "that now prevents it (path:line); open otherwise. An unrelated clean diff fixes nothing; a blocker you "
-                   "do not answer stays blocking; a row with no id needs no verdict. A row's raised_evidence is the repro it "
-                   "was raised with: fixed needs that repro gone too. A path in a row's deleted_since_review was deleted after that review: "
+                   "do not answer stays blocking; a row with no id needs no verdict. A row's raised_evidence lists each repro it "
+                   "carried: fixed needs every one gone. A path in a row's deleted_since_review was deleted after that review: "
                    "code now at that path is new, not that blocker's, whose file counts as absent. A blocker whose file is absent is fixed only when "
                    "evidence names where its code went or shows the defect removed with it. Report new defects in findings. Prior findings:\n" + evidence)
         required = len(prompt.encode())

@@ -67,11 +67,12 @@ from .writes import add_note, create_item, record_state
 
 
 def ruled_evidence(row: dict) -> dict:
-    """The evidence a ruling on `row` judged, for its rebuttal: `evidence`, and the repro a carried blocker was
-    raised with, which a reopen keeps apart (`raised_evidence`). With `evidence` alone the ruling judged less
-    than the row holds, so the lane held nothing back and the run enqueued what the lane blocks."""
+    """The evidence a ruling on `row` judged, for its rebuttal: `evidence`, and each repro a carried blocker
+    carried, which a reopen keeps apart (`raised_evidence`, a list; text from an older carry). With `evidence`
+    alone the ruling judged less than the row holds, so the lane held nothing back and the run enqueued what
+    the lane blocks."""
     first = row.get("raised_evidence")
-    return {"evidence": row.get("evidence"), **({"raised_evidence": first} if isinstance(first, str) else {})}
+    return {"evidence": row.get("evidence"), **({"raised_evidence": first} if isinstance(first, (str, list)) else {})}
 
 
 class ReviewSteps:
@@ -675,8 +676,12 @@ class ReviewSteps:
                     return ""
                 cut = f", its first {EVIDENCE_MAX} of {len(text)} characters" if len(text) > EVIDENCE_MAX else ""
                 return f" ({what}, a JSON string{cut}: {json.dumps(text[:EVIDENCE_MAX], ensure_ascii=False)})"
+            # Each repro it carried, as `sd-review` keeps them (a list; text from an older carry): the ruling
+            # judges every one, and the lane holds a cited repeat of any (lane round of build/sd-3839).
             now, first = row.get("evidence"), row.get("raised_evidence")
-            return shown(now, "evidence") + ("" if first == now else shown(first, "the repro it was raised with"))
+            carried = [text for text in (first if isinstance(first, list) else [first])
+                       if isinstance(text, str) and not (isinstance(now, str) and text.strip() == now.strip())]
+            return shown(now, "evidence") + "".join(shown(text, "a repro it carried") for text in dict.fromkeys(carried))
         return "\n".join(f"{at}. {self.summary([row], None)[2:]}{evidence(row)}" for at, row in enumerate(blockers, 1))
 
     def read_rulings(self, count: int, capped: bool = False) -> tuple[dict[int, tuple[str, str]], str]:
