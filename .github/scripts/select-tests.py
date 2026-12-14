@@ -60,7 +60,9 @@ may load, so every form counts: `import a.b`, `import a as b`, a parenthesized o
 backslash-continued list, and an import inside a function or a `try`
 (sd:11313 review: a regex read only the first line of `from . import
 (...)`). `importlib.import_module` and `__import__` on a string count as
-imports; one ending in a value counts every module under its literal part.
+imports; one ending in a value counts every module under its literal part,
+but only to join a selection a named import or a test's name made: it
+names no one module, so a file only it reaches selects the full suite.
 A line in a string that reads like an import of the changed stem counts
 too: it is how a module holding a child script reaches its imports, which
 `ast` cannot see. Comments and aliases in code name nothing. A Python
@@ -510,8 +512,13 @@ class Sources:
         pattern = imports_pattern(stem)
         return {path for path, text in self.texts.items() if pattern.search(text)}
 
-    def importers(self, rel: str) -> set[str]:
-        """Paths of Python modules in `IMPORTING_TREES` importing `rel`, transitively."""
+    def importers(self, rel: str, wildcards: bool = True) -> set[str]:
+        """Paths of Python modules in `IMPORTING_TREES` importing `rel`, transitively.
+
+        With `wildcards` false, an import whose name ends in a value
+        (`import_module(f"sd_db.{name}")`) is no edge: it reaches every
+        file under its literal part, so it names none of them.
+        """
 
         if self.unreadable is not None:
             raise self.unreadable
@@ -528,7 +535,7 @@ class Sources:
                 raise Unreadable(f"{path} reads like an import of {stem} that is not Python "
                                  "the selector can parse")
             matching = [(path, stops) for prefix, path, stops in self.prefixes
-                        if target.startswith(prefix)]
+                        if wildcards and target.startswith(prefix)]
             stop = (self.cycle_breakers.get(target, set())
                     | {path for path, stops in matching if stops})
             # A line in Python that `ast` read as a cycle breaker stays one;
@@ -701,23 +708,37 @@ def modules_for(root: pathlib.Path, rel: str, modules: dict[str, str],
         found = sources.importers(rel)
         for core in sorted(found & CORE_LIBRARY):
             raise FullRun(f"{core} imports {rel}, so the full suite answers for it")
+        named = sources.importers(rel, wildcards=False)
         names = sources.names(rel)
-        for importer in found:
+        for importer in named:
             names |= sources.names(importer)
         reached |= found
+    specific = own | naming(names, modules, tokens)
+    # A runner, and a source an open-ended import reaches, join a selection
+    # and never make one: a new, deleted or unmapped file only they reach
+    # keeps the full-suite fallback (lane review rounds 4 and 5 of
+    # build/sd-13588-speed).
+    if not specific:
+        return specific
+    joined: set[str] = set()
+    for importer in reached - {rel}:
+        joined |= sources.names(importer) if sources else set()
+    return (specific | naming(joined, modules, tokens)
+            | script_runners(root, set(filter(is_script, reached)), modules, tokens))
+
+
+def naming(names: set[str], modules: dict[str, str], tokens: dict[str, frozenset[str]]) -> set[str]:
+    """The test modules writing one of `names` as a whole token."""
+
+    if not names:
+        return set()
     simple = {name for name in names if TOKEN_RUN.fullmatch(name)}
     rest = sorted(names - simple, key=len, reverse=True)
     pattern = (re.compile(r"(?<![\w-])(?:" + "|".join(map(re.escape, rest)) + r")(?![\w-])")
                if rest else None)
-    specific = own | {module for module, text in modules.items()
-                      if not simple.isdisjoint(tokens[module])
-                      or (pattern is not None and pattern.search(text))}
-    # A runner joins a selection and never makes one: a new, deleted or
-    # unmapped command no test names keeps the full-suite fallback
-    # (lane review round 4 of build/sd-13588-speed).
-    if not specific:
-        return specific
-    return specific | script_runners(root, set(filter(is_script, reached)), modules, tokens)
+    return {module for module, text in modules.items()
+            if not simple.isdisjoint(tokens[module])
+            or (pattern is not None and pattern.search(text))}
 
 
 def test_importers(modules: dict[str, str], chosen: set[str]) -> set[str]:

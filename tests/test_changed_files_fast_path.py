@@ -474,9 +474,9 @@ class TheLibrarySelection(TreeCase):
         "literal": 'import importlib\nVOTES = importlib.import_module("sd_db.votes")\n',
         "bare": 'from importlib import import_module\nVOTES = import_module("sd_db.votes")\n',
         "dunder": 'VOTES = __import__("sd_db.votes")\n',
-        "open end": ('import importlib\n\ndef load(name):\n'
-                     '    return importlib.import_module(f"sd_db.{name}")\n'),
     }
+    # An open end names no module: its tests join a named selection
+    # (test_an_unnamed_load_joins_a_named_selection) and make none.
 
     def test_a_module_named_in_a_string_is_an_import(self) -> None:
         """`dashboard/sd_dashboard/places.py` loads `sd_db.votes` through
@@ -493,6 +493,56 @@ class TheLibrarySelection(TreeCase):
         (self.root / "tests/test_removal.py").write_text("from sd_db import removal\n" + FIXTURE_TEST)
 
         self.assertIn("tests.test_removal", self.select("lib/sd_db/votes.py") or [])
+
+    #: Each way a source here may load a library module without naming it,
+    #: with the module a test names it by (lane review round 5 of
+    #: build/sd-13588-speed: `bin/sd-status:1273` loads `f"{...}.{name}"`).
+    UNNAMED_LOADS = {
+        "open end": ("dashboard/places.py",
+                     'import importlib\n\ndef load(name):\n    return importlib.import_module(f"sd_db.{name}")\n'),
+        "dunder open end": ("dashboard/dunder.py",
+                            'def load(name):\n    return __import__(f"sd_db.{name}")\n'),
+        "package-relative open end": ("lib/sd_db/removal.py",
+                                      'import importlib\nLOAD = lambda name: '
+                                      'importlib.import_module(f"{__package__}.{name}")\n'),
+        "star": ("dashboard/star.py", "from sd_db.leaf import *\n"),
+        "getattr on the package": ("dashboard/attr.py",
+                                   "import sd_db.leaf\n\ndef load(name):\n    return getattr(sd_db, name)\n"),
+        "runpy by path": ("dashboard/runs.py",
+                          'import runpy\n\ndef load(name):\n    return runpy.run_path("lib/sd_db/" + name)\n'),
+        "SourceFileLoader by path": ("dashboard/loads.py",
+                                     "from importlib.machinery import SourceFileLoader\n\ndef load(path):\n"
+                                     '    return SourceFileLoader("x", path).load_module()\n'),
+    }
+
+    def test_an_unmapped_library_file_selects_the_full_run_past_unnamed_loads(self) -> None:
+        """A load that names no module reaches every library file, so it
+        is no test of any one: a new or deleted file no named import or
+        test reaches keeps the full-suite fallback."""
+        for source, text in self.UNNAMED_LOADS.values():
+            (self.root / source).write_text(text)
+            stem = pathlib.PurePosixPath(source).stem
+            (self.root / "tests" / f"test_{stem}.py").write_text(f'MODULE = "{stem}"\n' + FIXTURE_TEST)
+        for path in ("lib/sd_db/fresh.py", "lib/sd_db/gone.py"):
+            if path == "lib/sd_db/fresh.py":
+                (self.root / path).write_text("VALUE = 10\n")
+            with self.subTest(path=path):
+                selection, reason = self.selector.select(self.root, [path])
+                self.assertIsNone(selection, reason)
+                self.assertEqual(reason, f"no test module names {path}")
+
+    def test_an_unnamed_load_joins_a_named_selection(self) -> None:
+        """Once a named import makes the selection, the open-ended loader's
+        tests join it: the loader may still load the changed file."""
+        source, text = self.UNNAMED_LOADS["open end"]
+        (self.root / source).write_text(text)
+        (self.root / "tests/test_places.py").write_text('MODULE = "places"\n' + FIXTURE_TEST)
+        (self.root / "lib/sd_db/fresh.py").write_text("VALUE = 10\n")
+        (self.root / "lib/sd_db/user.py").write_text("from . import leaf\nfrom . import fresh\n")
+
+        selection = self.select("lib/sd_db/fresh.py") or []
+        self.assertIn("tests.test_user", selection)
+        self.assertIn("tests.test_places", selection)
 
     def test_a_comment_or_an_alias_reads_like_no_import(self) -> None:
         """In Python `ast` reads the code: `# from . import sd_beta` and
