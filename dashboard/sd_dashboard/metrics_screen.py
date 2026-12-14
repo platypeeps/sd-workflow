@@ -82,6 +82,8 @@ from sd_db import (
     reporting,
     usage,
 )
+from sd_db.build_run_base import ASK_ASKED, ASK_OPTIONS
+from sd_db.build_run_judge import standing_rulings
 from sd_db.errors import SdDbError
 from sd_db.runner import ALONE
 
@@ -164,7 +166,9 @@ ACCURACY_DAYS = 30
 #: Local weeks of blocker rulings `blocker_rulings` reads, this one included (pack sd:14157).
 RULING_WEEKS = 4
 #: A build run's ruling comment (`build_run_review.rule`): one blocker, its ruling in capitals.
-BUILD_RULING = re.compile(r"\ABuild run \S+ ruling [0-9]+ at [0-9a-f]+: (FIX|REJECT|FILE)\b")
+BUILD_RULING = re.compile(r"\ABuild run (\S+) ruling [0-9]+ at [0-9a-f]+: (FIX|REJECT|FILE|ASK)\b")
+#: A build run's `ask` question (`build_run_review.ruled`), naming its run.
+ASK_QUESTION = re.compile(rf"\ABuild run (\S+) {re.escape(ASK_ASKED)}")
 
 #: The parts that take seconds, which the served dashboard keeps in a `snapshot.Kept` (sd:4955).
 SLOW = ("usage", "numbers")
@@ -1280,15 +1284,19 @@ def operator_attention(connection, *, now: str, zone=None) -> dict:
                         for key, day in sorted(days.items())]}
 
 
-def rulings_in(body: str, asked: str | None = None, *, decision: bool = True) -> Counter:
+def rulings_in(body: str, asked: str | None = None, *, decision: bool = True, ask_count: int = 0) -> Counter:
     """The blocker rulings one note states, by `fix`, `reject` and `file` (pack sd:14157): a build run's ruling is
-    one; another comment none. A decision rules its blockers by the workflow's own grammar
-    (`needs_sweep.blocker_rulings`), with the count of the round-cap question it answers, `asked`; else only
-    the blocker numbers it names."""
+    one, its `ASK` none; another comment none. A decision that picks an option of an `ask` question (`asked`,
+    `ASK_OPTIONS`) rules each of the `ask_count` blockers the run asked about. Another rules its blockers by the
+    workflow's own grammar (`needs_sweep.blocker_rulings`), with the count of the round-cap question it
+    answers; else only the blocker numbers it names."""
     if built := BUILD_RULING.match(body):
-        return Counter([built[1].lower()])
+        return Counter() if built[2] == "ASK" else Counter([built[2].lower()])
     if not decision:
         return Counter()
+    answer = needs_sweep.RULING.match(body)
+    if answer and ASK_QUESTION.match(asked or "") and (option := ASK_OPTIONS.get(body[answer.end():].strip())):
+        return Counter({option: ask_count})
     count = needs_sweep.cap_count(asked or "") if needs_sweep.CAP_QUESTION.match(asked or "") else None
     return Counter(needs_sweep.blocker_rulings(body, count).values())
 
@@ -1311,11 +1319,18 @@ def blocker_rulings(connection, *, now: str, zone=None) -> dict:
     # Of the answers to one question, only the one the workflow applies counts (`needs_sweep.standing_ruling`):
     # the newest, not reversed or withdrawn, and for a round-cap question one that rules every blocker
     # (lead review at 846b30bec).
+    # A ruling that answers no question stands as the builder reads it (`build_run_judge.standing_rulings`):
+    # a reversal or withdrawal on its item takes it back (lead review at 81e9d29d1).
+    kept = {row["id"] for row in standing_rulings(row for row in rows if row["kind"] == "decision")}
     built: dict[int, int] = {}
+    asks: Counter = Counter()  # (item, run) -> the blockers that run asked the operator about
     standing: dict[int, int | None] = {}
     for row in rows:
-        if BUILD_RULING.match(row["body"] or ""):
-            built[row["item"]] = max(built.get(row["item"], 0), row["id"])
+        if mark := BUILD_RULING.match(row["body"] or ""):
+            if mark[2] == "ASK":
+                asks[row["item"], mark[1]] += 1
+            else:
+                built[row["item"]] = max(built.get(row["item"], 0), row["id"])
         elif row["asked"] is not None and (asked := needs_sweep.RULING.match(row["body"] or "")):
             question = int(asked[1])
             if question not in standing:
@@ -1323,12 +1338,14 @@ def blocker_rulings(connection, *, now: str, zone=None) -> dict:
                     connection, {"id": question, "item": row["item"], "body": row["asked"]})
     live = set(standing.values())
     for row in rows:
-        if row["asked"] is not None and row["id"] not in live:
+        if row["kind"] == "decision" and row["id"] not in kept or row["asked"] is not None and row["id"] not in live:
             found: Counter = Counter()
         elif needs_sweep.CAP_QUESTION.match(row["asked"] or "") and built.get(row["item"], 0) > row["id"]:
             found = Counter()
         else:
-            found = rulings_in(row["body"] or "", row["asked"], decision=row["kind"] == "decision")
+            run = ASK_QUESTION.match(row["asked"] or "")
+            found = rulings_in(row["body"] or "", row["asked"], decision=row["kind"] == "decision",
+                               ask_count=asks[row["item"], run[1]] if run else 0)
         if not found or (at := _seconds(row["timestamp"])) is None:
             continue
         day = datetime.fromtimestamp(at, timezone.utc).astimezone(zone).date()

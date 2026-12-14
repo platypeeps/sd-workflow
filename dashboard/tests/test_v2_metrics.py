@@ -651,16 +651,55 @@ class TheBlockerRulings(Fixture):
         (`build_run_review.ruled`); the later `REJECT 2` vanished, as the item had a build ruling: 1 ruling,
         share 0. A build applies only a round-cap answer, so only that decision is its count again."""
         system = self.item("S", repo=self.repo())
-        self.written(system, "2026-09-01T10:00:00+00:00", "comment",
-                     "Build run abc ruling 1 at 0123456789ab: FIX, a failing input. Blocker: work.txt:1 x")
-        asked = self.written(system, "2026-09-01T10:00:01+00:00", "question",
-                             "Build run abc cannot rule on: work.txt:2 y (it changes spend)\n"
-                             "Option: Fix it in this build (Recommended)\nOption: Reject it and deliver")
+        self.asked_round(system)
         self.written(system, "2026-09-01T12:00:00+00:00", "decision",
-                     f"Ruling on note #{asked}: REJECT 2, leave spend unchanged")
+                     f"Ruling on note #{self.ask_note}: Reject it and deliver")
         self.connection.commit()
         found = metrics_screen.blocker_rulings(self.connection, now=NOW, zone=datetime.timezone.utc)
         self.assertEqual((found["rulings"], found["fix"], found["reject"], found["share"]), (2, 1, 1, 0.5))
+
+    def asked_round(self, item, asked=1):
+        """A run's ruling round: FIX 1, then ASK on `asked` more blockers, and its question (`ruled`)."""
+        self.written(item, "2026-09-01T10:00:00+00:00", "comment",
+                     "Build run abc ruling 1 at 0123456789ab: FIX, a failing input. Blocker: work.txt:1 x")
+        for number in range(2, asked + 2):
+            self.written(item, f"2026-09-01T10:00:0{number}+00:00", "comment",
+                         f"Build run abc ruling {number} at 0123456789ab: ASK, it changes spend. Blocker: y")
+        self.ask_note = self.written(item, "2026-09-01T10:00:09+00:00", "question",
+                                     "Build run abc cannot rule on: work.txt:2 y (it changes spend)\n"
+                                     "Option: Fix it in this build (Recommended)\nOption: Reject it and deliver")
+
+    def test_an_ask_questions_options_rule_each_blocker_the_run_asked_about(self):
+        """Lead review at 81e9d29d1, blocker 1: Decide stores an ask question's option verbatim
+        (`decisions.answer`), and neither option names a blocker number, so each counted nothing. Each rules
+        every blocker the run asked about, one `ASK` ruling comment each; the comment itself counts nothing."""
+        for answer, expected in (("Fix it in this build (Recommended)", {"fix": 3}),
+                                 ("Reject it and deliver", {"fix": 1, "reject": 2}),
+                                 ("FIX 2; REJECT 3, spend", {"fix": 2, "reject": 1})):
+            with self.subTest(answer):
+                self.connection.execute("DELETE FROM note WHERE kind IN ('question', 'decision', 'comment')")
+                system = self.item(answer, repo=self.repo())
+                self.asked_round(system, asked=2)
+                self.written(system, "2026-09-01T12:00:00+00:00", "decision", f"Ruling on note #{self.ask_note}: {answer}")
+                self.connection.commit()
+                found = metrics_screen.blocker_rulings(self.connection, now=NOW, zone=datetime.timezone.utc)
+                self.assertEqual({key: found[key] for key in ("fix", "reject", "file") if found[key]}, expected)
+
+    def test_a_reversed_lead_ruling_counts_nothing(self):
+        """Lead review at 81e9d29d1, blocker 2: a lead ruling that answers no question, then `Reversed ruling
+        #N`, then a new ruling: the builder carries out only the last (`build_run_judge.standing_rulings`), and
+        the share read 2 rulings at 0.5. A withdrawal takes one back too; a reversal on another item does not."""
+        system, other = self.item("S", repo=self.repo()), self.item("O", repo=self.repo())
+        first = self.written(system, "2026-09-01T10:00:00+00:00", "decision", "Lead ruling: REJECT 1, not caused here")
+        self.written(system, "2026-09-01T11:00:00+00:00", "decision", f"Reversed ruling #{first}: wrong blocker")
+        self.written(system, "2026-09-01T12:00:00+00:00", "decision", "Lead ruling: FIX 1, a failing input")
+        filed = self.written(system, "2026-09-01T13:00:00+00:00", "decision", "Lead ruling: FILE 2 as sd:9")
+        self.written(system, "2026-09-01T14:00:00+00:00", "decision", f"Withdrawn: ruling #{filed} on note #{filed}")
+        kept = self.written(other, "2026-09-01T10:00:00+00:00", "decision", "Lead ruling: REJECT 3, deliberate")
+        self.written(system, "2026-09-01T15:00:00+00:00", "decision", f"Reversed ruling #{kept}: another item's")
+        self.connection.commit()
+        found = metrics_screen.blocker_rulings(self.connection, now=NOW, zone=datetime.timezone.utc)
+        self.assertEqual((found["rulings"], found["fix"], found["reject"], found["file"]), (2, 1, 1, 0))
 
     def test_a_round_cap_answer_counts_until_a_build_applies_it(self):
         """A round-cap answer is the lead's count until the next run applies it; then that run's comments

@@ -279,6 +279,10 @@ ROUND_HEAD = "build-round-head:"
 RULINGS_APPLIED = "build-rulings-applied:"
 #: The rulings `RULING` asks for, and the longest reason kept.
 RULINGS = ("fix", "reject", "file", "ask")
+#: An `ask` ruling's question (`ReviewSteps.ruled`): its opening after `Build run <id> `, and each option with the
+#: ruling it gives every blocker the run asked about (one `ASK` ruling comment each).
+ASK_ASKED = "cannot rule on: "
+ASK_OPTIONS = {"Fix it in this build (Recommended)": "fix", "Reject it and deliver": "reject"}
 REASON_MAX = 500
 #: The longest evidence the ruling brief quotes per blocker.
 EVIDENCE_MAX = 1500

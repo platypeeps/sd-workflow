@@ -20,6 +20,8 @@ from typing import TYPE_CHECKING, Any
 
 from . import build, paths, repos
 from .build_run_base import (
+    ASK_ASKED,
+    ASK_OPTIONS,
     CAP_ASKED,
     EVIDENCE_MAX,
     GATE_NOT_STARTED,
@@ -762,8 +764,8 @@ class ReviewSteps:
             text = " ".join("; ".join(f"{self.summary([row])} ({reason})" for row, reason in asked).split())
             return self.finish(
                 "blocked", f"the ruling round left {len(asked)} blocker(s) to the operator: {text}",
-                question=(f"Build run {self.ident} cannot rule on: {text}"[:build.FINDING_MAX - 80]
-                          + "\nOption: Fix it in this build (Recommended)\nOption: Reject it and deliver"))
+                question=(f"Build run {self.ident} {ASK_ASKED}{text}"[:build.FINDING_MAX - 80]
+                          + "".join(f"\nOption: {option}" for option in ASK_OPTIONS)))
         # Applied: a later walk of this run, or a retry that keeps the count, must not apply them to another head.
         # Bound to the blocking round itself (its `ROUND_HEAD` record), not its commit: a later round at the
         # same commit is another round, whose rulings are its own (review of sd:10913).
