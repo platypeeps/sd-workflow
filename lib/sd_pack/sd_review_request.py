@@ -14,7 +14,7 @@ from typing import Any
 
 
 def review_argv(bin_dir: pathlib.Path, database: pathlib.Path, args: Any, base: str | None,
-                gate_check: str | None = None) -> list[str]:
+                gate_check: str | None = None, gate_at: str | None = None) -> list[str]:
     """The sd-review command both stages run: `--explain` first, then the pass."""
     argv = [sys.executable, str(bin_dir / "sd-review"), "--scope", "branch", "--challenge", "--json", "--database", str(database)]
     requested = getattr(args, "provider", None)
@@ -28,6 +28,9 @@ def review_argv(bin_dir: pathlib.Path, database: pathlib.Path, args: Any, base: 
     else:
         # sd:13214. sd-review skips the gate when the repo's ci is remote (`sd_lib.remote_ci`), and says so.
         argv.append("--remote-ci")
+    if gate_at:
+        # sd:13039. Keep-head gates the branch replayed onto the base, never the head as pushed.
+        argv += ["--gate-at", gate_at]
     if getattr(args, "review_timeout", None):
         # sd:1475. sd-review sizes its timing plan, and so this watchdog, from it.
         argv += ["--timeout", str(args.review_timeout)]

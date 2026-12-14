@@ -31,9 +31,9 @@ from typing import TYPE_CHECKING, Any
 import sd_lib
 import sd_protection
 import sd_ship_squash
-from sd_ship_cli_base import CLOSING_TRAILERS, ShipState
+from sd_ship_cli_base import CLOSING_TRAILERS, ShipState, dated
 from sd_ship_remote import Refusal, completed_process, git, slug
-from sd_ship_review import is_ancestor
+from sd_ship_review import gate_code, is_ancestor
 
 #: The replay worktree's folder name under the clone's git directory: one per clone, so a prepare
 #: that a crash stopped mid-replay leaves it where the next prepare finds and removes it.
@@ -118,15 +118,32 @@ class KeepHeadSteps(ShipState):
         replayed, tree = self.replay_onto(onto, commits)
         return {"head": head, "onto": onto, "replay": replayed, "replay_tree": tree, "landed": len(commits)}
 
+    def keeps_head(self, head: str) -> bool:
+        """Whether merge lands `head` as prepare kept it: a rebase policy and a `keep_head` receipt at `head`."""
+        return self.merge_method() == "rebase" and self.keep_head_receipt(head) is not None
+
+    def replay_gated(self, head: str, replay: str) -> dict | None:
+        """The passing check this prepare's review or tier gate already ran on `replay`, else None."""
+        skipped = self.state.get("review_skipped") or {}
+        check = skipped.get("check") or {}
+        if skipped.get("head") == head and check.get("gated") == replay and check.get("status") == "pass":
+            return check
+        passes = self.state.get("passes") or []
+        check = ((passes[-1].get("report") or {}).get("check") or {}) if passes else {}
+        return check if check.get("head") == replay and check.get("status") == "pass" else None
+
     def keep_head_prepare_gate(self, kept: dict) -> None:
-        """Step 6: the gate on the replayed tree; its answer goes on the receipt, a pass only when it passed."""
-        check = self.own_gate(kept["replay"])
+        """Step 6: the gate on the replayed tree, once; its answer goes on the receipt, a pass only when it passed.
+
+        The review's gate or the tier's already checked the replay (`gate_target`); only a prepare whose
+        review ran no gate there runs it here."""
+        check = self.replay_gated(kept["head"], kept["replay"]) or self.own_gate(kept["head"])
         passed = check.get("status") == "pass" or bool(check.get("skipped"))
         self.save(keep_head={**(self.state.get("keep_head") or {}), "gate": "pass" if passed else "fail"})
         if not passed:
             raise Refusal(f"the gate failed on the replay of {self.branch} onto {kept['onto'][:12]} "
                           f"({kept['replay_tree'][:12]}): {check.get('summary') or check.get('detail') or 'fail'}",
-                          code="ci_not_passing", boundary="ci", state="retryable_failure",
+                          code=gate_code(check), boundary="ci", state="retryable_failure",
                           next_action="Fix the failing check in a new commit, then prepare again.")
 
     def remote_tip(self) -> str:
@@ -211,10 +228,10 @@ class KeepHeadSteps(ShipState):
 
     def fresh_branch_action(self) -> str:
         """The recovery once a published commit carries a closing trailer: a fresh branch and pull request."""
-        return (f"Make a fresh branch from origin/<base>: copy {self.branch}'s commits below its landing commit "
-                "with each `Closes:` or `Delivers:` turned into `Refs:`, add a new landing commit naming the "
-                "current base, publish it under a new branch name and prepare that; close the old pull "
-                "request unmerged.")
+        return (f"Make a fresh branch from origin/<base>: copy every commit of {self.branch}, the landing "
+                "commit too, with each `Closes:` or `Delivers:` turned into `Refs:`, add a new trailer-only "
+                "landing commit naming the current base, publish it under a new branch name and prepare "
+                "that; close the old pull request unmerged.")
 
     def refuse_strict_behind(self, base: str, head: str) -> None:
         """Refuse a head behind `origin/<base>` when the base requires strict, up-to-date checks.
@@ -232,13 +249,15 @@ class KeepHeadSteps(ShipState):
         if read.get("error"):
             unread = str(read["error"])
         else:
-            strict = any((rule.get("parameters") or {}).get("strict_required_status_checks_policy") is True
+            strict = any(isinstance(rule.get("parameters"), dict)
+                         and rule["parameters"].get("strict_required_status_checks_policy") is True
                          for rule in sd_protection.active_rules(read["rules"], read["rulesets"])
                          if rule.get("type") == "required_status_checks")
         if not strict:
             status, value = self.api.protection_observed(base)
             if status == 200 and isinstance(value, dict):
-                strict = ((value.get("required_status_checks") or {}).get("strict") is True)
+                checks = value.get("required_status_checks")
+                strict = isinstance(checks, dict) and checks.get("strict") is True
             elif not unread:
                 unread = f"classic protection answered HTTP {status}"
         if strict:
@@ -276,7 +295,10 @@ class KeepHeadSteps(ShipState):
         git(self.root, "worktree", "add", "--detach", "--quiet", str(folder), onto)
         try:
             for commit in commits:
-                done = completed_process(folder, ["git", "-c", "core.fsmonitor=false", "-c", "user.name=sd-ship",
+                # Dated by its inputs, as `rebase_branch` is: prepare and merge replay to the same commit,
+                # so the gate receipt the replay left answers at merge.
+                done = completed_process(folder, [*dated(self.root, commits[-1], onto),
+                                                  "git", "-c", "core.fsmonitor=false", "-c", "user.name=sd-ship",
                                                   "-c", "user.email=sd-ship@example.test", "cherry-pick",
                                                   "--allow-empty", "--keep-redundant-commits", commit],
                                          answers=frozenset(range(256)))

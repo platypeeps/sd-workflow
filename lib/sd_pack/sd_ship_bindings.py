@@ -44,6 +44,8 @@ GATE_FILES = (
     "sd_ship_cli.py", "sd_ship_cli_base.py", "sd_ship_cli_renewal.py", "sd_ship_cli_copilot.py",
     "sd_ship_cli_gate.py", "sd_ship_cli_prepare.py", "sd_ship_cli_close.py", "sd_ship_cli_merge.py",
     "sd_ship_cli_observe.py",
+    # sd:13039: keep-head landing on a rebase-only base.
+    "sd_ship_keep_head.py",
 )
 CHECK_FILES = (
     "sd-check", "sd_check_receipts.py", "sd_gate_slots.py",

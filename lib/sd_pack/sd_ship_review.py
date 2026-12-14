@@ -789,9 +789,11 @@ class SharedReview:
             item = getattr(self.args, "item", None)
             # sd:13137: the merge refusal names the verb that reviews, as `sd-ship review --item` refuses
             # and points at prepare.
+            review_id = getattr(self.args, "review_id", None)
+            who = f"--item {item}" if item else f"--no-item --review-id {review_id or '<id>'}"
             raise Refusal("no completed local review receipt for this head",
-                          next_action=f"Run `sd-ship prepare {f'--item {item}' if item else '--no-item'}` "
-                                      "at this head; it reviews and gates, then merge again.")
+                          next_action=f"Run `sd-ship prepare {who}` at this head; it reviews and gates, "
+                                      "then merge again.")
         if not self.binding_holds():
             raise self.binding_refusal()
         subject = self.carried_from(head, passes[-1])
@@ -1514,9 +1516,18 @@ class SharedReview:
             check = sd_lib.skipped_gate(provider)
             print(f"sd-ship: {check['summary']}", file=sys.stderr)
             return check
-        return adjudicated_check(self.root, head, base, self.database if base else None,
-                                 getattr(self.args, "review_timeout", None) or sd_lib.gate_check_seconds(),
-                                 slot_timeout=getattr(self.args, "slot_timeout", None) or sd_lib.GATE_SLOT_SECONDS)
+        target = self.gate_target(head)  # keep-head gates the branch replayed onto the base (sd:13039)
+        check = adjudicated_check(self.root, target, base, self.database if base else None,
+                                  getattr(self.args, "review_timeout", None) or sd_lib.gate_check_seconds(),
+                                  slot_timeout=getattr(self.args, "slot_timeout", None) or sd_lib.GATE_SLOT_SECONDS)
+        return check if target == head else {**check, "gated": target}
+
+    def gate_target(self, head: str) -> str:
+        """The commit the gate checks for `head`: the replay prepare saved when it kept `head` (sd:13039),
+        which every gate of a kept head checks (`own_gate`, sd-review's `--gate-at`); else `head` itself."""
+        held = self.state.get("keep_head")
+        replay = held.get("replay") if isinstance(held, dict) and held.get("head") == head else None
+        return replay if isinstance(replay, str) and replay else head
 
     def request_verifies_fix(self, passes: list[dict], head: str) -> bool:
         """sd:2147. Whether a post-cap request reviews the diff since the last reviewed head.
@@ -1714,7 +1725,9 @@ class SharedReview:
         full = whole or (moved and not fix_only) or caught_up is not None
         prior = self.dispatch_prior(passes, prior, full, additional)
         base = self.verified_pass(passes, additional)["head"] if passes and not (retry or full) else None
-        argv = sd_review_request.review_argv(self.runtime.bin_dir, self.database, self.args, base, gate_check=self.gate_check_base())
+        argv = sd_review_request.review_argv(self.runtime.bin_dir, self.database, self.args, base,
+                                             gate_check=self.gate_check_base(),
+                                             gate_at=None if self.gate_target(head) == head else self.gate_target(head))
         requested = getattr(self.args, "provider", None)
         passes.append({"head": head, "started_at": self.runtime.clock(), "base": base, "retry": retry,
                        "requested_provider": requested, "process": reviewer_process(),

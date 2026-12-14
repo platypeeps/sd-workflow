@@ -121,8 +121,16 @@ def git(root: Path, *args: str) -> str:
     return run(root, ["git", *args])
 
 
-def refuse_behind(pull: dict, base: str) -> None:
-    """Name GitHub's BEHIND answer, which strict protection gives a branch missing `base` (sd:2023)."""
+def refuse_behind(pull: dict, base: str, keep_head: bool = False) -> None:
+    """Name GitHub's BEHIND answer, which strict protection gives a branch missing `base` (sd:2023).
+
+    A kept head (sd:13039) cannot catch up: it refuses `strict_checks_keep_head`, naming a fresh branch."""
+    if pull.get("mergeable_state") == "behind" and keep_head:
+        raise Refusal(f"the pull request is BEHIND {base}: strict checks require the branch to contain the current "
+                      f"{base}, and a kept head cannot catch up without a new head",
+                      code="strict_checks_keep_head", boundary="policy", state="operator_decision",
+                      next_action=f"Make a fresh branch from origin/{base} with every commit of this branch, each "
+                                  "closing trailer turned into `Refs:`, and a new landing commit; prepare it.")
     if pull.get("mergeable_state") == "behind":
         raise Refusal(f"the pull request is BEHIND {base}: strict branch protection requires the branch "
                       f"to contain the current {base}", code="base_moved", boundary="ci", state="retryable_failure",
@@ -860,7 +868,9 @@ class GitHub:
         """How many commits of `base` are missing from `head`, GitHub's count."""
         return self.api(f"{self.prefix}/compare/{quote(base, safe='')}...{head}").get("behind_by")
 
-    def ready(self, pull: dict, head: str, base: str, protection: dict) -> None:
+    def ready(self, pull: dict, head: str, base: str, protection: dict, keep_head: bool = False) -> None:
+        """Refuse a pull request GitHub would not merge now. `keep_head` (sd:13039): a kept head may sit
+        behind a base without strict checks, since merge checked the landing commit's base instead."""
         if pull.get("merged") is True or pull.get("state") != "open" or pull.get("draft") is not False:
             raise Refusal("pull request is not open and ready")
         if pull.get("head", {}).get("sha") != head or pull.get("base", {}).get("ref") != base:
@@ -875,7 +885,7 @@ class GitHub:
         if pull.get("mergeable_state") == "unknown":
             raise Refusal("GitHub has not finished computing mergeability", code="mergeability_pending",
                           boundary="ci", state="retryable_failure", next_action="Wait a minute, then retry merge once.")
-        refuse_behind(pull, base)
+        refuse_behind(pull, base, keep_head)
         if pull.get("mergeable") is not True or pull.get("mergeable_state") not in MERGEABLE_STATES:
             # Retryable: GitHub recomputes the rules after a new status, and
             # `sd-ship merge` reads again for a bounded window (sd:2050).
@@ -883,7 +893,7 @@ class GitHub:
                           f"(mergeable_state {pull.get('mergeable_state')!r}, mergeable {pull.get('mergeable')!r})",
                           code="merge_rules_unconfirmed", boundary="ci", state="retryable_failure",
                           next_action="Read the pull request's merge box for the unmet rule, resolve it, then retry merge.")
-        if self.commits_behind(base, head) != 0:
+        if not keep_head and self.commits_behind(base, head) != 0:
             # `base_moved`, as `refuse_behind` names it: a lane hands a satellite's entry back on it (sd:2704).
             raise Refusal("the reviewed branch is behind the current default branch", code="base_moved", boundary="ci",
                           state="retryable_failure", next_action=catch_up_action(base))

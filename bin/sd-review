@@ -2657,7 +2657,7 @@ def review(
 
     preflight = bool(getattr(args, "preflight", False))
     if preflight and (not args.provider or args.scope not in ("worktree", "branch") or any(
-            getattr(args, name, None) for name in ("base", "verify_report", "resume_report", "item", "draft", "challenge", "lens", "dry_run", "expected_timing", "reuse_check", "gate_check", "precheck_only", "remote_ci"))):
+            getattr(args, name, None) for name in ("base", "verify_report", "resume_report", "item", "draft", "challenge", "lens", "dry_run", "expected_timing", "reuse_check", "gate_check", "precheck_only", "remote_ci", "gate_at"))):
         raise UsageError("--preflight requires --provider and cannot combine with review modifiers; use --explain for zero calls")
     policy, source = load_policy(root)
     item = getattr(args, "item", None)
@@ -2949,7 +2949,8 @@ def review(
         result["check"] = sd_lib.skipped_gate(provider)
         print(f"sd-review: {result['check']['summary']}", file=sys.stderr)
         return after_gate(result, root, args, previous, env, (subject, prompt, _material, checklist), transport_overheads, chosen)
-    result["check"] = (run_gate_check(root, runner, env, check_seconds, gate_branch, args, subject.head)
+    result["check"] = (run_gate_check(root, runner, env, check_seconds, gate_branch, args,
+                                      getattr(args, "gate_at", None) or subject.head)
                        if gate_branch or args.scope in ("branch", "pr") else run_check(root, runner, env, check_seconds, sd_lib.gate_slot_bound(args)))
     return after_gate(result, root, args, previous, env, (subject, prompt, _material, checklist), transport_overheads, chosen)
 
@@ -3336,6 +3337,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--json", action="store_true", help="emit one JSON object")
     parser.add_argument("--expected-timing", help=argparse.SUPPRESS)
     parser.add_argument("--precheck-only", action="store_true", help=argparse.SUPPRESS)  # build_run's gate (sd:11147)
+    parser.add_argument("--gate-at", metavar="SHA", help=argparse.SUPPRESS)  # sd-ship's keep-head replay (sd:13039)
     parser.add_argument("--rebutted-through", type=int, help=argparse.SUPPRESS)  # sd-ship's receipt cap (sd:9973)
     # No network call means draft state cannot be read from GitHub; it is stated.
     parser.add_argument("--draft", action="store_true", help="review as a draft pull request")

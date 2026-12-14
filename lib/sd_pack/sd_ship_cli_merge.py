@@ -106,7 +106,7 @@ class MergeSteps(ShipState):
         # a rebase rewrites the reviewed commits (sd:2034).
         unstrict = any(gap.get("id") == "strict" for gap in protection.get("accepted_gaps") or [])
         # Keep-head checks the exact base its landing commit names instead (`keep_head_base`, sd:13039).
-        if (unchecked(protection) or unstrict) and not self.keep_head_receipt(head) \
+        if (unchecked(protection) or unstrict) and not self.keeps_head(head) \
                 and self.api.commits_behind(base, head) != 0:
             raise Refusal(f"the default branch advanced after the readiness check; merge origin/{base} "
                           "into the branch and re-review", code="base_moved", boundary="ci",
@@ -128,7 +128,7 @@ class MergeSteps(ShipState):
         for attempt in range(attempts):
             observed = self.api.pull(number)
             try:
-                self.api.ready(observed, head, base, protection)
+                self.api.ready(observed, head, base, protection, keep_head=self.keeps_head(head))
                 return observed
             except Refusal as refusal:
                 if refusal.workflow["blocker"]["code"] not in SETTLING_CODES or attempt + 1 == attempts:
@@ -353,7 +353,7 @@ class MergeSteps(ShipState):
 
     def landing_message(self, method: str, observed: dict, head: str, reviewed: str) -> tuple[str, dict]:
         """The message the merge lands: the prepared rebase tip's, else the squash or merge commit's (sd:6790)."""
-        if method == "rebase" and self.keep_head_receipt(head):
+        if method == "rebase" and self.keeps_head(head):
             return self.keep_head_landing(head)  # the tip's own message; no `rebase_tip` exists (sd:13039)
         if method == "rebase":
             return self.prepared_tip(head, reviewed)
@@ -825,10 +825,10 @@ class MergeSteps(ShipState):
         """The merge's `sd/local-gate` at `head` under `repo.ci = local`, saved on the receipt; refuse a failure."""
         # A BEHIND branch cannot merge whatever the gate says, and the gate
         # takes minutes: name it first (sd:2023).
-        refuse_behind(observed, base)
+        refuse_behind(observed, base, self.keeps_head(head))
         # Prepare ran this same gate and left a receipt at this head; a
         # matching one answers instead of a second run (sd:2041). Keep-head gates the replay (sd:13039).
-        gate = (self.keep_head_gate(base, head) if self.keep_head_receipt(head) else
+        gate = (self.keep_head_gate(base, head) if self.keeps_head(head) else
                 sd_local_gate.local_gate(self.api, self.root, head, base=base, database=self.database))
         self.save(local_gate=gate)
         sd_local_gate.refuse_failure(gate, head, f"the ship receipt's local_gate; `{self.observe_command()}` prints it")

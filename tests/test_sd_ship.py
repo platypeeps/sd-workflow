@@ -2257,18 +2257,23 @@ roles:
     # forward (docs/work/2026-12-13-org-repo-landing/design.md, failure table).
 
     def keep_head(self, *, banned: bool = True, gate: dict | None = None) -> list[str]:
-        """The rebase policy and the org rules; `adjudicated_check` records the commits it gated."""
+        """The rebase policy and the org rules; the list records each commit any gate checked, the review's
+        or sd-ship's own, and `self.gate_answer` is what each answers."""
         set_declaration(self.connection, str(self.operator), "policy", {"merge_method": "rebase"})
         self.double.rules = [{"type": "required_linear_history", "ruleset_id": 77}] + (
             [{"type": "non_fast_forward", "ruleset_id": 77}] if banned else [])
         self.double.rulesets = {77: {"id": 77, "name": "org", "enforcement": "active", "bypass_actors": []}}
         gated: list[str] = []
-        answer = gate or {"status": "pass"}
+        self.gate_answer = gate or {"status": "pass"}
 
-        def check(root, head, *args, **kwargs):
+        def check(root, head, **kwargs):
             gated.append(head)
-            return dict(answer)
-        for patcher in (patch.object(sys.modules["sd_ship_review"], "adjudicated_check", check),
+            failed = self.gate_answer["status"] != "pass"
+            slot = {"gate_slot": {"timed_out": True}} if self.gate_answer.get("slot_ran_out") else {}
+            return {"status": "failure" if failed else "success", "exit_code": None if slot else int(failed),
+                    "head": head, "summary": self.gate_answer.get("summary"), "stderr": "",
+                    "report": {"checks": [], **slot}}
+        for patcher in (patch.object(sys.modules["sd_gate_run"], "check_in_worktree", check),
                         # As under `repo.ci = local`, for sd-ship's own gate only: no review child gates.
                         patch.object(sys.modules["sd_ship_review"].sd_lib, "remote_ci", lambda *a, **k: None)):
             patcher.start()
@@ -2319,6 +2324,7 @@ roles:
         self.assert_kept(head)
         receipt = self.kept_receipt()
         self.assertEqual(receipt["keep_head"]["onto"], onto)
+        # The review skipped its gate (the fixture's ci is remote); sd-ship gated the replay, once.
         self.assertEqual(gated, [receipt["keep_head"]["replay"]])
         self.assertEqual(receipt["keep_head"]["gate"], "pass")
 
@@ -2552,6 +2558,11 @@ roles:
         self.assertFalse(folder.exists())
         self.assertNotIn("sd-keep-head-replay", _git(self.root, "worktree", "list"))
 
+    def gated_on(self, check: str) -> None:
+        """The branch's `make check` runs `check`, committed into the fixture commit `kept_branch` amends."""
+        (self.root / "Makefile").write_text(f"check:\n\t@{check}\n")
+        _git(self.root, "add", "Makefile")
+
     def test_keep_head_gates_the_replayed_tree(self):
         """Row 6: the gate runs on the replay onto the moved base, not on head; a failed gate leaves no pass
         on the receipt and pushes nothing, and the next prepare runs it again."""
@@ -2561,27 +2572,40 @@ roles:
         head = self.landing_commit(onto, 2)
         pushed = _git(self.remote.path, "rev-parse", "topic")
         refused = self.refused_code(self.delivering)
-        self.assertEqual(refused.workflow["blocker"]["code"], "ci_not_passing")
+        self.assertEqual(refused.workflow["blocker"]["code"], "gate_failed")
         self.assertEqual(self.kept_receipt()["keep_head"]["gate"], "fail")
         self.assertEqual(_git(self.remote.path, "rev-parse", "topic"), pushed)
         replay = gated[-1]
         self.assertNotEqual(_git(self.root, "rev-parse", f"{replay}^{{tree}}"), _git(self.root, "rev-parse", "HEAD^{tree}"))
         self.assertEqual(_git(self.root, "show", f"{replay}:main.py"), "x = 1")
-        patch.object(sys.modules["sd_ship_review"], "adjudicated_check",
-                     lambda root, commit, *a, **k: gated.append(commit) or {"status": "pass"}).start()
-        self.addCleanup(patch.stopall)
+        self.gate_answer = {"status": "pass"}
         self.delivering()
         self.assert_kept(head)
         kept = self.kept_receipt()["keep_head"]
         self.assertEqual((kept["gate"], kept["replay"]), ("pass", gated[-1]))
         self.assertEqual(kept["replay_tree"], _git(self.root, "rev-parse", f"{gated[-1]}^{{tree}}"))
 
+    def test_keep_head_gates_the_replay_not_the_head(self):
+        """Round 1, class A: under `repo.ci = local` the review's gate ran at the head as pushed. A check that
+        fails there but passes on the replay, because the base fixed it, prepares; the review's gate ran on
+        the replay, once, and sd-ship ran no second gate."""
+        gated = self.keep_head()
+        set_ci(self.connection, str(self.operator), "local")
+        self.gated_on("test -f fixed.txt")
+        self.kept_branch(landing=False)
+        onto = self.behind_base({"fixed.txt": "1\n"})
+        head = self.landing_commit(onto, 2)
+        self.assertEqual(self.delivering()["phase"], "ready_to_send")
+        self.assert_kept(head)
+        receipt = self.kept_receipt()
+        check = receipt["passes"][-1]["report"]["check"]
+        self.assertEqual((check["status"], check["head"]), ("pass", receipt["keep_head"]["replay"]))
+        self.assertEqual((receipt["keep_head"]["gate"], gated), ("pass", []))
+
     def fresh_branch(self, name: str, onto: str) -> str:
-        """The design's recovery: `name` from `onto` with the branch's commits below its landing commit, each
-        closing trailer turned into `Refs:`, and a new landing commit; the item's row follows the branch."""
-        below = [commit for commit in _git(self.root, "rev-list", "--reverse", "origin/main..topic").split()
-                 if not ship.sd_lib.trailer_block(_git(self.root, "show", "-s", "--format=%B", commit)).count(
-                     "Reviewed-base:")]
+        """The design's recovery: `name` from `onto` with every commit of the branch, each closing trailer
+        turned into `Refs:`, and a new trailer-only landing commit; the item's row follows the branch."""
+        below = _git(self.root, "rev-list", "--reverse", "origin/main..topic").split()  # every commit, the tip too
         _git(self.root, "checkout", "-q", "-b", name, onto)
         for commit in below:
             _git(self.root, "cherry-pick", "--allow-empty", commit)
@@ -2656,6 +2680,124 @@ roles:
         [post] = [call for call in self.remote.calls if call.method == "POST" and "/statuses/" in call.path]
         self.assertTrue(post.path.endswith(f"/statuses/{head}"), post.path)
         self.assertIn(f"replay {kept['replay'][:12]}", post.body["description"])
+
+    def test_keep_head_merges_a_head_behind_a_non_strict_base(self):
+        """Round 1, class A: GitHub's ready check refused `base_moved` for any head behind the base, naming a
+        catch-up keep-head ignores. A kept head behind a base without strict checks merges; the landing
+        commit's `Reviewed-base:` is the moved-base check."""
+        self.keep_head()
+        self.kept_branch(landing=False)
+        onto = self.behind_base({"main.py": "x = 1\n"})
+        head = self.landing_commit(onto, 2)
+        self.delivering()
+        self.assert_kept(head)
+        # An accepted `strict` gap (sd:1451): the base's checks need not be up to date.
+        gap = {**self.remote.protection, "accepted_gaps": [{"id": "strict"}]}
+        remote = sys.modules["sd_ship_remote"]
+        with patch.object(remote.GitHub, "gate", lambda api, base, at: gap), patch.object(ship.time, "sleep"):
+            self.assertEqual(self.merge()["phase"], "merged")
+        self.assertEqual(_git(self.remote.path, "show", "main:main.py"), "x = 1")
+
+    def test_keep_head_gates_only_the_replay(self):
+        """Round 1, class A: a docs-only kept head took the tier's gate on the head as pushed, then the replay's:
+        two runs, and a failure the base fixed stopped prepare. Every gate of a kept head checks the replay."""
+        gated = self.keep_head()
+        _git(self.root, "reset", "-q", "--hard", "origin/main")
+        (self.root / "NOTES.md").write_text("# Notes\n\nA prose change.\n")
+        _git(self.root, "add", "NOTES.md")
+        _git(self.root, "commit", "-q", "-m", f"docs: notes\n\nRefs: sd:{self.item}\nAuthored-with: human")
+        _git(self.root, "push", "-q", "--force", "origin", "topic")
+        onto = self.behind_base({"main.py": "x = 1\n"})
+        head = self.landing_commit(onto, 2)
+        self.delivering()
+        self.assert_kept(head)
+        kept = self.kept_receipt()["keep_head"]
+        self.assertEqual(gated, [kept["replay"]])
+        self.assertEqual(self.kept_receipt()["review_skipped"]["check"]["gated"], kept["replay"])
+
+    def test_keep_head_review_gates_the_replay(self):
+        """Round 1, class A: the review child's gate ran at the head as pushed; sd-ship now names the replay."""
+        self.keep_head()
+        self.kept_branch()
+        request = sys.modules["sd_review_request"]
+        real, seen = request.review_argv, []
+
+        def argv(*args, **kwargs):
+            seen.append(kwargs.get("gate_at"))
+            return real(*args, **kwargs)
+        with patch.object(request, "review_argv", argv):
+            self.delivering()
+        self.assertEqual(seen, [self.kept_receipt()["keep_head"]["replay"]])
+        built = real(ROOT / "bin", self.database, SimpleNamespace(), None, gate_check="main", gate_at="a" * 40)
+        self.assertEqual(built[built.index("--gate-at") + 1], "a" * 40)
+        self.assertIn("--remote-ci", real(ROOT / "bin", self.database, SimpleNamespace(), None, gate_at="a" * 40))
+
+    def test_keep_head_fresh_branch_keeps_a_changing_tip(self):
+        """Round 1, class C: a published one-commit fix whose tip changes files and says `Closes:`. The fresh
+        branch the refusal names copies every commit, so the replacement keeps the tip's change."""
+        self.keep_head()
+        _git(self.root, "commit", "--amend", "-q", "-m", f"change\n\nRefs: sd:{self.item}\nAuthored-with: human")
+        (self.root / "fix.py").write_text("fixed = 1\n")
+        _git(self.root, "add", "fix.py")
+        _git(self.root, "commit", "-q", "-m", f"fix: the fix\n\nCloses: sd:{self.item}\nAuthored-with: human")
+        _git(self.root, "push", "-q", "--force", "origin", "topic")
+        refused = self.refused_code(self.delivering)
+        self.assertEqual(refused.workflow["blocker"]["code"], "keep_head_trailers")
+        self.assertIn("copy every commit", refused.workflow["next_action"])
+        self.fresh_branch("topic-2", _git(self.root, "rev-parse", "origin/main"))
+        self.assertEqual(self.delivering()["phase"], "ready_to_send")
+        self.assertEqual(_git(self.remote.path, "show", "topic-2:fix.py"), "fixed = 1")
+
+    def test_keep_head_gate_slot_wait_is_named(self):
+        """Round 1 advisory: sd-ship's own replay gate, run when the review ran none there, refused
+        `ci_not_passing` when its slot wait ran out; it refuses `gate_slot_wait`, which the lane puts back."""
+        gated = self.keep_head(gate={"status": "fail", "slot_ran_out": True})
+        self.kept_branch()
+        operation = self.operation()
+        kept = {"head": "a" * 40, "replay": "b" * 40, "onto": "c" * 40, "replay_tree": "d" * 40}
+        operation.state["keep_head"] = {"head": kept["head"], "replay": kept["replay"]}
+        with patch.object(operation, "save", lambda **fields: None), \
+                patch.object(operation, "gate_check_base", lambda: None):
+            with self.assertRaises(ship.Refusal) as refused:
+                operation.keep_head_prepare_gate(kept)
+        self.assertEqual(gated, [kept["replay"]])
+        self.assertEqual(refused.exception.workflow["blocker"]["code"],
+                         sys.modules["sd_ship_workflow"].GATE_SLOT_WAIT)
+
+    def test_keep_head_replay_is_dated_by_its_inputs(self):
+        """Round 1 advisory: prepare and merge replay the same commits to the same commit, whatever the clock,
+        so the gate receipt the replay left answers at merge."""
+        self.keep_head()
+        onto = self.kept_branch()
+        commits = _git(self.root, "rev-list", "--reverse", f"{onto}..HEAD").split()
+        operation = self.operation()
+        replays = []
+        for when in ("2026-01-01T00:00:00Z", "2026-06-01T00:00:00Z"):
+            with patch.dict(os.environ, {"GIT_COMMITTER_DATE": when}):
+                replays.append(operation.replay_onto(onto, commits))
+        self.assertEqual(replays[0], replays[1])
+
+    def test_keep_head_strict_read_takes_odd_shapes(self):
+        """Round 1 advisory: a protection value or rule parameters that are not objects read as not strict;
+        they raised AttributeError."""
+        self.keep_head()
+        self.kept_branch(landing=False)
+        onto = self.behind_base({"main.py": "x = 1\n"})
+        head = self.landing_commit(onto, 2)
+        operation = self.operation()
+        rules = {"rules": [{"type": "required_status_checks", "ruleset_id": 77, "parameters": ["strict"]}],
+                 "rulesets": {77: {"enforcement": "active"}}, "error": ""}
+        with patch.object(operation.api, "rulesets_observed", lambda base: rules), \
+                patch.object(operation.api, "protection_observed", lambda base: (200, {"required_status_checks": ["strict"]})):
+            operation.refuse_strict_behind("main", head)
+
+    def test_an_itemless_merge_names_its_review_id(self):
+        """Round 1 advisory: the itemless recovery hint named `--no-item` without the record's `--review-id`."""
+        fake = SimpleNamespace(history=SimpleNamespace(native=lambda state: []), state={},
+                               args=SimpleNamespace(item=None, review_id="r-7"))
+        with self.assertRaises(ship.Refusal) as refused:
+            sys.modules["sd_ship_review"].SharedReview.review_inputs(fake, "a" * 40)
+        self.assertIn("--no-item --review-id r-7", refused.exception.workflow["next_action"])
 
     def kept_and_merged(self, *, before_put=None) -> dict:
         """Prepare under keep-head and merge; `before_put` runs just before GitHub's merge."""
