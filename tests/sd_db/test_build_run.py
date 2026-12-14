@@ -6860,24 +6860,64 @@ class ItemCap(Case):
         detail = self.db.execute("SELECT detail FROM runner_run WHERE id = ?", (self.bundle["id"],)).fetchone()[0]
         self.assertIn("blocker(s) 2 differently from the lead's answer", detail)
 
-    def test_a_resolved_cap_question_waits_on_no_one(self):
-        """Review of build/sd-3759: a resolved cap question with no standing ruling was held as unanswered, so an
-        abandoned build's question blocked a later build, and no `--answers` or Decisions row could answer a
-        resolved note. A resolved question waits on no one, as every other question."""
+    def test_a_cap_question_resolved_without_a_ruling_holds_retry(self):
+        """Blocker 2 of build/sd-3759's round-cap review: `sd note resolve` on the round-cap question, with no
+        ruling, let Retry build around the cap. The question still waits until a ruling stands on it; a ruling
+        recorded on the resolved note then lets Retry go, and the next run carries it out."""
         self.capped_run("blocking2")
         self.release()
         [question] = self.questions()
         resolve_note(self.db, question["id"])
-        self.assertIsNone(build.open_question(self.db, [self.items[0]], "0", pending=True))
+        self.assertEqual((build.open_question(self.db, [self.items[0]], "0", pending=True) or {}).get("id"),
+                         question["id"])
+        with self.assertRaisesRegex(build.BuildRefused, f"waits on question note #{question['id']}"):
+            build.retry(self.db, self.bundle["build"], who="operator")
+        add_note(self.db, self.items[0], "decision", f"Ruling on note #{question['id']}: FIX 1; FILE 2, it predates")
         build.retry(self.db, self.bundle["build"], who="operator")
+        self.claim_again()
+        self.assertIn("FIX 1; FILE 2, it predates", build_run.BRIEF.format(**self.supervisor().brief()))
+
+    def test_a_queued_run_whose_cap_ruling_no_longer_stands_blocks_before_building(self):
+        """Blocker 2, the other reader: a run queued while a ruling stood, then the ruling taken back and the
+        question resolved, built with no ruling round. It blocks before the builder runs, naming the question."""
+        question = self.answered("FIX 1; REJECT 2, the pin is checked in b.py:9", [
+            {"blocker": 1, "ruling": "fix", "reason": "a failing input"},
+            {"blocker": 2, "ruling": "reject", "reason": "the pin is checked in b.py:9"}])
+        ruling = needs_sweep.standing_ruling(self.db, self.db.execute(
+            "SELECT id, item, body FROM note WHERE id = ?", (question["id"],)).fetchone())
+        add_note(self.db, self.items[0], "decision", f"Reversed ruling #{ruling}")
+        resolve_note(self.db, question["id"])
+        self.plan(claude=["rule_apart"], sd_review=["clean"])
+        before = len(self.calls("claude"))
+        ended = self.supervisor().run()
+        self.assertEqual(ended["outcome"], "blocked", ended)
+        self.assertEqual(len(self.calls("claude")), before, "no builder ran around the cap")
+        self.assertIn(f"question #{question['id']}", self.latest()["detail"])
+
+    #: An answer the parser before pack sd:13858 read whole one way and the directive parser reads whole
+    #: another: blocker 2 is REJECT by the old reading, FIX by the new one.
+    APART = "FIX 1, and 2, though I would reject 2"
+
+    def test_a_saved_answer_the_two_parsers_read_apart_holds_retry(self):
+        """Blocker 1 of build/sd-3759's round-cap review: a saved answer the two parsers read whole but apart
+        took the old reading, so Retry turned the lead's FIX into a REJECT and made the builder copy it. Such
+        an answer stands for neither reading: Retry refuses and names the blocker to rule again."""
+        self.capped_run("blocking2")
+        self.release()
+        [question] = self.questions()
+        add_note(self.db, self.items[0], "decision", f"Ruling on note #{question['id']}: {self.APART}")
+        self.assertIsNone(needs_sweep.cap_reading(question["body"], self.APART))
+        with self.assertRaisesRegex(build.BuildRefused, r"leaves blocker\(s\) 2 unruled"):
+            build.retry(self.db, self.bundle["build"], who="operator")
 
     def test_an_answer_the_old_parser_read_whole_keeps_that_reading(self):
-        """The invariant over generated answers: whatever the old parser read whole reads the same now, and a
-        new answer both parsers read whole but apart is refused at the write, so no saved reading can flip."""
+        """The invariant over generated answers: a reading never rules a blocker against the older parser's one
+        reading of it (blocker 1 of build/sd-3759's round-cap review), an old whole answer that stands for
+        neither names a blocker to rule again, and a new answer the write check accepts reads as checked."""
         asked = ("Build run " + "a" * 32 + ": past the cap of 3 blocking review rounds per item (sd:1 4)\n"
                  "1. a.py:1 one\n2. a.py:2 two\n3. a.py:3 three\nOption: x (Recommended)")
         apart = "FIX 1, 2, and 3, though I would reject 3"
-        self.assertEqual(needs_sweep.cap_reading(asked, apart), {1: "fix", 2: "fix", 3: "reject"}, "as saved")
+        self.assertIsNone(needs_sweep.cap_reading(asked, apart), "read two ways, it stands for neither")
         self.assertEqual(needs_sweep.cap_unruled(asked, apart), [3], "a new answer that reads two ways is refused")
         self.assertIsNone(needs_sweep.cap_reading(asked, "FIX 1"))
         self.assertEqual(needs_sweep.cap_reading(asked, "FIX 1, 2, and 3"), {1: "fix", 2: "fix", 3: "fix"})
@@ -6886,12 +6926,16 @@ class ItemCap(Case):
         rng = random.Random(13858)
         for _ in range(3000):
             text = " ".join(rng.choice(words) for _ in range(rng.randint(0, 12)))
-            old = needs_sweep._legacy_rulings(asked, text)
-            if all(len(old.get(number, ())) == 1 for number in (1, 2, 3)):
-                self.assertEqual(needs_sweep.cap_reading(asked, text),
-                                 {number: next(iter(old[number])) for number in (1, 2, 3)}, text)
-            elif needs_sweep.cap_reading(asked, text) is not None:
-                self.assertEqual(needs_sweep.cap_unruled(asked, text), [], text)
+            old, new = needs_sweep._legacy_rulings(asked, text), needs_sweep.cap_rulings(asked, text)
+            read = needs_sweep.cap_reading(asked, text)
+            if read is not None:  # never against a blocker the older parser read once: no saved reading reverses
+                for number in (1, 2, 3):
+                    if len(old.get(number, ())) == 1:
+                        self.assertEqual(old[number], {read[number]}, text)
+            elif all(len(old.get(number, ())) == 1 for number in (1, 2, 3)):
+                self.assertNotEqual(needs_sweep.cap_unruled(asked, text), [], text)
+            if not needs_sweep.cap_unruled(asked, text):
+                self.assertEqual(read, {number: next(iter(new[number])) for number in (1, 2, 3)}, text)
 
     def test_a_blocking_round_after_the_ruling_asks_again(self):
         """Every blocking round past the cap goes to the lead: the run after a ruling starts no fix either."""

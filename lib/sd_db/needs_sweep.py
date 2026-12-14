@@ -327,15 +327,22 @@ def _whole(ruled: dict[int, set[str]], count: int) -> dict[int, str] | None:
     return {number: next(iter(ruled[number])) for number in range(1, count + 1)}
 
 
+def _apart(question: str, ruling: str) -> list[int]:
+    """The blocker numbers the parser before pack sd:13858 rules exactly once and the directive parser rules
+    otherwise. A number the older parser ruled two ways it never accepted, so no saved reading is at stake."""
+    old, new = _legacy_rulings(question, ruling), cap_rulings(question, ruling)
+    return sorted(number for number in old.keys() & new.keys() if len(old[number]) == 1 and old[number] != new[number])
+
+
 def cap_reading(question: str, ruling: str) -> dict[int, str] | None:
     """The one ruling `ruling` gives each blocker of round-cap `question`, or None when it does not rule every
     blocker exactly once: what stands, and what the next run's rulings file must copy.
 
-    A saved answer reads as it read when it was accepted (review of build/sd-3759): whatever the parser before
-    pack sd:13858 read whole keeps that reading, so no upgrade drops or flips a saved ruling. Only an answer it
-    did not read whole takes the directive reading (`cap_rulings`). `cap_unruled` refuses a new answer the two
-    read whole but apart, so the older reading never differs from what the write check showed the lead."""
-    if not CAP_QUESTION.match(question or ""):
+    No reading rules a blocker against what either parser reads (round-cap review of build/sd-3759): an
+    answer the two read apart on a blocker stands for neither, so the question waits for the lead to rule
+    it again rather than a Retry reversing a FIX. Otherwise a saved answer the older parser read whole keeps
+    that reading (`FIX 1 and reject 2`), and any other takes the directive reading (`cap_rulings`)."""
+    if not CAP_QUESTION.match(question or "") or _apart(question, ruling):
         return None
     count = _cap_count(question)
     saved = _whole(_legacy_rulings(question, ruling), count)
@@ -346,17 +353,14 @@ def cap_unruled(question: str, ruling: str) -> list[int]:
     """The blocker numbers of round-cap `question` that a new answer `ruling` does not rule exactly once FIX,
     FILE or REJECT (lead ruling, round 2 of pack sd:13825); [] for any other question. The write check: read
     by directives (`cap_rulings`), so a number ruled two ways is unruled, as no order says which the lead
-    meant. So is a number the older parser, reading the answer whole, rules another way: `cap_reading` keeps
-    that reading for saved answers, and an answer must not read one way at the write and another after it."""
+    meant. So is a number the older parser reads another way (`_apart`): such an answer stands for neither
+    reading (`cap_reading`), and an answer must not read one way at the write and another after it."""
     if not CAP_QUESTION.match(question or ""):
         return []
     count = _cap_count(question)
     ruled = cap_rulings(question, ruling)
-    missing = [number for number in range(1, count + 1) if len(ruled.get(number, ())) != 1]
-    saved = _whole(_legacy_rulings(question, ruling), count)
-    if missing or saved is None:
-        return missing
-    return [number for number in range(1, count + 1) if {saved[number]} != ruled[number]]
+    apart = set(_apart(question, ruling))
+    return [number for number in range(1, count + 1) if len(ruled.get(number, ())) != 1 or number in apart]
 
 
 def cap_waits(connection: sqlite3.Connection, question: int) -> str:
