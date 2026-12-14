@@ -16,6 +16,7 @@ import io
 import json
 import math
 import os
+import random
 import re
 import shlex
 import shutil
@@ -6832,40 +6833,65 @@ class ItemCap(Case):
         with mock.patch.object(type(supervisor), "skipped", return_value=[self.items[0]]):
             self.assertEqual(supervisor.capped(), {self.items[0]: 4})
 
-    #: An answer the parser before pack sd:13858 read as whole (`and` joined two directives) and this one leaves
-    #: blocker 2 unruled: the shape a saved ruling may have after an upgrade.
+    #: An answer the parser before pack sd:13858 read as whole (`and` joined two directives) and the directive
+    #: parser alone leaves blocker 2 unruled: the shape a saved ruling may have after an upgrade.
     OLD_WHOLE = "FIX 1 and reject 2"
 
-    def test_a_resolved_cap_question_whose_saved_ruling_no_longer_stands_holds_retry(self):
-        """Review of build/sd-3759: an answer saved and resolved under the old parser that the new one reads as
-        partial stopped standing; the resolved question waited on no one, so Retry ran a build with no ruling
-        round. The question still waits, and Retry names the blocker left."""
+    def test_a_saved_answer_the_old_parser_read_whole_still_stands_and_reads_the_same(self):
+        """Review of build/sd-3759, the class: a saved answer reads after the upgrade as it read when it was
+        accepted. The directive parser alone dropped `FIX 1 and reject 2`, so the next build ran around it."""
+        question = self.answered(self.OLD_WHOLE, [
+            {"blocker": 1, "ruling": "fix", "reason": "a failing input"},
+            {"blocker": 2, "ruling": "reject", "reason": "the pin is checked in b.py:9"}])
+        self.assertEqual(needs_sweep.cap_reading(question["body"], f"Ruling on note #{question['id']}: "
+                                                 f"{self.OLD_WHOLE}"), {1: "fix", 2: "reject"})
+        self.assertIn("Read per blocker, the rulings to copy: 1 fix, 2 reject",
+                      build_run.BRIEF.format(**self.supervisor().brief()))
+        self.plan(claude=["rule_apart"], sd_review=["clean"])
+        self.assertEqual(self.supervisor().run().get("step"), "enqueued", "its ruling round ran and delivered")
+
+    def test_a_copy_that_flips_a_saved_old_answer_is_refused(self):
+        """The copy check reads a saved old answer by the reading it was accepted with."""
+        self.answered(self.OLD_WHOLE, [
+            {"blocker": 1, "ruling": "fix", "reason": "a failing input"},
+            {"blocker": 2, "ruling": "fix", "reason": "the pin is checked in b.py:9"}])
+        self.plan(claude=["rule_apart"], sd_review=["clean"])
+        self.assertEqual(self.supervisor().run()["outcome"], "blocked")
+        detail = self.db.execute("SELECT detail FROM runner_run WHERE id = ?", (self.bundle["id"],)).fetchone()[0]
+        self.assertIn("blocker(s) 2 differently from the lead's answer", detail)
+
+    def test_a_resolved_cap_question_waits_on_no_one(self):
+        """Review of build/sd-3759: a resolved cap question with no standing ruling was held as unanswered, so an
+        abandoned build's question blocked a later build, and no `--answers` or Decisions row could answer a
+        resolved note. A resolved question waits on no one, as every other question."""
         self.capped_run("blocking2")
         self.release()
         [question] = self.questions()
-        add_note(self.db, self.items[0], "decision", f"Ruling on note #{question['id']}: {self.OLD_WHOLE}")
         resolve_note(self.db, question["id"])
-        with self.assertRaisesRegex(build.BuildRefused, r"waits on question note #%d; its ruling #[0-9]+ leaves "
-                                    r"blocker\(s\) 2 unruled" % question["id"]):
-            build.retry(self.db, self.bundle["build"], who="operator")
+        self.assertIsNone(build.open_question(self.db, [self.items[0]], "0", pending=True))
+        build.retry(self.db, self.bundle["build"], who="operator")
 
-    def test_a_queued_run_whose_cap_ruling_no_longer_stands_blocks_before_building(self):
-        """Review of build/sd-3759: a Retry queued before the upgrade claims after it; its cap answer no longer
-        stands, so it built with no ruling round, around the lead's ruling. It blocks before the builder runs."""
-        question = self.answered("FIX 1; REJECT 2, the pin is checked in b.py:9", [
-            {"blocker": 1, "ruling": "fix", "reason": "a failing input"},
-            {"blocker": 2, "ruling": "reject", "reason": "the pin is checked in b.py:9"}])
-        self.db.execute("UPDATE note SET body = ? WHERE item = ? AND kind = 'decision' AND body LIKE ?",
-                        (f"Ruling on note #{question['id']}: {self.OLD_WHOLE}", self.items[0],
-                         f"Ruling on note #{question['id']}: %"))
-        self.plan(claude=["rule_apart"], sd_review=["clean"])
-        before = len(self.calls("claude"))
-        ended = self.supervisor().run()
-        self.assertEqual(ended["outcome"], "blocked", ended)
-        self.assertEqual(len(self.calls("claude")), before, "no builder ran around the ruling")
-        detail = self.db.execute("SELECT detail FROM runner_run WHERE id = ?", (self.bundle["id"],)).fetchone()[0]
-        self.assertIn(f"question #{question['id']}", detail)
-        self.assertIn("leaves blocker(s) 2 unruled", detail)
+    def test_an_answer_the_old_parser_read_whole_keeps_that_reading(self):
+        """The invariant over generated answers: whatever the old parser read whole reads the same now, and a
+        new answer both parsers read whole but apart is refused at the write, so no saved reading can flip."""
+        asked = ("Build run " + "a" * 32 + ": past the cap of 3 blocking review rounds per item (sd:1 4)\n"
+                 "1. a.py:1 one\n2. a.py:2 two\n3. a.py:3 three\nOption: x (Recommended)")
+        apart = "FIX 1, 2, and 3, though I would reject 3"
+        self.assertEqual(needs_sweep.cap_reading(asked, apart), {1: "fix", 2: "fix", 3: "reject"}, "as saved")
+        self.assertEqual(needs_sweep.cap_unruled(asked, apart), [3], "a new answer that reads two ways is refused")
+        self.assertIsNone(needs_sweep.cap_reading(asked, "FIX 1"))
+        self.assertEqual(needs_sweep.cap_reading(asked, "FIX 1, 2, and 3"), {1: "fix", 2: "fix", 3: "fix"})
+        words = ["fix", "FILE", "reject", "1", "2", "3", "and", ",", ";", "\n", "each", "blocker", "the", "2x", "1.5",
+                 "0", "9" * 30, "\u0661", "<b>", "&", "+", ".", "-"]
+        rng = random.Random(13858)
+        for _ in range(3000):
+            text = " ".join(rng.choice(words) for _ in range(rng.randint(0, 12)))
+            old = needs_sweep._legacy_rulings(asked, text)
+            if all(len(old.get(number, ())) == 1 for number in (1, 2, 3)):
+                self.assertEqual(needs_sweep.cap_reading(asked, text),
+                                 {number: next(iter(old[number])) for number in (1, 2, 3)}, text)
+            elif needs_sweep.cap_reading(asked, text) is not None:
+                self.assertEqual(needs_sweep.cap_unruled(asked, text), [], text)
 
     def test_a_blocking_round_after_the_ruling_asks_again(self):
         """Every blocking round past the cap goes to the lead: the run after a ruling starts no fix either."""

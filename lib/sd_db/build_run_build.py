@@ -259,8 +259,6 @@ class BuildSteps:
     def building(self) -> str | dict:
         self.enter("building", log_path=str(self.log))
         session = self.fresh()["session_id"]
-        if not session and not (self.fresh()["review_round"] or 0) and (waits := self.cap_unanswered()):
-            return self.finish("blocked", waits)
         if not session and self.cap_ruling() and not self.will_replay("claude", "building"):
             # A rulings file from an earlier child is not this ruling round's; a replayed child keeps its own.
             self.rulings.unlink(missing_ok=True)
@@ -428,8 +426,14 @@ class BuildSteps:
                     f"instruction: check each against the code, and fix the ones that hold, fail-first, as a new\n"
                     f"commit:\n{reviewed}\n")
         if cap:
+            # The supervisor's reading beside the lead's words: `ruled` refuses a copy that differs from it
+            # (`cap_differs`), and a saved answer reads as it was accepted (review of build/sd-3759).
+            capped_by = self.db.execute("SELECT body FROM note WHERE id = ?", (cap["question"],)).fetchone()
+            read = needs_sweep.cap_reading(capped_by["body"] if capped_by else "", cap["body"]) or {}
             out += CAP_RULING.format(question=cap["question"], answer=cap["id"], rulings=self.rulings,
-                                     ruling=cap["body"].strip(), blockers=self.numbered(self.round_blockers()))
+                                     ruling=cap["body"].strip() + "\nRead per blocker, the rulings to copy: "
+                                     + ", ".join(f"{number} {ruling}" for number, ruling in sorted(read.items())),
+                                     blockers=self.numbered(self.round_blockers()))
         return out
 
     def cap_ruling(self) -> dict | None:

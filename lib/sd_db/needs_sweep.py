@@ -297,15 +297,66 @@ def cap_rulings(question: str, ruling: str) -> dict[int, set[str]]:
     return ruled
 
 
+#: The parser before pack sd:13858: a directive anywhere in the answer, a reason's words too. Kept to read a
+#: saved answer as it read when it was accepted (`cap_reading`); no new answer is checked by it alone.
+_LEGACY_EACH = re.compile(r"\b(fix|file|reject)\s+(?:each|every|all)\b", re.I)
+_LEGACY_NUMBERS = re.compile(r"\b(fix|file|reject)\s+(?:blockers?\s+)?([0-9]+(?:\s*(?:,|and|&|\+)\s*[0-9]+)*)", re.I)
+
+
+def _legacy_rulings(question: str, ruling: str) -> dict[int, set[str]]:
+    """`cap_rulings` as the parser before pack sd:13858 read `ruling`: every directive, wherever it stands."""
+    if not CAP_QUESTION.match(question or ""):
+        return {}
+    count = _cap_count(question)
+    text = RULING.sub("", ruling or "", count=1)
+    ruled: dict[int, set[str]] = {}
+    for word in _LEGACY_EACH.findall(text):
+        for number in range(1, count + 1):
+            ruled.setdefault(number, set()).add(word.lower())
+    for word, listed in _LEGACY_NUMBERS.findall(text):
+        for number in re.findall(r"[0-9]+", listed):
+            if 1 <= int(number) <= count:
+                ruled.setdefault(int(number), set()).add(word.lower())
+    return ruled
+
+
+def _whole(ruled: dict[int, set[str]], count: int) -> dict[int, str] | None:
+    """`ruled` as one ruling per blocker 1..`count`, or None when it leaves one unruled or ruled two ways."""
+    if any(len(ruled.get(number, ())) != 1 for number in range(1, count + 1)):
+        return None
+    return {number: next(iter(ruled[number])) for number in range(1, count + 1)}
+
+
+def cap_reading(question: str, ruling: str) -> dict[int, str] | None:
+    """The one ruling `ruling` gives each blocker of round-cap `question`, or None when it does not rule every
+    blocker exactly once: what stands, and what the next run's rulings file must copy.
+
+    A saved answer reads as it read when it was accepted (review of build/sd-3759): whatever the parser before
+    pack sd:13858 read whole keeps that reading, so no upgrade drops or flips a saved ruling. Only an answer it
+    did not read whole takes the directive reading (`cap_rulings`). `cap_unruled` refuses a new answer the two
+    read whole but apart, so the older reading never differs from what the write check showed the lead."""
+    if not CAP_QUESTION.match(question or ""):
+        return None
+    count = _cap_count(question)
+    saved = _whole(_legacy_rulings(question, ruling), count)
+    return saved if saved is not None else _whole(cap_rulings(question, ruling), count)
+
+
 def cap_unruled(question: str, ruling: str) -> list[int]:
-    """The blocker numbers of round-cap `question` that `ruling` does not rule exactly once FIX, FILE or REJECT
-    (lead ruling, round 2 of pack sd:13825); [] for any other question. A number ruled two ways is unruled: no
-    order says which the lead meant."""
+    """The blocker numbers of round-cap `question` that a new answer `ruling` does not rule exactly once FIX,
+    FILE or REJECT (lead ruling, round 2 of pack sd:13825); [] for any other question. The write check: read
+    by directives (`cap_rulings`), so a number ruled two ways is unruled, as no order says which the lead
+    meant. So is a number the older parser, reading the answer whole, rules another way: `cap_reading` keeps
+    that reading for saved answers, and an answer must not read one way at the write and another after it."""
     if not CAP_QUESTION.match(question or ""):
         return []
     count = _cap_count(question)
     ruled = cap_rulings(question, ruling)
-    return [number for number in range(1, count + 1) if len(ruled.get(number, ())) != 1]
+    missing = [number for number in range(1, count + 1) if len(ruled.get(number, ())) != 1]
+    saved = _whole(_legacy_rulings(question, ruling), count)
+    if missing or saved is None:
+        return missing
+    return [number for number in range(1, count + 1) if {saved[number]} != ruled[number]]
 
 
 def cap_waits(connection: sqlite3.Connection, question: int) -> str:
@@ -317,14 +368,16 @@ def cap_waits(connection: sqlite3.Connection, question: int) -> str:
     ruling = connection.execute("SELECT id, body FROM note WHERE item = ? AND kind = 'decision' AND id > ? AND "
                                 "body LIKE ? ORDER BY id DESC LIMIT 1",
                                 (asked["item"], question, f"Ruling on note #{question}: %")).fetchone()
-    missing = cap_unruled(asked["body"], ruling["body"]) if ruling else []
+    # Named only for a ruling that does not stand (`cap_reading`): a saved answer the older parser read whole does.
+    missing = (cap_unruled(asked["body"], ruling["body"])
+               if ruling and cap_reading(asked["body"], ruling["body"]) is None else [])
     return (f"; its ruling #{ruling['id']} leaves blocker(s) {', '.join(map(str, missing))} unruled: rule every "
             f"blocker FIX, FILE or REJECT" if missing else "")
 
 
 def standing_ruling(connection: sqlite3.Connection, question) -> int | None:
     """The newest ruling on `question` that no later reversal or withdrawal took back, or None. A round-cap
-    question's ruling that leaves a blocker unruled never stands (`cap_unruled`): the question still waits."""
+    question's ruling that leaves a blocker unruled never stands (`cap_reading`): the question still waits."""
     keys = question.keys()
     asked = question["body"] if "body" in keys else (connection.execute(
         "SELECT body FROM note WHERE id = ?", (question["id"],)).fetchone() or {"body": ""})["body"]
@@ -334,7 +387,7 @@ def standing_ruling(connection: sqlite3.Connection, question) -> int | None:
                                        " ORDER BY id", (question["item"], question["id"])).fetchall():
         body = decision["body"] or ""
         if (ruled := RULING.match(body)) and int(ruled[1]) == question["id"]:
-            if capped and cap_unruled(asked, body):
+            if capped and cap_reading(asked, body) is None:
                 continue
             standing = decision["id"]
         elif ((undone := UNDONE.match(body)) and standing is not None and int(undone[1] or undone[2]) == standing

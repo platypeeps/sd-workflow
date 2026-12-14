@@ -170,24 +170,6 @@ class ReviewSteps:
         rounds = self.fresh()["review_round"] or 0
         return rounds == REVIEW_ROUNDS + 1 or rounds == 0 and self.cap_answer() is not None
 
-    def cap_unanswered(self) -> str:
-        """Why this run, before its first review, may not build: the newest round-cap question an earlier run of
-        this build asked has no standing ruling, though resolved or ruled once (an answer saved before a parser
-        change that reads partial now, review of build/sd-3759); "" otherwise. Built anyway, it ran no ruling
-        round, around the lead's ruling."""
-        from .needs_sweep import cap_waits, standing_ruling  # noqa: PLC0415 - needs_sweep imports the build family
-        for row in self.db.execute("SELECT id, item, body FROM note WHERE item = ? AND kind = 'question' "
-                                   "AND body LIKE ? ORDER BY id DESC", (self.lead, f"Build run %: {CAP_ASKED}%")):
-            asker = re.match(r"Build run ([0-9a-f]{32}): ", row["body"] or "")
-            if asker is None or asker[1] == self.ident or not self.db.execute(
-                    "SELECT 1 FROM runner_run WHERE id = ? AND build = ?", (asker[1], self.row["build"])).fetchone():
-                continue
-            if standing_ruling(self.db, row) is not None:
-                return ""
-            return (f"the lead's answer to round-cap question #{row['id']} does not stand"
-                    f"{cap_waits(self.db, row['id'])}; rule them again, then Retry")
-        return ""
-
     def cap_answer(self) -> dict | None:
         """The lead's standing answer to this build's newest round-cap question (`capped_end`, pack sd:13825),
         as `{"question", "id", "body"}`; None for no such question, one this run asked, or one still waiting.
@@ -209,14 +191,15 @@ class ReviewSteps:
     def cap_differs(self, found: dict[int, tuple[str, str]]) -> str:
         """The blocker numbers, as text, the rulings file `found` rules otherwise than the lead's standing answer
         to this build's round-cap question (`cap_answer`); "" when they agree or no answer stands."""
-        from .needs_sweep import cap_rulings  # noqa: PLC0415 - needs_sweep imports the build family
+        from .needs_sweep import cap_reading  # noqa: PLC0415 - needs_sweep imports the build family
         cap = self.cap_answer()
         if cap is None:
             return ""
         asked = self.db.execute("SELECT body FROM note WHERE id = ?", (cap["question"],)).fetchone()
-        lead = cap_rulings(asked["body"] if asked else "", cap["body"])
+        # The reading that made the answer stand, a saved one's older reading too (review of build/sd-3759).
+        lead = cap_reading(asked["body"] if asked else "", cap["body"]) or {}
         return ", ".join(str(number) for number, (ruling, _reason) in sorted(found.items())
-                         if lead.get(number) != {ruling})
+                         if lead.get(number) != ruling)
 
     def review_plan(self, head: str) -> tuple[list[str], dict | None]:
         """This round's `sd-review` argv and the prior report it verifies, if any.
