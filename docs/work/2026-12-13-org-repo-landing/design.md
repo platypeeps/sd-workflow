@@ -69,20 +69,25 @@ In keep-head mode prepare does this, in order:
      (`source:lib/sd_pack/sd_lib.py::held_at_merge`) reads after a
      rebase merge. Every Git reader then sees the hold, not only the
      receipt.
-   The tip that carries these trailers is the landing commit. The
-   next action names each missing or stale trailer. While no
-   published commit carries a closing trailer, the builder adds a
-   landing commit and prepare pushes it forward (step 7). Once a
-   landing commit is published, any later change (a review fix, a
-   moved base) needs a fresh branch: every commit of the range, the
-   landing commit too, so a tip that changes files keeps its
-   content, then a new trailer-only landing commit, published under
-   a new branch name and PR; the old PR closes unmerged. The same
-   fresh branch takes a published branch whose commits carry
-   `Closes:` (the close-by-citation form builders write today): each
-   copied commit has its closing trailers turned into `Refs:`, as
-   `relink` does with `without_closes`, and the new landing commit
-   delivers the claim. A new branch name needs no force push.
+   The tip that carries these trailers is the landing commit, and it
+   changes a file: GitHub's rebase merge drops a commit that was
+   empty to begin with (`git commit --allow-empty`), so a
+   trailer-only commit would never land its `Delivers:`, and `~N`
+   would count one too many. Prepare refuses any commit in the range
+   whose tree is its first parent's, the tip included, naming it.
+   The next action names each missing or stale trailer. While the
+   tip is unpublished, the builder rewords it with those lines and
+   prepare pushes it forward (step 7). Once the tip is published,
+   any later change (a review fix, a moved base, a missing trailer)
+   needs a fresh branch: every commit of the range that changes a
+   file, each with its closing trailers turned into `Refs:`, as
+   `relink` does with `without_closes`; the last copy, not yet
+   published, is reworded to carry the landing lines for the
+   current base. It is published under a new branch name and PR,
+   the item's branch moves to it, and the old PR closes unmerged.
+   The same fresh branch takes a published branch whose commits
+   carry `Closes:` (the close-by-citation form builders write
+   today). A new branch name needs no force push.
    Appending above a
    published landing commit would put its `Delivers:` below the tip,
    which this step refuses. Prepare writes no commit.
@@ -93,9 +98,10 @@ In keep-head mode prepare does this, in order:
 5. Replay the branch the way GitHub's rebase merge does: in a
    disposable worktree at `origin/<base>`, cherry-pick each commit of
    `origin/<base>..head` in order with `--allow-empty
-   --keep-redundant-commits`, so a trailer-only landing commit
-   replays and the replay keeps the N commits `Reviewed-base: ~N`
-   counts; a replayed count other than N refuses. A conflict at any commit refuses
+   --keep-redundant-commits`, so a commit whose change the base
+   already holds replays and the replay keeps the N commits
+   `Reviewed-base: ~N` counts (no commit is empty to begin with,
+   step 3); a replayed count other than N refuses. A conflict at any commit refuses
    as `rebase_conflict`, naming that commit. A clean endpoint merge
    does not prove a clean replay (a value set A to B to C on the
    branch, C on main), so the replay is the test. The replayed tip
@@ -123,7 +129,7 @@ Merge in keep-head mode:
   any `PUT`. An associate-only head names no `Reviewed-base:`, so
   `onto` alone holds it. The gated proof no longer matches the base, and keep-head
   cannot rewrite the tip's trailer. Recovery: a fresh branch (step
-  3) whose new landing commit names the current base, then prepare
+  3) whose reworded last copy names the current base, then prepare
   (replay, gate, first publish, approval).
 - `merge_local_gate` reuses a receipt whose `onto` and `replay_tree`
   match; otherwise it replays (step 5) and gates. It posts
@@ -183,8 +189,9 @@ any prepare. No answer queues the entry; merge asks again.
 | 4 strict check | none | strict checks and head behind base | refuse strict_checks_keep_head; nothing pushed | test_keep_head_refuses_strict_checks_when_behind |
 | 4 strict check | none | strict checks, head contains base | goes on | test_keep_head_strict_checks_up_to_date_goes_on |
 | 5 replay | disposable worktree, no ref | a commit conflicts in replay, endpoint merge clean | refuse rebase_conflict naming the commit; worktree removed | test_keep_head_replay_conflict_with_clean_merge |
-| 5 replay | disposable worktree | trailer-only landing commit (empty) | replays with --allow-empty; count stays N | test_keep_head_replays_an_empty_landing_commit |
-| 3 fresh branch | new branch and PR | published commits carry Closes (citation form) | copy with Closes turned to Refs, new landing commit | test_keep_head_fresh_branch_from_close_by_citation |
+| 3 trailer check | none | commit empty to begin with (GitHub drops it) | refuse keep_head_trailers; drop it, or fresh branch | test_keep_head_refuses_an_empty_commit |
+| 5 replay | disposable worktree | replay count | replay holds the N commits ~N counts | test_keep_head_replay_holds_the_landed_count |
+| 3 fresh branch | new branch and PR | published commits carry Closes (citation form) | copy with Closes turned to Refs, reword the last copy | test_keep_head_fresh_branch_from_close_by_citation |
 | 5 replay | disposable worktree | crash mid-replay | worktree left under the lane temp root; next prepare removes it | test_keep_head_replay_leftover_removed |
 | 6 gate | receipt keep_head, gate result | gate fails or is killed | receipt holds no pass; next prepare reruns | test_keep_head_gates_the_replayed_tree |
 | 8 merge check | none | base moved past the tip's Reviewed-base | refuse keep_head_base_moved before the PUT; fresh branch | test_keep_head_merge_refuses_a_moved_base |
