@@ -2082,6 +2082,29 @@ class TheUrlEntryRunsTests(ReviewFixture):
             client,
         )
 
+    def test_a_live_run_probes_a_local_reader_and_an_injected_client_does_not(self) -> None:
+        """sd:12654: a live run asks a local reader's server for its models; a test's client stands alone."""
+        url, seen = "http://127.0.0.1:9/v1", []
+        def probe(provider, environ):  # type: ignore[no-untyped-def]
+            seen.append(provider.name)
+            return ("endpoint_unavailable", "fixture: down")
+        for client in (None, FakeClient()):
+            with self.subTest(client=client), \
+                    unittest.mock.patch.object(sd_review.sd_registry, "endpoint_issue", probe):
+                seen.clear()
+                result = sd_review.review(
+                    self.repo_allowing("remote@127.0.0.1:9", "second@second"), namespace(explain=True),
+                    FakeRunner(), {"HOME": str(self.home_with(url)), "REMOTE_KEY": "secret"},
+                    self.chatgpt_home(), client)
+                readiness = result["readiness"]
+                codes = [row["code"] for row in readiness["warnings"] + readiness["blockers"]]
+                if client is None:
+                    self.assertIn("remote", seen)
+                    self.assertIn("endpoint_unavailable", codes)
+                else:
+                    self.assertEqual(seen, [])
+                    self.assertNotIn("endpoint_unavailable", codes)
+
     def test_a_think_block_and_reasoning_content_yield_a_clean_finding_list(self) -> None:
         """Criterion 6, against a fixture response carrying both."""
         client = FakeClient(

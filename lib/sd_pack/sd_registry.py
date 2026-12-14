@@ -1444,6 +1444,65 @@ def chat_completion(
         return (1, "", f"{provider.name}: {error}", False, None)
 
 
+#: A local endpoint's model list (sd:12654): OpenAI's `GET /models`, which llama.cpp, oMLX and Ollama all answer.
+MODELS = "/models"
+PROBE_SECONDS = 3
+MAX_MODELS_BYTES = 1_000_000
+
+
+def listed_models(answer: Any) -> set[str] | None:
+    """The model names a `/models` answer lists, or None when it is no model list.
+
+    OpenAI's shape is `data[].id`; llama.cpp also lists `models[].name` and `models[].model`.
+    """
+    if not isinstance(answer, dict) or not isinstance(answer.get("data"), list):
+        return None
+    names = {row.get("id") for row in answer["data"] if isinstance(row, dict)}
+    extra = answer.get("models") if isinstance(answer.get("models"), list) else []
+    names |= {row.get(key) for row in extra if isinstance(row, dict) for key in ("name", "model")}
+    names = {name for name in names if isinstance(name, str) and name}
+    return names if names or not answer["data"] else None
+
+
+@functools.lru_cache(maxsize=64)
+def model_probe(url: str, model: str | None, key: str) -> tuple[str, str] | None:
+    """`(code, reason)` when the loopback endpoint at `url` does not answer with `model` listed; None when it does.
+
+    Read once per process: a review asks each reader's readiness several times. A server that does not
+    answer is `endpoint_unavailable`, never a failure; a model it does not list is `model_missing`, by name.
+    Ollama serves `name` as `name:latest`, so that tag counts; nothing else but an exact name does.
+    """
+    target = f"{url.rstrip('/')}{MODELS}"
+    request = urllib.request.Request(target, headers={"Authorization": f"{AUTH_SCHEME} {key}"} if key else {},
+                                     method="GET")
+    try:
+        with _opener(target).open(request, timeout=PROBE_SECONDS) as answer:
+            body = answer.read(MAX_MODELS_BYTES + 1)
+    except urllib.error.HTTPError as error:
+        error.close()
+        return "endpoint_unavailable", f"{target} answered HTTP {error.code}; start the local model server"
+    except (OSError, ValueError) as error:
+        return "endpoint_unavailable", f"{target} does not answer ({error}); start the local model server"
+    try:
+        names = listed_models(json.loads(body)) if len(body) <= MAX_MODELS_BYTES else None
+    except (ValueError, RecursionError):
+        names = None
+    if names is None:
+        return "endpoint_unavailable", f"{target} answered no model list; is it an OpenAI-compatible server?"
+    if model is not None and model not in names and f"{model}:latest" not in names:
+        shown = ", ".join(repr(name) for name in sorted(names)[:5]) or "no model"
+        return "model_missing", f"{target} does not list the model {model!r}; it lists {shown}"
+    return None
+
+
+def endpoint_issue(provider: Provider, environ: Mapping[str, str]) -> tuple[str, str] | None:
+    """`model_probe` for a `url` entry on this machine; a remote entry is never probed (sd:12654)."""
+    if not provider.url or not loopback(provider):
+        return None
+    key = environ.get(provider.env[0], "") if provider.env else ""
+    return model_probe(provider.url, provider.model, key)
+
+
 def strict_fields(provider: Provider, schema: Mapping[str, Any], name: str) -> dict[str, Any]:
     """`sd_db.calls.call`'s strict-schema keywords for an entry that opted in,
     and none for any other, so a library older than sd:1827 is asked as before."""
