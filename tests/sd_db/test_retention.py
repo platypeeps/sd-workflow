@@ -320,9 +320,8 @@ class TheJob(PruneCase):
         stubs = Stubs(self.root / "stubs", names=("local-notify",))
         shutil.copy2(stubs.bin / "local-notify", stubs.bin / "notify")
         environment = stubs.environment(base=dict(os.environ))
-        environment.pop("XDG_STATE_HOME", None)
-        environment.update({"HOME": str(self.home), "PYTHON": sys.executable,
-                            "SD_LANE_ROOT": str(self.root / "lanes")})
+        environment = support.isolated_lanes(environment, self.root)
+        environment.update({"HOME": str(self.home), "PYTHON": sys.executable})
         completed = subprocess.run([sys.executable, str(ENTRYPOINT), "db", "backup"], capture_output=True, text=True,
                                    input="", env=environment, check=False)
         self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
@@ -1176,7 +1175,7 @@ class TheLaneLogs(PruneCase):
     def setUp(self):
         super().setUp()
         self.lanes = self.root / "lanes"
-        self.logs = self.lanes / "example-repo" / "lane" / "logs"
+        self.logs = self.lanes / self.repo.name / "lane" / "logs"
         self.logs.mkdir(parents=True)
         self.done = create_item(self.db, kind="task", title="Landed", repo=str(self.repo), branch="item/landed",
                                 status="ready")
@@ -1234,7 +1233,7 @@ class TheLaneLogs(PruneCase):
         link.symlink_to(target)
         self.aged(link, 60)
         other = self.lanes / "linked-repo"
-        other.symlink_to(self.lanes / "example-repo")
+        other.symlink_to(self.lanes / self.repo.name)
 
         pruned = prune(self.db, self.backup(), now=NOW, lane_root=self.lanes)
 
@@ -1251,6 +1250,49 @@ class TheLaneLogs(PruneCase):
 
         self.assertTrue(old.exists())
         self.assertEqual(pruned.counts["lane_logs"], 0)
+
+    def test_only_what_the_lane_writes_goes(self):
+        """Review of build/sd-3758: a loose step pattern, a folder named like a log, a PNG no shots run names,
+        and a lane folder of another repository were each removed though the lane never wrote them."""
+        done, stamp = self.done, "20260801T010203"
+        foreign = self.lanes / "other-repo" / "lane" / "logs"
+        foreign.mkdir(parents=True)
+        elsewhere = foreign / f"prepare-{done}-{stamp}.log"
+        elsewhere.write_text("x")
+        self.aged(elsewhere, 40)
+        named = self.log(f"notes-{done}-{stamp}.log", days=40)
+        folder = self.logs / f"merge-{done}-{stamp}.log"
+        folder.mkdir()
+        (folder / "home-light-1.png").write_bytes(b"png")
+        self.aged(folder, 40)
+        odd = self.shots(f"shots-{done}-{stamp}", days=40, files=("home-light-1.png", "secret.png"))
+        gone = self.log(f"prepare-{done}-{stamp}.log", days=40)
+
+        pruned = prune(self.db, self.backup(), now=NOW, lane_root=self.lanes)
+
+        self.assertEqual([path.exists() for path in (elsewhere, named, folder, odd)], [True] * 4)
+        self.assertTrue((folder / "home-light-1.png").exists() and (odd / "home-light-1.png").exists())
+        self.assertFalse(gone.exists())
+        self.assertEqual(pruned.counts["lane_logs"], 1)
+
+    def test_the_backup_verb_in_a_test_never_reads_the_inherited_lane_root(self):
+        """Review of build/sd-3758: a backup verb test inherited `XDG_STATE_HOME` or `SD_LANE_ROOT` and pruned
+        that machine's lane root; `support.isolated_lanes` points it at the test's own."""
+        inherited = self.root / "machine-state"
+        logs = inherited / "sd" / "lanes" / self.repo.name / "lane" / "logs"
+        logs.mkdir(parents=True)
+        real = logs / f"prepare-{self.done}-20260801T010203.log"
+        real.write_text("x")
+        os.utime(real, (0, 0))
+        base = {**os.environ, "XDG_STATE_HOME": str(inherited), "SD_LANE_ROOT": str(inherited / "sd" / "lanes")}
+        environment = support.isolated_lanes(base, self.root)
+        environment.update({"HOME": str(self.home), "PYTHON": sys.executable, "SD_NOTIFY": "/usr/bin/true"})
+
+        completed = subprocess.run([sys.executable, str(ENTRYPOINT), "db", "backup"], capture_output=True,
+                                   text=True, input="", env=environment, check=False)
+
+        self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+        self.assertTrue(real.exists())
 
     def test_a_log_of_an_item_this_database_does_not_hold_stays(self):
         stranger = self.log("prepare-99999-20260801T010203.log", days=40)

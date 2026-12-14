@@ -85,7 +85,8 @@ its snapshot restored and compared, and never before. What the table says:
                      `<lane root>/<repository>/lane/logs/`: a step's
                      `<step>-<item>-<stamp>.log` and its `shots-<item>-<stamp>`
                      folder of PNGs, by mtime, once the item is `done` or
-                     `cancelled` in this database, unless an
+                     `cancelled` in this database under a repository of the
+                     lane folder's name, unless an
                      open item's note or a lane entry not merged or cancelled
                      cites the file, as the build log rule reads citations.
                      The lane root is `lane_log_root`'s. Another name, a
@@ -267,11 +268,14 @@ BUILD_LOG_AGE = timedelta(days=30)
 LANE_LOG_AGE = timedelta(days=30)
 #: A file a build writes: `<run id>.<what>` or `sd-<build>.<what>`; its stem is what a citation names.
 BUILD_FILE = re.compile(r"(?:[0-9a-f]{32}|sd-[0-9]+)\.[A-Za-z0-9_.-]+")
-#: A log the lane writes (`sd_lane_process`, `sd_lane_train`): `<step>-<item>-<UTC stamp>[-retry[N]].log`.
-LANE_LOG = re.compile(r"[a-z]+(?:-[a-z]+)?-([0-9]+)-[0-9]{8}T[0-9]{6}(?:-retry[0-9]*)?\.log")
-#: The folder `draw_shots` fills for one prepare, and a file in it.
+#: A log the lane writes, each step by its writer's name: `sd_lane_process` (prepare, merge and its
+#: `-retry<N>`), `sd_lane_train` (speculate, train-*, a prepare's `-retry`); `<step>-<item>-<UTC stamp>`.
+LANE_LOG = re.compile(r"(?:prepare|merge|speculate|train-join|train-prepare|train-merge)-([0-9]+)"
+                      r"-[0-9]{8}T[0-9]{6}(?:-retry[0-9]*)?\.log")
+#: The folder `draw_shots` fills for one prepare, and a file `dashboard.sh shots` writes in it:
+#: `<page>-<light|dark>-<N>.png`.
 LANE_SHOTS = re.compile(r"shots-([0-9]+)-[0-9]{8}T[0-9]{6}")
-SHOT_FILE = re.compile(r"[A-Za-z0-9_.-]+\.png")
+SHOT_FILE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*-(?:light|dark)-[0-9]+\.png")
 #: The words a note or lane entry cites a file by: a path splits at `/`; `_words` drops the punctuation a
 #: sentence puts at a word's ends ("see x.jsonl.").
 CITED_WORD = re.compile(r"[A-Za-z0-9_.-]+")
@@ -508,19 +512,27 @@ def lane_log_root(environ: dict[str, str] | None = None) -> Path:
     return Path(state) / "sd" / "lanes"
 
 
-def _old(path: Path, cutoff: float) -> bool:
-    """A real file or folder, not a symlink, last written before `cutoff`."""
+def _old(path: Path, cutoff: float) -> int | None:
+    """The `stat` mode of `path` itself, a symlink not followed, when it was last written before `cutoff`."""
     try:
         found = path.lstat()
     except FileNotFoundError:
+        return None
+    return found.st_mode if found.st_mtime < cutoff else None
+
+
+def _regular(path: Path) -> bool:
+    try:
+        return stat.S_ISREG(path.lstat().st_mode)
+    except FileNotFoundError:
         return False
-    return (stat.S_ISREG(found.st_mode) or stat.S_ISDIR(found.st_mode)) and found.st_mtime < cutoff
 
 
 def _remove_shots(folder: Path) -> bool:
-    """Remove a shots folder whose every entry is a PNG file; leave one holding anything else whole."""
+    """Remove a shots folder whose every entry is a PNG file `dashboard.sh shots` names; leave one holding
+    anything else whole."""
     files = list(folder.iterdir())
-    if any(not SHOT_FILE.fullmatch(file.name) or file.is_symlink() or not file.is_file() for file in files):
+    if any(not SHOT_FILE.fullmatch(file.name) or not _regular(file) for file in files):
         return False
     for file in files:
         _unlink(file)
@@ -533,13 +545,14 @@ def _remove_shots(folder: Path) -> bool:
 
 def expire_lane_logs(connection, root: Path | None, *, now: datetime) -> tuple[int, list[str]]:
     """Remove lane logs older than `LANE_LOG_AGE` whose item is closed and that nothing open cites; the count
-    and each problem. A missing root is a lane never run here. An item this database does not hold reads as
-    open: a lane root beside another database keeps its logs."""
+    and each problem. A missing root is a lane never run here. A log goes only when this database holds its
+    item, closed, under a repository whose folder name is the lane folder's (`sd_lane_base.lane_dir`): a lane
+    root beside another database, or a test's database, keeps its logs."""
     if root is None:
         return 0, []
     cutoff = (now - LANE_LOG_AGE).timestamp()
     cited: set[str] | None = None
-    closed: set[str] = set()
+    closed: set[tuple[str, str]] = set()
     removed = 0
     try:
         if not root.is_dir():
@@ -550,22 +563,21 @@ def expire_lane_logs(connection, root: Path | None, *, now: datetime) -> tuple[i
                     or not folder.is_dir()):
                 continue
             for path in sorted(folder.iterdir()):
-                match = LANE_LOG.fullmatch(path.name) or LANE_SHOTS.fullmatch(path.name)
-                if match is None or not _old(path, cutoff):
+                log, shots = LANE_LOG.fullmatch(path.name), LANE_SHOTS.fullmatch(path.name)
+                found = log or shots
+                mode = None if found is None else _old(path, cutoff)
+                if found is None or mode is None or not (stat.S_ISREG(mode) if log else stat.S_ISDIR(mode)):
                     continue
                 if cited is None:
                     cited, unread = _cited(connection)
                     if unread:
                         return 0, [f"no lane log removed: lane entry {', '.join(unread[:5])}"
                                    f"{f' and {len(unread) - 5} more' if len(unread) > 5 else ''} does not read"]
-                    closed = {str(row[0]) for row in connection.execute(
-                        "SELECT id FROM item WHERE status IN ('done', 'cancelled')")}
-                if match[1] not in closed or path.name in cited:
+                    closed = {(Path(str(row[1] or "")).name, str(row[0])) for row in connection.execute(
+                        "SELECT id, repo FROM item WHERE status IN ('done', 'cancelled')")}
+                if (repository.name, found[1]) not in closed or path.name in cited:
                     continue
-                if path.is_dir():
-                    removed += _remove_shots(path)
-                elif match.re is LANE_LOG:
-                    removed += _unlink(path)
+                removed += _unlink(path) if log else _remove_shots(path)
     except OSError as error:
         return removed, [f"lane logs under {root} not read: {error}"]
     return removed, []
