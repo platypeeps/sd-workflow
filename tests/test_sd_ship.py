@@ -9295,7 +9295,8 @@ roles:
                 raise sqlite3.OperationalError("database is locked")
 
         self.assertEqual(sd_ship_review.lead_review(Broken(), self.root, "fixture/repo", "tiered", "0" * 40, "main", {}),
-                         (None, "the record did not read (database is locked)"))
+                         (None, "the record did not read (database is locked); "
+                                "the early record did not read (database is locked)"))
 
     def test_only_a_plain_clean_branch_review_is_recorded(self):
         self.tiered_branch({"src.py": "value = 2\n"})
