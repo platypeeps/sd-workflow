@@ -859,6 +859,29 @@ def blocker_checklist(root: pathlib.Path, subject: Subject, database: Any, env: 
             if ranked else "")
 
 
+def provider_cooling(database: Any, env: Mapping[str, str]) -> dict[str, str]:
+    """sd:13613: the readers sitting out a cooldown, name -> until (UTC ISO), after `PROVIDER_STREAK` unusable answers
+    in a row in the ship receipts (`sd_db.reads.provider_health`). Read-only, as the blocker checklist reads: a machine
+    with no database cools nothing and creates none (sd:13551); a failed read says so on stderr and cools nothing."""
+    try:
+        imported = sd_lib.import_sd_db()
+        if imported.module is None:
+            return {}
+        target = pathlib.Path(database) if database is not None else imported.module.default_path(env.get("HOME"))
+        if not target.exists():  # a satellite's `HubPath` asks the hub; one that does not answer raises
+            return {}
+        from sd_db import reads  # noqa: PLC0415 - import_sd_db put the checkout's lib/ first
+        now = time.time()
+        stamp = lambda seconds: time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime(seconds))  # noqa: E731
+        with contextlib.closing(imported.module.connect(target, write=False)) as connection:
+            answers = reads.provider_answers(connection, since=stamp(now - reads.PROVIDER_DAYS * 86400))
+        return {name: row["cooling_until"] for name, row in reads.provider_health(answers, now=stamp(now)).items()
+                if row["cooling_until"]}
+    except Exception as error:  # a failed read is unknown, not empty: say so, and order the readers without it
+        print(f"sd-review: ordering readers without the provider cooldown: {type(error).__name__}: {error}", file=sys.stderr)
+        return {}
+
+
 #: This branch's rebutted findings (pack sd:9270): every accepted adjudication `sd-ship adjudicate` recorded for
 #: the branch, item-backed or no-item, at a head in base..head, from `BLOCKER_DAYS` before the base's commit on,
 #: newest first; the newest disposition of a finding wins. A repeat sits at its rebuttal's exact line (operator
@@ -944,15 +967,17 @@ class Rebuttal(NamedTuple):
     digest: str = ""  # `sd_lib.finding_digest` of the finding it answered: that prior blocker it holds, reopened or not (sd:11188)
 
 
-def rebutted_findings(root: pathlib.Path, subject: Subject, database: Any, env: Mapping[str, str], through: int | None = None) -> list[Rebuttal]:
+def rebutted_findings(root: pathlib.Path, subject: Subject, database: Any, env: Mapping[str, str], through: int | None = None,
+                      branch: str | None = None) -> list[Rebuttal]:
     """This branch's rebutted findings, read-only (pack sd:9270): the prompt lists them and the gate matches them.
     A rebuttal counts only from a receipt whose head is the base or in base..head: a reused branch name inherits
     nothing from a merged or abandoned branch. `through`, sd-ship's cap, reads no receipt id past it (sd:9973). No cutoff at the head's commit time: a retry at the same head must read the
     receipt recorded after it; the same receipts still ask the same request (sd:1397). A failed read says so on
     stderr and reviews without them; a planning subject, a detached HEAD, no GitHub origin and no database have
-    nothing."""
+    nothing. `branch` names the branch for a caller that reviews it in a detached tree: the lane's early review
+    (sd:13935) checks the predicted landing out in a scratch worktree, which is on no branch."""
     origin = sd_lib.github_head(root) if subject.scope != "planning" else None
-    branch = sd_lib.git_output(["symbolic-ref", "--quiet", "--short", "HEAD"], root) if origin else None
+    branch = (branch or sd_lib.git_output(["symbolic-ref", "--quiet", "--short", "HEAD"], root)) if origin else None
     if origin is None or not branch:
         return []
     try:
@@ -2545,8 +2570,8 @@ def metered_bills(
 def covers_from(subject: Subject, args: argparse.Namespace, previous: dict[str, Any] | None, binding: Any) -> str | None:
     """The base a passing run stands for (pack sd:9769): a full branch pass its own; a verify pass its prior's, under one binding."""
     if binding is not None and subject.scope == "branch" and not any(getattr(args, name, None) for name in UNRECORDED_OPTIONS[2:]):  # an unread binding is none
-        if not getattr(args, "base", None):
-            return subject.base
+        if not getattr(args, "base", None) or not getattr(args, "verify_report", None):
+            return subject.base  # a full pass, of the branch or of base..head (sd:13935), stands for its own base
         chained = (previous or {}).get("covers_from") if sd_lib.same_review_binding((previous or {}).get("binding"), binding) and not (previous or {}).get("lens") else None  # no chain through a lens pass (sd:13072)
         if subject.delta:  # past a catch-up, from its fork, when the chain covered the reviewed head's own (sd:11510)
             return subject.delta["fork"] if chained == subject.delta["from"] else None
@@ -2555,8 +2580,8 @@ def covers_from(subject: Subject, args: argparse.Namespace, previous: dict[str, 
 
 
 def whole_files(subject: Subject, args: argparse.Namespace) -> str:
-    """Pack sd:9769: a full branch pass, a build's round 1, reads each touched file whole; a delta pass does not."""
-    return f"\nRead every file the change touches in full, not the diff alone: {', '.join(subject.paths[:100])}\n" * (subject.scope == "branch" and not getattr(args, "base", None))
+    """Pack sd:9769: a full branch pass, a build's round 1 or the lane's early pass, reads each touched file whole; a verify pass does not."""
+    return f"\nRead every file the change touches in full, not the diff alone: {', '.join(subject.paths[:100])}\n" * (subject.scope == "branch" and not getattr(args, "verify_report", None))
 
 
 def prepared_prompt(root: pathlib.Path, subject: Subject, args: argparse.Namespace,
@@ -2728,7 +2753,8 @@ def review(
             raise UsageError("cannot establish the refreshed target boundary for item authorship")
         authored_subject = subject if target_base == subject.head else subject._replace(base=target_base)
     database = getattr(args, "database", None)
-    rebutted = [] if preflight else rebutted_findings(root, subject, database, env, getattr(args, "rebutted_through", None))
+    rebutted = [] if preflight else rebutted_findings(root, subject, database, env, getattr(args, "rebutted_through", None),
+                                                      getattr(args, "branch", None))
     checklist = "" if preflight else blocker_checklist(root, subject, database, env) + rebuttal_section(rebutted)
     prompt, prepended, context = ("", False, []) if preflight else prepared_prompt(root, subject, args, previous, env, checklist)
     try:
@@ -2786,7 +2812,11 @@ def review(
     )
     if merge_only and len(chosen) > 1 and (previous or {}).get("reviewed_by") == [chosen[0].name]:
         chosen = [chosen[1], chosen[0], *chosen[2:]]  # the other primary's turn (sd:12661)
-    chosen = sorted(chosen, key=unready)  # an unready reader falls back (sd:10231)
+    # sd:13613: one ranking for the order and the depth. Ready ahead of unready (sd:10231), and within each a cooling
+    # reader last: ready, ready and cooling, unready, unready and cooling. A cooldown only reorders the ready readers:
+    # the depth counts each of them, so a held blocker or a deep tier keeps both, and no slot takes an unready one first.
+    cooling = provider_cooling(getattr(args, "database", None), env) if asked and chosen and not args.provider else {}
+    chosen = sorted(chosen, key=lambda provider: (unready(provider), provider.name in cooling))
     depth = sd_route.reader_depth(asked, ready := sum(not unready(provider) for provider in chosen))  # cut to the ready readers (#43332, sd:12530)
     providers = [provider.name for provider in chosen[:depth]]
     phase, check_seconds, gated = phase_seconds(args), gate_seconds(args, env), not (args.scope == "branch" and not any(getattr(args, name, None) for name in ("gate_check", "challenge", "precheck_only", "remote_ci", *UNRECORDED_OPTIONS)))  # sd:11422, sd:11530: a lead's plain branch review runs and plans no gate; sd-ship passes --challenge
@@ -2834,6 +2864,7 @@ def review(
         "providers": list(providers),
         "timing": timing,
         "fallback_candidates": [provider.name for provider in chosen[depth:]],
+        "cooling": cooling,
         "requested_reviews": depth,
         "review_shortfall": sd_route.review_shortfall(depth, ready),  # depth is best effort: only an empty chain (sd:12530)
         "completed_reviews": 0,
@@ -3193,6 +3224,12 @@ def render(result: Mapping[str, Any], stream: TextIO) -> None:
         write(f"  copilot     {copilot['policy']} ({copilot['source']}); tier {copilot['tier']}; not requested by sd-review, sd-ship {later}\n")
     if result.get("fallback_candidates"):
         write(f"  fallbacks   {', '.join(result['fallback_candidates'])}\n")
+    if result.get("cooling"):  # sd:13613
+        def local_clock(stamp: str) -> str:
+            """A UTC stamp as local `HH:MM ZONE`; `mktime` reads local time, so its offset is added back."""
+            guess = time.mktime(time.strptime(stamp[:19], "%Y-%m-%dT%H:%M:%S"))
+            return time.strftime("%H:%M %Z", time.localtime(guess + time.localtime(guess + time.localtime(guess).tm_gmtoff).tm_gmtoff))
+        write(f"  cooling     {', '.join(f'{name} until {local_clock(until)}' for name, until in result['cooling'].items())}\n")
     skills = result.get("codex_skill_suppression") or skills_report(SKILLS_NOT_PROBED, "", "not reported")
     if reachable and result["codex_preflight"]["ok"] is not None:
         preflight = result["codex_preflight"]
@@ -3337,6 +3374,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--expected-timing", help=argparse.SUPPRESS)
     parser.add_argument("--precheck-only", action="store_true", help=argparse.SUPPRESS)  # build_run's gate (sd:11147)
     parser.add_argument("--rebutted-through", type=int, help=argparse.SUPPRESS)  # sd-ship's receipt cap (sd:9973)
+    parser.add_argument("--branch", help=argparse.SUPPRESS)  # the lane's early review, in a detached tree (sd:13935)
     # No network call means draft state cannot be read from GitHub; it is stated.
     parser.add_argument("--draft", action="store_true", help="review as a draft pull request")
     parser.add_argument(
@@ -3450,7 +3488,8 @@ def record_lead_review(root: pathlib.Path, args: argparse.Namespace, result: dic
               "as code; run a plain `sd-review --scope branch` before enqueue for the pass the lane reuses",
               file=sys.stderr)
     if (args.scope != "branch" or status not in ("clean", "advisory", "blocking") or any(
-            getattr(args, name, None) for name in UNRECORDED_OPTIONS if not (verified and name in ("base", "verify_report")))):
+            getattr(args, name, None) for name in UNRECORDED_OPTIONS if not (verified and name in ("base", "verify_report")))
+            or getattr(args, "branch", None)):  # a named branch's rebuttals judged it, not the checkout's (sd:13935)
         return
     try:
         head = result["subject"]["head"]

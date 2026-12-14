@@ -925,6 +925,8 @@ class EveryCheckpointWriter(unittest.TestCase):
         "lib/sd_pack/sd_ship_no_item.py": ("ship:", "ship-review-no-item:", "ship-review-no-item-index:",
                                    "ship-adjudication-no-item:"),
         "lib/sd_pack/sd_ship_review.py": ("ship:", "ship-review-no-item:"),
+        # The lane's early pass of a queued entry, under `sd_lib.early_review_key` (sd:13935).
+        "lib/sd_pack/sd_lane_train.py": ("review:",),
         "lib/sd_db/backup.py": ("<backup run id>",),
         # Fix hands a failed lane entry back to its builder, in the build's own transaction (pack sd:8584).
         "lib/sd_db/build_base.py": ("lane:",),
