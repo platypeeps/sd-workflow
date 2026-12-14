@@ -45,7 +45,9 @@
   // /api/tasks rows become the reference's task shape: p is priority, repo the short label v1 shows, key the id.
   const shape = r => ({ id: r.id, key: String(r.id), title: r.title, repo: r.repo || 'no repo', repo_path: r.repo_path, p: r.priority, due: r.due,
     status: r.status, since: r.status_since, kind: r.kind, urgent: !!r.urgent, urgentOtherwise: !!r.urgent_otherwise, build: r.build, landing: !!r.landing, age: r.age, recurrence: r.recurrence, anchor: r.recurrence_anchor ?? null, lead: r.recurrence_lead ?? null, opensOn: r.opens_on ?? null, scheduled: !!r.scheduled, nextDue: r.next_due ?? null, revision: r.revision, allowed: r.allowed, edit: r.edit, run: r.run, parked: r.parked ?? null, split_held: !!r.split_held, park_builds: !!r.park_builds,
-    base: r.base ?? null, stage: r.stage ?? null, score: r.score ?? null, area: r.area ?? null, area_set: !!r.area_set, hotfix: r.hotfix ?? 'off', hotfixOff: r.hotfix_off ?? null, realm: r.realm ?? null, issueTargets: r.issue_targets ?? null, issueLink: r.issue_link ?? null, advisory: !!r.advisory, repo_locked: !!r.repo_locked, machine: !!r.machine, real: true });
+    base: r.base ?? null, stage: r.stage ?? null, score: r.score ?? null, area: r.area ?? null, area_set: !!r.area_set, hotfix: r.hotfix ?? 'off', hotfixOff: r.hotfix_off ?? null, realm: r.realm ?? null, issueTargets: r.issue_targets ?? null, issueLink: r.issue_link ?? null, advisory: !!r.advisory, repo_locked: !!r.repo_locked, machine: !!r.machine, external: r.external ?? null, real: true });
+  // sd:13784: a Jira or GitHub issue row's creator and owner, '' for any other item; the server says unknown for none.
+  const people = t => t && t.external ? `by ${t.external.by} · owner ${t.external.owner}` : '';
   const label = t => `#${t.id}`;
   // `fields.hotfix` of an item readback, as `workflow.item_hotfix` reads it: hot or super, else off.
   const hotfixOf = fields => { try { const f = JSON.parse(fields || '{}'); return f && (f.hotfix === 'hot' || f.hotfix === 'super') ? f.hotfix : 'off'; } catch (_) { return 'off'; } };
@@ -631,6 +633,7 @@
           ${window.commands.hotfixField('det-hotfix', t.hotfix, off || t.hotfixOff, hint)}
           <dt>Urgent${hint('Urgent', 'Set by the dashboard from the due date and the item\'s state, not by hand.')}</dt><dd>${urgent(t) ? 'yes' : 'no'} <span class="why">(derived)</span></dd>
           <dt><label for="det-q">Quadrant</label>${hint('Quadrant', 'Where urgency and importance place the item; a move sets its priority or due date.')}</dt><dd>${t.status === 'done' ? 'not placed' : html`<select id="det-q" class="fld"${dis}>${QUADS.map(q => html`<option value="${q[0]}"${q[0] === quadOf(t) ? html` selected` : ''}>${q[1]}</option>`)}</select>`}</dd>
+          ${t.external ? html`<dt>Issue${hint('Issue', 'Who filed the Jira or GitHub issue this item names, and who it is assigned to there; unknown when the last sync did not say.')}</dt><dd>${people(t)}</dd>` : ''}
           ${t.build ? html`<dt>Build${hint('Build', 'Whether an agent is working on this task now.')}</dt><dd>${t.build}</dd>` : ''}
         </dl>
         ${off ? html`<p class="why" id="det-off">The fields are off: ${off}.</p>` : ''}
@@ -962,9 +965,9 @@
       dateDlg.showModal(); (f.querySelector('[data-move]:not(:disabled)') || f.querySelector('[value="cancel"]')).focus();
     }
     document.addEventListener('adversarial:run', e => { if (e.detail.key === `task:${byKey(selected())?.id}`) renderDetails(); });
-    return { shape, label, opens, STATUSES, SLABEL, slabel, shown, QUADS, TODAY, plus, fmt, days, withinWeek, quadOf, dueText, legal, quadChange,
+    return { shape, people, label, opens, STATUSES, SLABEL, slabel, shown, QUADS, TODAY, plus, fmt, days, withinWeek, quadOf, dueText, legal, quadChange,
       EDITABLE, repeats, DET, live, objectOf, putAll, readDet, redrawDet, adopt, write, renderDetails, fieldChange, move, toQuad, askEdit, STATUS_CMD, COMPLETE };
   }
 
-  window.taskDetails = { shape, attach, shown };
+  window.taskDetails = { shape, people, attach, shown };
 })();
