@@ -1001,17 +1001,20 @@ def hold_for_tests(environ: typing.MutableMapping[str, str], stream: TextIO, lab
     beside two full gates: only `make test` and `sd-check` took a slot
     (sd:13991). A test package calls this on import, so a bare run queues as
     any gate does. A run with `SD_GATE_SLOTS` set (a holder's `0`, or a
-    count `make test` passed on) or under CI takes none. A slot setting
-    that cannot be read is the default count, as `count` falls back.
+    count `make test` passed on) or under CI takes none. It waits under
+    the machine's count and load rule, as `sd gate run` does; a setting
+    that cannot be read is the default count and rule.
     """
     if SLOTS_VARIABLE in environ or environ.get("CI") or environ.get("GITHUB_ACTIONS"):
         return None
-    try:
-        slots, _ = configured(environ, machine_settings(environ, stream=stream)["gate_slots"])
+    try:  # the count and the load rule from one read, as `sd gate run` takes them (review of build/sd-3839)
+        values = machine_settings(environ, stream=stream)
+        slots, _ = configured(environ, values["gate_slots"])
+        rule = load_rule(environ, values["gate_load_max"], values["gate_settle_seconds"])
     except ValueError as error:
-        stream.write(f"warning: {error}; the test run takes a slot of the default count\n")
-        slots = default_slots()
-    slot = acquire(slots, environ, stream=stream, label=label)
+        stream.write(f"warning: {error}; the test run takes a slot of the default count and rule\n")
+        slots, rule = default_slots(), LoadRule(DEFAULT_LOAD_MAX, DEFAULT_SETTLE_SECONDS, "default")
+    slot = acquire(slots, environ, stream=stream, label=label, rule=rule)
     environ.update(holder_environment(environ, slots))
     return slot
 

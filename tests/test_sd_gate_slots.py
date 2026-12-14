@@ -24,6 +24,7 @@ import tempfile
 import threading
 import time
 import unittest
+from typing import Any
 from unittest import mock
 
 from tests.clean_env import clean_environment
@@ -608,3 +609,40 @@ class TestRunsHoldASlot(unittest.TestCase):
     def test_a_run_under_a_holder_takes_no_second_slot(self) -> None:
         slots, holders, _ = self.run_package("tests", SD_GATE_SLOTS="0")
         self.assertEqual((slots, holders), ("0", []))
+
+
+class TestRunSlotRule(unittest.TestCase):
+    """Review of build/sd-3839: `hold_for_tests` read `sd.gate_slots` but dropped `sd.gate_load_max` and
+    `sd.gate_settle_seconds`, so a bare test run waited on the default 45 s settle whatever the machine set."""
+
+    def test_a_bare_test_run_waits_under_the_machines_load_rule(self) -> None:
+        home = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory(prefix="sd-test-rule-")))
+        (home / "sd-ai-command-pack").mkdir()
+        (home / "sd-ai-command-pack" / "config.json").write_text(json.dumps(
+            {"config": {"sd": {"gate_slots": 1, "gate_load_max": 99, "gate_settle_seconds": 0}}}))
+        taken: list[Any] = []
+        environ = {"XDG_CONFIG_HOME": str(home)}
+        with mock.patch.object(sd_gate_slots, "acquire", lambda *args, **kwargs: taken.append(kwargs.get("rule"))):
+            sd_gate_slots.hold_for_tests(environ, io.StringIO(), "tests")
+        self.assertEqual([(rule.limit, rule.settle) if rule else None for rule in taken], [(99.0, 0.0)])
+        self.assertEqual(environ["SD_GATE_SLOTS"], "0")
+
+
+class StaticPassesTakeNoSlot(unittest.TestCase):
+    """Review of build/sd-3839: each entry point that imports the test package to run a static pass, not a
+    suite, queued for a gate slot and its settle: `make lint`, `make precheck`, and `run-tests.sh`'s shards
+    when the run took no slot. Each passes `SD_GATE_SLOTS=0`; only a suite run holds a slot."""
+
+    def test_make_lint_and_precheck_pass_no_slot_to_the_test_package(self) -> None:
+        done = subprocess.run(["make", "-n", "--no-print-directory", "VENV=/nonexistent", "lint", "precheck"],
+                              cwd=REPO_ROOT, capture_output=True, text=True, timeout=120, check=False,
+                              env=clean_environment())
+        lines = [line for line in done.stdout.splitlines() if " -m unittest " in line or "run-precheck.py" in line]
+        self.assertTrue(lines, done.stdout[-2000:] + done.stderr[-2000:])
+        self.assertEqual([line for line in lines if "SD_GATE_SLOTS=0" not in line], [])
+
+    def test_run_tests_hands_its_shards_no_slot_when_it_took_none(self) -> None:
+        script = (REPO_ROOT / ".github" / "scripts" / "run-tests.sh").read_text(encoding="utf-8")
+        start = script.index("acquire_gate_slot() {")
+        early = script[start:script.index("fi", script.index('if [ "$slots" -eq 0 ]', start))]
+        self.assertIn("export SD_GATE_SLOTS=0", early, "a run that took no slot left each shard to take one")
