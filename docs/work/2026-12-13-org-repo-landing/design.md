@@ -75,12 +75,13 @@ In keep-head mode prepare does this, in order:
    published commit carries a closing trailer, the builder adds a
    landing commit and prepare pushes it forward (step 7). Once a
    landing commit is published, any later change (a review fix, a
-   moved base) needs a fresh branch: the commits below the landing
-   commit, then a new landing commit, published under a new branch
-   name and PR; the old PR closes unmerged. The same fresh branch
-   takes a published branch whose earlier commits carry `Closes:`
-   (the close-by-citation form builders write today): its commits
-   are copied with each closing trailer turned into `Refs:`, as
+   moved base) needs a fresh branch: every commit of the range, the
+   landing commit too, so a tip that changes files keeps its
+   content, then a new trailer-only landing commit, published under
+   a new branch name and PR; the old PR closes unmerged. The same
+   fresh branch takes a published branch whose commits carry
+   `Closes:` (the close-by-citation form builders write today): each
+   copied commit has its closing trailers turned into `Refs:`, as
    `relink` does with `without_closes`, and the new landing commit
    delivers the claim. A new branch name needs no force push.
    Appending above a
