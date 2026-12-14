@@ -27,6 +27,9 @@ place of buttons. An old prose "Decision needed" comment stays a comment: it lis
   `workflow.resolve_item_note` resolves the question. A question with two choices or more takes only one of them;
   a free-text question takes any words. A stale revision writes nothing (`StaleItem`, a 409).
   `sd task show <item>` prints the ruling and the resolved question.
+  The sweep's wait question (`realm_sweep.WAIT_QUESTION`, sd:13023) acts on its followup: `Close it` moves the
+  followup to done in the same transaction (a refusal, such as an open action, writes nothing), and reversing that
+  ruling reopens the followup with the question; `Keep waiting` changes only the question.
 
 - `drafts` is the document's `drafts` (pack sd:6361), read by `sd_db.draft.drafted`: each item in planning whose
   newest draft build is done, with its `Draft spec:` comment and the count of its draft questions still open.
@@ -51,6 +54,7 @@ import re
 from sd_db import draft, reads, workflow
 from sd_db.writes import parse, recommended
 
+from .realm_sweep import closes_wait
 from .tasks_screen import is_scheduled
 
 __all__ = ["answer", "document", "parse", "recommended", "request", "reverse", "reverse_request", "rulings"]
@@ -145,6 +149,11 @@ def reverse(connection, item: int, note: int, *, expected_revision: str, who: st
                                       body=f"Reversed ruling #{note}: question #{asked['id']} asks again.")
         writes.reopen_note(connection, asked["id"])
         state = workflow.item_state(connection, item)
+        if state["item"]["kind"] == "followup" and state["item"]["status"] == "done" and closes_wait(asked["body"], ruled[2] if ruled else ""):
+            # The reversed `Close it` reopens the wait it closed: the question asks again over an open wait.
+            workflow.change_status(connection, item, "ready", who=who, expected_revision=state["revision"],
+                                   reason=f"ruling #{note} was reversed; the wait is open again")
+            state = workflow.item_state(connection, item)
         state["reversal"] = done["note"]
         return state
 
@@ -181,6 +190,13 @@ def answer(connection, item: int, note: int, option: str, *, expected_revision: 
         ruled = workflow.add_item_note(connection, item, kind="decision", who=who,
                                        body=f"Ruling on note #{note}: {option}", expected_revision=expected_revision)
         state = workflow.resolve_item_note(connection, note, who=who, expected_revision=ruled["revision"])
+        if state["item"]["kind"] == "followup" and state["item"]["status"] != "done" and closes_wait(row["body"], option):
+            # The sweep's `Close it` (sd:13023): the next sweep skips a question once asked, so the answer closes the
+            # wait itself, in this transaction. A refusal (an open action on the followup) rolls the ruling back.
+            state = workflow.change_status(
+                connection, item, "done", who=who, expected_revision=state["revision"],
+                reason=f"the sweep read a reply to this wait; closed on ruling #{ruled['note']['id']} to question #{note}")
+            state = workflow.item_state(connection, item)
         state["ruling"] = ruled["note"]
         return state
 

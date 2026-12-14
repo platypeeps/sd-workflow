@@ -553,8 +553,18 @@ def answered(log: Path) -> list[str]:
 
 
 #: The question an answered wait gets, once (sd:13023); its first line marks it as this sweep's.
+CLOSE_OPTION, KEEP_OPTION = "Close it", "Keep waiting"
 WAIT_QUESTION = ("The {realm} sweep read a reply in the thread this wait names. Close the wait if the person you "
-                 "asked answered what you asked.\nOption: Close it (Recommended)\nOption: Keep waiting")
+                 "asked answered what you asked.\nOption: " + CLOSE_OPTION + " (Recommended)\nOption: " + KEEP_OPTION)
+
+
+def closes_wait(body: str, option: str) -> bool:
+    """Whether choosing `option` on question note `body` is `Close it` on a sweep's wait question: the dashboard's
+    answer then closes the followup, not only the question (round 8 of build/sd-3728). The question's first line
+    names the realm, so each realm's is matched; the option may carry its `(Recommended)` mark."""
+    first = body.split("\n", 1)[0]
+    asks = any(first == WAIT_QUESTION.format(realm=realm).split("\n", 1)[0] for realm in REALMS)
+    return asks and re.sub(r"\s*\(recommended\)$", "", option.strip(), flags=re.IGNORECASE) == CLOSE_OPTION
 
 
 def wait_shown(digits: str) -> tuple[dict, str]:
