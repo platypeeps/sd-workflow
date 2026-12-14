@@ -1931,9 +1931,13 @@ def asks_and_rulings(connection: sqlite3.Connection, since: str) -> list[sqlite3
 def blocker_ruling_notes(connection: sqlite3.Connection, since: str) -> list[sqlite3.Row]:
     """From `since` on, oldest first, every decision note and every build run's ruling comment (`Build run <id>
     ruling <n> at <head>: ...`, which the library writes as a comment, sd:3008), with its item's repo: `id`, `item`,
-    `timestamp`, `kind`, `body`, `repo` (blocker rulings, pack sd:14157)."""
+    `timestamp`, `kind`, `body`, `repo`, and `asked`, the body of the question on the same item a decision answers
+    (`Ruling on note #N: `), else None (blocker rulings, pack sd:14157)."""
     return connection.execute(
-        "SELECT note.id, note.item, note.timestamp, note.kind, note.body, item.repo FROM note JOIN item ON item.id = note.item "
+        "SELECT note.id, note.item, note.timestamp, note.kind, note.body, item.repo, asked.body AS asked "
+        "FROM note JOIN item ON item.id = note.item LEFT JOIN note AS asked ON note.kind = 'decision' "
+        "AND note.body LIKE 'Ruling on note #%' AND asked.id = CAST(substr(note.body, 17) AS INTEGER) "
+        "AND asked.item = note.item AND asked.kind = 'question' "
         "WHERE note.timestamp >= ? AND (note.kind = 'decision' OR (note.kind = 'comment' AND note.body LIKE 'Build run % ruling %')) "
         "ORDER BY note.timestamp, note.id", (since,)).fetchall()
 

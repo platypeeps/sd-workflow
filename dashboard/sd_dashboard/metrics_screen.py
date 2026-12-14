@@ -73,7 +73,15 @@ from collections import Counter
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 
-from sd_db import build, provider_controls, reads, registry, reporting, usage
+from sd_db import (
+    build,
+    needs_sweep,
+    provider_controls,
+    reads,
+    registry,
+    reporting,
+    usage,
+)
 from sd_db.errors import SdDbError
 from sd_db.runner import ALONE
 
@@ -1298,16 +1306,23 @@ def blocker_rulings(connection, *, now: str, zone=None) -> dict:
              else datetime(monday.year, monday.month, monday.day).astimezone()).astimezone(timezone.utc)
     cells: dict[tuple[str, str], Counter] = {}
     rows = reads.blocker_ruling_notes(connection, since.isoformat(timespec="seconds"))
-    # A build run writes one comment per blocker it rules, a lead ruling it applies included: where an item has
-    # those, they are its count, and its decision notes would count the same blockers again. A comment that is not
-    # one of them (a run's report, a filing note) counts nothing (lead review of build/sd-14157-review).
-    built = {row["item"] for row in rows if row["kind"] == "comment" and BUILD_RULING.match(row["body"] or "")}
+    # A build run writes one comment per blocker it rules. The one lead decision a run applies is the answer to its
+    # round-cap question (`cap_answer`): once a later build ruling on the item shows a run applied it, those
+    # comments are its count, and the answer would count the same blockers again. Any other decision stands
+    # (lane review of 0f2b3febe95c). A comment that is no build ruling (a run's report, a filing note) counts
+    # nothing (lead review of build/sd-14157-review).
+    built: dict[int, int] = {}
+    for row in rows:
+        if BUILD_RULING.match(row["body"] or ""):
+            built[row["item"]] = max(built.get(row["item"], 0), row["id"])
     for row in rows:
         body = row["body"] or ""
         if row["kind"] == "comment":
             found = rulings_in(body) if BUILD_RULING.match(body) else Counter()
+        elif needs_sweep.CAP_QUESTION.match(row["asked"] or "") and built.get(row["item"], 0) > row["id"]:
+            found = Counter()
         else:
-            found = Counter() if row["item"] in built else rulings_in(body)
+            found = rulings_in(body)
         if not found or (at := _seconds(row["timestamp"])) is None:
             continue
         day = datetime.fromtimestamp(at, timezone.utc).astimezone(zone).date()

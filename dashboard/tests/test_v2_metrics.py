@@ -574,9 +574,17 @@ class TheOperatorAttention(Fixture):
 class TheBlockerRulings(Fixture):
     """pack sd:14157: per repo and week, the share of review blockers ruled REJECT or FILE, from decision notes."""
 
+    #: A round-cap question (`FixSteps.capped_end`) on five blockers: two lines and three more.
+    CAP = ("Build run " + "a" * 32 + ": past the cap of 3 blocking review rounds per item (sd:1 4), so no fix "
+           "round runs. Rule every blocker below by number, FIX, FILE or REJECT (`FIX 1; REJECT 2, <reason>`), "
+           "in a decision note that answers this question, then Retry:\n1. a.py:1 one\n2. a.py:2 two\n"
+           "3 more in the `Review round blockers:` note\n"
+           "Option: Fix each blocker in the next build (Recommended)\nOption: Reject each blocker and deliver")
+
     def written(self, item, at, kind, body):
-        self.connection.execute("INSERT INTO note (item, timestamp, kind, body, session) VALUES (?, ?, ?, ?, ?)",
-                                (item, at, kind, body, TheOperatorAttention.LEAD))
+        return self.connection.execute(
+            "INSERT INTO note (item, timestamp, kind, body, session) VALUES (?, ?, ?, ?, ?)",
+            (item, at, kind, body, TheOperatorAttention.LEAD)).lastrowid
 
     def test_rulings_in_counts_each_blocker_a_ruling_names(self):
         for body, expected in (
@@ -618,7 +626,9 @@ class TheBlockerRulings(Fixture):
         blocker, so the decision counted the same two blockers again; a run's filing note or report counted its
         capital words."""
         system = self.item("S", repo=self.repo())
-        self.written(system, "2026-09-01T10:00:00+00:00", "decision", "FIX 1; REJECT 2, the pin is checked in b.py:9")
+        asked = self.written(system, "2026-09-01T09:00:00+00:00", "question", self.CAP)
+        self.written(system, "2026-09-01T10:00:00+00:00", "decision",
+                     f"Ruling on note #{asked}: FIX 1; REJECT 2, the pin is checked in b.py:9")
         self.written(system, "2026-09-01T11:00:00+00:00", "comment",
                      "Build run abc ruling 1 at 0123456789ab: FIX, a test. Blocker: x")
         self.written(system, "2026-09-01T11:00:01+00:00", "comment",
@@ -629,6 +639,41 @@ class TheBlockerRulings(Fixture):
         self.connection.commit()
         found = metrics_screen.blocker_rulings(self.connection, now=NOW, zone=datetime.timezone.utc)
         self.assertEqual((found["rulings"], found["fix"], found["reject"], found["file"]), (2, 1, 1, 0))
+
+    def test_a_build_ruling_hides_only_the_decision_the_build_applied(self):
+        """Lane review of 0f2b3febe95c, blocker 1: a run ruled FIX 1 and asked the operator about blocker 2
+        (`build_run_review.ruled`); the later `REJECT 2` vanished, as the item had a build ruling: 1 ruling,
+        share 0. A build applies only a round-cap answer, so only that decision is its count again."""
+        system = self.item("S", repo=self.repo())
+        self.written(system, "2026-09-01T10:00:00+00:00", "comment",
+                     "Build run abc ruling 1 at 0123456789ab: FIX, a failing input. Blocker: work.txt:1 x")
+        asked = self.written(system, "2026-09-01T10:00:01+00:00", "question",
+                             "Build run abc cannot rule on: work.txt:2 y (it changes spend)\n"
+                             "Option: Fix it in this build (Recommended)\nOption: Reject it and deliver")
+        self.written(system, "2026-09-01T12:00:00+00:00", "decision",
+                     f"Ruling on note #{asked}: REJECT 2, leave spend unchanged")
+        self.connection.commit()
+        found = metrics_screen.blocker_rulings(self.connection, now=NOW, zone=datetime.timezone.utc)
+        self.assertEqual((found["rulings"], found["fix"], found["reject"], found["share"]), (2, 1, 1, 0.5))
+
+    def test_a_round_cap_answer_counts_until_a_build_applies_it(self):
+        """A round-cap answer is the lead's count until the next run applies it; then that run's comments
+        are, and the answer counts nothing. A build ruling from before the answer hides nothing."""
+        system = self.item("S", repo=self.repo())
+        self.written(system, "2026-09-01T08:00:00+00:00", "comment",
+                     "Build run abc ruling 1 at 0123456789ab: FIX, an earlier round. Blocker: x")
+        asked = self.written(system, "2026-09-01T09:00:00+00:00", "question", self.CAP)
+        self.written(system, "2026-09-01T10:00:00+00:00", "decision",
+                     f"Ruling on note #{asked}: FIX 1 and 2; REJECT 3, 4 and 5")
+        self.connection.commit()
+        found = metrics_screen.blocker_rulings(self.connection, now=NOW, zone=datetime.timezone.utc)
+        self.assertEqual((found["rulings"], found["fix"], found["reject"]), (6, 3, 3))
+        for number, ruling in ((1, "FIX"), (2, "FIX"), (3, "REJECT"), (4, "REJECT"), (5, "REJECT")):
+            self.written(system, f"2026-09-01T11:00:0{number}+00:00", "comment",
+                         f"Build run def ruling {number} at 0123456789ab: {ruling}, the lead's ruling. Blocker: x")
+        self.connection.commit()
+        found = metrics_screen.blocker_rulings(self.connection, now=NOW, zone=datetime.timezone.utc)
+        self.assertEqual((found["rulings"], found["fix"], found["reject"]), (6, 3, 3))
 
     def test_no_ruling_reads_no_share_and_a_failed_read_is_the_parts_error(self):
         found = metrics_screen.blocker_rulings(self.connection, now=NOW, zone=datetime.timezone.utc)
