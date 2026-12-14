@@ -18,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import threading
 import time
 import unittest
 from unittest import mock
@@ -2096,7 +2097,7 @@ class PostHead(Repository):
 class PostCommand(Repository):
     """`sd gate post` end to end, with a recording `gh` on `PATH` standing in for GitHub."""
 
-    def sd(self, *args: str) -> subprocess.CompletedProcess:
+    def sd(self, *args: str, extra: dict[str, str] | None = None) -> subprocess.CompletedProcess:
         bindir = self.root.parent / "fakebin"
         bindir.mkdir(exist_ok=True)
         self.log = self.root.parent / "gh.log"
@@ -2106,7 +2107,7 @@ class PostCommand(Repository):
             f"open({str(self.log)!r}, 'a').write(json.dumps([sys.argv[1:], sys.stdin.read()]) + '\\n')\n"
             "print(json.dumps({'state': 'success'}))\n", encoding="utf-8")
         fake.chmod(0o755)
-        env = dict(os.environ, PATH=str(bindir) + os.pathsep + os.environ.get("PATH", ""))
+        env = dict(os.environ, PATH=str(bindir) + os.pathsep + os.environ.get("PATH", ""), **(extra or {}))
         return subprocess.run([sys.executable, str(REPO_ROOT / "bin" / "sd"), "gate", "post", *args],
                               cwd=self.root, env=env, capture_output=True, text=True, timeout=600)
 
@@ -2133,6 +2134,84 @@ class PostCommand(Repository):
         self.assertEqual((done.returncode, done.stdout), (1, ""))
         self.assertIn("names no commit in this checkout", done.stderr)
         self.assertFalse(self.log.exists())
+
+
+class PostSlotTimeout(Repository):
+    """`sd gate post --slot-timeout SECONDS` (pack sd:13837): the wait for a gate slot has its own bound.
+
+    A caller that cannot wait for a slot as long as the gate does (vault sd:13838) bounds the wait here.
+    A subprocess timeout on its side would kill a gate that already holds a slot, mid-check.
+    """
+
+    sd = PostCommand.sd
+    QUEUE = {"SD_GATE_SLOTS": "1", "SD_GATE_SLOT_POLL": "0.2", "SD_GATE_SETTLE_SECONDS": "0", "SD_GATE_LOAD_MAX": "0"}
+
+    def setUp(self) -> None:
+        super().setUp()
+        git(self.root, "remote", "add", "origin", "https://github.com/o/r.git")
+        self.marker = self.root.parent / "ran"
+        self.head = self.commit(f"check:\n\t@touch {self.marker}\n")
+
+    def hold_the_only_slot(self) -> sd_gate_slots.Slot:
+        with mock.patch.dict(os.environ, self.QUEUE):
+            slot = sd_gate_slots.acquire(1, os.environ, stream=io.StringIO())
+        self.assertIsNotNone(slot)
+        self.addCleanup(slot.release)
+        return slot
+
+    def test_the_flag_is_in_the_help_with_its_exit_code(self) -> None:
+        done = subprocess.run([sys.executable, str(REPO_ROOT / "bin" / "sd"), "gate", "post", "--help"],
+                              capture_output=True, text=True, timeout=600, env=clean_environment())
+        self.assertIn("--slot-timeout", done.stdout)
+        self.assertIn(str(sd_gate_slots.RUN_NO_SLOT), done.stdout)
+
+    def test_every_slot_held_exits_75_in_seconds_and_runs_no_check(self) -> None:
+        self.hold_the_only_slot()
+        started = time.monotonic()
+        done = self.sd("--head", self.head, "--slot-timeout", "1", extra=self.QUEUE)
+        self.assertEqual(done.returncode, sd_gate_slots.RUN_NO_SLOT, done.stderr)
+        self.assertLess(time.monotonic() - started, 30)
+        self.assertEqual(done.stdout, "")
+        self.assertIn("no gate slot came free within --slot-timeout 1s", done.stderr)
+        self.assertFalse(self.marker.exists(), "no check may run without a slot")
+        self.assertFalse(self.log.exists(), "no status is posted for a gate that did not run")
+
+    def test_a_slot_that_frees_in_time_runs_the_check_and_posts(self) -> None:
+        slot = self.hold_the_only_slot()
+        timer = threading.Timer(1.0, slot.release)
+        timer.start()
+        self.addCleanup(timer.cancel)
+        done = self.sd("--head", self.head, "--slot-timeout", "60", extra=self.QUEUE)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(json.loads(done.stdout)["status"], "success")
+        self.assertTrue(self.marker.exists())
+        self.assertTrue(self.log.exists())
+
+    def test_the_bound_ends_with_the_wait_not_the_check(self) -> None:
+        """A check longer than the bound still finishes: the bound covers the queue only."""
+        head = self.commit(f"check:\n\t@sleep 3\n\t@touch {self.marker}\n")
+        done = self.sd("--head", head, "--slot-timeout", "1", extra=self.QUEUE)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertTrue(self.marker.exists())
+
+    def test_no_flag_waits_as_before(self) -> None:
+        done = self.sd("--head", self.head, extra=self.QUEUE)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(json.loads(done.stdout)["status"], "success")
+
+    def test_extreme_values_are_usage_errors(self) -> None:
+        import sd_main
+        parser = sd_main.build_parser()
+        for value in ("0", "-1", "-0", "abc", "", " 5", "5 ", "1.5", "1e3", "inf", "-inf", "nan", "0x10", "+5", "\u0663",
+                      "99999999999999999999999999", str(sd_lib.GATE_SLOT_SECONDS + 1), "1_0"):
+            with self.subTest(value=value), contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as raised:
+                    parser.parse_args(["gate", "post", "--head", "x", "--slot-timeout", value])
+                self.assertEqual(raised.exception.code, 2)
+        for value in ("1", str(sd_lib.GATE_SLOT_SECONDS)):
+            args = parser.parse_args(["gate", "post", "--head", "x", "--slot-timeout", value])
+            self.assertEqual(args.slot_timeout, int(value))
+        self.assertIsNone(parser.parse_args(["gate", "post", "--head", "x"]).slot_timeout)
 
 
 class CiMode(unittest.TestCase):
