@@ -615,16 +615,16 @@ class Operations(unittest.TestCase):
             self.db.execute("INSERT INTO state (kind, key, timestamp, body) VALUES ('checkpoint', ?, 'now', ?)",
                             (f"lane:v1:example/repo:{ident}", json.dumps({"id": ident, "item": item, **body})))
 
-        entry("a", status="pending", held=True, breaker={"round": 6, "held": reason})
+        entry("a", status="tripped", breaker={"round": 6, "held": reason})
         self.assertEqual((lane_state(self.db, item) or {}).get("breaker"), reason)
         self.db.execute("DELETE FROM state WHERE key LIKE 'lane:%'")
-        entry("b", status="pending", held=False, breaker={"round": 6, "held": reason})
+        entry("b", status="pending", released_trip={"round": 6, "held": reason})
         self.assertNotIn("breaker", lane_state(self.db, item) or {})
         self.db.execute("DELETE FROM state WHERE key LIKE 'lane:%'")
         entry("c", status="pending", held=True)
         self.assertNotIn("breaker", lane_state(self.db, item) or {})
         self.db.execute("DELETE FROM state WHERE key LIKE 'lane:%'")
-        entry("d", status="failed", held=True, breaker={"round": 6, "held": reason})
+        entry("d", status="pending", held=True, breaker={"round": 6, "held": reason})  # the earlier encoding
         self.assertNotIn("breaker", lane_state(self.db, item) or {})
 
     def test_lane_state_since_a_build_start_skips_an_earlier_attempt(self):

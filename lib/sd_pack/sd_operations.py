@@ -157,8 +157,7 @@ def watch_builds(args: argparse.Namespace) -> int:
 def watch_ended(states: list[dict], *, merged: bool) -> bool:
     """Whether every build has left the waiting states and no lane entry still runs; with `merged`, a done
     build with an item but no lane entry yet waits for its enqueue (a teammate's lead enqueues it, sd:11279)."""
-    # An entry the lane circuit breaker holds runs only once the lead releases it: an end (pack sd:13602).
-    lanes = [lane.get("status") for state in states if not (lane := state.get("lane") or {}).get("breaker")]
+    lanes = [(state.get("lane") or {}).get("status") for state in states]
     unqueued = merged and any(state["status"] == "done" and state.get("item") and not state.get("lane")
                               and not state.get("off_lane") and state.get("scope") != "draft" for state in states)  # a design draft never enqueues
     return (all(state["status"] not in WAITING for state in states) and not unqueued

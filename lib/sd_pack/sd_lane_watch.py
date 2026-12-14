@@ -91,13 +91,11 @@ def build_ended_last(build: dict[str, Any] | None, entry: dict[str, Any] | None)
 def still_runs(entry: dict[str, Any] | None, build: dict[str, Any] | None) -> bool:
     """Whether an item's build or newest entry still runs: a build that ended after its entry speaks first.
 
-    An entry the lane circuit breaker holds runs nowhere until the lead releases it: every watch that asks here,
-    `--item` and `--mine` alike, ends on it rather than poll (pack sd:13602)."""
+    A tripped entry (pack sd:13602) is neither pending nor running: every watch that asks here, `--item` and
+    `--mine` alike, ends on it rather than poll."""
     if build and build["status"] in BUILDING:
         return True
     if build is not None and build_ended_last(build, entry):  # before a pending entry: review of sd:10908
-        return False
-    if breaker_holds(entry):
         return False
     return entry is not None and entry.get("status") in ("pending", "running")
 

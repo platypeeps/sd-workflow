@@ -1446,7 +1446,8 @@ class FailureTableAfterBlocking(Lane):
 
 class CircuitBreaker(Lane):
     """pack sd:13602, ruling #125202. An item's 6th lane entry and every later one, its round as `lane list`
-    prints it, is added held: it runs only once the lead splits the item or releases it (`lane release`)."""
+    prints it, is added tripped, a status of its own that no reader of pending or live entries counts: it runs
+    only once the lead splits the item or releases it (`lane release`), which makes it pending once."""
 
     FAILED = {"ok": False, "phase": "review_blocked", "error": "a blocking finding"}
 
@@ -1463,7 +1464,7 @@ class CircuitBreaker(Lane):
                                               claim="deliver")
             else:
                 added = sd_lane.retry(self.repo, self.item, self.environ)
-            self.assertFalse(added.get("held"), f"round {round_} was held")
+            self.assertEqual(added["status"], "pending", f"round {round_} was tripped")
             sd_lane.run_lane(self.repo, self.environ, self.ship)
             self.assertEqual(self.entries()[-1]["status"], "failed")
 
@@ -1482,13 +1483,13 @@ class CircuitBreaker(Lane):
         self.assertEqual(self.breaker_notes(), [])
         held = sd_lane.retry(self.repo, self.item, self.environ)
         self.assertEqual((held["status"], held.get("held"), (held.get("breaker") or {}).get("round")),
-                         ("pending", True, 6))
+                         ("tripped", None, 6))
         self.assertIn(f"sd-ship lane release {self.item}", held["breaker"]["held"])
         [note] = self.breaker_notes()
         self.assertIn("round 6", note)
         prepares = len(self.calls)
         sd_lane.run_lane(self.repo, self.environ, self.ship)
-        self.assertEqual((len(self.calls), self.entries()[-1]["status"]), (prepares, "pending"))
+        self.assertEqual((len(self.calls), self.entries()[-1]["status"]), (prepares, "tripped"))
         del self.answers[(self.item, "prepare")]
         sd_lane.set_hold(self.repo, self.item, self.environ, held=False)  # the explicit override
         sd_lane.run_lane(self.repo, self.environ, self.ship)
@@ -1497,12 +1498,12 @@ class CircuitBreaker(Lane):
     def test_the_sixth_enqueue_is_held_and_so_is_the_seventh(self) -> None:
         self.fail_rounds(5, by_retry=False)
         sixth = sd_lane.enqueue_entry(self.feature, self.item, "fix: one", self.body, self.environ, claim="deliver")
-        self.assertEqual((sixth.get("held"), (sixth.get("breaker") or {}).get("round")), (True, 6))
+        self.assertEqual((sixth["status"], (sixth.get("breaker") or {}).get("round")), ("tripped", 6))
         sd_lane.set_hold(self.repo, self.item, self.environ, held=False)
         sd_lane.run_lane(self.repo, self.environ, self.ship)
         self.assertEqual(self.entries()[-1]["status"], "failed")
         seventh = sd_lane.retry(self.repo, self.item, self.environ)
-        self.assertEqual((seventh.get("held"), (seventh.get("breaker") or {}).get("round")), (True, 7))
+        self.assertEqual((seventh["status"], (seventh.get("breaker") or {}).get("round")), ("tripped", 7))
         self.assertEqual(len(self.breaker_notes()), 2)
 
     def test_a_note_that_fails_queues_nothing(self) -> None:
@@ -1514,13 +1515,13 @@ class CircuitBreaker(Lane):
             sd_lane.retry(self.repo, self.item, self.environ)
         self.assertEqual([row["status"] for row in self.entries()], ["failed"] * 5)
         self.assertEqual(self.breaker_notes(), [])
-        self.assertTrue(sd_lane.retry(self.repo, self.item, self.environ)["held"])
+        self.assertEqual(sd_lane.retry(self.repo, self.item, self.environ)["status"], "tripped")
 
     def test_another_items_entry_is_not_held(self) -> None:
         self.fail_rounds(5, by_retry=True)
         other = self.worktree("other")
         added = sd_lane.enqueue_entry(other, 99, "fix: two", self.body, self.environ, claim="deliver")
-        self.assertFalse(added.get("held"))
+        self.assertEqual((added["status"], added.get("held")), ("pending", None))
 
     def test_a_watch_ends_on_a_breaker_hold_and_names_the_override(self) -> None:
         """The lead's `lane watch --item` would wait on a held entry for ever; the breaker's hold is an end."""
@@ -1554,6 +1555,7 @@ class CircuitBreaker(Lane):
         sd_lane.set_hold(self.repo, self.item, self.environ, held=True)
         [entry] = [row for row in self.entries() if row["status"] == "pending"]
         self.assertEqual((entry.get("held"), entry.get("breaker"), sd_lane.breaker_holds(entry)), (True, None, None))
+        self.assertEqual(entry["released_trip"]["round"], 6)  # the trip it ended stays on record
         self.assertTrue(sd_lane.still_runs(entry, None))
 
     def test_a_held_entrys_branch_refuses_new_work_naming_the_way_out(self) -> None:
@@ -1574,7 +1576,44 @@ class CircuitBreaker(Lane):
         self.assertIn(f"sd-ship lane release {self.item}", str(again.exception))
         sd_lane.cancel(self.repo, self.item, self.environ)
         added = sd_lane.enqueue_entry(self.feature, 99, "fix: split", self.body, self.environ, claim="deliver")
-        self.assertEqual((added["item"], added.get("held")), (99, None))
+        self.assertEqual((added["item"], added["status"], added.get("held")), (99, "pending", None))
+        self.assertEqual([row["status"] for row in self.entries() if row["item"] == self.item][-1], "cancelled")
+
+    def test_a_tripped_entry_is_counted_live_by_no_reader_of_pending_or_live(self) -> None:
+        """Lane review of pack sd:13602: the trip was a held pending entry, so every reader of `pending`,
+        `LANE_LIVE` or `today.LIVE_LANE` that did not ask `breaker_hold` counted it live. Its own status
+        fails safe in each: the runner's order, the queue revision, live, landing and stranded."""
+        from sd_db import reads, today
+        self.fail_rounds(5, by_retry=True)
+        tripped = sd_lane.retry(self.repo, self.item, self.environ)
+        self.assertNotIn(tripped["status"], ("pending", *reads.LANE_LIVE, *today.LANDING_LANE))
+        entries = self.entries()
+        self.assertFalse(sd_lane.runnable(tripped))
+        self.assertEqual(sd_lane.queue_revision(entries), sd_lane.queue_revision(entries[:-1]))
+
+    def test_a_hold_of_a_tripped_entry_is_refused_and_a_second_release_finds_none(self) -> None:
+        """A hold of a tripped entry names the breaker; the release makes it pending once, and a second
+        release reads it as an operator's entry that is not held."""
+        self.fail_rounds(5, by_retry=True)
+        sd_lane.retry(self.repo, self.item, self.environ)
+        with self.assertRaises(sd_lane.LaneError) as caught:
+            sd_lane.set_hold(self.repo, self.item, self.environ, held=True)
+        self.assertIn("circuit breaker", str(caught.exception))
+        released = sd_lane.set_hold(self.repo, self.item, self.environ, held=False)
+        self.assertEqual((released["status"], released.get("breaker")), ("pending", None))
+        with self.assertRaises(sd_lane.LaneError) as again:
+            sd_lane.set_hold(self.repo, self.item, self.environ, held=False)
+        self.assertIn("is not held", str(again.exception))
+
+    def test_a_cancel_takes_the_tripped_entry_and_keeps_its_history(self) -> None:
+        """`lane cancel` frees a tripped entry's branch for a split: it cancels that entry, and an older
+        entry of the item stays as it was."""
+        self.fail_rounds(5, by_retry=True)
+        sd_lane.retry(self.repo, self.item, self.environ)
+        cancelled = sd_lane.cancel(self.repo, self.item, self.environ)
+        self.assertEqual(cancelled["status"], "cancelled")
+        self.assertIn("it was tripped", cancelled["reason"])
+        self.assertEqual([row["status"] for row in self.entries()], ["failed"] * 5 + ["cancelled"])
 
     def test_a_released_entry_runs_again_for_each_watch(self) -> None:
         """The release ends the hold: both watches wait on the released entry again, as on any pending one."""

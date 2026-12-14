@@ -198,6 +198,15 @@ class TheRows(Lane, ScreenCase):
     def doc(self):
         return queue_screen.document(self.connection, now=NOW)
 
+    def test_a_tripped_entry_is_a_held_next_row_naming_its_hold(self):
+        """Lane review of pack sd:13602: the breaker's trip has its own status, so the page must still show it
+        where the operator can release it: a held next row naming the hold, with no move to make."""
+        reason = "held by the lane circuit breaker at round 6 (from round 6): split the item"
+        self.list(self.entries() + [{"item": 21, "title": "Tripped", "status": "tripped", "expected_head": "d" * 40,
+                                     "breaker": {"round": 6, "held": reason}}])
+        row = next(row for row in self.doc()["lanes"][0]["rows"] if row.get("item") == 21)
+        self.assertEqual((row["state"], row["held"], row["tripped"]), ("next", True, reason))
+
     def test_one_page_load_builds_the_queue_document_once(self):
         """pack sd:10077: Today's /api/now and its Queue view's /api/queue each built the ~1 s document."""
         from sd_dashboard.v2.pages import Read, today

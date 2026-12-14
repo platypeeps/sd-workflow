@@ -537,7 +537,7 @@ def refuse_stacked(worktree: pathlib.Path, branch: str, base: str, head: str, en
     """
     commits = set(branch_parents(worktree, base, head))
     for row in entries:
-        if (row.get("status") in ("pending", "running") and row.get("branch") != branch
+        if (row.get("status") in ("pending", "running", "tripped") and row.get("branch") != branch
                 and row.get("expected_head") != head and row.get("expected_head") in commits):
             # A breaker-held entry lands only once released: the way out names that step (pack sd:13602).
             freed = f" It lands only once released: `sd-ship lane release {row.get('item')}`." \

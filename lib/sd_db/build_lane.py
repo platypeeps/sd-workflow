@@ -399,8 +399,7 @@ def crowded_lane(connection, repo: str) -> str:
             entry = json.loads(body)
         except (TypeError, ValueError):
             continue
-        # One the circuit breaker holds runs only once released: the runner never drains it (pack sd:13602).
-        pending += isinstance(entry, dict) and entry.get("status") == "pending" and not reads.breaker_hold(entry)
+        pending += isinstance(entry, dict) and entry.get("status") == "pending"
     if pending <= LANE_PENDING_CAP:
         return ""
     return (f"Build waits: the lane of {repository} has more than {LANE_PENDING_CAP} pending entries; it starts "
@@ -468,7 +467,7 @@ def lane_holds(connection, rows: list, passing: dict | None = None) -> dict[int,
             from .repos import declarations  # noqa: PLC0415 -- lazy, as `item_text` above
             base = writes.policy_base(declarations(connection, repo)) or "main"
             entries = reads.lane_entries_by_item(connection) if entries is None else entries
-            # A branch whose live entry the breaker holds runs only once released: its run holds no split either.
+            # A branch whose entry the breaker tripped runs only once released: its run holds no split either.
             breaker_held = {entry.get("branch") for found in entries.values() for _key, _first, entry in found
                             if reads.breaker_hold(entry)}
             for run_row in connection.execute(
@@ -576,8 +575,7 @@ def _lane_branches(connection, repo: str, lanes: dict, listed: set) -> list[tupl
     for _first, entry in sorted(found.values(), key=lambda each: each[0]):
         branch_name = entry.get("branch")
         if (entry.get("status") in ("pending", "running") and isinstance(branch_name, str) and branch_name
-                and str(entry.get("repository") or "").lower() == name and branch_name not in listed
-                and not reads.breaker_hold(entry)):  # it runs only once released: a split builds (pack sd:13602)
+                and str(entry.get("repository") or "").lower() == name and branch_name not in listed):
             head = entry.get("expected_head")
             head = head if isinstance(head, str) and re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", head) else ""
             members = branches.get(branch_name, ("", []))[1]
@@ -1072,7 +1070,9 @@ def _moved_on(connection, read: dict) -> str:
         if entry["status"] == "merged":
             said = f"{moved} merged it"
         else:
-            step = "it lands or fails there" if entry["status"] in reads.LANE_LIVE else "Retry that entry in the lane"
+            step = ("it lands or fails there" if entry["status"] in reads.LANE_LIVE
+                    else "release or cancel it in the lane" if reads.breaker_hold(entry)  # pack sd:13602
+                    else "Retry that entry in the lane")
             said = f"{moved} is {entry['status']} and holds its work; {step}"
         rest = [member["item"] for member in _send_back_candidates(connection, read)
                 if member["item"] != lead and not held_elsewhere(connection, member["item"], read["branch"])]

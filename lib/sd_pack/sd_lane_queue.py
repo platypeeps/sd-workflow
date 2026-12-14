@@ -32,6 +32,7 @@ from sd_lane_base import (
     STALE_HEAD,
     SUPERSEDED,
     TRAIN_SENT,
+    TRIPPED,
     LaneError,
     Note,
     Queue,
@@ -172,6 +173,12 @@ def cancel(root: pathlib.Path, item: int, environ: dict[str, str], *,
                                 "it is not stuck, so it is not released", code="holder_alive")
             reclaim(running, released=True)
             return running
+        tripped = next((row for row in entries if row.get("item") == item and row.get("status") == TRIPPED), None)
+        if tripped is not None:  # the breaker's: its cancel frees the branch and items for a split (pack sd:13602)
+            tripped.update(status="cancelled", finished_at=stamp_now(),
+                           reason=f"cancelled by the operator on {this_host()}; it was tripped: "
+                                  f"{(tripped.get('breaker') or {}).get('held') or 'by the lane circuit breaker'}")
+            return tripped
         from sd_db.reads import stale_lane_ended  # noqa: PLC0415 - `update` required sd_db
 
         ended = stale_lane_ended(entries, item, order)
@@ -315,8 +322,8 @@ def closed_pull(root: pathlib.Path, branch: str, heads: tuple[str, ...]) -> tupl
 
 
 def stale_prepared(entries: list[dict[str, Any]], item: int) -> list[dict[str, Any]]:
-    """`item`'s prepared entries when it has no pending or running one, which `cancel` takes first."""
-    if any(row.get("item") == item and row.get("status") in ("pending", "running") for row in entries):
+    """`item`'s prepared entries when it has no pending, running or tripped one, which `cancel` takes first."""
+    if any(row.get("item") == item and row.get("status") in ("pending", "running", TRIPPED) for row in entries):
         return []
     return [row for row in entries if row.get("item") == item and row.get("status") == "prepared"]
 
@@ -886,7 +893,7 @@ def retry(root: pathlib.Path, item: int, environ: dict[str, str], *, manual: boo
         check_successor(connection, queue.repository, last)
     queue = queue_for(root, environ)
     last = on_hub(queue, newest_at_expected_head, write=False)
-    if last.get("status") in ("pending", "running"):
+    if last.get("status") in ("pending", "running", TRIPPED):
         way_out = breaker_way_out(last)  # it waits on the lead, not the runner (pack sd:13602)
         raise LaneError(f"sd:{item} is already queued in this lane" + (f"; {way_out}" if way_out else ""))
     cancelled = last.get("status") == "cancelled"
@@ -1002,14 +1009,20 @@ def set_hold(root: pathlib.Path, item: int, environ: dict[str, str], *, held: bo
     """
     def toggle_hold(entries: list[dict[str, Any]]) -> dict[str, Any]:
         check_revision(entries, expected_revision)
+        tripped = next((row for row in entries if row.get("item") == item and row.get("status") == TRIPPED), None)
+        if tripped is not None:  # the breaker's trip: a release makes it pending once (pack sd:13602)
+            if held:
+                raise LaneError(f"sd:{item} is already held by the lane circuit breaker")
+            breaker = tripped.pop("breaker", None)
+            tripped.pop("tripped_at", None)
+            tripped.update(status="pending", released_trip=breaker if isinstance(breaker, dict) else {})
+            return tripped
         row = pending_entry(entries, item)
         if held:
             train_merging_stop(entries, row)
         if bool(row.get("held")) == held:
             raise LaneError(f"sd:{item} is {'already' if held else 'not'} held")
         row.update(held=held, held_at=stamp_now() if held else None)
-        if not held:  # the release ends the breaker's hold: a later hold is the operator's (pack sd:13602)
-            row.pop("breaker", None)
         return row
     return update(queue_for(root, environ), toggle_hold)
 #: The row of an entry whose sent train GitHub read merged: only a reconcile ends it, so no failure fails it

@@ -7775,7 +7775,7 @@ class Tick(Case):
         self.assertEqual(self.statuses(), ["in_progress"], "only a catch-up conflict goes back to a builder")
 
     def test_a_breaker_held_entry_ends_the_run_naming_the_hold(self):
-        """Lane review of pack sd:13602: the breaker adds a build's 6th entry held and pending, and the watch
+        """Lane review of pack sd:13602: the breaker adds a build's 6th entry tripped, and the watch
         ended an enqueued run only on a merge or a `LANE_ENDED` status, so the run sat at `enqueued` for
         good. A breaker hold ends it `lane_failed`, released, its detail naming the hold; an operator's hold,
         with no breaker, still waits, as any pending entry does."""
@@ -7785,8 +7785,7 @@ class Tick(Case):
         self.assertEqual((build.run(self.db, run["id"])["step"], build.run(self.db, run["id"])["outcome"]),
                          ("enqueued", None), "an operator's hold waits")
         reason = "held by the lane circuit breaker at round 6 (from round 6): split the item"
-        self.entries[self.items[0]] = {"id": "e1", "status": "pending", "held": True,
-                                       "breaker": {"round": 6, "held": reason}}
+        self.entries[self.items[0]] = {"id": "e1", "status": "tripped", "breaker": {"round": 6, "held": reason}}
         self.tick()
         row = build.run(self.db, run["id"])
         self.assertEqual((row["outcome"], row["released_at"] is not None), ("lane_failed", True))

@@ -620,9 +620,12 @@ def rows(entries: list[dict], *, path: str, lane: Path, now: float, done: frozen
                             "lease_until": entry.get("lease_until") or None,
                             "lease_passed": (_when(entry.get("lease_until")) or now) < now,
                             "head": str(entry.get("expected_head") or "")[:12]})
-        elif status == "pending":
+        elif status in ("pending", reads.LANE_TRIPPED):
             gate = entry.get("speculation") or {}
-            following.append({**base, "state": "next", "position": len(following) + 1, "held": bool(entry.get("held")),
+            # A tripped entry shows held, with Release, which makes it pending once (pack sd:13602).
+            tripped = reads.breaker_hold(entry)
+            following.append({**base, "state": "next", "position": len(following) + 1,
+                              "held": bool(entry.get("held") or tripped), "tripped": tripped,
                               "head": str(entry.get("expected_head") or "")[:12],
                               "gate": gate.get("status") or "not gated", "gate_summary": gate.get("summary") or gate.get("reason"),
                               # sd:13935: the lane's early review of the predicted landing, a turn before prepare.

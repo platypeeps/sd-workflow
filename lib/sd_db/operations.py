@@ -626,8 +626,8 @@ def off_lane(connection: sqlite3.Connection, item: int) -> bool:
 
 def lane_state(connection: sqlite3.Connection, item: int, since: str | None = None) -> dict | None:
     """The newest lane entry that delivers `item`: its id, status, reason and merge commit; None when there is none.
-    `sd builds watch --until merged` waits while it is pending or running (pack sd:8798), unless `breaker` names
-    the lane circuit breaker's hold on it (pack sd:13602). A cancelled one
+    `sd builds watch --until merged` waits while it is pending or running (pack sd:8798); `breaker` names the
+    lane circuit breaker's reason for a tripped one, which ends it (pack sd:13602). A cancelled one
     counts: it is the current attempt's end, and an older merge must not stand in for it. With `since`, the
     watched build's start, an entry enqueued before it is an earlier attempt's and does not count (sd:11279)."""
     found = [entry for _, _, entry in reads.item_lane_entries(connection, item)

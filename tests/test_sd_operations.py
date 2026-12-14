@@ -258,7 +258,7 @@ class OperationsCLI(unittest.TestCase):
         reason = "held by the lane circuit breaker at round 6 (from round 6): split the item"
         self.service.build_state.side_effect = (
             lambda connection, ident: {"id": ident, "item": ident + 100, "status": "done", "revision": "r"})
-        self.service.lane_state = Mock(return_value={"id": "e1", "status": "pending", "breaker": reason})
+        self.service.lane_state = Mock(return_value={"id": "e1", "status": "tripped", "breaker": reason})
         sleep = Mock(side_effect=AssertionError("the watch waited on a breaker hold"))
         with patch.object(cli.time, "sleep", sleep):
             code, output = self.call("builds", "watch", "8", "--until", "merged")

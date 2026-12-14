@@ -1991,7 +1991,7 @@ class Writes(Case):
         repository, the split's too. They count for nothing; an operator's holds still count."""
         upsert_repo(self.db, A, remote="git@github.com:Example/Repo.git", managed=1)
         breaker = {"round": 6, "held": "held by the lane circuit breaker at round 6"}
-        self.lane_pending(build.LANE_PENDING_CAP + 1, held=True, breaker=breaker)
+        self.lane_pending(build.LANE_PENDING_CAP + 1, status="tripped", breaker=breaker)
         self.assertEqual(build.crowded_lane(self.db, A), "")
         self.lane_pending(build.LANE_PENDING_CAP + 1, held=True)  # the same keys, now the operator's holds
         self.assertIn("more than 6 pending", build.crowded_lane(self.db, A))
@@ -5344,12 +5344,12 @@ class OpenPullBundle(Case):
                                body={"text": "Files: lib/sd_pack/sd_lane.py:12."})
         changed = {self.HEAD: {"lib/sd_pack/sd_lane.py"}}
         breaker = {"round": 6, "held": "held by the lane circuit breaker at round 6"}
-        for name, fields, holds in (("breaker", {"held": True, "breaker": breaker}, False),
-                                    ("operator", {"held": True}, True),
-                                    ("released", {"held": False, "breaker": breaker}, True)):
+        for name, status, fields, holds in (("breaker", "tripped", {"breaker": breaker}, False),
+                                            ("operator", "pending", {"held": True}, True),
+                                            ("released", "pending", {"released_trip": breaker}, True)):
             with self.subTest(name), self.db:
                 self.db.execute("DELETE FROM state WHERE key LIKE 'lane:%'")
-            self.lane("pending", **fields)
+            self.lane(status, **fields)
             with self.subTest(name), patch_family(build, "changed_paths",
                                                   side_effect=lambda repo, branch, base: changed.get(branch)):
                 self.assertEqual(list(build.lane_holds(self.db, self.rows(touching))), [900] if holds else [])
@@ -5368,11 +5368,11 @@ class OpenPullBundle(Case):
                             (enqueued["id"],))
         changed = {self.HEAD: {"lib/sd_pack/sd_lane.py"}, "build/sd-1": {"lib/sd_pack/sd_lane.py"}}
         breaker = {"round": 6, "held": "held by the lane circuit breaker at round 6"}
-        for name, fields, holds in (("breaker", {"held": True, "breaker": breaker}, False),
-                                    ("operator", {"held": True}, True)):
+        for name, status, fields, holds in (("breaker", "tripped", {"breaker": breaker}, False),
+                                            ("operator", "pending", {"held": True}, True)):
             with self.subTest(name), self.db:
                 self.db.execute("DELETE FROM state WHERE key LIKE 'lane:%'")
-            self.lane("pending", **fields)
+            self.lane(status, **fields)
             with self.subTest(name), patch_family(build, "changed_paths",
                                                   side_effect=lambda repo, branch, base: changed.get(branch)):
                 self.assertEqual(list(build.lane_holds(self.db, self.rows(touching))), [900] if holds else [])

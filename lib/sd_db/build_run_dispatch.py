@@ -119,8 +119,8 @@ def watch(connection, *, lane: Callable[[dict, list[int]], dict | None], probe=P
         except Unread:
             continue
         status = entry.get("status") if entry else None
-        # The breaker holds it pending until the lead releases it or splits the item: an end, not a wait, and
-        # no rebuild, as its reason names no conflict (pack sd:13602).
+        # A tripped entry runs only once the lead releases it or splits the item: an end, not a wait, and no
+        # rebuild, as its reason names no conflict (pack sd:13602).
         held = reads.breaker_hold(entry)
         if status == "merged" and build.verdict(row, probe=probe)[0] == build.GONE:
             if build.merged(connection, row):
