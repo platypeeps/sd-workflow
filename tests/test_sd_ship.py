@@ -3041,16 +3041,39 @@ roles:
 
     def test_a_skip_stops_counting_once_the_row_turns_local(self):
         """sd:13474. The skip recorded a pass, so a prepare at the same head after the row turned `local`
-        reused it and the failing gate never ran. A skip holds only while the row still declares its CI."""
-        self.remote.commit_on("topic", "fail\n\nAuthored-with: human", files={"Makefile": "check:\n\t@exit 1\n"})
-        _git(self.root, "fetch", "-q", "origin", "topic")
-        _git(self.root, "reset", "-q", "--hard", "FETCH_HEAD")
-        set_ci(self.connection, str(self.operator), "github")
-        with contextlib.redirect_stderr(io.StringIO()):
-            self.assertEqual(self.prepare()["phase"], "ready_to_send")
-        set_ci(self.connection, str(self.operator), "local")
-        with contextlib.redirect_stderr(io.StringIO()), self.assertRaisesRegex(ship.Refusal, "gate"):
-            self.prepare()
+        reused it and the failing gate never ran. A skip holds only while the row still declares its CI.
+
+        Review of build/sd-3766: the stale skip then refused the receipt for good ("its gate status is
+        skipped") at a reviewed head. Prepare runs the gate there instead: a failure refuses as a gate
+        failure, a pass makes the head ready, and merge reads that gate. Before it ran, a read refuses
+        and names the remedy."""
+        for code in (1, 0):
+            with self.subTest(code=code):
+                self.doCleanups()
+                self.setUp()
+                self.remote.commit_on("topic", "gate\n\nAuthored-with: human",
+                                      files={"Makefile": f"check:\n\t@exit {code}\n"})
+                _git(self.root, "fetch", "-q", "origin", "topic")
+                _git(self.root, "reset", "-q", "--hard", "FETCH_HEAD")
+                head = _git(self.root, "rev-parse", "HEAD")
+                set_ci(self.connection, str(self.operator), "github")
+                with contextlib.redirect_stderr(io.StringIO()):
+                    self.assertEqual(self.prepare()["phase"], "ready_to_send")
+                set_ci(self.connection, str(self.operator), "local")
+                with self.assertRaisesRegex(ship.Refusal, "no longer declares"):
+                    self.operation().review_inputs(head)
+                if code:
+                    with contextlib.redirect_stderr(io.StringIO()), \
+                            self.assertRaisesRegex(ship.Refusal, "the repository gate failed") as caught:
+                        self.prepare()
+                    self.assertNotIn("incomplete", str(caught.exception))
+                    continue
+                with contextlib.redirect_stderr(io.StringIO()):
+                    self.assertEqual(self.prepare()["phase"], "ready_to_send")
+                operation = self.operation()
+                self.assertEqual((operation.state["adjudicated_gate"]["head"],
+                                  operation.state["adjudicated_gate"]["status"]), (head, "pass"))
+                self.assertEqual(operation.review_inputs(head)["status"], "clean")
         lib = sys.modules["sd_ship_review"].sd_lib
         skip = lib.skipped_gate("github")
         self.assertTrue(lib.gate_clears(skip, "github"))
